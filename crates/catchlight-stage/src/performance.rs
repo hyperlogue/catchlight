@@ -85,6 +85,12 @@ impl Performance {
         self.context.target()
     }
 
+    /// The device the performance draws on, and its queue.
+    #[must_use]
+    pub const fn gpu(&self) -> (&wgpu::Device, &wgpu::Queue) {
+        (&self.context.renderer.device, &self.context.renderer.queue)
+    }
+
     /// Poses the puppet for a frame `dt` seconds after the last and draws it.
     pub fn draw(&mut self, dt: f32, inputs: &LiveInputs) -> Result<(), PerformanceError> {
         self.player

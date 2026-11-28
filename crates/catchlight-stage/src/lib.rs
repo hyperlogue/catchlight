@@ -2,3 +2,4 @@
 //! a performer's tracking and hands its frames to streaming software.
 
 pub mod performance;
+pub mod preview;

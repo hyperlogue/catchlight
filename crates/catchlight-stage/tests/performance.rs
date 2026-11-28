@@ -4,6 +4,7 @@ use catchlight_core::{ModelFormat, ParamId, load_model};
 use catchlight_extension_animations::LiveInputs;
 use catchlight_extension_humanoid::authoring::{ControlNames, map};
 use catchlight_stage::performance::Performance;
+use catchlight_stage::preview::Preview;
 
 fn lan() -> catchlight_core::Model {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/models/lan.clm");
@@ -41,4 +42,41 @@ fn a_live_control_moves_the_drawn_puppet() {
     inputs.controls.set("head_yaw", 1.0);
     let turned = drawn(&mut performance, &inputs);
     assert_ne!(rest, turned);
+}
+
+#[test]
+fn a_preview_is_the_frame_scaled_down_with_straight_alpha_and_blue_first() {
+    let mut performance = Performance::new(lan(), 256, 384).unwrap();
+    let frame = drawn(&mut performance, &LiveInputs::default());
+    let (device, queue) = performance.gpu();
+    let preview = Preview::new(device, queue, 128, 192);
+    let small = preview.capture(performance.target()).unwrap();
+    assert_eq!(small.len(), 128 * 192 * 4);
+
+    // A flat patch of Lan's lilac cardigan, where scaling changes nothing:
+    // more blue than green, and the same colour four pixels around.
+    let at = |x: usize, y: usize| frame.as_chunks::<4>().0[y * 256 + x];
+    let flat = |x: usize, y: usize| {
+        let [r, g, b, a] = at(x, y);
+        a == 255
+            && b > g.saturating_add(20)
+            && [(4, 0), (0, 4), (4, 4)].iter().all(|&(dx, dy)| {
+                [at(x - dx, y - dy), at(x + dx, y + dy)]
+                    .iter()
+                    .all(|n| n[3] == 255 && n[0].abs_diff(r) < 6 && n[2].abs_diff(b) < 6)
+            })
+    };
+    let (x, y) = (8..376)
+        .flat_map(|y| (8..248).map(move |x| (x, y)))
+        .find(|&(x, y)| flat(x, y))
+        .expect("the cardigan has a flat patch");
+    let [r, _, b, _] = at(x, y);
+    let [first, _, third, alpha] = small.as_chunks::<4>().0[(y / 2) * 128 + x / 2];
+    assert_eq!(alpha, 255);
+    assert!(
+        first.abs_diff(b) < 24 && third.abs_diff(r) < 24,
+        "blue leads: {first} then {third}, from red {r} and blue {b}"
+    );
+    // The frame's corner is clear in both.
+    assert_eq!(small[3], 0);
 }
