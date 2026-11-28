@@ -93,9 +93,10 @@ ts-rs = { version = "12.0", default-features = false, features = [
 ] }
 
 # The browser boundary. Pinned exactly: the generated glue only loads under the
-# `wasm-bindgen` CLI of the same version, and the CLI comes from the dev shell's
-# nixpkgs pin. Bump both together or the build fails naming both versions.
-wasm-bindgen = "=0.2.121"
+# `wasm-bindgen` CLI of the same version, which the dev shell builds from
+# `nix/wasm-bindgen-cli.nix`. Bump both together or the build fails naming both
+# versions.
+wasm-bindgen = "=0.2.127"
 # The browser APIs the viewport needs: a canvas to draw on, and the frame clock
 # to draw against. Only `catchlight-editor-wasm` uses them, and only on wasm32.
 wasm-bindgen-futures = "0.4"

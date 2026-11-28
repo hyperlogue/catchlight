@@ -28,11 +28,11 @@ in
         cargo-edit
         cargo-watch
 
-        # Vite's plugins still shell out to `nodejs`. `wasm-bindgen-cli` must
-        # match the workspace's `wasm-bindgen` crate version.
+        # Vite's plugins still shell out to `nodejs`.
         bun
         nodejs
-        wasm-bindgen-cli
+        # Must match the workspace's `wasm-bindgen` crate version.
+        (callPackage ./wasm-bindgen-cli.nix {})
 
         uv
         (python3.withPackages (ps: [ps.numpy]))
