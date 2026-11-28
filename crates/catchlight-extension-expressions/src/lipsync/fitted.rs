@@ -1,10 +1,11 @@
-//! Which mouth shape a moment of voice makes: open, wide, round, or a
-//! fricative's. A small network fitted to English and Mandarin speech aligned
-//! with its visemes reads the spectral envelope of the last few hops.
+//! The mouth's shape read by a small network, fitted to synthesized English
+//! and Mandarin speech aligned with its visemes, from the spectral envelope of
+//! the last few hops.
 
 use std::sync::LazyLock;
 
-pub(super) const SHAPES: usize = 4;
+use super::{Heard, SHAPES};
+
 const BANDS: usize = 32;
 /// The band log powers, then the share of power above 3 kHz, then loudness
 /// against the recent peak.
@@ -58,21 +59,8 @@ static NETWORK: LazyLock<Network> = LazyLock::new(|| {
     }
 });
 
-/// One spectrum's measures, as [`Shapes::hear`] reads them.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Heard<'a> {
-    /// Power by bin, from bin 0 to half the window.
-    pub power: &'a [f32],
-    /// Mean square of the window's samples.
-    pub energy: f32,
-    /// Power summed over every bin but 0.
-    pub total: f32,
-    /// Power above 3 kHz.
-    pub high: f32,
-}
-
 #[derive(Debug, Clone)]
-pub(super) struct Shapes {
+pub(super) struct Fitted {
     /// Each band's bins with their weights in its triangle.
     bands: Vec<Vec<(usize, f32)>>,
     /// Newest first; filled with the first hop's features when it comes.
@@ -82,7 +70,7 @@ pub(super) struct Shapes {
     peak_kept: f32,
 }
 
-impl Shapes {
+impl Fitted {
     pub(super) fn new(sample_rate: f32, window: usize, hop_seconds: f32) -> Self {
         let edges = NETWORK.edges;
         let bands = (0..BANDS)

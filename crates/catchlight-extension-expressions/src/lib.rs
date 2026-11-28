@@ -35,7 +35,7 @@ pub mod authoring;
 mod lipsync;
 mod standard;
 
-pub use lipsync::{LIP_SYNC_VISEMES, LipSync};
+pub use lipsync::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
 pub use standard::{EMOTIONS, VISEME_CONTROLS, VISEMES, standard_visemes};
 
 use std::collections::BTreeMap;

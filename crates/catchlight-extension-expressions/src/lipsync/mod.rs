@@ -2,12 +2,16 @@
 //! spectrum in overlapping windows of about 40 ms.
 
 mod fft;
-mod shape;
+mod fitted;
+mod formants;
 
 use fft::Fft;
-use shape::{Heard, SHAPES, Shapes};
+use fitted::Fitted;
+use formants::Formants;
 
 use crate::Weights;
+
+const SHAPES: usize = 4;
 
 /// The standard visemes lip sync plays, in the order of the shapes it hears:
 /// open, wide, round, fricative.
@@ -20,6 +24,49 @@ const SILENT: f32 = 1e-8;
 /// Share of the power in one place above which the shape is read from that
 /// place alone: hiss above 3 kHz, or a pure tone.
 const PURE: f32 = 0.98;
+
+/// How lip sync reads the mouth's shape, open, wide, round or a fricative's,
+/// from a moment of voice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ShapeReader {
+    /// A small network fitted to synthesized speech aligned with its
+    /// visemes, reading the spectral envelope over the last 85 ms.
+    #[default]
+    Fitted,
+    /// Rules on the vowel's first two formants, with no fitted data.
+    Formants,
+}
+
+/// One spectrum's measures, as a reader hears them.
+#[derive(Debug, Clone, Copy)]
+struct Heard<'a> {
+    /// Power by bin, from bin 0 to half the window.
+    power: &'a [f32],
+    /// Mean square of the window's samples.
+    energy: f32,
+    /// Power summed over every bin but 0.
+    total: f32,
+    /// Power above 3 kHz.
+    high: f32,
+    /// As [`LipSync::level`] gives it for this hop.
+    level: f32,
+}
+
+#[derive(Debug, Clone)]
+enum Reader {
+    /// Boxed: its history outweighs the rest of the voice.
+    Fitted(Box<Fitted>),
+    Formants(Formants),
+}
+
+impl Reader {
+    fn hear(&mut self, heard: Heard<'_>) -> [f32; SHAPES] {
+        match self {
+            Self::Fitted(fitted) => fitted.hear(heard),
+            Self::Formants(formants) => formants.hear(heard),
+        }
+    }
+}
 
 /// How fast the smoothed weights move, as first-order time constants in
 /// seconds.
@@ -37,9 +84,10 @@ mod smoothing {
 
 /// Follows one mono voice, its samples pushed as they are heard, and gives
 /// the weights of [`LIP_SYNC_VISEMES`] that show it. The shape comes from
-/// the spectrum alone, so it does not depend on how loud the voice is; how
-/// far the mouth opens comes from its voiced loudness against the room's
-/// noise floor and the speaker's recent level, so no calibration is needed.
+/// the spectrum alone, as its [`ShapeReader`] reads it, so it does not
+/// depend on how loud the voice is; how far the mouth opens comes from its
+/// loudness against the room's noise floor and the speaker's recent level, so
+/// no calibration is needed.
 /// Everything runs on the audio's own clock: the result does not depend on
 /// how the samples are split into pushes.
 ///
@@ -66,7 +114,7 @@ pub struct LipSync {
     im: Vec<f32>,
     /// Bin k holds `k * sample_rate / window` Hz, up to half the window.
     power: Vec<f32>,
-    shapes: Shapes,
+    reader: Reader,
     loudness: Loudness,
     level: f32,
     /// Smoothed, in the order of [`LIP_SYNC_VISEMES`].
@@ -77,6 +125,7 @@ impl std::fmt::Debug for LipSync {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LipSync")
             .field("sample_rate", &self.sample_rate)
+            .field("reader", &self.reader())
             .field("window", &self.window.len())
             .field("level", &self.level)
             .field("weights", &self.weights)
@@ -85,10 +134,17 @@ impl std::fmt::Debug for LipSync {
 }
 
 impl LipSync {
-    /// A voice sampled at `sample_rate` Hz. The shapes are read below 4 kHz,
-    /// so a rate under 8 kHz misreads them.
+    /// A voice sampled at `sample_rate` Hz, its shapes read by the default
+    /// [`ShapeReader`]. The shapes are read below 4 kHz, so a rate under
+    /// 8 kHz misreads them.
     #[must_use]
     pub fn new(sample_rate: u32) -> Self {
+        Self::with_reader(sample_rate, ShapeReader::default())
+    }
+
+    /// A voice sampled at `sample_rate` Hz, its shapes read by `reader`.
+    #[must_use]
+    pub fn with_reader(sample_rate: u32, reader: ShapeReader) -> Self {
         let sample_rate = sample_rate.max(1);
         let rate = sample_rate as f32;
         // About 40 ms, as the shapes were fitted on.
@@ -108,7 +164,12 @@ impl LipSync {
             re: vec![0.0; size],
             im: vec![0.0; size],
             power: vec![0.0; size / 2],
-            shapes: Shapes::new(rate, size, hop_seconds),
+            reader: match reader {
+                ShapeReader::Fitted => {
+                    Reader::Fitted(Box::new(Fitted::new(rate, size, hop_seconds)))
+                }
+                ShapeReader::Formants => Reader::Formants(Formants::new(rate, size, hop_seconds)),
+            },
             loudness: Loudness::default(),
             level: 0.0,
             weights: [0.0; SHAPES],
@@ -118,6 +179,14 @@ impl LipSync {
     #[must_use]
     pub const fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    #[must_use]
+    pub const fn reader(&self) -> ShapeReader {
+        match self.reader {
+            Reader::Fitted(_) => ShapeReader::Fitted,
+            Reader::Formants(_) => ShapeReader::Formants,
+        }
     }
 
     /// Hears the voice's next `samples`, in -1..1. A sample that is not
@@ -201,15 +270,26 @@ impl LipSync {
             .iter()
             .sum();
 
+        let silent = energy < SILENT;
+        // Over the whole band: a fricative's own shape keeps the mouth
+        // nearly shut, however loud its hiss.
+        self.level = if silent {
+            self.loudness.hear(0.0, self.hop_seconds);
+            0.0
+        } else {
+            self.loudness.hear(energy, self.hop_seconds)
+        };
+
         let heard = Heard {
             power: &self.power,
             energy,
             total,
             high,
+            level: self.level,
         };
-        // Read every hop, so the network's history stays continuous.
-        let likely = self.shapes.hear(heard);
-        let shape = if energy < SILENT {
+        // Read every hop, so a reader's history stays continuous.
+        let likely = self.reader.hear(heard);
+        let shape = if silent {
             None
         } else if high / total_or_tiny > PURE {
             Some(one(3))
@@ -217,16 +297,6 @@ impl LipSync {
             Some(one(tone_shape(peak as f32 * bin_hz)))
         } else {
             Some(likely)
-        };
-
-        // Over the whole band: a fricative's own shape keeps the mouth
-        // nearly shut, however loud its hiss.
-        self.level = match shape {
-            Some(_) => self.loudness.hear(energy, self.hop_seconds),
-            None => {
-                self.loudness.hear(0.0, self.hop_seconds);
-                0.0
-            }
         };
         // Concave, so a soft syllable still shows and most of speech sits
         // near full.

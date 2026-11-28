@@ -1,6 +1,7 @@
-use catchlight_extension_expressions::{LIP_SYNC_VISEMES, LipSync, Weights};
+use catchlight_extension_expressions::{LIP_SYNC_VISEMES, LipSync, ShapeReader, Weights};
 
 const RATES: [u32; 5] = [8000, 16_000, 24_000, 44_100, 48_000];
+const READERS: [ShapeReader; 2] = [ShapeReader::Fitted, ShapeReader::Formants];
 
 fn tone(rate: u32, hz: f32, amplitude: f32, seconds: f32) -> Vec<f32> {
     (0..(seconds * rate as f32) as usize)
@@ -23,8 +24,54 @@ fn chord(rate: u32, gain: f32, dc: f32, seconds: f32) -> Vec<f32> {
         .collect()
 }
 
+/// A vowel at pitch `f0` Hz with its first three formants at `formants` Hz:
+/// a softened pulse train through one resonance for each.
+fn vowel(rate: u32, f0: f32, formants: [f32; 3], seconds: f32) -> Vec<f32> {
+    let fs = rate as f32;
+    let (mut phase, mut source) = (0.0, 0.0);
+    let mut voice: Vec<f32> = (0..(seconds * fs) as usize)
+        .map(|_| {
+            phase += f0 / fs;
+            let pulse = if phase >= 1.0 {
+                phase -= 1.0;
+                1.0
+            } else {
+                0.0
+            };
+            source = 0.9 * source + pulse;
+            source
+        })
+        .collect();
+    for (hz, bandwidth) in formants.into_iter().zip([80.0, 100.0, 120.0]) {
+        let radius = (-std::f32::consts::PI * bandwidth / fs).exp();
+        let pull = 2.0 * radius * (std::f32::consts::TAU * hz / fs).cos();
+        let (mut last, mut before) = (0.0, 0.0);
+        for sample in &mut voice {
+            let out = *sample + pull * last - radius * radius * before;
+            (before, last) = (last, out);
+            *sample = out;
+        }
+    }
+    let peak = voice.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+    voice.iter().map(|s| 0.2 * s / peak).collect()
+}
+
+/// An adult man's vowels, as their first three formants in Hz, with the
+/// viseme each should read as.
+const VOWELS: [(&str, [f32; 3]); 5] = [
+    ("iy", [300.0, 2300.0, 3000.0]),
+    ("iy", [450.0, 2000.0, 2600.0]),
+    ("ae", [750.0, 1200.0, 2600.0]),
+    ("uw", [480.0, 900.0, 2500.0]),
+    ("uw", [320.0, 850.0, 2300.0]),
+];
+
 fn heard(rate: u32, voice: &[f32]) -> LipSync {
-    let mut sync = LipSync::new(rate);
+    heard_by(ShapeReader::default(), rate, voice)
+}
+
+fn heard_by(reader: ShapeReader, rate: u32, voice: &[f32]) -> LipSync {
+    let mut sync = LipSync::with_reader(rate, reader);
     sync.push(voice);
     sync
 }
@@ -45,46 +92,110 @@ fn strongest(sync: &LipSync) -> &'static str {
 
 #[test]
 fn a_low_tone_is_round_a_high_one_wide_and_hiss_a_fricative() {
-    for rate in RATES {
-        let mut sync = LipSync::new(rate);
+    for (reader, rate) in READERS
+        .into_iter()
+        .flat_map(|r| RATES.map(|rate| (r, rate)))
+    {
+        let mut sync = LipSync::with_reader(rate, reader);
         sync.push(&tone(rate, 300.0, 0.3, 0.4));
-        assert_eq!(strongest(&sync), "uw", "{rate} Hz");
+        assert_eq!(strongest(&sync), "uw", "{reader:?} {rate} Hz");
         sync.push(&tone(rate, 2400.0, 0.3, 0.4));
-        assert_eq!(strongest(&sync), "iy", "{rate} Hz");
+        assert_eq!(strongest(&sync), "iy", "{reader:?} {rate} Hz");
         if rate >= 16_000 {
             sync.push(&tone(rate, 3600.0, 0.3, 0.4));
-            assert_eq!(strongest(&sync), "ss", "{rate} Hz");
+            assert_eq!(strongest(&sync), "ss", "{reader:?} {rate} Hz");
         }
     }
 }
 
 #[test]
-fn silence_closes_the_mouth_and_a_steady_offset_is_not_speech() {
+fn the_formants_read_a_vowel_open_wide_or_round_at_any_pitch() {
     for rate in RATES {
-        let mut sync = LipSync::new(rate);
+        for f0 in [110.0, 220.0] {
+            for (viseme, formants) in VOWELS {
+                let sync = heard_by(ShapeReader::Formants, rate, &vowel(rate, f0, formants, 0.5));
+                assert_eq!(strongest(&sync), viseme, "{rate} Hz, {f0} Hz {formants:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_formants_read_a_higher_voice_like_a_lower_one_once_heard() {
+    let rate = 48_000;
+    // "hoed", between round and open, after a few seconds of other vowels;
+    // the higher voice's formants all sit a fifth higher.
+    let read = |scale: f32, f0: f32, warm: bool| {
+        let scaled = |formants: [f32; 3]| formants.map(|hz| hz * scale);
+        let mut voice = Vec::new();
+        while warm && voice.len() < 8 * rate as usize {
+            for (_, formants) in VOWELS.iter().chain(&[("ae", [700.0, 1750.0, 2600.0])]) {
+                voice.extend(vowel(rate, f0, scaled(*formants), 0.25));
+            }
+        }
+        voice.extend(vowel(rate, f0, scaled([520.0, 950.0, 2500.0]), 0.3));
+        let sync = heard_by(ShapeReader::Formants, rate, &voice);
+        let w = weights(&sync);
+        let total: f32 = w.iter().sum();
+        w.into_iter().map(|x| x / total).collect::<Vec<_>>()
+    };
+    let lower = read(1.0, 110.0, true);
+    let higher = read(1.25, 220.0, true);
+    let unheard = read(1.25, 220.0, false);
+    let apart = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f32>();
+    assert!(
+        apart(&lower, &higher) < 0.5 * apart(&lower, &unheard),
+        "{lower:?} {higher:?} {unheard:?}"
+    );
+}
+
+#[test]
+fn silence_closes_the_mouth_and_a_steady_offset_is_not_speech() {
+    for (reader, rate) in READERS
+        .into_iter()
+        .flat_map(|r| RATES.map(|rate| (r, rate)))
+    {
+        let mut sync = LipSync::with_reader(rate, reader);
         sync.push(&chord(rate, 0.1, 0.0, 0.5));
-        assert!(weights(&sync).iter().sum::<f32>() > 0.8, "{rate} Hz");
+        assert!(
+            weights(&sync).iter().sum::<f32>() > 0.8,
+            "{reader:?} {rate} Hz"
+        );
         sync.push(&vec![0.0; rate as usize]);
-        assert!(weights(&sync).iter().all(|&w| w < 0.01), "{rate} Hz");
+        assert!(
+            weights(&sync).iter().all(|&w| w < 0.01),
+            "{reader:?} {rate} Hz"
+        );
         assert_eq!(sync.level(), 0.0);
         sync.push(&vec![0.25; rate as usize]);
-        assert!(weights(&sync).iter().all(|&w| w < 0.01), "{rate} Hz");
+        assert!(
+            weights(&sync).iter().all(|&w| w < 0.01),
+            "{reader:?} {rate} Hz"
+        );
     }
 }
 
 #[test]
 fn the_result_does_not_depend_on_how_the_samples_are_pushed() {
-    for rate in RATES {
+    for (reader, rate) in READERS
+        .into_iter()
+        .flat_map(|r| RATES.map(|rate| (r, rate)))
+    {
         let mut voice = chord(rate, 0.1, 0.0, 0.4);
+        voice.extend(vowel(rate, 150.0, VOWELS[2].1, 0.3));
         voice.extend(tone(rate, 300.0, 0.2, 0.3));
         voice.extend(vec![0.0; rate as usize / 5]);
-        let whole = heard(rate, &voice);
+        let whole = heard_by(reader, rate, &voice);
         for chunk in [1, 127, 512, 4096] {
-            let mut sync = LipSync::new(rate);
+            let mut sync = LipSync::with_reader(rate, reader);
             for part in voice.chunks(chunk) {
                 sync.push(part);
             }
-            assert_eq!(weights(&sync), weights(&whole), "{rate} Hz in {chunk}s");
+            assert_eq!(
+                weights(&sync),
+                weights(&whole),
+                "{reader:?} {rate} Hz in {chunk}s"
+            );
             assert_eq!(sync.level(), whole.level());
         }
     }
@@ -92,9 +203,12 @@ fn the_result_does_not_depend_on_how_the_samples_are_pushed() {
 
 #[test]
 fn the_shape_survives_gain_and_offset() {
-    for rate in RATES {
+    for (reader, rate) in READERS
+        .into_iter()
+        .flat_map(|r| RATES.map(|rate| (r, rate)))
+    {
         let shape = |voice: &[f32]| {
-            let sync = heard(rate, voice);
+            let sync = heard_by(reader, rate, voice);
             let w = weights(&sync);
             let total: f32 = w.iter().sum();
             w.into_iter().map(|x| x / total).collect::<Vec<_>>()
@@ -107,7 +221,7 @@ fn the_shape_survives_gain_and_offset() {
                     .iter()
                     .zip(&other)
                     .all(|(a, b)| (a - b).abs() < 0.05),
-                "{rate} Hz: {reference:?} {other:?}"
+                "{reader:?} {rate} Hz: {reference:?} {other:?}"
             );
         }
     }
@@ -171,6 +285,9 @@ fn raising_keeps_a_higher_weight_and_adds_none_for_a_closed_mouth() {
 
 #[test]
 fn samples_that_are_not_finite_are_heard_as_silence() {
-    let sync = heard(48_000, &[f32::NAN; 9600]);
-    assert!(weights(&sync).iter().all(|&w| w == 0.0));
+    for reader in READERS {
+        let sync = heard_by(reader, 48_000, &[f32::NAN; 9600]);
+        assert!(weights(&sync).iter().all(|&w| w == 0.0));
+        assert_eq!(sync.reader(), reader);
+    }
 }
