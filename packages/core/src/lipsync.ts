@@ -63,9 +63,8 @@ export async function startLipSync(
   let context: AudioContext;
   let tap: AudioNode;
   let opened: MediaStream | undefined;
-  // An element's context outlives this lip sync; a stream's is its own.
-  let ownsContext = false;
-  if (source && isElement(source)) {
+  const fromElement = source !== undefined && isElement(source);
+  if (fromElement) {
     ({ context, node: tap } = tapElement(source));
   } else {
     const stream =
@@ -75,7 +74,6 @@ export async function startLipSync(
       }));
     context = new AudioContext();
     tap = context.createMediaStreamSource(stream);
-    ownsContext = true;
   }
   if (context.state === "suspended") {
     // Browsers hold audio until the page has had a gesture.
@@ -100,7 +98,8 @@ export async function startLipSync(
     cancelAnimationFrame(frame);
     tap.disconnect(analyser);
     for (const track of opened?.getTracks() ?? []) track.stop();
-    if (ownsContext) void context.close().catch(() => undefined);
+    // An element's context outlives this lip sync; a stream's is its own.
+    if (!fromElement) void context.close().catch(() => undefined);
     session.clearVoice();
   };
   const listen = () => {

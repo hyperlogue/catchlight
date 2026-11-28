@@ -1200,15 +1200,13 @@ export class FakeReplica implements WasmReplica {
     return JSON.stringify(this.live);
   }
 
-  /** Samples heard since the voice started, their rate and reader. */
-  heard: { sampleRate: number; samples: number; reader?: ShapeReader | undefined } | undefined;
+  /** Every sample heard since the voice started, with the last rate and reader. */
+  heard: { sampleRate: number; reader?: ShapeReader | undefined; samples: number[] } | undefined;
   /** What `voice()` reports while there is a voice. */
   speaking = { level: 0, visemes: {} as Record<string, number> };
 
   pushVoice(samples: Float32Array, sampleRate: number, reader?: ShapeReader): void {
-    const same = this.heard?.sampleRate === sampleRate && this.heard.reader === reader;
-    const before = same ? (this.heard?.samples ?? 0) : 0;
-    this.heard = { sampleRate, samples: before + samples.length, reader };
+    this.heard = { sampleRate, reader, samples: [...(this.heard?.samples ?? []), ...samples] };
   }
 
   voice(): string | undefined {

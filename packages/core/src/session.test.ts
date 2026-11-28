@@ -330,19 +330,19 @@ describe("live inputs and playback", () => {
     expect(revisions()).toBe(0);
   });
 
-  test("a voice reaches the replica and repaints, and is never a live input", () => {
+  test("a voice reaches the replica, repaints as it starts and stops, and is never a live input", () => {
     const { replica, session, repaints, revisions } = rigged();
     expect(session.voice()).toBeUndefined();
     session.pushVoice(new Float32Array(800), 48000);
     session.pushVoice(new Float32Array(800), 48000);
-    expect(replica.heard).toEqual({ sampleRate: 48000, samples: 1600 });
+    expect(replica.heard?.samples).toHaveLength(1600);
     replica.speaking = { level: 0.75, visemes: { ae: 0.5 } };
     expect(session.voice()).toEqual({ level: 0.75, visemes: { ae: 0.5 } });
     expect(session.inputs()).toEqual({ controls: {}, expressions: {}, visemes: {} });
 
     session.clearVoice();
     expect(session.voice()).toBeUndefined();
-    expect(repaints()).toBe(3);
+    expect(repaints()).toBe(2);
     expect(revisions()).toBe(0);
   });
 

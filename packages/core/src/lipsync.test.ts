@@ -132,16 +132,9 @@ afterEach(() => {
   delete (navigator as unknown as Record<string, unknown>).mediaDevices;
 });
 
-/** A session whose replica records each pushed sample's index. */
-function open(): { replica: FakeReplica; session: Session; pushed: number[] } {
+function open(): { replica: FakeReplica; session: Session } {
   const replica = new FakeReplica();
-  const pushed: number[] = [];
-  const push = replica.pushVoice.bind(replica);
-  replica.pushVoice = (samples, sampleRate, reader) => {
-    pushed.push(...samples);
-    push(samples, sampleRate, reader);
-  };
-  return { replica, session: new Session(new ScriptedBackend(), 1, replica), pushed };
+  return { replica, session: new Session(new ScriptedBackend(), 1, replica) };
 }
 
 function only<T>(items: T[]): T {
@@ -153,29 +146,29 @@ const stream = () => new FakeStream() as unknown as MediaStream;
 
 describe("lip sync", () => {
   test("each frame pushes exactly the samples rendered since the last", async () => {
-    const { replica, session, pushed } = open();
+    const { replica, session } = open();
     await startLipSync(session, stream());
     const context = only(FakeContext.made);
     expect(only(context.sources).to.has(only(context.analysers))).toBe(true);
 
     runFrame();
-    expect(pushed).toEqual([]);
+    expect(replica.heard).toBeUndefined();
     context.currentTime += 0.01;
     runFrame();
     context.currentTime += 0.005;
     runFrame();
-    expect(pushed).toEqual(Array.from({ length: 720 }, (_, i) => 48000 + i));
-    expect(replica.heard).toEqual({ sampleRate: 48000, samples: 720 });
+    expect(replica.heard?.sampleRate).toBe(48000);
+    expect(replica.heard?.samples).toEqual(Array.from({ length: 720 }, (_, i) => 48000 + i));
   });
 
   test("a frame late past the tap's reach keeps only what the tap holds", async () => {
-    const { session, pushed } = open();
+    const { replica, session } = open();
     await startLipSync(session, stream());
     const context = only(FakeContext.made);
     context.currentTime += 1;
     runFrame();
-    expect(pushed).toHaveLength(8192);
-    expect(pushed.at(-1)).toBe(2 * 48000 - 1);
+    expect(replica.heard?.samples).toHaveLength(8192);
+    expect(replica.heard?.samples.at(-1)).toBe(2 * 48000 - 1);
   });
 
   test("stopping clears the voice and closes the context, leaving the stream alone", async () => {
@@ -200,7 +193,8 @@ describe("lip sync", () => {
     await startLipSync(session, stream(), { reader: "formants" });
     only(FakeContext.made).currentTime += 0.01;
     runFrame();
-    expect(replica.heard).toEqual({ sampleRate: 48000, samples: 480, reader: "formants" });
+    expect(replica.heard?.reader).toBe("formants");
+    expect(replica.heard?.samples).toHaveLength(480);
   });
 
   test("with no source it opens the microphone and closes it on stop", async () => {

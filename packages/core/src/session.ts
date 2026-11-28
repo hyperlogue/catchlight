@@ -146,6 +146,7 @@ export class Session {
   #failure: ProtocolError | undefined;
   #offEvents: Unsubscribe;
   #inputs: LiveInputs | undefined;
+  #voiced = false;
   #nextQueryId = 1;
   #review: Review = NO_REVIEW;
   #reviewListeners = new Set<() => void>();
@@ -469,7 +470,12 @@ export class Session {
   pushVoice(samples: Float32Array, sampleRate: number, reader?: ShapeReader): void {
     if (this.#closed) return;
     this.replica.pushVoice(samples, sampleRate, reader);
-    this.invalidate();
+    // While it hears a voice the replica keeps the views moving on its own,
+    // so only the voice's start repaints.
+    if (!this.#voiced) {
+      this.#voiced = true;
+      this.invalidate();
+    }
   }
 
   /** What the voice gives the mouth now; `undefined` with none. */
@@ -483,6 +489,7 @@ export class Session {
   clearVoice(): void {
     if (this.#closed) return;
     this.replica.clearVoice();
+    this.#voiced = false;
     this.invalidate();
   }
 
