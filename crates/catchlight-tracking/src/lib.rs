@@ -1,5 +1,6 @@
 //! Face tracking from camera frames: `ARKit` blend shapes and head pose, by
 //! Google's `MediaPipe` face landmarker models run through ONNX Runtime.
+//! [`phone`] reads the same from tracking apps on a phone.
 //!
 //! ```no_run
 //! # use catchlight_tracking::{FaceTracker, Frame};
@@ -20,10 +21,11 @@ mod canonical;
 mod controls;
 mod detect;
 mod filter;
+pub mod phone;
 mod pose;
 mod roi;
 
-pub use controls::FULL_HEAD_TURN;
+pub use controls::{FULL_HEAD_TURN, HeadTurn, performer_controls};
 pub use filter::OneEuro;
 pub use pose::HeadPose;
 

@@ -31,5 +31,8 @@ async-channel = "2"
 # frames are converted here.
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-native"] }
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

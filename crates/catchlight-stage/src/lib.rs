@@ -3,6 +3,7 @@
 
 pub mod camera;
 pub mod performance;
+pub mod phone;
 pub mod preview;
 pub mod show;
 pub mod tracking;

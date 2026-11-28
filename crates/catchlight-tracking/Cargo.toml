@@ -8,11 +8,14 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 publish = false
-description = "Face tracking for catchlight: ARKit blend shapes and head pose from camera frames"
+description = "Face tracking for catchlight: ARKit blend shapes and head pose from camera frames or a phone"
 
 [dependencies]
 catchlight-extension-humanoid.workspace = true
 glam.workspace = true
+# The JSON VTube Studio's iPhone app sends.
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 # ONNX Runtime, linked statically from the prebuilt library the build script
 # fetches. `tls-rustls` keeps that fetch off the system OpenSSL.
@@ -25,7 +28,6 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = [
 
 [dev-dependencies]
 image.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

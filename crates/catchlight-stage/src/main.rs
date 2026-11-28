@@ -1,15 +1,18 @@
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use catchlight_stage::camera::{Camera, CameraChoice, cameras};
+use catchlight_stage::phone::{Phone, PhoneApp};
 use catchlight_stage::show::{PreviewFrame, Report, Show};
 use catchlight_stage::tracking::{Status, Tracking};
 use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     PathPromptOptions, Render, RenderImage, SharedString, Styled, StyledImage, Task, Window,
     WindowOptions, div, img, px,
 };
@@ -33,7 +36,13 @@ struct StageWindow {
     previous: Option<Arc<RenderImage>>,
     room: (u32, u32),
     cameras: Vec<CameraChoice>,
+    /// Where the phone is, for tracking from an app on it.
+    phone_ip: Entity<InputState>,
     tracking: Option<Tracking>,
+    /// What tracking follows, as the performer chose it.
+    tracked: SharedString,
+    /// Why tracking could not start.
+    refused: Option<SharedString>,
     /// Whether the puppet moves as the performer's reflection.
     mirrored: bool,
     _reports: Task<()>,
@@ -66,7 +75,10 @@ impl StageWindow {
             previous: None,
             room: (0, 0),
             cameras: cameras(),
+            phone_ip: cx.new(|cx| InputState::new(window, cx).placeholder("Phone's IP address")),
             tracking: None,
+            tracked: SharedString::default(),
+            refused: None,
             mirrored: true,
             _reports: listening,
         }
@@ -113,6 +125,10 @@ impl StageWindow {
 
 impl StageWindow {
     fn track(&mut self, choice: CameraChoice) {
+        // The camera in use is released before it is opened again.
+        self.tracking = None;
+        self.refused = None;
+        self.tracked = "the camera".into();
         self.tracking = Some(Tracking::start(
             move || Camera::open(&choice),
             self.show.inputs(),
@@ -120,10 +136,30 @@ impl StageWindow {
         ));
     }
 
+    fn track_phone(&mut self, app: PhoneApp, cx: &Context<Self>) {
+        let typed = self.phone_ip.read(cx).value();
+        let Ok(ip) = typed.trim().parse::<IpAddr>() else {
+            self.refused = Some(format!("{:?} is not an IP address", typed.trim()).into());
+            return;
+        };
+        // The port in use is released before it is bound again.
+        self.tracking = None;
+        self.refused = None;
+        self.tracked = format!("{} at {ip}", app.name()).into();
+        self.tracking = Some(Tracking::follow(
+            move || Phone::open(app, ip),
+            self.show.inputs(),
+            self.mirrored,
+        ));
+    }
+
     fn tracking_status(&self) -> SharedString {
+        if let Some(refused) = &self.refused {
+            return refused.clone();
+        }
         match self.tracking.as_ref().map(Tracking::status) {
             None | Some(Status::Stopped) => "Not tracking".into(),
-            Some(Status::Starting) => "Starting the camera…".into(),
+            Some(Status::Starting) => format!("Waiting for {}…", self.tracked).into(),
             Some(Status::Tracking) => "Tracking".into(),
             Some(Status::NoFace) => "No face in view".into(),
             Some(Status::Failed(problem)) => format!("Tracking failed: {problem}").into(),
@@ -229,6 +265,17 @@ impl Render for StageWindow {
                                 cx.notify();
                             })),
                     )
+                    .child(Input::new(&self.phone_ip))
+                    .child(h_flex().gap_2().children(
+                        [PhoneApp::IFacialMocap, PhoneApp::VtubeStudio].map(|app| {
+                            Button::new(app.name())
+                                .label(app.name())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.track_phone(app, cx);
+                                    cx.notify();
+                                }))
+                        }),
+                    ))
                     .children(self.tracking.is_some().then(|| {
                         Button::new("stop-tracking")
                             .label("Stop tracking")

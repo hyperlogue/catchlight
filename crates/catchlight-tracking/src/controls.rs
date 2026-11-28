@@ -22,25 +22,48 @@ fn across(name: &str) -> &str {
         .unwrap_or(name)
 }
 
+/// A head's turn, in radians, by the performer's own sides: yaw and roll
+/// positive turning or tilting toward their left, pitch positive looking up.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct HeadTurn {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub roll: f32,
+}
+
+/// The controls a tracked performer holds: their blend shapes, which `shape`
+/// looks up by `ARKit` name, through [`controls_from_arkit`], and their head
+/// turn as the three head controls, full at [`FULL_HEAD_TURN`]. `mirrored`
+/// poses the character as the performer's reflection, their left its right,
+/// the way a performer watching their own character expects.
+pub fn performer_controls(
+    shape: impl Fn(&str) -> f32,
+    head: Option<HeadTurn>,
+    mirrored: bool,
+) -> ControlValues {
+    let mut controls =
+        controls_from_arkit(|name| shape(if mirrored { across(name) } else { name }));
+    if let Some(head) = head {
+        let side = if mirrored { -1.0 } else { 1.0 };
+        controls.set("head_yaw", side * head.yaw / FULL_HEAD_TURN);
+        controls.set("head_pitch", head.pitch / FULL_HEAD_TURN);
+        controls.set("head_roll", side * head.roll / FULL_HEAD_TURN);
+    }
+    controls
+}
+
 impl Face {
-    /// The controls this face holds: its blend shapes through
-    /// [`controls_from_arkit`], and its head pose as the three head controls,
-    /// full at [`FULL_HEAD_TURN`]. `mirrored` poses the character as the
-    /// performer's reflection, their left its right, the way a performer
-    /// watching their own character expects.
+    /// The controls this face holds, by [`performer_controls`].
     #[must_use]
     pub fn controls(&self, mirrored: bool) -> ControlValues {
-        let mut controls = controls_from_arkit(|name| {
-            self.blend_shape(if mirrored { across(name) } else { name })
+        // The camera sees the performer's left on the image's right, and
+        // their tilt to the left as clockwise.
+        let head = self.head.map(|head| HeadTurn {
+            yaw: head.yaw(),
+            pitch: head.pitch(),
+            roll: -head.roll(),
         });
-        if let Some(head) = self.head {
-            // The camera sees the performer's left on the image's right.
-            let side = if mirrored { -1.0 } else { 1.0 };
-            controls.set("head_yaw", side * head.yaw() / FULL_HEAD_TURN);
-            controls.set("head_pitch", head.pitch() / FULL_HEAD_TURN);
-            controls.set("head_roll", -side * head.roll() / FULL_HEAD_TURN);
-        }
-        controls
+        performer_controls(|name| self.blend_shape(name), head, mirrored)
     }
 }
 
