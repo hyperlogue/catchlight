@@ -6,6 +6,7 @@
 
 import type { NodeId, ParamId, TexId } from "./protocol.gen.js";
 import type { Attachment } from "./backend.js";
+import type { ShapeReader } from "./session.js";
 
 /**
  * Members are required: `Viewport`'s construct signature checks parameters
@@ -103,7 +104,7 @@ export interface WasmReplica extends WasmOwned {
   /** JSON `LiveInputs`. */
   inputs(): string;
   /** A mono voice's next samples, which the mouth follows. */
-  pushVoice(samples: Float32Array, sampleRate: number): void;
+  pushVoice(samples: Float32Array, sampleRate: number, reader?: ShapeReader): void;
   /** JSON `Voice`; `undefined` with no voice. */
   voice(): string | undefined;
   clearVoice(): void;

@@ -19,7 +19,7 @@ use catchlight_core::{
 use catchlight_editor_protocol::{ErrorCode, Reply, Request, RequestId, SessionId};
 use catchlight_editor_server::{Editor, replica_reply};
 use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
-use catchlight_extension_expressions::{Expressions, LipSync};
+use catchlight_extension_expressions::{Expressions, LipSync, ShapeReader};
 use catchlight_extension_humanoid::Humanoid;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -380,18 +380,19 @@ impl ReplicaState {
         self.tick(0.0);
     }
 
-    /// Hears a mono voice's next `samples` at `sample_rate` Hz; the mouth
-    /// follows it from the next tick, its visemes raised over the live ones,
-    /// and the puppet keeps moving until [`Self::clear_voice`]. A new rate
-    /// starts the voice afresh; one that is not a positive number is ignored.
-    pub fn push_voice(&mut self, samples: &[f32], sample_rate: f32) {
+    /// Hears a mono voice's next `samples` at `sample_rate` Hz, its shapes
+    /// read by `reader`; the mouth follows it from the next tick, its visemes
+    /// raised over the live ones, and the puppet keeps moving until
+    /// [`Self::clear_voice`]. A new rate or reader starts the voice afresh; a
+    /// rate that is not a positive number is ignored.
+    pub fn push_voice(&mut self, samples: &[f32], sample_rate: f32, reader: ShapeReader) {
         if !(sample_rate >= 1.0 && sample_rate <= u32::MAX as f32) {
             return;
         }
         let rate = sample_rate.round() as u32;
         let voice = match &mut self.voice {
-            Some(voice) if voice.sample_rate() == rate => voice,
-            slot => slot.insert(LipSync::new(rate)),
+            Some(voice) if voice.sample_rate() == rate && voice.reader() == reader => voice,
+            slot => slot.insert(LipSync::with_reader(rate, reader)),
         };
         voice.push(samples);
     }
@@ -880,7 +881,7 @@ pub mod browser {
     use catchlight_wgpu::{Pipelines, PrepareOptions, RenderCache, RenderList, WgpuRenderer};
     use wasm_bindgen::prelude::*;
 
-    use super::ReplicaState;
+    use super::{ReplicaState, ShapeReader};
     use crate::{CatchlightEditor, Gpu};
 
     pub struct ReplicaRender {
@@ -1149,13 +1150,21 @@ pub mod browser {
             self.inner.borrow_mut().state.clear_inputs();
         }
 
-        /// A mono voice's next samples, which the mouth follows.
+        /// A mono voice's next samples, which the mouth follows, its shapes
+        /// read by `"fitted"` (the default) or `"formants"`; any other reader
+        /// is ignored.
         #[wasm_bindgen(js_name = pushVoice)]
-        pub fn push_voice(&self, samples: &[f32], sample_rate: f32) {
+        pub fn push_voice(&self, samples: &[f32], sample_rate: f32, reader: Option<String>) {
+            let reader = match reader.as_deref() {
+                None => ShapeReader::default(),
+                Some("fitted") => ShapeReader::Fitted,
+                Some("formants") => ShapeReader::Formants,
+                Some(_) => return,
+            };
             self.inner
                 .borrow_mut()
                 .state
-                .push_voice(samples, sample_rate);
+                .push_voice(samples, sample_rate, reader);
         }
 
         /// As JSON `{ level, visemes }`; `undefined` with no voice.

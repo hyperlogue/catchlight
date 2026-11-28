@@ -10,7 +10,7 @@ use catchlight_core::{
 };
 use catchlight_editor_wasm::{Playing, ReplicaState};
 use catchlight_extension_animations::{Animations, Clip, Keyframe, Lane, LaneTarget};
-use catchlight_extension_expressions::{Expression, Expressions, Setting};
+use catchlight_extension_expressions::{Expression, Expressions, Setting, ShapeReader};
 use catchlight_extension_humanoid::{ControlMapping, Humanoid};
 
 const DT_MS: f64 = 1000.0 / 60.0;
@@ -306,7 +306,7 @@ fn hum(frame: usize) -> Vec<f32> {
 /// Hears `frames` frames of the hum from `from`, framing each.
 fn hear(replica: &mut ReplicaState, from: usize, frames: usize) {
     for frame in from..from + frames {
-        replica.push_voice(&hum(frame), 48_000.0);
+        replica.push_voice(&hum(frame), 48_000.0, ShapeReader::Fitted);
         assert!(
             replica.frame(frame as f64 * DT_MS),
             "a voice keeps it moving"
@@ -346,14 +346,24 @@ fn a_voice_raises_a_lower_live_viseme_and_leaves_a_higher_one() {
 }
 
 #[test]
-fn a_voice_at_a_new_rate_starts_afresh_and_a_bad_rate_is_ignored() {
+fn a_voice_at_a_new_rate_or_reader_starts_afresh_and_a_bad_rate_is_ignored() {
     let mut replica = replica_of(&rig());
+    let fresh =
+        |replica: &ReplicaState| replica.voice().unwrap().visemes.values().all(|&w| w == 0.0);
     hear(&mut replica, 0, 30);
-    replica.push_voice(&hum(30), f32::NAN);
-    replica.push_voice(&hum(30), 0.0);
+    replica.push_voice(&hum(30), f32::NAN, ShapeReader::Fitted);
+    replica.push_voice(&hum(30), 0.0, ShapeReader::Fitted);
     assert!(replica.voice().unwrap().visemes["uw"] > 0.9);
-    replica.push_voice(&hum(30), 24_000.0);
-    assert!(replica.voice().unwrap().visemes.values().all(|&w| w == 0.0));
+    replica.push_voice(&hum(30), 24_000.0, ShapeReader::Fitted);
+    assert!(fresh(&replica));
+
+    hear(&mut replica, 0, 30);
+    replica.push_voice(&hum(30), 48_000.0, ShapeReader::Formants);
+    assert!(fresh(&replica));
+    for frame in 31..60 {
+        replica.push_voice(&hum(frame), 48_000.0, ShapeReader::Formants);
+    }
+    assert!(replica.voice().unwrap().visemes["uw"] > 0.9);
 }
 
 #[test]

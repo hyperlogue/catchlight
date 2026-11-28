@@ -4,10 +4,15 @@
  * last, from which its replica reads the mouth.
  */
 
-import type { Session, Voice } from "./session.js";
+import type { Session, ShapeReader, Voice } from "./session.js";
 
 /** A microphone or call stream, or an `<audio>` or `<video>` element. */
 export type VoiceSource = MediaStream | HTMLMediaElement;
+
+export interface LipSyncOptions {
+  /** How the mouth's shapes are read; the session's default when unset. */
+  reader?: ShapeReader;
+}
 
 export interface LipSync {
   /** What the voice gives the mouth now; `undefined` once stopped. */
@@ -50,7 +55,11 @@ function isElement(source: VoiceSource): source is HTMLMediaElement {
  * which asks for permission. An element keeps playing through Web Audio after
  * `stop`.
  */
-export async function startLipSync(session: Session, source?: VoiceSource): Promise<LipSync> {
+export async function startLipSync(
+  session: Session,
+  source?: VoiceSource,
+  { reader }: LipSyncOptions = {},
+): Promise<LipSync> {
   let context: AudioContext;
   let tap: AudioNode;
   let opened: MediaStream | undefined;
@@ -104,7 +113,7 @@ export async function startLipSync(session: Session, source?: VoiceSource): Prom
     heard = now;
     if (fresh > 0) {
       analyser.getFloatTimeDomainData(recent);
-      session.pushVoice(recent.subarray(REACH - fresh), context.sampleRate);
+      session.pushVoice(recent.subarray(REACH - fresh), context.sampleRate, reader);
     }
     frame = requestAnimationFrame(listen);
   };

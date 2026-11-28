@@ -88,6 +88,13 @@ export interface LiveInputs {
   visemes: Record<string, number>;
 }
 
+/**
+ * How a voice's mouth shapes are read: `"fitted"`, the default, by a small
+ * network fitted to synthesized speech; `"formants"` by rules on the vowel's
+ * formants, with no fitted data.
+ */
+export type ShapeReader = "fitted" | "formants";
+
 /** What the voice a tab hears gives the mouth. */
 export interface Voice {
   /** How loud it is, 0..1, against the room and the speaker. */
@@ -455,12 +462,13 @@ export class Session {
 
   /**
    * Hears a mono voice's next `samples` at `sampleRate` Hz, in order and
-   * without gaps. The mouth follows it, its visemes raised over the live ones,
-   * until `clearVoice`. Never one of `inputs()`; authors nothing.
+   * without gaps, its shapes read by `reader`. The mouth follows it, its
+   * visemes raised over the live ones, until `clearVoice`. A new rate or
+   * reader starts it afresh. Never one of `inputs()`; authors nothing.
    */
-  pushVoice(samples: Float32Array, sampleRate: number): void {
+  pushVoice(samples: Float32Array, sampleRate: number, reader?: ShapeReader): void {
     if (this.#closed) return;
-    this.replica.pushVoice(samples, sampleRate);
+    this.replica.pushVoice(samples, sampleRate, reader);
     this.invalidate();
   }
 

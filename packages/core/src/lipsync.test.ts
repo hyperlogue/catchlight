@@ -137,9 +137,9 @@ function open(): { replica: FakeReplica; session: Session; pushed: number[] } {
   const replica = new FakeReplica();
   const pushed: number[] = [];
   const push = replica.pushVoice.bind(replica);
-  replica.pushVoice = (samples, sampleRate) => {
+  replica.pushVoice = (samples, sampleRate, reader) => {
     pushed.push(...samples);
-    push(samples, sampleRate);
+    push(samples, sampleRate, reader);
   };
   return { replica, session: new Session(new ScriptedBackend(), 1, replica), pushed };
 }
@@ -193,6 +193,14 @@ describe("lip sync", () => {
     expect(frames.size).toBe(0);
     expect(only(FakeContext.made).closed).toBe(true);
     expect(source.stopped).toEqual([false, false]);
+  });
+
+  test("the chosen reader reads every push", async () => {
+    const { replica, session } = open();
+    await startLipSync(session, stream(), { reader: "formants" });
+    only(FakeContext.made).currentTime += 0.01;
+    runFrame();
+    expect(replica.heard).toEqual({ sampleRate: 48000, samples: 480, reader: "formants" });
   });
 
   test("with no source it opens the microphone and closes it on stop", async () => {

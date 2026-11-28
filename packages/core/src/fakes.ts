@@ -36,7 +36,7 @@ import type {
 } from "./backend.js";
 import { FeedQueue, ProtocolError } from "./backend.js";
 import type { FetchInit, HttpResponse, SocketLike } from "./connected.js";
-import type { Playing, LiveInputs } from "./session.js";
+import type { Playing, LiveInputs, ShapeReader } from "./session.js";
 import type {
   Needs,
   WasmEditor,
@@ -1200,14 +1200,15 @@ export class FakeReplica implements WasmReplica {
     return JSON.stringify(this.live);
   }
 
-  /** Samples heard since the voice started, and their rate. */
-  heard: { sampleRate: number; samples: number } | undefined;
+  /** Samples heard since the voice started, their rate and reader. */
+  heard: { sampleRate: number; samples: number; reader?: ShapeReader | undefined } | undefined;
   /** What `voice()` reports while there is a voice. */
   speaking = { level: 0, visemes: {} as Record<string, number> };
 
-  pushVoice(samples: Float32Array, sampleRate: number): void {
-    const before = this.heard?.sampleRate === sampleRate ? this.heard.samples : 0;
-    this.heard = { sampleRate, samples: before + samples.length };
+  pushVoice(samples: Float32Array, sampleRate: number, reader?: ShapeReader): void {
+    const same = this.heard?.sampleRate === sampleRate && this.heard.reader === reader;
+    const before = same ? (this.heard?.samples ?? 0) : 0;
+    this.heard = { sampleRate, samples: before + samples.length, reader };
   }
 
   voice(): string | undefined {
