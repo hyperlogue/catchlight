@@ -18,6 +18,7 @@ members = [
     "crates/visual-tests",
     "crates/xtask",
     "crates/catchlight-bevy",
+    "crates/catchlight-tracking",
 ]
 
 [workspace.package]

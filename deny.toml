@@ -54,6 +54,9 @@ allow = [
     # the font files; neither reaches the surrounding code.
     "OFL-1.1",
     "Ubuntu-font-1.0",
+    # webpki-roots: the certificate roots `ort-sys`'s build script trusts
+    # while fetching ONNX Runtime. Data, and only in the build.
+    "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.8
 

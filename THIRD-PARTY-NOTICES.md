@@ -9,6 +9,10 @@ tracks their behaviour; only `catchlight-importer` reads their formats. This
 file retains their notices — as their licences ask where they reach, and as
 credit everywhere else.
 
+Face tracking is a separate case: `catchlight-tracking` runs Google's
+MediaPipe face landmarker, models and method both, as listed under
+[MediaPipe](#mediapipe--apache-license-20).
+
 ## Where the derivation shows
 
 - `catchlight-core`'s `weld.rs` — welding derives from nijilive's.
@@ -189,3 +193,20 @@ No LivLiv character assets are distributed with Catchlight. Official samples
 used locally for testing retain their own attribution, non-commercial-use,
 watermark and redistribution conditions. Conversion does not grant additional
 rights to a model or its textures.
+
+## MediaPipe — Apache License 2.0
+
+`crates/catchlight-tracking/models/` holds the three models of
+[MediaPipe](https://github.com/google-ai-edge/mediapipe)'s face landmarker
+(`face_landmarker.task`, float16, version 1), converted from TensorFlow Lite
+to ONNX with `tf2onnx` and otherwise unmodified. They remain licensed under
+Apache-2.0; see [LICENSE-APACHE].
+
+The rest of that crate follows MediaPipe's face landmarker and face geometry
+graphs: how frames are cropped for the models and their outputs read back,
+the landmark smoothing, and the head-pose fit in `pose.rs`, whose canonical
+face in `canonical.rs` is taken from MediaPipe's
+`geometry_pipeline_metadata_landmarks`. Those derived portions remain
+Apache-2.0.
+
+> Copyright 2023 The MediaPipe Authors.
