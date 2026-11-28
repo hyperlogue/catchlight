@@ -241,12 +241,17 @@ impl Editor {
         register_official_extensions()?;
         let session = self.alloc_id();
         let title = name.unwrap_or_else(|| format!("untitled-{}", session.0));
+        let warnings = model
+            .migration_warnings()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         let mut opened = Session::new(session, model, title, file);
         kept(&mut opened);
         self.insert_session(session, opened)?;
         let body = match source {
             Some(source) => ResponseBody::SessionFork { session, source },
-            None => ResponseBody::Session { session },
+            None => ResponseBody::Session { session, warnings },
         };
         Ok(Captured::at(body, 0))
     }
@@ -292,7 +297,10 @@ impl Editor {
         self.edit_session_captured(session, |destination| {
             destination.check_revision(Some(if_rev))?;
             destination.model.install(&incoming)?;
-            Ok(ResponseBody::Session { session })
+            Ok(ResponseBody::Session {
+                session,
+                warnings: Vec::new(),
+            })
         })
     }
 

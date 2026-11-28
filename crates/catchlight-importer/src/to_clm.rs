@@ -185,6 +185,7 @@ pub fn from_inx_model(model: &InxModel) -> Result<ClmFile, ImportError> {
         textures,
         extensions: Vec::new(),
         unknown_sections: Vec::new(),
+        migration_warnings: Vec::new(),
     };
     let clips = convert_animations(obj.get("animations"), &refs);
     if !clips.is_empty() {

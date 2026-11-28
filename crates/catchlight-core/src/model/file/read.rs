@@ -135,6 +135,9 @@ impl Model {
         let extensions = CheckedExtensions::new(&file.doc, file.extensions.as_slice())?;
         let mut model = Self::assemble(&file.doc, textures, &extensions, shape)?;
         model.unknown_sections.clone_from(&file.unknown_sections);
+        model
+            .migration_warnings
+            .clone_from(&file.migration_warnings);
         Ok(model)
     }
 
@@ -153,6 +156,7 @@ impl Model {
         });
         let mut model = Self::assemble(&file.doc, textures, &file.extensions, shape)?;
         model.unknown_sections = file.unknown_sections;
+        model.migration_warnings = file.migration_warnings;
         Ok(model)
     }
 
@@ -512,6 +516,7 @@ impl Model {
             extensions,
             // Set by whoever read a whole file; a structure push keeps them.
             unknown_sections: Vec::new(),
+            migration_warnings: Vec::new(),
             binding_index: OnceLock::new(),
             bake: Default::default(),
         };

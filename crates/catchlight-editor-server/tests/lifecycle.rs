@@ -76,7 +76,7 @@ fn create(
     let (rev, body) = ok(reply);
     assert_eq!(rev, 0);
     match body {
-        ResponseBody::Session { session } => session,
+        ResponseBody::Session { session, .. } => session,
         other => panic!("unexpected creation: {other:?}"),
     }
 }
@@ -596,7 +596,7 @@ fn store_open_and_fork_share_initialization_but_only_open_keeps_a_save_path() {
     ));
     assert_eq!(rev, 0);
     let session = match body {
-        ResponseBody::Session { session } => session,
+        ResponseBody::Session { session, .. } => session,
         other => panic!("unexpected open: {other:?}"),
     };
     assert!(!dirty(&editor, session));

@@ -3,6 +3,7 @@ import "./test/setup.js";
 
 import { describe, expect, test } from "bun:test";
 import { Editor, InTabBackend, MemoryStorage } from "@catchlight/core";
+import { Icon } from "@catchlight/react";
 import { fakeWasm } from "@catchlight/core/fakes";
 import type {
   FakeEditor,
@@ -322,6 +323,42 @@ describe("the assembled editor", () => {
     await unmount();
     editor.close();
     download.restore();
+    stop();
+  });
+
+  test("a model read from an older format says what changed as it opens, until dismissed", async () => {
+    const stop = stubObservers();
+    const { editor, wasm } = await fakeStack();
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    const warningIcon = await mount(<Icon name="warning" />);
+    await settle();
+
+    wasm.migrated.push("Removed spine \"Hair\" (hair).", "Removed spine \"Tail\" (tail).");
+    // Every timer started while it opens fires at once, so one that cleared
+    // the notice would already have.
+    const realTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = ((handler: () => void) => realTimeout(handler, 0)) as typeof setTimeout;
+    try {
+      await run(() => button(view, "[data-catchlight-new]").click());
+      await settle();
+      await run(() => new Promise((resolve) => realTimeout(resolve, 20)));
+      await settle();
+    } finally {
+      globalThis.setTimeout = realTimeout;
+    }
+
+    expect(text(view, "[data-catchlight-notice]")).toBe(
+      "Removed spine \"Hair\" (hair). (1 more in the Model tab.)",
+    );
+    expect(view.querySelector("[data-catchlight-toast] svg")?.outerHTML).toBe(
+      warningIcon.container.innerHTML,
+    );
+    await run(() => button(view, "[data-catchlight-toast] button").click());
+    expect(view.querySelector("[data-catchlight-notice]")).toBeNull();
+
+    await warningIcon.unmount();
+    await unmount();
+    editor.close();
     stop();
   });
 

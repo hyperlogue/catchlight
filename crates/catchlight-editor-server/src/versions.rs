@@ -603,7 +603,13 @@ impl Editor {
             Command::VersionOpen { session, version } => {
                 let viewing = VersionViewing { session, version };
                 if let Some(open) = self.viewing_session(viewing) {
-                    return Ok(Captured::at(ResponseBody::Session { session: open }, 0));
+                    return Ok(Captured::at(
+                        ResponseBody::Session {
+                            session: open,
+                            warnings: Vec::new(),
+                        },
+                        0,
+                    ));
                 }
                 let (_, bytes, title) = self.versions_of(session, version)?.value;
                 let model = Model::from_clm_bytes(&bytes)?;
@@ -657,7 +663,7 @@ mod tests {
                 next: 0,
             };
             f.session = match f.ok(command) {
-                ResponseBody::Session { session } => session,
+                ResponseBody::Session { session, .. } => session,
                 other => panic!("{other:?}"),
             };
             f
@@ -994,7 +1000,7 @@ mod tests {
             session: live,
             version: 1,
         }) {
-            ResponseBody::Session { session } => session,
+            ResponseBody::Session { session, .. } => session,
             other => panic!("{other:?}"),
         };
         assert_ne!(opened, live);
@@ -1002,7 +1008,7 @@ mod tests {
             session: live,
             version: 1,
         }) {
-            ResponseBody::Session { session } => assert_eq!(session, opened, "opened once"),
+            ResponseBody::Session { session, .. } => assert_eq!(session, opened, "opened once"),
             other => panic!("{other:?}"),
         }
         let sessions = match f.ok(Command::SessionList) {

@@ -120,7 +120,7 @@ fn create_json(ed: &Editor, sent: &AsJson) -> Reply {
 fn session(reply: Reply) -> SessionId {
     match reply {
         Reply::Ok {
-            body: ResponseBody::Session { session },
+            body: ResponseBody::Session { session, .. },
             ..
         } => session,
         other => panic!("expected a session, got {other:?}"),

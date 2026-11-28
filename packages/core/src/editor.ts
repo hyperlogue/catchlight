@@ -232,8 +232,10 @@ export class Editor {
   }
 
   async #adopt(reply: OkReply): Promise<Session> {
-    const id = expectResult(reply.body, "session").session;
-    return this.#sessions.get(id) ?? this.#adoptId(id, reply.rev ?? 0);
+    const { session: id, warnings } = expectResult(reply.body, "session");
+    const session = await (this.#sessions.get(id) ?? this.#adoptId(id, reply.rev ?? 0));
+    if (warnings?.length) session.openWarnings = warnings;
+    return session;
   }
 
   async #adoptId(id: SessionId, rev: number): Promise<Session> {

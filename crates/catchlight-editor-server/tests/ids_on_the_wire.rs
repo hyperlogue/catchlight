@@ -39,7 +39,7 @@ fn param_of(b: ResponseBody) -> ParamId {
 
 fn session_of(b: ResponseBody) -> catchlight_editor_protocol::SessionId {
     match b {
-        ResponseBody::Session { session } => session,
+        ResponseBody::Session { session, .. } => session,
         other => panic!("expected a session, got {other:?}"),
     }
 }

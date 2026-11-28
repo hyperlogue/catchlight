@@ -74,7 +74,7 @@ fn check_in_a_session(model: &Model) -> Vec<ExtensionWarningInfo> {
         .0
     {
         Reply::Ok {
-            body: ResponseBody::Session { session },
+            body: ResponseBody::Session { session, .. },
             ..
         } => session,
         other => panic!("session_new: {other:?}"),

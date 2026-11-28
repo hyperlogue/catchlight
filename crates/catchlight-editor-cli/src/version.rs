@@ -169,7 +169,7 @@ fn describe(action: &VersionCmd, body: &ResponseBody, rev: Option<u64>) -> Strin
                 version.sha256
             );
         }
-        (VersionCmd::Open { version }, ResponseBody::Session { session }) => {
+        (VersionCmd::Open { version }, ResponseBody::Session { session, .. }) => {
             let _ = writeln!(
                 out,
                 "session {} shows version {version}, read-only; pass --session {} to read or preview it",

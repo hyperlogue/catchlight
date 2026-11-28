@@ -46,6 +46,7 @@ pub fn generate(name: &str) -> Result<PathBuf> {
         textures,
         extensions: Vec::new(),
         unknown_sections: Vec::new(),
+        migration_warnings: Vec::new(),
     })
     .context("reading the built fixture")?
     .to_clm_bytes()

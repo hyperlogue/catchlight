@@ -6,8 +6,8 @@ use std::process::ExitCode;
 
 use catchlight_cli::render::execute::Cancellation;
 use catchlight_cli::{
-    EXIT_DIFFERS, EXIT_ERROR, Error, diff, expression, extension, fragment, humanoid, patch, poses,
-    print_json, render, storage, texture,
+    EXIT_DIFFERS, EXIT_ERROR, Error, diff, expression, extension, fragment, humanoid, migrate,
+    patch, poses, print_json, render, storage, texture,
 };
 use catchlight_core::formats::clm::TextureAlpha;
 use catchlight_extension_animations::Animations;
@@ -97,6 +97,17 @@ enum Cmd {
         /// The alpha convention of the new bytes. Defaults to the slot's.
         #[arg(long, value_enum)]
         alpha: Option<AlphaArg>,
+        /// Write here instead of over the input.
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Rewrite a model saved in an older format at the current one.
+    ///
+    /// Prints as warnings what the older format held that this one does not.
+    /// A file already at the current format is left as it is.
+    Migrate {
+        /// The .clm to migrate.
+        file: PathBuf,
         /// Write here instead of over the input.
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -579,6 +590,10 @@ fn run(stdout: &mut dyn Write) -> Result<u8, Error> {
                 out.as_deref(),
             )?;
             say!(stdout, "{replaced}");
+        }
+        Cmd::Migrate { file, out } => {
+            let migrated = migrate::run(&file, out.as_deref())?;
+            say!(stdout, "{}: {migrated}", file.display());
         }
         Cmd::Extract { file, ids, out } => {
             let extracted = fragment::extract(&file, &ids, &out)?;

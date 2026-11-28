@@ -25,7 +25,7 @@ fn editor_import_export_keeps_paired_width_bindings() {
         attachments,
     );
     let Reply::Ok {
-        body: ResponseBody::Session { session },
+        body: ResponseBody::Session { session, .. },
         ..
     } = reply
     else {

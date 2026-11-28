@@ -13,6 +13,7 @@ pub mod extension;
 pub mod file;
 pub mod fragment;
 pub mod humanoid;
+pub mod migrate;
 pub mod patch;
 pub mod poses;
 pub mod render;

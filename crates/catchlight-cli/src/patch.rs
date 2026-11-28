@@ -89,6 +89,7 @@ pub fn patch(
         textures,
         extensions: _,
         unknown_sections: _,
+        migration_warnings: _,
     } = clm;
 
     let (before, after) = match kind {

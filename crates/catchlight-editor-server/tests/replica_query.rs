@@ -58,7 +58,7 @@ impl Fixture {
                 name: Some("replica".into()),
             },
         })) {
-            ResponseBody::Session { session } => session,
+            ResponseBody::Session { session, .. } => session,
             other => panic!("expected Session, got {other:?}"),
         };
         let fixture = Self {

@@ -199,7 +199,7 @@ fn req(id: u64, command: Command) -> Request {
 
 fn session_of(b: ResponseBody) -> SessionId {
     match b {
-        ResponseBody::Session { session } => session,
+        ResponseBody::Session { session, .. } => session,
         other => panic!("expected session, got {other:?}"),
     }
 }

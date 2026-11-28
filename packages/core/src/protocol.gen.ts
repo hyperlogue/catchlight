@@ -1787,6 +1787,11 @@ export type ResponseBody =
   | {
     "result": "session",
     session: SessionId,
+    /**
+     * What reading an older file changed to open it, worded for the
+     * user. Absent when nothing changed.
+     */
+    warnings?: Array<string>,
   }
   | {
     "result": "session_fork",

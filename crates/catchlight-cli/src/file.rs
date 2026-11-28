@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use catchlight_core::formats::clm::{self, ClmError, ClmFile, ClmStructure};
+use catchlight_core::formats::clm::{self, ClmError, ClmFile, ClmStructure, MigrationWarning};
 use catchlight_core::formats::container::ContainerError;
 use catchlight_core::model::Shape;
 use catchlight_core::{LoadError, Model, ModelError, ModelFormat, ReadOptions};
@@ -15,7 +15,17 @@ pub fn load_model(path: &Path) -> Result<Model, Error> {
     let format = ModelFormat::from_path(path).ok_or_else(|| Error::NotAClm {
         path: path.to_path_buf(),
     })?;
-    catchlight_core::load_model(&bytes, format).map_err(|source| not_a_model(path, &bytes, source))
+    let model = catchlight_core::load_model(&bytes, format)
+        .map_err(|source| not_a_model(path, &bytes, source))?;
+    warn_migrated(path, model.migration_warnings());
+    Ok(model)
+}
+
+/// To stderr, so a command's own output stays parseable.
+pub fn warn_migrated(path: &Path, warnings: &[MigrationWarning]) {
+    for warning in warnings {
+        eprintln!("warning: {}: {warning}", path.display());
+    }
 }
 
 /// A checkout without `git lfs pull` leaves pointer text in place of the file,
@@ -70,7 +80,14 @@ pub fn shape_of(doc: &ClmStructure) -> Option<Shape> {
 
 pub fn read(path: &Path) -> Result<ClmFile, Error> {
     let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
-    clm::decode(&bytes).map_err(|source| not_a_clm(path, &bytes, source))
+    decode(&bytes, path)
+}
+
+/// Warns of what migrating an older file changed.
+pub fn decode(bytes: &[u8], path: &Path) -> Result<ClmFile, Error> {
+    let file = clm::decode(bytes).map_err(|source| not_a_clm(path, bytes, source))?;
+    warn_migrated(path, &file.migration_warnings);
+    Ok(file)
 }
 
 pub fn encode(file: &ClmFile, path: &Path) -> Result<Vec<u8>, Error> {

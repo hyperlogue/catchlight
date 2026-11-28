@@ -102,7 +102,7 @@ fn open(editor: &Editor) -> SessionId {
     match reply {
         Reply::Ok {
             rev: Some(0),
-            body: ResponseBody::Session { session },
+            body: ResponseBody::Session { session, .. },
             ..
         } => session,
         other => panic!("{other:?}"),

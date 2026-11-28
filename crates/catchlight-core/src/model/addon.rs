@@ -707,6 +707,7 @@ impl Model {
                 .collect(),
             extensions: Extensions::default(),
             unknown_sections: Vec::new(),
+            migration_warnings: Vec::new(),
             binding_index: OnceLock::new(),
             bake: Default::default(),
         }

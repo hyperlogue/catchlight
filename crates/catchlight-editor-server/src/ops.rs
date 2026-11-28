@@ -320,6 +320,7 @@ pub fn clm_file_from_json(
         // the file is read. Set such an extension after the import.
         extensions: Vec::new(),
         unknown_sections: Vec::new(),
+        migration_warnings: Vec::new(),
     })
 }
 

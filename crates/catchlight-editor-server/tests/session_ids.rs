@@ -31,7 +31,7 @@ fn new_session(ed: &Editor, id: u64) -> SessionId {
             name: None,
         },
     ) {
-        ResponseBody::Session { session } => session,
+        ResponseBody::Session { session, .. } => session,
         other => panic!("{other:?}"),
     }
 }

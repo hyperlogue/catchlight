@@ -18,6 +18,8 @@ use crate::extension::IdRef;
 use crate::id::{ExtensionKey, NodeId, ParamId, SlotId, TexId};
 use crate::interpolate::InterpolateMode;
 
+mod v5;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextureAlpha {
     PremultipliedSrgb,
@@ -126,7 +128,7 @@ pub struct ClmCell<T> {
 }
 
 pub const MAGIC: [u8; 8] = *b"NYANPASU";
-pub const FORMAT_VERSION: u16 = 5;
+pub const FORMAT_VERSION: u16 = 6;
 
 const SECTION_STRUCTURE: u32 = 0;
 const SECTION_TEXTURES: u32 = 1;
@@ -189,6 +191,24 @@ pub struct ClmFile {
     /// Payloads behind the byte markers in `doc.extensions`, in key order.
     pub extensions: Vec<ClmExtensionBlob>,
     pub unknown_sections: Vec<ClmUnknownSection>,
+    /// What reading an older format changed; empty for a current file and
+    /// never written.
+    pub migration_warnings: Vec<MigrationWarning>,
+}
+
+/// One change made to bring an older file to the current format, worded for
+/// the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationWarning {
+    /// The node the change was about, which may no longer exist.
+    pub node: NodeId,
+    pub message: String,
+}
+
+impl std::fmt::Display for MigrationWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
 }
 
 impl ClmFile {
@@ -539,6 +559,7 @@ pub(crate) struct ClmFileRef<'a> {
     pub textures: Vec<ClmTextureSpan<'a>>,
     pub extensions: CheckedExtensions<Vec<ClmExtensionBlob>>,
     pub unknown_sections: Vec<ClmUnknownSection>,
+    pub migration_warnings: Vec<MigrationWarning>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -837,7 +858,7 @@ pub fn decode_structure_with_budget(
         crate::load_budget::LoadResource::EncodedBytes,
         bytes.len() as u64,
     )?;
-    let file = read_container(bytes)?;
+    let file = read_current_container(bytes)?;
     if file.section(SECTION_TEXTURES).is_some() {
         return Err(ClmError::NotAStructure);
     }
@@ -845,7 +866,7 @@ pub fn decode_structure_with_budget(
     if file.section(SECTION_EXTENSIONS).is_some() {
         return Err(ClmError::NotAStructure);
     }
-    let doc = decode_structure_section(&file, budget)?;
+    let (doc, _) = decode_structure_section(&file, budget)?;
     let textures = decode_texture_manifest(&file, budget)?;
     Ok(ClmStructureFile { doc, textures })
 }
@@ -855,7 +876,7 @@ pub fn structure_texture_ids(
     bytes: &[u8],
     budget: &mut crate::load_budget::LoadBudget,
 ) -> Result<Vec<ClmTextureRef>, ClmError> {
-    decode_texture_manifest(&read_container(bytes)?, budget)
+    decode_texture_manifest(&read_current_container(bytes)?, budget)
 }
 
 /// The manifest is charged as structure bytes before it is decoded, since
@@ -898,6 +919,7 @@ pub fn decode_with_budget(
             .collect(),
         extensions: file.extensions.into_inner(),
         unknown_sections: file.unknown_sections,
+        migration_warnings: file.migration_warnings,
     })
 }
 
@@ -913,7 +935,10 @@ pub(crate) fn decode_borrowed<'a>(
     if file.section(SECTION_TEXTURE_MANIFEST).is_some() {
         return Err(ClmError::StructureOnly);
     }
-    let doc = decode_structure_section(&file, budget)?;
+    let (doc, migration_warnings) = decode_structure_section(&file, budget)?;
+    for warning in &migration_warnings {
+        tracing::warn!("{warning}");
+    }
     let textures = match file.section(SECTION_TEXTURES) {
         Some(b) => decode_textures(b)?,
         None => Vec::new(),
@@ -938,6 +963,7 @@ pub(crate) fn decode_borrowed<'a>(
         textures,
         extensions,
         unknown_sections,
+        migration_warnings,
     })
 }
 
@@ -1043,7 +1069,7 @@ fn texture_spans(section: &[u8]) -> Option<Vec<ClmTextureSpan<'_>>> {
 fn decode_structure_section(
     file: &container::Container<'_>,
     budget: &mut crate::load_budget::LoadBudget,
-) -> Result<ClmStructure, ClmError> {
+) -> Result<(ClmStructure, Vec<MigrationWarning>), ClmError> {
     let structure = file
         .section(SECTION_STRUCTURE)
         .ok_or(ClmError::MissingSection("Structure"))?;
@@ -1051,12 +1077,26 @@ fn decode_structure_section(
         crate::load_budget::LoadResource::StructureBytes,
         structure.len() as u64,
     )?;
-    cbor_from_slice(structure)
+    if file.version == v5::VERSION {
+        return v5::structure(structure);
+    }
+    Ok((cbor_from_slice(structure)?, Vec::new()))
 }
 
+/// A structure-only container is never stored, so only the current format
+/// is read.
+fn read_current_container(bytes: &[u8]) -> Result<container::Container<'_>, ClmError> {
+    let file = read_container(bytes)?;
+    if file.version != FORMAT_VERSION {
+        return Err(ClmError::UnsupportedVersion(file.version));
+    }
+    Ok(file)
+}
+
+/// Reads the current format and the one before it.
 fn read_container(bytes: &[u8]) -> Result<container::Container<'_>, ClmError> {
     let file = container::read(bytes, &MAGIC)?;
-    if file.version != FORMAT_VERSION {
+    if file.version != FORMAT_VERSION && file.version != v5::VERSION {
         return Err(ClmError::UnsupportedVersion(file.version));
     }
     let mut known = Vec::with_capacity(4);
@@ -1403,11 +1443,13 @@ mod tests {
     }
 
     /// All containers share a magic. Check the version before decoding sections.
+    /// Format 5 is migrated on read; see `tests/migrate_v5.rs`.
     #[test]
     fn an_older_or_newer_version_is_refused_not_silently_misread() {
         let (doc, textures) = sample();
         let bytes = encode(&doc, &textures, &[]).unwrap();
-        for version in (0..FORMAT_VERSION).chain([FORMAT_VERSION + 1, u16::MAX]) {
+        let older = (0..FORMAT_VERSION).filter(|&v| v != v5::VERSION);
+        for version in older.chain([FORMAT_VERSION + 1, u16::MAX]) {
             let mut bytes = bytes.clone();
             bytes[8..10].copy_from_slice(&version.to_le_bytes());
             match decode(&bytes) {

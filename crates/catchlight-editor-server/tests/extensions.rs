@@ -60,7 +60,7 @@ impl Fixture {
             },
             Attachments::none(),
         ) {
-            (ResponseBody::Session { session }, _) => session,
+            (ResponseBody::Session { session, .. }, _) => session,
             (other, _) => panic!("expected Session, got {other:?}"),
         };
         f

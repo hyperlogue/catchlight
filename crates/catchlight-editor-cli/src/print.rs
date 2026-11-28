@@ -48,7 +48,12 @@ pub fn print_body(body: &ResponseBody) {
         }
         ResponseBody::ExtensionWarnings { warnings } => official::print_warnings(warnings),
         ResponseBody::Empty => println!("ok"),
-        ResponseBody::Session { session } => println!("session {}", session.0),
+        ResponseBody::Session { session, warnings } => {
+            for warning in warnings {
+                eprintln!("warning: {warning}");
+            }
+            println!("session {}", session.0);
+        }
         ResponseBody::Sessions { sessions, .. } => {
             if sessions.is_empty() {
                 println!("(no open sessions)");

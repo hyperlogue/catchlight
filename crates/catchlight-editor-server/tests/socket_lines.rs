@@ -141,7 +141,7 @@ fn new_session(fixture: &mut Fixture) -> SessionId {
         source: None,
         name: None,
     })) {
-        ResponseBody::Session { session } => session,
+        ResponseBody::Session { session, .. } => session,
         other => panic!("expected Session, got {other:?}"),
     }
 }

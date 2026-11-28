@@ -138,6 +138,17 @@ describe("opening models", () => {
     expect(await storage.list()).toEqual([]);
   });
 
+  test("a file in an older format opens with what reading it changed", async () => {
+    const { editor, wasm } = await inTab();
+    wasm.migrated.push("Removed spine \"Hair\" (hair).");
+
+    const old = await editor.openFile(new TextEncoder().encode("a model"), "old.clm");
+    const current = await editor.openFile(new TextEncoder().encode("a model"), "new.clm");
+
+    expect(old.openWarnings).toEqual(["Removed spine \"Hair\" (hair)."]);
+    expect(current.openWarnings).toEqual([]);
+  });
+
   test("importing reads the manifest here and attaches every texture it names", async () => {
     const { editor, storage, wasm } = await inTab();
     const manifest = new TextEncoder().encode(

@@ -44,5 +44,9 @@ ctrlc = { workspace = true, features = ["termination"] }
 # The default socket directory must belong to this user.
 rustix = { workspace = true, features = ["process"] }
 
+[dev-dependencies]
+# Builds a format-5 file to open.
+ciborium.workspace = true
+
 [lints]
 workspace = true

@@ -155,6 +155,7 @@ fn a_reserved_key_is_refused_to_an_author_and_accepted_from_a_file() {
         textures: Vec::new(),
         extensions: Vec::new(),
         unknown_sections: Vec::new(),
+        migration_warnings: Vec::new(),
     })
     .expect("a reserved key loads");
     assert!(read.extensions().contains_key(&reserved));

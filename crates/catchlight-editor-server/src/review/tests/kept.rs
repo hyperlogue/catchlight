@@ -127,7 +127,7 @@ impl Fixture {
             },
         }) {
             Reply::Ok {
-                body: ResponseBody::Session { session },
+                body: ResponseBody::Session { session, .. },
                 ..
             } => session,
             other => panic!("{other:?}"),
@@ -143,7 +143,7 @@ impl Fixture {
             command: Command::SessionOpen { path: key.into() },
         }) {
             Reply::Ok {
-                body: ResponseBody::Session { session },
+                body: ResponseBody::Session { session, .. },
                 ..
             } => session,
             other => panic!("{other:?}"),
@@ -469,7 +469,7 @@ fn an_editor_without_a_review_store_says_reviews_last_for_the_session() {
         },
     }) {
         Reply::Ok {
-            body: ResponseBody::Session { session },
+            body: ResponseBody::Session { session, .. },
             ..
         } => session,
         other => panic!("{other:?}"),
@@ -501,7 +501,7 @@ fn the_sidecar_is_a_directory_beside_the_model() {
         },
     }) {
         Reply::Ok {
-            body: ResponseBody::Session { session },
+            body: ResponseBody::Session { session, .. },
             ..
         } => session,
         other => panic!("{other:?}"),
@@ -527,7 +527,7 @@ fn the_sidecar_is_a_directory_beside_the_model() {
         },
     }) {
         Reply::Ok {
-            body: ResponseBody::Session { session },
+            body: ResponseBody::Session { session, .. },
             ..
         } => session,
         other => panic!("{other:?}"),
@@ -550,7 +550,7 @@ fn the_sidecar_is_a_directory_beside_the_model() {
         },
     }) {
         Reply::Ok {
-            body: ResponseBody::Session { session },
+            body: ResponseBody::Session { session, .. },
             ..
         } => session,
         other => panic!("{other:?}"),
@@ -587,7 +587,7 @@ fn the_user_store_keeps_one_directory_per_model_and_prunes_deleted_ones() {
             command: Command::SessionOpen { path: path.into() },
         }) {
             Reply::Ok {
-                body: ResponseBody::Session { session },
+                body: ResponseBody::Session { session, .. },
                 ..
             } => session,
             other => panic!("{other:?}"),
@@ -612,7 +612,7 @@ fn the_user_store_keeps_one_directory_per_model_and_prunes_deleted_ones() {
         },
     }) {
         Reply::Ok {
-            body: ResponseBody::Session { session },
+            body: ResponseBody::Session { session, .. },
             ..
         } => session,
         other => panic!("{other:?}"),

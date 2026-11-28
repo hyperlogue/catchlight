@@ -225,6 +225,10 @@ pub enum ResponseBody {
     Empty,
     Session {
         session: SessionId,
+        /// What reading an older file changed to open it, worded for the
+        /// user. Absent when nothing changed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
     },
     SessionFork {
         session: SessionId,
@@ -680,6 +684,7 @@ mod tests {
             rev: Some(4),
             body: ResponseBody::Session {
                 session: SessionId(3),
+                warnings: Vec::new(),
             },
         };
         let s = serde_json::to_string(&ok).unwrap();

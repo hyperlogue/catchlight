@@ -68,7 +68,7 @@ fn ok(reply: Reply) -> ResponseBody {
 
 fn session_of(reply: Reply) -> SessionId {
     match ok(reply) {
-        ResponseBody::Session { session } => session,
+        ResponseBody::Session { session, .. } => session,
         other => panic!("expected session, got {other:?}"),
     }
 }
@@ -126,7 +126,7 @@ fn new_session(ed: &Editor, id: u64) -> SessionId {
             name: None,
         },
     ))) {
-        ResponseBody::Session { session } => session,
+        ResponseBody::Session { session, .. } => session,
         other => panic!("expected Session, got {other:?}"),
     }
 }

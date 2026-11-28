@@ -81,7 +81,7 @@ fn new_session(editor: &Editor) -> SessionId {
             name: None,
         },
     ))) {
-        ResponseBody::Session { session } => *session,
+        ResponseBody::Session { session, .. } => *session,
         other => panic!("expected Session, got {other:?}"),
     }
 }
@@ -97,7 +97,7 @@ fn a_session_opens_from_a_store_with_no_filesystem() {
             path: "project/akari.clm".into(),
         },
     ))) {
-        ResponseBody::Session { session } => *session,
+        ResponseBody::Session { session, .. } => *session,
         other => panic!("expected Session, got {other:?}"),
     };
 

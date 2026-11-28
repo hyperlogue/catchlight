@@ -359,7 +359,8 @@ function WeldDialog({
 }
 
 export function ModelHealth({ session }: { session: Session }) {
-  const { warnings } = useModelQuery(session, { cmd: "model_check" }, "warnings");
+  const { warnings: checked } = useModelQuery(session, { cmd: "model_check" }, "warnings");
+  const warnings = [...session.openWarnings, ...checked];
   const tree = useTree(session);
   const count = flattenTree(tree).length;
   const params = useReplica(session, (s) => s.params());

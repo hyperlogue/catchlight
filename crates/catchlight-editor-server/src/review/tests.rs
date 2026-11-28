@@ -22,7 +22,7 @@ impl Fixture {
             },
         }) {
             Reply::Ok {
-                body: ResponseBody::Session { session },
+                body: ResponseBody::Session { session, .. },
                 ..
             } => session,
             other => panic!("{other:?}"),

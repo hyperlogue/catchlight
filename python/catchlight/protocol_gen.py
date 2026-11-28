@@ -4291,6 +4291,9 @@ class ResponseBodySession:
     TAG: ClassVar[str] = "session"
 
     session: SessionId
+    # What reading an older file changed to open it, worded for the
+    # user. Absent when nothing changed.
+    warnings: list[str] = field(default_factory=list)
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""

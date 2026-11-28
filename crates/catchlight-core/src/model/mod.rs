@@ -81,6 +81,9 @@ pub struct Model {
     extensions: Extensions,
     /// Unrecognised file sections, written back unchanged on save.
     unknown_sections: Vec<clm::ClmUnknownSection>,
+    /// What reading an older file changed. Not authored, so equality, the
+    /// writer and `check` ignore it.
+    migration_warnings: Vec<clm::MigrationWarning>,
     /// Derived; dropped by [`Model::bump`].
     binding_index: OnceLock<HashMap<BindingKey, usize>>,
     /// Derived; dropped by [`Model::bump`].
@@ -121,6 +124,7 @@ impl Model {
             bindings: Vec::new(),
             extensions: Extensions::default(),
             unknown_sections: Vec::new(),
+            migration_warnings: Vec::new(),
             binding_index: OnceLock::new(),
             bake: Default::default(),
         }
@@ -160,6 +164,11 @@ impl Model {
 
     pub fn is_fragment(&self) -> bool {
         self.root().is_none()
+    }
+
+    /// What reading an older file changed to bring it to the current format.
+    pub fn migration_warnings(&self) -> &[clm::MigrationWarning] {
+        &self.migration_warnings
     }
 
     pub fn node(&self, id: &NodeId) -> Option<&ModelNode> {

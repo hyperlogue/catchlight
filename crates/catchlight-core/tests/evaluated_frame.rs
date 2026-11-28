@@ -486,6 +486,7 @@ fn file(
             },
             extensions: Vec::new(),
             unknown_sections: Vec::new(),
+            migration_warnings: Vec::new(),
             textures: Vec::new(),
         },
         slots,

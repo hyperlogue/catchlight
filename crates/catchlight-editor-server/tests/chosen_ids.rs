@@ -56,7 +56,7 @@ fn editor() -> (Editor, SessionId) {
             name: None,
         },
     ) {
-        ResponseBody::Session { session } => session,
+        ResponseBody::Session { session, .. } => session,
         other => panic!("{other:?}"),
     };
     (ed, session)

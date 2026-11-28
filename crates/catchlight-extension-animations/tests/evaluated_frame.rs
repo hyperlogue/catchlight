@@ -104,6 +104,7 @@ fn model() -> Model {
         },
         extensions: Vec::new(),
         unknown_sections: Vec::new(),
+        migration_warnings: Vec::new(),
         textures: Vec::new(),
     };
     Model::from_clm_file(&file).unwrap()

@@ -114,7 +114,7 @@ fn each_send_is_announced_once_in_the_listening_session() {
         },
     });
     assert!(
-        matches!(&opened, Reply::Ok { body: ResponseBody::Session { session }, .. } if session.0 == 1),
+        matches!(&opened, Reply::Ok { body: ResponseBody::Session { session, .. }, .. } if session.0 == 1),
         "{opened:?}"
     );
     let socket = dir.0.join("e.sock");

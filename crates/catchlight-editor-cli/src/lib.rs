@@ -212,7 +212,7 @@ fn answer(
 ) -> Result<i32> {
     if sent.remember
         && let Reply::Ok {
-            body: ResponseBody::Session { session } | ResponseBody::SessionFork { session, .. },
+            body: ResponseBody::Session { session, .. } | ResponseBody::SessionFork { session, .. },
             ..
         } = &sent.reply
     {

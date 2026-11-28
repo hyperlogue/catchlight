@@ -81,7 +81,7 @@ fn open_bytes(editor: &Editor, title: &str, bytes: Vec<u8>) -> SessionId {
         .0
     {
         Reply::Ok {
-            body: ResponseBody::Session { session },
+            body: ResponseBody::Session { session, .. },
             ..
         } => session,
         other => panic!("session_create: {other:?}"),

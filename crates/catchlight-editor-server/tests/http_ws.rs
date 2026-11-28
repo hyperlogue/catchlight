@@ -258,7 +258,7 @@ fn new_session(socket: &mut Socket, id: u64) -> (SessionId, u64) {
     let reply = reply_to(socket, id);
     let rev = rev_of(&reply);
     match body_of(reply) {
-        ResponseBody::Session { session } => (session, rev),
+        ResponseBody::Session { session, .. } => (session, rev),
         other => panic!("expected Session, got {other:?}"),
     }
 }
@@ -288,7 +288,7 @@ fn open_session(socket: &mut Socket, id: u64, key: &str) -> SessionId {
         },
     );
     match body_of(reply_to(socket, id)) {
-        ResponseBody::Session { session } => session,
+        ResponseBody::Session { session, .. } => session,
         other => panic!("expected Session, got {other:?}"),
     }
 }
@@ -325,7 +325,7 @@ fn clm_bytes() -> Vec<u8> {
         },
     }) {
         Reply::Ok {
-            body: ResponseBody::Session { session },
+            body: ResponseBody::Session { session, .. },
             ..
         } => session,
         other => panic!("expected Session, got {other:?}"),
@@ -448,7 +448,7 @@ fn a_command_over_post_answers_with_its_revision() {
     let session = match reply {
         Reply::Ok {
             id,
-            body: ResponseBody::Session { session },
+            body: ResponseBody::Session { session, .. },
             ..
         } => {
             assert_eq!(id, 1, "the reply is answered against the id that was sent");
@@ -639,7 +639,7 @@ fn an_edit_made_over_post_reaches_a_websocket_subscriber() {
             },
         },
     ))) {
-        ResponseBody::Session { session } => session,
+        ResponseBody::Session { session, .. } => session,
         other => panic!("expected Session, got {other:?}"),
     };
     let root = match body_of(posted(&post(
@@ -782,7 +782,7 @@ fn a_session_imported_from_bytes_has_nowhere_to_save_until_it_is_told() {
         },
         &[("model", &clm_bytes())],
     );
-    let ResponseBody::Session { session } = body_of(posted(&response)) else {
+    let ResponseBody::Session { session, .. } = body_of(posted(&response)) else {
         panic!("session")
     };
     assert_eq!(session_info(&mut socket, 3, session).file, None);

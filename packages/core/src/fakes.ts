@@ -1165,6 +1165,8 @@ export class FakeReplica implements WasmReplica {
           body: { result: "node_info", node },
         });
       }
+      case "model_check":
+        return JSON.stringify({ reply: "ok", id, rev: this.#rev, body: { result: "warnings", warnings: [] } });
       default:
         return JSON.stringify({
           reply: "err",

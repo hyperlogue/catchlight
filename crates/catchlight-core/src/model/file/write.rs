@@ -143,6 +143,7 @@ impl Model {
             textures,
             extensions: self.extension_blobs(),
             unknown_sections: self.unknown_sections.clone(),
+            migration_warnings: Vec::new(),
         })
     }
 

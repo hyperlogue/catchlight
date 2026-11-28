@@ -69,7 +69,7 @@ impl Fixture {
             .0
         {
             Reply::Ok {
-                body: ResponseBody::Session { session },
+                body: ResponseBody::Session { session, .. },
                 ..
             } => session,
             other => panic!("session_create: {other:?}"),
@@ -546,7 +546,7 @@ fn a_read_only_session_refuses_every_typed_edit() {
         session: f.session,
         version: 1,
     }) {
-        ResponseBody::Session { session } => session,
+        ResponseBody::Session { session, .. } => session,
         other => panic!("{other:?}"),
     };
     f.session = opened;

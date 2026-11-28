@@ -88,6 +88,15 @@ export interface CatchlightEditorProps {
    */
   reviewer?: Reviewer;
 }
+
+/** The Model tab lists them all. */
+function migrated(warnings: readonly string[]): string | undefined {
+  const [first] = warnings;
+  if (first === undefined) return undefined;
+  const more = warnings.length - 1;
+  return more === 0 ? first : `${first} (${more} more in the Model tab.)`;
+}
+
 export function CatchlightEditor({
   editor,
   className,
@@ -119,6 +128,8 @@ function Shell({
   const [session, setSession] = useState<Session>();
   const [problem, setProblem] = useState<string>();
   const [notice, setNotice] = useState<string>();
+  /** What opening an older file changed; stays until dismissed. */
+  const [migration, setMigration] = useState<string>();
   const [closing, setClosing] = useState<number>();
   const [confirmClose, setConfirmClose] = useState<SessionInfo>();
   const [reviewAsked, setReviewAsked] = useState(0);
@@ -134,6 +145,7 @@ function Shell({
     ++request.current;
     setProblem(undefined);
     setNotice(undefined);
+    setMigration(migrated(next.openWarnings));
     setSession(next);
   }, []);
   const choose = useCallback(
@@ -163,6 +175,7 @@ function Shell({
         ++request.current;
         setSession(attached);
         setNotice(undefined);
+        setMigration(undefined);
         setClosing(info.session);
       };
       if (next) void editor.attachSession(next).then(finish, failed);
@@ -259,20 +272,20 @@ function Shell({
         />
         </ReviewProvider>
       </EditingProvider>
-      {(problem || notice) && (
+      {(problem || notice || migration) && (
         <Notification>
           <div
             data-catchlight-toast=""
             data-error={problem ? "" : undefined}
             role={problem ? "alert" : "status"}
           >
-            <Icon name={problem ? "warning" : "check"} />
+            <Icon name={problem || !notice ? "warning" : "check"} />
             <span
               {...(problem
                 ? { "data-catchlight-problem": "" }
                 : { "data-catchlight-notice": "" })}
             >
-              {problem ?? notice}
+              {problem ?? notice ?? migration}
             </span>
             <IconButton
               icon="close"
@@ -280,6 +293,7 @@ function Shell({
               onClick={() => {
                 setProblem(undefined);
                 setNotice(undefined);
+                setMigration(undefined);
               }}
             />
           </div>
