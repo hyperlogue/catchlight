@@ -1,7 +1,7 @@
 //! Hands frames drawn on one process's GPU to another process without
 //! copying them through the CPU.
 //!
-//! The sending end ([`Sender`]) keeps a small pool of shareable textures on
+//! The sending end (`Sender`) keeps a small pool of shareable textures on
 //! its own wgpu device, copies each frame into one that no receiver may be
 //! reading, waits for the GPU to finish, and announces it. The receiving
 //! end ([`Receiver`]) is told the pool's OS handles and layout once, then
