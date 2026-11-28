@@ -14,10 +14,15 @@
 //! On Linux the buffers are Vulkan images exported as DMA-BUFs and the
 //! link is a Unix-domain socket; elsewhere every entry point reports
 //! [`Unavailable`].
+//!
+//! The sending end needs wgpu and Vulkan and is built only with the `send`
+//! feature, so a receiver links neither.
 
+#[cfg(feature = "send")]
 mod holds;
 pub mod protocol;
 mod receiver;
+#[cfg(feature = "send")]
 #[cfg_attr(
     not(target_os = "linux"),
     expect(
@@ -39,6 +44,7 @@ mod platform;
 pub use platform::{Handle, default_address};
 pub use protocol::{FOURCC_ABGR8888, MODIFIER_LINEAR};
 pub use receiver::{Frame, Plane, Pool, ReceiveError, Received, Receiver, SharedBuffer};
+#[cfg(feature = "send")]
 pub use sender::{Sender, Sent};
 
 /// Why frames cannot be shared, in words for the person using the app.
@@ -53,10 +59,12 @@ impl Unavailable {
 }
 
 /// A device that can make shareable textures, from [`request_device`].
+#[cfg(feature = "send")]
 #[derive(Debug, Clone)]
 pub struct Sharing(platform::Exporter);
 
 /// What [`request_device`] opened.
+#[cfg(feature = "send")]
 #[derive(Debug)]
 pub struct Opened {
     pub device: wgpu::Device,
@@ -68,6 +76,7 @@ pub struct Opened {
 /// Opens a device like [`wgpu::Adapter::request_device`], with what
 /// sharing needs switched on where the adapter has it. A device that cannot
 /// share is still returned, with the reason.
+#[cfg(feature = "send")]
 pub async fn request_device(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,

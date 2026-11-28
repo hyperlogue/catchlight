@@ -5,7 +5,9 @@
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+#[cfg(any(feature = "send", test))]
+use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use rustix::io::Errno;
@@ -63,6 +65,7 @@ fn socket() -> io::Result<OwnedFd> {
     )?)
 }
 
+#[cfg(any(feature = "send", test))]
 #[derive(Debug)]
 pub struct Listener {
     fd: OwnedFd,
@@ -72,6 +75,7 @@ pub struct Listener {
     file: (u64, u64),
 }
 
+#[cfg(any(feature = "send", test))]
 impl Listener {
     /// Listens at `path`, replacing a socket file a crashed sender left
     /// behind, but never one another sender is still listening on.
@@ -165,6 +169,7 @@ impl Listener {
     }
 }
 
+#[cfg(any(feature = "send", test))]
 impl Drop for Listener {
     fn drop(&mut self) {
         let same = std::fs::symlink_metadata(&self.path)

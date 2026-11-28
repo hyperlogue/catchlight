@@ -2063,6 +2063,7 @@ name = "catchlight-frame-share"
 version = "0.4.0"
 dependencies = [
  "ash",
+ "catchlight-frame-share",
  "pollster 0.3.0",
  "rustix 1.1.6",
  "tempfile",

@@ -10,6 +10,7 @@ use crate::protocol::MAX_MESSAGE;
 
 const NOT_YET: &str = "sending to OBS is not available on this platform yet";
 
+#[cfg(feature = "send")]
 pub async fn request_device(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,
@@ -25,9 +26,11 @@ pub fn default_address() -> Result<PathBuf, Unavailable> {
 #[derive(Debug)]
 pub enum Handle {}
 
+#[cfg(feature = "send")]
 #[derive(Debug, Clone)]
 pub enum Exporter {}
 
+#[cfg(feature = "send")]
 #[derive(Debug)]
 pub struct ExportedBuffer {
     pub texture: wgpu::Texture,
@@ -37,6 +40,7 @@ pub struct ExportedBuffer {
     pub modifier: u64,
 }
 
+#[cfg(feature = "send")]
 impl Exporter {
     pub const fn device(&self) -> &wgpu::Device {
         match *self {}
@@ -59,9 +63,11 @@ impl Exporter {
     }
 }
 
+#[cfg(feature = "send")]
 #[derive(Debug)]
 pub enum Listener {}
 
+#[cfg(feature = "send")]
 impl Listener {
     pub fn bind(_: &Path) -> Result<Self, Unavailable> {
         Err(Unavailable::new(NOT_YET))

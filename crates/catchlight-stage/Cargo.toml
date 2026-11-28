@@ -15,7 +15,7 @@ catchlight-core.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
-catchlight-frame-share = { path = "../catchlight-frame-share" }
+catchlight-frame-share = { path = "../catchlight-frame-share", features = ["send"] }
 catchlight-tracking = { path = "../catchlight-tracking" }
 catchlight-wgpu.workspace = true
 glam.workspace = true

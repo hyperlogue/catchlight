@@ -10,18 +10,25 @@ categories.workspace = true
 publish = false
 description = "Hands Stage's frames to another process as shared GPU textures"
 
+[features]
+# The sending end. Receivers (the OBS plugin) leave it off and link neither
+# wgpu nor Vulkan.
+send = ["dep:wgpu", "dep:ash"]
+
 [dependencies]
-wgpu.workspace = true
+wgpu = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Both already in the tree through wgpu-hal and gpui; these must stay the
 # versions wgpu-hal links, or the raw handles below would belong to a second
 # copy of the Vulkan bindings.
-ash = "0.38"
+ash = { version = "0.38", optional = true }
 rustix = { workspace = true, features = ["net", "fs", "process"] }
 
 [dev-dependencies]
+# Tests drive both ends.
+catchlight-frame-share = { path = ".", features = ["send"] }
 pollster.workspace = true
 tempfile.workspace = true
 
