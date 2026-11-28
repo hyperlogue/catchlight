@@ -12,8 +12,8 @@ use catchlight_core::formats::clm::{ClmIndices, ClmMesh};
 use catchlight_core::id::SeededHex;
 use catchlight_core::{
     BindingKey, BindingTarget, InterpolateMode, Model, ModelNode, ModelNodeKind, ModelParam,
-    ModelPart, ModelSpine, MotionResponse, Name, NodeId, ParamId, Puppet, ResponseInput,
-    ResponseSource, ScalarTarget,
+    ModelPart, MotionResponse, Name, NodeId, ParamId, Puppet, ResponseInput, ResponseSource,
+    ScalarTarget,
 };
 
 /// One frame at 60 Hz.
@@ -44,20 +44,9 @@ struct Scenario {
     parts: bool,
     responses: bool,
     outputs: bool,
-    /// Mutually exclusive with `parts`.
-    spines: bool,
 }
 
 const SCENARIOS: &[Scenario] = &[
-    Scenario {
-        name: "responses_spine_100x5",
-        strands: 100,
-        links: 5,
-        parts: false,
-        responses: true,
-        outputs: true,
-        spines: true,
-    },
     Scenario {
         name: "bindings_only",
         strands: 100,
@@ -65,7 +54,6 @@ const SCENARIOS: &[Scenario] = &[
         parts: true,
         responses: false,
         outputs: false,
-        spines: false,
     },
     Scenario {
         name: "responses_unbound_10x5",
@@ -74,7 +62,6 @@ const SCENARIOS: &[Scenario] = &[
         parts: false,
         responses: true,
         outputs: false,
-        spines: false,
     },
     Scenario {
         name: "responses_unbound_100x5",
@@ -83,7 +70,6 @@ const SCENARIOS: &[Scenario] = &[
         parts: false,
         responses: true,
         outputs: false,
-        spines: false,
     },
     Scenario {
         name: "responses_unbound_400x5",
@@ -92,7 +78,6 @@ const SCENARIOS: &[Scenario] = &[
         parts: false,
         responses: true,
         outputs: false,
-        spines: false,
     },
     Scenario {
         name: "responses_solver_only_10x5",
@@ -101,7 +86,6 @@ const SCENARIOS: &[Scenario] = &[
         parts: false,
         responses: true,
         outputs: true,
-        spines: false,
     },
     Scenario {
         name: "responses_solver_only_100x5",
@@ -110,7 +94,6 @@ const SCENARIOS: &[Scenario] = &[
         parts: false,
         responses: true,
         outputs: true,
-        spines: false,
     },
     Scenario {
         name: "responses_solver_only_400x5",
@@ -119,16 +102,6 @@ const SCENARIOS: &[Scenario] = &[
         parts: false,
         responses: true,
         outputs: true,
-        spines: false,
-    },
-    Scenario {
-        name: "spine_100x5",
-        strands: 100,
-        links: 5,
-        parts: false,
-        responses: false,
-        outputs: true,
-        spines: true,
     },
 ];
 
@@ -149,7 +122,7 @@ fn main() {
             s.name,
             s.strands,
             s.links,
-            if s.parts || s.spines {
+            if s.parts {
                 (ROWS * 2).to_string()
             } else {
                 "-".to_string()
@@ -341,27 +314,6 @@ impl Built {
                         )
                         .unwrap();
                 }
-            }
-            if s.spines {
-                // The joints are in the spine's own space, on the strip's top edge.
-                let spine = ModelSpine::new(
-                    (0..s.links)
-                        .map(|l| [0.0, -link_len * (l + 1) as f32])
-                        .collect(),
-                );
-                let mut node = ModelNode::new(format!("spine {i}"), ModelNodeKind::Spine(spine));
-                node.properties.transform.translation = [i as f32 * SPACING, TOP, 0.0];
-                let id = model.add_node(&head, node, &mut hex).unwrap();
-                model
-                    .set_spine_targets(&id, strand.iter().cloned().map(Some).collect())
-                    .unwrap();
-                let mut art = ModelNode::new(
-                    format!("strand {i}"),
-                    ModelNodeKind::Part(ModelPart::new(mesh.clone())),
-                );
-                art.properties.transform.translation = [0.0, -TOP, 0.0];
-                let part = model.add_node(&id, art, &mut hex).unwrap();
-                first_part.get_or_insert(part);
             }
         }
 

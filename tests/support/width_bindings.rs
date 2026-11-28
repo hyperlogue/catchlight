@@ -9,8 +9,8 @@
 use catchlight_core::formats::clm::{ClmIndices, ClmMesh};
 use catchlight_core::{
     BindingKey, BindingTarget, MaskMode, Mat2, Model, ModelNode, ModelNodeKind, ModelParam,
-    ModelPart, ModelSpine, MotionResponse, Name, NodeId, ParamId, ResponseInput, ResponseSource,
-    ScalarTarget, SeededHex, Vec2,
+    ModelPart, MotionResponse, Name, NodeId, ParamId, ResponseInput, ResponseSource, ScalarTarget,
+    SeededHex, Vec2,
 };
 
 pub const ROWS: usize = 9;
@@ -18,7 +18,7 @@ pub const LIMIT: f32 = 0.06;
 
 pub struct Lock {
     pub nudge: ParamId,
-    pub spine: NodeId,
+    pub node: NodeId,
     pub parts: [NodeId; 2],
     pub bends: [ParamId; 2],
 }
@@ -125,19 +125,15 @@ impl Fixture {
                     )
                     .unwrap();
             }
-            let spine_data = ModelSpine::new(vec![[0.0, -length / 2.0], [0.0, -length]]);
-            let spine = model
+            let node = model
                 .add_node(
                     &head,
-                    ModelNode::new("lock", ModelNodeKind::Spine(spine_data)),
+                    ModelNode::new("lock", ModelNodeKind::Group),
                     &mut hex,
                 )
                 .unwrap();
             model
-                .update_node(&spine, |n| n.transform.translation[0] = root_x)
-                .unwrap();
-            model
-                .set_spine_targets(&spine, bends.iter().cloned().map(Some).collect())
+                .update_node(&node, |n| n.transform.translation[0] = root_x)
                 .unwrap();
             let parts = [0.0f32, 0.35].map(|angle| {
                 // A companion with a different local frame and mesh origin
@@ -168,7 +164,7 @@ impl Fixture {
                 };
                 let part = model
                     .add_node(
-                        &spine,
+                        &node,
                         ModelNode::new("paint", ModelNodeKind::Part(ModelPart::new(mesh))),
                         &mut hex,
                     )
@@ -239,7 +235,7 @@ impl Fixture {
                 .unwrap();
             locks.push(Lock {
                 nudge,
-                spine,
+                node,
                 parts,
                 bends,
             });

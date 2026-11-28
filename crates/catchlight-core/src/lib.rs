@@ -13,7 +13,6 @@ pub mod model;
 pub mod motion_response;
 pub mod node;
 pub mod puppet;
-pub mod spine;
 pub mod texture;
 pub(crate) mod weld;
 
@@ -37,9 +36,9 @@ pub use model::{
     BindingKey, BindingParams, BindingTarget, CheckWarning, DEFAULT_SLOT_WEIGHT, ExtensionValue,
     ExtensionWarning, InstallError, Installed, LoadError, Model, ModelBinding, ModelBindingValues,
     ModelComposite, ModelError, ModelMask, ModelMesh, ModelMeshGroup, ModelNode, ModelNodeKind,
-    ModelParam, ModelPart, ModelSpine, ModelTexture, ModelWeld, ModelWeldPair, NodeProperties,
-    Pose, ReadOptions, Required, Requirement, RequirementOwner, Requirements, ScalarTarget, Slot,
-    SlotPair, SpineJointError, param_range_is_valid,
+    ModelParam, ModelPart, ModelTexture, ModelWeld, ModelWeldPair, NodeProperties, Pose,
+    ReadOptions, Required, Requirement, RequirementOwner, Requirements, ScalarTarget, Slot,
+    SlotPair, param_range_is_valid,
 };
 pub use motion_response::{MotionResponse, ResponseInput, ResponseSource};
 pub use node::{NodeTree, NodeTreeError};
@@ -47,7 +46,6 @@ pub use puppet::{
     GlobalTransforms, Motion, ParamLimits, Puppet, ResponseClock, ResponseInputSample,
     ResponseTrace, ScratchTransform,
 };
-pub use spine::SpineData;
 pub use texture::{
     EncodedTexture, PreppedTexture, TextureError, TextureFormat, UvCrop, prepare_textures,
 };

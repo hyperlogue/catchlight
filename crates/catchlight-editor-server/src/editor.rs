@@ -14,8 +14,7 @@ use catchlight_core::id::Name;
 #[cfg(not(target_arch = "wasm32"))]
 use catchlight_core::Pose;
 use catchlight_core::{
-    ExtensionValue, Model, ModelError, ModelNode, ModelNodeKind, ModelParam, ModelSpine,
-    ModelTexture, Puppet,
+    ExtensionValue, Model, ModelError, ModelNode, ModelParam, ModelTexture, Puppet,
 };
 // The wire's camera and the renderer's framing are the same shape and not the
 // same type; the conversion happens here, at the edge.
@@ -27,9 +26,7 @@ use catchlight_editor_protocol::*;
 
 #[cfg(target_arch = "wasm32")]
 use crate::NoStorage;
-use crate::ops::{
-    automesh, check_spine_joints, default_name, emptied_reply, image_dims, make_kind, spine_fit,
-};
+use crate::ops::{automesh, default_name, emptied_reply, image_dims, make_kind};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::preview::PreviewRenderer;
 use crate::session::{Captured, Session};
@@ -697,53 +694,6 @@ impl Editor {
                             .collect(),
                     })
                 })
-            }
-            Command::SpineAdd {
-                session,
-                parent,
-                name,
-                joints,
-                targets,
-                node: id,
-            } => self.edit_session_captured(session, |s| {
-                check_spine_joints(&joints)?;
-                let node = ModelNode::new(
-                    name.unwrap_or_else(|| "Spine".into()),
-                    ModelNodeKind::Spine(ModelSpine::new(joints)),
-                );
-                let node = s.add_node(&parent, id, node)?;
-                if let Some(targets) = targets {
-                    s.model.set_spine_targets(&node, targets)?;
-                }
-                Ok(ResponseBody::Node {
-                    node,
-                    dropped: Vec::new(),
-                })
-            }),
-            Command::SpineSet {
-                session,
-                node,
-                joints,
-                targets,
-            } => self.edit_session_captured(session, |s| {
-                if let Some(joints) = joints {
-                    check_spine_joints(&joints)?;
-                    s.model.set_spine_joints(&node, joints)?;
-                }
-                if let Some(targets) = targets {
-                    s.model.set_spine_targets(&node, targets)?;
-                }
-                Ok(ResponseBody::Empty)
-            }),
-            Command::SpineFit {
-                session,
-                part,
-                links,
-                axis,
-                node: id,
-                name,
-            } => {
-                self.edit_session_captured(session, |s| spine_fit(s, &part, links, axis, id, name))
             }
             Command::PresenceSet { session, presence } => {
                 self.with_session_captured(session, |s| {

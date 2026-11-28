@@ -793,12 +793,6 @@
     display: flex;
   }
   .catchlight
-    [data-kind="spine"]
-    > [data-catchlight-node-row]
-    [data-catchlight-kind-icon] {
-    color: #d5bce9;
-  }
-  .catchlight
     [data-kind="part"]
     > [data-catchlight-node-row]
     [data-catchlight-kind-icon] {
@@ -1559,33 +1553,6 @@
   .catchlight [data-catchlight-metrics] b {
     color: var(--cl-text-secondary);
     font-weight: 500;
-  }
-  .catchlight [data-catchlight-joint] {
-    display: flex;
-    gap: 8px;
-    align-items: flex-start;
-    margin-top: 12px;
-  }
-  .catchlight [data-catchlight-joint] > div {
-    flex: 1;
-    min-width: 0;
-  }
-  .catchlight [data-catchlight-joint] [data-catchlight-field] {
-    grid-template-columns: 1fr;
-  }
-  .catchlight [data-catchlight-joint] select {
-    margin-top: 3px;
-    font-size: 11px;
-  }
-  .catchlight [data-catchlight-index] {
-    display: grid;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--cl-accent-soft);
-    color: var(--cl-accent);
-    font-size: 11px;
   }
   .catchlight [data-catchlight-mask],
   .catchlight [data-catchlight-slot],

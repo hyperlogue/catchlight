@@ -113,9 +113,6 @@ fn kind_eq(a: &ModelNodeKind, b: &ModelNodeKind) -> bool {
             a.translate_children == b.translate_children && same(&a.mesh.0, &b.mesh.0)
         }
         (Kind::MotionResponse(a), Kind::MotionResponse(b)) => a == b,
-        (Kind::Spine(a), Kind::Spine(b)) => {
-            same(&a.joints, &b.joints) && same(&a.targets, &b.targets)
-        }
         _ => false,
     }
 }
@@ -134,8 +131,8 @@ mod tests {
     use crate::{
         BindingKey, BindingTarget, BlendMode, ExtensionKey, ExtensionValue, InterpolateMode,
         MaskMode, ModelComposite, ModelMeshGroup, ModelNode, ModelNodeKind, ModelParam, ModelPart,
-        ModelSpine, ModelTexture, ModelWeld, MotionResponse, Name, NodeId, ParamId, ScalarTarget,
-        SeededHex, SlotId, SlotPair,
+        ModelTexture, ModelWeld, MotionResponse, Name, NodeId, ParamId, ScalarTarget, SeededHex,
+        SlotId, SlotPair,
         formats::clm::{ClmIndices, ClmMesh, TextureAlpha, TextureEncoding},
     };
 
@@ -451,20 +448,6 @@ mod tests {
                 }),
             ),
             (
-                "spine joints",
-                Box::new(|m, r, _| {
-                    m.set_spine_joints(&r.spine, vec![[0.0, -5.0], [0.0, -9.0]])
-                        .unwrap();
-                }),
-            ),
-            (
-                "spine targets",
-                Box::new(|m, r, _| {
-                    m.set_spine_targets(&r.spine, vec![None, Some(r.x.clone())])
-                        .unwrap();
-                }),
-            ),
-            (
                 "response",
                 Box::new(|m, r, _| {
                     m.set_motion_response(
@@ -590,7 +573,6 @@ mod tests {
         lower: NodeId,
         face: NodeId,
         bend: NodeId,
-        spine: NodeId,
         sway: NodeId,
         x: ParamId,
         tx: BindingKey,
@@ -620,12 +602,6 @@ mod tests {
             &face,
             "bend",
             ModelNodeKind::MeshGroup(ModelMeshGroup::new(quad(6.0))),
-        );
-        let spine = add(
-            &mut model,
-            &root,
-            "spine",
-            ModelNodeKind::Spine(ModelSpine::new(vec![[0.0, -5.0], [0.0, -10.0]])),
         );
         let sway = add(
             &mut model,
@@ -658,9 +634,6 @@ mod tests {
                 ModelParam::new(Name::truncated("x"), -1.0, 1.0, 0.0),
             )
             .unwrap();
-        model
-            .set_spine_targets(&spine, vec![Some(x.clone()), None])
-            .unwrap();
         let tx = BindingKey::new(
             x.clone(),
             upper.clone(),
@@ -690,7 +663,6 @@ mod tests {
             lower,
             face,
             bend,
-            spine,
             sway,
             x,
             tx,

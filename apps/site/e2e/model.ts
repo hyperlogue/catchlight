@@ -37,22 +37,12 @@ export async function selectNode(page: Page, id: string, label = id.replaceAll("
   await search.fill("");
 }
 
-/** Shallow, so its row keeps a readable label two levels deeper. */
-export const AUTHORING_PART = "handwear-l";
-
 /** Independent controls isolate authoring assertions from Lan's existing bindings. */
 export async function prepareAuthoring(page: Page): Promise<void> {
-  await page.evaluate(async (lock) => {
+  await page.evaluate(async () => {
     const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: import("@catchlight/core").Editor } }).__catchlightProbe;
     const id = Number(document.querySelector("[data-catchlight-session][data-current]")!.getAttribute("data-session"));
     const session = editor.session(id)!;
-    // Slanted, so the straight-down refit has something to remeasure.
-    await session.send({ cmd: "spine_fit", part: lock, links: 3, axis: [1, -2], name: "handwear spine" });
-    const spine = session.nodeInfo(lock)!.fitted_spine!;
-    await session.send({ cmd: "edit_apply", if_rev: session.getRevision(), edits: [
-      { op: "node_add", node: "test-response", parent: spine, kind: "motion_response", name: null },
-      { op: "node_reparent", node: lock, to: "test-response" },
-    ] });
     for (const [param, name] of [["test-drive", "Test drive"], ["test-pair", "Test pair"]] as const) {
       await session.send({ cmd: "param_add", param, name, min: -1, max: 1, default: 0 });
     }
@@ -60,5 +50,5 @@ export async function prepareAuthoring(page: Page): Promise<void> {
       { op: "binding_add", param: "test-drive", node: "mg-head", target: "rz", key_positions: [[0, 0.5, 1]] },
       { op: "binding_cells_set", param: "test-drive", node: "mg-head", target: "rz", cells: [-0.18, 0, 0.18].map((value, i) => ({ cell: [i, 0], value: { scalar: value } })) },
     ] });
-  }, AUTHORING_PART);
+  });
 }

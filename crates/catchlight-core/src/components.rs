@@ -160,7 +160,6 @@ pub enum NodeKind {
     Part(Box<PartData>),
     Composite(Box<CompositeData>),
     MeshGroup(Box<MeshGroupData>),
-    Spine(Box<crate::spine::SpineData>),
 }
 
 const _: () = assert!(

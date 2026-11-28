@@ -265,7 +265,7 @@ fn a_pose_set_before_the_model_loads_lands_on_the_bake() {
     let puppet = puppet(&app, entity);
     assert_eq!(puppet.param_value(&param), Some(posed));
     let root = puppet
-        .response_trace(&catchlight_core::NodeId::new("node-4").unwrap())
+        .response_trace(&catchlight_core::NodeId::new("node-3").unwrap())
         .unwrap();
     assert!((root.target - 0.24).abs() < 1e-6);
     assert_eq!(root.lag, 0.0);

@@ -1213,88 +1213,6 @@ class WeldDelete:
 
 
 @dataclass(frozen=True, kw_only=True)
-class SpineAdd:
-    """Add a spine node. Empty `joints`, or a joint repeating the point above
-    it, is refused.
-    """
-
-    TAG_FIELD: ClassVar[str] = "cmd"
-    TAG: ClassVar[str] = "spine_add"
-    CMD: ClassVar[str] = TAG
-    KIND: ClassVar[CommandKind] = CommandKind.EDIT
-
-    session: SessionId
-    parent: NodeId
-    name: str | None = None
-    # The far end of each link, in the node's own space, root to tip.
-    # `joints[0]` ends the link that starts at the node itself.
-    joints: list[tuple[float, float]]
-    # One param per link, in link order, `None` where a link is rigid.
-    # Absent binds none; present, it must be exactly as long as `joints`.
-    targets: list[ParamId | None] | None = None
-    # Absent generates one; an existing Id is [`ErrorCode::DuplicateId`].
-    node: NodeId | None = None
-
-    def to_wire(self) -> dict[str, Any]:
-        """This value, as one JSON object: its tag, then every field it set."""
-        return _wire_fields(self)
-
-
-@dataclass(frozen=True, kw_only=True)
-class SpineSet:
-    """Change fields on a spine node; absent = unchanged.
-
-    `joints` and `targets` in one command apply in that order, so `targets`
-    is measured against the length `joints` just set rather than the one it
-    replaced.
-    """
-
-    TAG_FIELD: ClassVar[str] = "cmd"
-    TAG: ClassVar[str] = "spine_set"
-    CMD: ClassVar[str] = TAG
-    KIND: ClassVar[CommandKind] = CommandKind.EDIT
-
-    session: SessionId
-    node: NodeId
-    # The whole spine, root to tip. Targets follow the new length: a link
-    # past the new end loses its param, a new link arrives rigid.
-    joints: list[tuple[float, float]] | None = None
-    targets: list[ParamId | None] | None = None
-
-    def to_wire(self) -> dict[str, Any]:
-        """This value, as one JSON object: its tag, then every field it set."""
-        return _wire_fields(self)
-
-
-@dataclass(frozen=True, kw_only=True)
-class SpineFit:
-    """Rig a strand of art to a spine and its bend params in one edit, with no
-    bindings. The spine goes between the part and its parent, keeping the
-    part's world placement; a re-fit retains params of surviving links.
-    """
-
-    TAG_FIELD: ClassVar[str] = "cmd"
-    TAG: ClassVar[str] = "spine_fit"
-    CMD: ClassVar[str] = TAG
-    KIND: ClassVar[CommandKind] = CommandKind.EDIT
-
-    session: SessionId
-    part: NodeId
-    # How many links to divide the art into. Zero is refused.
-    links: int
-    # The direction the strand hangs, in the part's own frame. Absent is
-    # straight down; the vector is normalised, and one too short to
-    # normalise is refused.
-    axis: tuple[float, float] | None = None
-    node: NodeId | None = None
-    name: str | None = None
-
-    def to_wire(self) -> dict[str, Any]:
-        """This value, as one JSON object: its tag, then every field it set."""
-        return _wire_fields(self)
-
-
-@dataclass(frozen=True, kw_only=True)
 class Undo:
     TAG_FIELD: ClassVar[str] = "cmd"
     TAG: ClassVar[str] = "edit_undo"
@@ -2105,9 +2023,6 @@ Command = (
     | Welds
     | WeldSet
     | WeldDelete
-    | SpineAdd
-    | SpineSet
-    | SpineFit
     | Undo
     | Redo
     | EditGoto
@@ -2204,9 +2119,6 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "weld_list": Welds,
     "weld_set": WeldSet,
     "weld_delete": WeldDelete,
-    "spine_add": SpineAdd,
-    "spine_set": SpineSet,
-    "spine_fit": SpineFit,
     "edit_undo": Undo,
     "edit_redo": Redo,
     "edit_goto": EditGoto,
@@ -2316,9 +2228,6 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "weld_list": CommandKind.REPLICA_QUERY,
     "weld_set": CommandKind.EDIT,
     "weld_delete": CommandKind.EDIT,
-    "spine_add": CommandKind.EDIT,
-    "spine_set": CommandKind.EDIT,
-    "spine_fit": CommandKind.EDIT,
     "edit_undo": CommandKind.EDIT,
     "edit_redo": CommandKind.EDIT,
     "edit_goto": CommandKind.EDIT,
@@ -2468,9 +2377,6 @@ EditCommand = (
     | SlotDelete
     | WeldSet
     | WeldDelete
-    | SpineAdd
-    | SpineSet
-    | SpineFit
     | Undo
     | Redo
     | EditGoto
@@ -2584,7 +2490,6 @@ class NodeKind(StrEnum):
     COMPOSITE = "composite"
     MESH_GROUP = "mesh_group"
     MOTION_RESPONSE = "motion_response"
-    SPINE = "spine"
 
 
 class MaskMode(StrEnum):
@@ -4648,20 +4553,6 @@ class ResponseBodyEmptied:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ResponseBodySpineFit:
-    TAG_FIELD: ClassVar[str] = "result"
-    TAG: ClassVar[str] = "spine_fit"
-
-    node: NodeId
-    # The param each link's bend is read from, in link order.
-    params: list[ParamId]
-
-    def to_wire(self) -> dict[str, Any]:
-        """This value, as one JSON object: its tag, then every field it set."""
-        return _wire_fields(self)
-
-
-@dataclass(frozen=True, kw_only=True)
 class ResponseBodyExtensions:
     TAG_FIELD: ClassVar[str] = "result"
     TAG: ClassVar[str] = "extensions"
@@ -4989,7 +4880,6 @@ ResponseBody = (
     | ResponseBodySlots
     | ResponseBodyWelds
     | ResponseBodyEmptied
-    | ResponseBodySpineFit
     | ResponseBodyExtensions
     | ResponseBodyExtension
     | ResponseBodyExtensionWarnings
@@ -5041,7 +4931,6 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "slots": ResponseBodySlots,
     "welds": ResponseBodyWelds,
     "emptied": ResponseBodyEmptied,
-    "spine_fit": ResponseBodySpineFit,
     "extensions": ResponseBodyExtensions,
     "extension": ResponseBodyExtension,
     "extension_warnings": ResponseBodyExtensionWarnings,
@@ -5220,9 +5109,6 @@ class NodeInfo:
     propagate_meshgroup: bool | None = None
     mg_translate_children: bool | None = None
     motion_response: MotionResponse | None = None
-    # The existing spine that fitting this mesh will remeasure, across any response chain.
-    fitted_spine: NodeId | None = None
-    spine: SpineInfo | None = None
     # Ordered clipping rules. Empty on nodes that do not draw.
     masks: list[MaskInfo] = field(default_factory=list)
 
@@ -5318,16 +5204,6 @@ class MotionResponse:
     period_s: float
     damping_ratio: float
     output_param: ParamId | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class SpineInfo:
-    """A spine; `joints` and `targets` are always the same length, `null` for a
-    rigid link.
-    """
-
-    joints: list[tuple[float, float]]
-    targets: list[ParamId | None]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -5466,9 +5342,6 @@ __all__ = [
     "Welds",
     "WeldSet",
     "WeldDelete",
-    "SpineAdd",
-    "SpineSet",
-    "SpineFit",
     "Undo",
     "Redo",
     "EditGoto",
@@ -5693,7 +5566,6 @@ __all__ = [
     "ResponseBodySlots",
     "ResponseBodyWelds",
     "ResponseBodyEmptied",
-    "ResponseBodySpineFit",
     "ResponseBodyExtensions",
     "ResponseBodyExtension",
     "ResponseBodyExtensionWarnings",
@@ -5738,7 +5610,6 @@ __all__ = [
     "parse_response_source",
     "ResponseInput",
     "MotionResponse",
-    "SpineInfo",
     "TexInfo",
     "ParamInfo",
     "BindingInfo",

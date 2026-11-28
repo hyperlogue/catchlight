@@ -1,7 +1,4 @@
 //! Mesh groups: vertex-level deforms applied to a subtree.
-//!
-//! A spine passes no group deform down, so the walks skip past it: shifting
-//! the spine node and warping the same vertices would move them twice.
 
 use glam::swizzles::Vec4Swizzles;
 use glam::{Affine2, Mat2, Mat4, Vec2, Vec4};
@@ -253,7 +250,7 @@ fn descendant_meshed_nodes(tree: &NodeTree, root: NodeIdx, arena: &Arena) -> Vec
             Some(NodeKind::MeshGroup(_)) => {
                 out.push(id);
             }
-            Some(NodeKind::Spine(_) | NodeKind::MotionResponse) => {
+            Some(NodeKind::MotionResponse) => {
                 stack.extend(tree.children(id));
             }
             _ => {}
@@ -368,7 +365,7 @@ pub fn bake_mesh_group_pins(
 
 /// The first of a `translateChildren` MG's targets at or after `at` and before
 /// `end`, the MG's subtree end, with the index its walk resumes from. Targets
-/// are the mesh-less descendants reached through parts, spines, responses and
+/// are the mesh-less descendants reached through parts, responses and
 /// propagating composites. Nested MGs are excluded: they already receive
 /// vertex deformation, and a shift would double it.
 fn next_translate_target(
@@ -379,7 +376,7 @@ fn next_translate_target(
     while at.0 < end.0 {
         let kind = arena.get(at).map(|n| &n.kind);
         let descends = match kind {
-            Some(NodeKind::Part(_) | NodeKind::Spine(_) | NodeKind::MotionResponse) => true,
+            Some(NodeKind::Part(_) | NodeKind::MotionResponse) => true,
             Some(NodeKind::Composite(c)) => c.propagate_mesh_group,
             _ => false,
         };

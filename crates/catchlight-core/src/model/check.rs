@@ -17,49 +17,39 @@ impl Model {
         let mut out = Vec::new();
         for id in self.nodes_in_order() {
             let Some(n) = self.node(&id) else { continue };
-            match &n.kind {
-                ModelNodeKind::Part(p) => {
-                    if p.albedo().is_none() {
-                        out.push(warn(
-                            id.clone(),
-                            format!(
-                                "part {:?} has no texture (the renderer culls it)",
-                                n.properties.name.as_str()
-                            ),
-                        ));
-                    }
-                    let mesh = p.mesh();
-                    let verts = mesh.verts.len() / 2;
-                    if mesh.uvs.len() / 2 != verts {
-                        out.push(warn(
-                            id.clone(),
-                            format!(
-                                "part {:?} has {} vertices but {} uvs",
-                                n.properties.name.as_str(),
-                                verts,
-                                mesh.uvs.len() / 2
-                            ),
-                        ));
-                    }
-                    let tris = mesh.triangle_count();
-                    if tris == 0 && p.albedo().is_some() {
-                        out.push(warn(
-                            id.clone(),
-                            format!(
-                                "part {:?} is textured but its mesh has no triangles",
-                                n.properties.name.as_str()
-                            ),
-                        ));
-                    }
-                }
-                // Only an entirely rigid spine; a partly read one is an ordinary rig.
-                ModelNodeKind::Spine(spine) if spine.targets().iter().all(Option::is_none) => {
+            if let ModelNodeKind::Part(p) = &n.kind {
+                if p.albedo().is_none() {
                     out.push(warn(
-                        id,
-                        format!("spine {:?} reads no bend param", n.properties.name.as_str()),
+                        id.clone(),
+                        format!(
+                            "part {:?} has no texture (the renderer culls it)",
+                            n.properties.name.as_str()
+                        ),
                     ));
                 }
-                _ => {}
+                let mesh = p.mesh();
+                let verts = mesh.verts.len() / 2;
+                if mesh.uvs.len() / 2 != verts {
+                    out.push(warn(
+                        id.clone(),
+                        format!(
+                            "part {:?} has {} vertices but {} uvs",
+                            n.properties.name.as_str(),
+                            verts,
+                            mesh.uvs.len() / 2
+                        ),
+                    ));
+                }
+                let tris = mesh.triangle_count();
+                if tris == 0 && p.albedo().is_some() {
+                    out.push(warn(
+                        id.clone(),
+                        format!(
+                            "part {:?} is textured but its mesh has no triangles",
+                            n.properties.name.as_str()
+                        ),
+                    ));
+                }
             }
         }
 
@@ -244,46 +234,6 @@ mod tests {
         )])
         .unwrap();
         (m, upper, lower)
-    }
-
-    #[test]
-    fn check_flags_a_spine_that_reads_nothing() {
-        let mut hex = SeededHex::new(6);
-        let mut m = Model::new();
-        let root = m.root().unwrap().clone();
-        let param = m
-            .add_param(
-                ModelParam::new(Name::truncated("bend"), -1.0, 1.0, 0.0),
-                &mut hex,
-            )
-            .unwrap();
-        let spine = m
-            .add_node(
-                &root,
-                ModelNode::new(
-                    "hair",
-                    ModelNodeKind::Spine(ModelSpine::new(vec![[0.0, -50.0], [0.0, -100.0]])),
-                ),
-                &mut hex,
-            )
-            .unwrap();
-
-        let unhooked: Vec<CheckWarning> = m
-            .check()
-            .into_iter()
-            .filter(|w| w.message.contains("reads no bend param"))
-            .collect();
-        assert_eq!(unhooked.len(), 1, "the spine names no param at all");
-        assert_eq!(unhooked[0].node.as_ref(), Some(&spine));
-
-        m.set_spine_targets(&spine, vec![Some(param), None])
-            .unwrap();
-        assert!(
-            !m.check()
-                .iter()
-                .any(|w| w.message.contains("reads no bend param")),
-            "a partly-read spine is not flagged"
-        );
     }
 
     fn quad() -> ClmMesh {

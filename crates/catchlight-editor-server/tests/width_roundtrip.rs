@@ -1,6 +1,6 @@
 //! Import/export preserves the same width fields the runtime tests evaluate.
 
-#[path = "../../../tests/support/spine_width.rs"]
+#[path = "../../../tests/support/width_bindings.rs"]
 mod support;
 
 use catchlight_core::Model;
@@ -8,7 +8,7 @@ use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody, SessionS
 use catchlight_editor_server::{Attachments, Editor};
 
 #[test]
-fn editor_import_export_keeps_spines_and_paired_width_bindings() {
+fn editor_import_export_keeps_paired_width_bindings() {
     let fixture = support::Fixture::new();
     let bytes = fixture.model.to_clm_bytes().unwrap();
     let mut attachments = Attachments::none();

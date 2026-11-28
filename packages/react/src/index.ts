@@ -159,7 +159,6 @@ export {
 export type { ErrorHandler } from "./authoring.js";
 export {
   MeshPanel,
-  SpinePanel,
   MotionResponsePanel,
   RiggingEmpty,
 } from "./rigging.js";

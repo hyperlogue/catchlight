@@ -107,25 +107,12 @@ export function useWorkspaceActions(
       session &&
       run(async () => {
         const parent = node ?? session.tree().id;
-        const reply =
-          kind === "spine"
-            ? await session.send({
-                cmd: "spine_add",
-                parent,
-                name: "Spine",
-                joints: [
-                  [0, -50],
-                  [0, -100],
-                  [0, -150],
-                ],
-                targets: null,
-              })
-            : await session.send({
-                cmd: "node_add",
-                parent,
-                name: null,
-                kind,
-              });
+        const reply = await session.send({
+          cmd: "node_add",
+          parent,
+          name: null,
+          kind,
+        });
         if (reply.result === "node") select(reply.node);
       }),
     importImages: (files: readonly File[]) =>

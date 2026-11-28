@@ -546,63 +546,6 @@ pub enum Command {
         #[serde(flatten)]
         edit: WeldDeleteArgs,
     },
-    /// Add a spine node. Empty `joints`, or a joint repeating the point above
-    /// it, is refused.
-    #[serde(rename = "spine_add")]
-    #[command(Edit)]
-    SpineAdd {
-        session: SessionId,
-        parent: NodeId,
-        #[serde(default)]
-        name: Option<String>,
-        /// The far end of each link, in the node's own space, root to tip.
-        /// `joints[0]` ends the link that starts at the node itself.
-        joints: Vec<[f32; 2]>,
-        /// One param per link, in link order, `None` where a link is rigid.
-        /// Absent binds none; present, it must be exactly as long as `joints`.
-        #[serde(default)]
-        targets: Option<Vec<Option<ParamId>>>,
-        /// Absent generates one; an existing Id is [`ErrorCode::DuplicateId`].
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        node: Option<NodeId>,
-    },
-    /// Change fields on a spine node; absent = unchanged.
-    ///
-    /// `joints` and `targets` in one command apply in that order, so `targets`
-    /// is measured against the length `joints` just set rather than the one it
-    /// replaced.
-    #[serde(rename = "spine_set")]
-    #[command(Edit)]
-    SpineSet {
-        session: SessionId,
-        node: NodeId,
-        /// The whole spine, root to tip. Targets follow the new length: a link
-        /// past the new end loses its param, a new link arrives rigid.
-        #[serde(default)]
-        joints: Option<Vec<[f32; 2]>>,
-        #[serde(default)]
-        targets: Option<Vec<Option<ParamId>>>,
-    },
-    /// Rig a strand of art to a spine and its bend params in one edit, with no
-    /// bindings. The spine goes between the part and its parent, keeping the
-    /// part's world placement; a re-fit retains params of surviving links.
-    #[serde(rename = "spine_fit")]
-    #[command(Edit)]
-    SpineFit {
-        session: SessionId,
-        part: NodeId,
-        /// How many links to divide the art into. Zero is refused.
-        links: u32,
-        /// The direction the strand hangs, in the part's own frame. Absent is
-        /// straight down; the vector is normalised, and one too short to
-        /// normalise is refused.
-        #[serde(default)]
-        axis: Option<[f32; 2]>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        node: Option<NodeId>,
-        #[serde(default)]
-        name: Option<String>,
-    },
     #[serde(rename = "edit_undo")]
     #[command(Edit)]
     Undo {
@@ -1091,9 +1034,6 @@ impl Command {
             | Self::Welds { session }
             | Self::WeldSet { session, .. }
             | Self::WeldDelete { session, .. }
-            | Self::SpineAdd { session, .. }
-            | Self::SpineSet { session, .. }
-            | Self::SpineFit { session, .. }
             | Self::Undo { session, .. }
             | Self::Redo { session, .. }
             | Self::EditGoto { session, .. }

@@ -1,6 +1,6 @@
-//! File operations preserve a spine's paired width fields and companions.
+//! File operations preserve paired width fields and companions.
 
-#[path = "../../../tests/support/spine_width.rs"]
+#[path = "../../../tests/support/width_bindings.rs"]
 mod support;
 
 use catchlight_cli::patch;

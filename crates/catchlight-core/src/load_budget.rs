@@ -19,7 +19,6 @@ pub enum LoadResource {
     ResponseInputs,
     Slots,
     StructureBytes,
-    SpineJoints,
     WeldPairs,
     /// Bytes: a JSON value's compact-text length, a byte value's size.
     ExtensionBytes,
@@ -62,7 +61,6 @@ impl LoadResource {
             Self::ResponseInputs => "response inputs",
             Self::Slots => "slots",
             Self::StructureBytes => "structure bytes",
-            Self::SpineJoints => "spine joints",
             Self::WeldPairs => "weld pairs",
             Self::ExtensionBytes => "extension bytes",
             Self::TextureDimension => "texture dimension",
@@ -104,7 +102,6 @@ pub struct LoadLimits {
     /// and the counts below are read too late to bound that. Default 64 MiB,
     /// about 8x the largest committed model's structure.
     pub structure_bytes: u64,
-    pub spine_joints: u64,
     pub weld_pairs: u64,
     pub extension_bytes: u64,
 }
@@ -125,7 +122,6 @@ impl Default for LoadLimits {
             response_inputs: 1_000_000,
             slots: 4_000_000,
             structure_bytes: 64 * 1024 * 1024,
-            spine_joints: 1_000_000,
             weld_pairs: 4_000_000,
             extension_bytes: 512 * 1024 * 1024,
         }
@@ -148,7 +144,6 @@ impl LoadLimits {
             LoadResource::ResponseInputs => self.response_inputs,
             LoadResource::Slots => self.slots,
             LoadResource::StructureBytes => self.structure_bytes,
-            LoadResource::SpineJoints => self.spine_joints,
             LoadResource::WeldPairs => self.weld_pairs,
             LoadResource::ExtensionBytes => self.extension_bytes,
             LoadResource::TextureDimension
@@ -344,11 +339,6 @@ pub fn charge_clm_structure(
                 Some(&part.mesh)
             }
             ClmNodeKind::MeshGroup(group) => Some(&group.mesh),
-            ClmNodeKind::Spine(spine) => {
-                budget.charge(LoadResource::SpineJoints, spine.joints.len() as u64)?;
-                budget.charge(LoadResource::SpineJoints, spine.targets.len() as u64)?;
-                None
-            }
             _ => None,
         };
         let Some(mesh) = mesh else { continue };

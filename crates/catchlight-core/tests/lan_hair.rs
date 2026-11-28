@@ -10,8 +10,129 @@ use catchlight_core::{Model, NodeId, ParamId, Puppet, Vec2, Vec3};
 
 const DT: f32 = 1.0 / 60.0;
 
-const FRONT_LONG: [&str; 2] = ["Front-Hair-Strand-2-Spine", "Front-Hair-Strand-5-Spine"];
-const FRINGE: [&str; 2] = ["Front-Hair-Strand-3-Spine", "Front-Hair-Strand-4-Spine"];
+const FRONT_LONG: [&str; 2] = ["Front-Hair-Strand-2", "Front-Hair-Strand-5"];
+const FRINGE: [&str; 2] = ["Front-Hair-Strand-3", "Front-Hair-Strand-4"];
+
+/// A line along each painted strand in model space, root first.
+const GUIDES: [(&str, &[[f32; 2]]); 14] = [
+    (
+        "Back-Hair-Strand-5",
+        &[
+            [22.5, 951.5],
+            [22.5, 800.5],
+            [22.5, 649.5],
+            [22.5, 498.5],
+            [33.5, 349.5],
+        ],
+    ),
+    (
+        "Back-Hair-Strand-1",
+        &[
+            [-151.5, 677.5],
+            [-171.5, 576.5],
+            [-172.5, 473.5],
+            [-154.5, 379.5],
+        ],
+    ),
+    (
+        "Back-Hair-Strand-4",
+        &[
+            [-27.5, 951.5],
+            [-27.5, 801.5],
+            [-27.5, 650.5],
+            [-27.5, 500.5],
+            [-3.5, 357.5],
+        ],
+    ),
+    (
+        "Front-Hair-Strand-2",
+        &[
+            [-79.5, 951.5],
+            [-96.5, 780.5],
+            [-96.5, 606.5],
+            [-110.5, 433.5],
+        ],
+    ),
+    (
+        "Front-Hair-Strand-4",
+        &[[22.5, 951.5], [22.5, 875.5], [44.5, 813.5]],
+    ),
+    (
+        "Back-Hair-Strand-3",
+        &[
+            [-78.5, 951.5],
+            [-78.5, 803.5],
+            [-78.5, 656.5],
+            [-78.5, 508.5],
+            [-60.5, 365.5],
+        ],
+    ),
+    (
+        "Front-Hair-Strand-1",
+        &[
+            [-113.5, 863.5],
+            [-113.5, 743.5],
+            [-129.5, 570.5],
+            [-120.5, 425.5],
+        ],
+    ),
+    (
+        "Back-Hair-Strand-7",
+        &[
+            [98.5, 940.5],
+            [122.5, 799.5],
+            [122.5, 653.5],
+            [122.5, 507.5],
+            [109.5, 363.5],
+        ],
+    ),
+    (
+        "Front-Hair-Strand-6",
+        &[
+            [108.5, 893.5],
+            [108.5, 740.5],
+            [121.5, 579.5],
+            [116.5, 423.5],
+        ],
+    ),
+    (
+        "Back-Hair-Strand-8",
+        &[
+            [145.5, 691.5],
+            [166.5, 585.5],
+            [167.5, 476.5],
+            [150.5, 376.5],
+        ],
+    ),
+    (
+        "Back-Hair-Strand-6",
+        &[
+            [72.5, 951.5],
+            [72.5, 802.5],
+            [72.5, 654.5],
+            [72.5, 505.5],
+            [86.5, 359.5],
+        ],
+    ),
+    (
+        "Front-Hair-Strand-3",
+        &[[-24.5, 951.5], [-24.5, 877.5], [-36.5, 815.5]],
+    ),
+    (
+        "Back-Hair-Strand-2",
+        &[
+            [-103.5, 929.5],
+            [-128.5, 791.5],
+            [-128.5, 650.5],
+            [-128.5, 508.5],
+            [-110.5, 371.5],
+        ],
+    ),
+    (
+        "Front-Hair-Strand-5",
+        &[[80.5, 951.5], [91.5, 778.5], [91.5, 603.5], [105.5, 432.5]],
+    ),
+];
 
 /// Where the art renders a point given in the part's authored space. `None`
 /// when the point lies off the part's mesh.
@@ -42,8 +163,8 @@ fn rendered_in(
     None
 }
 
-fn hair_part(spine: &str) -> NodeId {
-    NodeId::new(if spine.starts_with("Front") {
+fn hair_part(strand: &str) -> NodeId {
+    NodeId::new(if strand.starts_with("Front") {
         "front-hair"
     } else {
         "back-hair"
@@ -51,30 +172,12 @@ fn hair_part(spine: &str) -> NodeId {
     .unwrap()
 }
 
-fn strand_spines(model: &Model) -> impl Iterator<Item = &NodeId> {
-    model
-        .node_ids()
-        .filter(|id| id.as_str().contains("Hair-Strand"))
-}
-
-/// Model space: its root, then each joint.
-fn guide(model: &Model, spine: &str) -> Vec<Vec2> {
-    let id = NodeId::new(spine).unwrap();
-    let mut to_model = catchlight_core::Mat4::IDENTITY;
-    let mut at = Some(&id);
-    while let Some(node) = at.and_then(|id| model.node(id)) {
-        to_model = catchlight_core::components::Transform::from(&node.properties.transform)
-            .to_matrix()
-            * to_model;
-        at = node.parent();
-    }
-    let catchlight_core::model::ModelNodeKind::Spine(data) = &model.node(&id).unwrap().kind else {
-        panic!("{spine} is not a spine")
-    };
-    std::iter::once([0.0, 0.0])
-        .chain(data.joints().iter().copied())
-        .map(|[x, y]| to_model.transform_point3(Vec3::new(x, y, 0.0)).truncate())
-        .collect()
+fn guide(strand: &str) -> Vec<Vec2> {
+    let (_, line) = GUIDES
+        .iter()
+        .find(|(name, _)| *name == strand)
+        .unwrap_or_else(|| panic!("no guide for {strand}"));
+    line.iter().copied().map(Vec2::from_array).collect()
 }
 
 fn along(line: &[Vec2], f: f32) -> Vec2 {
@@ -92,15 +195,15 @@ fn along(line: &[Vec2], f: f32) -> Vec2 {
 
 #[derive(Clone)]
 struct Sample {
-    spine: &'static str,
+    strand: &'static str,
     part: NodeId,
     rest: Vec2,
 }
 
 /// A guide drifts off the painted strand near its tip, so the sample sits at
 /// the strand's cross-section centre nearest the guide.
-fn sample(model: &Model, spine: &'static str, f: f32) -> Sample {
-    let part = hair_part(spine);
+fn sample(model: &Model, strand: &'static str, f: f32) -> Sample {
+    let part = hair_part(strand);
     let mut puppet = Puppet::new(model);
     puppet.set_motion_responses_enabled(false);
     puppet.tick(model, DT);
@@ -118,12 +221,12 @@ fn sample(model: &Model, spine: &'static str, f: f32) -> Sample {
             area.abs() > 1e-9 && u >= 0.0 && v >= 0.0 && u + v <= 1.0
         })
     };
-    let on_guide = along(&guide(model, spine), f);
+    let on_guide = along(&guide(strand), f);
     let step = |k: i32| on_guide + Vec2::new(k as f32, 0.0);
     let hit = (0..40)
         .flat_map(|k| [k, -k])
         .find(|&k| inside(step(k)))
-        .unwrap_or_else(|| panic!("{spine} at {on_guide:?} lies off its art"));
+        .unwrap_or_else(|| panic!("{strand} at {on_guide:?} lies off its art"));
     let left = (hit - 60..=hit)
         .rev()
         .take_while(|&k| inside(step(k)))
@@ -134,7 +237,7 @@ fn sample(model: &Model, spine: &'static str, f: f32) -> Sample {
         .last()
         .unwrap();
     Sample {
-        spine,
+        strand,
         part,
         rest: step(left).lerp(step(right), 0.5),
     }
@@ -150,7 +253,7 @@ fn points(model: &Model, puppet: &Puppet, samples: &[Sample]) -> Vec<Vec2> {
         .iter()
         .map(|s| {
             rendered_in(&geometry, &s.part, s.rest)
-                .unwrap_or_else(|| panic!("{} at {:?} lies off its art", s.spine, s.rest))
+                .unwrap_or_else(|| panic!("{} at {:?} lies off its art", s.strand, s.rest))
         })
         .collect()
 }
@@ -158,7 +261,7 @@ fn points(model: &Model, puppet: &Puppet, samples: &[Sample]) -> Vec<Vec2> {
 fn fringe(model: &Model) -> Vec<Sample> {
     FRINGE
         .iter()
-        .flat_map(|spine| (0..=10).map(move |k| sample(model, spine, k as f32 / 10.0 * 0.95)))
+        .flat_map(|strand| (0..=10).map(move |k| sample(model, strand, k as f32 / 10.0 * 0.95)))
         .collect()
 }
 
@@ -205,8 +308,8 @@ fn worst_root_gap(model: &Model, live: &Puppet, posed: &Puppet) -> (f32, String)
 fn front_strands_keep_their_length_while_the_head_rolls() {
     let model = lan();
     let roll = ParamId::new("head_roll").unwrap();
-    let strands =
-        FRONT_LONG.map(|spine| [0.02, 0.2, 0.4, 0.6, 0.8, 0.95].map(|f| sample(&model, spine, f)));
+    let strands = FRONT_LONG
+        .map(|strand| [0.02, 0.2, 0.4, 0.6, 0.8, 0.95].map(|f| sample(&model, strand, f)));
     let length = |puppet: &Puppet, points: &[Sample]| -> f32 {
         let centres: Vec<_> = points.iter().map(|s| at(&model, puppet, s)).collect();
         centres.windows(2).map(|w| w[0].distance(w[1])).sum()
@@ -230,7 +333,7 @@ fn front_strands_keep_their_length_while_the_head_rolls() {
                 assert!(
                     (posed / drawn - 1.0).abs() < 0.045,
                     "{} at roll {angle} (motion responses enabled: {responses_enabled}): length {posed}, drawn {drawn}",
-                    points[0].spine
+                    points[0].strand
                 );
             }
         }
@@ -269,7 +372,7 @@ fn front_strands_settle_promptly_after_a_head_roll() {
         assert!(
             settled as f32 * DT < 1.25,
             "{} at rest {:?}: still moving {}s after the head stopped",
-            s.spine,
+            s.strand,
             s.rest,
             settled as f32 * DT
         );
@@ -318,7 +421,7 @@ fn front_strands_do_not_ring_after_a_tiny_head_roll() {
     let mut carried = Puppet::new(&model);
     carried.set_motion_responses_enabled(false);
     let roll = ParamId::new("head_roll").unwrap();
-    let samples = FRONT_LONG.map(|spine| sample(&model, spine, 0.95));
+    let samples = FRONT_LONG.map(|strand| sample(&model, strand, 0.95));
     let mut swing = Vec::new();
     // After a half-unit roll, under a third of the swing may remain 0.75 s after
     // the head stops.
@@ -346,46 +449,12 @@ fn front_strands_do_not_ring_after_a_tiny_head_roll() {
         assert!(
             peak > 0.1,
             "{}: the response swung the tip only {peak}px",
-            s.spine
+            s.strand
         );
         assert!(
             left < peak * 0.3,
             "{}: still swinging {left}px of a {peak}px swing after the head stopped",
-            s.spine
-        );
-    }
-}
-
-/// The head reaches the hair through mesh group deforms alone.
-#[test]
-fn no_hair_spine_is_slid_against_its_art() {
-    let model = lan();
-    let head = [
-        ParamId::new("head_yaw").unwrap(),
-        ParamId::new("head_pitch").unwrap(),
-        ParamId::new("head_roll").unwrap(),
-    ];
-    for binding in model.bindings() {
-        let key = binding.key();
-        let node = model.node(&key.node).unwrap();
-        let on_spine = |n: &catchlight_core::ModelNode| {
-            matches!(n.kind, catchlight_core::model::ModelNodeKind::Spine(_))
-        };
-        let under_spine = on_spine(node)
-            || node
-                .parent()
-                .and_then(|p| model.node(p))
-                .is_some_and(on_spine);
-        let slide = matches!(
-            key.target,
-            catchlight_core::BindingTarget::Scalar(
-                catchlight_core::ScalarTarget::Tx | catchlight_core::ScalarTarget::Ty
-            )
-        );
-        assert!(
-            !(under_spine && slide && head.iter().any(|p| key.params.contains(p))),
-            "{} slides on a head param",
-            key.node
+            s.strand
         );
     }
 }
@@ -497,7 +566,7 @@ fn assert_fringe_shape(
         assert!(
             off < limit,
             "{} at {pose}: fringe moved {off}px away from its drawing",
-            s.spine
+            s.strand
         );
     }
 }
@@ -534,12 +603,10 @@ fn long_hair_hangs_down_under_a_rolled_head() {
     let mut puppet = Puppet::new(&model);
     let roll = ParamId::new("head_roll").unwrap();
     puppet.reset_motion_responses(&model);
-    let long: Vec<_> = strand_spines(&model)
-        .filter(|id| guide(&model, id.as_str()).len() > 3)
-        .map(|id| {
-            let spine: &'static str = id.as_str().to_owned().leak();
-            (sample(&model, spine, 0.65), sample(&model, spine, 0.92))
-        })
+    let long: Vec<_> = GUIDES
+        .iter()
+        .filter(|(_, line)| line.len() > 3)
+        .map(|&(strand, _)| (sample(&model, strand, 0.65), sample(&model, strand, 0.92)))
         .collect();
     assert!(
         long.len() >= 10,
@@ -570,7 +637,7 @@ fn long_hair_hangs_down_under_a_rolled_head() {
             assert!(
                 turn < tilt * 0.5,
                 "{} at {angle}: lower hair turned {turn} degrees, the face {tilt}",
-                strand.0.spine
+                strand.0.strand
             );
         }
     }
@@ -586,7 +653,7 @@ fn long_strands_swing_with_a_body_roll_and_return_to_the_drawing() {
     let roll = ParamId::new("body_roll").unwrap();
     let tips = [
         sample(&model, FRONT_LONG[0], 0.95),
-        sample(&model, "Back-Hair-Strand-4-Spine", 0.95),
+        sample(&model, "Back-Hair-Strand-4", 0.95),
     ];
     let mut swing = [0.0f32; 2];
     let mut off = [0.0f32; 2];
@@ -609,13 +676,13 @@ fn long_strands_swing_with_a_body_roll_and_return_to_the_drawing() {
         assert!(
             swing[i] > 2.0,
             "{}: a body roll swings the strand, peak {}px",
-            tip.spine,
+            tip.strand,
             swing[i]
         );
         assert!(
             off[i] < 0.05,
             "{}: {}px off the drawing after the body holds",
-            tip.spine,
+            tip.strand,
             off[i]
         );
     }
@@ -627,7 +694,7 @@ fn hair_swings_alike_at_any_frame_rate() {
     let model = lan();
     let tips = [
         sample(&model, FRONT_LONG[0], 0.95),
-        sample(&model, "Back-Hair-Strand-4-Spine", 0.95),
+        sample(&model, "Back-Hair-Strand-4", 0.95),
     ];
     let run = |fps: f32| -> Vec<Vec<(f32, Vec2)>> {
         let mut puppet = Puppet::new(&model);
@@ -653,7 +720,7 @@ fn hair_swings_alike_at_any_frame_rate() {
                 assert!(
                     off < 0.1,
                     "{} at {fps} fps, t={t:.3}: {off:.3} px off 240 fps",
-                    tip.spine
+                    tip.strand
                 );
             }
         }
@@ -754,48 +821,15 @@ fn hair_lifts_as_the_head_drops_and_comes_back_to_the_drawing() {
         assert!(
             lift[i] > 0.5,
             "{}: lifted {}px over the dropping head",
-            s.spine,
+            s.strand,
             lift[i]
         );
         let settled = (heights(&live)[i] - heights(&carried)[i]).abs();
         assert!(
             settled < 0.05,
             "{}: rests {settled}px off its pose",
-            s.spine
+            s.strand
         );
     }
     assert!(!awake, "the hair is still moving 8 s after the nod");
-}
-
-#[test]
-fn every_guide_runs_along_its_strand() {
-    let model = lan();
-    let mut puppet = Puppet::new(&model);
-    puppet.set_motion_responses_enabled(false);
-    puppet.tick(&model, DT);
-    let geometry = catchlight_core::geometry::EvaluatedGeometry::new(&model, &puppet).unwrap();
-    let mut strands = 0;
-    for id in strand_spines(&model) {
-        strands += 1;
-        let part = hair_part(id.as_str());
-        let line = guide(&model, id.as_str());
-        let (tip, along) = line.split_last().unwrap();
-        for (k, joint) in along.iter().enumerate() {
-            assert!(
-                rendered(&model, &puppet, &part, *joint).is_some(),
-                "{id}: joint {k} lies off the hair's art"
-            );
-        }
-        let gap = geometry
-            .mesh(&part)
-            .unwrap()
-            .vertices()
-            .map(|v| v.rest.distance(*tip))
-            .fold(f32::MAX, f32::min);
-        assert!(
-            gap < 6.0,
-            "{id}: the guide ends {gap}px from the painted tip"
-        );
-    }
-    assert!(strands >= 14, "only {strands} strand guides");
 }

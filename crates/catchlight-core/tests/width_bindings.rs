@@ -3,9 +3,9 @@
     clippy::panic,
     reason = "a test aborts on a broken fixture"
 )]
-//! The projected-width recipe uses the public binding/spine interface.
+//! The projected-width recipe uses the public binding interface.
 
-#[path = "../../../tests/support/spine_width.rs"]
+#[path = "../../../tests/support/width_bindings.rs"]
 mod support;
 
 use catchlight_core::{Mat2, Model, NodeId, NodeKind, Puppet, Vec2};
@@ -36,8 +36,8 @@ fn check_frame(f: &Fixture, puppet: &Puppet, yaw: f32, body: f32) {
             .bends
             .each_ref()
             .map(|p| puppet.param_value(p).unwrap());
-        let spine_idx = puppet.node_idx(&lock.spine).unwrap();
-        let inverse = puppet.transforms().get(spine_idx).inverse();
+        let lock_idx = puppet.node_idx(&lock.node).unwrap();
+        let inverse = puppet.transforms().get(lock_idx).inverse();
         let world = world_positions(puppet, &lock.parts[0]);
         let companion = world_positions(puppet, &lock.parts[1]);
         for (a, b) in world.iter().zip(&companion) {
@@ -53,16 +53,7 @@ fn check_frame(f: &Fixture, puppet: &Puppet, yaw: f32, body: f32) {
                 + envelope(t)
                     * ((1.0 - smooth(t)) * width_delta(yaw, b[0])
                         + smooth(t) * width_delta(yaw, b[1]));
-            let first = Mat2::from_angle(std::f32::consts::PI * b[0]) * Vec2::X;
-            let last = Mat2::from_angle(std::f32::consts::PI * (b[0] + b[1])) * Vec2::X;
-            let normal = if t < 0.25 {
-                Mat2::from_angle(std::f32::consts::PI * smooth(4.0 * t) * b[0]) * Vec2::X
-            } else if t < 0.75 {
-                first.lerp(last, 2.0 * t - 0.5).normalize()
-            } else {
-                last
-            };
-            let expected = normal * (10.0 * ratio);
+            let expected = Vec2::X * (10.0 * ratio);
             let cross_section = local[2 * row + 1] - local[2 * row];
             assert!(
                 cross_section.distance(expected) < 1e-4,
@@ -85,16 +76,13 @@ fn check_frame(f: &Fixture, puppet: &Puppet, yaw: f32, body: f32) {
                 * (Mat2::from_angle(0.12 * yaw) * Vec2::new(root_x + x, 0.0)
                     + Vec2::new(15.0 * yaw, 0.0))
                 + Vec2::new(0.0, 8.0 * body);
-            assert!(
-                world[i].distance(expected) < 1e-4,
-                "root placement applied twice"
-            );
+            assert!(world[i].distance(expected) < 1e-4, "root misplaced");
         }
     }
 }
 
 #[test]
-fn live_bends_drive_width_before_bending_in_the_same_frame_at_three_rates() {
+fn live_bends_drive_width_in_the_same_frame_at_three_rates() {
     let f = Fixture::new();
     for hz in [30, 60, 120] {
         let mut puppet = Puppet::new(&f.model);

@@ -27,7 +27,6 @@ pub enum ModelNodeKind {
     Composite(ModelComposite),
     MeshGroup(ModelMeshGroup),
     MotionResponse(crate::MotionResponse),
-    Spine(ModelSpine),
 }
 
 impl ModelNodeKind {
@@ -39,7 +38,6 @@ impl ModelNodeKind {
             Self::Composite(_) => "composite",
             Self::MeshGroup(_) => "mesh_group",
             Self::MotionResponse(_) => "motion_response",
-            Self::Spine(_) => "spine",
         }
     }
 
@@ -50,7 +48,6 @@ impl ModelNodeKind {
             Self::Composite(_) => NodeIdKind::Composite,
             Self::MeshGroup(_) => NodeIdKind::MeshGroup,
             Self::MotionResponse(_) => NodeIdKind::MotionResponse,
-            Self::Spine(_) => NodeIdKind::Spine,
         }
     }
 }
@@ -224,54 +221,6 @@ impl ModelMask {
     }
 }
 
-/// `targets` is always as long as `joints`; `None` marks a rigid link.
-/// `joints[i]` is the far end of link `i`; `targets[i]` is link `i`'s bend,
-/// the turn at the joint above it (the node's origin for link 0).
-#[derive(Debug, Clone, PartialEq)]
-pub struct ModelSpine {
-    pub(super) joints: Arc<Vec<[f32; 2]>>,
-    pub(super) targets: Arc<Vec<Option<ParamId>>>,
-}
-
-impl ModelSpine {
-    /// Unchecked until it joins a model; see [`Self::check_joints`].
-    #[must_use]
-    pub fn new(joints: Vec<[f32; 2]>) -> Self {
-        let targets = vec![None; joints.len()];
-        Self {
-            joints: joints.into(),
-            targets: targets.into(),
-        }
-    }
-
-    /// At least one joint, all finite, and no joint repeating the point above it
-    /// (the node's origin for the first).
-    pub fn check_joints(joints: &[[f32; 2]]) -> Result<(), SpineJointError> {
-        validate::spine_joints(joints)
-    }
-
-    /// In the node's own space.
-    #[must_use]
-    pub fn joints(&self) -> &[[f32; 2]] {
-        &self.joints
-    }
-
-    #[must_use]
-    pub fn targets(&self) -> &[Option<ParamId>] {
-        &self.targets
-    }
-
-    #[must_use]
-    pub fn reads(&self, param: &ParamId) -> bool {
-        self.targets.iter().flatten().any(|p| p == param)
-    }
-
-    fn set_joints(&mut self, joints: Vec<[f32; 2]>) {
-        self.joints = joints.into();
-        Arc::make_mut(&mut self.targets).resize(self.joints.len(), None);
-    }
-}
-
 impl ModelNode {
     /// The label is truncated rather than rejected.
     pub fn new(name: impl AsRef<str>, kind: ModelNodeKind) -> Self {
@@ -370,7 +319,6 @@ fn kind_edit_fault(before: &ModelNodeKind, after: &ModelNodeKind) -> Option<&'st
         (Kind::MeshGroup(a), Kind::MeshGroup(b)) => {
             (!same(&a.mesh.0, &b.mesh.0)).then_some("a mesh group's mesh")
         }
-        (Kind::Spine(a), Kind::Spine(b)) => (a != b).then_some("a spine's joints or targets"),
         _ => Some("a node's kind"),
     }
 }
@@ -444,7 +392,7 @@ impl Model {
     }
 
     /// Edits only the fields a kind exposes. Swapping the kind, or changing a
-    /// mesh, albedo, mask list, slot list or spine, is undone with
+    /// mesh, albedo, mask list or slot list, is undone with
     /// [`ModelError::KindEdit`]: each has its own method that keeps dependents in
     /// step.
     pub fn update_node_kind<R>(
@@ -483,54 +431,6 @@ impl Model {
         }
         self.bump();
         Ok(out)
-    }
-
-    /// `targets` must match the joint count; [`Model::set_spine_joints`] changes it.
-    pub fn set_spine_targets(
-        &mut self,
-        node: &NodeId,
-        targets: Vec<Option<ParamId>>,
-    ) -> Result<(), ModelError> {
-        if let Some(missing) = targets
-            .iter()
-            .flatten()
-            .find(|p| !self.params.contains_key(*p))
-        {
-            return Err(ModelError::UnknownParam(missing.clone()));
-        }
-        match self.nodes.get_mut(node).map(|n| &mut n.kind) {
-            Some(ModelNodeKind::Spine(spine)) => {
-                if targets.len() != spine.joints.len() {
-                    return Err(ModelError::SpineTargetArity {
-                        targets: targets.len(),
-                        joints: spine.joints.len(),
-                    });
-                }
-                spine.targets = targets.into();
-            }
-            Some(_) => return Err(ModelError::NotSpine),
-            None => return Err(ModelError::UnknownNode(node.clone())),
-        }
-        self.bump();
-        Ok(())
-    }
-
-    /// Links past the new end lose their param; new links arrive rigid.
-    pub fn set_spine_joints(
-        &mut self,
-        node: &NodeId,
-        joints: Vec<[f32; 2]>,
-    ) -> Result<(), ModelError> {
-        match self.nodes.get_mut(node).map(|n| &mut n.kind) {
-            Some(ModelNodeKind::Spine(spine)) => {
-                validate::spine_joints(&joints)?;
-                spine.set_joints(joints);
-            }
-            Some(_) => return Err(ModelError::NotSpine),
-            None => return Err(ModelError::UnknownNode(node.clone())),
-        }
-        self.bump();
-        Ok(())
     }
 
     /// `refit` must return one finite `[dx, dy]` per new vertex, or the edit is
@@ -696,52 +596,6 @@ mod tests {
     use crate::model::tests::*;
 
     #[test]
-    fn a_spine_no_reader_would_take_cannot_be_authored() {
-        let mut r = fixture();
-        let spine = r.spine();
-        let root = r.root.clone();
-        let before = r.model.generation();
-
-        for (joints, expected) in [
-            (Vec::new(), SpineJointError::NoJoints),
-            (vec![[0.0, f32::NAN]], SpineJointError::NonFinite(0)),
-            (vec![[0.0, 0.0]], SpineJointError::Coincident(0)),
-            (
-                vec![[0.0, -5.0], [0.0, -5.0]],
-                SpineJointError::Coincident(1),
-            ),
-        ] {
-            assert!(
-                matches!(
-                    r.model.set_spine_joints(&spine, joints.clone()),
-                    Err(ModelError::SpineJoints(e)) if e == expected
-                ),
-                "set_spine_joints took {joints:?}"
-            );
-            let node = ModelNode::new("bad", ModelNodeKind::Spine(ModelSpine::new(joints.clone())));
-            assert!(
-                matches!(
-                    r.model.add_node(&root, node, &mut r.hex),
-                    Err(ModelError::SpineJoints(e)) if e == expected
-                ),
-                "add_node took {joints:?}"
-            );
-        }
-        assert_eq!(r.model.generation(), before, "a refused edit is no edit");
-        match &r.model.node(&spine).unwrap().kind {
-            ModelNodeKind::Spine(sp) => {
-                assert_eq!(sp.joints(), [[0.0, -50.0], [0.0, -100.0]]);
-            }
-            other => panic!("not a spine: {other:?}"),
-        }
-
-        r.model
-            .set_spine_joints(&spine, vec![[0.0, -10.0]])
-            .unwrap();
-        Model::from_clm_bytes(&r.model.to_clm_bytes().unwrap()).unwrap();
-    }
-
-    #[test]
     fn a_refit_that_returns_a_bad_cell_refuses_the_whole_mesh_edit() {
         let mut r = fixture();
         let part = r.part.clone();
@@ -806,7 +660,6 @@ mod tests {
     #[test]
     fn an_in_place_kind_edit_changes_only_the_fields_a_kind_exposes() {
         let mut r = fixture();
-        let spine = r.spine();
         let group = r.node(
             "bend",
             ModelNodeKind::MeshGroup(ModelMeshGroup::new(quad())),
@@ -845,11 +698,6 @@ mod tests {
                 &group,
                 ModelNodeKind::MeshGroup(ModelMeshGroup::new(moved)),
                 "a mesh group's mesh",
-            ),
-            (
-                &spine,
-                ModelNodeKind::Spine(ModelSpine::new(vec![[0.0, 0.0]])),
-                "a spine's joints or targets",
             ),
         ];
         for (id, replacement, what) in swaps {

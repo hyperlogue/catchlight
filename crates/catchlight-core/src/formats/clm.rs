@@ -570,7 +570,6 @@ pub enum ClmNodeKind {
     Composite(ClmComposite),
     MeshGroup(ClmMeshGroup),
     MotionResponse(crate::MotionResponse),
-    Spine(ClmSpine),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -614,17 +613,6 @@ pub struct ClmComposite {
 pub struct ClmMeshGroup {
     pub mesh: ClmMesh,
     pub translate_children: bool,
-}
-
-/// Stores only the authored polyline; the per-vertex assignment is derived.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ClmSpine {
-    /// Far end of each link, in the node's space. Non-empty, finite, and no
-    /// two consecutive points equal.
-    pub joints: Vec<[f32; 2]>,
-    /// Per link; `None` is rigid. Absent fills to `joints.len()`.
-    #[serde(default)]
-    pub targets: Vec<Option<ParamId>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

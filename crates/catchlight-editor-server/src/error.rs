@@ -226,8 +226,7 @@ const fn model_error_code(e: &ModelError) -> ErrorCode {
         ModelError::Fragment => ErrorCode::Fragment,
         ModelError::UnknownExtension(_) => ErrorCode::NoExtension,
         ModelError::ReservedExtension(_) => ErrorCode::ReservedExtension,
-        ModelError::NotSpine | ModelError::NotMotionResponse => ErrorCode::BadTarget,
-        ModelError::SpineTargetArity { .. } | ModelError::SpineJoints(_) => ErrorCode::BadTarget,
+        ModelError::NotMotionResponse => ErrorCode::BadTarget,
         // The size cap has no code of its own: a client that hit it
         // has nothing to branch on, only a value to shrink.
         _ => ErrorCode::Edit,

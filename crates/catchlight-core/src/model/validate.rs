@@ -121,37 +121,6 @@ pub(super) fn weld<'a>(
     Ok(())
 }
 
-// ---- spines ---------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum SpineJointError {
-    #[error("a spine needs at least one joint")]
-    NoJoints,
-    #[error("spine joint {0} has a coordinate that is not finite")]
-    NonFinite(usize),
-    #[error("spine joint {0} repeats the point above it")]
-    Coincident(usize),
-}
-
-/// A repeated joint is a zero-length link the arc-length assignment would
-/// divide by; a non-finite coordinate spreads `NaN` into every vertex.
-pub(super) fn spine_joints(joints: &[[f32; 2]]) -> Result<(), SpineJointError> {
-    if joints.is_empty() {
-        return Err(SpineJointError::NoJoints);
-    }
-    let mut above = [0.0f32, 0.0];
-    for (i, joint) in joints.iter().enumerate() {
-        if !joint[0].is_finite() || !joint[1].is_finite() {
-            return Err(SpineJointError::NonFinite(i));
-        }
-        if joint == &above {
-            return Err(SpineJointError::Coincident(i));
-        }
-        above = *joint;
-    }
-    Ok(())
-}
-
 // ---- bindings -------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

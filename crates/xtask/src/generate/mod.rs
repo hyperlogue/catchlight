@@ -184,7 +184,6 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::ResponseSource,
         proto::ResponseInput,
         proto::MotionResponse,
-        proto::SpineInfo,
         proto::TexInfo,
         proto::ParamInfo,
         proto::BindingInfo,

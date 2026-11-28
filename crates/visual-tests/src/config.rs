@@ -180,7 +180,6 @@ pub fn default_models(repo_root: &Path) -> Vec<ModelSpec> {
             default_zoom: 0.25,
             texture_halvings: 0,
         },
-        // Three cascaded responses drive separate bends on the fitted strip.
         ModelSpec {
             stem: "strand_response".into(),
             path: repro.join("strand_response.clm"),
@@ -374,23 +373,13 @@ fn curated_configs(stem: &str) -> Vec<Curated> {
                 ticks_after_pose: 0,
             },
         ],
-        "strand_response" => vec![
-            Curated {
-                label: "rest",
-                params: &[],
-                camera_preset: "default",
-                frame_puppets: &[],
-                ticks_after_pose: 0,
-            },
-            // At 50 ms the root has moved 120 px and the tip still trails it.
-            Curated {
-                label: "swing",
-                params: &[("turn", 1.0, 0.0)],
-                camera_preset: "default",
-                frame_puppets: &[],
-                ticks_after_pose: 3,
-            },
-        ],
+        "strand_response" => vec![Curated {
+            label: "rest",
+            params: &[],
+            camera_preset: "default",
+            frame_puppets: &[],
+            ticks_after_pose: 0,
+        }],
         "composite_masks" => vec![
             Curated {
                 label: "default",

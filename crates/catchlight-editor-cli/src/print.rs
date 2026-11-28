@@ -223,12 +223,6 @@ pub fn print_body(body: &ResponseBody) {
         | ResponseBody::ReviewClaimed { .. } => {
             print!("{}", review::describe(body, true, None).unwrap_or_default());
         }
-        ResponseBody::SpineFit { node, params } => {
-            println!("spine {node}");
-            for (link, param) in params.iter().enumerate() {
-                println!("  link {} <- {param}", link + 1);
-            }
-        }
     }
 }
 

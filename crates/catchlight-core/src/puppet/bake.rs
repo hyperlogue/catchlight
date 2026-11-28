@@ -64,7 +64,6 @@ pub(super) struct Baked {
     pub(super) params: Arc<Vec<BakedParam>>,
     pub(super) slot_of_param: Arc<HashMap<ParamId, u32>>,
     pub(super) bindings: Arc<Vec<BakedBinding>>,
-    pub(super) spine_targets: Arc<Vec<Vec<Option<u32>>>>,
 }
 
 /// A model's bake, held by the model it was baked from. [`Model::bump`]
@@ -107,7 +106,6 @@ fn bake(model: &Model) -> Baked {
             params: Arc::default(),
             slot_of_param: Arc::default(),
             bindings: Arc::default(),
-            spine_targets: Arc::default(),
         };
     };
     if let Some(root) = model.node(&root_id) {
@@ -185,7 +183,6 @@ fn bake(model: &Model) -> Baked {
     );
 
     arena.rebuild_all_mesh_group_pins();
-    arena.rebuild_spine_rest_state();
 
     let mut params = Vec::with_capacity(model.param_ids().len());
     let mut slot_of_param = HashMap::with_capacity(model.param_ids().len());
@@ -208,22 +205,6 @@ fn bake(model: &Model) -> Baked {
         }
     }
 
-    let spine_targets: Vec<Vec<Option<u32>>> = arena
-        .spine_node_ids
-        .iter()
-        .map(|&idx| {
-            let id = &id_of_node[idx.0 as usize];
-            match model.node(id).map(|n| &n.kind) {
-                Some(ModelNodeKind::Spine(spine)) => spine
-                    .targets()
-                    .iter()
-                    .map(|p| p.as_ref().and_then(|p| slot_of_param.get(p).copied()))
-                    .collect(),
-                _ => Vec::new(),
-            }
-        })
-        .collect();
-
     Baked {
         arena,
         node_of_id: Arc::new(node_of_id),
@@ -231,7 +212,6 @@ fn bake(model: &Model) -> Baked {
         params: Arc::new(params),
         slot_of_param: Arc::new(slot_of_param),
         bindings: Arc::new(bindings),
-        spine_targets: Arc::new(spine_targets),
     }
 }
 
@@ -337,18 +317,6 @@ fn build_node(model: &Model, node: &crate::model::ModelNode) -> Node {
                 pins: Default::default(),
                 bins: None,
             }))
-        }
-        // Needs every descendant's rest globals; `Arena::rebuild_spine_rest_state`
-        // fills it.
-        ModelNodeKind::Spine(spine) => {
-            let data = crate::spine::SpineData::new(
-                spine
-                    .joints()
-                    .iter()
-                    .map(|j| Vec2::new(j[0], j[1]))
-                    .collect(),
-            );
-            NodeKind::Spine(Box::new(data))
         }
     };
     Node {

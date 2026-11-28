@@ -22,13 +22,6 @@ impl Fixture {
             .add_node(&root, ModelNode::new(name, kind), &mut self.hex)
             .unwrap()
     }
-
-    pub(super) fn spine(&mut self) -> NodeId {
-        self.node(
-            "spine",
-            ModelNodeKind::Spine(ModelSpine::new(vec![[0.0, -50.0], [0.0, -100.0]])),
-        )
-    }
 }
 
 pub(super) fn fixture() -> Fixture {
@@ -320,24 +313,6 @@ fn generation_bumps_on_every_mutating_method() {
                             ..Default::default()
                         },
                     )
-                    .unwrap();
-            }),
-        ),
-        (
-            "set_spine_targets",
-            Box::new(|r| {
-                let spine = r.spine();
-                r.model
-                    .set_spine_targets(&spine, vec![Some(r.param.clone()), None])
-                    .unwrap();
-            }),
-        ),
-        (
-            "set_spine_joints",
-            Box::new(|r| {
-                let spine = r.spine();
-                r.model
-                    .set_spine_joints(&spine, vec![[0.0, -10.0]])
                     .unwrap();
             }),
         ),

@@ -91,7 +91,6 @@ export const kindLabels: Record<NodeKind, string> = {
   composite: "Composite",
   mesh_group: "Mesh group",
   motion_response: "Motion response",
-  spine: "Spine",
 };
 export const kindIcons: Record<NodeKind, IconName> = {
   group: "group",
@@ -99,7 +98,6 @@ export const kindIcons: Record<NodeKind, IconName> = {
   composite: "composite",
   mesh_group: "mesh",
   motion_response: "response",
-  spine: "spine",
 };
 
 /** A part whose image cannot be read is removed. Multiple images import in tree order. */

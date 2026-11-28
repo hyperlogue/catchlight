@@ -73,54 +73,18 @@ impl Model {
         self.param_order.retain(|p| p != id);
         self.bindings.retain(|b| !b.key.params.contains(id));
         for node in self.nodes.values_mut() {
-            match &mut node.kind {
-                ModelNodeKind::MotionResponse(r) => {
-                    r.inputs.retain(
-                        |t| !matches!(&t.source,crate::ResponseSource::PoseParam { param: p } if p==id),
-                    );
-                    if r.output_param.as_ref() == Some(id) {
-                        r.output_param = None;
-                    }
+            if let ModelNodeKind::MotionResponse(r) = &mut node.kind {
+                r.inputs.retain(
+                    |t| !matches!(&t.source,crate::ResponseSource::PoseParam { param: p } if p==id),
+                );
+                if r.output_param.as_ref() == Some(id) {
+                    r.output_param = None;
                 }
-                ModelNodeKind::Spine(spine) if spine.reads(id) => {
-                    for t in Arc::make_mut(&mut spine.targets) {
-                        if t.as_ref() == Some(id) {
-                            *t = None;
-                        }
-                    }
-                }
-                _ => {}
             }
         }
         self.response_index.take();
         self.remove_in_extensions(|r| matches!(r, IdRef::Param(p) if p == id));
         self.bump();
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::tests::*;
-
-    fn spine_targets(m: &Model, node: &NodeId) -> Vec<Option<ParamId>> {
-        match m.node(node).map(|n| &n.kind) {
-            Some(ModelNodeKind::Spine(sp)) => sp.targets().to_vec(),
-            other => panic!("not a spine: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn deleting_a_param_leaves_a_rigid_link_behind() {
-        let mut r = fixture();
-        let spine = r.spine();
-        let param = r.param.clone();
-        r.model
-            .set_spine_targets(&spine, vec![Some(param.clone()), None])
-            .unwrap();
-
-        r.model.delete_param(&param).unwrap();
-        assert_eq!(spine_targets(&r.model, &spine), vec![None, None]);
     }
 }

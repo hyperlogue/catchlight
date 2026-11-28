@@ -23,7 +23,7 @@ use crate::formats::clm::ClmPayload;
 use crate::formats::clm::{
     self as clm, CheckedExtensions, ClmBinding, ClmComposite, ClmExtension, ClmExtensionBlob,
     ClmExtensionMarker, ClmFile, ClmMask, ClmMeshGroup, ClmNode, ClmNodeKind, ClmParam, ClmPart,
-    ClmSlot, ClmSlotPair, ClmSpine, ClmStructure, ClmTexture, ClmTextureRef, ClmWeld,
+    ClmSlot, ClmSlotPair, ClmStructure, ClmTexture, ClmTextureRef, ClmWeld,
 };
 use crate::id::SlotId;
 use crate::load_budget::{

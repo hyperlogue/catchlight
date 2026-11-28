@@ -93,8 +93,6 @@ pub enum ClmLoadError {
     DanglingBindingNode { id: NodeId },
     #[error("the binding on node {node} names param \"{id}\", which the file does not carry")]
     DanglingBindingParam { node: NodeId, id: ParamId },
-    #[error("spine {node} names param \"{id}\", which the file does not carry")]
-    DanglingSpineTarget { node: NodeId, id: ParamId },
     #[error(
         "the binding on node \"{node}\" names {got} params; a binding names one or two distinct ones"
     )]
@@ -160,24 +158,6 @@ pub enum ClmLoadError {
     ParamDefault { param: ParamId },
     #[error("node \"{node}\" has a {field} that is not finite")]
     NodeNotFinite { node: NodeId, field: &'static str },
-    #[error("spine \"{node}\" carries no joints; a spine is at least one link")]
-    SpineNoJoints { node: NodeId },
-    #[error("spine \"{node}\" joint {joint}: a coordinate is not finite")]
-    SpineJointField { node: NodeId, joint: usize },
-    #[error(
-        "spine \"{node}\" joint {joint} repeats the point above it; a link needs a length to turn \
-         about"
-    )]
-    SpineJointCoincident { node: NodeId, joint: usize },
-    #[error(
-        "spine \"{node}\" names {targets} targets for {joints} joints; a spine reads one param per \
-         link"
-    )]
-    SpineTargetCount {
-        node: NodeId,
-        targets: usize,
-        joints: usize,
-    },
     // The field is `mask_source` rather than `source` because thiserror reads
     // a field of that name as the error's cause.
     #[error(

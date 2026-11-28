@@ -11,8 +11,6 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 catchlight-core.workspace = true
-# The strand fixture fits its spine with the editor's geometry routine.
-catchlight-editor-core.workspace = true
 # Feature unification turns `ts` on in `cargo test --workspace` too; that is
 # deliberate, so the feature-gated derives are checked on every CI run.
 catchlight-editor-protocol = { workspace = true, features = ["ts"] }

@@ -235,7 +235,6 @@ pub enum NodeIdKind {
     Composite,
     MeshGroup,
     MotionResponse,
-    Spine,
 }
 
 impl NodeIdKind {
@@ -247,7 +246,6 @@ impl NodeIdKind {
             Self::Composite => "composite",
             Self::MeshGroup => "mesh-group",
             Self::MotionResponse => "response",
-            Self::Spine => "spine",
         }
     }
 }
@@ -617,7 +615,6 @@ mod tests {
             (NodeIdKind::Composite, "composite"),
             (NodeIdKind::MeshGroup, "mesh-group"),
             (NodeIdKind::MotionResponse, "response"),
-            (NodeIdKind::Spine, "spine"),
         ] {
             let id = NodeId::generate(&parent, kind, &mut hex);
             let s = id.as_str();

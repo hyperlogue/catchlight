@@ -419,54 +419,6 @@ export type Command =
     b: NodeId,
   }
   | {
-    "cmd": "spine_add",
-    session: SessionId,
-    parent: NodeId,
-    name: string | null,
-    /**
-     * The far end of each link, in the node's own space, root to tip.
-     * `joints[0]` ends the link that starts at the node itself.
-     */
-    joints: Array<[number, number]>,
-    /**
-     * One param per link, in link order, `None` where a link is rigid.
-     * Absent binds none; present, it must be exactly as long as `joints`.
-     */
-    targets: Array<ParamId | null> | null,
-    /**
-     * Absent generates one; an existing Id is [`ErrorCode::DuplicateId`].
-     */
-    node?: NodeId | null,
-  }
-  | {
-    "cmd": "spine_set",
-    session: SessionId,
-    node: NodeId,
-    /**
-     * The whole spine, root to tip. Targets follow the new length: a link
-     * past the new end loses its param, a new link arrives rigid.
-     */
-    joints: Array<[number, number]> | null,
-    targets: Array<ParamId | null> | null,
-  }
-  | {
-    "cmd": "spine_fit",
-    session: SessionId,
-    part: NodeId,
-    /**
-     * How many links to divide the art into. Zero is refused.
-     */
-    links: number,
-    /**
-     * The direction the strand hangs, in the part's own frame. Absent is
-     * straight down; the vector is normalised, and one too short to
-     * normalise is refused.
-     */
-    axis: [number, number] | null,
-    node?: NodeId | null,
-    name: string | null,
-  }
-  | {
     "cmd": "edit_undo",
     session: SessionId,
     if_rev: number,
@@ -742,8 +694,7 @@ export type NodeKind =
   | "part"
   | "composite"
   | "mesh_group"
-  | "motion_response"
-  | "spine";
+  | "motion_response";
 
 export type MaskMode =
   | "mask"
@@ -1935,14 +1886,6 @@ export type ResponseBody =
     slots: Array<SlotId>,
   }
   | {
-    "result": "spine_fit",
-    node: NodeId,
-    /**
-     * The param each link's bend is read from, in link order.
-     */
-    params: Array<ParamId>,
-  }
-  | {
     "result": "extensions",
     extensions: Array<ExtensionInfo>,
   }
@@ -2168,11 +2111,6 @@ export type NodeInfo = {
   mg_translate_children?: boolean | null,
   motion_response?: MotionResponse | null,
   /**
-   * The existing spine that fitting this mesh will remeasure, across any response chain.
-   */
-  fitted_spine?: NodeId | null,
-  spine?: SpineInfo | null,
-  /**
    * Ordered clipping rules. Empty on nodes that do not draw.
    */
   masks?: Array<MaskInfo>,
@@ -2223,15 +2161,6 @@ export type MotionResponse = {
   period_s: number,
   damping_ratio: number,
   output_param: ParamId | null,
-};
-
-/**
- * A spine; `joints` and `targets` are always the same length, `null` for a
- * rigid link.
- */
-export type SpineInfo = {
-  joints: Array<[number, number]>,
-  targets: Array<ParamId | null>,
 };
 
 export type TexInfo = {
@@ -2353,9 +2282,6 @@ export type EditCommandTag =
   | "slot_delete"
   | "weld_set"
   | "weld_delete"
-  | "spine_add"
-  | "spine_set"
-  | "spine_fit"
   | "edit_undo"
   | "edit_redo"
   | "edit_goto"

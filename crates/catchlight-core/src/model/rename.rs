@@ -137,27 +137,17 @@ impl Model {
             _ => None,
         });
         for node in self.nodes.values_mut() {
-            match &mut node.kind {
-                ModelNodeKind::Spine(spine) if spine.reads(old) => {
-                    for t in Arc::make_mut(&mut spine.targets) {
-                        if t.as_ref() == Some(old) {
-                            *t = Some(new.clone());
-                        }
+            if let ModelNodeKind::MotionResponse(r) = &mut node.kind {
+                if r.output_param.as_ref() == Some(old) {
+                    r.output_param = Some(new.clone());
+                }
+                for t in &mut r.inputs {
+                    if let crate::ResponseSource::PoseParam { param: p } = &mut t.source
+                        && p == old
+                    {
+                        *p = new.clone();
                     }
                 }
-                ModelNodeKind::MotionResponse(r) => {
-                    if r.output_param.as_ref() == Some(old) {
-                        r.output_param = Some(new.clone());
-                    }
-                    for t in &mut r.inputs {
-                        if let crate::ResponseSource::PoseParam { param: p } = &mut t.source
-                            && p == old
-                        {
-                            *p = new.clone();
-                        }
-                    }
-                }
-                _ => {}
             }
         }
         self.response_index.take();

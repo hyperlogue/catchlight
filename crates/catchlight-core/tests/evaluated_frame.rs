@@ -15,7 +15,7 @@
 use catchlight_core::components::{BlendMode, MaskMode};
 use catchlight_core::formats::clm::{
     ClmBinding, ClmBindingValues, ClmCell, ClmCells, ClmComposite, ClmFile, ClmIndices, ClmMask,
-    ClmMesh, ClmMeshGroup, ClmNode, ClmNodeKind, ClmParam, ClmPart, ClmSlot, ClmSlotPair, ClmSpine,
+    ClmMesh, ClmMeshGroup, ClmNode, ClmNodeKind, ClmParam, ClmPart, ClmSlot, ClmSlotPair,
     ClmStructure, ClmTransform, ClmWeld,
 };
 use catchlight_core::interpolate::InterpolateMode;
@@ -192,7 +192,6 @@ fn current() -> Baseline {
         );
     }
     capture("welds", weld_fixture(), &mut out);
-    capture("spine", spine_fixture(), &mut out);
     out
 }
 
@@ -697,33 +696,6 @@ fn weld_fixture() -> FixtureFile {
         ],
     }];
     file(nodes, params, welds)
-}
-
-/// The art runs from 10 px above the spine's root to 10 px past its tip, so
-/// one pose pins vertices above the root, inside each link, and past the tip.
-fn spine_fixture() -> FixtureFile {
-    let nodes = vec![
-        node(None, "Root", ClmNodeKind::Group),
-        at(
-            Some(0),
-            "Spine",
-            [0.0, 30.0],
-            ClmNodeKind::Spine(ClmSpine {
-                joints: vec![[0.0, -35.0], [0.0, -70.0]],
-                targets: (0..2).map(|i| Some(one(i)[0].clone())).collect(),
-            }),
-        ),
-        at(
-            Some(1),
-            "Strand",
-            [0.0, -30.0],
-            ClmNodeKind::Part(part(quad(6.0, 40.0))),
-        ),
-    ];
-    let params = (0..2)
-        .map(|_| FixtureParam::scalar("Bend", -0.5, 0.5, 0.0, vec![0.0, 0.5, 1.0]))
-        .collect();
-    file(nodes, params, Vec::new())
 }
 
 /// The pose the caller set must survive the rebake.

@@ -1,6 +1,6 @@
 //! A response reads the pose, named part slots and its immediate parent.
 //! Parent-before-child tree order is therefore also evaluation order. Only
-//! one driver may own an art output; an ordinary spine can still consume it.
+//! one driver may own an art output; an ordinary binding can still read it.
 use std::collections::HashMap;
 
 use super::{Model, ModelError, ModelNode, ModelNodeKind};

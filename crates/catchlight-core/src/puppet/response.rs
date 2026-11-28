@@ -339,15 +339,6 @@ impl Responses {
         let mut welds = self.geometry_welds.iter();
         std::sync::Arc::make_mut(&mut pose.arena.welds).retain(|_| welds.next() == Some(&true));
         pose.arena.retain_geometry(needed, &self.points);
-        pose.spine_targets = std::sync::Arc::new(
-            pose.spine_targets
-                .iter()
-                .zip(&pose.arena.spine_node_ids)
-                .filter(|(_, node)| needed.contains(node))
-                .map(|(row, _)| row.clone())
-                .collect(),
-        );
-        pose.arena.spine_node_ids.retain(|n| needed.contains(n));
         pose.bindings = std::sync::Arc::new(
             pose.bindings
                 .iter()

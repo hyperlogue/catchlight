@@ -7,7 +7,7 @@ import { InspectorRoot } from "./inspector.js";
 import { Disclosure, EmptyState, Icon, IconButton, SearchField } from "./controls.js";
 import { flattenTree, kindLabels, kindIcons, useCommand, type ErrorHandler } from "./authoring.js";
 import { MaskPanel, SlotsPanel } from "./model-panels.js";
-import { MeshPanel, MotionResponsePanel, SpinePanel } from "./rigging.js";
+import { MeshPanel, MotionResponsePanel } from "./rigging.js";
 
 export function PropertiesPanel({ session, onError }: { session: Session; onError: ErrorHandler }) {
   const { node } = useSelection();
@@ -32,7 +32,6 @@ export function PropertiesPanel({ session, onError }: { session: Session; onErro
       {info.kind === "part" && <ArtworkUpload session={session} node={info.id} onError={onError} />}
       <MaskPanel session={session} info={info} onError={onError} />
       <MeshPanel session={session} info={info} onError={onError} />
-      <SpinePanel session={session} info={info} onError={onError} />
       <MotionResponsePanel session={session} info={info} onError={onError} />
       {info.kind === "part" && <SlotsPanel session={session} info={info} onError={onError} />}
       <Disclosure title="Identity" defaultOpen={false}>

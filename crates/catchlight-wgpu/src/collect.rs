@@ -335,10 +335,7 @@ fn collect_mask_sources<S: DrawSource + ?Sized>(
                     mode: mask.mode,
                 });
             }
-            NodeKind::MeshGroup(_)
-            | NodeKind::MotionResponse
-            | NodeKind::Group
-            | NodeKind::Spine(_) => {}
+            NodeKind::MeshGroup(_) | NodeKind::MotionResponse | NodeKind::Group => {}
         }
     }
     sources
@@ -493,10 +490,7 @@ impl Collector {
 
                     render_list.push(nearest_composite, info);
                 }
-                NodeKind::MeshGroup(_)
-                | NodeKind::MotionResponse
-                | NodeKind::Group
-                | NodeKind::Spine(_) => {}
+                NodeKind::MeshGroup(_) | NodeKind::MotionResponse | NodeKind::Group => {}
             }
         });
 

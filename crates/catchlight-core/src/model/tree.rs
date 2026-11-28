@@ -84,9 +84,6 @@ impl Model {
         if let Some(mesh) = node.mesh() {
             validate_mesh(mesh).map_err(ModelError::MalformedMesh)?;
         }
-        if let ModelNodeKind::Spine(spine) = &node.kind {
-            validate::spine_joints(spine.joints())?;
-        }
         // A node cloned out of another model carries that model's Ids.
         self.check_node_refs(&node)?;
         node.parent = Some(parent.clone());
@@ -351,15 +348,6 @@ impl Model {
         // base; `Model::install` is where they are resolved.
         if self.is_fragment() {
             return Ok(());
-        }
-        if let ModelNodeKind::Spine(spine) = &node.kind
-            && let Some(missing) = spine
-                .targets
-                .iter()
-                .flatten()
-                .find(|p| !self.params.contains_key(*p))
-        {
-            return Err(ModelError::UnknownParam(missing.clone()));
         }
         if let Some(masks) = node.masks() {
             for m in masks {

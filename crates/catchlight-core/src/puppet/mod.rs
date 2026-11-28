@@ -137,7 +137,6 @@ pub struct Puppet {
     mesh_groups_dirty: bool,
     responses: response::Responses,
     motion_responses_enabled: bool,
-    spine_targets: Arc<Vec<Vec<Option<u32>>>>,
 
     /// Params whose last change was a discontinuity, consumed by the next
     /// tick after it syncs.
@@ -193,7 +192,6 @@ impl Puppet {
             mesh_groups_dirty: true,
             responses: response::Responses::default(),
             motion_responses_enabled: true,
-            spine_targets: Arc::default(),
             jumps: Vec::new(),
             scratch_transforms: HashMap::new(),
             located: Vec::new(),
@@ -270,7 +268,6 @@ impl Puppet {
             params,
             slot_of_param,
             bindings,
-            spine_targets,
         } = baked;
         self.arena = arena;
         self.node_of_id = node_of_id;
@@ -282,7 +279,6 @@ impl Puppet {
         self.params = params;
         self.slot_of_param = slot_of_param;
         self.bindings = bindings;
-        self.spine_targets = spine_targets;
         self.bake_mesh_group_inputs();
         self.param_values_overflow.clear();
         self.param_contributions.clear();
@@ -697,7 +693,6 @@ impl Puppet {
         }
     }
 
-    /// Includes guides read by an ancestor spine, even in a sibling branch.
     fn geometry_ancestors(&self, seeds: impl IntoIterator<Item = NodeIdx>) -> HashSet<NodeIdx> {
         let mut nodes = HashSet::new();
         let mut pending: Vec<_> = seeds.into_iter().collect();
@@ -706,26 +701,15 @@ impl Puppet {
                 continue;
             }
             pending.extend(self.tree().get_parent(id));
-            if let Some(NodeKind::Spine(spine)) = self.get(id).map(|n| &n.kind) {
-                pending.extend(spine.guide_part());
-            }
         }
         nodes
     }
 
     fn geometry_inputs(&self) -> impl Iterator<Item = (NodeIdx, u32)> + '_ {
-        let bindings = self
-            .bindings
+        self.bindings
             .iter()
             .filter(|b| b.target.moves_geometry())
-            .flat_map(|b| std::iter::once(b.x).chain(b.y).map(move |p| (b.node, p)));
-        let bends = self
-            .arena
-            .spine_node_ids
-            .iter()
-            .zip(self.spine_targets.iter())
-            .flat_map(|(&node, params)| params.iter().flatten().map(move |&p| (node, p)));
-        bindings.chain(bends)
+            .flat_map(|b| std::iter::once(b.x).chain(b.y).map(move |p| (b.node, p)))
     }
 
     fn bake_mesh_group_inputs(&mut self) {
@@ -846,12 +830,6 @@ impl Puppet {
         self.apply_scratch_transforms();
         // Transforms before propagation, so mesh groups see this frame's pose.
         self.arena.compute_transforms_with_root(out, root);
-        // Spines before mesh groups, so a group deforms art the spine has bent.
-        // Unconditional: `reset_frame` dropped every spine source.
-        if !self.arena.spine_node_ids.is_empty() {
-            self.apply_spine_bends();
-            self.arena.propagate_spine_deforms(out);
-        }
         if !self.arena.mesh_group_node_ids.is_empty() {
             if self.mesh_groups_dirty {
                 self.arena.propagate_mesh_group_deforms(out, root);
@@ -863,27 +841,6 @@ impl Puppet {
         self.arena.apply_welds(out);
         self.arena.combine_deforms();
         self.last_tick_folded_param_generation = Some(self.param_generation);
-    }
-
-    /// A bend is the raw param value, not its normalized range position. A link
-    /// with no target reads zero.
-    fn apply_spine_bends(&mut self) {
-        let _span = tracing::trace_span!("apply_spine_bends").entered();
-        for i in 0..self.arena.spine_node_ids.len() {
-            let id = self.arena.spine_node_ids[i];
-            let Some(targets) = self.spine_targets.get(i) else {
-                continue;
-            };
-            let bends: smallvec::SmallVec<[f32; 8]> = targets
-                .iter()
-                .map(|slot| slot.map_or(0.0, |slot| self.resolved(slot)))
-                .collect();
-            if let Some(NodeKind::Spine(spine)) = self.arena.get_mut(id).map(|n| &mut n.kind) {
-                spine.bends.clear();
-                spine.bends.extend_from_slice(&bends);
-                spine.bends.resize(spine.joints.len(), 0.0);
-            }
-        }
     }
 
     fn reset_frame(&mut self) {

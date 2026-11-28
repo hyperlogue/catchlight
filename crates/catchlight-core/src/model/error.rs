@@ -72,14 +72,8 @@ pub enum ModelError {
     NotMaskable,
     #[error("a node cannot mask itself")]
     SelfMask,
-    #[error("node is not a spine node")]
-    NotSpine,
     #[error("node is not a motion response")]
     NotMotionResponse,
-    #[error("a spine reads one param per link: {targets} targets for {joints} joints")]
-    SpineTargetArity { targets: usize, joints: usize },
-    #[error(transparent)]
-    SpineJoints(#[from] SpineJointError),
     #[error("a colour binding cannot target a mesh group, which is never drawn")]
     ColorOnMeshGroup,
     #[error("a two-param binding needs two different params")]

@@ -24,7 +24,6 @@ pub enum NodeKind {
     Composite,
     MeshGroup,
     MotionResponse,
-    Spine,
 }
 
 impl NodeKind {
@@ -36,7 +35,6 @@ impl NodeKind {
             Self::Composite => "composite",
             Self::MeshGroup => "mesh_group",
             Self::MotionResponse => "motion_response",
-            Self::Spine => "spine",
         }
     }
 
@@ -49,7 +47,6 @@ impl NodeKind {
             K::Composite(_) => Self::Composite,
             K::MeshGroup(_) => Self::MeshGroup,
             K::MotionResponse(_) => Self::MotionResponse,
-            K::Spine(_) => Self::Spine,
         }
     }
 }
@@ -490,7 +487,6 @@ mod tests {
             NodeKind::Composite,
             NodeKind::MeshGroup,
             NodeKind::MotionResponse,
-            NodeKind::Spine,
         ]);
         same(&[MaskMode::Mask, MaskMode::Dodge]);
         same(&Interpolate::ALL);

@@ -172,18 +172,6 @@ pub fn scan(clm: &ClmFile) -> Vec<Requirement> {
                 }
                 &[]
             }
-            ClmNodeKind::Spine(sp) => {
-                for target in sp.targets.iter().flatten() {
-                    if !has_param(target) {
-                        need(
-                            Required::Param(target.clone()),
-                            "spine target",
-                            owner.clone(),
-                        );
-                    }
-                }
-                &[]
-            }
             ClmNodeKind::Group | ClmNodeKind::MeshGroup(_) => &[],
         };
         for mask in masks {

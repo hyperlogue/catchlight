@@ -309,9 +309,7 @@ impl Model {
             node.properties.z_order = cn.z_order;
             node.properties.transform = cn.transform;
             node.properties.lock_to_root = cn.lock_to_root;
-            node.kind = model_kind(
-                &cn.id, &cn.kind, node_slots, &declared, &textures, &params, shape,
-            )?;
+            node.kind = model_kind(&cn.id, &cn.kind, node_slots, &declared, &textures, shape)?;
             validate::appearance(&node.kind).map_err(|fault| ClmLoadError::NodeNotFinite {
                 node: cn.id.clone(),
                 field: fault.field(),
@@ -551,7 +549,6 @@ fn model_kind(
     slots: Vec<Slot>,
     declared: &HashSet<&NodeId>,
     textures: &HashMap<TexId, ModelTexture>,
-    params: &HashMap<ParamId, ModelParam>,
     shape: Shape,
 ) -> Result<ModelNodeKind, LoadError> {
     Ok(match kind {
@@ -596,51 +593,7 @@ fn model_kind(
             ModelNodeKind::MeshGroup(group)
         }
         ClmNodeKind::MotionResponse(r) => ModelNodeKind::MotionResponse(r.clone()),
-        ClmNodeKind::Spine(sp) => ModelNodeKind::Spine(model_spine(id, sp, params, shape)?),
     })
-}
-
-/// A repeated joint would make the arc-length assignment divide by zero, and
-/// a non-finite coordinate spreads `NaN` into every vertex the spine touches.
-fn model_spine(
-    id: &NodeId,
-    sp: &ClmSpine,
-    params: &HashMap<ParamId, ModelParam>,
-    shape: Shape,
-) -> Result<ModelSpine, LoadError> {
-    validate::spine_joints(&sp.joints).map_err(|fault| {
-        let node = id.clone();
-        match fault {
-            SpineJointError::NoJoints => ClmLoadError::SpineNoJoints { node },
-            SpineJointError::NonFinite(joint) => ClmLoadError::SpineJointField { node, joint },
-            SpineJointError::Coincident(joint) => {
-                ClmLoadError::SpineJointCoincident { node, joint }
-            }
-        }
-    })?;
-    let mut spine = ModelSpine::new(sp.joints.clone());
-    // An absent key means every link is rigid; the model holds one per link.
-    if !sp.targets.is_empty() {
-        if sp.targets.len() != sp.joints.len() {
-            return Err(ClmLoadError::SpineTargetCount {
-                node: id.clone(),
-                targets: sp.targets.len(),
-                joints: sp.joints.len(),
-            }
-            .into());
-        }
-        for target in sp.targets.iter().flatten() {
-            if !params.contains_key(target) && !shape.allows_dangling() {
-                return Err(ClmLoadError::DanglingSpineTarget {
-                    node: id.clone(),
-                    id: target.clone(),
-                }
-                .into());
-            }
-        }
-        spine.targets = sp.targets.clone().into();
-    }
-    Ok(spine)
 }
 
 fn model_masks(

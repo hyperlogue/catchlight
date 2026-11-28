@@ -58,7 +58,7 @@ follow it; a disabled part is left out of its welds.
 _Avoid_: visible, hidden
 
 **Kind**:
-What a node is — group, part, composite, mesh group, motion response or spine.
+What a node is — group, part, composite, mesh group or motion response.
 
 **Group**:
 A node with no geometry of its own; it exists to position its children.
@@ -100,34 +100,6 @@ belongs to the response: animations do not write it, and every binding it
 drives holds its target's identity at zero lag, so the response changes
 nothing at rest.
 
-**Spine**:
-A node holding a chain of joints drawn on the art, with a bend param for each
-link; every part and mesh group beneath it, reached without passing through a
-group, turns with the joints above it. A spine's walk stops at an inner
-spine, so spines do not nest. Never drawn.
-_Avoid_: bone, skeleton, deformer
-
-**Link**:
-One segment of a spine between two joints. A link with no bend param is
-**rigid**: it never turns.
-_Avoid_: segment, bone
-
-**Joint**:
-One hinge of a spine, at the far end of a link. The bend a link turns by is
-read at the joint above it — the spine's own origin for the first link — so a
-spine's joints and its links are the same count and offset by one.
-_Avoid_: pivot, bone
-
-**Guide part**:
-A part a spine's joints may follow: each joint sits where the guide part's
-deform carries its drawn position, so links can stretch as the guide part
-moves.
-
-**Bend**:
-A link's turn away from the drawn shape, in half turns, counterclockwise in
-the model's Y-up frame. Zero is the art as drawn.
-_Avoid_: angle, rotation
-
 **Meshed node**:
 A node that carries a mesh — a part or a mesh group.
 _Avoid_: drawable (that's what the renderer draws)
@@ -152,8 +124,8 @@ descendants with it. Turning the setting off leaves group transforms in
 place.
 
 **Propagate mesh group**:
-A composite setting, off by default: whether a mesh group or spine above the
-composite deforms the nodes inside it.
+A composite setting, off by default: whether a mesh group above the composite
+deforms the nodes inside it.
 
 **Transform**:
 A node's placement relative to its parent — translation, rotation and scale.
@@ -242,8 +214,8 @@ own position until the next key.
 
 **Deform**:
 A per-vertex offset applied to a node's mesh. A node's deform is the sum of
-the deforms from every source acting on it: bindings, mesh groups, spines,
-welds and scratch.
+the deforms from every source acting on it: bindings, mesh groups, welds
+and scratch.
 _Avoid_: warp
 
 **Pose**:
@@ -305,15 +277,14 @@ The transforms, z orders, colours and deforms a puppet's last tick produced
 Evaluating a puppet's next frame from the pose it was given: rebake if the
 model changed and step the drivers, which claim params; then, if anything
 changed, apply the pose through bindings, apply
-scratch, resolve transforms, and deform by spines, mesh groups and welds in
-that order.
+scratch, resolve transforms, and deform by mesh groups and welds in that
+order.
 
 **Pin**:
-A spine's or mesh group's hold on one vertex beneath it — the link that
-turns it, or the triangle it is followed from — found from rest geometry
-once per bake. A mesh group's pin is only a starting point: each pass
-searches from it for the triangle the vertex currently sits in. Never
-authored.
+A mesh group's hold on one vertex beneath it — the triangle it is followed
+from — found from rest geometry once per bake. A mesh group's pin is only a
+starting point: each pass searches from it for the triangle the vertex
+currently sits in. Never authored.
 _Avoid_: attachment (that's bytes beside a command), child binding
 
 **Scratch**:

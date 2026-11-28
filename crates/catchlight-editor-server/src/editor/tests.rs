@@ -1,4 +1,5 @@
 use super::*;
+use catchlight_core::ModelNodeKind;
 
 #[test]
 fn every_command_that_carries_bytes_is_held_to_the_attachment_budget() {

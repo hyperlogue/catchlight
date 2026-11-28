@@ -200,14 +200,6 @@ fn a_mask_whose_source_is_never_drawn_is_dropped() {
     };
     assert_eq!(part.masks.len(), 1, "only the composite is drawn");
     assert_eq!(part.masks[0].source, node(4), "which is `face`");
-    assert!(
-        !file
-            .doc
-            .nodes
-            .iter()
-            .any(|n| matches!(n.kind, ClmNodeKind::Spine(_))),
-        "the importer never produces a spine"
-    );
     reread(&file);
 }
 

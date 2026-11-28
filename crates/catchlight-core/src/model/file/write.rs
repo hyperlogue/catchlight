@@ -235,10 +235,6 @@ fn clm_kind(kind: &ModelNodeKind) -> ClmNodeKind {
             translate_children: mg.translate_children,
         }),
         ModelNodeKind::MotionResponse(r) => ClmNodeKind::MotionResponse(r.clone()),
-        ModelNodeKind::Spine(spine) => ClmNodeKind::Spine(ClmSpine {
-            joints: spine.joints().to_vec(),
-            targets: spine.targets().to_vec(),
-        }),
     }
 }
 

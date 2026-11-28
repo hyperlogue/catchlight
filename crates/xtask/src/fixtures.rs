@@ -11,14 +11,13 @@ use std::path::{Path, PathBuf};
 use catchlight_core::components::BlendMode;
 use catchlight_core::formats::clm::{
     ClmBinding, ClmBindingValues, ClmCell, ClmCells, ClmComposite, ClmFile, ClmIndices, ClmMesh,
-    ClmNode, ClmNodeKind, ClmParam, ClmPart, ClmSlot, ClmSlotPair, ClmSpine, ClmStructure,
-    ClmTexture, ClmTransform, ClmWeld, TextureAlpha, TextureEncoding,
+    ClmNode, ClmNodeKind, ClmParam, ClmPart, ClmSlot, ClmSlotPair, ClmStructure, ClmTexture,
+    ClmTransform, ClmWeld, TextureAlpha, TextureEncoding,
 };
 use catchlight_core::interpolate::InterpolateMode;
 use catchlight_core::{
     Model, MotionResponse, NodeId, ParamId, ResponseInput, ResponseSource, SlotId, TexId,
 };
-use catchlight_editor_core::fit_strand;
 
 type Build = fn() -> (ClmStructure, Vec<ClmTexture>);
 
@@ -702,63 +701,28 @@ fn grid_part(albedo: usize, growth: Growth) -> ClmPart {
 
 // --- strand_response ----------------------------------------------------------
 
-/// Model pixels. Two columns is the narrowest strip a bend can bow; nine rows
-/// let each link's crease ramp across its own third of the art.
+/// Model pixels.
 const STRAND_HALF_W: f32 = 12.0;
 const STRAND_TOP: f32 = 80.0;
 const STRAND_BOTTOM: f32 = -80.0;
 const STRAND_ROWS: usize = 9;
 
-const STRAND_LINKS: u32 = 3;
+const BENDS: usize = 3;
 /// Model pixels.
 const TURN_SHIFT_X: f32 = 120.0;
-const TURN: usize = STRAND_LINKS as usize;
+const TURN: usize = BENDS;
 
 fn strand_response() -> (ClmStructure, Vec<ClmTexture>) {
     let mesh = strand_mesh();
-    let fit = fit_strand(&mesh, STRAND_LINKS, None).expect("the strip is a fittable strand");
 
     let mut nodes = Vec::new();
     let root = push(&mut nodes, None, group_node("root"));
     let head = push(&mut nodes, Some(root), group_node("Head"));
-    let spine = push(
+    push(
         &mut nodes,
         Some(head),
         ClmNode {
-            name: "Strand spine".into(),
-            transform: ClmTransform {
-                translation: [
-                    fit.root[0] - mesh.origin[0],
-                    fit.root[1] - mesh.origin[1],
-                    0.0,
-                ],
-                ..identity_transform()
-            },
-            kind: ClmNodeKind::Spine(ClmSpine {
-                joints: (0..fit.lengths.len())
-                    .map(|i| {
-                        let s: f32 = fit.lengths[..=i].iter().sum();
-                        [fit.axis[0] * s, fit.axis[1] * s]
-                    })
-                    .collect(),
-                targets: (0..fit.lengths.len()).map(|i| Some(pid(i))).collect(),
-            }),
-            ..blank_node()
-        },
-    );
-    push(
-        &mut nodes,
-        Some(spine),
-        ClmNode {
             name: "Strand".into(),
-            transform: ClmTransform {
-                translation: [
-                    mesh.origin[0] - fit.root[0],
-                    mesh.origin[1] - fit.root[1],
-                    0.0,
-                ],
-                ..identity_transform()
-            },
             ..part_node(strand_part(&mesh))
         },
     );
@@ -789,7 +753,7 @@ fn strand_response() -> (ClmStructure, Vec<ClmTexture>) {
         );
     }
 
-    let mut params: Vec<ClmParam> = (0..STRAND_LINKS as usize).map(bend_param).collect();
+    let mut params: Vec<ClmParam> = (0..BENDS).map(bend_param).collect();
     params.push(ClmParam {
         id: pid(TURN),
         name: "turn".into(),
@@ -833,8 +797,6 @@ fn strand_response() -> (ClmStructure, Vec<ClmTexture>) {
     (doc, textures(vec![strand_texture()]))
 }
 
-/// A spine reads a param's value, not its range position, so the range is
-/// the bend in half turns.
 fn bend_param(link: usize) -> ClmParam {
     ClmParam {
         id: pid(link),
@@ -845,7 +807,7 @@ fn bend_param(link: usize) -> ClmParam {
     }
 }
 
-/// Top row first so the fit's root is the first vertex pair; v = 0 on top.
+/// Top row first; v = 0 on top.
 fn strand_mesh() -> ClmMesh {
     let mut verts = Vec::with_capacity(4 * STRAND_ROWS);
     let mut uvs = Vec::with_capacity(4 * STRAND_ROWS);

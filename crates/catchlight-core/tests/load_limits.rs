@@ -168,15 +168,6 @@ fn charge(doc: &ClmStructure, set: impl FnOnce(&mut LoadLimits)) -> Result<(), L
 }
 
 #[test]
-fn spine_joints_and_targets_are_charged() {
-    let doc = clm::decode(&fixture("strand_response.clm")).unwrap().doc;
-
-    assert_eq!(charge(&doc, |l| l.spine_joints = 6), Ok(()));
-    let err = charge(&doc, |l| l.spine_joints = 5).unwrap_err();
-    assert_eq!((err.resource, err.got), (LoadResource::SpineJoints, 6));
-}
-
-#[test]
 fn welds_and_their_pairs_are_charged() {
     let doc = clm::decode(&fixture("welded_seam.clm")).unwrap().doc;
 

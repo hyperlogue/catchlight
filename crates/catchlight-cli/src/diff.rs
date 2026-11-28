@@ -269,20 +269,6 @@ fn node_fields(n: &ClmNode) -> Fields {
             );
             mesh(&mut f, &g.mesh);
         }
-        ClmNodeKind::Spine(sp) => {
-            f.insert("kind".into(), "Spine".into());
-            for (i, joint) in sp.joints.iter().enumerate() {
-                f.insert(format!("joints.{i}.x"), joint[0].to_string());
-                f.insert(format!("joints.{i}.y"), joint[1].to_string());
-            }
-            for (i, slot) in sp.targets.iter().enumerate() {
-                f.insert(
-                    format!("targets.{i}"),
-                    slot.as_ref()
-                        .map_or_else(|| "(none)".to_string(), |t| format!("{:?}", t.as_str())),
-                );
-            }
-        }
     }
     f
 }

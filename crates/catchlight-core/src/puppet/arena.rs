@@ -83,10 +83,6 @@ pub struct Arena {
     pub(crate) weld_delta_b_scratch: Vec<Vec2>,
     pub(crate) weld_touched_scratch: Vec<NodeIdx>,
     pub(crate) weld_before_scratch: Vec<Vec<Vec2>>,
-    /// `Baked::spine_targets` is parallel to this.
-    pub(crate) spine_node_ids: Vec<NodeIdx>,
-    pub(crate) spine_scratch: Vec<Vec2>,
-    pub(crate) spine_cur_deform_scratch: Vec<Vec2>,
     pub(crate) mesh_group_node_ids: Vec<NodeIdx>,
 }
 
@@ -113,9 +109,6 @@ impl Arena {
             weld_delta_b_scratch: Vec::new(),
             weld_touched_scratch: Vec::new(),
             weld_before_scratch: Vec::new(),
-            spine_node_ids: Vec::new(),
-            spine_scratch: Vec::new(),
-            spine_cur_deform_scratch: Vec::new(),
             mesh_group_node_ids: Vec::new(),
         }
     }
@@ -157,7 +150,6 @@ impl Arena {
 
     pub(crate) fn rebuild_kind_registries(&mut self) {
         self.deform_node_ids.clear();
-        self.spine_node_ids.clear();
         self.mesh_group_node_ids.clear();
         for (slot, node) in self.nodes.iter().enumerate() {
             let id = NodeIdx::new(slot as u32);
@@ -166,9 +158,6 @@ impl Arena {
                 crate::NodeKind::Part(_) | crate::NodeKind::MeshGroup(_)
             ) {
                 self.deform_node_ids.push(id);
-            }
-            if matches!(&node.kind, crate::NodeKind::Spine(_)) {
-                self.spine_node_ids.push(id);
             }
             if matches!(&node.kind, crate::NodeKind::MeshGroup(_)) {
                 self.mesh_group_node_ids.push(id);
@@ -262,35 +251,6 @@ impl Arena {
         }
     }
 
-    pub(crate) fn rebuild_spine_rest_state(&mut self) {
-        self.reset_dynamic_state();
-        self.reset_deforms();
-        if self.spine_node_ids.is_empty() {
-            return;
-        }
-        let mut transforms = GlobalTransforms::new();
-        self.compute_transforms(&mut transforms);
-        let baked: Vec<_> = self
-            .spine_node_ids
-            .iter()
-            .map(|&id| (id, crate::spine::bake_spine_pins(self, &transforms, id)))
-            .collect();
-        for (id, pins) in baked {
-            let Some(crate::NodeKind::Spine(spine)) =
-                self.nodes.get_mut(id.0 as usize).map(|node| &mut node.kind)
-            else {
-                continue;
-            };
-            spine.pins = Arc::new(pins);
-        }
-    }
-
-    /// Call after the transforms and before the mesh groups.
-    pub(crate) fn propagate_spine_deforms(&mut self, transforms: &GlobalTransforms) {
-        let _span = tracing::trace_span!("propagate_spine_deforms").entered();
-        crate::spine::propagate_spine_deforms(self, transforms);
-    }
-
     pub(crate) fn propagate_mesh_group_deforms(
         &mut self,
         transforms: &mut GlobalTransforms,
@@ -324,7 +284,6 @@ impl Arena {
             crate::NodeKind::Part(_) | crate::NodeKind::MeshGroup(_)
         );
         let is_mesh_group = matches!(&node.kind, crate::NodeKind::MeshGroup(_));
-        let is_spine = matches!(&node.kind, crate::NodeKind::Spine(_));
         Arc::make_mut(&mut self.base_local_matrix).push(node.base_transform.to_matrix());
         self.node_transform_dirty.push(false);
         self.nodes.push(node);
@@ -333,9 +292,6 @@ impl Arena {
         }
         if is_mesh_group {
             self.mesh_group_node_ids.push(id);
-        }
-        if is_spine {
-            self.spine_node_ids.push(id);
         }
         id
     }

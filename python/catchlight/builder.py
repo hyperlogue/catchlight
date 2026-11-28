@@ -42,11 +42,8 @@ from .protocol_gen import (
     ResponseBodyParam,
     ResponseBodyParams,
     ResponseBodyWarnings,
-    ResponseBodySpineFit,
     ScalarTarget,
     SessionId,
-    SpineAdd,
-    SpineFit,
 )
 
 __all__ = ["Builder", "BuilderError", "build_from_layers"]
@@ -132,64 +129,6 @@ class Builder:
         if not isinstance(body, ResponseBodyNode):
             raise BuilderError(f"node_add answered {body!r}")
         return body.node
-
-    # -- spines
-
-    def spine(
-        self,
-        parent: NodeId,
-        joints: Sequence[tuple[float, float]] | Sequence[list[float]],
-        *,
-        name: str | None = None,
-        targets: Sequence[ParamId | None] | None = None,
-        node: NodeId | None = None,
-    ) -> NodeId:
-        """`joints` are link end points in the node's own space, root to tip.
-
-        `targets` gives each link's bend param, exactly as long as `joints`;
-        `None` (or absent) means rigid.
-        """
-        made = self.client.send(
-            SpineAdd(
-                session=self.session,
-                parent=parent,
-                name=name,
-                joints=[[float(j[0]), float(j[1])] for j in joints],
-                targets=None if targets is None else list(targets),
-                node=node,
-            )
-        )
-        if not isinstance(made, ResponseBodyNode):
-            raise BuilderError(f"spine_add answered {made!r}")
-        return made.node
-
-    def fit_spine(
-        self,
-        part: NodeId,
-        links: int,
-        *,
-        axis: tuple[float, float] | None = None,
-        name: str | None = None,
-        node: NodeId | None = None,
-    ) -> ResponseBodySpineFit:
-        """Authors a spine and one bend param per link; writes no bindings.
-
-        `axis` is the hang direction in the part's own frame (default: down).
-        Refitting preserves the existing spine and bend params.
-        """
-        body = self.client.send(
-            SpineFit(
-                session=self.session,
-                part=part,
-                links=links,
-                axis=axis,
-                name=name,
-                node=node,
-            )
-        )
-        if not isinstance(body, ResponseBodySpineFit):
-            raise BuilderError(f"spine_fit answered {body!r}")
-        return body
 
     # -- params and bindings
 

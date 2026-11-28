@@ -5,8 +5,8 @@ use catchlight_core::formats::clm::{ClmIndices, ClmMesh};
 use catchlight_core::geometry::{Bounds2, EvaluatedGeometry, GeometryError};
 use catchlight_core::id::SeededHex;
 use catchlight_core::{
-    Mat4, Model, ModelMeshGroup, ModelNode, ModelNodeKind, ModelParam, ModelPart, ModelSpine,
-    ModelWeld, Name, NodeId, Puppet, SlotId, SlotPair, Vec2, Vec3,
+    Mat4, Model, ModelMeshGroup, ModelNode, ModelNodeKind, ModelPart, ModelWeld, NodeId, Puppet,
+    SlotId, SlotPair, Vec2, Vec3,
 };
 
 fn triangle() -> ClmMesh {
@@ -163,46 +163,6 @@ fn inherited_meshgroup_and_weld_deformations_are_observed_from_the_same_frame() 
     assert!(!lattice.is_part());
     assert_eq!(lattice.triangle_count(), 2);
     close(lattice.vertex(0).unwrap().world, [-7.0, -6.0, 0.0]);
-}
-
-#[test]
-fn spine_bends_are_in_the_observed_positions_without_an_extra_tick() {
-    let mut model = Model::new();
-    let mut ids = SeededHex::new(74);
-    let root = model.root().unwrap().clone();
-    let bend = model
-        .add_param(
-            ModelParam::new(Name::truncated("bend"), -1.0, 1.0, 0.0),
-            &mut ids,
-        )
-        .unwrap();
-    let spine = model
-        .add_node(
-            &root,
-            ModelNode::new(
-                "strand",
-                ModelNodeKind::Spine(ModelSpine::new(vec![[0.0, -100.0]])),
-            ),
-            &mut ids,
-        )
-        .unwrap();
-    model
-        .set_spine_targets(&spine, vec![Some(bend.clone())])
-        .unwrap();
-    let mut mesh = triangle();
-    mesh.verts = vec![0.0, -100.0, 1.0, -100.0, 0.0, -99.0];
-    let part = add_part(&mut model, &spine, mesh, &mut ids);
-    let mut puppet = Puppet::new(&model);
-    puppet.set_motion_responses_enabled(false);
-    puppet.set_param_value(&bend, 0.5);
-    puppet.tick(&model, 0.0);
-    let frame = EvaluatedGeometry::new(&model, &puppet).unwrap();
-    let geometry = frame.mesh(&part).unwrap();
-    let tip = geometry.vertex(0).unwrap();
-    assert_eq!(tip.rest, Vec2::new(0.0, -100.0));
-    close(tip.world, [100.0, 0.0, 0.0]);
-    assert_eq!(puppet.param_value(&bend), Some(0.5));
-    assert!(!puppet.motion_responses_enabled());
 }
 
 #[test]

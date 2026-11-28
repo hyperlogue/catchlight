@@ -22,7 +22,7 @@ interface Shape {
 const TOOLS: readonly (readonly [Tool, IconName, string])[] = [
   ["box", "grid", "Box"],
   ["arrow", "arrow", "Arrow"],
-  ["pen", "spine", "Draw"],
+  ["pen", "pen", "Draw"],
   ["crop", "fit", "Crop"],
 ];
 

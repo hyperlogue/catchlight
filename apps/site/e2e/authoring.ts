@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { AUTHORING_PART, openModel, selectNode, prepareAuthoring } from "./model.ts";
+import { openModel, selectNode, prepareAuthoring } from "./model.ts";
 import type { Editor } from "@catchlight/core";
 import type { Page } from "playwright-core";
 
@@ -302,7 +302,7 @@ export async function authoring(
     assert((await read()).params.some((p) => p.name === "Ear twitch"));
   });
 
-  await step("masks, slots, spine fitting, and model settings", async () => {
+  await step("masks, slots, and model settings", async () => {
     await selected("face");
     await disclosure("Masks");
     await page
@@ -328,19 +328,6 @@ export async function authoring(
     await change(rev);
     const filled = (await read("face")).slots;
     assert(filled?.result === "slots" && filled.slots[0]?.vertex === 0);
-    await selected(AUTHORING_PART);
-    await disclosure("Fit a spine");
-    const lockInfo = (await read(AUTHORING_PART)).info!;
-    assert.equal(lockInfo.parent, "test-response");
-    const lockSpine = lockInfo.fitted_spine!;
-    const lockTargets = (await read(lockSpine)).info!.spine!.targets;
-    assert.equal(Number(await page.getByRole("spinbutton", { name: "Spine links" }).inputValue()), lockTargets.length);
-    rev = (await read()).revision;
-    await page.getByRole("button", { name: "Fit spine to artwork", exact: true }).click();
-    await change(rev);
-    assert.equal((await read(AUTHORING_PART)).info!.fitted_spine, lockSpine);
-    const refitted = (await read(lockSpine)).info!.spine!;
-    assert.deepEqual(refitted.targets, lockTargets);
     const tip = "motion/back_hair_chain_2_link_4";
     await selectNode(page, tip, "back_hair_chain_2_link_4");
     await disclosure("Motion response");
@@ -351,12 +338,6 @@ export async function authoring(
     assert.deepEqual(tuned.inputs, original.inputs);
     await undo();
     assert.deepEqual((await read(tip)).info!.motion_response, original);
-    await selected("neck");
-    await disclosure("Fit a spine");
-    rev = (await read()).revision;
-    await page.getByRole("button", { name: "Fit spine to artwork", exact: true }).click();
-    await change(rev);
-    assert((await read((await read("neck")).info!.parent!)).info!.spine!.joints.length);
     await right.getByRole("button", { name: "Model", exact: true }).click();
     await disclosure("Extensions");
     await page

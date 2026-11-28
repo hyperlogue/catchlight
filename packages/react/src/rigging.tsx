@@ -13,7 +13,7 @@ import {
   NumberField,
 } from "./controls.js";
 import { flattenTree, useCommand, type ErrorHandler } from "./authoring.js";
-import { useParams, useReplica } from "./replica.js";
+import { useReplica } from "./replica.js";
 import { useEditing } from "./editing.js";
 
 export interface AuthoringPanelProps {
@@ -30,246 +30,128 @@ export function MeshPanel({ session, info, onError }: AuthoringPanelProps) {
   const [margin, setMargin] = useState(4);
   const [cols, setCols] = useState(6);
   const [rows, setRows] = useState(8);
-  const fittedSpine = info.fitted_spine
-    ? session.nodeInfo(info.fitted_spine)?.spine
-    : undefined;
-  const [linkOverride, setLinks] = useState<number>();
-  const links = linkOverride ?? fittedSpine?.joints.length ?? 3;
   if (info.vertex_count == null) return null;
   return (
-    <>
-      <Disclosure
-        title="Mesh"
-        badge={
-          <span data-catchlight-badge="">{info.vertex_count} vertices</span>
-        }
-      >
-        <div data-catchlight-metrics="">
-          <span>
-            <b>{info.vertex_count}</b> vertices
-          </span>
-          <span>
-            <b>{info.triangle_count}</b> triangles
-          </span>
-        </div>
-        {editing && info.kind === "part" && (
+    <Disclosure
+      title="Mesh"
+      badge={
+        <span data-catchlight-badge="">{info.vertex_count} vertices</span>
+      }
+    >
+      <div data-catchlight-metrics="">
+        <span>
+          <b>{info.vertex_count}</b> vertices
+        </span>
+        <span>
+          <b>{info.triangle_count}</b> triangles
+        </span>
+      </div>
+      {editing && info.kind === "part" && (
+        <button
+          type="button"
+          data-catchlight-action=""
+          disabled={!info.texture}
+          onClick={() => editing.requestMode("mesh")}
+        >
+          <Icon name="mesh" />
+          Edit mesh on artwork…
+        </button>
+      )}
+      {info.kind === "part" && !editing && (
+        <fieldset disabled={busy || !info.texture}>
+          <Field label="Generate">
+            <select
+              aria-label="Mesh method"
+              value={mode}
+              onChange={(e) => setMode(e.currentTarget.value as typeof mode)}
+            >
+              <option value="contour">Trace artwork</option>
+              <option value="grid">Regular grid</option>
+            </select>
+          </Field>
+          {mode === "contour" ? (
+            <>
+              <Field label="Spacing">
+                <NumberField
+                  label="Mesh spacing"
+                  value={spacing}
+                  min={1}
+                  max={4096}
+                  step={1}
+                  unit="px"
+                  onCommit={setSpacing}
+                />
+              </Field>
+              <Field label="Margin">
+                <NumberField
+                  label="Mesh margin"
+                  value={margin}
+                  min={0}
+                  max={128}
+                  step={1}
+                  unit="px"
+                  onCommit={setMargin}
+                />
+              </Field>
+            </>
+          ) : (
+            <Field label="Grid size">
+              <NumberField
+                label="Mesh columns"
+                value={cols}
+                min={2}
+                max={128}
+                step={1}
+                prefix="C"
+                onCommit={setCols}
+              />
+              <NumberField
+                label="Mesh rows"
+                value={rows}
+                min={2}
+                max={128}
+                step={1}
+                prefix="R"
+                onCommit={setRows}
+              />
+            </Field>
+          )}
           <button
             type="button"
             data-catchlight-action=""
-            disabled={!info.texture}
-            onClick={() => editing.requestMode("mesh")}
+            onClick={() =>
+              void run({
+                cmd: "mesh_generate",
+                node: info.id,
+                mode:
+                  mode === "contour"
+                    ? { mode, spacing, margin }
+                    : { mode, cols, rows },
+              })
+            }
           >
             <Icon name="mesh" />
-            Edit mesh on artwork…
+            {busy ? "Generating…" : "Generate mesh"}
           </button>
-        )}
-        {info.kind === "part" && !editing && (
-          <fieldset disabled={busy || !info.texture}>
-            <Field label="Generate">
-              <select
-                aria-label="Mesh method"
-                value={mode}
-                onChange={(e) => setMode(e.currentTarget.value as typeof mode)}
-              >
-                <option value="contour">Trace artwork</option>
-                <option value="grid">Regular grid</option>
-              </select>
-            </Field>
-            {mode === "contour" ? (
-              <>
-                <Field label="Spacing">
-                  <NumberField
-                    label="Mesh spacing"
-                    value={spacing}
-                    min={1}
-                    max={4096}
-                    step={1}
-                    unit="px"
-                    onCommit={setSpacing}
-                  />
-                </Field>
-                <Field label="Margin">
-                  <NumberField
-                    label="Mesh margin"
-                    value={margin}
-                    min={0}
-                    max={128}
-                    step={1}
-                    unit="px"
-                    onCommit={setMargin}
-                  />
-                </Field>
-              </>
-            ) : (
-              <Field label="Grid size">
-                <NumberField
-                  label="Mesh columns"
-                  value={cols}
-                  min={2}
-                  max={128}
-                  step={1}
-                  prefix="C"
-                  onCommit={setCols}
-                />
-                <NumberField
-                  label="Mesh rows"
-                  value={rows}
-                  min={2}
-                  max={128}
-                  step={1}
-                  prefix="R"
-                  onCommit={setRows}
-                />
-              </Field>
-            )}
-            <button
-              type="button"
-              data-catchlight-action=""
-              onClick={() =>
-                void run({
-                  cmd: "mesh_generate",
-                  node: info.id,
-                  mode:
-                    mode === "contour"
-                      ? { mode, spacing, margin }
-                      : { mode, cols, rows },
-                })
-              }
-            >
-              <Icon name="mesh" />
-              {busy ? "Generating…" : "Generate mesh"}
-            </button>
-            <p data-catchlight-hint="">
-              Refits existing deforms. Filled slots will need to be assigned
-              again.
-            </p>
-          </fieldset>
-        )}
-        {info.kind === "part" && !info.texture && (
           <p data-catchlight-hint="">
-            Add artwork to generate a mesh from its silhouette.
+            Refits existing deforms. Filled slots will need to be assigned
+            again.
           </p>
-        )}
-      </Disclosure>
-      {info.kind === "part" && (
-        <Disclosure title="Fit a spine" defaultOpen={false}>
-          <p data-catchlight-hint="">
-            Give this part a flexible strand of joints. Ideal for hair, tails,
-            ribbons, and loose clothing.
-          </p>
-          <fieldset disabled={busy || !info.vertex_count}>
-            <Field label="Links">
-              <NumberField
-                label="Spine links"
-                value={links}
-                min={1}
-                max={32}
-                step={1}
-                onCommit={setLinks}
-              />
-            </Field>
-            <button
-              type="button"
-              data-catchlight-action=""
-              onClick={() =>
-                void run({
-                  cmd: "spine_fit",
-                  part: info.id,
-                  links,
-                  axis: null,
-                  name: `${info.name} spine`,
-                })
-              }
-            >
-              <Icon name="spine" />
-              Fit spine to artwork
-            </button>
-          </fieldset>
-        </Disclosure>
+        </fieldset>
       )}
-    </>
-  );
-}
-
-export function SpinePanel({ session, info, onError }: AuthoringPanelProps) {
-  const { run, busy } = useCommand(session, onError);
-  const params = useParams(session);
-  const spine = info.spine;
-  if (!spine) return null;
-  return (
-    <fieldset disabled={busy}>
-      <Disclosure
-        title="Spine"
-        badge={
-          <span data-catchlight-badge="">{spine.joints.length} links</span>
-        }
-      >
+      {info.kind === "part" && !info.texture && (
         <p data-catchlight-hint="">
-          Joints define the drawing at rest. Each bend reads its own param.
+          Add artwork to generate a mesh from its silhouette.
         </p>
-        {spine.joints.map((point, i) => (
-          <div key={i} data-catchlight-joint="">
-            <span data-catchlight-index="">{i + 1}</span>
-            <div>
-              <Field label="Position">
-                {point.map((value, axis) => (
-                  <NumberField
-                    key={axis}
-                    label={`Joint ${i + 1} ${axis === 0 ? "X" : "Y"}`}
-                    prefix={axis === 0 ? "X" : "Y"}
-                    value={value}
-                    onCommit={(v) => {
-                      const joints = spine.joints.map((p, j) =>
-                        j === i
-                          ? (p.map((n, a) => (a === axis ? v : n)) as [
-                              number,
-                              number,
-                            ])
-                          : p,
-                      );
-                      void run({
-                        cmd: "spine_set",
-                        node: info.id,
-                        joints,
-                        targets: null,
-                      });
-                    }}
-                  />
-                ))}
-              </Field>
-              <select
-                aria-label={`Joint ${i + 1} param`}
-                value={spine.targets[i] ?? ""}
-                onChange={(e) => {
-                  const targets = [...spine.targets];
-                  targets[i] = e.currentTarget.value || null;
-                  void run({
-                    cmd: "spine_set",
-                    node: info.id,
-                    joints: null,
-                    targets,
-                  });
-                }}
-              >
-                <option value="">No bend param</option>
-                {params.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        ))}
-      </Disclosure>
-    </fieldset>
+      )}
+    </Disclosure>
   );
 }
 
 export function RiggingEmpty() {
   return (
-    <EmptyState icon="spine" title="Bring the drawing to life">
-      Select a part to fit a spine, or a motion response to tune its movement.
+    <EmptyState icon="response" title="Bring the drawing to life">
+      Select a motion response to tune its movement.
     </EmptyState>
   );
 }

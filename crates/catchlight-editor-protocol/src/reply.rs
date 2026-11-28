@@ -301,11 +301,6 @@ pub enum ResponseBody {
         node: NodeId,
         slots: Vec<SlotId>,
     },
-    SpineFit {
-        node: NodeId,
-        /// The param each link's bend is read from, in link order.
-        params: Vec<ParamId>,
-    },
     Extensions {
         extensions: Vec<ExtensionInfo>,
     },
@@ -624,11 +619,6 @@ pub struct NodeInfo {
     pub mg_translate_children: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_response: Option<MotionResponse>,
-    /// The existing spine that fitting this mesh will remeasure, across any response chain.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fitted_spine: Option<NodeId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spine: Option<SpineInfo>,
     /// Ordered clipping rules. Empty on nodes that do not draw.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub masks: Vec<MaskInfo>,
@@ -651,15 +641,6 @@ pub struct MeshInfo {
 pub struct MaskInfo {
     pub source: NodeId,
     pub mode: MaskMode,
-}
-
-/// A spine; `joints` and `targets` are always the same length, `null` for a
-/// rigid link.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct SpineInfo {
-    pub joints: Vec<[f32; 2]>,
-    pub targets: Vec<Option<ParamId>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -780,8 +761,6 @@ mod tests {
             propagate_meshgroup: None,
             mg_translate_children: None,
             motion_response: None,
-            spine: None,
-            fitted_spine: None,
             masks: Vec::new(),
         };
         let line = serde_json::to_string(&info).unwrap();
@@ -847,8 +826,6 @@ mod tests {
                 mask_threshold: Some(0.5),
                 texture: None,
                 motion_response: None,
-                spine: None,
-                fitted_spine: None,
                 masks: Vec::new(),
                 vertex_count: Some(0),
                 triangle_count: Some(0),

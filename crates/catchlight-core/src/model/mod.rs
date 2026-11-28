@@ -33,13 +33,12 @@ pub use extensions::ExtensionValue;
 pub use file::{ClmLoadError, LoadError, ReadOptions, Shape};
 pub use node::{
     ModelComposite, ModelMask, ModelMesh, ModelMeshGroup, ModelNode, ModelNodeKind, ModelPart,
-    ModelSpine, NodeProperties,
+    NodeProperties,
 };
 pub(crate) use node::{albedo_of, is_mask_source};
 pub use param::ModelParam;
 pub use slots::{DEFAULT_SLOT_WEIGHT, ModelWeld, ModelWeldPair, Slot, SlotPair};
 pub use texture::ModelTexture;
-pub use validate::SpineJointError;
 
 use node::validate_mesh;
 use response::ResponseFault;

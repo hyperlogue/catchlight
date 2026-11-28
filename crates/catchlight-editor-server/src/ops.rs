@@ -8,17 +8,15 @@ use catchlight_core::formats::clm::{
 };
 use catchlight_core::id::Name;
 use catchlight_core::{
-    BindingKey, BindingTarget as CoreBindingTarget, Mat4, Model, ModelComposite, ModelMeshGroup,
-    ModelNode, ModelNodeKind, ModelParam, ModelPart, ModelSpine, ModelWeld, ReadOptions, Vec3,
+    BindingKey, BindingTarget as CoreBindingTarget, Model, ModelComposite, ModelMeshGroup,
+    ModelNodeKind, ModelPart, ModelWeld, ReadOptions,
 };
 use catchlight_editor_core::{
-    AlphaMask, ContourKnobs, GridKnobs, MeshError, StrandError, UvMap, contour_automesh,
-    fit_strand, grid_automesh,
+    AlphaMask, ContourKnobs, GridKnobs, MeshError, UvMap, contour_automesh, grid_automesh,
 };
 use catchlight_editor_protocol::*;
 
 use crate::EditorError;
-use crate::session::Session;
 
 pub fn binding_key(
     params: BindingParams,
@@ -30,184 +28,6 @@ pub fn binding_key(
         Some(y) => BindingKey::pair(params.param, y, node, target),
         None => BindingKey::new(params.param, node, target),
     })
-}
-
-/// Checked before a command mints a param or node around the joints.
-pub fn check_spine_joints(joints: &[[f32; 2]]) -> Result<(), EditorError> {
-    ModelSpine::check_joints(joints).map_err(|e| EditorError::BadTarget(e.to_string()))
-}
-
-fn clm_transform_matrix(t: &clm::ClmTransform) -> Mat4 {
-    catchlight_core::Transform::from(t).to_matrix()
-}
-
-/// A response chain can sit between the mesh and its spine.
-pub fn fitted_spine<'a>(model: &'a Model, node: &'a ModelNode) -> Option<&'a NodeId> {
-    node.mesh()?;
-    let mut parent = node.parent()?;
-    loop {
-        let n = model.node(parent)?;
-        match n.kind {
-            ModelNodeKind::Spine(_) => return Some(parent),
-            ModelNodeKind::MotionResponse(_) => parent = n.parent()?,
-            _ => return None,
-        }
-    }
-}
-
-/// A root-locked node ends inheritance, so its matrix is already world space.
-fn rest_to_frame(model: &Model, id: &NodeId, frame: Option<&NodeId>) -> Result<Mat4, EditorError> {
-    let mut cursor = Some(id);
-    let mut matrix = Mat4::IDENTITY;
-    while cursor != frame {
-        let Some(id) = cursor else {
-            let Some(frame) = frame else { break };
-            let world = rest_to_frame(model, frame, None)?;
-            let inverse =
-                catchlight_core::components::checked_affine_inverse(world).ok_or_else(|| {
-                    EditorError::BadTarget(format!("cannot fit in the singular frame of {frame}"))
-                })?;
-            return Ok(inverse * matrix);
-        };
-        let node = model
-            .node(id)
-            .ok_or_else(|| EditorError::NoNode(id.clone()))?;
-        matrix = clm_transform_matrix(&node.properties.transform) * matrix;
-        cursor = if node.properties.lock_to_root {
-            None
-        } else {
-            node.parent()
-        };
-    }
-    Ok(matrix)
-}
-
-pub fn spine_fit(
-    s: &mut Session,
-    part: &NodeId,
-    links: u32,
-    axis: Option<[f32; 2]>,
-    id: Option<NodeId>,
-    name: Option<String>,
-) -> Result<ResponseBody, EditorError> {
-    if links == 0 {
-        return Err(EditorError::BadTarget(
-            "a spine needs at least one link".into(),
-        ));
-    }
-    let node = s
-        .model
-        .node(part)
-        .ok_or_else(|| EditorError::NoNode(part.clone()))?;
-    let mesh = node
-        .mesh()
-        .ok_or_else(|| EditorError::BadTarget(format!("node {part} holds no mesh to fit")))?;
-    let fit = fit_strand(mesh, links, axis).map_err(|e| match e {
-        StrandError::Limit(limit) => EditorError::Limit {
-            resource: limit.resource.name(),
-            limit: limit.limit,
-            requested: limit.got,
-        },
-        e => EditorError::BadTarget(format!("cannot fit a spine to {part}: {e}")),
-    })?;
-    let parent = node.parent().cloned().ok_or_else(|| {
-        EditorError::BadTarget(format!(
-            "node {part} is the model's root, so a spine has nowhere to go above it"
-        ))
-    })?;
-    let part_name = node.properties.name.to_string();
-    let existing = fitted_spine(&s.model, node).cloned();
-    let part_local = rest_to_frame(&s.model, part, Some(existing.as_ref().unwrap_or(&parent)))?;
-    let root_offset = part_local.transform_point3(Vec3::new(
-        fit.root[0] - mesh.origin[0],
-        fit.root[1] - mesh.origin[1],
-        0.,
-    ));
-    let count = links as usize;
-    let mut travelled = 0.0f32;
-    let joints: Vec<[f32; 2]> = (0..count)
-        .map(|i| {
-            travelled += fit.lengths[i];
-            // The linear part only: an offset from the root is a vector, and
-            // the root's own place is what `root_offset` carries.
-            let v = part_local.transform_vector3(Vec3::new(
-                fit.axis[0] * travelled,
-                fit.axis[1] * travelled,
-                0.0,
-            ));
-            [v.x, v.y]
-        })
-        .collect();
-    check_spine_joints(&joints)?;
-
-    let held_targets = match &existing {
-        Some(spine) => match s.model.node(spine).map(|n| &n.kind) {
-            Some(ModelNodeKind::Spine(sp)) => sp.targets().to_vec(),
-            _ => Vec::new(),
-        },
-        None => Vec::new(),
-    };
-
-    // Range is half turns, keyed only at its ends: a spine reads a param's
-    // value, not its position along a range, and carries no cells to key.
-    let mut params = Vec::with_capacity(count);
-    for i in 0..count {
-        match held_targets.get(i).and_then(Option::as_ref) {
-            Some(held) if s.model.param(held).is_some() => params.push(held.clone()),
-            _ => {
-                let param = s.add_param(
-                    None,
-                    ModelParam {
-                        name: Name::truncated(format!("{part_name} bend {}", i + 1)),
-                        min: -1.0,
-                        max: 1.0,
-                        default: 0.0,
-                    },
-                )?;
-                params.push(param);
-            }
-        }
-    }
-
-    let node = match existing {
-        Some(spine) => {
-            s.model.set_spine_joints(&spine, joints)?;
-            spine
-        }
-        None => {
-            let node = ModelNode::new(
-                name.unwrap_or_else(|| format!("{part_name} spine")),
-                ModelNodeKind::Spine(ModelSpine::new(joints)),
-            );
-            let spine = s.add_node(&parent, id, node)?;
-            s.model.reparent(part, &spine)?;
-            spine
-        }
-    };
-    // Moving the pivot by d in spine space translates the spine by its
-    // linear transform times d in parent space. Countertranslate each
-    // inheriting child in spine space to preserve the artwork in every branch.
-    s.model.update_node(&node, |n| {
-        let shift = clm_transform_matrix(&n.transform).transform_vector3(root_offset);
-        n.transform.translation = (Vec3::from(n.transform.translation) + shift).to_array();
-    })?;
-    let children = s
-        .model
-        .node(&node)
-        .ok_or_else(|| EditorError::NoNode(node.clone()))?
-        .children()
-        .to_vec();
-    for child in children {
-        s.model.update_node(&child, |n| {
-            if !n.lock_to_root {
-                n.transform.translation =
-                    (Vec3::from(n.transform.translation) - root_offset).to_array();
-            }
-        })?;
-    }
-    s.model
-        .set_spine_targets(&node, params.iter().cloned().map(Some).collect())?;
-    Ok(ResponseBody::SpineFit { node, params })
 }
 
 pub fn build_mesh(

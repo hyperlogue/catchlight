@@ -250,7 +250,7 @@ pub fn node_fields(kind: &ClmNodeKind) -> Vec<&'static str> {
 const fn kind_fields(kind: &ClmNodeKind) -> &'static [&'static str] {
     match kind {
         ClmNodeKind::MotionResponse(_) => &["period_s", "damping_ratio"],
-        ClmNodeKind::Group | ClmNodeKind::Spine(_) => &[],
+        ClmNodeKind::Group => &[],
         ClmNodeKind::Part(_) => PART_FIELDS,
         ClmNodeKind::Composite(_) => COMPOSITE_FIELDS,
         ClmNodeKind::MeshGroup(_) => MESH_GROUP_FIELDS,
@@ -264,7 +264,6 @@ const fn kind_name(kind: &ClmNodeKind) -> &'static str {
         ClmNodeKind::Part(_) => "part",
         ClmNodeKind::Composite(_) => "composite",
         ClmNodeKind::MeshGroup(_) => "mesh group",
-        ClmNodeKind::Spine(_) => "spine",
     }
 }
 
@@ -300,7 +299,7 @@ fn kind_slot<'a>(kind: &'a mut ClmNodeKind, field: &str) -> Option<Slot<'a>> {
             "damping_ratio" => Slot::F32(&mut r.damping_ratio),
             _ => return None,
         },
-        ClmNodeKind::Group | ClmNodeKind::Spine(_) => return None,
+        ClmNodeKind::Group => return None,
         ClmNodeKind::Part(p) => match field {
             "opacity" => Slot::F32(&mut p.opacity),
             "blend_mode" => Slot::Blend(&mut p.blend_mode),

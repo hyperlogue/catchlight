@@ -1039,7 +1039,6 @@ function Workspace({
                       "part",
                       "composite",
                       "mesh_group",
-                      "spine",
                       "motion_response",
                     ] as const
                   ).map((kind) => (

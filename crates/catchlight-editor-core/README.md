@@ -1,7 +1,7 @@
 # catchlight-editor-core
 
 Authoring tools over a Catchlight `Model`: mesh triangulation and automeshing,
-model manifests, strand fitting, recording, and branching model history.
+model manifests, recording, and branching model history.
 
 The library is wasm-safe and has no GPU, filesystem, or asynchronous runtime
 dependency. Use it to embed authoring logic in an application.

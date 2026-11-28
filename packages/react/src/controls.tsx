@@ -14,7 +14,6 @@ const paths = {
   part: "M4 3h16v18H4ZM4 16l5-5 4 4 3-3 4 4M8 7h.01",
   mesh: "M3 4h18v16H3ZM3 4l9 8 9-8M3 20l9-8 9 8M12 12V4m0 8v8",
   composite: "m12 3 10 5-10 5L2 8Zm-10 9 10 5 10-5M2 16l10 5 10-5",
-  spine: "m5 20 4-7 6-3 4-6M5 20h.01M9 13h.01M15 10h.01M19 4h.01",
   response: "M2 17h3c3 0 3-13 6-13s3 13 6 9 3-3 5-3",
   eye: "M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
   hidden:
@@ -42,6 +41,7 @@ const paths = {
   grid: "M3 3h18v18H3ZM3 9h18M3 15h18M9 3v18M15 3v18",
   panel: "M3 4h18v16H3ZM9 4v16",
   arrow: "M5 12h14m-5-5 5 5-5 5",
+  pen: "m5 20 4-7 6-3 4-6M5 20h.01M9 13h.01M15 10h.01M19 4h.01",
   comment: "M4 5h16v11h-9l-5 4v-4H4Z",
   send: "M4 12 21 4l-6 17-3-7Zm8 2 4-5",
   spark: "M12 3l2 6 6 3-6 3-2 6-2-6-6-3 6-3Z",

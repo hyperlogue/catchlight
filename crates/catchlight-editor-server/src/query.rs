@@ -14,7 +14,7 @@ use catchlight_core::{
 use catchlight_editor_protocol::*;
 
 use crate::EditorError;
-use crate::ops::{binding_key, fitted_spine, image_dims};
+use crate::ops::{binding_key, image_dims};
 
 /// The one conversion, so a listing and a get agree and the hash matches what
 /// the structure feed carries.
@@ -93,7 +93,7 @@ pub fn replica_query(model: &Model, command: &Command) -> Result<ResponseBody, E
                 .node(node)
                 .ok_or_else(|| EditorError::NoNode(node.clone()))?;
             Ok(ResponseBody::NodeInfo {
-                node: Box::new(node_info(model, node, n)),
+                node: Box::new(node_info(node, n)),
             })
         }
         Command::Extensions { .. } => Ok(ResponseBody::Extensions {
@@ -406,7 +406,7 @@ pub fn build_tree(model: &Model, id: &NodeId) -> TreeNode {
 
 /// A field the node's kind does not carry stays `None`, matching what
 /// `apply_patch` keeps, so the reply round-trips through `node_set`.
-fn node_info(model: &Model, id: &NodeId, node: &ModelNode) -> NodeInfo {
+fn node_info(id: &NodeId, node: &ModelNode) -> NodeInfo {
     // Undrawn kinds report no colour rather than a default a patch would then
     // write back.
     let (opacity, blend_mode, tint, screen_tint, mask_threshold) = match &node.kind {
@@ -453,7 +453,6 @@ fn node_info(model: &Model, id: &NodeId, node: &ModelNode) -> NodeInfo {
         id: id.clone(),
         kind: NodeKind::of(&node.kind),
         parent: node.parent().cloned(),
-        fitted_spine: fitted_spine(model, node).cloned(),
         name: node.properties.name.to_string(),
         translate: node.properties.transform.translation,
         rotate: node.properties.transform.rotation,
@@ -479,13 +478,6 @@ fn node_info(model: &Model, id: &NodeId, node: &ModelNode) -> NodeInfo {
         mg_translate_children,
         motion_response: match &node.kind {
             ModelNodeKind::MotionResponse(r) => Some(r.clone()),
-            _ => None,
-        },
-        spine: match &node.kind {
-            ModelNodeKind::Spine(spine) => Some(SpineInfo {
-                joints: spine.joints().to_vec(),
-                targets: spine.targets().to_vec(),
-            }),
             _ => None,
         },
     }
