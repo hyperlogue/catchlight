@@ -5,7 +5,7 @@ use catchlight_core::geometry::{Bounds2, EvaluatedGeometry, GeometryError};
 use catchlight_core::{Model, ModelNodeKind, Puppet};
 use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
 use catchlight_wgpu::{
-    Framing, PrepareOptions, RenderCache, RenderContext, RenderList, RendererError,
+    Framing, PrepareOptions, RenderCache, RenderContext, RenderList, RendererError, WgpuRenderer,
     create_orthographic_camera_at,
 };
 
@@ -32,10 +32,21 @@ pub struct Performance {
 }
 
 impl Performance {
-    /// A performance of `model` drawn at `width` x `height` pixels, framed
-    /// to hold the whole model at rest.
-    pub fn new(model: Model, width: u32, height: u32) -> Result<Self, PerformanceError> {
-        let mut context = pollster::block_on(RenderContext::new(width, height))?;
+    /// A performance of `model` drawn on `device` at `width` x `height`
+    /// pixels, framed to hold the whole model at rest.
+    pub fn new(
+        model: Model,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, PerformanceError> {
+        let renderer = WgpuRenderer::new(
+            device.clone(),
+            queue.clone(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let mut context = RenderContext::with_renderer(renderer, width, height);
         let cache = RenderCache::prepare(&mut context.renderer, &model, PrepareOptions::default())?;
         let mut puppet = Puppet::new(&model);
         puppet.tick(&model, 0.0);

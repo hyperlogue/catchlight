@@ -2100,6 +2100,7 @@ dependencies = [
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
+ "catchlight-frame-share",
  "catchlight-tracking",
  "catchlight-wgpu",
  "glam",

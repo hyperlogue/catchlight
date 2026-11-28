@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use catchlight_core::{ModelFormat, load_model};
 use catchlight_extension_animations::LiveInputs;
 
+use crate::obs::{Gpu, Obs, ObsStatus};
 use crate::performance::Performance;
 use crate::preview::Preview;
 
@@ -33,6 +34,8 @@ pub enum Report {
     Opened(PathBuf),
     Failed(String),
     Frame(PreviewFrame),
+    /// [`Show::obs_status`] changed.
+    Obs,
 }
 
 /// One frame for the window: tightly packed BGRA with straight alpha.
@@ -48,6 +51,7 @@ pub struct Show {
     commands: mpsc::Sender<Command>,
     reports: async_channel::Receiver<Report>,
     inputs: SharedInputs,
+    obs: Arc<Mutex<ObsStatus>>,
 }
 
 impl Show {
@@ -60,10 +64,12 @@ impl Show {
         // window costs the show nothing.
         let (reporter, reports) = async_channel::bounded(2);
         let inputs = SharedInputs::default();
+        let obs = Arc::new(Mutex::new(ObsStatus::Waiting));
         let stage = Stage {
             commands: received,
             reporter,
             inputs: Arc::clone(&inputs),
+            obs_status: Arc::clone(&obs),
             size: (width, height),
             room: (width, height),
             running: None,
@@ -76,6 +82,7 @@ impl Show {
             commands,
             reports,
             inputs,
+            obs,
         }
     }
 
@@ -99,12 +106,22 @@ impl Show {
     pub fn inputs(&self) -> SharedInputs {
         Arc::clone(&self.inputs)
     }
+
+    /// Whether the show's frames are reaching OBS.
+    #[must_use]
+    pub fn obs_status(&self) -> ObsStatus {
+        self.obs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 struct Stage {
     commands: mpsc::Receiver<Command>,
     reporter: async_channel::Sender<Report>,
     inputs: SharedInputs,
+    obs_status: Arc<Mutex<ObsStatus>>,
     size: (u32, u32),
     room: (u32, u32),
     running: Option<(Performance, Preview)>,
@@ -112,6 +129,16 @@ struct Stage {
 
 impl Stage {
     fn run(mut self) {
+        // One device for the show's whole life, opened so OBS can read its
+        // frames; a model opened later draws on it.
+        let gpu = pollster::block_on(Gpu::open());
+        let mut obs = match &gpu {
+            Ok(gpu) => Some(Obs::listen(gpu)),
+            Err(error) => {
+                self.set_obs_status(ObsStatus::Unavailable(format!("no GPU: {error}")));
+                None
+            }
+        };
         let frame = Duration::from_secs(1) / RATE;
         let mut inputs = LiveInputs::default();
         let mut last = Instant::now();
@@ -119,7 +146,7 @@ impl Stage {
         loop {
             loop {
                 match self.commands.try_recv() {
-                    Ok(Command::Open(path)) => self.open(&path),
+                    Ok(Command::Open(path)) => self.open(&path, gpu.as_ref()),
                     Ok(Command::PreviewRoom(width, height)) => {
                         self.room = (width, height);
                         self.fit_preview();
@@ -135,6 +162,9 @@ impl Stage {
             if let Some((performance, preview)) = &mut self.running {
                 inputs.clone_from(&self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
                 let drawn = performance.draw(dt, &inputs).and_then(|()| {
+                    if let Some(obs) = &mut obs {
+                        obs.send(performance.gpu().1, performance.target());
+                    }
                     let (width, height) = preview.size();
                     Ok(PreviewFrame {
                         width,
@@ -149,6 +179,11 @@ impl Stage {
                         self.report(Report::Failed(error.to_string()));
                     }
                 }
+            } else if let Some(obs) = &mut obs {
+                obs.idle();
+            }
+            if let Some(obs) = &obs {
+                self.set_obs_status(obs.status());
             }
 
             due += frame;
@@ -165,14 +200,27 @@ impl Stage {
         self.reporter.force_send(report).ok();
     }
 
-    fn open(&mut self, path: &Path) {
-        let opened = std::fs::read(path)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| {
-                load_model(&bytes, ModelFormat::Clm).map_err(|error| error.to_string())
-            })
-            .and_then(|model| {
-                Performance::new(model, self.size.0, self.size.1).map_err(|error| error.to_string())
+    fn set_obs_status(&self, status: ObsStatus) {
+        let mut shown = self
+            .obs_status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *shown != status {
+            *shown = status;
+            drop(shown);
+            self.report(Report::Obs);
+        }
+    }
+
+    fn open(&mut self, path: &Path, gpu: Result<&Gpu, &String>) {
+        let opened = gpu
+            .map_err(|error| format!("no GPU: {error}"))
+            .and_then(|gpu| {
+                let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+                let model =
+                    load_model(&bytes, ModelFormat::Clm).map_err(|error| error.to_string())?;
+                Performance::new(model, &gpu.device, &gpu.queue, self.size.0, self.size.1)
+                    .map_err(|error| error.to_string())
             });
         match opened {
             Ok(performance) => {

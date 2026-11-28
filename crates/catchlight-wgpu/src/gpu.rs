@@ -19,6 +19,14 @@ impl GpuContext {
     /// `Backends::PRIMARY`, not `all()`: the workspace-unified `webgl`
     /// feature enables GL, which panics initializing EGL headless.
     pub async fn headless() -> RendererResult<Self> {
+        let (instance, adapter) = Self::headless_adapter().await?;
+        Self::from_adapter(instance, adapter).await
+    }
+
+    /// The instance and adapter [`Self::headless`] opens its device on, for
+    /// a host that opens the device itself with
+    /// [`Self::device_descriptor`].
+    pub async fn headless_adapter() -> RendererResult<(wgpu::Instance, wgpu::Adapter)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::PRIMARY,
             flags: Default::default(),
@@ -35,7 +43,7 @@ impl GpuContext {
                 force_fallback_adapter: false,
             })
             .await?;
-        Self::from_adapter(instance, adapter).await
+        Ok((instance, adapter))
     }
 
     /// An adapter that can present to `surface`, with `surface` configured on
@@ -64,16 +72,7 @@ impl GpuContext {
         adapter: wgpu::Adapter,
     ) -> RendererResult<Self> {
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: None,
-                required_features: adapter.features() & OPTIONAL_FEATURES,
-                // Mobile Safari reports no compute limits, so
-                // `Limits::default()` fails.
-                required_limits: adapter.limits(),
-                memory_hints: Default::default(),
-                trace: wgpu::Trace::Off,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-            })
+            .request_device(&Self::device_descriptor(&adapter))
             .await?;
         Ok(Self {
             instance,
@@ -81,6 +80,21 @@ impl GpuContext {
             device,
             queue,
         })
+    }
+
+    /// What the renderer needs of a device on `adapter`.
+    #[must_use]
+    pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
+        wgpu::DeviceDescriptor {
+            label: None,
+            required_features: adapter.features() & OPTIONAL_FEATURES,
+            // Mobile Safari reports no compute limits, so
+            // `Limits::default()` fails.
+            required_limits: adapter.limits(),
+            memory_hints: Default::default(),
+            trace: wgpu::Trace::Off,
+            experimental_features: wgpu::ExperimentalFeatures::default(),
+        }
     }
 
     /// Renders through an sRGB view: shaders work in linear space, so a

@@ -3,8 +3,13 @@
 use catchlight_core::{ModelFormat, ParamId, load_model};
 use catchlight_extension_animations::LiveInputs;
 use catchlight_extension_humanoid::authoring::{ControlNames, map};
+use catchlight_stage::obs::Gpu;
 use catchlight_stage::performance::Performance;
 use catchlight_stage::preview::Preview;
+
+fn gpu() -> Gpu {
+    pollster::block_on(Gpu::open()).unwrap()
+}
 
 fn lan() -> catchlight_core::Model {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/models/lan.clm");
@@ -30,7 +35,8 @@ fn a_live_control_moves_the_drawn_puppet() {
         ControlNames::StandardOnly,
     )
     .unwrap();
-    let mut performance = Performance::new(model, 256, 384).unwrap();
+    let gpu = gpu();
+    let mut performance = Performance::new(model, &gpu.device, &gpu.queue, 256, 384).unwrap();
 
     let rest = drawn(&mut performance, &LiveInputs::default());
     assert_eq!(rest.len(), 256 * 384 * 4);
@@ -46,7 +52,8 @@ fn a_live_control_moves_the_drawn_puppet() {
 
 #[test]
 fn a_preview_is_the_frame_scaled_down_with_straight_alpha_and_blue_first() {
-    let mut performance = Performance::new(lan(), 256, 384).unwrap();
+    let gpu = gpu();
+    let mut performance = Performance::new(lan(), &gpu.device, &gpu.queue, 256, 384).unwrap();
     let frame = drawn(&mut performance, &LiveInputs::default());
     let (device, queue) = performance.gpu();
     let preview = Preview::new(device, queue, 128, 192);

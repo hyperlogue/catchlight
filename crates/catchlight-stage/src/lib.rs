@@ -2,6 +2,7 @@
 //! a performer's tracking and hands its frames to streaming software.
 
 pub mod camera;
+pub mod obs;
 pub mod performance;
 pub mod phone;
 pub mod preview;

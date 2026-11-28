@@ -91,6 +91,8 @@ impl StageWindow {
                 self.problem = None;
             }
             Report::Failed(problem) => self.problem = Some(problem.into()),
+            // Read from the show when drawn.
+            Report::Obs => {}
             Report::Frame(PreviewFrame {
                 width,
                 height,
@@ -296,7 +298,11 @@ impl Render for StageWindow {
                                 cx.notify();
                             })),
                     )
-                    .child(Label::new(self.tracking_status())),
+                    .child(Label::new(self.tracking_status()))
+                    .child(Label::new("OBS"))
+                    .child(Label::new(SharedString::from(
+                        self.show.obs_status().to_string(),
+                    ))),
             )
     }
 }
