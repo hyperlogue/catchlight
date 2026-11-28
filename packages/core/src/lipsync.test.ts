@@ -11,9 +11,14 @@ class FakeNode {
     this.to.add(node);
     return node;
   }
-  disconnect(node: FakeNode): void {
-    this.to.delete(node);
+  disconnect(node?: FakeNode): void {
+    if (node) this.to.delete(node);
+    else this.to.clear();
   }
+}
+
+class FakeDelay extends FakeNode {
+  readonly delayTime = { value: 0 };
 }
 
 /** Its time-domain buffer holds sample index `i` as the value `i`. */
@@ -33,6 +38,7 @@ class FakeContext {
   readonly destination: FakeNode = new FakeNode(this);
   readonly analysers: FakeAnalyser[] = [];
   readonly sources: FakeNode[] = [];
+  readonly delays: FakeDelay[] = [];
   currentTime = 1;
   state = FakeContext.gesture ? "running" : "suspended";
   closed = false;
@@ -43,6 +49,11 @@ class FakeContext {
     const analyser = new FakeAnalyser(this);
     this.analysers.push(analyser);
     return analyser;
+  }
+  createDelay(_most: number): FakeDelay {
+    const delay = new FakeDelay(this);
+    this.delays.push(delay);
+    return delay;
   }
   createMediaStreamSource(_stream: unknown): FakeNode {
     return this.#source();
@@ -220,6 +231,30 @@ describe("lip sync", () => {
     sync.stop();
     expect(tap.to).toEqual(new Set([context.destination]));
     expect(context.closed).toBe(false);
+  });
+
+  test("a delayed element sounds through the lip sync's latency until stop", async () => {
+    const { replica, session } = open();
+    const element = new FakeElement() as unknown as HTMLMediaElement;
+    const sync = await startLipSync(session, element, { delaySound: true });
+    const context = only(FakeContext.made);
+    const tap = only(context.sources);
+    const delay = only(context.delays);
+    expect(delay.delayTime.value).toBe(replica.latency);
+    expect(tap.to).toEqual(new Set([delay, only(context.analysers)]));
+    expect(delay.to).toEqual(new Set([context.destination]));
+
+    sync.stop();
+    expect(tap.to).toEqual(new Set([context.destination]));
+    expect(delay.to.size).toBe(0);
+  });
+
+  test("only an element's sound can be delayed", async () => {
+    const { session } = open();
+    await expect(startLipSync(session, stream(), { delaySound: true })).rejects.toThrow("element");
+    await expect(startLipSync(session, undefined, { delaySound: true })).rejects.toThrow("element");
+    expect(asked).toEqual([]);
+    expect(FakeContext.made).toEqual([]);
   });
 
   test("audio held for a gesture starts on the next one", async () => {

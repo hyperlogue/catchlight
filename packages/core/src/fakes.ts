@@ -175,6 +175,8 @@ export class FakeEditor implements WasmEditor {
   versionsKept: Review["kept"] = "stored";
   /** Read-only sessions `version_open` made. */
   viewing = new Map<number, VersionViewing>();
+  /** What the next opening reports reading an older file changed. */
+  migrated: string[] = [];
   /** Advanced by tests; each version records it as its time. */
   now = 1_700_000_000_000;
   freed = false;
@@ -688,7 +690,8 @@ export class FakeEditor implements WasmEditor {
     if (imported) doc.root.children.push({ id: "imported", name: "imported", kind: "part", z_order: 0, enabled: true, children: [] });
     this.docs.set(session, doc);
     this.#emit({ event: "sessions_changed" });
-    return this.#ok(id, { result: "session", session }, doc.rev);
+    const warnings = this.migrated.splice(0);
+    return this.#ok(id, { result: "session", session, ...(warnings.length ? { warnings } : {}) }, doc.rev);
   }
 
   #review(
@@ -1202,11 +1205,17 @@ export class FakeReplica implements WasmReplica {
 
   /** Every sample heard since the voice started, with the last rate and reader. */
   heard: { sampleRate: number; reader?: ShapeReader | undefined; samples: number[] } | undefined;
+  /** What `voiceLatency()` reports at any rate. */
+  latency = 0.05;
   /** What `voice()` reports while there is a voice. */
   speaking = { level: 0, visemes: {} as Record<string, number> };
 
   pushVoice(samples: Float32Array, sampleRate: number, reader?: ShapeReader): void {
     this.heard = { sampleRate, reader, samples: [...(this.heard?.samples ?? []), ...samples] };
+  }
+
+  voiceLatency(_sampleRate: number): number {
+    return this.latency;
   }
 
   voice(): string | undefined {

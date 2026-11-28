@@ -881,7 +881,7 @@ pub mod browser {
     use catchlight_wgpu::{Pipelines, PrepareOptions, RenderCache, RenderList, WgpuRenderer};
     use wasm_bindgen::prelude::*;
 
-    use super::{ReplicaState, ShapeReader};
+    use super::{LipSync, ReplicaState, ShapeReader};
     use crate::{CatchlightEditor, Gpu};
 
     pub struct ReplicaRender {
@@ -1165,6 +1165,14 @@ pub mod browser {
                 .borrow_mut()
                 .state
                 .push_voice(samples, sample_rate, reader);
+        }
+
+        /// How far, in seconds, the mouth runs behind a voice at
+        /// `sample_rate` Hz.
+        #[must_use]
+        #[wasm_bindgen(js_name = voiceLatency)]
+        pub fn voice_latency(&self, sample_rate: f32) -> f32 {
+            LipSync::latency(sample_rate.round().clamp(1.0, u32::MAX as f32) as u32)
         }
 
         /// As JSON `{ level, visemes }`; `undefined` with no voice.

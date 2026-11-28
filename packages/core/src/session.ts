@@ -135,6 +135,8 @@ export class Session {
   readonly id: SessionId;
   /** Treat as gone once [`close`] has run. */
   readonly replica: WasmReplica;
+  /** What reading an older file changed to open it, worded for the user. */
+  openWarnings: readonly string[] = [];
 
   #backend: Backend;
   #revision: number;
@@ -476,6 +478,11 @@ export class Session {
       this.#voiced = true;
       this.invalidate();
     }
+  }
+
+  /** How far, in seconds, the mouth runs behind a voice at `sampleRate` Hz. */
+  voiceLatency(sampleRate: number): number {
+    return this.#closed ? 0 : this.replica.voiceLatency(sampleRate);
   }
 
   /** What the voice gives the mouth now; `undefined` with none. */

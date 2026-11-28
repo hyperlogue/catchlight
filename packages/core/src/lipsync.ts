@@ -12,6 +12,12 @@ export type VoiceSource = MediaStream | HTMLMediaElement;
 export interface LipSyncOptions {
   /** How the mouth's shapes are read; the session's default when unset. */
   reader?: ShapeReader;
+  /**
+   * Delays an element's sound by the lip sync's latency, so the mouth keeps
+   * time with it instead of trailing. Only an element's sound passes through
+   * here to be delayed; a stream is played elsewhere, or is a live speaker.
+   */
+  delaySound?: boolean;
 }
 
 export interface LipSync {
@@ -58,12 +64,15 @@ function isElement(source: VoiceSource): source is HTMLMediaElement {
 export async function startLipSync(
   session: Session,
   source?: VoiceSource,
-  { reader }: LipSyncOptions = {},
+  { reader, delaySound = false }: LipSyncOptions = {},
 ): Promise<LipSync> {
   let context: AudioContext;
   let tap: AudioNode;
   let opened: MediaStream | undefined;
   const fromElement = source !== undefined && isElement(source);
+  if (delaySound && !fromElement) {
+    throw new Error("delaySound needs an <audio> or <video> element");
+  }
   if (fromElement) {
     ({ context, node: tap } = tapElement(source));
   } else {
@@ -83,6 +92,14 @@ export async function startLipSync(
     addEventListener("keydown", resume, { once: true });
   }
 
+  let delay: DelayNode | undefined;
+  if (delaySound) {
+    delay = context.createDelay(1);
+    delay.delayTime.value = session.voiceLatency(context.sampleRate);
+    tap.disconnect(context.destination);
+    tap.connect(delay).connect(context.destination);
+  }
+
   const analyser = context.createAnalyser();
   analyser.fftSize = REACH;
   tap.connect(analyser);
@@ -97,6 +114,11 @@ export async function startLipSync(
     stopped = true;
     cancelAnimationFrame(frame);
     tap.disconnect(analyser);
+    if (delay) {
+      tap.disconnect(delay);
+      delay.disconnect();
+      tap.connect(context.destination);
+    }
     for (const track of opened?.getTracks() ?? []) track.stop();
     // An element's context outlives this lip sync; a stream's is its own.
     if (!fromElement) void context.close().catch(() => undefined);
