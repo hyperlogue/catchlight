@@ -3,3 +3,4 @@
 
 pub mod performance;
 pub mod preview;
+pub mod show;

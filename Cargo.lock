@@ -2060,6 +2060,7 @@ dependencies = [
 name = "catchlight-stage"
 version = "0.4.0"
 dependencies = [
+ "async-channel",
  "catchlight-core",
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
@@ -2070,6 +2071,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "pollster 0.3.0",
+ "smallvec",
  "thiserror 2.0.18",
  "wgpu 29.0.3",
 ]

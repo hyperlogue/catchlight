@@ -1,29 +1,204 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use catchlight_stage::show::{PreviewFrame, Report, Show};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, WindowOptions, div,
+    AppContext, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    PathPromptOptions, Render, RenderImage, SharedString, Styled, StyledImage, Task, Window,
+    WindowOptions, div, img, px,
 };
+use image::{Frame, RgbaImage};
+use smallvec::SmallVec;
 
-struct Stage;
+/// The frame handed to streaming software, in pixels.
+const FRAME: (u32, u32) = (1920, 1080);
+/// The sidebar's width, in logical pixels.
+const SIDEBAR: f32 = 280.0;
 
-impl Render for Stage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+struct StageWindow {
+    show: Show,
+    model: Option<PathBuf>,
+    problem: Option<SharedString>,
+    /// The newest preview frame, then the two the window last painted: gpui
+    /// keeps a texture per image until told to drop it, and must not be told
+    /// while a frame it painted is still on screen.
+    latest: Option<Arc<RenderImage>>,
+    shown: Option<Arc<RenderImage>>,
+    previous: Option<Arc<RenderImage>>,
+    room: (u32, u32),
+    _reports: Task<()>,
+}
+
+impl StageWindow {
+    fn new(model: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let show = Show::start(FRAME.0, FRAME.1);
+        if let Some(path) = model {
+            show.open(path);
+        }
+        let reports = show.reports();
+        let listening = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(report) = reports.recv().await {
+                let heard = this.update(cx, |this, cx| {
+                    this.hear(report);
+                    cx.notify();
+                });
+                if heard.is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            show,
+            model: None,
+            problem: None,
+            latest: None,
+            shown: None,
+            previous: None,
+            room: (0, 0),
+            _reports: listening,
+        }
+    }
+
+    fn hear(&mut self, report: Report) {
+        match report {
+            Report::Opened(path) => {
+                self.model = Some(path);
+                self.problem = None;
+            }
+            Report::Failed(problem) => self.problem = Some(problem.into()),
+            Report::Frame(PreviewFrame {
+                width,
+                height,
+                bgra,
+            }) => {
+                if let Some(pixels) = RgbaImage::from_raw(width, height, bgra) {
+                    let frames: SmallVec<[Frame; 1]> = SmallVec::from_elem(Frame::new(pixels), 1);
+                    self.latest = Some(Arc::new(RenderImage::new(frames)));
+                }
+            }
+        }
+    }
+
+    fn choose_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open model".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            if let Some(path) = paths.into_iter().next() {
+                this.update(cx, |this, _| this.show.open(path)).ok();
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for StageWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scale = window.scale_factor();
+        let viewport = window.viewport_size();
+        let room = (
+            ((f32::from(viewport.width) - SIDEBAR).max(1.0) * scale) as u32,
+            (f32::from(viewport.height).max(1.0) * scale) as u32,
+        );
+        if room != self.room {
+            self.room = room;
+            self.show.set_preview_room(room.0, room.1);
+        }
+
+        if let Some(latest) = &self.latest
+            && self.shown.as_ref().map(|shown| shown.id) != Some(latest.id)
+        {
+            if let Some(stale) = self.previous.take() {
+                window.drop_image(stale).ok();
+            }
+            self.previous = self.shown.replace(Arc::clone(latest));
+        }
+
+        let preview = match &self.shown {
+            Some(frame) => img(Arc::clone(frame))
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Label::new("Open a model to perform it"))
+                .into_any_element(),
+        };
+        let model = self
+            .model
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map_or_else(
+                || SharedString::from("No model open"),
+                |name| name.to_string_lossy().into_owned().into(),
+            );
+
+        h_flex()
             .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Label::new("Catchlight Stage"))
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(preview),
+            )
+            .child(
+                v_flex()
+                    .id("sidebar")
+                    .w(px(SIDEBAR))
+                    .flex_none()
+                    .h_full()
+                    .p_4()
+                    .gap_3()
+                    .border_l_1()
+                    .border_color(cx.theme().border)
+                    .child(Label::new("Model"))
+                    .child(Label::new(model))
+                    .child(
+                        Button::new("open-model")
+                            .label("Open model…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_model(window, cx);
+                            })),
+                    )
+                    .children(self.problem.clone().map(Label::new)),
+            )
     }
 }
 
 fn main() {
-    gpui_kit::application().run(|cx| {
-        gpui_kit::init(cx);
-        if let Err(error) =
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Stage))
-        {
-            eprintln!("catchlight-stage: {error}");
-            cx.quit();
-        }
-    });
+    let model = std::env::args_os().nth(1).map(PathBuf::from);
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let opened = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                window.set_window_title("Catchlight Stage");
+                cx.new(|cx| StageWindow::new(model, window, cx))
+            });
+            if let Err(error) = opened {
+                eprintln!("catchlight-stage: {error}");
+                cx.quit();
+            }
+        });
 }
