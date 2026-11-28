@@ -17,11 +17,13 @@
 //! ```
 
 mod canonical;
+mod controls;
 mod detect;
 mod filter;
 mod pose;
 mod roi;
 
+pub use controls::FULL_HEAD_TURN;
 pub use filter::OneEuro;
 pub use pose::HeadPose;
 
