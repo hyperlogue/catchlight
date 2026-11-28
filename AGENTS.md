@@ -95,6 +95,7 @@ failure warrants it. Documentation-only edits need reference and diff checks.
 
 - Stay on the current branch unless asked otherwise. Commit completed,
   validated work before ending, unless the user requests uncommitted changes.
+- Your work ends at a local commit; the user does every push, tags included.
 - Before staging, run `git diff --cached --name-only`. If it contains work you
   did not stage, leave it alone and recheck after 5s, 10s, then 30s. If it is
   still staged, stop and ask the user; never commit another committer's index.

@@ -59,9 +59,9 @@ description: Prepare or cut a Catchlight release with changelog review, a shared
    passes before tagging. Only CI's macOS and Windows rows stay
    unverified here; step 7 covers them.
 6. Create an annotated `vX.Y.Z` tag on the last commit, with subject
-   `Catchlight vX.Y.Z`. Both registries use this one tag. Leave pushing and
-   publication to the user unless requested; changelog review alone does not
-   authorize registry uploads.
+   `Catchlight vX.Y.Z`. Both registries use this one tag. Leave publication
+   to the user unless requested; changelog review alone does not authorize
+   registry uploads.
 7. Pushing the tag publishes: it starts `release.yml` live. Give the user this
    order: push `main`; wait for CI on that commit to pass; run `release.yml`
    from `main` as a dry run (the only main-branch run that builds and
