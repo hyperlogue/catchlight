@@ -55,6 +55,13 @@ impl StageWindow {
             show.open(path);
         }
         let reports = show.reports();
+        // The process exits as soon as quit handlers return, which would
+        // otherwise cut the show's thread off while it releases the GPU.
+        cx.on_app_quit(|this, _| {
+            this.show.stop();
+            async {}
+        })
+        .detach();
         let listening = cx.spawn_in(window, async move |this, cx| {
             while let Ok(report) = reports.recv().await {
                 let heard = this.update(cx, |this, cx| {

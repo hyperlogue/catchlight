@@ -23,6 +23,7 @@ pub type SharedInputs = Arc<Mutex<LiveInputs>>;
 
 #[derive(Debug)]
 enum Command {
+    Stop,
     Open(PathBuf),
     /// The room the window has for the preview, in device pixels.
     PreviewRoom(u32, u32),
@@ -52,11 +53,12 @@ pub struct Show {
     reports: async_channel::Receiver<Report>,
     inputs: SharedInputs,
     obs: Arc<Mutex<ObsStatus>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Show {
     /// Starts a show that draws `width` x `height` frames. It ends when the
-    /// `Show` is dropped.
+    /// `Show` is stopped or dropped.
     #[must_use]
     pub fn start(width: u32, height: u32) -> Self {
         let (commands, received) = mpsc::channel();
@@ -74,7 +76,7 @@ impl Show {
             room: (width, height),
             running: None,
         };
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("catchlight-show".into())
             .spawn(move || stage.run())
             .ok();
@@ -83,6 +85,17 @@ impl Show {
             reports,
             inputs,
             obs,
+            thread,
+        }
+    }
+
+    /// Ends the show and waits until it has let go of the GPU and stopped
+    /// listening for OBS, which removes its socket file. A process that
+    /// exits without this leaves the file for the next start to clear.
+    pub fn stop(&mut self) {
+        self.commands.send(Command::Stop).ok();
+        if let Some(thread) = self.thread.take() {
+            thread.join().ok();
         }
     }
 
@@ -117,6 +130,12 @@ impl Show {
     }
 }
 
+impl Drop for Show {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 struct Stage {
     commands: mpsc::Receiver<Command>,
     reporter: async_channel::Sender<Report>,
@@ -146,13 +165,13 @@ impl Stage {
         loop {
             loop {
                 match self.commands.try_recv() {
+                    Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return,
                     Ok(Command::Open(path)) => self.open(&path, gpu.as_ref()),
                     Ok(Command::PreviewRoom(width, height)) => {
                         self.room = (width, height);
                         self.fit_preview();
                     }
                     Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return,
                 }
             }
 
