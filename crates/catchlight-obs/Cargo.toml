@@ -1,0 +1,69 @@
+[package]
+name = "catchlight-obs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+description = "OBS Studio source that shows the frames Catchlight Stage performs"
+
+[lib]
+# OBS loads plugins as shared libraries; libobs symbols resolve from the
+# host process at load time, so nothing of OBS is needed to build.
+crate-type = ["cdylib"]
+
+[dependencies]
+catchlight-frame-share = { path = "../catchlight-frame-share" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# `dlopen`/`dlsym` for the GL fence entry points OBS's context exposes.
+libc = "0.2"
+
+# Copied from the workspace tables rather than inherited, because cargo
+# cannot combine `workspace = true` with an override: this crate is one of
+# the two that hold the project's unsafe code (the C ABI OBS loads), so
+# `unsafe_code = "forbid"` gives way to documented, contained unsafe blocks.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_qualifications = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+redundant_lifetimes = "warn"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+allow_attributes_without_reason = "warn"
+use_self = "warn"
+redundant_clone = "warn"
+cast_lossless = "warn"
+semicolon_if_nothing_returned = "warn"
+redundant_closure_for_method_calls = "warn"
+map_unwrap_or = "warn"
+uninlined_format_args = "warn"
+explicit_iter_loop = "warn"
+checked_conversions = "warn"
+unnested_or_patterns = "warn"
+ignored_unit_patterns = "warn"
+derive_partial_eq_without_eq = "warn"
+manual_let_else = "warn"
+needless_continue = "warn"
+iter_on_single_items = "warn"
+assigning_clones = "warn"
+or_fun_call = "warn"
+doc_markdown = "warn"
+match_bool = "warn"
+if_not_else = "warn"
+enum_glob_use = "warn"
+must_use_candidate = "warn"
+missing_const_for_fn = "warn"
+redundant_pub_crate = "warn"

@@ -21,6 +21,7 @@ members = [
     "crates/catchlight-tracking",
     "crates/catchlight-stage",
     "crates/catchlight-frame-share",
+    "crates/catchlight-obs",
 ]
 
 [workspace.package]
@@ -120,7 +121,8 @@ pollster = "0.3"
 
 # There is no unsafe outside the standalone crates that exist to hold it:
 # `catchlight-frame-share`, whose Vulkan interop shares GPU textures between
-# processes. It copies these tables, keeping them in step, with
+# processes, and `catchlight-obs`, the OBS plugin behind libobs's C ABI. Each
+# copies these tables, keeping them in step, with
 # `unsafe_code` swapped for lints that make every unsafe block say why it is
 # sound. Everywhere else the discipline is derived `bytemuck::Pod` for every
 # GPU-uploaded struct and no hand-written `Send`/`Sync`; code that wants

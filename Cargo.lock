@@ -2092,6 +2092,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "catchlight-obs"
+version = "0.4.0"
+dependencies = [
+ "catchlight-frame-share",
+ "libc",
+]
+
+[[package]]
 name = "catchlight-stage"
 version = "0.4.0"
 dependencies = [
