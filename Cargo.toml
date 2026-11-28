@@ -20,6 +20,7 @@ members = [
     "crates/catchlight-bevy",
     "crates/catchlight-tracking",
     "crates/catchlight-stage",
+    "crates/catchlight-frame-share",
 ]
 
 [workspace.package]
@@ -117,9 +118,13 @@ wgpu-profiler = "0.27"
 winit = "0.30"
 pollster = "0.3"
 
-# There is no unsafe anywhere, and the discipline that keeps it that way is
-# derived `bytemuck::Pod` for every GPU-uploaded struct and no hand-written
-# `Send`/`Sync`. Code that wants unsafe needs a different design, not an allow.
+# There is no unsafe outside the standalone crates that exist to hold it:
+# `catchlight-frame-share`, whose Vulkan interop shares GPU textures between
+# processes. It copies these tables, keeping them in step, with
+# `unsafe_code` swapped for lints that make every unsafe block say why it is
+# sound. Everywhere else the discipline is derived `bytemuck::Pod` for every
+# GPU-uploaded struct and no hand-written `Send`/`Sync`; code that wants
+# unsafe needs a different design, not an allow.
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_qualifications = "warn"

@@ -2059,6 +2059,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "catchlight-frame-share"
+version = "0.4.0"
+dependencies = [
+ "ash",
+ "pollster 0.3.0",
+ "rustix 1.1.6",
+ "tempfile",
+ "thiserror 2.0.18",
+ "wgpu 29.0.3",
+]
+
+[[package]]
 name = "catchlight-importer"
 version = "0.4.0"
 dependencies = [
@@ -12011,7 +12023,6 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "catchlight-core",
- "catchlight-editor-core",
  "catchlight-editor-protocol",
  "image",
  "serde_json",
