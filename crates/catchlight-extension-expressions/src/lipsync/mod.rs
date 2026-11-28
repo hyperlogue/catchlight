@@ -12,9 +12,13 @@ use formants::Formants;
 use crate::Weights;
 
 const SHAPES: usize = 4;
+const OPEN: usize = 0;
+const WIDE: usize = 1;
+const ROUND: usize = 2;
+const FRICATIVE: usize = 3;
 
-/// The standard visemes lip sync plays, in the order of the shapes it hears:
-/// open, wide, round, fricative.
+/// The standard visemes lip sync plays, one for each shape it hears: open,
+/// wide, round and a fricative's.
 pub const LIP_SYNC_VISEMES: [&str; SHAPES] = ["ae", "iy", "uw", "ss"];
 
 /// Power above this is hiss, not voice, in Hz.
@@ -44,10 +48,8 @@ struct Heard<'a> {
     power: &'a [f32],
     /// Mean square of the window's samples.
     energy: f32,
-    /// Power summed over every bin but 0.
-    total: f32,
-    /// Power above 3 kHz.
-    high: f32,
+    /// The share of the power past bin 0 that lies above 3 kHz.
+    hiss: f32,
     /// As [`LipSync::level`] gives it for this hop.
     level: f32,
 }
@@ -105,10 +107,11 @@ pub struct LipSync {
     sample_rate: u32,
     /// Samples not yet past a hop, with the window's overlap in front.
     pending: Vec<f32>,
-    /// Hann.
+    /// Hann; a hop is half of it.
     window: Vec<f32>,
-    hop: usize,
     hop_seconds: f32,
+    /// The first bin above 3 kHz.
+    high_bin: usize,
     fft: Fft,
     re: Vec<f32>,
     im: Vec<f32>,
@@ -149,8 +152,8 @@ impl LipSync {
         let rate = sample_rate as f32;
         // About 40 ms, as the shapes were fitted on.
         let size = (sample_rate as usize / 40).next_power_of_two().max(64);
-        let hop = size / 2;
-        let hop_seconds = hop as f32 / rate;
+        let hop_seconds = (size / 2) as f32 / rate;
+        let bin_hz = rate / size as f32;
         let last = (size - 1) as f32;
         Self {
             sample_rate,
@@ -158,8 +161,10 @@ impl LipSync {
             window: (0..size)
                 .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / last).cos())
                 .collect(),
-            hop,
             hop_seconds,
+            high_bin: (1..size / 2)
+                .find(|&bin| bin as f32 * bin_hz > HIGH_HZ)
+                .unwrap_or(size / 2),
             fft: Fft::new(size),
             re: vec![0.0; size],
             im: vec![0.0; size],
@@ -198,7 +203,7 @@ impl LipSync {
         let mut read = 0;
         while self.pending.len() - read >= size {
             self.hear(read);
-            read += self.hop;
+            read += size / 2;
         }
         self.pending.drain(..read);
     }
@@ -243,66 +248,45 @@ impl LipSync {
             *im = 0.0;
         }
         self.fft.run(&mut self.re, &mut self.im);
-        let bin_hz = self.sample_rate as f32 / size as f32;
-        let (mut total, mut high, mut peak) = (0.0, 0.0, 1);
-        for (bin, (p, (re, im))) in self
-            .power
-            .iter_mut()
-            .zip(self.re.iter().zip(&self.im))
-            .enumerate()
-        {
+        for (p, (re, im)) in self.power.iter_mut().zip(self.re.iter().zip(&self.im)) {
             *p = re * re + im * im;
-            if bin == 0 {
-                continue;
-            }
-            total += *p;
-            if bin as f32 * bin_hz > HIGH_HZ {
-                high += *p;
-            }
         }
-        for bin in 1..self.power.len() {
-            if self.power[bin] > self.power[peak] {
+        let power = &self.power;
+        let total = f32::max(power[1..].iter().sum(), 1e-12);
+        let hiss = power[self.high_bin..].iter().sum::<f32>() / total;
+        let mut peak = 1;
+        for bin in 2..power.len() {
+            if power[bin] > power[peak] {
                 peak = bin;
             }
         }
-        let total_or_tiny = f32::max(total, 1e-12);
-        let around_peak: f32 = self.power[peak - 1..(peak + 2).min(self.power.len())]
-            .iter()
-            .sum();
+        let around_peak: f32 = power[peak - 1..(peak + 2).min(power.len())].iter().sum();
 
-        let silent = energy < SILENT;
         // Over the whole band: a fricative's own shape keeps the mouth
-        // nearly shut, however loud its hiss.
-        self.level = if silent {
-            self.loudness.hear(0.0, self.hop_seconds);
-            0.0
-        } else {
-            self.loudness.hear(energy, self.hop_seconds)
-        };
+        // nearly shut, however loud its hiss. Silence leaves the mouth shut.
+        let heard_energy = if energy < SILENT { 0.0 } else { energy };
+        self.level = self.loudness.hear(heard_energy, self.hop_seconds);
 
         let heard = Heard {
-            power: &self.power,
+            power,
             energy,
-            total,
-            high,
+            hiss,
             level: self.level,
         };
         // Read every hop, so a reader's history stays continuous.
         let likely = self.reader.hear(heard);
-        let shape = if silent {
-            None
-        } else if high / total_or_tiny > PURE {
-            Some(one(3))
-        } else if around_peak / total_or_tiny > PURE {
-            Some(one(tone_shape(peak as f32 * bin_hz)))
+        let shape = if hiss > PURE {
+            one(FRICATIVE)
+        } else if around_peak / total > PURE {
+            let bin_hz = self.sample_rate as f32 / size as f32;
+            one(tone_shape(peak as f32 * bin_hz))
         } else {
-            Some(likely)
+            likely
         };
         // Concave, so a soft syllable still shows and most of speech sits
         // near full.
         let open = 1.0 - (1.0 - self.level) * (1.0 - self.level);
-        let targets = shape.map_or([0.0; SHAPES], |shape| shape.map(|w| w * open));
-        self.step(targets);
+        self.step(shape.map(|w| w * open));
     }
 
     fn step(&mut self, targets: [f32; SHAPES]) {
@@ -330,13 +314,13 @@ fn one(shape: usize) -> [f32; SHAPES] {
 /// suggests: low is round, high is wide, very high is hiss.
 fn tone_shape(hz: f32) -> usize {
     if hz > HIGH_HZ {
-        3
+        FRICATIVE
     } else if hz > 1800.0 {
-        1
+        WIDE
     } else if hz < 800.0 {
-        2
+        ROUND
     } else {
-        0
+        OPEN
     }
 }
 

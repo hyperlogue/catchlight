@@ -30,22 +30,28 @@ const DATA: &[u8; 4 * (BANDS + 2 + HIDDEN * INPUTS + HIDDEN + SHAPES * HIDDEN + 
 struct Network {
     /// Mel-spaced; band `b` is a triangle over edges `b..=b + 2`.
     edges: [f32; BANDS + 2],
-    input: Vec<[f32; INPUTS]>,
+    /// By input, then hidden unit, so one input's products land in every
+    /// unit's sum together.
+    input: Vec<[f32; HIDDEN]>,
     hidden_bias: [f32; HIDDEN],
     output: [[f32; HIDDEN]; SHAPES],
     output_bias: [f32; SHAPES],
 }
 
 static NETWORK: LazyLock<Network> = LazyLock::new(|| {
-    let mut at = 0;
-    let mut next = || {
-        let i = 4 * at;
-        at += 1;
-        f32::from_le_bytes([DATA[i], DATA[i + 1], DATA[i + 2], DATA[i + 3]])
-    };
+    // DATA's type fixes its length, so every value is there.
+    let mut values = DATA
+        .as_chunks()
+        .0
+        .iter()
+        .map(|&bytes| f32::from_le_bytes(bytes));
+    let mut next = || values.next().unwrap_or_default();
     let edges = std::array::from_fn(|_| next());
-    let input = (0..HIDDEN)
+    let by_unit: Vec<[f32; INPUTS]> = (0..HIDDEN)
         .map(|_| std::array::from_fn(|_| next()))
+        .collect();
+    let input = (0..INPUTS)
+        .map(|i| std::array::from_fn(|unit| by_unit[unit][i]))
         .collect();
     let hidden_bias = std::array::from_fn(|_| next());
     let output = std::array::from_fn(|_| std::array::from_fn(|_| next()));
@@ -107,7 +113,7 @@ impl Fitted {
             *feature -= mean;
         }
         self.peak_energy = heard.energy.max(self.peak_energy * self.peak_kept);
-        features[BANDS] = heard.high / heard.total.max(1e-12);
+        features[BANDS] = heard.hiss;
         features[BANDS + 1] = (heard.energy / self.peak_energy.max(1e-12)).sqrt();
 
         let history = self.history.get_or_insert([features; CONTEXT]);
@@ -115,14 +121,14 @@ impl Fitted {
         history[0] = features;
 
         let network = &*NETWORK;
-        let hidden: [f32; HIDDEN] = std::array::from_fn(|unit| {
-            let sum: f32 = network.input[unit]
-                .iter()
-                .zip(history.iter().flatten())
-                .map(|(w, x)| w * x)
-                .sum();
-            (network.hidden_bias[unit] + sum).tanh()
-        });
+        let mut sums = [0.0; HIDDEN];
+        for (weights, x) in network.input.iter().zip(history.iter().flatten()) {
+            for (sum, w) in sums.iter_mut().zip(weights) {
+                *sum += w * x;
+            }
+        }
+        let hidden: [f32; HIDDEN] =
+            std::array::from_fn(|unit| (network.hidden_bias[unit] + sums[unit]).tanh());
         let scores: [f32; SHAPES] = std::array::from_fn(|shape| {
             let sum: f32 = network.output[shape]
                 .iter()
@@ -145,7 +151,7 @@ fn mixture(scores: [f32; SHAPES]) -> [f32; SHAPES] {
         *w /= total;
     }
     match weights.iter().position(|&w| w >= CERTAIN) {
-        Some(sure) => std::array::from_fn(|i| if i == sure { 1.0 } else { 0.0 }),
+        Some(sure) => super::one(sure),
         None => weights,
     }
 }

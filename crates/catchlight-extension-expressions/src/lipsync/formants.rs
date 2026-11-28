@@ -111,7 +111,7 @@ impl Formants {
         // A noise floor 40 dB down keeps the recursion stable.
         lags[0] *= 1.0 + 1e-4;
         let ramp = |x: f32, (from, to): (f32, f32)| ((x - from) / (to - from)).clamp(0.0, 1.0);
-        let hiss = ramp(heard.high / heard.total.max(1e-12), HISS);
+        let hiss = ramp(heard.hiss, HISS);
         let found = predictor(&lags).and_then(|a| self.formants(&a));
         if let Some(found) = found
             && heard.level > SPEAKING
@@ -196,7 +196,6 @@ fn predictor(r: &[f64; ORDER + 1]) -> Option<[f64; ORDER + 1]> {
 mod tests {
     use super::*;
 
-    /// The envelope of two resonances peaks at each.
     #[test]
     fn the_envelope_peaks_at_its_resonances() {
         let formants = Formants::new(16_000.0, 512, 0.016);

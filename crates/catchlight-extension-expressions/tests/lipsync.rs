@@ -80,6 +80,19 @@ fn weights(sync: &LipSync) -> Vec<f32> {
     sync.visemes().map(|(_, w)| w).collect()
 }
 
+/// Each weight's share of their sum: the shape, whatever its loudness.
+fn shares(sync: &LipSync) -> Vec<f32> {
+    let w = weights(sync);
+    let total: f32 = w.iter().sum();
+    w.into_iter().map(|x| x / total).collect()
+}
+
+fn every_reader_and_rate() -> impl Iterator<Item = (ShapeReader, u32)> {
+    READERS
+        .into_iter()
+        .flat_map(|r| RATES.map(|rate| (r, rate)))
+}
+
 /// The viseme holding the most weight.
 fn strongest(sync: &LipSync) -> &'static str {
     sync.visemes()
@@ -92,10 +105,7 @@ fn strongest(sync: &LipSync) -> &'static str {
 
 #[test]
 fn a_low_tone_is_round_a_high_one_wide_and_hiss_a_fricative() {
-    for (reader, rate) in READERS
-        .into_iter()
-        .flat_map(|r| RATES.map(|rate| (r, rate)))
-    {
+    for (reader, rate) in every_reader_and_rate() {
         let mut sync = LipSync::with_reader(rate, reader);
         sync.push(&tone(rate, 300.0, 0.3, 0.4));
         assert_eq!(strongest(&sync), "uw", "{reader:?} {rate} Hz");
@@ -134,10 +144,7 @@ fn the_formants_read_a_higher_voice_like_a_lower_one_once_heard() {
             }
         }
         voice.extend(vowel(rate, f0, scaled([520.0, 950.0, 2500.0]), 0.3));
-        let sync = heard_by(ShapeReader::Formants, rate, &voice);
-        let w = weights(&sync);
-        let total: f32 = w.iter().sum();
-        w.into_iter().map(|x| x / total).collect::<Vec<_>>()
+        shares(&heard_by(ShapeReader::Formants, rate, &voice))
     };
     let lower = read(1.0, 110.0, true);
     let higher = read(1.25, 220.0, true);
@@ -151,10 +158,7 @@ fn the_formants_read_a_higher_voice_like_a_lower_one_once_heard() {
 
 #[test]
 fn silence_closes_the_mouth_and_a_steady_offset_is_not_speech() {
-    for (reader, rate) in READERS
-        .into_iter()
-        .flat_map(|r| RATES.map(|rate| (r, rate)))
-    {
+    for (reader, rate) in every_reader_and_rate() {
         let mut sync = LipSync::with_reader(rate, reader);
         sync.push(&chord(rate, 0.1, 0.0, 0.5));
         assert!(
@@ -177,10 +181,7 @@ fn silence_closes_the_mouth_and_a_steady_offset_is_not_speech() {
 
 #[test]
 fn the_result_does_not_depend_on_how_the_samples_are_pushed() {
-    for (reader, rate) in READERS
-        .into_iter()
-        .flat_map(|r| RATES.map(|rate| (r, rate)))
-    {
+    for (reader, rate) in every_reader_and_rate() {
         let mut voice = chord(rate, 0.1, 0.0, 0.4);
         voice.extend(vowel(rate, 150.0, VOWELS[2].1, 0.3));
         voice.extend(tone(rate, 300.0, 0.2, 0.3));
@@ -203,16 +204,8 @@ fn the_result_does_not_depend_on_how_the_samples_are_pushed() {
 
 #[test]
 fn the_shape_survives_gain_and_offset() {
-    for (reader, rate) in READERS
-        .into_iter()
-        .flat_map(|r| RATES.map(|rate| (r, rate)))
-    {
-        let shape = |voice: &[f32]| {
-            let sync = heard_by(reader, rate, voice);
-            let w = weights(&sync);
-            let total: f32 = w.iter().sum();
-            w.into_iter().map(|x| x / total).collect::<Vec<_>>()
-        };
+    for (reader, rate) in every_reader_and_rate() {
+        let shape = |voice: &[f32]| shares(&heard_by(reader, rate, voice));
         let reference = shape(&chord(rate, 0.1, 0.0, 0.5));
         for other in [chord(rate, 0.3, 0.0, 0.5), chord(rate, 0.1, 0.1, 0.5)] {
             let other = shape(&other);

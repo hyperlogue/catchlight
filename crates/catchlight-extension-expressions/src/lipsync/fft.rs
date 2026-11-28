@@ -2,7 +2,8 @@
 
 #[derive(Debug, Clone)]
 pub(super) struct Fft {
-    /// `e^(-2πik/n)` for k below n/2, as (cos, sin).
+    /// Each stage's `e^(-2πik/2h)` for k below its half h, as (cos, sin),
+    /// stage after stage: the stage of half `h` starts at `h - 1`.
     twiddles: Vec<(f32, f32)>,
     /// Where each index lands after bit reversal.
     reversed: Vec<usize>,
@@ -15,12 +16,19 @@ impl Fft {
         let reversed = (0..n)
             .map(|i| i.reverse_bits() >> (usize::BITS - bits))
             .collect();
-        let twiddles = (0..n / 2)
+        let turns: Vec<(f32, f32)> = (0..n / 2)
             .map(|k| {
                 let angle = -std::f32::consts::TAU * k as f32 / n as f32;
                 (angle.cos(), angle.sin())
             })
             .collect();
+        let mut twiddles = Vec::with_capacity(n - 1);
+        let mut half = 1;
+        while half < n {
+            let stride = n / (2 * half);
+            twiddles.extend((0..half).map(|k| turns[k * stride]));
+            half *= 2;
+        }
         Self { twiddles, reversed }
     }
 
@@ -35,17 +43,22 @@ impl Fft {
         let n = re.len();
         let mut half = 1;
         while half < n {
-            let stride = n / (2 * half);
-            for start in (0..n).step_by(2 * half) {
-                for k in 0..half {
-                    let (cos, sin) = self.twiddles[k * stride];
-                    let (a, b) = (start + k, start + k + half);
-                    let br = re[b] * cos - im[b] * sin;
-                    let bi = re[b] * sin + im[b] * cos;
-                    re[b] = re[a] - br;
-                    im[b] = im[a] - bi;
-                    re[a] += br;
-                    im[a] += bi;
+            let twiddles = &self.twiddles[half - 1..2 * half - 1];
+            for (re, im) in re
+                .chunks_exact_mut(2 * half)
+                .zip(im.chunks_exact_mut(2 * half))
+            {
+                let (re_a, re_b) = re.split_at_mut(half);
+                let (im_a, im_b) = im.split_at_mut(half);
+                for ((((ra, rb), ia), ib), &(cos, sin)) in
+                    re_a.iter_mut().zip(re_b).zip(im_a).zip(im_b).zip(twiddles)
+                {
+                    let br = *rb * cos - *ib * sin;
+                    let bi = *rb * sin + *ib * cos;
+                    *rb = *ra - br;
+                    *ib = *ia - bi;
+                    *ra += br;
+                    *ia += bi;
                 }
             }
             half *= 2;
