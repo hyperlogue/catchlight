@@ -157,6 +157,35 @@ fn the_formants_read_a_higher_voice_like_a_lower_one_once_heard() {
 }
 
 #[test]
+fn the_mouth_changes_shape_about_its_latency_after_the_voice_does() {
+    for (reader, rate) in every_reader_and_rate() {
+        let step = rate as usize / 1000;
+        // Where the change falls within a hop varies the delay; average it.
+        let delays: Vec<f32> = (0..8)
+            .map(|phase| {
+                let mut sync = LipSync::with_reader(rate, reader);
+                sync.push(&tone(rate, 300.0, 0.2, 0.5 + phase as f32 * 0.002));
+                let heard = tone(rate, 2400.0, 0.2, 0.25)
+                    .chunks(step)
+                    .position(|chunk| {
+                        sync.push(chunk);
+                        let w = weights(&sync);
+                        w[1] > w[2]
+                    })
+                    .unwrap();
+                ((heard + 1) * step) as f32 / rate as f32
+            })
+            .collect();
+        let mean = delays.iter().sum::<f32>() / delays.len() as f32;
+        let latency = LipSync::latency(rate);
+        assert!(
+            (mean - latency).abs() < 0.015,
+            "{reader:?} {rate} Hz: {mean} against {latency}"
+        );
+    }
+}
+
+#[test]
 fn silence_closes_the_mouth_and_a_steady_offset_is_not_speech() {
     for (reader, rate) in every_reader_and_rate() {
         let mut sync = LipSync::with_reader(rate, reader);

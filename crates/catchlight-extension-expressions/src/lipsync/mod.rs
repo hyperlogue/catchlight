@@ -79,7 +79,7 @@ mod smoothing {
     pub(super) const RELEASE: f32 = 0.1;
     /// From shape to shape while speaking, so hop-to-hop doubt and short
     /// consonants do not make the mouth buzz.
-    pub(super) const BLEND: f32 = 0.06;
+    pub(super) const BLEND: f32 = 0.04;
     /// Total weight below which the mouth counts as closed.
     pub(super) const REST: f32 = 0.25;
 }
@@ -150,8 +150,7 @@ impl LipSync {
     pub fn with_reader(sample_rate: u32, reader: ShapeReader) -> Self {
         let sample_rate = sample_rate.max(1);
         let rate = sample_rate as f32;
-        // About 40 ms, as the shapes were fitted on.
-        let size = (sample_rate as usize / 40).next_power_of_two().max(64);
+        let size = window_size(sample_rate);
         let hop_seconds = (size / 2) as f32 / rate;
         let bin_hz = rate / size as f32;
         let last = (size - 1) as f32;
@@ -184,6 +183,19 @@ impl LipSync {
     #[must_use]
     pub const fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// How far, in seconds, the mouth runs behind a voice heard at
+    /// `sample_rate` Hz: the analysis window's centre, half a hop's wait for
+    /// the next on average, and the time the smoothing takes to open the mouth
+    /// halfway. A host with the voice ahead of
+    /// time, such as one baking a clip from a file, shows each result this
+    /// much earlier; one playing the voice can delay its sound by as much.
+    #[must_use]
+    pub fn latency(sample_rate: u32) -> f32 {
+        let sample_rate = sample_rate.max(1);
+        0.75 * window_size(sample_rate) as f32 / sample_rate as f32
+            + smoothing::ATTACK * std::f32::consts::LN_2
     }
 
     #[must_use]
@@ -303,6 +315,11 @@ impl LipSync {
             *weight += (target - *weight) * k;
         }
     }
+}
+
+/// The analysis window, in samples: about 40 ms, as the shapes were fitted on.
+fn window_size(sample_rate: u32) -> usize {
+    (sample_rate as usize / 40).next_power_of_two().max(64)
 }
 
 /// One shape alone.
