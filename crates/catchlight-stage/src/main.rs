@@ -1,9 +1,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use catchlight_stage::camera::{Camera, CameraChoice, cameras};
 use catchlight_stage::show::{PreviewFrame, Report, Show};
+use catchlight_stage::tracking::{Status, Tracking};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
     AppContext, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement,
@@ -29,6 +32,10 @@ struct StageWindow {
     shown: Option<Arc<RenderImage>>,
     previous: Option<Arc<RenderImage>>,
     room: (u32, u32),
+    cameras: Vec<CameraChoice>,
+    tracking: Option<Tracking>,
+    /// Whether the puppet moves as the performer's reflection.
+    mirrored: bool,
     _reports: Task<()>,
 }
 
@@ -58,6 +65,9 @@ impl StageWindow {
             shown: None,
             previous: None,
             room: (0, 0),
+            cameras: cameras(),
+            tracking: None,
+            mirrored: true,
             _reports: listening,
         }
     }
@@ -98,6 +108,26 @@ impl StageWindow {
             }
         })
         .detach();
+    }
+}
+
+impl StageWindow {
+    fn track(&mut self, choice: CameraChoice) {
+        self.tracking = Some(Tracking::start(
+            move || Camera::open(&choice),
+            self.show.inputs(),
+            self.mirrored,
+        ));
+    }
+
+    fn tracking_status(&self) -> SharedString {
+        match self.tracking.as_ref().map(Tracking::status) {
+            None | Some(Status::Stopped) => "Not tracking".into(),
+            Some(Status::Starting) => "Starting the camera…".into(),
+            Some(Status::Tracking) => "Tracking".into(),
+            Some(Status::NoFace) => "No face in view".into(),
+            Some(Status::Failed(problem)) => format!("Tracking failed: {problem}").into(),
+        }
     }
 }
 
@@ -175,7 +205,51 @@ impl Render for StageWindow {
                                 this.choose_model(window, cx);
                             })),
                     )
-                    .children(self.problem.clone().map(Label::new)),
+                    .children(self.problem.clone().map(Label::new))
+                    .child(Label::new("Tracking"))
+                    .children(self.cameras.iter().enumerate().map(|(i, choice)| {
+                        let choice = choice.clone();
+                        Button::new(("camera", i))
+                            .label(choice.name.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.track(choice.clone());
+                                cx.notify();
+                            }))
+                    }))
+                    .children(
+                        self.cameras
+                            .is_empty()
+                            .then(|| Label::new("No camera found")),
+                    )
+                    .child(
+                        Button::new("find-cameras")
+                            .label("Look for cameras")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cameras = cameras();
+                                cx.notify();
+                            })),
+                    )
+                    .children(self.tracking.is_some().then(|| {
+                        Button::new("stop-tracking")
+                            .label("Stop tracking")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tracking = None;
+                                cx.notify();
+                            }))
+                    }))
+                    .child(
+                        Switch::new("mirror")
+                            .label("Mirror")
+                            .checked(self.mirrored)
+                            .on_click(cx.listener(|this, mirrored: &bool, _, cx| {
+                                this.mirrored = *mirrored;
+                                if let Some(tracking) = &this.tracking {
+                                    tracking.set_mirrored(*mirrored);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(Label::new(self.tracking_status())),
             )
     }
 }
