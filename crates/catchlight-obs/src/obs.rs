@@ -195,7 +195,7 @@ impl Graphics<'_> {
     /// Enters the graphics context until the returned value is dropped.
     pub fn enter() -> Self {
         // SAFETY: may be called from any thread; it blocks until the
-        // context is free and nests on the graphics thread.
+        // context is free, and only nests on a thread already inside it.
         unsafe { obs_enter_graphics() };
         Self {
             entered: true,

@@ -4,8 +4,7 @@
 use std::ffi::{c_char, c_void};
 use std::os::fd::AsFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use catchlight_frame_share::{FOURCC_ABGR8888, Frame, Receiver};
@@ -13,6 +12,7 @@ use catchlight_frame_share::{FOURCC_ABGR8888, Frame, Receiver};
 use crate::gl::{Fence, Fences};
 use crate::in_flight::InFlight;
 use crate::obs::{self, Effect, Graphics, Import, ObsData, ObsSource, SourceInfo, Texture};
+use shared::Source;
 
 /// How often to look for Stage while it is not there.
 const RETRY: Duration = Duration::from_secs(1);
@@ -157,20 +157,45 @@ struct State {
     said: String,
 }
 
-struct Source {
-    width: AtomicU32,
-    height: AtomicU32,
-    state: Mutex<State>,
-}
+/// The one way to reach a source's [`State`].
+///
+/// Every render holds the graphics context and then needs the state, and
+/// OBS renders sources on threads of its own as well as its graphics
+/// thread (screenshots, obs-websocket). So the graphics context is always
+/// entered before the state is locked: [`Source::state`] takes the proof
+/// of being inside it, and the guard cannot outlive that proof. Entering
+/// the context again while holding the guard only nests, on the same
+/// thread, so it cannot wait on anyone.
+mod shared {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
 
-impl Source {
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    use super::State;
+    use crate::obs::Graphics;
+
+    pub struct Source {
+        pub width: AtomicU32,
+        pub height: AtomicU32,
+        state: Mutex<State>,
     }
 
-    fn set_size(&self, width: u32, height: u32) {
-        self.width.store(width, Ordering::Relaxed);
-        self.height.store(height, Ordering::Relaxed);
+    impl Source {
+        pub const fn new(state: State) -> Self {
+            Self {
+                width: AtomicU32::new(0),
+                height: AtomicU32::new(0),
+                state: Mutex::new(state),
+            }
+        }
+
+        pub fn state<'g>(&'g self, _graphics: &'g Graphics<'_>) -> MutexGuard<'g, State> {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        pub fn set_size(&self, width: u32, height: u32) {
+            self.width.store(width, Ordering::Relaxed);
+            self.height.store(height, Ordering::Relaxed);
+        }
     }
 }
 
@@ -263,12 +288,11 @@ impl State {
         }
     }
 
-    fn tick(&mut self, source: &Source) {
+    fn tick(&mut self, source: &Source, graphics: &Graphics<'_>) {
         self.follow(source);
         // A hidden source is not drawn, so nothing else settles its fences.
         if !self.rendered && (!self.stale.is_empty() || !self.in_flight.is_empty()) {
-            let graphics = Graphics::enter();
-            self.settle(&graphics);
+            self.settle(graphics);
         }
         self.rendered = false;
         let keep = self
@@ -438,12 +462,7 @@ unsafe extern "C" fn create(_: *mut ObsData, _: *mut ObsSource) -> *mut c_void {
                 state.say(format!("cannot show Catchlight Stage here: {why}"), true);
             }
         }
-        let source = Box::new(Source {
-            width: AtomicU32::new(0),
-            height: AtomicU32::new(0),
-            state: Mutex::new(state),
-        });
-        Box::into_raw(source).cast()
+        Box::into_raw(Box::new(Source::new(state))).cast()
     })
 }
 
@@ -455,9 +474,8 @@ unsafe extern "C" fn destroy(data: *mut c_void) {
         // SAFETY: OBS calls `destroy` once, with a pointer `create`
         // returned, after its last other callback for this source.
         let source = unsafe { Box::from_raw(data.cast::<Source>()) };
-        let mut state = source.state();
         let graphics = Graphics::enter();
-        state.release_all(&graphics);
+        source.state(&graphics).release_all(&graphics);
     });
 }
 
@@ -479,7 +497,9 @@ unsafe extern "C" fn video_tick(data: *mut c_void, _seconds: f32) {
     guard((), || {
         // SAFETY: OBS passes the pointer `create` returned.
         if let Some(source) = unsafe { source(data) } {
-            source.state().tick(source);
+            // Ticks run on the graphics thread, just outside the context.
+            let graphics = Graphics::enter();
+            source.state(&graphics).tick(source, &graphics);
         }
     });
 }
@@ -491,7 +511,7 @@ unsafe extern "C" fn video_render(data: *mut c_void, _effect: *mut obs::GsEffect
             // SAFETY: this is a `video_render` callback, which OBS makes
             // inside its graphics context.
             let graphics = unsafe { Graphics::current() };
-            source.state().render(&graphics);
+            source.state(&graphics).render(&graphics);
         }
     });
 }
