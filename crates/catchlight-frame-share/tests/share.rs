@@ -9,34 +9,61 @@
 mod common;
 
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use catchlight_frame_share::protocol::{self, Message, Refusal};
 use catchlight_frame_share::{Opened, Receiver, Sender, Sent, Sharing};
 use common::{Importer, frame, pattern, write};
 
-struct Rig {
+struct Devices {
     opened: Opened,
     sharing: Sharing,
     importer: Importer,
+}
+
+/// One pair of devices for the whole run, used by one test at a time: the
+/// importer's raw queue needs external synchronisation, and NVIDIA's driver
+/// (595) can deadlock when test threads destroy devices concurrently.
+fn devices() -> Result<(MutexGuard<'static, ()>, &'static Devices), String> {
+    static DEVICES: OnceLock<Result<Devices, String>> = OnceLock::new();
+    static TURN: Mutex<()> = Mutex::new(());
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let devices = DEVICES.get_or_init(|| {
+        let opened = common::open()?;
+        let sharing = match &opened.sharing {
+            Ok(sharing) => sharing.clone(),
+            Err(why) => return Err(format!("this GPU cannot share: {why}")),
+        };
+        let importer = Importer::new()?;
+        Ok(Devices {
+            opened,
+            sharing,
+            importer,
+        })
+    });
+    Ok((turn, devices.as_ref().map_err(Clone::clone)?))
+}
+
+struct Rig {
+    opened: &'static Opened,
+    sharing: &'static Sharing,
+    importer: &'static Importer,
     _dir: tempfile::TempDir,
     address: PathBuf,
+    _turn: MutexGuard<'static, ()>,
 }
 
 fn rig() -> Result<Rig, String> {
-    let opened = common::open()?;
-    let sharing = match &opened.sharing {
-        Ok(sharing) => sharing.clone(),
-        Err(why) => return Err(format!("this GPU cannot share: {why}")),
-    };
-    let importer = Importer::new()?;
+    let (turn, devices) = devices()?;
     let dir = tempfile::tempdir().unwrap();
     let address = dir.path().join("stage.sock");
     Ok(Rig {
-        opened,
-        sharing,
-        importer,
+        opened: &devices.opened,
+        sharing: &devices.sharing,
+        importer: &devices.importer,
         _dir: dir,
         address,
+        _turn: turn,
     })
 }
 
@@ -73,8 +100,8 @@ fn a_frame_arrives_on_another_device_with_every_pixel_intact() {
     // Odd sizes catch a stride or tiling mistake that a power of two hides.
     let (width, height) = (61, 47);
     let first = pattern(width, height, 0);
-    let texture = frame(&rig.opened, width, height, &first);
-    let mut sender = Sender::listen_at(&rig.sharing, &rig.address).unwrap();
+    let texture = frame(rig.opened, width, height, &first);
+    let mut sender = Sender::listen_at(rig.sharing, &rig.address).unwrap();
     let mut receiver = Receiver::connect_at(&rig.address, &rig.importer.modifiers).unwrap();
 
     let sent = or_skip!(send(&mut sender, &rig, &texture));
@@ -95,7 +122,7 @@ fn a_frame_arrives_on_another_device_with_every_pixel_intact() {
     assert_eq!(rig.importer.read(pool, newest.buffer), first);
 
     let second = pattern(width, height, 101);
-    write(&rig.opened, &texture, &second);
+    write(rig.opened, &texture, &second);
     receiver.latch(sequence).unwrap();
     assert!(matches!(
         send(&mut sender, &rig, &texture).unwrap(),
@@ -112,13 +139,13 @@ fn a_frame_arrives_on_another_device_with_every_pixel_intact() {
 fn a_receiver_that_stops_latching_makes_the_sender_drop_frames_not_overwrite_them() {
     let rig = rig_or_skip!();
     let (width, height) = (32, 16);
-    let texture = frame(&rig.opened, width, height, &pattern(width, height, 0));
-    let mut sender = Sender::listen_at(&rig.sharing, &rig.address).unwrap();
+    let texture = frame(rig.opened, width, height, &pattern(width, height, 0));
+    let mut sender = Sender::listen_at(rig.sharing, &rig.address).unwrap();
     let mut receiver = Receiver::connect_at(&rig.address, &rig.importer.modifiers).unwrap();
 
     let mut shown = Vec::new();
     for salt in 0u8.. {
-        write(&rig.opened, &texture, &pattern(width, height, salt));
+        write(rig.opened, &texture, &pattern(width, height, salt));
         match or_skip!(send(&mut sender, &rig, &texture)) {
             Sent::Presented { .. } => {
                 let newest = receiver.receive().unwrap().newest.unwrap();
@@ -135,7 +162,7 @@ fn a_receiver_that_stops_latching_makes_the_sender_drop_frames_not_overwrite_the
         "every buffer is shown once before frames drop"
     );
     for _ in 0..3 {
-        write(&rig.opened, &texture, &pattern(width, height, 250));
+        write(rig.opened, &texture, &pattern(width, height, 250));
         assert_eq!(send(&mut sender, &rig, &texture).unwrap(), Sent::Dropped);
     }
     let pool = receiver.pool().unwrap();
@@ -170,8 +197,8 @@ fn a_receiver_that_stops_latching_makes_the_sender_drop_frames_not_overwrite_the
 fn a_receiver_that_goes_away_releases_what_it_held() {
     let rig = rig_or_skip!();
     let (width, height) = (16, 16);
-    let texture = frame(&rig.opened, width, height, &pattern(width, height, 0));
-    let mut sender = Sender::listen_at(&rig.sharing, &rig.address).unwrap();
+    let texture = frame(rig.opened, width, height, &pattern(width, height, 0));
+    let mut sender = Sender::listen_at(rig.sharing, &rig.address).unwrap();
     let stuck = Receiver::connect_at(&rig.address, &rig.importer.modifiers).unwrap();
     let mut keen = Receiver::connect_at(&rig.address, &rig.importer.modifiers).unwrap();
 
@@ -203,8 +230,8 @@ fn a_receiver_that_goes_away_releases_what_it_held() {
 #[test]
 fn with_nobody_receiving_nothing_is_done() {
     let rig = rig_or_skip!();
-    let texture = frame(&rig.opened, 8, 8, &pattern(8, 8, 0));
-    let mut sender = Sender::listen_at(&rig.sharing, &rig.address).unwrap();
+    let texture = frame(rig.opened, 8, 8, &pattern(8, 8, 0));
+    let mut sender = Sender::listen_at(rig.sharing, &rig.address).unwrap();
     assert_eq!(sender.send(&rig.opened.queue, &texture), Sent::NoReceiver);
     let receiver = Receiver::connect_at(&rig.address, &[]).unwrap();
     assert!(matches!(
@@ -218,9 +245,9 @@ fn with_nobody_receiving_nothing_is_done() {
 #[test]
 fn a_new_size_arrives_as_a_new_pool() {
     let rig = rig_or_skip!();
-    let small = frame(&rig.opened, 20, 10, &pattern(20, 10, 3));
-    let large = frame(&rig.opened, 40, 30, &pattern(40, 30, 4));
-    let mut sender = Sender::listen_at(&rig.sharing, &rig.address).unwrap();
+    let small = frame(rig.opened, 20, 10, &pattern(20, 10, 3));
+    let large = frame(rig.opened, 40, 30, &pattern(40, 30, 4));
+    let mut sender = Sender::listen_at(rig.sharing, &rig.address).unwrap();
     let mut receiver = Receiver::connect_at(&rig.address, &rig.importer.modifiers).unwrap();
 
     or_skip!(send(&mut sender, &rig, &small));
@@ -239,8 +266,8 @@ fn a_new_size_arrives_as_a_new_pool() {
 #[test]
 fn a_receiver_that_takes_no_layout_the_gpu_makes_is_told_why() {
     let rig = rig_or_skip!();
-    let texture = frame(&rig.opened, 8, 8, &pattern(8, 8, 0));
-    let mut sender = Sender::listen_at(&rig.sharing, &rig.address).unwrap();
+    let texture = frame(rig.opened, 8, 8, &pattern(8, 8, 0));
+    let mut sender = Sender::listen_at(rig.sharing, &rig.address).unwrap();
     // A modifier no driver uses.
     let _picky = Receiver::connect_at(&rig.address, &[0x00ff_ffff_ffff_fff0]).unwrap();
     let Sent::Failed(why) = sender.send(&rig.opened.queue, &texture) else {
@@ -252,12 +279,12 @@ fn a_receiver_that_takes_no_layout_the_gpu_makes_is_told_why() {
 #[test]
 fn a_second_sender_cannot_take_the_first_ones_address() {
     let rig = rig_or_skip!();
-    let first = Sender::listen_at(&rig.sharing, &rig.address).unwrap();
-    let second = Sender::listen_at(&rig.sharing, &rig.address).unwrap_err();
+    let first = Sender::listen_at(rig.sharing, &rig.address).unwrap();
+    let second = Sender::listen_at(rig.sharing, &rig.address).unwrap_err();
     assert!(second.to_string().contains("already running"), "{second}");
     drop(first);
     assert!(!rig.address.exists(), "the socket file outlived its sender");
-    Sender::listen_at(&rig.sharing, &rig.address).unwrap();
+    Sender::listen_at(rig.sharing, &rig.address).unwrap();
 }
 
 /// A peer speaking raw datagrams, to say what a real receiver never would.
@@ -294,8 +321,8 @@ impl RawPeer {
 #[test]
 fn a_receiver_of_another_version_is_refused_with_a_reason_on_both_ends() {
     let rig = rig_or_skip!();
-    let texture = frame(&rig.opened, 8, 8, &pattern(8, 8, 0));
-    let mut sender = Sender::listen_at(&rig.sharing, &rig.address).unwrap();
+    let texture = frame(rig.opened, 8, 8, &pattern(8, 8, 0));
+    let mut sender = Sender::listen_at(rig.sharing, &rig.address).unwrap();
     let peer = RawPeer::connect(&rig.address);
     let mut hello = Message::Hello { modifiers: vec![] }.encode();
     hello[4..6].copy_from_slice(&(protocol::VERSION + 1).to_le_bytes());
@@ -319,8 +346,8 @@ fn a_receiver_of_another_version_is_refused_with_a_reason_on_both_ends() {
 #[test]
 fn malformed_and_truncated_messages_are_refused_and_others_carry_on() {
     let rig = rig_or_skip!();
-    let texture = frame(&rig.opened, 8, 8, &pattern(8, 8, 0));
-    let mut sender = Sender::listen_at(&rig.sharing, &rig.address).unwrap();
+    let texture = frame(rig.opened, 8, 8, &pattern(8, 8, 0));
+    let mut sender = Sender::listen_at(rig.sharing, &rig.address).unwrap();
     let mut good = Receiver::connect_at(&rig.address, &[]).unwrap();
     let hello = Message::Hello { modifiers: vec![] }.encode();
     let hostile: Vec<Vec<u8>> = vec![

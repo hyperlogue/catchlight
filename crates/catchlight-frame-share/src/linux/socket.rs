@@ -23,14 +23,15 @@ pub const MAX_HANDLES: usize = MAX_BUFFERS * MAX_PLANES;
 const SOCKET_NAME: &str = "catchlight-stage.sock";
 
 /// Where a sender listens unless told otherwise: in the user's runtime
-/// directory, or, without one, in a private directory under the system's
-/// temporary directory.
+/// directory, or, without one, in a private directory under `/tmp`.
+/// Not `$TMPDIR`, which differs between processes of one user (a Nix shell
+/// sets its own), so Stage and OBS could look in different places.
 pub fn default_address() -> Result<PathBuf, Unavailable> {
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
         return Ok(PathBuf::from(runtime).join(SOCKET_NAME));
     }
     let uid = rustix::process::getuid().as_raw();
-    let dir = std::env::temp_dir().join(format!("catchlight-{uid}"));
+    let dir = PathBuf::from(format!("/tmp/catchlight-{uid}"));
     match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
