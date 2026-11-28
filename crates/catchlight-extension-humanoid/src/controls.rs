@@ -2,7 +2,9 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// One of the standard humanoid controls. Left and right are the character's
-/// own; positive x is toward the character's left, positive y up.
+/// own; positive x is toward the character's left, positive y up. A yaw or a
+/// roll is positive turning or tilting toward the character's left, a pitch
+/// positive looking up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Control {
     pub name: &'static str,
