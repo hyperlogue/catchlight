@@ -22,6 +22,17 @@ ignore = [
     # sctk-adwaita -> ab_glyph -> owned_ttf_parser, for Wayland window
     # decoration titles only.
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained, no fix released; via sctk-adwaita -> ab_glyph -> owned_ttf_parser" },
+    # Unmaintained crates that only Stage links, through gpui and its
+    # component kit. None has a reported vulnerability or a release to move
+    # to; each goes when gpui drops it.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; via gpui" },
+    { id = "RUSTSEC-2024-0384", reason = "instant unmaintained; via gpui-base and gpui-component" },
+    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained; via gpui-component" },
+    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile unmaintained; via gpui's reqwest" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz unmaintained; via gpui-component -> resvg -> usvg" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5 unmaintained; via gpui -> accesskit_unix" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 unmaintained; via gpui -> accesskit_unix -> atspi" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5 unmaintained; via gpui -> accesskit_unix" },
 ]
 
 [licenses]
@@ -57,8 +68,28 @@ allow = [
     # webpki-roots: the certificate roots `ort-sys`'s build script trusts
     # while fetching ONNX Runtime. Data, and only in the build.
     "CDLA-Permissive-2.0",
+    # enum-iterator, via gpui-component
+    "0BSD",
 ]
 confidence-threshold = 0.8
+
+# MPL-2.0 keeps its own files open and reaches nothing that links them, so
+# it is allowed crate by crate, and only for what Stage's gpui brings in
+# unmodified: none of these is in a published catchlight crate.
+[[licenses.exceptions]]
+# Generates gpui's Apple platform headers at build time.
+crate = "cbindgen"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+# gpui's font loading on Windows.
+crate = "dwrote"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+# gpui's font loading, through `dirs`.
+crate = "option-ext"
+allow = ["MPL-2.0"]
 
 [bans]
 # warn, not deny: the glam and wgpu duplicates are pinned to bevy's versions on

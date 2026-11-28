@@ -55,7 +55,20 @@ in
         pkgs.xvfb-run
       ];
 
+    # Stage links these: gpui's text and windowing stack, and PipeWire for
+    # handing frames to streaming software.
+    buildInputs = lib.optionals stdenv.hostPlatform.isLinux (with pkgs; [
+      fontconfig
+      freetype
+      libxcb
+      libxkbcommon
+      wayland
+      pipewire
+    ]);
+
     env = lib.optionalAttrs stdenv.hostPlatform.isLinux {
       LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
+      # `pipewire-sys` generates its bindings with bindgen.
+      LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
     };
   }
