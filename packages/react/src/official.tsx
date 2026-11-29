@@ -264,6 +264,15 @@ export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+/** A question mark whose tooltip explains what sits beside it. */
+export function HelpMark({ text }: { text: string }) {
+  return (
+    <span data-catchlight-help-mark="" role="img" tabIndex={0} aria-label={text} title={text}>
+      <Icon name="help" width="13" height="13" />
+    </span>
+  );
+}
+
 /** Marks a card or row that a warning concerns; the messages are its label. */
 export function WarningMark({ warnings }: { warnings: string[] }) {
   if (!warnings.length) return null;

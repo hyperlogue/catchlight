@@ -68,6 +68,30 @@ describe("the expressions panel", () => {
     await view.unmount();
   });
 
+  test("the lip sync visemes come first, marked and explained, with the missing ones to add", async () => {
+    const { view } = await seeded((doc) => {
+      doc.visemes = [
+        { name: "aa", settings: [{ control: "mouth_open", value: 1 }] },
+        { name: "uw", settings: [{ control: "mouth_funnel", value: 1 }] },
+        { name: "ae", settings: [{ control: "mouth_open", value: 0.8 }] },
+      ];
+    });
+    const block = view.container.querySelector<HTMLElement>("[data-catchlight-lip-sync-visemes]")!;
+    const names = (within: Element, rows: string) =>
+      [...within.querySelectorAll(rows)].map((r) => r.getAttribute("data-name"));
+    expect(names(block, "[data-catchlight-expression-row]")).toEqual(["ae", "uw"]);
+    expect(names(block, "[data-catchlight-viseme-missing]")).toEqual(["iy", "ss"]);
+    expect(names(block, "[data-name]")).toEqual(["ae", "iy", "uw", "ss"]);
+    const group = view.container.querySelector("[data-catchlight-expression-group='viseme']")!;
+    expect(names(group, "[data-catchlight-expression-row]")).toEqual(["ae", "uw", "aa"]);
+    expect(block.querySelector("[data-catchlight-help-mark]")?.getAttribute("title")).toContain("only these four");
+
+    const missing = block.querySelector("[data-catchlight-viseme-missing][data-name='ss']")!;
+    await fire(button(missing, "Add"), new MouseEvent("click", { bubbles: true }));
+    expect(dialog(view.container).textContent).toContain("New viseme “ss”");
+    await view.unmount();
+  });
+
   test("lists each member with its settings count, and its slider gives a live weight cleared at 0", async () => {
     const { session, view } = await seeded((doc) => {
       doc.expressions = [happy];

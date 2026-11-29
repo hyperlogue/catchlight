@@ -883,6 +883,7 @@ pub mod browser {
 
     use super::{LipSync, ReplicaState, ShapeReader};
     use crate::{CatchlightEditor, Gpu};
+    use catchlight_extension_expressions::LIP_SYNC_VISEMES;
 
     pub struct ReplicaRender {
         pub(crate) renderer: WgpuRenderer,
@@ -1173,6 +1174,13 @@ pub mod browser {
         #[wasm_bindgen(js_name = voiceLatency)]
         pub fn voice_latency(&self, sample_rate: f32) -> f32 {
             LipSync::latency(sample_rate.round().clamp(1.0, u32::MAX as f32) as u32)
+        }
+
+        /// The visemes a voice drives; lip sync leaves every other at zero.
+        #[must_use]
+        #[wasm_bindgen(js_name = lipSyncVisemes)]
+        pub fn lip_sync_visemes(&self) -> Vec<String> {
+            LIP_SYNC_VISEMES.map(String::from).to_vec()
         }
 
         /// As JSON `{ level, visemes }`; `undefined` with no voice.

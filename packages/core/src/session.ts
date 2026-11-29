@@ -485,6 +485,11 @@ export class Session {
     return this.#closed ? 0 : this.replica.voiceLatency(sampleRate);
   }
 
+  /** The visemes a voice drives, in order; lip sync leaves every other at zero. */
+  lipSyncVisemes(): readonly string[] {
+    return this.#closed ? [] : this.replica.lipSyncVisemes();
+  }
+
   /** What the voice gives the mouth now; `undefined` with none. */
   voice(): Voice | undefined {
     if (this.#closed) return undefined;

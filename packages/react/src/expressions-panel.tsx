@@ -6,13 +6,14 @@ import type {
   ParamInfo,
   Session,
 } from "@catchlight/core";
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 
 import type { ErrorHandler } from "./authoring.js";
 import { Icon, IconButton, Modal, NumberField, round } from "./controls.js";
 import {
   EXPRESSIONS,
   ExtensionWarnings,
+  HelpMark,
   NonstandardDialog,
   UnreadNotice,
   WarningMark,
@@ -27,6 +28,12 @@ import {
 import { useParams } from "./replica.js";
 
 const NOUN: Record<ExpressionGroup, string> = { expression: "expression", viseme: "viseme" };
+
+const LIP_SYNC_HELP =
+  "Lip sync drives only these four. From the voice it hears how open the mouth is and whether " +
+  "the sound is spread, rounded or a hiss, then blends ae (open), iy (wide), uw (round) and " +
+  "ss (hiss) by that. Bind all four for lip sync to work; it leaves every other viseme at zero, " +
+  "so those show only when an animation or your code sets them.";
 
 interface Draft {
   group: ExpressionGroup;
@@ -59,6 +66,8 @@ export function ExpressionsPanel({ session, onError }: { session: Session; onErr
       </div>
     );
   const { expressions, visemes, emotion_names, viseme_names } = read.body;
+  const lipSync = session.lipSyncVisemes();
+  const unvoiced = visemes.filter((v) => !lipSync.includes(v.name));
   const ranges: ControlRanges = new Map(
     (humanoid.body?.controls ?? []).map((c) => [c.name, [c.one_sided ? 0 : -1, 1] as const]),
   );
@@ -130,7 +139,30 @@ export function ExpressionsPanel({ session, onError }: { session: Session; onErr
               {report}
             </p>
           )}
-          {list("viseme", visemes, inputs.visemes)}
+          <div data-catchlight-lip-sync-visemes="" role="group" aria-label="Lip sync visemes">
+            <header>
+              <h4>Lip sync</h4>
+              <HelpMark text={LIP_SYNC_HELP} />
+            </header>
+            {lipSync.map((name) => {
+              const member = visemes.find((v) => v.name === name);
+              return member ? (
+                <Fragment key={name}>{list("viseme", [member], inputs.visemes)}</Fragment>
+              ) : (
+                <div key={name} data-catchlight-viseme-missing="" data-name={name}>
+                  <span data-catchlight-expression-name="">{name}</span>
+                  <small>Missing: lip sync cannot show this shape</small>
+                  <button
+                    type="button"
+                    onClick={() => setDraft({ group: "viseme", name, isNew: true, settings: [] })}
+                  >
+                    Add
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          {list("viseme", unvoiced, inputs.visemes)}
           {!visemes.length && (
             <p data-catchlight-hint="">
               No visemes yet. Lip sync fades between them, over the expressions.

@@ -1224,6 +1224,10 @@ export class FakeReplica implements WasmReplica {
     return this.latency;
   }
 
+  lipSyncVisemes(): string[] {
+    return ["ae", "iy", "uw", "ss"];
+  }
+
   voice(): string | undefined {
     return this.heard && JSON.stringify(this.speaking);
   }

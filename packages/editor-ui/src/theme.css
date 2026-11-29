@@ -3833,7 +3833,8 @@
     margin: 4px 2px 8px;
     font-size: 11px;
   }
-  .catchlight [data-catchlight-expression-row] {
+  .catchlight [data-catchlight-expression-row],
+  .catchlight [data-catchlight-viseme-missing] {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -3848,6 +3849,43 @@
   }
   .catchlight [data-catchlight-expression-row][data-live] {
     background: var(--cl-accent-soft);
+  }
+  .catchlight [data-catchlight-help-mark] {
+    display: inline-flex;
+    flex: none;
+    color: var(--cl-text-dim);
+    cursor: help;
+  }
+  .catchlight [data-catchlight-lip-sync-visemes] {
+    margin: 2px 0 8px;
+    padding: 2px 4px 4px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--cl-accent) 40%, transparent);
+    background: color-mix(in srgb, var(--cl-accent) 6%, transparent);
+  }
+  .catchlight [data-catchlight-lip-sync-visemes] > header {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 24px;
+    padding: 0 4px;
+  }
+  .catchlight [data-catchlight-lip-sync-visemes] > header > h4 {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-viseme-missing] > small {
+    flex: 1;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--cl-warn);
+  }
+  .catchlight [data-catchlight-viseme-missing] > button {
+    font-size: 11px;
+    min-height: 22px;
+    padding: 1px 8px;
   }
   .catchlight [data-catchlight-expression-row][data-warned] {
     border-color: color-mix(in srgb, var(--cl-warn) 35%, transparent);

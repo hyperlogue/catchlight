@@ -107,6 +107,8 @@ export interface WasmReplica extends WasmOwned {
   pushVoice(samples: Float32Array, sampleRate: number, reader?: ShapeReader): void;
   /** How far, in seconds, the mouth runs behind a voice at `sampleRate` Hz. */
   voiceLatency(sampleRate: number): number;
+  /** The visemes a voice drives; lip sync leaves every other at zero. */
+  lipSyncVisemes(): string[];
   /** JSON `Voice`; `undefined` with no voice. */
   voice(): string | undefined;
   clearVoice(): void;
