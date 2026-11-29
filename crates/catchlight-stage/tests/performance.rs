@@ -1,17 +1,21 @@
 #![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
 
-use catchlight_core::{ModelFormat, ParamId, load_model};
+use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
+use catchlight_core::{Model, ModelFormat, NodeId, Puppet, load_model};
 use catchlight_extension_animations::LiveInputs;
-use catchlight_extension_humanoid::authoring::{ControlNames, map};
+use catchlight_extension_expressions::{EMOTIONS, Expressions, Group, LIP_SYNC_VISEMES, Target};
+use catchlight_extension_humanoid::{Humanoid, control};
 use catchlight_stage::obs::Gpu;
 use catchlight_stage::performance::Performance;
 use catchlight_stage::preview::Preview;
+use catchlight_wgpu::Framing;
+use glam::Vec2;
 
 fn gpu() -> Gpu {
     pollster::block_on(Gpu::open()).unwrap()
 }
 
-fn lan() -> catchlight_core::Model {
+fn lan() -> Model {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/models/lan.clm");
     load_model(&std::fs::read(path).unwrap(), ModelFormat::Clm).unwrap()
 }
@@ -25,18 +29,8 @@ fn drawn(performance: &mut Performance, inputs: &LiveInputs) -> Vec<u8> {
 
 #[test]
 fn a_live_control_moves_the_drawn_puppet() {
-    let mut model = lan();
-    let yaw = ParamId::new("head_yaw").unwrap();
-    map(
-        &mut model,
-        "head_yaw",
-        &yaw,
-        None,
-        ControlNames::StandardOnly,
-    )
-    .unwrap();
     let gpu = gpu();
-    let mut performance = Performance::new(model, &gpu.device, &gpu.queue, 256, 384).unwrap();
+    let mut performance = Performance::new(lan(), &gpu.device, &gpu.queue, 256, 384).unwrap();
 
     let rest = drawn(&mut performance, &LiveInputs::default());
     assert_eq!(rest.len(), 256 * 384 * 4);
@@ -86,4 +80,328 @@ fn a_preview_is_the_frame_scaled_down_with_straight_alpha_and_blue_first() {
     );
     // The frame's corner is clear in both.
     assert_eq!(small[3], 0);
+}
+
+/// Lan drawn square, framed on her face or on the whole of her, with the
+/// controls she maps held at neutral unless a frame says otherwise. The
+/// held neutrals undo what the previous frame set, as tracking does by
+/// sending every control each frame.
+struct Lan {
+    performance: Performance,
+    neutral: LiveInputs,
+    framing: Framing,
+}
+
+const SIDE: u32 = 384;
+
+impl Lan {
+    fn new(model: Model, gpu: &Gpu) -> Self {
+        let mut neutral = LiveInputs::default();
+        if let Ok(humanoid) = model.extension::<Humanoid>() {
+            for (name, _) in humanoid.mappings() {
+                neutral.controls.set(name, 0.0);
+            }
+        }
+        let performance = Performance::new(model, &gpu.device, &gpu.queue, SIDE, SIDE).unwrap();
+        let framing = performance.framing();
+        Self {
+            performance,
+            neutral,
+            framing,
+        }
+    }
+
+    fn frame_face(&mut self) {
+        let face = part_bounds(self.performance.model(), &["face-out"]);
+        self.framing = Framing {
+            center: (face.min + face.max) / 2.0,
+            height: (face.max.y - face.min.y) * 1.1,
+        };
+        self.performance.set_framing(self.framing);
+    }
+
+    /// Drawn without advancing time, so motion responses hold still and only
+    /// the inputs move her.
+    fn draw(&mut self, inputs: impl FnOnce(&mut LiveInputs)) -> Vec<u8> {
+        let mut live = self.neutral.clone();
+        inputs(&mut live);
+        let mut pixels = Vec::new();
+        self.performance.draw(0.0, &live).unwrap();
+        self.performance.read(&mut pixels).unwrap();
+        pixels
+    }
+
+    fn rest(&mut self) -> Vec<u8> {
+        self.draw(|_| {})
+    }
+
+    /// The world-space centres of the pixels that differ between two frames.
+    fn changed(&self, a: &[u8], b: &[u8]) -> Vec<Vec2> {
+        let Framing { center, height } = self.framing;
+        let per_pixel = height / SIDE as f32;
+        let half = SIDE as f32 / 2.0;
+        a.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
+            .enumerate()
+            .filter(|(_, (p, q))| p != q)
+            .map(|(i, _)| {
+                let (x, y) = ((i as u32 % SIDE) as f32, (i as u32 / SIDE) as f32);
+                center + Vec2::new(x + 0.5 - half, half - y - 0.5) * per_pixel
+            })
+            .collect()
+    }
+
+    /// `bounds` grown by two pixels, for antialiased edges.
+    fn padded(&self, bounds: Bounds2) -> Bounds2 {
+        let pad = Vec2::splat(2.0 * self.framing.height / SIDE as f32);
+        Bounds2 {
+            min: bounds.min - pad,
+            max: bounds.max + pad,
+        }
+    }
+}
+
+/// The world-space bounds of Lan's named parts at rest.
+fn part_bounds(model: &Model, parts: &[&str]) -> Bounds2 {
+    let mut puppet = Puppet::new(model);
+    puppet.tick(model, 0.0);
+    let geometry = EvaluatedGeometry::new(model, &puppet).unwrap();
+    parts
+        .iter()
+        .map(|id| {
+            let mesh = geometry.mesh(&NodeId::new(id).unwrap()).unwrap();
+            mesh.world_bounds().unwrap().unwrap()
+        })
+        .reduce(Bounds2::union)
+        .unwrap()
+}
+
+fn inside(bounds: Bounds2, p: Vec2) -> bool {
+    (bounds.min.x..=bounds.max.x).contains(&p.x) && (bounds.min.y..=bounds.max.y).contains(&p.y)
+}
+
+#[test]
+fn every_control_lan_maps_moves_her_where_it_acts() {
+    let gpu = gpu();
+    let model = lan();
+    let mappings: Vec<_> = model
+        .extension::<Humanoid>()
+        .unwrap()
+        .mappings()
+        .map(|(name, m)| (name.to_owned(), m))
+        .collect();
+    assert!(mappings.len() >= 20, "Lan maps {} controls", mappings.len());
+    let face = part_bounds(&model, &["face-out"]);
+    let skirt = part_bounds(&model, &["bottomwear"]);
+
+    let mut whole = Lan::new(model.clone(), &gpu);
+    let mut close = Lan::new(model, &gpu);
+    close.frame_face();
+    let whole_rest = whole.rest();
+    let close_rest = close.rest();
+    let face_in_close = close.padded(face);
+
+    for (name, mapping) in &mappings {
+        let standard = control(name).expect("Lan maps only standard controls");
+        let on_body = name.starts_with("body_") || name.starts_with("leg_");
+        let (lan, rest) = if on_body {
+            (&mut whole, &whole_rest)
+        } else {
+            (&mut close, &close_rest)
+        };
+        // What shapes her mouth's opening shows only while it is open.
+        let inside_mouth = [
+            "mouth_width",
+            "mouth_funnel",
+            "teeth_upper_raise",
+            "lip_lower_drop",
+            "tongue_out",
+        ]
+        .contains(&name.as_str());
+        let open = |live: &mut LiveInputs| {
+            if inside_mouth {
+                live.controls.set("mouth_open", 0.6);
+            }
+        };
+        let rest = if inside_mouth { &lan.draw(open) } else { rest };
+        let mut moved_at_all = false;
+        for end in [standard.min(), standard.max()] {
+            let frame = lan.draw(|live| {
+                open(live);
+                live.controls.set(name, end);
+            });
+            let changed = lan.changed(rest, &frame);
+            // An end whose stop is the neutral one is an end Lan's rig has no
+            // pose for, such as eyes wider than her drawn rest.
+            if mapping.value_at(end) == mapping.value_at(0.0) {
+                assert!(
+                    changed.is_empty(),
+                    "{name} at {end} moves her off its neutral stop"
+                );
+                continue;
+            }
+            assert!(!changed.is_empty(), "{name} at {end} draws her at rest");
+            moved_at_all = true;
+            let all_within = |region: Bounds2| changed.iter().all(|&p| inside(region, p));
+            if name.starts_with("leg_") {
+                let below_waist = Bounds2 {
+                    min: Vec2::splat(f32::NEG_INFINITY),
+                    max: Vec2::new(f32::INFINITY, skirt.max.y),
+                };
+                assert!(
+                    all_within(lan.padded(below_waist)),
+                    "{name} at {end} moves her above the waist"
+                );
+            } else if name.starts_with("head_") {
+                let on_face = changed.iter().filter(|&&p| inside(face, p)).count();
+                assert!(
+                    on_face > 100,
+                    "{name} at {end} moves {on_face} pixels of her face"
+                );
+            } else if !on_body {
+                assert!(
+                    all_within(face_in_close),
+                    "{name} at {end} moves her off her face"
+                );
+            }
+            // Her own left is the +x side of the drawing.
+            let side = if name.starts_with("eye_left") || name.starts_with("brow_left") {
+                Some(1.0)
+            } else if name.starts_with("eye_right") || name.starts_with("brow_right") {
+                Some(-1.0)
+            } else {
+                None
+            };
+            if let Some(side) = side {
+                assert!(
+                    changed.iter().all(|p| p.x * side > 0.0),
+                    "{name} at {end} moves her other side"
+                );
+            }
+        }
+        assert!(moved_at_all, "{name} moves her at neither end");
+    }
+}
+
+#[test]
+fn each_emotion_and_spoken_viseme_changes_lans_face_and_no_two_draw_alike() {
+    let gpu = gpu();
+    let model = lan();
+    let expressions = model.extension::<Expressions>().unwrap();
+    for emotion in EMOTIONS {
+        assert!(
+            expressions.contains(Group::Expression, emotion),
+            "Lan has no {emotion}"
+        );
+    }
+    for viseme in LIP_SYNC_VISEMES {
+        assert!(
+            expressions.contains(Group::Viseme, viseme),
+            "Lan has no {viseme}"
+        );
+    }
+    let face = part_bounds(&model, &["face-out"]);
+    let mut lan = Lan::new(model, &gpu);
+    lan.frame_face();
+    let face = lan.padded(face);
+    let rest = lan.rest();
+
+    let mut frames: Vec<(&str, Vec<u8>)> = Vec::new();
+    for emotion in EMOTIONS {
+        frames.push((emotion, lan.draw(|live| live.expressions.set(emotion, 1.0))));
+    }
+    for viseme in LIP_SYNC_VISEMES {
+        frames.push((viseme, lan.draw(|live| live.visemes.set(viseme, 1.0))));
+    }
+    for (name, frame) in &frames {
+        let changed = lan.changed(&rest, frame);
+        assert!(!changed.is_empty(), "{name} draws her at rest");
+        assert!(
+            changed.iter().all(|&p| inside(face, p)),
+            "{name} moves her off her face"
+        );
+    }
+    for (i, (a, first)) in frames.iter().enumerate() {
+        for (b, second) in &frames[i + 1..] {
+            assert_ne!(first, second, "{a} and {b} draw alike");
+        }
+    }
+}
+
+#[test]
+fn a_tracked_blink_or_open_mouth_still_shows_under_each_emotion_that_leaves_it_alone() {
+    let gpu = gpu();
+    let model = lan();
+    let expressions = model.extension::<Expressions>().unwrap().clone();
+    let mut lan = Lan::new(model, &gpu);
+    lan.frame_face();
+
+    for emotion in EMOTIONS {
+        let sets: Vec<String> = expressions
+            .get(Group::Expression, emotion)
+            .unwrap()
+            .settings
+            .into_iter()
+            .filter_map(|s| match s.target {
+                Target::Control(name) => Some(name),
+                Target::Param(_) => None,
+            })
+            .collect();
+        assert!(
+            !sets
+                .iter()
+                .any(|c| c.starts_with("eye_") && c.ends_with("_open")),
+            "{emotion} holds her eyes, so a tracked blink would not show"
+        );
+        let felt = lan.draw(|live| live.expressions.set(emotion, 1.0));
+        for live_control in ["eye_left_open", "eye_right_open", "mouth_open"] {
+            if sets.iter().any(|c| c == live_control) {
+                continue;
+            }
+            let end = if live_control == "mouth_open" {
+                1.0
+            } else {
+                -1.0
+            };
+            let tracked = lan.draw(|live| {
+                live.expressions.set(emotion, 1.0);
+                live.controls.set(live_control, end);
+            });
+            assert_ne!(
+                felt, tracked,
+                "{live_control} at {end} does not show under {emotion}"
+            );
+        }
+    }
+}
+
+#[test]
+fn lan_at_rest_draws_the_same_with_her_extensions_as_without() {
+    let gpu = gpu();
+    let model = lan();
+    let mut bare = model.clone();
+    assert!(bare.remove_extension::<Humanoid>());
+    assert!(bare.remove_extension::<Expressions>());
+    let names: Vec<String> = model
+        .extension::<Expressions>()
+        .unwrap()
+        .names(Group::Expression)
+        .map(str::to_owned)
+        .collect();
+
+    let mut with = Lan::new(model, &gpu);
+    let mut without = Lan::new(bare, &gpu);
+    let rest = without.rest();
+    assert_eq!(with.draw(|live| *live = LiveInputs::default()), rest);
+    // Every mapped control at its neutral, every emotion at no weight.
+    assert_eq!(
+        with.draw(|live| {
+            for name in &names {
+                live.expressions.set(name, 0.0);
+            }
+        }),
+        rest
+    );
 }
