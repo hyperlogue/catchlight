@@ -95,10 +95,15 @@ fn values_of_several_megabytes_survive_a_save() {
 
 #[test]
 fn saving_a_model_without_extensions_omits_the_extension_data() {
+    let mut bare = 0;
     for path in fixtures() {
         let committed = std::fs::read(&path).unwrap();
         let model = Model::from_clm_bytes(&committed).unwrap();
-        assert!(model.extensions().is_empty());
+        // Lan carries the official extensions; every other fixture is bare.
+        if !model.extensions().is_empty() {
+            continue;
+        }
+        bare += 1;
         let encoded = model.to_clm_bytes().unwrap();
         let parsed = catchlight_core::formats::container::read(&encoded, &clm::MAGIC).unwrap();
         assert!(parsed.section(3).is_none());
@@ -107,6 +112,7 @@ fn saving_a_model_without_extensions_omits_the_extension_data() {
         assert!(structure.get("extensions").is_none());
         assert!(encoded == committed, "saving changed {}", path.display());
     }
+    assert!(bare > 0, "no fixture without extensions");
 }
 
 #[test]
