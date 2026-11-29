@@ -18,7 +18,7 @@ crate-type = ["cdylib"]
 [dependencies]
 catchlight-frame-share = { path = "../catchlight-frame-share" }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 # `dlopen`/`dlsym` for the GL fence entry points OBS's context exposes.
 libc = "0.2"
 

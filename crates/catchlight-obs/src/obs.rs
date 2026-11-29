@@ -47,9 +47,13 @@ const LOG_ERROR: c_int = 100;
 const LOG_WARNING: c_int = 200;
 const LOG_INFO: c_int = 300;
 
+#[cfg(target_os = "linux")]
 const GS_RGBA: c_int = 3;
+#[cfg(target_os = "macos")]
+const GS_DEVICE_OPENGL: c_int = 1;
 const GS_BLEND_ONE: c_int = 1;
 const GS_BLEND_INVSRCALPHA: c_int = 5;
+#[cfg(target_os = "linux")]
 const GS_DMABUF_FLAG_IMPLICIT_MODIFIERS_SUPPORTED: c_int = 1 << 0;
 
 pub type GetName = unsafe extern "C" fn(*mut c_void) -> *const c_char;
@@ -123,6 +127,24 @@ unsafe extern "C" {
     fn gs_framebuffer_srgb_enabled() -> bool;
     fn gs_get_linear_srgb() -> bool;
     fn gs_texture_destroy(texture: *mut GsTexture);
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn gs_get_device_type() -> c_int;
+    fn gs_texture_create_from_iosurface(surface: *mut c_void) -> *mut GsTexture;
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceLookupFromMachPort(port: u32) -> *mut c_void;
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(object: *const c_void);
 }
 
 #[cfg(target_os = "linux")]
@@ -217,6 +239,35 @@ impl Graphics<'_> {
         }
     }
 
+    /// Whether OBS draws through OpenGL, the only renderer whose fences
+    /// this plugin can poll. Linux has no other.
+    #[cfg(target_os = "macos")]
+    pub fn is_opengl(&self) -> bool {
+        // SAFETY: inside the graphics context.
+        unsafe { gs_get_device_type() == GS_DEVICE_OPENGL }
+    }
+
+    /// Imports the `IOSurface` behind `port`, a send right the caller
+    /// holds, as a texture. OBS takes it for `BGRA` whatever its contents,
+    /// and on OpenGL as a rectangle texture, sampled in pixels.
+    #[cfg(target_os = "macos")]
+    pub fn import_surface(&self, port: u32) -> Option<Texture> {
+        // SAFETY: looking a port up has no preconditions; the surface comes
+        // back retained, or null.
+        let surface = NonNull::new(unsafe { IOSurfaceLookupFromMachPort(port) })?;
+        // SAFETY: inside the graphics context, with a live surface. The
+        // texture does not take the reference, so `Texture` keeps it.
+        let texture = unsafe { gs_texture_create_from_iosurface(surface.as_ptr()) };
+        match NonNull::new(texture) {
+            Some(texture) => Some(Texture { texture, surface }),
+            None => {
+                // SAFETY: releases the lookup's reference, used by nothing.
+                unsafe { CFRelease(surface.as_ptr()) };
+                None
+            }
+        }
+    }
+
     /// Whether OBS can import DMA-BUFs here, and the modifiers it can
     /// import `fourcc` with. An empty list with `true` means it imports
     /// only buffers without an explicit modifier.
@@ -280,7 +331,7 @@ impl Graphics<'_> {
                     .map_or(std::ptr::null(), std::ptr::from_ref),
             )
         };
-        NonNull::new(texture).map(Texture)
+        NonNull::new(texture).map(|texture| Texture { texture })
     }
 
     pub fn create_effect(&self, source: &CStr, name: &CStr) -> Result<Effect, String> {
@@ -307,7 +358,13 @@ impl Graphics<'_> {
         // SAFETY: inside the graphics context; `Texture` is only made from a
         // texture libobs created and is consumed here, so it is destroyed
         // once.
-        unsafe { gs_texture_destroy(texture.0.as_ptr()) };
+        unsafe { gs_texture_destroy(texture.texture.as_ptr()) };
+        // SAFETY: the surface's one reference, released once, after the
+        // texture that read it.
+        #[cfg(target_os = "macos")]
+        unsafe {
+            CFRelease(texture.surface.as_ptr());
+        }
     }
 
     pub fn destroy_effect(&self, effect: Effect) {
@@ -344,9 +401,9 @@ impl Graphics<'_> {
             gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
             let image = gs_effect_get_param_by_name(effect.0.as_ptr(), c"image".as_ptr());
             if !image.is_null() {
-                gs_effect_set_texture(image, texture.0.as_ptr());
+                gs_effect_set_texture(image, texture.texture.as_ptr());
                 while gs_effect_loop(effect.0.as_ptr(), technique.as_ptr()) {
-                    gs_draw_sprite(texture.0.as_ptr(), 0, width, height);
+                    gs_draw_sprite(texture.texture.as_ptr(), 0, width, height);
                 }
             }
             gs_blend_state_pop();
@@ -380,7 +437,12 @@ pub struct Import<'a> {
 
 /// A libobs texture. Only destroyed through [`Graphics::destroy_texture`].
 #[derive(Debug)]
-pub struct Texture(NonNull<GsTexture>);
+pub struct Texture {
+    texture: NonNull<GsTexture>,
+    /// The `IOSurface` the texture shows, held until it is destroyed.
+    #[cfg(target_os = "macos")]
+    surface: NonNull<c_void>,
+}
 
 /// A libobs effect. Only destroyed through [`Graphics::destroy_effect`].
 #[derive(Debug)]

@@ -11,10 +11,12 @@
 //! cargo xtask build-wasm [--debug]
 //! cargo xtask bundle-ui [--debug]
 //! cargo xtask generate [typescript|python]
+//! cargo xtask obs-plugin [--install]
 //! ```
 
 mod fixtures;
 mod generate;
+mod obs;
 mod ui;
 mod wasm;
 
@@ -28,6 +30,7 @@ fn main() -> Result<()> {
         Some("build-wasm") => wasm::run(&args[1..]),
         Some("bundle-ui") => ui::run(&args[1..]),
         Some("generate") => generate::run(&args[1..]),
+        Some("obs-plugin") => obs::run(&args[1..]),
         _ => {
             print_usage();
             bail!("unknown command");
@@ -56,6 +59,9 @@ fn print_usage() {
     eprintln!("      python/catchlight/protocol_gen.py. Both are committed, and");
     eprintln!("      `cargo test -p xtask` fails if either is stale. No target");
     eprintln!("      writes both.");
+    eprintln!("  obs-plugin [--install]");
+    eprintln!("      Build the Catchlight OBS plugin into target/obs-plugin/, laid out as");
+    eprintln!("      OBS loads it, and with --install copy it into the user's OBS plugins.");
 }
 
 fn workspace_root() -> Result<PathBuf> {

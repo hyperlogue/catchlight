@@ -1,17 +1,22 @@
 //! The "Catchlight Stage" source: follows Stage's newest frame and draws
 //! it.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{CString, c_char, c_void};
+#[cfg(target_os = "linux")]
 use std::os::fd::AsFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use catchlight_frame_share::{FOURCC_ABGR8888, Frame, Receiver};
+#[cfg(target_os = "linux")]
+use catchlight_frame_share::FOURCC_ABGR8888;
+use catchlight_frame_share::{Frame, Pool, Receiver, SharedBuffer};
 
 use crate::gl::{Fence, Fences};
 use crate::in_flight::InFlight;
-use crate::obs::{self, Effect, Graphics, Import, ObsData, ObsSource, SourceInfo, Texture};
+#[cfg(target_os = "linux")]
+use crate::obs::Import;
+use crate::obs::{self, Effect, Graphics, ObsData, ObsSource, SourceInfo, Texture};
 use shared::Source;
 
 /// How often to look for Stage while it is not there.
@@ -23,9 +28,11 @@ const RETRY: Duration = Duration::from_secs(1);
 /// default, linear blending) the decoded colour is drawn as is; with
 /// linear blending off, it is re-premultiplied in encoded space, which is
 /// what OBS then blends in.
-const EFFECT: &std::ffi::CStr = c"
+///
+/// `IMAGE_TYPE` and `CHANNELS` are filled in per platform: see [`IMAGE`].
+const EFFECT: &str = "
 uniform float4x4 ViewProj;
-uniform texture2d image;
+uniform IMAGE_TYPE image;
 
 sampler_state frame_sampler {
     Filter   = Linear;
@@ -68,13 +75,13 @@ float3 encode(float3 v)
 
 float4 PSLinear(VertInOut vert_in) : TARGET
 {
-    float4 rgba = image.Sample(frame_sampler, vert_in.uv);
+    float4 rgba = image.Sample(frame_sampler, vert_in.uv).CHANNELS;
     return float4(decode(rgba.rgb), rgba.a);
 }
 
 float4 PSNonlinear(VertInOut vert_in) : TARGET
 {
-    float4 rgba = image.Sample(frame_sampler, vert_in.uv);
+    float4 rgba = image.Sample(frame_sampler, vert_in.uv).CHANNELS;
     float3 straight = decode(rgba.rgb) / max(rgba.a, 0.0001);
     return float4(encode(straight) * rgba.a, rgba.a);
 }
@@ -97,6 +104,22 @@ technique DrawNonlinear
     }
 }
 ";
+
+/// The imported texture's type, and the swizzle that reads R, G, B, A
+/// from it.
+#[cfg(target_os = "linux")]
+const IMAGE: (&str, &str) = ("texture2d", "rgba");
+/// OBS imports a surface on OpenGL as a rectangle texture, and as `BGRA`
+/// though it holds R, G, B, A bytes.
+#[cfg(target_os = "macos")]
+const IMAGE: (&str, &str) = ("texture_rect", "bgra");
+
+fn effect_source() -> CString {
+    let text = EFFECT
+        .replace("IMAGE_TYPE", IMAGE.0)
+        .replace("CHANNELS", IMAGE.1);
+    CString::new(text).unwrap_or_default()
+}
 
 pub fn info() -> SourceInfo {
     SourceInfo {
@@ -321,7 +344,7 @@ impl State {
             return;
         }
         if self.effect.is_none() {
-            let made = graphics.create_effect(EFFECT, c"catchlight-stage.effect");
+            let made = graphics.create_effect(&effect_source(), c"catchlight-stage.effect");
             if let Err(error) = &made {
                 obs::error(&format!("could not build the drawing effect: {error}"));
             }
@@ -337,17 +360,7 @@ impl State {
             return;
         };
         if matches!(slot, Imported::NotYet) {
-            let imported = buffer.planes.first().and_then(|plane| {
-                graphics.import(&Import {
-                    fd: plane.handle.as_fd(),
-                    width: pool.width,
-                    height: pool.height,
-                    fourcc: FOURCC_ABGR8888,
-                    stride: plane.stride,
-                    offset: plane.offset,
-                    modifier: support.explicit.then_some(pool.modifier),
-                })
-            });
+            let imported = import(graphics, support, pool, buffer);
             *slot = match imported {
                 Some(texture) => Imported::Ready(texture),
                 None => {
@@ -390,6 +403,55 @@ impl State {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn import(
+    graphics: &Graphics<'_>,
+    support: &Support,
+    pool: &Pool,
+    buffer: &SharedBuffer,
+) -> Option<Texture> {
+    let plane = buffer.planes.first()?;
+    graphics.import(&Import {
+        fd: plane.handle.as_fd(),
+        width: pool.width,
+        height: pool.height,
+        fourcc: FOURCC_ABGR8888,
+        stride: plane.stride,
+        offset: plane.offset,
+        modifier: support.explicit.then_some(pool.modifier),
+    })
+}
+
+/// A surface carries its own size and layout, so only its port is needed.
+#[cfg(target_os = "macos")]
+fn import(
+    graphics: &Graphics<'_>,
+    _support: &Support,
+    _pool: &Pool,
+    buffer: &SharedBuffer,
+) -> Option<Texture> {
+    let plane = buffer.planes.first()?;
+    graphics.import_surface(plane.handle.as_raw())
+}
+
+#[cfg(target_os = "macos")]
+fn support() -> Result<Support, String> {
+    let graphics = Graphics::enter();
+    if !graphics.is_opengl() {
+        return Err("OBS is drawing with Metal; choose OpenGL as the renderer \
+             in Settings → Advanced and restart OBS"
+            .into());
+    }
+    let fences = Fences::load()?;
+    drop(graphics);
+    Ok(Support {
+        modifiers: vec![catchlight_frame_share::MODIFIER_LINEAR],
+        explicit: false,
+        fences,
+    })
+}
+
+#[cfg(target_os = "linux")]
 fn support() -> Result<Support, String> {
     let fences = Fences::load()?;
     let graphics = Graphics::enter();
@@ -456,6 +518,7 @@ unsafe extern "C" fn create(_: *mut ObsData, _: *mut ObsSource) -> *mut c_void {
                 "OBS can import {} buffer layouts",
                 support.modifiers.len()
             )),
+            Ok(_) if cfg!(target_os = "macos") => obs::info("ready to show IOSurfaces"),
             Ok(_) => obs::info("OBS imports only implicit buffer layouts; asking for linear ones"),
             Err(why) => {
                 let why = why.clone();

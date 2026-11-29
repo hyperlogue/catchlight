@@ -7,10 +7,10 @@
 #[cfg(not(test))]
 mod obs;
 
-#[cfg(all(target_os = "linux", not(test)))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), not(test)))]
 mod gl;
 mod in_flight;
-#[cfg(all(target_os = "linux", not(test)))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), not(test)))]
 mod source;
 
 #[cfg(not(test))]
@@ -52,12 +52,12 @@ mod module {
     #[unsafe(no_mangle)]
     pub extern "C" fn obs_module_load() -> bool {
         catch_unwind(|| {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
                 obs::register_source(&crate::source::info());
                 obs::info(concat!("loaded version ", env!("CARGO_PKG_VERSION")));
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             obs::warn("showing Catchlight Stage in OBS is not available on this platform yet");
             true
         })

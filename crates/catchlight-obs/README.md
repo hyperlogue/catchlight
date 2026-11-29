@@ -2,16 +2,20 @@
 
 An OBS Studio plugin that adds a **Catchlight Stage** source: the puppet
 Catchlight Stage is performing, with its transparency, read straight from
-Stage's GPU memory. Linux only for now; OBS 30 or later.
+Stage's GPU memory. Linux and macOS; OBS 30 or later, drawing with OpenGL
+(the default on both).
 
 ## Install
 
 ```sh
-cargo build --release -p catchlight-obs
-mkdir -p ~/.config/obs-studio/plugins/catchlight-obs/bin/64bit
-cp target/release/libcatchlight_obs.so \
-   ~/.config/obs-studio/plugins/catchlight-obs/bin/64bit/catchlight-obs.so
+cargo xtask obs-plugin --install
 ```
+
+This builds the plugin and copies it into your OBS plugins: a
+`catchlight-obs.plugin` bundle under
+`~/Library/Application Support/obs-studio/plugins` on macOS, and
+`catchlight-obs/bin/64bit/catchlight-obs.so` under
+`~/.config/obs-studio/plugins` on Linux. Restart OBS to load it.
 
 ## Use
 

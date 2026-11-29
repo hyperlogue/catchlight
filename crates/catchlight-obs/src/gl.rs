@@ -1,8 +1,11 @@
 //! GL fences in OBS's own context, to learn when the GPU has finished
 //! reading a shared buffer. libobs offers no fence it can poll without
-//! waiting, so the entry points come from the EGL library OBS has loaded.
+//! waiting, so the entry points come from the GL library OBS has loaded:
+//! through EGL on Linux, straight from the OpenGL framework on macOS.
 
-use std::ffi::{CStr, c_char, c_void};
+#[cfg(target_os = "linux")]
+use std::ffi::c_char;
+use std::ffi::{CStr, c_void};
 
 use crate::obs::Graphics;
 
@@ -15,6 +18,7 @@ const GL_WAIT_FAILED: u32 = 0x911D;
 type FenceSync = unsafe extern "C" fn(condition: u32, flags: u32) -> *const c_void;
 type ClientWaitSync = unsafe extern "C" fn(sync: *const c_void, flags: u32, timeout: u64) -> u32;
 type DeleteSync = unsafe extern "C" fn(sync: *const c_void);
+#[cfg(target_os = "linux")]
 type GetProcAddress = unsafe extern "C" fn(name: *const c_char) -> *mut c_void;
 
 /// The three fence entry points of OBS's GL context.
@@ -30,28 +34,9 @@ pub struct Fences {
 pub struct Fence(*const c_void);
 
 impl Fences {
-    /// Finds the entry points, or says why they are missing. Only OBS's
-    /// OpenGL renderer on EGL has them, which is the only one on Linux.
+    /// Finds the entry points, or says why they are missing.
     pub fn load() -> Result<Self, String> {
-        let egl = open_loaded(c"libEGL.so.1").ok_or("OBS has not loaded libEGL")?;
-        // SAFETY: `egl` is a handle `dlopen` returned and nothing closes;
-        // the symbol is looked up by its NUL-terminated name.
-        let lookup = unsafe { libc::dlsym(egl, c"eglGetProcAddress".as_ptr()) };
-        if lookup.is_null() {
-            return Err("libEGL has no eglGetProcAddress".into());
-        }
-        // SAFETY: `eglGetProcAddress` has exactly this signature.
-        let lookup: GetProcAddress = unsafe { std::mem::transmute(lookup) };
-        let find = |name: &CStr| {
-            // SAFETY: a NUL-terminated name; EGL returns null or the entry
-            // point of the current client API's function of that name.
-            let found = unsafe { lookup(name.as_ptr()) };
-            if found.is_null() {
-                Err(format!("GL has no {}", name.to_string_lossy()))
-            } else {
-                Ok(found)
-            }
-        };
+        let find = finder()?;
         let (fence_sync, client_wait_sync, delete_sync) = (
             find(c"glFenceSync")?,
             find(c"glClientWaitSync")?,
@@ -96,6 +81,49 @@ impl Fences {
         // is deleted once.
         unsafe { (self.delete_sync)(fence.0) };
     }
+}
+
+/// Looks GL entry points up by name. Only OBS's OpenGL renderer on EGL
+/// has them, which is the only one on Linux.
+#[cfg(target_os = "linux")]
+fn finder() -> Result<impl Fn(&CStr) -> Result<*mut c_void, String>, String> {
+    let egl = open_loaded(c"libEGL.so.1").ok_or("OBS has not loaded libEGL")?;
+    // SAFETY: `egl` is a handle `dlopen` returned and nothing closes; the
+    // symbol is looked up by its NUL-terminated name.
+    let lookup = unsafe { libc::dlsym(egl, c"eglGetProcAddress".as_ptr()) };
+    if lookup.is_null() {
+        return Err("libEGL has no eglGetProcAddress".into());
+    }
+    // SAFETY: `eglGetProcAddress` has exactly this signature.
+    let lookup: GetProcAddress = unsafe { std::mem::transmute(lookup) };
+    Ok(move |name: &CStr| {
+        // SAFETY: a NUL-terminated name; EGL returns null or the entry point
+        // of the current client API's function of that name.
+        let found = unsafe { lookup(name.as_ptr()) };
+        if found.is_null() {
+            Err(format!("GL has no {}", name.to_string_lossy()))
+        } else {
+            Ok(found)
+        }
+    })
+}
+
+/// Looks GL entry points up by name in the OpenGL framework, which exports
+/// every function of the core profile OBS's renderer creates.
+#[cfg(target_os = "macos")]
+fn finder() -> Result<impl Fn(&CStr) -> Result<*mut c_void, String>, String> {
+    let gl = open_loaded(c"/System/Library/Frameworks/OpenGL.framework/OpenGL")
+        .ok_or("OBS has not loaded OpenGL")?;
+    Ok(move |name: &CStr| {
+        // SAFETY: `gl` is a handle `dlopen` returned and nothing closes; the
+        // symbol is looked up by its NUL-terminated name.
+        let found = unsafe { libc::dlsym(gl, name.as_ptr()) };
+        if found.is_null() {
+            Err(format!("GL has no {}", name.to_string_lossy()))
+        } else {
+            Ok(found)
+        }
+    })
 }
 
 /// A library already in the process, without loading it if it is not.
