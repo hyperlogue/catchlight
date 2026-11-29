@@ -18,6 +18,7 @@ import { createRoot } from "react-dom/client";
 
 import { downloadModel, showLoading, showProcessing } from "./loading.js";
 import { FaceDemo } from "./face-demo.js";
+import { LipSyncDemo } from "./lipsync-demo.js";
 import lanUrl from "../../../tests/models/lan.clm?url";
 
 /** A bundled asset URL or development route, never a filesystem path. */
@@ -27,14 +28,20 @@ const lan: Example = { file: lanUrl, name: "Lan.clm", size: __CATCHLIGHT_LAN_SIZ
 declare const __CATCHLIGHT_EXAMPLE__: Example | null;
 const example: Example = __CATCHLIGHT_EXAMPLE__ ?? lan;
 
-export async function start(mode: "editor" | "face"): Promise<void> {
+export type Mode = "editor" | "face" | "lipsync";
+
+const TITLES: Record<Mode, string> = { editor: "Editor demo", face: "Face tracking", lipsync: "Lip sync" };
+
+export async function start(mode: Mode): Promise<void> {
   try {
-    const server = mode === "face" ? null : new URLSearchParams(globalThis.location.search).get("server");
+    // The performance demos pose a throwaway copy of Lan in this tab.
+    const performing = mode !== "editor";
+    const server = performing ? null : new URLSearchParams(globalThis.location.search).get("server");
     showLoading("Starting editor…", "Preparing your workspace");
-    const editor = await Editor.create(catchlight, mode === "face" ? new InTabBackend(new catchlight.CatchlightEditor(), new MemoryStorage()) : await pick(server));
+    const editor = await Editor.create(catchlight, performing ? new InTabBackend(new catchlight.CatchlightEditor(), new MemoryStorage()) : await pick(server));
 
     const session = server === null
-      ? await openStarter(editor, mode === "face" ? lan : example).catch(report)
+      ? await openStarter(editor, performing ? lan : example).catch(report)
       : undefined;
 
     mount(editor, mode, session);
@@ -71,14 +78,16 @@ async function openStarter(editor: Editor, example: Example): Promise<Session> {
   return editor.openFile(bytes, example.name);
 }
 
-function mount(editor: Editor, mode: "editor" | "face", session: Session | void): void {
+function mount(editor: Editor, mode: Mode, session: Session | void): void {
   const host = document.getElementById("editor");
   if (!host) throw new Error("index.html has no #editor to mount into");
   createRoot(host).render(
     <StrictMode>
       <div className="demo-shell">
-        <nav className="demo-nav"><a href={import.meta.env.BASE_URL}>← All demos</a><span>{mode === "face" ? "Face tracking" : "Editor demo"}</span></nav>
-        {mode === "face" ? (session ? <EditorProvider editor={editor}><FaceDemo session={session} /></EditorProvider> : null) :
+        <nav className="demo-nav"><a href={import.meta.env.BASE_URL}>← All demos</a><span>{TITLES[mode]}</span></nav>
+        {mode !== "editor" ? (session ? <EditorProvider editor={editor}>
+          {mode === "face" ? <FaceDemo session={session} /> : <LipSyncDemo session={session} />}
+        </EditorProvider> : null) :
           <CatchlightEditor
             editor={editor}
             onOpenStarter={() => openStarter(editor, example)}
