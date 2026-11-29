@@ -12,8 +12,14 @@ description = "Hands Stage's frames to another process as shared GPU textures"
 
 [features]
 # The sending end. Receivers (the OBS plugin) leave it off and link neither
-# wgpu nor Vulkan.
-send = ["dep:wgpu", "dep:ash"]
+# wgpu nor the GPU interop below.
+send = [
+    "dep:wgpu",
+    "dep:ash",
+    "dep:objc2-core-foundation",
+    "dep:objc2-io-surface",
+    "dep:objc2-metal",
+]
 
 [dependencies]
 wgpu = { workspace = true, optional = true }
@@ -26,11 +32,22 @@ thiserror.workspace = true
 ash = { version = "0.38", optional = true }
 rustix = { workspace = true, features = ["net", "fs", "process"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The versions wgpu-hal's Metal backend links, so its textures and these
+# are the same Rust types.
+objc2-core-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-io-surface = { version = "0.3", optional = true, default-features = false, features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "libc", "objc2-core-foundation"] }
+objc2-metal = { version = "0.3", optional = true, default-features = false, features = ["std", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "objc2-io-surface"] }
+
 [dev-dependencies]
 # Tests drive both ends.
 catchlight-frame-share = { path = ".", features = ["send"] }
 pollster.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# Tests read shared surfaces back on the CPU.
+objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "libc", "objc2-core-foundation"] }
 
 # Copied from the workspace tables rather than inherited, because cargo
 # cannot combine `workspace = true` with an override: this crate is one of

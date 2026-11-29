@@ -340,7 +340,7 @@ impl Sender {
                 .collect(),
         };
         let message = Message::Pool(layout).encode();
-        let handles: Vec<_> = pool.buffers.iter().map(|buffer| &buffer.fd).collect();
+        let handles: Vec<_> = pool.buffers.iter().map(|buffer| &buffer.handle).collect();
         let mut gone = Vec::new();
         for (slot, peer) in self.peers.iter_mut().enumerate() {
             if let PeerState::Ready { generation, .. } = &mut peer.state
@@ -440,19 +440,20 @@ fn read_peer(peer: &mut Peer, holds: &Holds, buffer: &mut [u8; MAX_MESSAGE]) -> 
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[expect(
     clippy::unwrap_used,
     reason = "test helpers fail the test on any error"
 )]
 mod tests {
     use super::*;
+    use crate::platform::testing::{address, handle};
     use crate::protocol::VERSION;
 
     /// A peer as the sender sees it, and the receiving end of its socket.
     fn peer() -> (tempfile::TempDir, Listener, Peer, Connection) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("stage.sock");
+        let path = address(dir.path());
         let listener = Listener::bind(&path).unwrap();
         let client = Connection::connect(&path).unwrap();
         let connection = listener.accept().unwrap().unwrap();
@@ -516,7 +517,7 @@ mod tests {
     #[test]
     fn anything_out_of_turn_or_malformed_is_refused() {
         let hello = Message::Hello { modifiers: vec![] }.encode();
-        let file: crate::Handle = std::fs::File::open("/dev/null").unwrap().into();
+        let file = handle();
         let cases: Vec<(Vec<Vec<u8>>, bool, &str)> = vec![
             (
                 vec![hello[..hello.len() - 1].to_vec()],

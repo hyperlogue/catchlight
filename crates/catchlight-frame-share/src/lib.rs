@@ -12,11 +12,12 @@
 //! sRGB-encoded with premultiplied alpha, top row first.
 //!
 //! On Linux the buffers are Vulkan images exported as DMA-BUFs and the
-//! link is a Unix-domain socket; elsewhere every entry point reports
-//! [`Unavailable`].
+//! link is a Unix-domain socket. On macOS they are `IOSurface`s written
+//! through Metal, and the link is Mach messages to a bootstrap service.
+//! Elsewhere every entry point reports [`Unavailable`].
 //!
-//! The sending end needs wgpu and Vulkan and is built only with the `send`
-//! feature, so a receiver links neither.
+//! The sending end needs wgpu and the platform's GPU interop, and is built
+//! only with the `send` feature, so a receiver links neither.
 
 #[cfg(feature = "send")]
 mod holds;
@@ -24,7 +25,7 @@ pub mod protocol;
 mod receiver;
 #[cfg(feature = "send")]
 #[cfg_attr(
-    not(target_os = "linux"),
+    not(any(target_os = "linux", target_os = "macos")),
     expect(
         unreachable_code,
         unused_variables,
@@ -37,7 +38,10 @@ mod sender;
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]
 mod platform;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+#[path = "macos/mod.rs"]
+mod platform;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[path = "unsupported.rs"]
 mod platform;
 
@@ -53,6 +57,10 @@ pub use sender::{Sender, Sent};
 pub struct Unavailable(String);
 
 impl Unavailable {
+    #[cfg_attr(
+        all(target_os = "macos", not(feature = "send")),
+        allow(dead_code, reason = "a macOS receiver never finds sharing unavailable")
+    )]
     pub(crate) fn new(why: impl Into<String>) -> Self {
         Self(why.into())
     }

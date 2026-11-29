@@ -250,16 +250,15 @@ impl Receiver {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[expect(
     clippy::unwrap_used,
     reason = "test helpers fail the test on any error"
 )]
 mod tests {
-    use std::os::fd::OwnedFd;
-
     use super::*;
     use crate::platform::Listener;
+    use crate::platform::testing::{address, handle};
     use crate::protocol::{FOURCC_ABGR8888, PlaneLayout, PoolLayout, VERSION};
 
     struct FakeSender {
@@ -271,7 +270,7 @@ mod tests {
     impl FakeSender {
         fn with_receiver() -> (Self, Receiver) {
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("stage.sock");
+            let path = address(dir.path());
             let listener = Listener::bind(&path).unwrap();
             let receiver = Receiver::connect_at(&path, &[7]).unwrap();
             let peer = listener.accept().unwrap().unwrap();
@@ -284,7 +283,7 @@ mod tests {
             (fake, receiver)
         }
 
-        fn say(&self, message: &Message, handles: &[&OwnedFd]) {
+        fn say(&self, message: &Message, handles: &[&Handle]) {
             self.peer.send(&message.encode(), handles).unwrap();
         }
 
@@ -318,10 +317,6 @@ mod tests {
                 buffers as usize
             ],
         })
-    }
-
-    fn handle() -> OwnedFd {
-        std::fs::File::open("/dev/null").unwrap().into()
     }
 
     #[test]
@@ -406,7 +401,7 @@ mod tests {
     fn every_bad_message_ends_the_connection_without_panicking() {
         let a = handle();
         let full_pool = pool(1, 1).encode();
-        let cases: Vec<(Vec<u8>, Vec<&OwnedFd>, &str)> = vec![
+        let cases: Vec<(Vec<u8>, Vec<&Handle>, &str)> = vec![
             (
                 Message::Present {
                     generation: 1,

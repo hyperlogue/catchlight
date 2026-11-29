@@ -1,6 +1,5 @@
-//! Platforms without frame sharing yet. Windows (NT shared handles) and
-//! macOS (`IOSurface`) each get a module of their own beside `linux`, with
-//! these same names.
+//! Platforms without frame sharing yet. Windows (NT shared handles) gets
+//! a module of its own beside `linux` and `macos`, with these same names.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -34,7 +33,7 @@ pub enum Exporter {}
 #[derive(Debug)]
 pub struct ExportedBuffer {
     pub texture: wgpu::Texture,
-    pub fd: Handle,
+    pub handle: Handle,
     pub offset: u32,
     pub stride: u32,
     pub modifier: u64,

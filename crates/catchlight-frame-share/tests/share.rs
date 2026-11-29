@@ -1,6 +1,6 @@
 //! A sender on this machine's GPU and receivers on a second device of
 //! their own, talking over a real socket.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 #![expect(
     clippy::unwrap_used,
     reason = "test helpers fail the test on any error"
@@ -11,9 +11,8 @@ mod common;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-use catchlight_frame_share::protocol::{self, Message, Refusal};
 use catchlight_frame_share::{Opened, Receiver, Sender, Sent, Sharing};
-use common::{Importer, frame, pattern, write};
+use common::{Importer, address, frame, pattern, write};
 
 struct Devices {
     opened: Opened,
@@ -56,7 +55,7 @@ struct Rig {
 fn rig() -> Result<Rig, String> {
     let (turn, devices) = devices()?;
     let dir = tempfile::tempdir().unwrap();
-    let address = dir.path().join("stage.sock");
+    let address = address(dir.path());
     Ok(Rig {
         opened: &devices.opened,
         sharing: &devices.sharing,
@@ -283,121 +282,131 @@ fn a_second_sender_cannot_take_the_first_ones_address() {
     let second = Sender::listen_at(rig.sharing, &rig.address).unwrap_err();
     assert!(second.to_string().contains("already running"), "{second}");
     drop(first);
+    #[cfg(target_os = "linux")]
     assert!(!rig.address.exists(), "the socket file outlived its sender");
     Sender::listen_at(rig.sharing, &rig.address).unwrap();
 }
 
-/// A peer speaking raw datagrams, to say what a real receiver never would.
-struct RawPeer(std::os::fd::OwnedFd);
+/// Peers speaking raw datagrams, to say what a real receiver never would.
+/// On macOS the same checks run in the sender's and receiver's unit tests.
+#[cfg(target_os = "linux")]
+mod raw {
+    use catchlight_frame_share::protocol::{self, Message, Refusal};
 
-impl RawPeer {
-    fn connect(address: &std::path::Path) -> Self {
-        use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
-        let fd = rustix::net::socket_with(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .unwrap();
-        rustix::net::connect(&fd, &SocketAddrUnix::new(address).unwrap()).unwrap();
-        Self(fd)
-    }
+    use super::*;
 
-    fn say(&self, bytes: &[u8]) {
-        rustix::net::send(&self.0, bytes, rustix::net::SendFlags::NOSIGNAL).unwrap();
-    }
+    /// A peer speaking raw datagrams, to say what a real receiver never would.
+    struct RawPeer(std::os::fd::OwnedFd);
 
-    /// The next reply, waiting for it.
-    fn hear(&self) -> Vec<u8> {
-        let mut buffer = vec![0; protocol::MAX_MESSAGE];
-        let (length, _) =
-            rustix::net::recv(&self.0, &mut buffer, rustix::net::RecvFlags::empty()).unwrap();
-        buffer.truncate(length);
-        buffer
-    }
-}
-
-#[test]
-fn a_receiver_of_another_version_is_refused_with_a_reason_on_both_ends() {
-    let rig = rig_or_skip!();
-    let texture = frame(rig.opened, 8, 8, &pattern(8, 8, 0));
-    let mut sender = Sender::listen_at(rig.sharing, &rig.address).unwrap();
-    let peer = RawPeer::connect(&rig.address);
-    let mut hello = Message::Hello { modifiers: vec![] }.encode();
-    hello[4..6].copy_from_slice(&(protocol::VERSION + 1).to_le_bytes());
-    peer.say(&hello);
-
-    assert_eq!(sender.send(&rig.opened.queue, &texture), Sent::NoReceiver);
-    let problem = sender.problem().unwrap();
-    assert!(
-        problem.contains(&format!("version {}", protocol::VERSION + 1)),
-        "{problem}"
-    );
-    // The reply is in the sender's own version, so a newer receiver can
-    // still read the refusal and its version.
-    let reply = peer.hear();
-    assert_eq!(
-        Message::decode(&reply).unwrap(),
-        Message::Refused(Refusal::Version)
-    );
-}
-
-#[test]
-fn malformed_and_truncated_messages_are_refused_and_others_carry_on() {
-    let rig = rig_or_skip!();
-    let texture = frame(rig.opened, 8, 8, &pattern(8, 8, 0));
-    let mut sender = Sender::listen_at(rig.sharing, &rig.address).unwrap();
-    let mut good = Receiver::connect_at(&rig.address, &[]).unwrap();
-    let hello = Message::Hello { modifiers: vec![] }.encode();
-    let hostile: Vec<Vec<u8>> = vec![
-        hello[..hello.len() - 1].to_vec(),
-        hello[..5].to_vec(),
-        b"not a message at all".to_vec(),
-        // A latch before any hello.
-        Message::Latched { sequence: 1 }.encode(),
-        // A sender's message from a receiver.
-        Message::Present {
-            generation: 1,
-            buffer: 0,
-            sequence: 1,
+    impl RawPeer {
+        fn connect(address: &std::path::Path) -> Self {
+            use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+            let fd = rustix::net::socket_with(
+                AddressFamily::UNIX,
+                SocketType::SEQPACKET,
+                SocketFlags::CLOEXEC,
+                None,
+            )
+            .unwrap();
+            rustix::net::connect(&fd, &SocketAddrUnix::new(address).unwrap()).unwrap();
+            Self(fd)
         }
-        .encode(),
-    ];
-    let peers: Vec<RawPeer> = hostile
-        .iter()
-        .map(|bytes| {
-            let peer = RawPeer::connect(&rig.address);
-            peer.say(bytes);
-            peer
-        })
-        .collect();
-    // A latch from the future, after a proper hello.
-    let liar = RawPeer::connect(&rig.address);
-    liar.say(&hello);
 
-    let first = or_skip!(send(&mut sender, &rig, &texture));
-    assert!(matches!(first, Sent::Presented { .. }), "{first:?}");
-    liar.say(&Message::Latched { sequence: 1_000 }.encode());
-    let newest = good.receive().unwrap().newest.unwrap();
-    good.latch(newest.sequence).unwrap();
-    assert!(matches!(
-        send(&mut sender, &rig, &texture).unwrap(),
-        Sent::Presented { .. }
-    ));
-    assert_eq!(sender.receivers(), 1, "only the good receiver remains");
-    for peer in peers.iter().chain([&liar]) {
-        let mut replies = Vec::new();
-        loop {
-            let reply = peer.hear();
-            if reply.is_empty() {
-                break;
-            }
-            replies.push(Message::decode(&reply));
+        fn say(&self, bytes: &[u8]) {
+            rustix::net::send(&self.0, bytes, rustix::net::SendFlags::NOSIGNAL).unwrap();
         }
+
+        /// The next reply, waiting for it.
+        fn hear(&self) -> Vec<u8> {
+            let mut buffer = vec![0; protocol::MAX_MESSAGE];
+            let (length, _) =
+                rustix::net::recv(&self.0, &mut buffer, rustix::net::RecvFlags::empty()).unwrap();
+            buffer.truncate(length);
+            buffer
+        }
+    }
+
+    #[test]
+    fn a_receiver_of_another_version_is_refused_with_a_reason_on_both_ends() {
+        let rig = rig_or_skip!();
+        let texture = frame(rig.opened, 8, 8, &pattern(8, 8, 0));
+        let mut sender = Sender::listen_at(rig.sharing, &rig.address).unwrap();
+        let peer = RawPeer::connect(&rig.address);
+        let mut hello = Message::Hello { modifiers: vec![] }.encode();
+        hello[4..6].copy_from_slice(&(protocol::VERSION + 1).to_le_bytes());
+        peer.say(&hello);
+
+        assert_eq!(sender.send(&rig.opened.queue, &texture), Sent::NoReceiver);
+        let problem = sender.problem().unwrap();
         assert!(
-            replies.contains(&Ok(Message::Refused(Refusal::Malformed))),
-            "{replies:?}"
+            problem.contains(&format!("version {}", protocol::VERSION + 1)),
+            "{problem}"
         );
+        // The reply is in the sender's own version, so a newer receiver can
+        // still read the refusal and its version.
+        let reply = peer.hear();
+        assert_eq!(
+            Message::decode(&reply).unwrap(),
+            Message::Refused(Refusal::Version)
+        );
+    }
+
+    #[test]
+    fn malformed_and_truncated_messages_are_refused_and_others_carry_on() {
+        let rig = rig_or_skip!();
+        let texture = frame(rig.opened, 8, 8, &pattern(8, 8, 0));
+        let mut sender = Sender::listen_at(rig.sharing, &rig.address).unwrap();
+        let mut good = Receiver::connect_at(&rig.address, &[]).unwrap();
+        let hello = Message::Hello { modifiers: vec![] }.encode();
+        let hostile: Vec<Vec<u8>> = vec![
+            hello[..hello.len() - 1].to_vec(),
+            hello[..5].to_vec(),
+            b"not a message at all".to_vec(),
+            // A latch before any hello.
+            Message::Latched { sequence: 1 }.encode(),
+            // A sender's message from a receiver.
+            Message::Present {
+                generation: 1,
+                buffer: 0,
+                sequence: 1,
+            }
+            .encode(),
+        ];
+        let peers: Vec<RawPeer> = hostile
+            .iter()
+            .map(|bytes| {
+                let peer = RawPeer::connect(&rig.address);
+                peer.say(bytes);
+                peer
+            })
+            .collect();
+        // A latch from the future, after a proper hello.
+        let liar = RawPeer::connect(&rig.address);
+        liar.say(&hello);
+
+        let first = or_skip!(send(&mut sender, &rig, &texture));
+        assert!(matches!(first, Sent::Presented { .. }), "{first:?}");
+        liar.say(&Message::Latched { sequence: 1_000 }.encode());
+        let newest = good.receive().unwrap().newest.unwrap();
+        good.latch(newest.sequence).unwrap();
+        assert!(matches!(
+            send(&mut sender, &rig, &texture).unwrap(),
+            Sent::Presented { .. }
+        ));
+        assert_eq!(sender.receivers(), 1, "only the good receiver remains");
+        for peer in peers.iter().chain([&liar]) {
+            let mut replies = Vec::new();
+            loop {
+                let reply = peer.hear();
+                if reply.is_empty() {
+                    break;
+                }
+                replies.push(Message::decode(&reply));
+            }
+            assert!(
+                replies.contains(&Ok(Message::Refused(Refusal::Malformed))),
+                "{replies:?}"
+            );
+        }
     }
 }

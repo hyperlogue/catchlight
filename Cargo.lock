@@ -2065,6 +2065,9 @@ version = "0.4.0"
 dependencies = [
  "ash",
  "catchlight-frame-share",
+ "objc2-core-foundation",
+ "objc2-io-surface",
+ "objc2-metal 0.3.2",
  "pollster 0.3.0",
  "rustix 1.1.6",
  "tempfile",
@@ -7129,6 +7132,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.1",
+ "libc",
  "objc2 0.6.4",
  "objc2-core-foundation",
 ]
@@ -7168,6 +7172,7 @@ dependencies = [
  "dispatch2",
  "objc2 0.6.4",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
 ]
 
 [[package]]

@@ -170,7 +170,7 @@ fn open(
 #[derive(Debug)]
 pub struct ExportedBuffer {
     pub texture: wgpu::Texture,
-    pub fd: OwnedFd,
+    pub handle: OwnedFd,
     pub offset: u32,
     pub stride: u32,
     pub modifier: u64,
@@ -236,11 +236,11 @@ impl Exporter {
         };
         let raw = Raw::of(&self.device)?;
         let image = raw.create_image(width, height, tiling, modifiers)?;
-        let (fd, offset, stride, modifier) = image.export(tiling)?;
+        let (handle, offset, stride, modifier) = image.export(tiling)?;
         let texture = image.into_texture(&self.device, width, height)?;
         Ok(ExportedBuffer {
             texture,
-            fd,
+            handle,
             offset,
             stride,
             modifier,
