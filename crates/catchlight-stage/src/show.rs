@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 
 use catchlight_core::{ModelFormat, load_model};
 use catchlight_extension_animations::LiveInputs;
+use catchlight_extension_humanoid::BodyRegions;
 
 use crate::obs::{Gpu, Obs, ObsStatus};
 use crate::performance::Performance;
 use crate::preview::Preview;
+use crate::shot::Shot;
 
 /// Frames drawn each second.
 pub const RATE: u32 = 60;
@@ -27,12 +29,17 @@ enum Command {
     Open(PathBuf),
     /// The room the window has for the preview, in device pixels.
     PreviewRoom(u32, u32),
+    /// The size of the frames handed on, in pixels.
+    Output(u32, u32),
+    Shot(Shot),
 }
 
 /// What the show tells the window.
 #[derive(Debug)]
 pub enum Report {
-    Opened(PathBuf),
+    /// With where the model's body lies, so the window can offer only the
+    /// shots it can frame.
+    Opened(PathBuf, BodyRegions),
     Failed(String),
     Frame(PreviewFrame),
     /// [`Show::obs_status`] changed.
@@ -74,6 +81,7 @@ impl Show {
             obs_status: Arc::clone(&obs),
             size: (width, height),
             room: (width, height),
+            shot: Shot::default(),
             running: None,
         };
         let thread = std::thread::Builder::new()
@@ -102,6 +110,20 @@ impl Show {
     /// Performs the model file at `path` from the next frame on.
     pub fn open(&self, path: impl Into<PathBuf>) {
         self.commands.send(Command::Open(path.into())).ok();
+    }
+
+    /// Draws `width` x `height` frames from the next frame on. Each OBS
+    /// source takes the new size as it arrives.
+    pub fn set_output(&self, width: u32, height: u32) {
+        self.commands
+            .send(Command::Output(width.max(1), height.max(1)))
+            .ok();
+    }
+
+    /// Frames the puppet with `shot` from the next frame on, and any model
+    /// opened later too.
+    pub fn set_shot(&self, shot: Shot) {
+        self.commands.send(Command::Shot(shot)).ok();
     }
 
     /// Tells the show how large the window can display the preview, in
@@ -143,6 +165,7 @@ struct Stage {
     obs_status: Arc<Mutex<ObsStatus>>,
     size: (u32, u32),
     room: (u32, u32),
+    shot: Shot,
     running: Option<(Performance, Preview)>,
 }
 
@@ -170,6 +193,20 @@ impl Stage {
                     Ok(Command::PreviewRoom(width, height)) => {
                         self.room = (width, height);
                         self.fit_preview();
+                    }
+                    Ok(Command::Output(width, height)) => {
+                        self.size = (width, height);
+                        if let Some((performance, _)) = &mut self.running {
+                            performance.resize(width, height);
+                            performance.frame(&self.shot);
+                        }
+                        self.fit_preview();
+                    }
+                    Ok(Command::Shot(shot)) => {
+                        self.shot = shot;
+                        if let Some((performance, _)) = &mut self.running {
+                            performance.frame(&shot);
+                        }
                     }
                     Err(TryRecvError::Empty) => break,
                 }
@@ -242,12 +279,14 @@ impl Stage {
                     .map_err(|error| error.to_string())
             });
         match opened {
-            Ok(performance) => {
+            Ok(mut performance) => {
+                performance.frame(&self.shot);
+                let regions = *performance.regions();
                 let (device, queue) = performance.gpu();
                 let preview = Preview::new(device, queue, 1, 1);
                 self.running = Some((performance, preview));
                 self.fit_preview();
-                self.report(Report::Opened(path.to_owned()));
+                self.report(Report::Opened(path.to_owned(), regions));
             }
             Err(error) => self.report(Report::Failed(format!("{}: {error}", path.display()))),
         }

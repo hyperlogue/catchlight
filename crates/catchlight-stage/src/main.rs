@@ -2,27 +2,35 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use catchlight_extension_humanoid::{BodyRegion, BodyRegions};
 use catchlight_stage::camera::{Camera, CameraChoice, cameras};
 use catchlight_stage::phone::{Phone, PhoneApp};
+use catchlight_stage::shot::{RESOLUTIONS, Resolution, Shot};
 use catchlight_stage::show::{PreviewFrame, Report, Show};
 use catchlight_stage::tracking::{Status, Tracking};
+use glam::Vec2;
+use gpui_kit::base::Selectable;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    PathPromptOptions, Render, RenderImage, SharedString, Styled, StyledImage, Task, Window,
-    WindowOptions, div, img, px,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point,
+    Render, RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Task, Window, WindowOptions, div, img, px,
 };
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
 
-/// The frame handed to streaming software, in pixels.
-const FRAME: (u32, u32) = (1920, 1080);
 /// The sidebar's width, in logical pixels.
 const SIDEBAR: f32 = 280.0;
+/// How much closer one logical pixel of scrolling brings the camera, as a
+/// power of e.
+const SCROLL_ZOOM: f32 = 0.005;
+/// How much closer a zoom button brings the camera.
+const ZOOM_STEP: f32 = 1.25;
 
 struct StageWindow {
     show: Show,
@@ -35,6 +43,15 @@ struct StageWindow {
     shown: Option<Arc<RenderImage>>,
     previous: Option<Arc<RenderImage>>,
     room: (u32, u32),
+    /// The size of the frames handed to streaming software.
+    output: Resolution,
+    shot: Shot,
+    /// Where the open model's body lies; `None` until one opens.
+    regions: Option<BodyRegions>,
+    /// The frame's height as the window shows it, in logical pixels.
+    shown_height: f32,
+    /// Where the pointer was when the preview last moved under a drag.
+    dragged_from: Option<Point<Pixels>>,
     cameras: Vec<CameraChoice>,
     /// Where the phone is, for tracking from an app on it.
     phone_ip: Entity<InputState>,
@@ -50,7 +67,8 @@ struct StageWindow {
 
 impl StageWindow {
     fn new(model: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let show = Show::start(FRAME.0, FRAME.1);
+        let output = RESOLUTIONS[0];
+        let show = Show::start(output.width, output.height);
         if let Some(path) = model {
             show.open(path);
         }
@@ -81,6 +99,11 @@ impl StageWindow {
             shown: None,
             previous: None,
             room: (0, 0),
+            output,
+            shot: Shot::default(),
+            regions: None,
+            shown_height: 1.0,
+            dragged_from: None,
             cameras: cameras(),
             phone_ip: cx.new(|cx| InputState::new(window, cx).placeholder("Phone's IP address")),
             tracking: None,
@@ -93,8 +116,12 @@ impl StageWindow {
 
     fn hear(&mut self, report: Report) {
         match report {
-            Report::Opened(path) => {
+            Report::Opened(path, regions) => {
                 self.model = Some(path);
+                self.regions = Some(regions);
+                if !self.frames(self.shot.region) {
+                    self.set_shot(Shot::default());
+                }
                 self.problem = None;
             }
             Report::Failed(problem) => self.problem = Some(problem.into()),
@@ -129,6 +156,41 @@ impl StageWindow {
             }
         })
         .detach();
+    }
+}
+
+impl StageWindow {
+    fn set_shot(&mut self, shot: Shot) {
+        self.shot = shot;
+        self.show.set_shot(shot);
+    }
+
+    fn set_output(&mut self, output: Resolution) {
+        self.output = output;
+        self.show.set_output(output.width, output.height);
+    }
+
+    /// Whether the open model shows where `region` lies. Before a model
+    /// opens, every region is offered.
+    fn frames(&self, region: BodyRegion) -> bool {
+        self.regions
+            .is_none_or(|regions| regions.get(region).is_some())
+    }
+
+    fn drag(&mut self, to: Point<Pixels>) {
+        let Some(from) = self.dragged_from.replace(to) else {
+            return;
+        };
+        let moved = Vec2::new(f32::from(to.x - from.x), f32::from(from.y - to.y));
+        self.set_shot(self.shot.panned(moved / self.shown_height.max(1.0)));
+    }
+}
+
+const fn region_name(region: BodyRegion) -> &'static str {
+    match region {
+        BodyRegion::Head => "Head",
+        BodyRegion::UpperBody => "Upper body",
+        BodyRegion::FullBody => "Full body",
     }
 }
 
@@ -184,6 +246,10 @@ impl Render for StageWindow {
             ((f32::from(viewport.width) - SIDEBAR).max(1.0) * scale) as u32,
             (f32::from(viewport.height).max(1.0) * scale) as u32,
         );
+        self.shown_height = (f32::from(viewport.height)).min(
+            (f32::from(viewport.width) - SIDEBAR) * self.output.height as f32
+                / self.output.width as f32,
+        );
         if room != self.room {
             self.room = room;
             self.show.set_preview_room(room.0, room.1);
@@ -229,6 +295,31 @@ impl Render for StageWindow {
                     .min_w_0()
                     .h_full()
                     .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                            this.dragged_from = Some(event.position);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            this.drag(event.position);
+                            cx.notify();
+                        } else {
+                            this.dragged_from = None;
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, _, _| {
+                            this.dragged_from = None;
+                        }),
+                    )
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                        let scrolled = f32::from(event.delta.pixel_delta(px(16.0)).y);
+                        this.set_shot(this.shot.zoomed((scrolled * SCROLL_ZOOM).exp()));
+                        cx.notify();
+                    }))
                     .child(preview),
             )
             .child(
@@ -237,6 +328,7 @@ impl Render for StageWindow {
                     .w(px(SIDEBAR))
                     .flex_none()
                     .h_full()
+                    .overflow_y_scroll()
                     .p_4()
                     .gap_3()
                     .border_l_1()
@@ -251,6 +343,58 @@ impl Render for StageWindow {
                             })),
                     )
                     .children(self.problem.clone().map(Label::new))
+                    .child(Label::new("Output"))
+                    .children(RESOLUTIONS.iter().enumerate().map(|(i, &output)| {
+                        Button::new(("output", i))
+                            .label(output.name)
+                            .selected(output == self.output)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_output(output);
+                                cx.notify();
+                            }))
+                    }))
+                    .child(Label::new("Camera"))
+                    .child(
+                        h_flex().gap_2().flex_wrap().children(
+                            BodyRegion::ALL
+                                .into_iter()
+                                .filter(|r| self.frames(*r))
+                                .map(|region| {
+                                    Button::new(region_name(region))
+                                        .label(region_name(region))
+                                        .selected(self.shot.region == region)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_shot(Shot::of(region));
+                                            cx.notify();
+                                        }))
+                                }),
+                        ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(Button::new("zoom-out").label("−").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.set_shot(this.shot.zoomed(ZOOM_STEP.recip()));
+                                    cx.notify();
+                                },
+                            )))
+                            .child(Button::new("zoom-in").label("+").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.set_shot(this.shot.zoomed(ZOOM_STEP));
+                                    cx.notify();
+                                },
+                            )))
+                            .child(
+                                Button::new("reset-shot")
+                                    .label("Reset")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_shot(Shot::of(this.shot.region));
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(Label::new("Drag the preview to move, scroll to zoom"))
                     .child(Label::new("Tracking"))
                     .children(self.cameras.iter().enumerate().map(|(i, choice)| {
                         let choice = choice.clone();

@@ -4,10 +4,11 @@ use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
 use catchlight_core::{Model, ModelFormat, NodeId, Puppet, load_model};
 use catchlight_extension_animations::LiveInputs;
 use catchlight_extension_expressions::{EMOTIONS, Expressions, Group, LIP_SYNC_VISEMES, Target};
-use catchlight_extension_humanoid::{Humanoid, control};
+use catchlight_extension_humanoid::{BodyRegion, Humanoid, control};
 use catchlight_stage::obs::Gpu;
 use catchlight_stage::performance::Performance;
 use catchlight_stage::preview::Preview;
+use catchlight_stage::shot::Shot;
 use catchlight_wgpu::Framing;
 use glam::Vec2;
 
@@ -42,6 +43,26 @@ fn a_live_control_moves_the_drawn_puppet() {
     inputs.controls.set("head_yaw", 1.0);
     let turned = drawn(&mut performance, &inputs);
     assert_ne!(rest, turned);
+}
+
+#[test]
+fn a_head_shot_fills_a_resized_frame_with_lans_face() {
+    let gpu = gpu();
+    let mut performance = Performance::new(lan(), &gpu.device, &gpu.queue, 256, 144).unwrap();
+    let full = performance.framing();
+    performance.resize(144, 256);
+    performance.frame(&Shot::of(BodyRegion::Head));
+    let head = performance.framing();
+    assert!(head.height < full.height / 2.0, "{head:?} against {full:?}");
+
+    let frame = drawn(&mut performance, &LiveInputs::default());
+    assert_eq!(frame.len(), 144 * 256 * 4);
+    let alpha = |x: usize, y: usize| frame.as_chunks::<4>().0[y * 144 + x][3];
+    // Her face covers the middle; the head shot's margin leaves the top
+    // corners clear.
+    assert_eq!(alpha(72, 128), 255);
+    assert_eq!(alpha(0, 0), 0);
+    assert_eq!(alpha(143, 0), 0);
 }
 
 #[test]
