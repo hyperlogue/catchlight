@@ -196,12 +196,14 @@ pub struct ClmFile {
     pub migration_warnings: Vec<MigrationWarning>,
 }
 
-/// One change made to bring an older file to the current format, worded for
-/// the user.
+/// One kind of change made to bring an older file to the current format,
+/// worded for the user. A migration gives at most one per kind, so a file
+/// with many affected nodes still reads as a few lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationWarning {
-    /// The node the change was about, which may no longer exist.
-    pub node: NodeId,
+    /// Every node the change was about, in file order; some may no longer
+    /// exist. The message names only the first few.
+    pub nodes: Vec<NodeId>,
     pub message: String,
 }
 

@@ -196,6 +196,16 @@ pub fn default_models(repo_root: &Path) -> Vec<ModelSpec> {
             default_zoom: 1.0,
             texture_halvings: 0,
         },
+        // Read through the format-5 migration, which must keep every part
+        // where its removed spines placed it.
+        ModelSpec {
+            stem: "format5_spines".into(),
+            path: repro.join("legacy").join("format5_spines.clm"),
+            width: 512,
+            height: 512,
+            default_zoom: 1.0,
+            texture_halvings: 0,
+        },
     ]
 }
 

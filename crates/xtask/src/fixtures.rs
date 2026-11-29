@@ -3,6 +3,10 @@
 //! Regenerate one with `cargo xtask gen-fixture <name>`; only needed when a
 //! fixture's structure changes. Nodes, params and textures are numbered by
 //! position so fixture Ids match what an import mints.
+//!
+//! [`FROZEN`] files are in a format the writer no longer produces. They sit
+//! under `tests/models/legacy/`, apart from the current-format files that
+//! round-trip tests sweep, and are checked against their builders instead.
 
 use anyhow::{Context, Result, anyhow};
 use std::io::Cursor;
@@ -30,11 +34,34 @@ const FIXTURES: &[(&str, Build)] = &[
     ("welded_seam", welded_seam),
 ];
 
+type BuildBytes = fn() -> Vec<u8>;
+
+const FROZEN: &[(&str, BuildBytes)] = &[("format5_spines", format5_spines)];
+
+#[path = "../../../tests/support/v5_spine.rs"]
+mod v5;
+
 pub fn names() -> impl Iterator<Item = &'static str> {
-    FIXTURES.iter().map(|(name, _)| *name)
+    FIXTURES
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(FROZEN.iter().map(|(name, _)| *name))
+}
+
+fn frozen_path(name: &str) -> PathBuf {
+    Path::new("tests")
+        .join("models")
+        .join("legacy")
+        .join(format!("{name}.clm"))
 }
 
 pub fn generate(name: &str) -> Result<PathBuf> {
+    if let Some((_, build)) = FROZEN.iter().find(|(n, _)| *n == name) {
+        let relative = frozen_path(name);
+        let out = workspace_root().join(&relative);
+        std::fs::write(&out, build()).with_context(|| format!("writing {}", out.display()))?;
+        return Ok(relative);
+    }
     let build = FIXTURES
         .iter()
         .find(|(n, _)| *n == name)
@@ -632,6 +659,104 @@ fn welded_seam() -> (ClmStructure, Vec<ClmTexture>) {
     )
 }
 
+// --- format5_spines --------------------------------------------------------
+
+/// Format-5 placements, in model units. Each part's world origin is the
+/// product of these down its chain, which reading the file must keep.
+const BODY_AT: [f32; 2] = [-120.0, 40.0];
+const TORSO_AT: [f32; 2] = [20.0, -30.0];
+const ARM_AT: [f32; 2] = [60.0, 0.0];
+const HAND_AT: [f32; 2] = [30.0, -10.0];
+const TAIL_AT: [f32; 2] = [0.0, -100.0];
+const HEAD_AT: [f32; 2] = [120.0, 40.0];
+const HEAD_TURN: f32 = 0.6;
+const HEAD_SCALE: f32 = 1.5;
+const FACE_AT: [f32; 2] = [10.0, 30.0];
+const FACE_TURN: f32 = -0.2;
+
+const fn placed(at: [f32; 2], turn: f32, scale: f32) -> ClmTransform {
+    ClmTransform {
+        translation: [at[0], at[1], 0.0],
+        rotation: [0.0, 0.0, turn],
+        scale: [scale, scale],
+    }
+}
+
+fn part_at(id: &str, parent: &str, name: &str, part: ClmPart, at: ClmTransform) -> ClmNode {
+    ClmNode {
+        kind: ClmNodeKind::Part(part),
+        ..v5::group(id, Some(parent), name, at)
+    }
+}
+
+/// Every case reading a format-5 spine handles, in one small model: a spine
+/// over a part, a spine nested in it over another, an empty spine, and a
+/// turned and scaled spine over a turned part. `bend` drove the spines and
+/// is left driving nothing; `wave` moves the hand and stays bound.
+fn format5_spines() -> Vec<u8> {
+    let at = |p: [f32; 2]| placed(p, 0.0, 1.0);
+    let mut body = v5::group("body", Some("root"), "Body", at(BODY_AT));
+    body.z_order = 1.0;
+    let nodes = vec![
+        v5::value(&v5::group("root", None, "Root", identity_transform())),
+        v5::spine(&body, &[[0.0, -40.0], [0.0, -80.0]], &[Some("bend"), None]),
+        v5::value(&part_at(
+            "torso",
+            "body",
+            "Torso",
+            quad_part(0, 30.0),
+            at(TORSO_AT),
+        )),
+        v5::spine(
+            &v5::group("arm", Some("body"), "Arm", at(ARM_AT)),
+            &[[30.0, 0.0]],
+            &[Some("bend")],
+        ),
+        v5::value(&part_at(
+            "hand",
+            "arm",
+            "Hand",
+            quad_part(1, 20.0),
+            at(HAND_AT),
+        )),
+        v5::spine(
+            &v5::group("tail", Some("root"), "Tail", at(TAIL_AT)),
+            &[[0.0, -30.0]],
+            &[],
+        ),
+        v5::spine(
+            &v5::group(
+                "head",
+                Some("root"),
+                "Head",
+                placed(HEAD_AT, HEAD_TURN, HEAD_SCALE),
+            ),
+            &[[0.0, 30.0]],
+            &[Some("bend")],
+        ),
+        v5::value(&part_at(
+            "face",
+            "head",
+            "Face",
+            quad_part(2, 25.0),
+            placed(FACE_AT, FACE_TURN, 1.0),
+        )),
+    ];
+    let params = [v5::param("bend", -1.0, 1.0), v5::param("wave", 0.0, 1.0)];
+    let bindings = [
+        v5::binding("bend", "body", ClmBindingValues::TransformRZ, 0.5),
+        v5::binding("wave", "hand", ClmBindingValues::TransformTX, 20.0),
+    ];
+    v5::container(
+        &v5::structure(nodes, &params, &bindings),
+        &textures(vec![
+            solid_texture([220, 60, 50]),
+            solid_texture([60, 180, 80]),
+            solid_texture([60, 90, 220]),
+        ]),
+    )
+}
+
 fn slot_id(i: usize) -> SlotId {
     SlotId::new(format!("s{i}")).expect("a generated slot id")
 }
@@ -968,6 +1093,47 @@ mod tests {
                 "tests/models/{name}.clm has drifted from its generator; \
                  re-run `cargo xtask gen-fixture {name}`"
             );
+        }
+    }
+
+    /// Byte equality would break on a harmless encoder change, so the
+    /// structure is compared as CBOR values and each texture by its pixels.
+    #[test]
+    fn committed_frozen_fixtures_still_match_their_builders() {
+        use catchlight_core::formats::container;
+
+        fn sections(bytes: &[u8]) -> (u16, ciborium::Value, Vec<ClmTexture>) {
+            let file = container::read(bytes, &catchlight_core::formats::clm::MAGIC).unwrap();
+            let section = |kind| file.section(kind).unwrap();
+            let structure = ciborium::from_reader(section(0)).unwrap();
+            let textures = ciborium::from_reader(section(1)).unwrap();
+            (file.version, structure, textures)
+        }
+        fn pixels(texture: &ClmTexture) -> image::RgbaImage {
+            image::load_from_memory(&texture.data).unwrap().to_rgba8()
+        }
+
+        for (name, build) in FROZEN {
+            let path = workspace_root().join(frozen_path(name));
+            let bytes = std::fs::read(&path)
+                .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()));
+            let (version, structure, textures) = sections(&bytes);
+            let (built_version, built_structure, built_textures) = sections(&build());
+            let drifted = format!(
+                "{} has drifted from its builder; re-run `cargo xtask gen-fixture {name}`",
+                path.display()
+            );
+            assert_eq!(version, built_version, "{drifted}");
+            assert_eq!(structure, built_structure, "{drifted}");
+            assert_eq!(textures.len(), built_textures.len(), "{drifted}");
+            for (committed, built) in textures.iter().zip(&built_textures) {
+                assert_eq!(
+                    (&committed.id, committed.encoding, committed.alpha),
+                    (&built.id, built.encoding, built.alpha),
+                    "{drifted}"
+                );
+                assert_eq!(pixels(committed), pixels(built), "{drifted}");
+            }
         }
     }
 

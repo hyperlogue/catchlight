@@ -20,7 +20,7 @@ mod native {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use catchlight_editor_protocol::{Command, Reply, Request};
+    use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody};
     use catchlight_editor_server::connection::ConnectionFile;
     use catchlight_editor_server::{
         Editor, FileStorage, HttpOptions, KeptStore, SidecarKeptStore, UserKeptStore, bind_http,
@@ -140,7 +140,18 @@ mod native {
                     eprintln!("catchlight-editor-server: could not open {path}: {message}");
                     std::process::exit(1);
                 }
-                _ => eprintln!("catchlight-editor-server: opened {path}"),
+                reply => {
+                    eprintln!("catchlight-editor-server: opened {path}");
+                    if let Reply::Ok {
+                        body: ResponseBody::Session { warnings, .. },
+                        ..
+                    } = reply
+                    {
+                        for warning in warnings {
+                            eprintln!("warning: {warning}");
+                        }
+                    }
+                }
             }
         }
 

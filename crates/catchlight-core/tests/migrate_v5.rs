@@ -17,6 +17,9 @@ use catchlight_core::interpolate::InterpolateMode;
 use catchlight_core::{ExtensionKey, Mat4, Model, NodeId, ParamId, Puppet, ReadOptions};
 use ciborium::Value;
 
+#[path = "../../../tests/support/v5_spine.rs"]
+mod support;
+
 fn id(s: &str) -> NodeId {
     NodeId::new(s).unwrap()
 }
@@ -159,6 +162,13 @@ fn order(file: &clm::ClmFile) -> Vec<(&str, Option<&str>)> {
         .collect()
 }
 
+fn messages(file: &clm::ClmFile) -> Vec<&str> {
+    file.migration_warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect()
+}
+
 fn local(t: &ClmTransform) -> Mat4 {
     Transform::from(t).to_matrix()
 }
@@ -219,14 +229,18 @@ fn a_spines_children_take_its_place_and_keep_where_they_were() {
     assert_eq!(migrated.doc.bindings[0].node, id("strand-b"));
     assert_eq!(migrated.doc.params.len(), 1, "the bend param stays");
 
-    assert_eq!(migrated.migration_warnings.len(), 1);
-    assert_eq!(migrated.migration_warnings[0].node, id("hair"));
     assert_eq!(
-        migrated.migration_warnings[0].message,
-        "Removed spine \"HAIR\" (hair): this version of Catchlight has no spine nodes, so the \
-         art beneath it no longer bends. Its 2 children moved to \"ROOT\" (root) in its place. \
-         2 bindings on it were dropped."
+        messages(&migrated),
+        [
+            "Removed spine \"HAIR\" (hair): this version of Catchlight has no spine nodes.",
+            "The art beneath spine \"HAIR\" (hair) no longer bends. Its 2 children moved up to \
+             \"ROOT\" (root) in its place.",
+            "Dropped 2 bindings on spine \"HAIR\" (hair); their params stay in the model.",
+        ]
     );
+    for warning in &migrated.migration_warnings {
+        assert_eq!(warning.nodes, [id("hair")]);
+    }
 
     let model = Model::from_clm_bytes(&bytes).unwrap();
     close(world(&model, "strand-a"), local(&at) * local(&a));
@@ -251,9 +265,11 @@ fn a_spine_with_no_children_is_simply_removed() {
     let migrated = clm::decode(&bytes).unwrap();
     assert_eq!(order(&migrated), [("root", None)]);
     assert_eq!(
-        migrated.migration_warnings[0].message,
-        "Removed spine \"TAIL\" (tail): this version of Catchlight has no spine nodes. Nothing \
-         was beneath it, so the model looks and moves as before. No bindings were on it."
+        messages(&migrated),
+        [
+            "Removed spine \"TAIL\" (tail): this version of Catchlight has no spine nodes. \
+             Nothing was beneath it, so the model looks and moves as before."
+        ]
     );
 }
 
@@ -273,18 +289,28 @@ fn nested_spines_are_both_removed_and_compose_into_the_art() {
     );
     let migrated = clm::decode(&bytes).unwrap();
     assert_eq!(order(&migrated), [("root", None), ("art", Some("root"))]);
-    let warned: Vec<_> = migrated
+    assert_eq!(
+        messages(&migrated),
+        [
+            "Removed 2 spines, \"OUTER\" (outer) and \"INNER\" (inner): this version of \
+             Catchlight has no spine nodes.",
+            "The art beneath 2 spines, \"OUTER\" (outer) and \"INNER\" (inner), no longer bends. \
+             The 1 node directly beneath them moved up to its nearest ancestor that remains.",
+            "Dropped 1 binding on spine \"INNER\" (inner); its params stay in the model.",
+        ]
+    );
+    let nodes: Vec<&[NodeId]> = migrated
         .migration_warnings
         .iter()
-        .map(|w| w.node.as_str())
+        .map(|w| w.nodes.as_slice())
         .collect();
-    assert_eq!(warned, ["outer", "inner"]);
-    assert!(
-        migrated.migration_warnings[1].message.contains(
-            "Its 1 child moved to \"ROOT\" (root) in its place. 1 binding on it was dropped."
-        ),
-        "{}",
-        migrated.migration_warnings[1]
+    assert_eq!(
+        nodes,
+        [
+            &[id("outer"), id("inner")][..],
+            &[id("outer"), id("inner")],
+            &[id("inner")]
+        ]
     );
     let model = Model::from_clm_bytes(&bytes).unwrap();
     close(
@@ -310,11 +336,11 @@ fn a_spine_at_a_fragments_root_hands_its_children_the_dangling_parent() {
     assert_eq!(order(&migrated), [("bow", Some("base/head"))]);
     assert_eq!(migrated.doc.nodes[0].transform.translation, [1.0, 5.0, 0.0]);
     assert!(
-        migrated.migration_warnings[0]
+        migrated.migration_warnings[1]
             .message
-            .contains("Its 1 child moved to base/head in its place."),
+            .ends_with("Its 1 child moved up to base/head in its place."),
         "{}",
-        migrated.migration_warnings[0]
+        migrated.migration_warnings[1]
     );
     let model = Model::from_clm_bytes_with(&bytes, ReadOptions::fragment()).unwrap();
     assert_eq!(model.roots(), [id("bow")]);
@@ -333,7 +359,7 @@ fn a_rotated_and_evenly_scaled_spine_is_composed_exactly() {
         Vec::new(),
     );
     let migrated = clm::decode(&bytes).unwrap();
-    assert!(!migrated.migration_warnings[0].message.contains("skew"));
+    assert!(!messages(&migrated).iter().any(|m| m.contains("skew")));
     close(
         local(&migrated.doc.nodes[1].transform),
         local(&at) * local(&child),
@@ -355,14 +381,13 @@ fn an_uneven_scale_under_a_turn_is_placed_as_close_as_possible_and_said_so() {
         Vec::new(),
     );
     let migrated = clm::decode(&bytes).unwrap();
-    let message = &migrated.migration_warnings[0].message;
-    assert!(
-        message.ends_with(
-            "\"HAND\" (hand) could not keep its exact placement, because the spine's rotation \
-             and uneven scale combine into a skew; it was placed as close as possible."
-        ),
-        "{message}"
+    let skewed = &migrated.migration_warnings[2];
+    assert_eq!(
+        skewed.message,
+        "\"HAND\" (hand) could not keep its exact placement, because a removed spine's rotation \
+         and uneven scale combine into a skew; it was placed as close as possible."
     );
+    assert_eq!(skewed.nodes, [id("hand")]);
     let kept = local(&migrated.doc.nodes[1].transform);
     let wanted = local(&at) * local(&child);
     assert!(!kept.abs_diff_eq(wanted, 1e-4));
@@ -397,12 +422,10 @@ fn a_locked_or_disabled_spine_passes_both_on() {
     let own = &doc.nodes[2];
     assert!(own.lock_to_root && !own.enabled);
     assert_eq!(own.transform, pinned, "a locked child never inherited");
-    let warning = &clm::decode(&bytes).unwrap().migration_warnings[0];
-    assert!(
-        warning
-            .message
-            .ends_with("It was disabled, so its children are now disabled."),
-        "{warning}"
+    let warnings = clm::decode(&bytes).unwrap().migration_warnings;
+    assert_eq!(
+        warnings.last().unwrap().message,
+        "Spine \"LOCK\" (lock) was disabled, so its children are now disabled."
     );
 }
 
@@ -503,5 +526,42 @@ fn an_extension_naming_a_removed_spine_is_reported_as_dangling() {
                 .message
                 .contains("refers to node \"tail\", which the model lacks")),
         "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_hundred_spines_read_as_a_few_warnings_naming_a_few_of_them() {
+    let migrated = clm::decode(&support::hundred()).unwrap();
+    assert_eq!(messages(&migrated), support::HUNDRED);
+    let counts: Vec<usize> = migrated
+        .migration_warnings
+        .iter()
+        .map(|w| w.nodes.len())
+        .collect();
+    assert_eq!(counts, [100; 5], "tools still get every node");
+    assert_eq!(migrated.migration_warnings[3].nodes[99], id("bead-99"));
+
+    let model = Model::from_clm_bytes(&support::hundred()).unwrap();
+    assert_eq!(model.migration_warnings(), migrated.migration_warnings);
+}
+
+#[test]
+fn long_names_keep_every_message_short() {
+    let name = |i: usize| format!("{}{i}", "a very long spine name ".repeat(11));
+    let migrated = clm::decode(&support::many(100, name)).unwrap();
+    assert_eq!(migrated.migration_warnings.len(), support::MOST_WARNINGS);
+    for warning in &migrated.migration_warnings {
+        assert!(
+            warning.message.chars().count() <= support::LONGEST_MESSAGE,
+            "{} characters: {warning}",
+            warning.message.chars().count()
+        );
+    }
+    assert!(
+        migrated.migration_warnings[0].message.starts_with(
+            "Removed 100 spines, \"a very long spine name a very long spine…\" (spine-0)"
+        ),
+        "{}",
+        migrated.migration_warnings[0]
     );
 }

@@ -5057,6 +5057,9 @@ class SessionInfo:
     node_count: int
     # Set on a read-only session showing a saved version.
     viewing: VersionViewing | None = None
+    # What reading an older file changed to open it, as the open reply
+    # said, so a client attaching later can tell the user too.
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True, kw_only=True)

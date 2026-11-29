@@ -465,6 +465,10 @@ pub struct SessionInfo {
     /// Set on a read-only session showing a saved version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewing: Option<VersionViewing>,
+    /// What reading an older file changed to open it, as the open reply
+    /// said, so a client attaching later can tell the user too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

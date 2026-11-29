@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -173,6 +174,12 @@ class ProtocolError(RuntimeError):
         self.message = message
         self.op_index = op_index
         self.limit = limit
+
+
+class MigrationWarning(UserWarning):
+    """Opening a model saved in an older format changed it; the message says
+    how. One per kind of change, so a model with many changes warns a few
+    times."""
 
 
 class Client:
@@ -925,6 +932,9 @@ def _absolute(path: str | os.PathLike[str]) -> str:
 def _session(body: ResponseBody) -> SessionId:
     if not isinstance(body, ResponseBodySession):
         raise ProtocolError(ErrorCode.BAD_REQUEST, f"expected a session, got {body!r}")
+    for message in body.warnings:
+        # Points at the caller of `open` or `from_file`, not at this helper.
+        warnings.warn(message, MigrationWarning, stacklevel=3)
     return body.session
 
 

@@ -27,6 +27,7 @@ import { snapshots } from "./snapshots.ts";
 import { assertPresentedCanvas } from "./presentation.ts";
 import { workspaces } from "./workspaces.ts";
 import { draftClose, drawerKeyboard } from "./draft-close.ts";
+import { migrated } from "./migrated.ts";
 import { chromium } from "playwright-core";
 
 import { fingerprint, hex, uniformity } from "./frame.ts";
@@ -653,5 +654,6 @@ async function draws(): Promise<void> {
   await authoring(page, step, shots, tag);
   await draftClose(page, step, shots, tag);
   await drawerKeyboard(page, step, shots, tag);
+  await migrated(page, step, shots, tag);
   await page.screenshot({ path: `${shots}/${tag}-final.png` });
 }

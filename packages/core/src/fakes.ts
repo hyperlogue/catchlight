@@ -177,6 +177,8 @@ export class FakeEditor implements WasmEditor {
   viewing = new Map<number, VersionViewing>();
   /** What the next opening reports reading an older file changed. */
   migrated: string[] = [];
+  /** What each session's opening reported, as `session_list` repeats it. */
+  openWarnings = new Map<number, string[]>();
   /** Advanced by tests; each version records it as its time. */
   now = 1_700_000_000_000;
   freed = false;
@@ -262,6 +264,7 @@ export class FakeEditor implements WasmEditor {
             rev: doc.rev,
             node_count: 1 + doc.root.children.length,
             ...(this.viewing.has(session) ? { viewing: this.viewing.get(session)! } : {}),
+            ...(this.openWarnings.has(session) ? { warnings: this.openWarnings.get(session)! } : {}),
           }),
         );
         return this.#ok(id, { result: "sessions", sessions, instance: "fake" });
@@ -689,8 +692,9 @@ export class FakeEditor implements WasmEditor {
     doc.file = file;
     if (imported) doc.root.children.push({ id: "imported", name: "imported", kind: "part", z_order: 0, enabled: true, children: [] });
     this.docs.set(session, doc);
-    this.#emit({ event: "sessions_changed" });
     const warnings = this.migrated.splice(0);
+    if (warnings.length) this.openWarnings.set(session, warnings);
+    this.#emit({ event: "sessions_changed" });
     return this.#ok(id, { result: "session", session, ...(warnings.length ? { warnings } : {}) }, doc.rev);
   }
 

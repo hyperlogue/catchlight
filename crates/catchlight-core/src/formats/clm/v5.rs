@@ -3,6 +3,8 @@
 //! removed and its children take its place under its parent, carrying what
 //! they inherited from it.
 
+use std::collections::{HashMap, HashSet};
+
 use ciborium::Value;
 use glam::EulerRot;
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,11 @@ use crate::components::Transform;
 use crate::id::{NodeId, ParamId};
 
 pub(super) const VERSION: u16 = 5;
+
+/// A message names at most this many nodes, then says how many more.
+const NAMED: usize = 3;
+/// A name or an Id is cut to this many characters in a message.
+const CLIPPED: usize = 40;
 
 /// The fields every node kind shares, with the defaults [`super::ClmNode`]
 /// gives an absent key.
@@ -56,9 +63,61 @@ struct Spine {
 }
 
 struct Removed {
+    /// As it was when removed, so its parent is the nearest node that stays.
     spine: Head,
-    children: usize,
-    inexact: Vec<(String, NodeId)>,
+    /// As the file had it, before an outer spine passed its own on.
+    disabled: bool,
+    /// Something other than a spine was beneath it.
+    art: bool,
+    dropped: usize,
+}
+
+/// What the spines held in the tree as the file had it.
+struct Held {
+    art: HashSet<String>,
+    disabled: HashSet<String>,
+    /// Nodes other than spines whose parent was a spine.
+    moved: usize,
+}
+
+fn held(nodes: &[Value]) -> Held {
+    let spines: HashMap<&str, (Option<&str>, bool)> = nodes
+        .iter()
+        .filter(|n| spine_payload(n).is_some())
+        .filter_map(|n| {
+            let enabled = n
+                .as_map()
+                .and_then(|m| entry(m, "enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            Some((text(n, "id")?, (parent_of(n), enabled)))
+        })
+        .collect();
+    let mut art = HashSet::new();
+    let mut moved = 0;
+    for node in nodes.iter().filter(|n| spine_payload(n).is_none()) {
+        let mut up = parent_of(node);
+        moved += usize::from(up.is_some_and(|p| spines.contains_key(p)));
+        // Spines above the first node that is not a spine are marked from that
+        // node, and those above a marked spine were marked with it, so each
+        // spine is walked once and a cycle ends.
+        while let Some((&id, &(parent, _))) = up.and_then(|p| spines.get_key_value(p)) {
+            if !art.insert(id.to_owned()) {
+                break;
+            }
+            up = parent;
+        }
+    }
+    let disabled = spines
+        .iter()
+        .filter(|(_, (_, enabled))| !enabled)
+        .map(|(&id, _)| id.to_owned())
+        .collect();
+    Held {
+        art,
+        disabled,
+        moved,
+    }
 }
 
 /// The caller charges the section before this allocates.
@@ -76,7 +135,11 @@ fn remove_spines(doc: &mut Value) -> Result<Vec<MigrationWarning>, ClmError> {
         return Ok(Vec::new());
     };
     let mut removed = Vec::new();
+    let mut inexact = Vec::new();
+    let mut moved = 0;
     if let Some(Value::Array(nodes)) = entry_mut(entries, "nodes") {
+        let held = held(nodes);
+        moved = held.moved;
         let mut i = 0;
         while i < nodes.len() {
             let Some(payload) = spine_payload(&nodes[i]) else {
@@ -98,20 +161,19 @@ fn remove_spines(doc: &mut Value) -> Result<Vec<MigrationWarning>, ClmError> {
                 }
             }
             let at = i - before;
-            let mut inexact = Vec::new();
-            let children = adopted.len();
             for (n, mut child) in adopted.into_iter().enumerate() {
                 let mut placed = head(&child)?;
                 if !adopt(&mut placed, &spine) {
-                    inexact.push((placed.name.clone(), placed.id.clone()));
+                    inexact.push((label(&placed.name, &placed.id), placed.id.clone()));
                 }
                 write_head(&mut child, &placed)?;
                 nodes.insert(at + n, child);
             }
             removed.push(Removed {
+                disabled: held.disabled.contains(spine.id.as_str()),
+                art: held.art.contains(spine.id.as_str()),
                 spine,
-                children,
-                inexact,
+                dropped: 0,
             });
             // An adopted child may itself be a spine.
             i = at;
@@ -121,41 +183,39 @@ fn remove_spines(doc: &mut Value) -> Result<Vec<MigrationWarning>, ClmError> {
         return Ok(Vec::new());
     }
 
-    let mut dropped = vec![0usize; removed.len()];
     if let Some(Value::Array(bindings)) = entry_mut(entries, "bindings") {
         bindings.retain(|binding| {
             let target = text(binding, "node");
             match removed
-                .iter()
-                .position(|r| Some(r.spine.id.as_str()) == target)
+                .iter_mut()
+                .find(|r| Some(r.spine.id.as_str()) == target)
             {
                 Some(r) => {
-                    dropped[r] += 1;
+                    r.dropped += 1;
                     false
                 }
                 None => true,
             }
         });
     }
-    let names: Vec<Option<String>> = removed
-        .iter()
-        .map(|r| {
-            let parent = r.spine.parent.as_ref()?;
-            match entry(entries, "nodes") {
-                Some(Value::Array(nodes)) => nodes
-                    .iter()
-                    .find(|n| text(n, "id") == Some(parent.as_str()))
-                    .map(|n| text(n, "name").unwrap_or_default().to_owned()),
-                _ => None,
+    let mut bent = removed.iter().filter(|r| r.art);
+    let place = match (bent.next(), bent.next()) {
+        (Some(only), None) => Some(match &only.spine.parent {
+            None => "the top of the model".to_owned(),
+            Some(parent) => {
+                let name = match entry(entries, "nodes") {
+                    Some(Value::Array(nodes)) => nodes
+                        .iter()
+                        .find(|n| text(n, "id") == Some(parent.as_str()))
+                        .and_then(|n| text(n, "name")),
+                    _ => None,
+                };
+                label(name.unwrap_or_default(), parent)
             }
-        })
-        .collect();
-    Ok(removed
-        .into_iter()
-        .zip(dropped)
-        .zip(names)
-        .map(|((r, dropped), parent_name)| warning(&r, dropped, parent_name.as_deref()))
-        .collect())
+        }),
+        _ => None,
+    };
+    Ok(warnings(&removed, moved, place, inexact))
 }
 
 /// Whether the child's placement is the one it had under the spine.
@@ -194,55 +254,147 @@ fn compose(parent: &ClmTransform, child: &mut ClmTransform) -> bool {
         .abs_diff_eq(product, 1e-4 * largest)
 }
 
-fn warning(removed: &Removed, dropped: usize, parent_name: Option<&str>) -> MigrationWarning {
-    let spine = &removed.spine;
+/// One warning per kind of change, so their number and length stay bounded
+/// however many spines the file had; `nodes` carries the complete list.
+fn warnings(
+    removed: &[Removed],
+    moved: usize,
+    place: Option<String>,
+    inexact: Vec<(String, NodeId)>,
+) -> Vec<MigrationWarning> {
+    let ids = |spines: &[&Removed]| spines.iter().map(|r| r.spine.id.clone()).collect();
+    let mut out = Vec::new();
+
+    let all: Vec<&Removed> = removed.iter().collect();
     let mut message = format!(
-        "Removed spine {:?} ({}): this version of Catchlight has no spine nodes",
-        spine.name, spine.id
+        "Removed {}: this version of Catchlight has no spine nodes.",
+        spines(&all)
     );
-    match removed.children {
-        0 => message.push_str(". Nothing was beneath it, so the model looks and moves as before."),
-        n => {
-            message.push_str(", so the art beneath it no longer bends.");
-            let place = match (&spine.parent, parent_name) {
-                (None, _) => "the top of the model".to_owned(),
-                (Some(id), Some(name)) => format!("{name:?} ({id})"),
-                (Some(id), None) => id.to_string(),
-            };
-            let children = if n == 1 { "child" } else { "children" };
-            message.push_str(&format!(
-                " Its {n} {children} moved to {place} in its place."
-            ));
-        }
+    if !all.iter().any(|r| r.art) {
+        let them = if all.len() == 1 { "it" } else { "them" };
+        message.push_str(&format!(
+            " Nothing was beneath {them}, so the model looks and moves as before."
+        ));
     }
-    match dropped {
-        0 => message.push_str(" No bindings were on it."),
-        1 => message.push_str(" 1 binding on it was dropped."),
-        n => message.push_str(&format!(" {n} bindings on it were dropped.")),
+    out.push(MigrationWarning {
+        nodes: ids(&all),
+        message,
+    });
+
+    let bent: Vec<&Removed> = removed.iter().filter(|r| r.art).collect();
+    if !bent.is_empty() {
+        let children = if moved == 1 { "child" } else { "children" };
+        let message = match place {
+            Some(place) => format!(
+                "The art beneath {} no longer bends. Its {moved} {children} moved up to {place} \
+                 in its place.",
+                spines(&bent)
+            ),
+            None if moved == 1 => format!(
+                "The art beneath {}, no longer bends. The 1 node directly beneath them moved up \
+                 to its nearest ancestor that remains.",
+                spines(&bent)
+            ),
+            None => format!(
+                "The art beneath {}, no longer bends. The {moved} nodes directly beneath them \
+                 moved up, each to its nearest ancestor that remains.",
+                spines(&bent)
+            ),
+        };
+        out.push(MigrationWarning {
+            nodes: ids(&bent),
+            message,
+        });
     }
-    if !spine.enabled && removed.children > 0 {
-        message.push_str(" It was disabled, so its children are now disabled.");
+
+    let bound: Vec<&Removed> = removed.iter().filter(|r| r.dropped > 0).collect();
+    if !bound.is_empty() {
+        let total: usize = bound.iter().map(|r| r.dropped).sum();
+        let (bindings, their) = if total == 1 {
+            ("binding", "its")
+        } else {
+            ("bindings", "their")
+        };
+        out.push(MigrationWarning {
+            nodes: ids(&bound),
+            message: format!(
+                "Dropped {total} {bindings} on {}; {their} params stay in the model.",
+                spines(&bound)
+            ),
+        });
     }
-    if !removed.inexact.is_empty() {
-        let nodes: Vec<String> = removed
-            .inexact
-            .iter()
-            .map(|(name, id)| format!("{name:?} ({id})"))
-            .collect();
-        let (its, placed) = if nodes.len() == 1 {
+
+    if !inexact.is_empty() {
+        let (its, placed) = if inexact.len() == 1 {
             ("its", "it was")
         } else {
             ("their", "they were")
         };
-        message.push_str(&format!(
-            " {} could not keep {its} exact placement, because the spine's rotation and uneven \
-             scale combine into a skew; {placed} placed as close as possible.",
-            nodes.join(", ")
-        ));
+        let count = inexact.len();
+        let (labels, nodes): (Vec<String>, Vec<NodeId>) = inexact.into_iter().unzip();
+        out.push(MigrationWarning {
+            nodes,
+            message: format!(
+                "{} could not keep {its} exact placement, because a removed spine's rotation \
+                 and uneven scale combine into a skew; {placed} placed as close as possible.",
+                list(labels, count)
+            ),
+        });
     }
-    MigrationWarning {
-        node: spine.id.clone(),
-        message,
+
+    let off: Vec<&Removed> = removed.iter().filter(|r| r.disabled && r.art).collect();
+    if !off.is_empty() {
+        let message = match off.as_slice() {
+            [only] => format!(
+                "Spine {} was disabled, so its children are now disabled.",
+                label(&only.spine.name, &only.spine.id)
+            ),
+            _ => format!(
+                "{}, were disabled, so their children are now disabled.",
+                spines(&off)
+            ),
+        };
+        out.push(MigrationWarning {
+            nodes: ids(&off),
+            message,
+        });
+    }
+    out
+}
+
+/// `spine "Hair" (hair)`, or `3 spines, "A" (a), "B" (b) and "C" (c)`.
+fn spines(removed: &[&Removed]) -> String {
+    let labels = removed.iter().map(|r| label(&r.spine.name, &r.spine.id));
+    match removed.len() {
+        1 => format!("spine {}", list(labels, 1)),
+        n => format!("{n} spines, {}", list(labels, n)),
+    }
+}
+
+/// The first few, then how many more.
+fn list(labels: impl IntoIterator<Item = String>, count: usize) -> String {
+    let shown: Vec<String> = labels.into_iter().take(NAMED).collect();
+    let more = count - shown.len();
+    match (shown.as_slice(), more) {
+        ([only], 0) => only.clone(),
+        ([init @ .., last], 0) => format!("{} and {last}", init.join(", ")),
+        (all, more) => format!("{} and {more} more", all.join(", ")),
+    }
+}
+
+fn label(name: &str, id: &NodeId) -> String {
+    let id = clip(id.as_str());
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    if name.is_empty() {
+        return id;
+    }
+    format!("\"{}\" ({id})", clip(&name))
+}
+
+fn clip(text: &str) -> String {
+    match text.char_indices().nth(CLIPPED) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
     }
 }
 

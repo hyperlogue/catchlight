@@ -322,6 +322,12 @@ impl Editor {
                 rev: s.rev,
                 node_count: s.model.node_count() as u32,
                 viewing: s.viewing,
+                warnings: s
+                    .model
+                    .migration_warnings()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
             });
         }
         sessions.sort_by_key(|s| s.session.0);

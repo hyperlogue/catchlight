@@ -2057,6 +2057,11 @@ export type SessionInfo = {
    * Set on a read-only session showing a saved version.
    */
   viewing?: VersionViewing | null,
+  /**
+   * What reading an older file changed to open it, as the open reply
+   * said, so a client attaching later can tell the user too.
+   */
+  warnings?: Array<string>,
 };
 
 export type StatusInfo = {

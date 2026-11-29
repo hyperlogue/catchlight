@@ -18,6 +18,15 @@ import { createRoot } from "react-dom/client";
 
 import { CatchlightEditor } from "./CatchlightEditor.js";
 
+/** What the editor answers for a format-5 file with 100 spines: one line per kind of change. */
+const HUNDRED_SPINES = [
+  'Removed 100 spines, "Strand 0" (spine-0), "Strand 1" (spine-1), "Strand 2" (spine-2) and 97 more: this version of Catchlight has no spine nodes.',
+  'The art beneath 100 spines, "Strand 0" (spine-0), "Strand 1" (spine-1), "Strand 2" (spine-2) and 97 more, no longer bends. The 100 nodes directly beneath them moved up, each to its nearest ancestor that remains.',
+  'Dropped 100 bindings on 100 spines, "Strand 0" (spine-0), "Strand 1" (spine-1), "Strand 2" (spine-2) and 97 more; their params stay in the model.',
+  '"Bead 0" (bead-0), "Bead 1" (bead-1), "Bead 2" (bead-2) and 97 more could not keep their exact placement, because a removed spine\'s rotation and uneven scale combine into a skew; they were placed as close as possible.',
+  '100 spines, "Strand 0" (spine-0), "Strand 1" (spine-1), "Strand 2" (spine-2) and 97 more, were disabled, so their children are now disabled.',
+];
+
 describe("the assembled editor", () => {
   test("comes up empty and then shows the model the editor lists", async () => {
     const stop = stubObservers();
@@ -323,6 +332,82 @@ describe("the assembled editor", () => {
     await unmount();
     editor.close();
     download.restore();
+    stop();
+  });
+
+  test("a model with a hundred spines still opens with one short notice", async () => {
+    const stop = stubObservers();
+    const { editor, wasm } = await fakeStack();
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    await settle();
+
+    wasm.migrated.push(...HUNDRED_SPINES);
+    await run(() => button(view, "[data-catchlight-new]").click());
+    await settle();
+
+    expect(view.querySelectorAll("[data-catchlight-toast]")).toHaveLength(1);
+    expect(text(view, "[data-catchlight-notice]")).toBe(`${HUNDRED_SPINES[0]} (4 more in the Model tab.)`);
+
+    await unmount();
+    editor.close();
+    stop();
+  });
+
+  test("a model the launcher opened shows its notice once when the page attaches", async () => {
+    const stop = stubObservers();
+    const { editor, wasm } = await fakeStack();
+    wasm.migrated.push(...HUNDRED_SPINES);
+    wasm.handle(JSON.stringify({ id: 900, cmd: "session_create", name: "launched" }));
+    const other = await editor.newSession("other");
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    await settle();
+    await settle();
+
+    const current = () => view.querySelector("[data-catchlight-session][data-current]")?.getAttribute("data-session");
+    expect(current()).toBe("1");
+    expect(view.querySelectorAll("[data-catchlight-toast]")).toHaveLength(1);
+    expect(text(view, "[data-catchlight-notice]")).toBe(`${HUNDRED_SPINES[0]} (4 more in the Model tab.)`);
+    expect(editor.session(1)?.openWarnings).toEqual(HUNDRED_SPINES);
+
+    await run(() => button(view, `[data-catchlight-session][data-session="${other.id}"] > button`).click());
+    await settle();
+    expect(current()).toBe(String(other.id));
+    expect(view.querySelector("[data-catchlight-notice]")).toBeNull();
+    await run(() => button(view, '[data-catchlight-session][data-session="1"] > button').click());
+    await settle();
+    expect(current()).toBe("1");
+    expect(view.querySelector("[data-catchlight-notice]")).toBeNull();
+
+    await unmount();
+    editor.close();
+    stop();
+  });
+
+  test("a model the page opened itself shows its notice once, not again on return", async () => {
+    const stop = stubObservers();
+    const { editor, wasm } = await fakeStack();
+    const first = await editor.newSession("first");
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    await settle();
+
+    wasm.migrated.push(...HUNDRED_SPINES);
+    await run(() => button(view, "[data-catchlight-new]").click());
+    await settle();
+    await settle();
+    expect(view.querySelectorAll("[data-catchlight-toast]")).toHaveLength(1);
+    const opened = view.querySelector("[data-catchlight-session][data-current]")!.getAttribute("data-session");
+    expect(opened).not.toBe(String(first.id));
+
+    await run(() => button(view, `[data-catchlight-session][data-session="${first.id}"] > button`).click());
+    await settle();
+    expect(view.querySelector("[data-catchlight-notice]")).toBeNull();
+    await run(() => button(view, `[data-catchlight-session][data-session="${opened}"] > button`).click());
+    await settle();
+    expect(view.querySelector("[data-catchlight-session][data-current]")?.getAttribute("data-session")).toBe(opened);
+    expect(view.querySelector("[data-catchlight-notice]")).toBeNull();
+
+    await unmount();
+    editor.close();
     stop();
   });
 

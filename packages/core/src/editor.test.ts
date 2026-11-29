@@ -149,6 +149,19 @@ describe("opening models", () => {
     expect(current.openWarnings).toEqual([]);
   });
 
+  test("a session opened elsewhere carries what reading it changed into the list and the attach", async () => {
+    const { editor, wasm } = await inTab();
+    wasm.migrated.push("Removed spine \"Hair\" (hair).");
+    wasm.handle(JSON.stringify({ id: 900, cmd: "session_create", name: "launched" }));
+    await editor.newSession("current");
+
+    const [launched, current] = await editor.listSessions();
+    expect(launched!.warnings).toEqual(["Removed spine \"Hair\" (hair)."]);
+    expect(current!.warnings).toBeUndefined();
+    expect((await editor.attachSession(launched!)).openWarnings).toEqual(["Removed spine \"Hair\" (hair)."]);
+    expect((await editor.attachSession(current!)).openWarnings).toEqual([]);
+  });
+
   test("importing reads the manifest here and attaches every texture it names", async () => {
     const { editor, storage, wasm } = await inTab();
     const manifest = new TextEncoder().encode(

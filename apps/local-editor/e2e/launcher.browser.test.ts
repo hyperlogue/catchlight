@@ -111,3 +111,74 @@ test.skipIf(!browserExe || !existsSync(exe))(
   },
   120_000,
 );
+
+const format5 = join(root, "tests/models/legacy/format5_spines.clm");
+
+/** What opening `format5` warns, one per kind of change. */
+const FORMAT5_WARNINGS = [
+  'Removed 4 spines, "Body" (body), "Arm" (arm), "Tail" (tail) and 1 more: this version of Catchlight has no spine nodes.',
+  'The art beneath 3 spines, "Body" (body), "Arm" (arm) and "Head" (head), no longer bends. The 3 nodes directly beneath them moved up, each to its nearest ancestor that remains.',
+  'Dropped 1 binding on spine "Body" (body); its params stay in the model.',
+];
+
+test.skipIf(!browserExe || !existsSync(exe))(
+  "a format-5 model the launcher opened shows its warnings once in the tab",
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "catchlight-launcher-format5-"));
+    const connection = join(dir, "connection.json");
+    const env = {
+      ...process.env,
+      CATCHLIGHT_EDITOR_CONNECTION: connection,
+      XDG_RUNTIME_DIR: dir,
+      XDG_CACHE_HOME: join(dir, "cache"),
+      CATCHLIGHT_KEEP: join(dir, "kept"),
+    };
+    const server = Bun.spawn([exe, "--no-open", "--port", "0", format5], { env, stderr: "pipe" });
+    const browser = await chromium.launch({
+      executablePath: browserExe!,
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+    });
+    try {
+      const deadline = Date.now() + 30_000;
+      while (!existsSync(connection)) {
+        if (Date.now() > deadline) throw new Error("the launcher never wrote its connection file");
+        await Bun.sleep(50);
+      }
+      const { url, token } = JSON.parse(await readFile(connection, "utf8")) as { url: string; token: string };
+      const launch = await fetch(`${url}/launch`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+      const { code } = (await launch.json()) as { code: string };
+      const page = await browser.newPage();
+      page.setDefaultTimeout(60_000);
+      await page.goto(`${url}/#code=${code}`);
+
+      await page.locator("[data-catchlight-session][data-current]").filter({ hasText: "format5_spines" }).waitFor();
+      const notice = page.locator("[data-catchlight-notice]");
+      await notice.waitFor();
+      expect(await page.locator("[data-catchlight-toast]").count()).toBe(1);
+      expect((await notice.textContent())?.trim()).toBe(`${FORMAT5_WARNINGS[0]} (2 more in the Model tab.)`);
+      for (const node of ["torso", "hand", "face"]) {
+        await page.locator(`[data-catchlight-node][data-node="${node}"]`).first().waitFor();
+      }
+      expect(await page.locator('[data-catchlight-node][data-node="body"]').count()).toBe(0);
+
+      await page.getByRole("button", { name: "Arrange", exact: true }).click();
+      await page.locator('[data-catchlight-panel="right"] [data-catchlight-panel-tabs] > button', { hasText: "Model" }).click();
+      const rows = page.locator('[data-catchlight-panel="right"] [data-catchlight-warning]');
+      await rows.first().waitFor();
+      expect(await rows.evaluateAll((all) => all.map((row) => row.textContent?.trim()))).toEqual(FORMAT5_WARNINGS);
+
+      // A reload is a new page: it tells the user once more, then no more.
+      await page.reload();
+      await notice.waitFor();
+      expect(await page.locator("[data-catchlight-toast]").count()).toBe(1);
+    } finally {
+      await browser.close();
+      server.kill("SIGINT");
+      await server.exited;
+    }
+    const said = await new Response(server.stderr).text();
+    expect(said.split("\n").filter((line) => line.startsWith("warning: ")).map((line) => line.slice(9))).toEqual(FORMAT5_WARNINGS);
+  },
+  120_000,
+);

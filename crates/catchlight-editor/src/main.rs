@@ -29,7 +29,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use catchlight_editor_cli::Discovery;
-use catchlight_editor_protocol::{Command, Reply, Request};
+use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody};
 use catchlight_editor_server::connection::{
     Connection, ConnectionFile, default_connection_path, read_connection,
 };
@@ -233,7 +233,18 @@ fn serve(options: Serve) -> Result<ExitCode> {
             },
         }) {
             Reply::Err { message, .. } => bail!("could not open {model}: {message}"),
-            _ => eprintln!("{NAME}: opened {model}"),
+            reply => {
+                eprintln!("{NAME}: opened {model}");
+                if let Reply::Ok {
+                    body: ResponseBody::Session { warnings, .. },
+                    ..
+                } = reply
+                {
+                    for warning in warnings {
+                        eprintln!("warning: {warning}");
+                    }
+                }
+            }
         }
     }
 

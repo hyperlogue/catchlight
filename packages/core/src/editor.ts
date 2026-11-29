@@ -152,7 +152,9 @@ export class Editor {
   }
 
   async attachSession(info: SessionInfo): Promise<Session> {
-    return this.#sessions.get(info.session) ?? this.#adoptId(info.session, info.rev);
+    const session = await (this.#sessions.get(info.session) ?? this.#adoptId(info.session, info.rev));
+    if (info.warnings?.length) session.openWarnings = info.warnings;
+    return session;
   }
 
   session(id: SessionId): Session | undefined {

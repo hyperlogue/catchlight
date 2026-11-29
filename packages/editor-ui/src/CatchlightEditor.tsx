@@ -129,12 +129,26 @@ function Shell({
   const [problem, setProblem] = useState<string>();
   const [notice, setNotice] = useState<string>();
   /** What opening an older file changed; stays until dismissed. */
-  const [migration, setMigration] = useState<string>();
+  const [migration, setMigration] = useState<{ session: number; text: string }>();
   const [closing, setClosing] = useState<number>();
   const [confirmClose, setConfirmClose] = useState<SessionInfo>();
   const [reviewAsked, setReviewAsked] = useState(0);
   const askReview = useCallback(() => setReviewAsked((n) => n + 1), []);
   const dismissed = useRef(new Set<number>());
+  /** Sessions whose migration notice this page has already shown. */
+  const warned = useRef(new Set<number>());
+  /**
+   * The first time this page shows `next`, tells what opening it changed. A
+   * notice already up for `next` stays, since the page's own open and the
+   * attach that follows a close can both arrive for one session.
+   */
+  const showMigration = useCallback((next: Session) => {
+    const text = warned.current.has(next.id) ? undefined : migrated(next.openWarnings);
+    if (text) warned.current.add(next.id);
+    setMigration((shown) =>
+      text ? { session: next.id, text } : shown?.session === next.id ? shown : undefined,
+    );
+  }, []);
   const request = useRef(0);
   const failed = useCallback(
     (cause: unknown) =>
@@ -145,9 +159,9 @@ function Shell({
     ++request.current;
     setProblem(undefined);
     setNotice(undefined);
-    setMigration(migrated(next.openWarnings));
+    showMigration(next);
     setSession(next);
-  }, []);
+  }, [showMigration]);
   const choose = useCallback(
     (info: SessionInfo) => {
       const generation = ++request.current;
@@ -209,12 +223,14 @@ function Shell({
     let live = true;
     const generation = request.current;
     void editor.attachSession(first).then((next) => {
-      if (live && generation === request.current) setSession(next);
+      if (!live || generation !== request.current) return;
+      showMigration(next);
+      setSession(next);
     }, failed);
     return () => {
       live = false;
     };
-  }, [session, sessions, editor, failed]);
+  }, [session, sessions, editor, failed, showMigration]);
   const versions = useVersions(session, failed, reviewer);
   const view = useVersionView(session, versions, failed);
   const shown = view.viewing?.session ?? session;
@@ -285,7 +301,7 @@ function Shell({
                 ? { "data-catchlight-problem": "" }
                 : { "data-catchlight-notice": "" })}
             >
-              {problem ?? notice ?? migration}
+              {problem ?? notice ?? migration?.text}
             </span>
             <IconButton
               icon="close"

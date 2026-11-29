@@ -2,12 +2,15 @@ import { fileURLToPath } from "node:url";
 import type { Page } from "playwright-core";
 
 export const LAN_MODEL = fileURLToPath(new URL("../../../tests/models/lan.clm", import.meta.url));
+export const FORMAT5_MODEL = fileURLToPath(
+  new URL("../../../tests/models/legacy/format5_spines.clm", import.meta.url),
+);
 
 export function modelPath(): string {
   return process.env.OPEN_FILE ?? LAN_MODEL;
 }
 
-export async function openModel(page: Page): Promise<void> {
+export async function openModel(page: Page, path = modelPath()): Promise<void> {
   const previous = await page.evaluate(() => document.querySelector(
     "[data-catchlight-session][data-current]",
   )?.getAttribute("data-session") ?? null);
@@ -20,7 +23,7 @@ export async function openModel(page: Page): Promise<void> {
     if (await discard.isVisible()) await discard.click();
     await page.locator(`[data-catchlight-session][data-session="${previous}"]`).waitFor({ state: "hidden" });
   }
-  await page.locator("input[data-catchlight-file-open]").setInputFiles(modelPath());
+  await page.locator("input[data-catchlight-file-open]").setInputFiles(path);
   await page.waitForFunction((before) => {
     const current = document.querySelector("[data-catchlight-session][data-current]")?.getAttribute("data-session");
     return current != null && current !== before;
