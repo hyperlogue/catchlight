@@ -118,6 +118,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      # Only the migrated-open tests read an LFS fixture.
+      - run: git lfs pull --include tests/models/legacy/format5_spines.clm
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - uses: Swatinem/rust-cache@v2
       # The HTTP door, connection file and cli transport differ per OS.
