@@ -1,6 +1,8 @@
 //! The official `catchlight.humanoid` extension: the standard humanoid
 //! controls, and the mappings that link each one to a model's param, so one
 //! source of face and body tracking can pose any model that maps them.
+//! [`BodyRegions`] finds where the head, upper body and full body lie, for
+//! a camera to frame them.
 //!
 //! ```no_run
 //! # use catchlight_core::{Model, Puppet};
@@ -18,9 +20,11 @@
 mod arkit;
 pub mod authoring;
 mod controls;
+mod regions;
 
 pub use arkit::{ARKIT_BLEND_SHAPES, controls_from_arkit};
 pub use controls::{CONTROLS, Control, ControlValues, clamp_control, control};
+pub use regions::{BodyRegion, BodyRegions};
 
 use std::collections::BTreeMap;
 
