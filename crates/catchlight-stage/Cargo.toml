@@ -32,6 +32,11 @@ async-channel = "2"
 # frames are converted here.
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-native"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# nokhwa's own macOS backend for listing a camera's formats without setting
+# one, which can abort the process.
+nokhwa-bindings-macos = "0.2.4"
+
 [dev-dependencies]
 serde_json.workspace = true
 
