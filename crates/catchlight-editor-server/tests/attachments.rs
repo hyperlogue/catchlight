@@ -543,6 +543,124 @@ fn a_manifest_reference_with_no_attachment_is_refused_naming_it() {
     }
 }
 
+fn ellipse([cx, cy, rx, ry]: [f32; 4]) -> impl Fn(f32, f32) -> bool {
+    move |x, y| ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.0
+}
+
+fn see_through_export() -> Vec<(&'static str, Vec<u8>)> {
+    let both = |[cx, cy, rx, ry]: [f32; 4]| {
+        let (a, b) = (ellipse([cx, cy, rx, ry]), ellipse([300.0 - cx, cy, rx, ry]));
+        move |x, y| a(x, y) || b(x, y)
+    };
+    let (white, iris) = (
+        both([95.0, 108.0, 28.0, 12.0]),
+        both([95.0, 108.0, 10.0, 11.0]),
+    );
+    let (outer, inner) = (
+        both([95.0, 108.0, 29.0, 14.0]),
+        both([95.0, 110.0, 27.0, 12.0]),
+    );
+    type Shape = Box<dyn Fn(f32, f32) -> bool>;
+    let parts: [(&str, &str, [u8; 3], Shape); 5] = [
+        (
+            "face",
+            "texture:face",
+            [250, 226, 214],
+            Box::new(ellipse([150.0, 130.0, 130.0, 115.0])),
+        ),
+        (
+            "eyewhite",
+            "texture:eyewhite",
+            [246, 244, 242],
+            Box::new(white),
+        ),
+        ("irides", "texture:irides", [40, 95, 195], Box::new(iris)),
+        (
+            "eyelash",
+            "texture:eyelash",
+            [70, 30, 30],
+            Box::new(move |x, y| y < 108.0 && outer(x, y) && !inner(x, y)),
+        ),
+        (
+            "mouth",
+            "texture:mouth",
+            [70, 30, 30],
+            Box::new(ellipse([150.0, 175.0, 22.0, 2.0])),
+        ),
+    ];
+    let mut listed = Vec::new();
+    let mut attachments = Vec::new();
+    for (index, (name, attachment, [r, g, b], covers)) in parts.into_iter().enumerate() {
+        let image = image::RgbaImage::from_fn(300, 260, |x, y| {
+            let alpha = if covers(x as f32, y as f32) { 255 } else { 0 };
+            image::Rgba([r, g, b, alpha])
+        });
+        let mut png = io::Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let depth = 1.0 - index as f32 / 10.0;
+        listed.push(format!(
+            r#""{name}": {{"xyxy": [0, 0, 300, 260], "depth_median": {depth}}}"#
+        ));
+        attachments.push((attachment, png.into_inner()));
+    }
+    let parts = listed.join(", ");
+    let info = format!(r#"{{"parts": {{{parts}}}, "frame_size": [260, 300]}}"#);
+    attachments.push(("info", info.into_bytes()));
+    attachments
+}
+
+fn rig(attachments: Vec<(&str, Vec<u8>)>) -> (Editor, Reply) {
+    let ed = editor();
+    let command = Command::SessionNew {
+        name: Some("akari".to_string()),
+        source: Some(SessionSource::SeeThrough {}),
+    };
+    let (reply, _) = send(&ed, 1, command, with(attachments));
+    (ed, reply)
+}
+
+#[test]
+fn a_see_through_export_becomes_a_rigged_model() {
+    let (ed, reply) = rig(see_through_export());
+    let s = session_of(reply);
+
+    ed.with_model(s, |model| {
+        for name in ["head_yaw", "eye_left_open", "eye_right_open"] {
+            assert!(
+                model.param_ids().iter().any(|id| id.as_str() == name),
+                "{name}"
+            );
+        }
+    })
+    .unwrap();
+    assert_clean_and_unundoable(&ed, 2, s);
+}
+
+#[test]
+fn a_see_through_export_is_refused_naming_what_is_wrong() {
+    let mut unused = see_through_export();
+    unused.push(("psd", Vec::new()));
+    let mut missing = see_through_export();
+    missing.remove(0);
+    let mut art = see_through_export();
+    art.push(("mouth_sheet", b"not a picture".to_vec()));
+    for (attachments, wanted) in [
+        (Vec::new(), "missing attachment psd"),
+        (vec![("psd", b"not a psd".to_vec())], "PSD"),
+        (unused, "does not use attachment psd"),
+        (missing, "face"),
+        (art, "mouth sheet"),
+    ] {
+        match rig(attachments).1 {
+            Reply::Err { code, message, .. } => {
+                assert_eq!(code, ErrorCode::BadRequest);
+                assert!(message.contains(wanted), "{message:?}");
+            }
+            other => panic!("expected Err, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn a_preview_answers_with_the_png_it_rendered() {
     let ed = editor();

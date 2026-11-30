@@ -450,6 +450,9 @@ pub enum SessionSource {
         textures: Vec<ImportTexture>,
     },
     Manifest {},
+    /// Rigs the layers See-through split a drawing into: `psd`, or `info` with
+    /// each layer as `texture:<name>`. The other pictures are optional.
+    SeeThrough {},
 }
 
 /// The param, or the pair of params, a binding is keyed by. With `param_y`

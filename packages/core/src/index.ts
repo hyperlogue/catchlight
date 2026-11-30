@@ -2,7 +2,7 @@
 
 export * from "./protocol.gen.js";
 
-export { Editor, fileKey } from "./editor.js";
+export { Editor, fileKey, opensModel } from "./editor.js";
 export type { ExportedModel } from "./editor.js";
 export { Session } from "./session.js";
 export { startLipSync } from "./lipsync.js";

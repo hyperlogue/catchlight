@@ -2385,6 +2385,12 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.OPTIONAL, "model"),
             Attachment(AttachmentKind.OPTIONAL, "structure"),
             Attachment(AttachmentKind.OPTIONAL, "manifest"),
+            Attachment(AttachmentKind.OPTIONAL, "psd"),
+            Attachment(AttachmentKind.OPTIONAL, "info"),
+            Attachment(AttachmentKind.OPTIONAL, "drawing"),
+            Attachment(AttachmentKind.OPTIONAL, "head"),
+            Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
+            Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
             Attachment(AttachmentKind.FAMILY, "texture"),
         ),
         False,
@@ -3410,17 +3416,33 @@ class SessionSourceManifest:
         return _wire_fields(self)
 
 
+@dataclass(frozen=True, kw_only=True)
+class SessionSourceSeeThrough:
+    """Rigs the layers See-through split a drawing into: `psd`, or `info` with
+    each layer as `texture:<name>`. The other pictures are optional.
+    """
+
+    TAG_FIELD: ClassVar[str] = "format"
+    TAG: ClassVar[str] = "see_through"
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
 # Exactly one source and its declared attachments initialize a new session.
 SessionSource = (
     SessionSourceClm
     | SessionSourceJson
     | SessionSourceManifest
+    | SessionSourceSeeThrough
 )
 
 SESSION_SOURCE_VARIANTS: dict[str, type[SessionSource]] = {
     "clm": SessionSourceClm,
     "json": SessionSourceJson,
     "manifest": SessionSourceManifest,
+    "see_through": SessionSourceSeeThrough,
 }
 
 
@@ -5678,6 +5700,7 @@ __all__ = [
     "SessionSourceClm",
     "SessionSourceJson",
     "SessionSourceManifest",
+    "SessionSourceSeeThrough",
     "SessionSource",
     "SESSION_SOURCE_VARIANTS",
     "parse_session_source",

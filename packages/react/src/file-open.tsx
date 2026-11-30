@@ -1,4 +1,7 @@
-/** Opens a picked file as a model. The input is reset so picking the same file again fires again. */
+/**
+ * Opens a picked model, or rigs a picked See-through PSD or its layer files.
+ * The input is reset so picking the same file again fires again.
+ */
 
 import type { Session } from "@catchlight/core";
 import type { ChangeEvent, ComponentProps } from "react";
@@ -16,13 +19,12 @@ export function FileOpenRoot({ onOpened, onError, ...rest }: FileOpenRootProps) 
   const editor = useEditor();
 
   const handleChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    const file = event.currentTarget.files?.[0];
+    const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = "";
-    if (!file) return;
+    if (files.length === 0) return;
     void (async () => {
       try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        onOpened?.(await editor.openFile(bytes, file.name));
+        onOpened?.(await editor.openFiles(files));
       } catch (cause) {
         if (onError) onError(cause);
         else console.warn("catchlight: opening the file failed", cause);
@@ -33,7 +35,8 @@ export function FileOpenRoot({ onOpened, onError, ...rest }: FileOpenRootProps) 
   return (
     <input
       type="file"
-      accept=".clm"
+      accept=".clm,.psd,.json,.png"
+      multiple
       data-catchlight-file-open=""
       onChange={handleChange}
       {...rest}

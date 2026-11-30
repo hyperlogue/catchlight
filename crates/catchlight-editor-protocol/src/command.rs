@@ -91,6 +91,12 @@ pub enum Command {
             Optional("model"),
             Optional("structure"),
             Optional("manifest"),
+            Optional("psd"),
+            Optional("info"),
+            Optional("drawing"),
+            Optional("head"),
+            Optional("mouth_sheet"),
+            Optional("closed_eyes"),
             Family("texture"),
         )
     )]

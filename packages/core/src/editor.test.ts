@@ -138,6 +138,34 @@ describe("opening models", () => {
     expect(await storage.list()).toEqual([]);
   });
 
+  test("a see-through export sends only the files it uses", async () => {
+    const { editor, wasm } = await inTab();
+    const file = (name: string) => new File([name], name);
+
+    await editor.openFiles([file("notes.png"), file("head.png"), file("Akari.psd")]);
+
+    expect(wasm.requests).toMatchObject([
+      { cmd: "session_create", name: "Akari.clm", source: { format: "see_through" } },
+    ]);
+    const encoded = (text: string) => new TextEncoder().encode(text);
+    expect(wasm.attached[0]).toEqual({ psd: encoded("Akari.psd"), head: encoded("head.png") });
+  });
+
+  test("a model among the files opens as itself", async () => {
+    const { editor, wasm } = await inTab();
+
+    await editor.openFiles([new File(["art"], "art.png"), new File(["a model"], "akari.clm")]);
+
+    expect(wasm.requests[0]).toMatchObject({ name: "akari.clm", source: { format: "clm" } });
+  });
+
+  test("files with no see-through export are refused", async () => {
+    const { editor, wasm } = await inTab();
+
+    await expect(editor.openFiles([new File(["art"], "art.png")])).rejects.toThrow("colour PSD");
+    expect(wasm.requests).toEqual([]);
+  });
+
   test("a file in an older format opens with what reading it changed", async () => {
     const { editor, wasm } = await inTab();
     wasm.migrated.push("Removed spine \"Hair\" (hair).");

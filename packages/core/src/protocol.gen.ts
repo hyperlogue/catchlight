@@ -1198,6 +1198,9 @@ export type SessionSource =
   }
   | {
     "format": "manifest",
+  }
+  | {
+    "format": "see_through",
   };
 
 export type ModelFormat = "clm";
@@ -2527,6 +2530,12 @@ export const COMMAND_BYTES: Record<
       { kind: "optional", name: "model" },
       { kind: "optional", name: "structure" },
       { kind: "optional", name: "manifest" },
+      { kind: "optional", name: "psd" },
+      { kind: "optional", name: "info" },
+      { kind: "optional", name: "drawing" },
+      { kind: "optional", name: "head" },
+      { kind: "optional", name: "mouth_sheet" },
+      { kind: "optional", name: "closed_eyes" },
       { kind: "family", name: "texture" },
     ],
     payload: false,

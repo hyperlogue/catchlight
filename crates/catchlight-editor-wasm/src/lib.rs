@@ -47,6 +47,19 @@ pub fn manifest_requirements_js(json: &str) -> Result<Vec<String>, JsValue> {
     manifest_requirements(json).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+/// The attachments a picked or dropped See-through export sends, flattened to
+/// the name of each attachment and then of the file it takes.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen(js_name = seeThroughAttachments)]
+pub fn see_through_attachments_js(names: Vec<String>) -> Result<Vec<String>, JsValue> {
+    let found = catchlight_rig::see_through::attachments(&names)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(found
+        .into_iter()
+        .flat_map(|(attachment, index)| [attachment, names[index].clone()])
+        .collect())
+}
+
 /// Where a `save` or `export_manifest` leaves its bytes until TypeScript
 /// drains them. Outward only: reading a key is a plain `NotFound`.
 #[derive(Debug, Default)]

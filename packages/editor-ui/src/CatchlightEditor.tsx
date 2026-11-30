@@ -1,4 +1,5 @@
 /** A close moves the screen to a live session before an effect frees the old replica. */
+import { opensModel } from "@catchlight/core";
 import type { Editor, ParamId, Session, SessionInfo } from "@catchlight/core";
 import {
   AnimationsPanel,
@@ -1169,15 +1170,9 @@ function Workspace({
             e.preventDefault();
             setDragOver(false);
             const files = Array.from(e.dataTransfer.files);
-            const model = files.find((f) => /\.clm$/i.test(f.name));
             editing.guard(() => {
-              if (model)
-                void model
-                  .arrayBuffer()
-                  .then((bytes) =>
-                    editor.openFile(new Uint8Array(bytes), model.name),
-                  )
-                  .then(onOpened, onError);
+              if (opensModel(files))
+                void editor.openFiles(files).then(onOpened, onError);
               else if (session) void actions.importImages(files);
               else
                 onError(
@@ -1338,14 +1333,16 @@ function Workspace({
                   <Icon name="arrow" width="14" height="14" />
                 </button>
               )}
-              <small>Or drop a .clm file anywhere on the canvas</small>
+              <small>
+                Or drop a .clm file or a See-through PSD anywhere on the canvas
+              </small>
             </div>
           )}
           {dragOver && (
             <div data-catchlight-drop-hint="">
               <Icon name="upload" width="30" height="30" />
               <strong>Drop to bring it in</strong>
-              <span>Model files or PNG / TGA artwork</span>
+              <span>Model files, See-through layers or PNG / TGA artwork</span>
             </div>
           )}
           {session && (

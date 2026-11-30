@@ -101,6 +101,33 @@ export class Editor {
     ));
   }
 
+  /** Opens a picked or dropped `.clm`, or rigs a See-through export. */
+  async openFiles(files: readonly File[]): Promise<Session> {
+    const model = files.find((file) => /\.clm$/i.test(file.name));
+    if (model) return this.openFile(await bytesOf(model), model.name);
+    const named = new Map(files.map((file) => [file.webkitRelativePath || file.name, file]));
+    let found: string[];
+    try {
+      found = this.#wasm.seeThroughAttachments([...named.keys()]);
+    } catch (cause) {
+      throw asProtocolError(cause, "bad_request");
+    }
+    const attachments: Attachment[] = [];
+    let title = "see-through";
+    for (let i = 0; i + 1 < found.length; i += 2) {
+      const [attachment, name] = [found[i]!, found[i + 1]!];
+      attachments.push([attachment, await bytesOf(named.get(name)!)]);
+      if (attachment === "psd") title = name.replace(/\.psd$/i, "");
+      if (attachment === "info") {
+        title = name.split("/").slice(0, -1).filter((part) => part !== "optimized").pop() ?? title;
+      }
+    }
+    return this.#adopt(await this.#backend.sendWith(
+      { cmd: "session_create", name: fileKey(`${title}.clm`), source: { format: "see_through" } },
+      attachments,
+    ));
+  }
+
   /**
    * References resolve against the manifest's own key and attach under the
    * name the manifest spells them with.
@@ -270,6 +297,15 @@ export class Editor {
  * Keeps only the last path segment, so a save never writes back into a tree
  * the user did not name, and maps characters outside the key charset to `_`.
  */
+/** Whether {@link Editor.openFiles} takes these files, rather than loose artwork. */
+export function opensModel(files: readonly File[]): boolean {
+  return files.some((file) => /\.(clm|psd)$/i.test(file.name) || file.name === "info.json");
+}
+
+async function bytesOf(file: File): Promise<Uint8Array> {
+  return new Uint8Array(await file.arrayBuffer());
+}
+
 export function fileKey(name: string): string {
   const last = name.split(/[\\/]/).pop() ?? "";
   const safe = last.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[.-]+/, "");

@@ -1635,6 +1635,11 @@ export function fakeWasm(): FakeModule {
           t.path === undefined ? [] : [t.path],
         );
       },
+      seeThroughAttachments: (names: string[]): string[] => {
+        const psd = names.find((name) => name.endsWith(".psd"));
+        if (psd === undefined) throw new Error("expected a colour PSD");
+        return ["psd", psd, ...(names.includes("head.png") ? ["head", "head.png"] : [])];
+      },
       Gpu: {
         acquire: (canvas: HTMLCanvasElement) => {
           const failure = made.failNextAcquire;

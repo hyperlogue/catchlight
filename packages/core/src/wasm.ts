@@ -229,6 +229,8 @@ export interface WasmModule {
   CatchlightEditor: new () => WasmEditor;
   /** A pure function of the JSON; needs no session. */
   manifestRequirements(json: string): string[];
+  /** Alternates each attachment name with the file it takes. */
+  seeThroughAttachments(names: string[]): string[];
   Gpu: { acquire(canvas: HTMLCanvasElement): Promise<WasmGpu> };
   Replica: new () => WasmReplica;
   Viewport: new (

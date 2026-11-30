@@ -14,6 +14,7 @@ use catchlight_core::id::Name;
 use catchlight_core::{LoadBudget, Model, ModelError};
 use catchlight_editor_core::{Manifest, ModelManifestExt as _, TextureData};
 use catchlight_editor_protocol::*;
+use catchlight_rig::{Export, ExpressionArt, SeeThrough};
 
 use crate::editor::lock;
 use crate::ops::{clm_file_from_json, encoding_from_path, fragment_under};
@@ -135,6 +136,7 @@ impl Editor {
                 let name = (!manifest.name.is_empty()).then_some(manifest.name);
                 (model, name)
             }
+            Some(SessionSource::SeeThrough {}) => (rig_see_through(attachments)?, None),
         };
         self.publish_session(model, name.or(derived_name), None, None)
     }
@@ -482,11 +484,17 @@ fn check_source_attachments(
     source: Option<&SessionSource>,
     attachments: &Attachments,
 ) -> Result<(), EditorError> {
-    let (required, textures) = match source {
-        None => (None, false),
-        Some(SessionSource::Clm {}) => (Some("model"), false),
-        Some(SessionSource::Json { .. }) => (Some("structure"), true),
-        Some(SessionSource::Manifest {}) => (Some("manifest"), true),
+    let layered = attachments.0.contains_key("info");
+    let (required, optional, textures): (_, &[&str], _) = match source {
+        None => (None, &[], false),
+        Some(SessionSource::Clm {}) => (Some("model"), &[], false),
+        Some(SessionSource::Json { .. }) => (Some("structure"), &[], true),
+        Some(SessionSource::Manifest {}) => (Some("manifest"), &[], true),
+        Some(SessionSource::SeeThrough {}) => (
+            Some(if layered { "info" } else { "psd" }),
+            &["drawing", "head", "mouth_sheet", "closed_eyes"],
+            layered,
+        ),
     };
     if let Some(required) = required
         && !attachments.0.contains_key(required)
@@ -496,13 +504,38 @@ fn check_source_attachments(
         )));
     }
     for name in attachments.names() {
-        if Some(name) != required && !(textures && name.starts_with("texture:")) {
+        if Some(name) != required
+            && !optional.contains(&name)
+            && !(textures && name.starts_with("texture:"))
+        {
             return Err(EditorError::BadRequest(format!(
                 "this session source does not use attachment {name}"
             )));
         }
     }
     Ok(())
+}
+
+fn rig_see_through(attachments: &mut Attachments) -> Result<Model, EditorError> {
+    let export = match attachments.take("info") {
+        Some(info) => Export::Optimized {
+            info,
+            images: attachments.take_family("texture").into_iter().collect(),
+        },
+        None => Export::Psd(required_attachment(attachments, "psd")?),
+    };
+    let source = SeeThrough {
+        export,
+        drawing: attachments.take("drawing"),
+        head: attachments.take("head"),
+    };
+    let art = ExpressionArt {
+        mouth_sheet: attachments.take("mouth_sheet"),
+        closed_eyes: attachments.take("closed_eyes"),
+        editor: None,
+    };
+    catchlight_rig::build_model(&source, &art)
+        .map_err(|error| EditorError::BadRequest(error.to_string()))
 }
 
 /// A session installs addons and checks its model, which merge and check the
