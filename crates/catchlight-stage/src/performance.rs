@@ -108,7 +108,7 @@ impl Performance {
         if framed != self.shot.framed(&self.subjects) || (shot.follow && !self.shot.follow) {
             self.followed = rest_centre(&self.subjects, shot);
         }
-        self.shot = *shot;
+        self.shot = shot.clone();
         self.framing = self.shot_framing();
     }
 

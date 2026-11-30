@@ -111,7 +111,7 @@ fn a_head_shot_follows_her_head_as_she_turns_it_and_keeps_its_size() {
         puppet.tick(&model, 10.0);
     }
     let geometry = EvaluatedGeometry::new(&model, &puppet).unwrap();
-    let head = Subjects::measure_one(&model, &geometry, Subject::Head)
+    let head = Subjects::measure_one(&model, &geometry, &Subject::Head)
         .unwrap()
         .unwrap();
     let head = (head.min + head.max) / 2.0;
@@ -122,6 +122,33 @@ fn a_head_shot_follows_her_head_as_she_turns_it_and_keeps_its_size() {
         reached.center
     );
     assert!(head.distance((at_rest.min + at_rest.max) / 2.0) > 4.0 * pixel);
+}
+
+#[test]
+fn only_an_authors_own_zones_are_offered_and_one_is_framed_and_followed() {
+    let gpu = gpu();
+    let mut model = lan();
+    let humanoid = model.extension_or_default::<Humanoid>().unwrap();
+    let face = || [NodeId::new("mg-face").unwrap()];
+    humanoid.set_zone("mystudio.face", face());
+    humanoid.set_zone("face", face());
+    let mut performance = Performance::new(model, &gpu.device, &gpu.queue, 256, 256).unwrap();
+    let custom: Vec<_> = performance.subjects().custom.keys().cloned().collect();
+    assert_eq!(custom, ["mystudio.face".into()]);
+
+    let full = performance.framing();
+    performance.frame(&Shot::of(Subject::Custom("mystudio.face".into())));
+    performance.draw(0.0, &LiveInputs::default()).unwrap();
+    let rest = performance.framing();
+    assert!(rest.height < full.height / 2.0, "{rest:?} against {full:?}");
+    let mut turned = LiveInputs::default();
+    turned.controls.set("head_yaw", 1.0);
+    for _ in 0..120 {
+        performance.draw(1.0 / 60.0, &turned).unwrap();
+    }
+    let moved = performance.framing();
+    assert!(moved.center.distance(rest.center) > rest.height / 64.0);
+    assert_eq!(moved.height, rest.height);
 }
 
 #[test]

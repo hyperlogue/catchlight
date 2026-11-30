@@ -1,9 +1,12 @@
 //! The shot: the size of the frames the show hands to streaming software,
 //! and how its camera frames the puppet in them.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use catchlight_core::Model;
 use catchlight_core::geometry::{Bounds2, EvaluatedGeometry, GeometryError};
-use catchlight_extension_humanoid::{Body, Landmark, Zone};
+use catchlight_extension_humanoid::{Body, Humanoid, Landmark, Zone, is_custom_key};
 use catchlight_wgpu::Framing;
 use glam::Vec2;
 
@@ -41,7 +44,7 @@ pub const RESOLUTIONS: [Resolution; 4] = [
 const ZOOM_RANGE: (f32, f32) = (0.25, 8.0);
 
 /// What a shot frames, from the model's marked zones and landmarks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Subject {
     /// The marked head.
     Head,
@@ -51,29 +54,43 @@ pub enum Subject {
     WaistUp,
     /// The marked full body, or every part.
     FullBody,
+    /// A zone under the author's own key.
+    Custom(Arc<str>),
 }
 
 impl Subject {
-    pub const ALL: [Self; 4] = [Self::Head, Self::Bust, Self::WaistUp, Self::FullBody];
+    /// Every subject a model can have without an author's own zones.
+    pub const STANDARD: [Self; 4] = [Self::Head, Self::Bust, Self::WaistUp, Self::FullBody];
 }
 
 /// Where each subject lies in one pose; `None` for one the model does not
 /// mark enough to find.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Subjects {
     pub head: Option<Bounds2>,
     pub bust: Option<Bounds2>,
     pub waist_up: Option<Bounds2>,
     pub full_body: Option<Bounds2>,
+    /// The author's own zones that draw something, by key.
+    pub custom: BTreeMap<Arc<str>, Bounds2>,
 }
 
 impl Subjects {
     pub fn measure(model: &Model, geometry: &EvaluatedGeometry) -> Result<Self, GeometryError> {
+        let mut custom = BTreeMap::new();
+        if let Ok(humanoid) = model.extension::<Humanoid>() {
+            for (key, _) in humanoid.zones().filter(|(key, _)| is_custom_key(key)) {
+                if let Some(bounds) = Body::zone_named(model, geometry, key)? {
+                    custom.insert(key.into(), bounds);
+                }
+            }
+        }
         Ok(Self {
-            head: Self::measure_one(model, geometry, Subject::Head)?,
-            bust: Self::measure_one(model, geometry, Subject::Bust)?,
-            waist_up: Self::measure_one(model, geometry, Subject::WaistUp)?,
-            full_body: Self::measure_one(model, geometry, Subject::FullBody)?,
+            custom,
+            head: Self::measure_one(model, geometry, &Subject::Head)?,
+            bust: Self::measure_one(model, geometry, &Subject::Bust)?,
+            waist_up: Self::measure_one(model, geometry, &Subject::WaistUp)?,
+            full_body: Self::measure_one(model, geometry, &Subject::FullBody)?,
         })
     }
 
@@ -81,13 +98,14 @@ impl Subjects {
     pub fn measure_one(
         model: &Model,
         geometry: &EvaluatedGeometry,
-        subject: Subject,
+        subject: &Subject,
     ) -> Result<Option<Bounds2>, GeometryError> {
         match subject {
             Subject::Head => Body::zone(model, geometry, Zone::Head),
             Subject::Bust => Body::head_down_to(model, geometry, Landmark::Chest),
             Subject::WaistUp => Body::head_down_to(model, geometry, Landmark::Waist),
             Subject::FullBody => Body::zone(model, geometry, Zone::FullBody),
+            Subject::Custom(key) => Body::zone_named(model, geometry, key),
         }
     }
 
@@ -99,12 +117,13 @@ impl Subjects {
     }
 
     #[must_use]
-    pub const fn get(&self, subject: Subject) -> Option<Bounds2> {
+    pub fn get(&self, subject: &Subject) -> Option<Bounds2> {
         match subject {
             Subject::Head => self.head,
             Subject::Bust => self.bust,
             Subject::WaistUp => self.waist_up,
             Subject::FullBody => self.full_body,
+            Subject::Custom(key) => self.custom.get(key).copied(),
         }
     }
 }
@@ -115,7 +134,7 @@ pub const FOLLOW_TIME: f32 = 0.3;
 
 /// What the camera frames: a subject of the body, sized as it lies at rest,
 /// then the performer's own zoom and pan from there.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Shot {
     pub subject: Subject,
     /// How many times closer than the subject's own framing.
@@ -147,7 +166,7 @@ impl Shot {
 
     /// The same shot of `subject`, from its own framing.
     #[must_use]
-    pub const fn of_subject(self, subject: Subject) -> Self {
+    pub fn of_subject(&self, subject: Subject) -> Self {
         Self {
             follow: self.follow,
             ..Self::of(subject)
@@ -157,29 +176,29 @@ impl Shot {
     /// The subject the shot frames in `subjects`: its own, or the full body
     /// when the model gives no way to find it.
     #[must_use]
-    pub const fn framed(&self, subjects: &Subjects) -> Subject {
-        match subjects.get(self.subject) {
-            Some(_) => self.subject,
-            None => Subject::FullBody,
+    pub fn framed<'a>(&'a self, subjects: &Subjects) -> &'a Subject {
+        match subjects.get(&self.subject) {
+            Some(_) => &self.subject,
+            None => &Subject::FullBody,
         }
     }
 
     /// `factor` times closer, about the frame's centre.
     #[must_use]
-    pub fn zoomed(self, factor: f32) -> Self {
+    pub fn zoomed(&self, factor: f32) -> Self {
         Self {
             zoom: (self.zoom * factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1),
-            ..self
+            ..self.clone()
         }
     }
 
     /// Moves the puppet by `by`, in heights of the frame as it now shows,
     /// Y up.
     #[must_use]
-    pub fn panned(self, by: Vec2) -> Self {
+    pub fn panned(&self, by: Vec2) -> Self {
         Self {
             pan: self.pan + by / self.zoom,
-            ..self
+            ..self.clone()
         }
     }
 
@@ -233,12 +252,13 @@ pub fn approach(from: Vec2, to: Vec2, dt: f32) -> Vec2 {
 
 /// How much of the frame's height a subject leaves empty. A close-up of the
 /// head leaves room above the hair and below the chin.
-const fn margin(subject: Subject) -> f32 {
+const fn margin(subject: &Subject) -> f32 {
     match subject {
         Subject::Head => 0.25,
         Subject::Bust => 0.12,
         Subject::WaistUp => 0.08,
         Subject::FullBody => 0.05,
+        Subject::Custom(_) => 0.15,
     }
 }
 
@@ -266,6 +286,13 @@ mod tests {
                 min: Vec2::new(-2.0, 0.0),
                 max: Vec2::new(2.0, 10.0),
             }),
+            custom: BTreeMap::from([(
+                "mystudio.tail".into(),
+                Bounds2 {
+                    min: Vec2::new(2.0, 1.0),
+                    max: Vec2::new(4.0, 3.0),
+                },
+            )]),
         }
     }
 
@@ -286,6 +313,14 @@ mod tests {
             shot.framing(&subjects(), 1.0),
             Shot::of(Subject::FullBody).framing(&subjects(), 1.0)
         );
+    }
+
+    #[test]
+    fn a_custom_zone_is_framed_and_one_the_model_lacks_is_the_full_body() {
+        let tail = Shot::of(Subject::Custom("mystudio.tail".into()));
+        assert_eq!(tail.framing(&subjects(), 1.0).center, Vec2::new(3.0, 2.0));
+        let wings = Shot::of(Subject::Custom("mystudio.wings".into()));
+        assert_eq!(wings.framed(&subjects()), &Subject::FullBody);
     }
 
     #[test]
@@ -312,7 +347,7 @@ mod tests {
     #[test]
     fn a_shot_of_a_subject_the_model_lacks_follows_the_full_body() {
         let shot = Shot::of(Subject::Bust);
-        assert_eq!(shot.framed(&subjects()), Subject::FullBody);
+        assert_eq!(shot.framed(&subjects()), &Subject::FullBody);
         assert_eq!(
             shot.following(&subjects(), Vec2::new(1.0, 5.0), 1.0),
             Shot::of(Subject::FullBody).following(&subjects(), Vec2::new(1.0, 5.0), 1.0)

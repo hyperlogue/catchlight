@@ -204,7 +204,7 @@ impl Stage {
                     Ok(Command::Shot(shot)) => {
                         self.shot = shot;
                         if let Some((performance, _)) = &mut self.running {
-                            performance.frame(&shot);
+                            performance.frame(&self.shot);
                         }
                     }
                     Err(TryRecvError::Empty) => break,
@@ -280,7 +280,7 @@ impl Stage {
         match opened {
             Ok(mut performance) => {
                 performance.frame(&self.shot);
-                let subjects = *performance.subjects();
+                let subjects = performance.subjects().clone();
                 let (device, queue) = performance.gpu();
                 let preview = Preview::new(device, queue, 1, 1);
                 self.running = Some((performance, preview));

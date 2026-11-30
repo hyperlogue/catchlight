@@ -118,7 +118,7 @@ impl StageWindow {
             Report::Opened(path, subjects) => {
                 self.model = Some(path);
                 self.subjects = Some(subjects);
-                if !self.frames(self.shot.subject) {
+                if !self.frames(&self.shot.subject) {
                     self.set_shot(self.shot.of_subject(Subject::FullBody));
                 }
                 self.problem = None;
@@ -160,7 +160,7 @@ impl StageWindow {
 
 impl StageWindow {
     fn set_shot(&mut self, shot: Shot) {
-        self.shot = shot;
+        self.shot = shot.clone();
         self.show.set_shot(shot);
     }
 
@@ -170,10 +170,22 @@ impl StageWindow {
     }
 
     /// Whether the open model shows where `subject` lies. Before a model
-    /// opens, every subject is offered.
-    fn frames(&self, subject: Subject) -> bool {
+    /// opens, every standard subject is offered.
+    fn frames(&self, subject: &Subject) -> bool {
         self.subjects
+            .as_ref()
             .is_none_or(|subjects| subjects.get(subject).is_some())
+    }
+
+    /// The subjects to offer: the standard ones the model shows, then its
+    /// author's own zones.
+    fn offered(&self) -> Vec<Subject> {
+        let custom = self.subjects.iter().flat_map(|s| s.custom.keys());
+        Subject::STANDARD
+            .into_iter()
+            .filter(|subject| self.frames(subject))
+            .chain(custom.cloned().map(Subject::Custom))
+            .collect()
     }
 
     fn drag(&mut self, to: Point<Pixels>) {
@@ -185,12 +197,13 @@ impl StageWindow {
     }
 }
 
-const fn subject_name(subject: Subject) -> &'static str {
+fn subject_name(subject: &Subject) -> SharedString {
     match subject {
-        Subject::Head => "Head",
-        Subject::Bust => "Bust",
-        Subject::WaistUp => "Waist up",
-        Subject::FullBody => "Full body",
+        Subject::Head => "Head".into(),
+        Subject::Bust => "Bust".into(),
+        Subject::WaistUp => "Waist up".into(),
+        Subject::FullBody => "Full body".into(),
+        Subject::Custom(key) => key.clone().into(),
     }
 }
 
@@ -354,22 +367,17 @@ impl Render for StageWindow {
                             }))
                     }))
                     .child(Label::new("Camera"))
-                    .child(
-                        h_flex().gap_2().flex_wrap().children(
-                            Subject::ALL
-                                .into_iter()
-                                .filter(|r| self.frames(*r))
-                                .map(|subject| {
-                                    Button::new(subject_name(subject))
-                                        .label(subject_name(subject))
-                                        .selected(self.shot.subject == subject)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_shot(this.shot.of_subject(subject));
-                                            cx.notify();
-                                        }))
-                                }),
-                        ),
-                    )
+                    .child(h_flex().gap_2().flex_wrap().children(
+                        self.offered().into_iter().enumerate().map(|(i, subject)| {
+                            Button::new(("subject", i))
+                                .label(subject_name(&subject))
+                                .selected(self.shot.subject == subject)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_shot(this.shot.of_subject(subject.clone()));
+                                    cx.notify();
+                                }))
+                        }),
+                    ))
                     .child(
                         h_flex()
                             .gap_2()
@@ -389,7 +397,9 @@ impl Render for StageWindow {
                                 Button::new("reset-shot")
                                     .label("Reset")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_shot(this.shot.of_subject(this.shot.subject));
+                                        this.set_shot(
+                                            this.shot.of_subject(this.shot.subject.clone()),
+                                        );
                                         cx.notify();
                                     })),
                             ),
@@ -401,7 +411,7 @@ impl Render for StageWindow {
                             .on_click(cx.listener(|this, follow: &bool, _, cx| {
                                 this.set_shot(Shot {
                                     follow: *follow,
-                                    ..this.shot
+                                    ..this.shot.clone()
                                 });
                                 cx.notify();
                             })),
