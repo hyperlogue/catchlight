@@ -1,8 +1,6 @@
 #![doc = include_str!("../README.md")]
 
 pub mod clm;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod decompose;
 mod error;
 pub mod expressions;
 mod eyesheet;

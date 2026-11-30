@@ -3,23 +3,19 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use catchlight_editor_server::{FileStorage, ImageModel, Storage};
-use catchlight_rig::decompose::{Decompose, is_picture};
 use catchlight_rig::{ArtRequest, Character, Drawing, ExpressionArt, Options, SeeThrough};
 
 const USAGE: &str = "\
 usage: catchlight-editor rig <source> -o <model.clm> [options]
 
 Builds a rigged model from the layers See-through splits a character drawing
-into: its colour PSD, its layer directory, or, with --see-through, a picture.
-No editor needs to be running.
+into: its colour PSD or its layer directory. No editor needs to be running.
+
+To split a drawing, run See-through from its checkout, then rig its output:
+  python inference/scripts/inference_psd.py --srcp portrait.png --save_dir out
+  catchlight-editor rig out/portrait -o portrait.clm
 
   -o, --output <file>          the .clm to write
-  --see-through <dir>          a See-through checkout, which splits a picture
-  --see-through-python <path>  its Python interpreter (default python)
-  --see-through-args <args>    more arguments for its script, quoted as one
-  --quantized                  run its 4-bit script, for 8 GB GPUs
-  --layers <dir>               where to keep a picture's layers
-                               (default: the output's name with -layers)
   --without <step>             skip blush, hair-shadow, clothing-shadows or
                                hair-tuning; repeat it to skip more
   --gpt                        draw the mouth shapes and closed eyes with an
@@ -39,11 +35,6 @@ struct Gpt {
 struct Rig {
     source: PathBuf,
     output: PathBuf,
-    see_through: Option<PathBuf>,
-    python: Option<PathBuf>,
-    args: Vec<OsString>,
-    quantized: bool,
-    layers: Option<PathBuf>,
     options: Options,
     gpt: Option<Gpt>,
     mouth_sheet: Option<PathBuf>,
@@ -66,15 +57,6 @@ fn parse(args: &[OsString]) -> Result<Rig> {
         };
         match flag {
             "-o" | "--output" => output = Some(PathBuf::from(value()?)),
-            "--see-through" => rig.see_through = Some(value()?.into()),
-            "--see-through-python" => rig.python = Some(value()?.into()),
-            "--see-through-args" => {
-                let words = shlex::split(&text(value()?)?);
-                let words = words.ok_or_else(|| anyhow!("{flag}: unbalanced quotes"))?;
-                rig.args = words.into_iter().map(OsString::from).collect();
-            }
-            "--quantized" => rig.quantized = true,
-            "--layers" => rig.layers = Some(value()?.into()),
             "--without" => {
                 let step = text(value()?)?;
                 let on = match step.as_str() {
@@ -115,24 +97,6 @@ fn read(path: Option<&PathBuf>) -> Result<Option<Vec<u8>>> {
 }
 
 impl Rig {
-    fn layers(&self) -> Result<PathBuf> {
-        if !is_picture(&self.source) {
-            return Ok(self.source.clone());
-        }
-        let Some(checkout) = &self.see_through else {
-            bail!("a picture needs --see-through");
-        };
-        let layers = self.layers.clone();
-        let layers = layers.unwrap_or_else(|| self.beside("-layers"));
-        let decompose = Decompose {
-            checkout: checkout.clone(),
-            python: self.python.clone().unwrap_or_else(|| "python".into()),
-            quantized: self.quantized,
-            args: self.args.clone(),
-        };
-        Ok(decompose.run(&self.source, &layers)?)
-    }
-
     fn beside(&self, ending: &str) -> PathBuf {
         let mut name = self.output.file_stem().unwrap_or_default().to_owned();
         name.push(ending);
@@ -152,8 +116,8 @@ impl Rig {
             }
             None => None,
         };
-        let layers = self.layers()?;
-        let source = SeeThrough::read(&layers).with_context(|| layers.display().to_string())?;
+        let source =
+            SeeThrough::read(&self.source).with_context(|| self.source.display().to_string())?;
         let character = Character::new(&source, self.options)?;
         if let Some(parent) = self.output.parent() {
             std::fs::create_dir_all(parent)?;
@@ -226,18 +190,9 @@ mod tests {
     #[test]
     fn every_option_is_read() {
         let rig = parsed(&[
-            "girl.png",
+            "girl.psd",
             "-o",
             "out/girl.clm",
-            "--see-through",
-            "checkout",
-            "--see-through-python",
-            "venv/python",
-            "--see-through-args",
-            "--seed 4 --name 'a b'",
-            "--quantized",
-            "--layers",
-            "kept",
             "--without",
             "blush",
             "--without",
@@ -255,13 +210,8 @@ mod tests {
             "eyes.png",
         ]);
         let wanted = Rig {
-            source: "girl.png".into(),
+            source: "girl.psd".into(),
             output: "out/girl.clm".into(),
-            see_through: Some("checkout".into()),
-            python: Some("venv/python".into()),
-            args: ["--seed", "4", "--name", "a b"].map(OsString::from).into(),
-            quantized: true,
-            layers: Some("kept".into()),
             options: Options {
                 blush: false,
                 hair_shadow: false,
@@ -291,8 +241,5 @@ mod tests {
             let message = parsed(list).unwrap_err().to_string();
             assert!(message.contains(wanted), "{message}");
         }
-        let picture = parsed(&["girl.png", "-o", "girl.clm"]).unwrap();
-        let message = picture.run().unwrap_err().to_string();
-        assert!(message.contains("--see-through"), "{message}");
     }
 }

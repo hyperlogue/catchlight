@@ -1934,7 +1934,6 @@ dependencies = [
  "ctrlc",
  "rpassword",
  "serde_json",
- "shlex",
  "signal-hook",
 ]
 
