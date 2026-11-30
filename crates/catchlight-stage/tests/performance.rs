@@ -2,13 +2,13 @@
 
 use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
 use catchlight_core::{Model, ModelFormat, NodeId, Puppet, load_model};
-use catchlight_extension_animations::LiveInputs;
+use catchlight_extension_animations::{AnimationPlayer, LiveInputs, Rig};
 use catchlight_extension_expressions::{EMOTIONS, Expressions, Group, LIP_SYNC_VISEMES, Target};
 use catchlight_extension_humanoid::{Humanoid, control};
 use catchlight_stage::obs::Gpu;
 use catchlight_stage::performance::Performance;
 use catchlight_stage::preview::Preview;
-use catchlight_stage::shot::{Shot, Subject};
+use catchlight_stage::shot::{Shot, Subject, Subjects};
 use catchlight_wgpu::Framing;
 use glam::Vec2;
 
@@ -63,6 +63,65 @@ fn a_head_shot_fills_a_resized_frame_with_lans_face() {
     assert_eq!(alpha(72, 128), 255);
     assert_eq!(alpha(0, 0), 0);
     assert_eq!(alpha(143, 0), 0);
+}
+
+#[test]
+fn a_head_shot_follows_her_head_as_she_turns_it_and_keeps_its_size() {
+    let gpu = gpu();
+    let mut performance = Performance::new(lan(), &gpu.device, &gpu.queue, 256, 256).unwrap();
+    performance.frame(&Shot::of(Subject::Head));
+    let mut turned = LiveInputs::default();
+    turned.controls.set("head_yaw", 1.0);
+    let run = |performance: &mut Performance, inputs: &LiveInputs, frames: u32| {
+        for _ in 0..frames {
+            performance.draw(1.0 / 60.0, inputs).unwrap();
+        }
+        performance.framing()
+    };
+    let rest = run(&mut performance, &LiveInputs::default(), 30);
+    let pixel = rest.height / 256.0;
+
+    // A frame later the camera has barely begun to move.
+    let started = run(&mut performance, &turned, 1);
+    let settled = run(&mut performance, &turned, 120);
+    let moved = settled.center - rest.center;
+    assert!(
+        moved.length() > 4.0 * pixel,
+        "the head shot moved {moved} for a turned head"
+    );
+    assert!((started.center - rest.center).length() < moved.length() / 4.0);
+    assert_eq!(settled.height, rest.height);
+
+    // Two seconds in, the camera has all but reached her turned head.
+    performance.draw(10.0, &turned).unwrap();
+    let reached = performance.framing();
+    assert!(
+        settled.center.distance(reached.center) < moved.length() / 50.0,
+        "settled at {} short of {}",
+        settled.center,
+        reached.center
+    );
+
+    // Where her head lies turned, measured apart from the performance.
+    let model = lan();
+    let mut puppet = Puppet::new(&model);
+    let mut player = AnimationPlayer::default();
+    for _ in 0..2 {
+        player.advance_with(&mut puppet, 10.0, Rig::of(&model), &turned);
+        puppet.tick(&model, 10.0);
+    }
+    let geometry = EvaluatedGeometry::new(&model, &puppet).unwrap();
+    let head = Subjects::measure_one(&model, &geometry, Subject::Head)
+        .unwrap()
+        .unwrap();
+    let head = (head.min + head.max) / 2.0;
+    let at_rest = performance.subjects().head.unwrap();
+    assert!(
+        reached.center.distance(head) < pixel,
+        "framed {} for her turned head at {head}",
+        reached.center
+    );
+    assert!(head.distance((at_rest.min + at_rest.max) / 2.0) > 4.0 * pixel);
 }
 
 #[test]
@@ -123,8 +182,10 @@ impl Lan {
                 neutral.controls.set(name, 0.0);
             }
         }
-        let performance = Performance::new(model, &gpu.device, &gpu.queue, SIDE, SIDE).unwrap();
+        let mut performance = Performance::new(model, &gpu.device, &gpu.queue, SIDE, SIDE).unwrap();
         let framing = performance.framing();
+        // Held still, so a changed pixel is a moved puppet.
+        performance.set_framing(framing);
         Self {
             performance,
             neutral,

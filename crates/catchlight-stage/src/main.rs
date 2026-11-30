@@ -119,7 +119,7 @@ impl StageWindow {
                 self.model = Some(path);
                 self.subjects = Some(subjects);
                 if !self.frames(self.shot.subject) {
-                    self.set_shot(Shot::default());
+                    self.set_shot(self.shot.of_subject(Subject::FullBody));
                 }
                 self.problem = None;
             }
@@ -364,7 +364,7 @@ impl Render for StageWindow {
                                         .label(subject_name(subject))
                                         .selected(self.shot.subject == subject)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_shot(Shot::of(subject));
+                                            this.set_shot(this.shot.of_subject(subject));
                                             cx.notify();
                                         }))
                                 }),
@@ -389,10 +389,22 @@ impl Render for StageWindow {
                                 Button::new("reset-shot")
                                     .label("Reset")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_shot(Shot::of(this.shot.subject));
+                                        this.set_shot(this.shot.of_subject(this.shot.subject));
                                         cx.notify();
                                     })),
                             ),
+                    )
+                    .child(
+                        Switch::new("follow")
+                            .label("Follow the puppet")
+                            .checked(self.shot.follow)
+                            .on_click(cx.listener(|this, follow: &bool, _, cx| {
+                                this.set_shot(Shot {
+                                    follow: *follow,
+                                    ..this.shot
+                                });
+                                cx.notify();
+                            })),
                     )
                     .child(Label::new("Drag the preview to move, scroll to zoom"))
                     .child(Label::new("Tracking"))

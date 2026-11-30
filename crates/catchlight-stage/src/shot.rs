@@ -109,8 +109,12 @@ impl Subjects {
     }
 }
 
-/// What the camera frames: a subject of the body at rest, then the
-/// performer's own zoom and pan from there.
+/// Seconds a following camera takes to close all but 1/e of the distance to
+/// where its subject has moved.
+pub const FOLLOW_TIME: f32 = 0.3;
+
+/// What the camera frames: a subject of the body, sized as it lies at rest,
+/// then the performer's own zoom and pan from there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shot {
     pub subject: Subject,
@@ -119,6 +123,9 @@ pub struct Shot {
     /// How far the puppet is moved in the frame, in heights of the subject's
     /// own framing, Y up.
     pub pan: Vec2,
+    /// Whether the camera follows the subject as the puppet moves, rather
+    /// than holding where it lies at rest.
+    pub follow: bool,
 }
 
 impl Default for Shot {
@@ -134,6 +141,26 @@ impl Shot {
             subject,
             zoom: 1.0,
             pan: Vec2::ZERO,
+            follow: true,
+        }
+    }
+
+    /// The same shot of `subject`, from its own framing.
+    #[must_use]
+    pub const fn of_subject(self, subject: Subject) -> Self {
+        Self {
+            follow: self.follow,
+            ..Self::of(subject)
+        }
+    }
+
+    /// The subject the shot frames in `subjects`: its own, or the full body
+    /// when the model gives no way to find it.
+    #[must_use]
+    pub const fn framed(&self, subjects: &Subjects) -> Subject {
+        match subjects.get(self.subject) {
+            Some(_) => self.subject,
+            None => Subject::FullBody,
         }
     }
 
@@ -156,20 +183,52 @@ impl Shot {
         }
     }
 
-    /// The camera for a frame `aspect` wide per unit of height. A subject
-    /// the model gives no way to find falls back to the full body.
+    /// The camera for a frame `aspect` wide per unit of height, framing the
+    /// subject where it lies in `rest`. A subject the model gives no way to
+    /// find falls back to the full body.
     #[must_use]
-    pub fn framing(&self, subjects: &Subjects, aspect: f32) -> Framing {
-        let (bounds, margin) = match subjects.get(self.subject) {
-            Some(bounds) => (Some(bounds), margin(self.subject)),
-            None => (subjects.full_body, margin(Subject::FullBody)),
-        };
-        let base = bounds.map_or(Framing::centered(1.0), |bounds| fit(bounds, aspect, margin));
+    pub fn framing(&self, rest: &Subjects, aspect: f32) -> Framing {
+        self.placed(self.base(rest, aspect), None)
+    }
+
+    /// As [`Self::framing`], with the subject centred on `centre` instead of
+    /// where it lies at rest. The size still comes from the rest pose: a
+    /// box measured live widens as the head turns, and a shot sized by it
+    /// would pump in and out.
+    #[must_use]
+    pub fn following(&self, rest: &Subjects, centre: Vec2, aspect: f32) -> Framing {
+        self.placed(self.base(rest, aspect), Some(centre))
+    }
+
+    fn base(&self, rest: &Subjects, aspect: f32) -> Framing {
+        let subject = self.framed(rest);
+        rest.get(subject).map_or(Framing::centered(1.0), |bounds| {
+            fit(bounds, aspect, margin(subject))
+        })
+    }
+
+    fn placed(&self, base: Framing, centre: Option<Vec2>) -> Framing {
         Framing {
-            center: base.center - self.pan * base.height,
+            center: centre.unwrap_or(base.center) - self.pan * base.height,
             height: base.height / self.zoom,
         }
     }
+}
+
+/// The centre of `bounds`.
+#[must_use]
+pub fn centre(bounds: Bounds2) -> Vec2 {
+    (bounds.min + bounds.max) / 2.0
+}
+
+/// Moves a camera at `from` toward `to` over `dt` seconds, closing all but
+/// 1/e of the distance every [`FOLLOW_TIME`]. Several short steps land where
+/// one long step does, so the camera moves alike at any frame rate, and it
+/// never passes `to`.
+#[must_use]
+pub fn approach(from: Vec2, to: Vec2, dt: f32) -> Vec2 {
+    let closed = -(-dt.max(0.0) / FOLLOW_TIME).exp_m1();
+    from + (to - from) * closed
 }
 
 /// How much of the frame's height a subject leaves empty. A close-up of the
@@ -186,7 +245,7 @@ const fn margin(subject: Subject) -> f32 {
 fn fit(bounds: Bounds2, aspect: f32, margin: f32) -> Framing {
     let size = bounds.max - bounds.min;
     Framing {
-        center: (bounds.min + bounds.max) / 2.0,
+        center: centre(bounds),
         height: size.y.max(size.x / aspect.max(f32::EPSILON)) / (1.0 - margin),
     }
 }
@@ -237,6 +296,62 @@ mod tests {
         // Half the shown frame to the right moves the camera half of it left.
         assert!((before.center.x - after.center.x - before.height / 2.0).abs() < 1e-5);
         assert_eq!(after.height, before.height);
+    }
+
+    #[test]
+    fn a_followed_subject_moves_the_frame_but_keeps_its_rest_size() {
+        let shot = Shot::of(Subject::Head)
+            .zoomed(1.5)
+            .panned(Vec2::new(0.1, 0.0));
+        let still = shot.framing(&subjects(), 1.0);
+        let moved = shot.following(&subjects(), Vec2::new(0.5, 9.25), 1.0);
+        assert!((moved.center - still.center - Vec2::new(0.5, 0.25)).length() < 1e-5);
+        assert_eq!(moved.height, still.height);
+    }
+
+    #[test]
+    fn a_shot_of_a_subject_the_model_lacks_follows_the_full_body() {
+        let shot = Shot::of(Subject::Bust);
+        assert_eq!(shot.framed(&subjects()), Subject::FullBody);
+        assert_eq!(
+            shot.following(&subjects(), Vec2::new(1.0, 5.0), 1.0),
+            Shot::of(Subject::FullBody).following(&subjects(), Vec2::new(1.0, 5.0), 1.0)
+        );
+    }
+
+    #[test]
+    fn following_closes_on_the_subject_without_passing_it() {
+        let to = Vec2::new(1.0, -2.0);
+        let mut at = Vec2::ZERO;
+        let mut last = at.distance(to);
+        for _ in 0..120 {
+            at = approach(at, to, 1.0 / 60.0);
+            let left = at.distance(to);
+            assert!(left < last);
+            // Never past the subject: still on the near side of it.
+            assert!(at.dot(to) <= to.dot(to) + 1e-6);
+            last = left;
+        }
+        assert!(last < 2e-3 * to.length(), "{last} left after two seconds");
+        // One time constant closes all but 1/e of the way.
+        let one = approach(Vec2::ZERO, to, FOLLOW_TIME);
+        assert!((one.distance(to) - to.length() / std::f32::consts::E).abs() < 1e-5);
+    }
+
+    #[test]
+    fn following_moves_alike_at_any_frame_rate() {
+        let to = Vec2::new(3.0, 1.0);
+        let step =
+            |rate: u32| (0..rate / 4).fold(Vec2::ZERO, |at, _| approach(at, to, 1.0 / rate as f32));
+        let quarter = approach(Vec2::ZERO, to, 0.25);
+        for rate in [24, 60, 144, 240] {
+            assert!(
+                step(rate).distance(quarter) < 1e-4,
+                "{rate} fps: {} against {quarter}",
+                step(rate)
+            );
+        }
+        assert_eq!(approach(Vec2::ONE, to, 0.0), Vec2::ONE);
     }
 
     #[test]
