@@ -125,6 +125,28 @@ pub fn interp_periodic(x: &[f64], xs: &[f64], ys: &[f64], period: f64) -> Vec<f6
         .collect()
 }
 
+#[must_use]
+pub fn pad_odd(values: &[f64], by: usize) -> Vec<f64> {
+    let last = values.len() as isize - 1;
+    if last < 1 {
+        return values.repeat(1 + 2 * by);
+    }
+    let (first, end) = (values[0], values[values.len() - 1]);
+    let by = by as isize;
+    (-by..=last + by)
+        .map(|i| {
+            let turns = 2.0 * (end - first) * i.div_euclid(2 * last) as f64;
+            let i = i.rem_euclid(2 * last);
+            turns
+                + if i > last {
+                    2.0 * end - values[(2 * last - i) as usize]
+                } else {
+                    values[i as usize]
+                }
+        })
+        .collect()
+}
+
 fn sorted(values: &[f64]) -> Option<Vec<f64>> {
     if values.is_empty() || values.iter().any(|v| v.is_nan()) {
         return None;
@@ -622,6 +644,14 @@ mod tests {
         for (a, b) in got.iter().zip(want) {
             assert!((a - b).abs() < 1e-9, "{got:?} != {want:?}");
         }
+    }
+
+    #[test]
+    fn odd_padding() {
+        let got = pad_odd(&[1., 2., 5.], 5);
+        let want = [-8., -7., -6., -3., 0., 1., 2., 5., 8., 9., 10., 13., 16.];
+        close(&got, &want[..]);
+        close(&pad_odd(&[3.], 1), &[3., 3., 3.]);
     }
 
     #[test]

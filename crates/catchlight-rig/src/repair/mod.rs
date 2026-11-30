@@ -1,12 +1,39 @@
+mod blush_split;
+mod cheek_paint;
 mod ears;
+mod face_clean;
+mod face_rebuild;
+mod face_shadow_split;
+mod feature_underpaint;
+mod fringe_shadow;
+mod mouth_shadow;
+mod mouth_split;
+mod mouth_underpaint;
+mod nose_cut;
+mod skin_tone;
 
 use crate::layers::Layers;
 
 type Repair = fn(&mut Layers);
 
-const REPAIRS: &[Repair] = &[];
+const REPAIRS: &[Repair] = &[
+    face_clean::face_clean,
+    feature_underpaint::feature_underpaint,
+    blush_split::blush_split,
+    face_shadow_split::face_shadow_split,
+    nose_cut::nose_cut,
+    mouth_underpaint::mouth_underpaint,
+    face_rebuild::face_rebuild,
+    skin_tone::skin_tone,
+    mouth_split::mouth_split,
+    mouth_shadow::mouth_shadow,
+];
 
-const FINISHES: &[Repair] = &[ears::restore_ears];
+const FINISHES: &[Repair] = &[
+    ears::restore_ears,
+    cheek_paint::cheek_paint,
+    fringe_shadow::fringe_shadow,
+];
 
 pub fn repair(layers: &mut Layers) {
     for repair in REPAIRS {
@@ -16,5 +43,47 @@ pub fn repair(layers: &mut Layers) {
     }
     for finish in FINISHES {
         finish(layers);
+    }
+}
+
+#[cfg(test)]
+mod drawn {
+    use std::collections::BTreeMap;
+
+    use crate::grid::{Grid, Rgba8};
+    use crate::layers::{Layers, Part, Place};
+
+    pub const SKIN: [u8; 3] = [236, 200, 182];
+    pub const DARK: [u8; 3] = [60, 40, 40];
+
+    pub fn oval((y, x): (usize, usize), (cy, cx): (f64, f64), (ry, rx): (f64, f64)) -> bool {
+        ((y as f64 - cy) / ry).powi(2) + ((x as f64 - cx) / rx).powi(2) <= 1.0
+    }
+
+    pub fn paint(h: usize, w: usize, f: impl Fn(usize, usize) -> ([u8; 3], bool)) -> Rgba8 {
+        Grid::from_fn(h, w, |y, x| {
+            let ([r, g, b], shown) = f(y, x);
+            let grain = ((x * 7 + y * 3) % 5) as u8;
+            [r, g + grain, b, if shown { 255 } else { 0 }]
+        })
+    }
+
+    pub fn layers<const N: usize>(parts: [(&str, Place, Rgba8); N]) -> Layers {
+        let part = |(name, place, image)| Part::new(name, place, image);
+        Layers {
+            width: 200,
+            height: 200,
+            parts: parts.map(part).into(),
+            source: None,
+            mattes: BTreeMap::new(),
+            head: None,
+        }
+    }
+
+    pub fn assert_sums(layers: &Layers, name: &str, wanted: [u64; 4]) {
+        let pixels = layers.get(name).unwrap().image.data();
+        let sums = [0, 1, 2, 3].map(|c| pixels.iter().map(|p| u64::from(p[c])).sum::<u64>());
+        let near = |c: usize| sums[c].abs_diff(wanted[c]) <= pixels.len() as u64 / 50;
+        assert!((0..4).all(near), "{name}: {sums:?} against {wanted:?}");
     }
 }

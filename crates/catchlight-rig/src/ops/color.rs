@@ -21,6 +21,22 @@ pub fn srgb<T: Real>(v: T) -> T {
     })
 }
 
+#[must_use]
+pub fn linear_u8(v: u8) -> f64 {
+    static TABLE: OnceLock<Vec<f64>> = OnceLock::new();
+    TABLE.get_or_init(|| (0..=255).map(|v| linear(f64::from(v) / 255.0)).collect())[usize::from(v)]
+}
+
+#[must_use]
+pub fn srgb_u8(light: f64) -> u8 {
+    (255.0 * srgb(light.clamp(0.0, 1.0))).round_ties_even() as u8
+}
+
+#[must_use]
+pub fn luminance([r, g, b]: [f64; 3]) -> f64 {
+    r * 0.2126 + g * 0.7152 + b * 0.0722
+}
+
 // Single precision summed in this order is what numpy does; callers truncate the result.
 #[must_use]
 pub fn luma([r, g, b]: [f32; 3]) -> f32 {
@@ -55,6 +71,12 @@ pub fn srgb_to_lab(rgb: [f32; 3]) -> [f32; 3] {
 #[must_use]
 pub fn srgb_to_lab_grid(rgb: &Rgb) -> Rgb {
     rgb.map(|&p| srgb_to_lab(p))
+}
+
+#[must_use]
+pub fn delta_e(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let [l, u, v]: [f32; 3] = std::array::from_fn(|c| (a[c] - b[c]) * (a[c] - b[c]));
+    (l + u + v).sqrt()
 }
 
 const LAB_ONE: f64 = 16384.0;
@@ -134,6 +156,14 @@ mod tests {
         let levels = [0.0f32, 0.02, 0.5, 1.0];
         assert_close(&levels.map(linear), &[0.0, 0.001_548, 0.214_041, 1.0], 1e-6);
         assert_close(&levels.map(srgb), &[0.0, 0.151_704, 0.735_357, 1.0], 1e-6);
+    }
+
+    #[test]
+    fn bytes_survive_linear_light() {
+        for v in 0..=255 {
+            assert_eq!(srgb_u8(linear_u8(v)), v);
+        }
+        assert_eq!([-1.0, 2.0, f64::NAN].map(srgb_u8), [0, 255, 0]);
     }
 
     #[test]
