@@ -23,7 +23,7 @@ Install it globally (`npm install -g @catchlight/editor`) to get a
 crates.io as `catchlight-editor`.
 
 The embeddable React editor component that used to be published under this
-name is [`@catchlight/editor-ui`](https://www.npmjs.com/package/@catchlight/editor-ui).
+name is [`@catchlight/editor-web`](https://www.npmjs.com/package/@catchlight/editor-web).
 
 Licensed under MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT),
 [LICENSE-APACHE](LICENSE-APACHE), and [third-party notices](THIRD-PARTY-NOTICES.md).

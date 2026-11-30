@@ -1,11 +1,21 @@
 // Install the actual tarballs outside the workspace: no source aliases or Bun
-// loader may hide missing JS, declarations, peers, or packaged assets.
+// loader may hide missing JS, declarations, peers, or packaged assets. The
+// player is also installed alone, and draws a real model on both GPU tiers.
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
+import { playerDraws } from './verify-player.mjs';
 import { createRequire } from 'node:module';
+
+// WebGPU presents only to a display.
+if (process.platform === 'linux' && !process.env.DISPLAY) {
+  const run = spawnSync('xvfb-run', ['-a', '-s', '-screen 0 1280x1024x24 -nolisten tcp',
+    process.execPath, ...process.argv.slice(1)], { stdio: 'inherit' });
+  if (run.error) throw run.error;
+  process.exit(run.status ?? 1);
+}
 
 const root = resolve(import.meta.dirname, '../..');
 const output = resolve(root, 'dist/npm');
@@ -24,31 +34,35 @@ try {
       for (const file of typeof target === 'string' ? [target] : Object.values(target)) assert(existsSync(resolve(pkgDir, file)), file);
     }
   }
-  assert(existsSync(resolve(dir, 'node_modules/@catchlight/editor-ui/dist/logo.svg')));
-  for (const name of ['react', 'editor-ui']) {
-    assert(!existsSync(resolve(dir, `node_modules/@catchlight/${name}/dist/wasm`)), 'Only core ships WASM');
-  }
+  assert(existsSync(resolve(dir, 'node_modules/@catchlight/editor-web/dist/editor/logo.svg')));
+  assert(!existsSync(resolve(dir, 'node_modules/@catchlight/editor-web/dist/wasm')), 'The editor parts ship no WASM');
   writeFileSync(resolve(dir, 'smoke.mjs'), `
 import assert from 'node:assert/strict';
-import { Editor, InTabBackend, MemoryStorage } from '@catchlight/core';
-import { fakeWasm } from '@catchlight/core/fakes';
-import { EditorProvider } from '@catchlight/react';
-import { CatchlightEditor, themeStylesheet } from '@catchlight/editor-ui';
+import { Editor, InTabBackend, MemoryStorage } from '@catchlight/editor-core';
+import { fakeWasm } from '@catchlight/editor-core/fakes';
+import { Playback, Player } from '@catchlight/player';
+import * as core from '@catchlight/editor-core';
+import { CatchlightEditor, EditorProvider, themeStylesheet } from '@catchlight/editor-web';
+assert.equal(core.Player, Player);
+assert(core.Session.prototype instanceof Playback);
 assert.equal(typeof Editor, 'function');
 assert.equal(typeof InTabBackend, 'function');
 assert.equal(typeof MemoryStorage, 'function');
 assert.equal(typeof fakeWasm, 'function');
 assert.equal(typeof EditorProvider, 'function');
 assert.equal(typeof CatchlightEditor, 'function');
-assert.equal(themeStylesheet, '@catchlight/editor-ui/theme.css');
+assert.equal(themeStylesheet, '@catchlight/editor-web/theme.css');
 `);
   execFileSync(process.execPath, ['smoke.mjs'], { cwd: dir, stdio: 'inherit' });
   writeFileSync(resolve(dir, 'smoke.ts'), `
-import { Editor, InTabBackend, MemoryStorage, type WasmModule } from '@catchlight/core';
-import init, * as wasm from '@catchlight/core/wasm';
-import { EditorProvider } from '@catchlight/react';
-import { CatchlightEditor, type CatchlightEditorProps } from '@catchlight/editor-ui';
+import { Editor, InTabBackend, MemoryStorage, type WasmModule } from '@catchlight/editor-core';
+import init, * as wasm from '@catchlight/editor-core/wasm';
+import type { Player, PlayerModule } from '@catchlight/player';
+import * as playerWasm from '@catchlight/player/wasm';
+import { CatchlightEditor, EditorProvider, type CatchlightEditorProps } from '@catchlight/editor-web';
 export const component: (props: CatchlightEditorProps) => React.JSX.Element = CatchlightEditor;
+export const modules: PlayerModule[] = [playerWasm, wasm];
+export type Plays = Player;
 export type Host = { editor: Editor; wasm: WasmModule; provider: typeof EditorProvider };
 export async function createEditor() {
   await init();
@@ -59,8 +73,8 @@ export async function createEditor() {
   // Catches generated loader URLs that work in Node but break when a bundler moves JS.
   writeFileSync(resolve(dir, 'index.html'), '<script type="module" src="/browser.js"></script>');
   writeFileSync(resolve(dir, 'browser.js'), `
-import { Editor, InTabBackend, MemoryStorage } from '@catchlight/core';
-import init, * as wasm from '@catchlight/core/wasm';
+import { Editor, InTabBackend, MemoryStorage } from '@catchlight/editor-core';
+import init, * as wasm from '@catchlight/editor-core/wasm';
 window.start = async () => {
   await init();
   const editor = await Editor.create(wasm, new InTabBackend(new wasm.CatchlightEditor(), new MemoryStorage()));
@@ -93,5 +107,6 @@ window.start = async () => {
     await browser?.close();
     await new Promise((done, reject) => server.httpServer.close(error => error ? reject(error) : done()));
   }
-  console.log('Packed npm packages: Node imports, consumer types, assets, notices and browser WASM initialization verified');
+  await playerDraws(root, output, releases);
+  console.log('Packed npm packages: Node imports, consumer types, assets, notices, browser WASM initialization and the player on its own verified');
 } finally { rmSync(dir, { recursive: true, force: true }); }

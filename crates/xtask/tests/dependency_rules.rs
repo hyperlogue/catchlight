@@ -1,4 +1,8 @@
-#![expect(clippy::expect_used, reason = "a test aborts on a broken fixture")]
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test aborts on a broken fixture"
+)]
 //! Workspace dependency rules that no single crate's manifest can state; they
 //! are checked against the resolved graph so transitive violations fail too.
 
@@ -7,6 +11,17 @@ use std::path::Path;
 use std::process::Command;
 
 const CLI: &str = "catchlight-cli";
+
+const PLAYER: &str = "catchlight-player-wasm";
+
+const NEVER_IN_THE_PLAYER: [&str; 6] = [
+    "catchlight-auto-rig",
+    "catchlight-editor-core",
+    "catchlight-editor-protocol",
+    "catchlight-editor-server",
+    "catchlight-editor-wasm",
+    "catchlight-importer",
+];
 
 const ABOVE_THE_LINE: [&str; 4] = [
     "catchlight-editor-protocol",
@@ -17,6 +32,15 @@ const ABOVE_THE_LINE: [&str; 4] = [
 
 #[test]
 fn the_cli_never_depends_on_the_editor_server_its_protocol_or_a_client() {
+    never_depends(CLI, &ABOVE_THE_LINE);
+}
+
+#[test]
+fn the_player_never_depends_on_anything_that_edits() {
+    never_depends(PLAYER, &NEVER_IN_THE_PLAYER);
+}
+
+fn never_depends(from: &str, forbidden: &[&str]) {
     let metadata = metadata();
 
     let names: HashMap<&str, &str> = metadata["packages"]
@@ -44,15 +68,15 @@ fn the_cli_never_depends_on_the_editor_server_its_protocol_or_a_client() {
         .map(|node| (node["id"].as_str().expect("a node id"), node))
         .collect();
 
-    let root = id_of(CLI).unwrap_or_else(|| panic!("{CLI} is a workspace member"));
+    let root = id_of(from).unwrap_or_else(|| panic!("{from} is a workspace member"));
     let reached = closure(&nodes, root);
 
-    for name in ABOVE_THE_LINE {
+    for name in forbidden {
         let id = id_of(name)
             .unwrap_or_else(|| panic!("{name} is not in the workspace; fix this test's list"));
         assert!(
             !reached.contains_key(id),
-            "{CLI} depends on {name}, which it must not: {}",
+            "{from} depends on {name}, which it must not: {}",
             trail(&reached, &names, root, id),
         );
     }

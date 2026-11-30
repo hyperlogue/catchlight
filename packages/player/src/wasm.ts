@@ -1,0 +1,114 @@
+/**
+ * The wasm module's JS surface, declared structurally so the host injects the
+ * module and tests can supply a fake. The editor's module has all of it too.
+ */
+
+import type { ShapeReader } from "./playback.js";
+
+/**
+ * Members are required: `Viewport`'s construct signature checks parameters
+ * contravariantly, so optional members would stop the generated module from
+ * being assignable to [`PlayerModule`].
+ */
+export interface WasmOwned {
+  free(): void;
+  [Symbol.dispose](): void;
+}
+
+/**
+ * Acquired from the first canvas. On WebGL2 the device is that canvas's
+ * context and later canvases are fed pixels; WebGPU ignores the canvas.
+ */
+export interface WasmGpu extends WasmOwned {
+  /** `max_texture_dimension_2d`; the viewport goes black silently past it. */
+  maxSize(): number;
+  /** `"webgpu"` or `"webgl2"`. For display; never branch on it. */
+  tier(): string;
+}
+
+/** Every handle on one puppet is freed apart from the rest. */
+export interface WasmPlayer extends WasmOwned {
+  loadWarnings(): string[];
+  clips(): string[];
+  expressions(): string[];
+  visemes(): string[];
+  controls(): string[];
+  /** JSON `Param[]`. */
+  params(): string;
+  zones(): string[];
+  /** As `bounds`; also `undefined` for a zone the model does not mark. */
+  zoneBounds(zone: string): Float32Array | undefined;
+
+  setParam(id: string, value: number): boolean;
+  paramValue(id: string): number | undefined;
+  /** `undefined` clears the control's live value. */
+  setControl(name: string, value: number | undefined): void;
+  setExpressionWeight(name: string, weight: number | undefined): void;
+  setVisemeWeight(name: string, weight: number | undefined): void;
+  clearInputs(): void;
+  /** JSON `LiveInputs`. */
+  inputs(): string;
+  /** A mono voice's next samples, which the mouth follows. */
+  pushVoice(samples: Float32Array, sampleRate: number, reader?: ShapeReader): void;
+  /** How far, in seconds, the mouth runs behind a voice at `sampleRate` Hz. */
+  voiceLatency(sampleRate: number): number;
+  /** The visemes a voice drives; lip sync leaves every other at zero. */
+  lipSyncVisemes(): string[];
+  /** JSON `Voice`; `undefined` with no voice. */
+  voice(): string | undefined;
+  clearVoice(): void;
+  play(clip: string): boolean;
+  stop(): void;
+  /** JSON `Playing`; `undefined` when nothing plays. */
+  playing(): string | undefined;
+  setMotionPaused(paused: boolean): void;
+  motionPaused(): boolean;
+  motionRunning(): boolean;
+  /**
+   * Posed world box `[min_x, min_y, max_x, max_y]`, Y-up; `undefined` when
+   * nothing draws.
+   */
+  bounds(): Float32Array | undefined;
+}
+
+export interface WasmFrame {
+  /** Device pixels, not CSS size. */
+  width: number;
+  height: number;
+  /** `width * height * 4` bytes, RGBA whatever the surface prefers. */
+  rgba: Uint8Array;
+}
+
+export interface WasmViewport extends WasmOwned {
+  /** At most one frame follows. */
+  invalidate(): void;
+  /** Device pixels; the caller has already resized the canvas. */
+  resize(width: number, height: number): void;
+  setCamera(centerX: number, centerY: number, height: number): void;
+  /** Opaque sRGB, each channel 0..1. */
+  setBackground(red: number, green: number, blue: number): void;
+  /** Idempotent. */
+  start(): void;
+  /** Idempotent; `start` works again afterwards. */
+  stop(): void;
+  /**
+   * For browser tests: headless Chromium with WebGPU never composites the
+   * canvas, so screenshots are blank.
+   */
+  readback(): Promise<WasmFrame>;
+}
+
+/**
+ * `Gpu.acquire` takes a canvas because WebGL2 enumerates adapters from a
+ * canvas context; everything after it is synchronous.
+ */
+export interface PlayerModule {
+  Gpu: { acquire(canvas: HTMLCanvasElement): Promise<WasmGpu> };
+  /** Throws a string when the `.clm` bytes cannot be read. */
+  Player: new (clm: Uint8Array) => WasmPlayer;
+  Viewport: new (
+    gpu: WasmGpu,
+    player: WasmPlayer,
+    canvas: HTMLCanvasElement,
+  ) => WasmViewport;
+}

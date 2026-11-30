@@ -55,7 +55,7 @@ fn print_usage() {
     eprintln!("      (generated, not committed) for catchlight-editor to embed.");
     eprintln!("  generate [typescript|python]");
     eprintln!("      Write the editor protocol out in the languages that speak it:");
-    eprintln!("      packages/core/src/protocol.gen.ts and");
+    eprintln!("      packages/editor-core/src/protocol.gen.ts and");
     eprintln!("      python/catchlight/protocol_gen.py. Both are committed, and");
     eprintln!("      `cargo test -p xtask` fails if either is stale. No target");
     eprintln!("      writes both.");

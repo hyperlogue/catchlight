@@ -20,7 +20,7 @@
  * says it needs WebGPU or WebGL2.
  */
 
-import { READBACK } from "@catchlight/core";
+import { READBACK } from "@catchlight/editor-core";
 import { openModel, selectNode } from "./model.ts";
 import { authoring } from "./authoring.ts";
 import { snapshots } from "./snapshots.ts";
@@ -294,7 +294,7 @@ try {
     await step("the demo preloads Lan", async () => {
       await page.locator("[data-catchlight-session][data-current]").waitFor();
       const tip = await page.evaluate(() => {
-        const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: import("@catchlight/core").Editor } }).__catchlightProbe;
+        const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: import("@catchlight/editor-core").Editor } }).__catchlightProbe;
         const id = Number(document.querySelector("[data-catchlight-session][data-current]")!.getAttribute("data-session"));
         return editor.session(id)?.nodeInfo("motion/front_hair_chain_1_link_2");
       });

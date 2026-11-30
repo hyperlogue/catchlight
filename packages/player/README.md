@@ -1,0 +1,36 @@
+# @catchlight/player
+
+Loads and plays Catchlight characters on the web, drawn with WebGPU or WebGL2.
+It has no editor; for that, use `@catchlight/editor-web`.
+
+```sh
+npm install @catchlight/player
+```
+
+```ts
+import { Player, startLipSync } from '@catchlight/player';
+import init, * as wasm from '@catchlight/player/wasm';
+
+await init();
+const file = await fetch('/character.clm');
+const player = await Player.create(wasm, canvas, await file.arrayBuffer(), {
+  background: [1, 1, 1],
+});
+player.play(player.clips()[0]);
+player.frame('head');
+button.onclick = () => startLipSync(player); // the microphone
+```
+
+Give the canvas a CSS size; the player matches its resolution to the screen.
+The background is an opaque color. Call `player.dispose()` when the canvas goes
+away.
+
+Importing the package root does not load the WASM runtime. `init` loads the
+adjacent `catchlight_bg.wasm`, which bundlers such as Vite emit with the
+JavaScript. Serve it as `application/wasm`. To host it yourself, pass
+`{ module_or_path: url }` to `init`; the file is exported as
+`@catchlight/player/wasm/catchlight_bg.wasm`.
+
+[Project and demo](https://github.com/hyperlogue/catchlight#readme).
+Licensed under MIT OR Apache-2.0; license texts and third-party notices are
+included in the published package.

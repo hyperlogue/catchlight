@@ -19,6 +19,7 @@ catchlight-editor-core.workspace = true
 catchlight-editor-server.workspace = true
 catchlight-editor-protocol.workspace = true
 catchlight-auto-rig.workspace = true
+catchlight-player-wasm.workspace = true
 # Registered where a replica is built, so the tab checks them as the editor does.
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
@@ -35,24 +36,7 @@ image.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
 console_error_panic_hook = "0.1"
-# Browser-only: a wgpu surface comes from a canvas.
-catchlight-wgpu.workspace = true
-# `webgl` so a browser with no WebGPU still draws. Under resolver 2 this
-# reaches wgpu only on wasm32, so native tests get no forced GL backend.
-wgpu = { workspace = true, features = ["webgl"] }
-glam.workspace = true
-wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
-web-sys = { workspace = true, features = [
-    "Window",
-    "HtmlCanvasElement",
-    "console",
-    # The WebGL2 tier.
-    "Document",
-    "Element",
-    "CanvasRenderingContext2d",
-    "ImageData",
-] }
 
 [lints]
 workspace = true

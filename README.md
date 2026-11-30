@@ -5,7 +5,7 @@
 # Catchlight
 
 [![crates.io](https://img.shields.io/crates/v/catchlight.svg?color=72bffb)](https://crates.io/crates/catchlight)
-[![npm](https://img.shields.io/npm/v/%40catchlight%2Feditor-ui.svg?color=72bffb)](https://www.npmjs.com/package/@catchlight/editor-ui)
+[![npm](https://img.shields.io/npm/v/%40catchlight%2Fplayer.svg?color=72bffb)](https://www.npmjs.com/package/@catchlight/player)
 
 Catchlight is a software stack for 2.5D character animation. It simulates
 3D movement through deforming 2D parts.
@@ -35,12 +35,13 @@ An agent drives the open editor with the same binary, for example
 npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 ```
 
-`@catchlight/editor-ui` is the embeddable React frontend with the default theme.
-The host chooses its backend and initializes the WASM module bundled in
-`@catchlight/core/wasm`. The component package does not include
-the native editor server; `@catchlight/editor` is the packaged application.
-`@catchlight/react` exposes the unstyled parts, and `@catchlight/core` supplies
-the web-platform glue.
+On the web, [`@catchlight/player`](packages/player/README.md) is all a page
+needs to load and play a character. To embed the editor,
+[`@catchlight/editor-web`](packages/editor-web/README.md) has the React editor
+with its default theme, and its unstyled parts.
+[`@catchlight/editor-core`](packages/editor-core/README.md) has its sessions,
+backends and WASM module, built on the player. None of them includes the native
+editor server; `@catchlight/editor` is the packaged application.
 
 The landing page offers an editor demo (`?demo=editor`) and a face-tracking
 demo (`?demo=face`). Both preload Lan from `tests/models/lan.clm`. Face tracking

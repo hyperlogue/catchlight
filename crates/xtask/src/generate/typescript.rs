@@ -1,4 +1,4 @@
-//! Writes `packages/core/src/protocol.gen.ts` from the Rust wire types.
+//! Writes `packages/editor-core/src/protocol.gen.ts` from the Rust wire types.
 //!
 //! Emits one import-free module and formats it with [`pretty`] rather than a
 //! JavaScript formatter: the drift check compares bytes, so a formatter whose
@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 
 use super::{BYTES_DOC, KINDS, Protocol, QUERY_UNION_DOC, byte_rows, tags_of};
 
-const OUT: &str = "packages/core/src/protocol.gen.ts";
+const OUT: &str = "packages/editor-core/src/protocol.gen.ts";
 
 pub fn write(protocol: &Protocol) -> Result<()> {
     let module = render(protocol);

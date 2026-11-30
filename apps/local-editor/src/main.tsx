@@ -1,7 +1,7 @@
 /** The editor page a local `catchlight-editor` serves; the backend is this origin. */
-import { ConnectedBackend, Editor } from "@catchlight/core";
-import { AgentPrompt, CatchlightEditor } from "@catchlight/editor-ui";
-import "@catchlight/editor-ui/theme.css";
+import { ConnectedBackend, Editor } from "@catchlight/editor-core";
+import { AgentPrompt, CatchlightEditor } from "@catchlight/editor-web";
+import "@catchlight/editor-web/theme.css";
 // wasm-bindgen's bundler target initializes itself on import.
 import * as catchlight from "@catchlight/wasm";
 import { StrictMode } from "react";

@@ -26,11 +26,11 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertEqual(check(self.root), check())
 
     def test_npm_drift(self):
-        path = self.root / 'packages/core/package.json'
+        path = self.root / 'packages/player/package.json'
         package = json.loads(path.read_text())
         package['version'] = '99.0.0'
         path.write_text(json.dumps(package))
-        with self.assertRaisesRegex(ValueError, '@catchlight/core'):
+        with self.assertRaisesRegex(ValueError, '@catchlight/player'):
             check(self.root)
 
     def test_dependency_drift(self):

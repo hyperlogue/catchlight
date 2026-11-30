@@ -94,7 +94,7 @@ test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empt
     await page.getByRole("button", { name: "Start camera" }).click();
     await page.getByRole("status").filter({ hasText: "Tracking live" }).waitFor();
     const readPose = () => page.evaluate(async () => {
-      const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: import("@catchlight/core").Editor } }).__catchlightProbe;
+      const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: import("@catchlight/editor-core").Editor } }).__catchlightProbe;
       const session = editor.session((await editor.listSessions())[0]!.session)!;
       return session.params().filter(p => ["eye_left_open", "eye_right_open", "mouth_open", "body_yaw"].includes(p.name))
         .map(p => ({ name: p.name, value: session.paramValue(p.id), default: p.default }));

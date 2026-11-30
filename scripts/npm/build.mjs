@@ -9,12 +9,16 @@ execFileSync('python3', ['scripts/release/check.py'], { stdio: 'inherit' });
 // Always rebuild from this checkout in release mode: a leftover debug binary
 // in packages/wasm must never silently become an npm release.
 execFileSync('cargo', ['xtask', 'build-wasm', '--release'], { stdio: 'inherit' });
+execFileSync('cargo', ['build', '--release', '--target', 'wasm32-unknown-unknown',
+  '-p', 'catchlight-player-wasm'], { stdio: 'inherit' });
+// The editor's module has everything in the player's.
+const wasmOf = { player: 'catchlight_player_wasm', 'editor-core': 'catchlight_editor_wasm' };
 const output = resolve('dist/npm');
 rmSync(output, { recursive: true, force: true });
 mkdirSync(output, { recursive: true });
 const paths = {};
 const releases = [];
-for (const name of ['core', 'react', 'editor-ui']) {
+for (const name of ['player', 'editor-core', 'editor-web']) {
   const source = resolve('packages', name);
   const dest = resolve(output, name);
   mkdirSync(dest, { recursive: true });
@@ -31,7 +35,7 @@ for (const name of ['core', 'react', 'editor-ui']) {
   rmSync(config);
   const pkg = JSON.parse(readFileSync(resolve(source, 'package.json'), 'utf8'));
   if (pkg.name !== `@catchlight/${name}` || pkg.private || releases.some(p => p.version !== pkg.version)) {
-    throw new Error('Expected three public @catchlight packages with matching versions');
+    throw new Error('Expected the public @catchlight packages with matching versions');
   }
   const exports = {};
   for (const [key, value] of Object.entries(pkg.exports)) {
@@ -44,12 +48,12 @@ for (const name of ['core', 'react', 'editor-ui']) {
   pkg.types = './dist/index.d.ts';
   pkg.exports = exports;
   pkg.files = ['dist', 'README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-NOTICES.md'];
-  pkg.sideEffects = name === 'editor-ui' ? ['**/*.css'] : false;
-  if (name === 'core') {
+  pkg.sideEffects = name === 'editor-web' ? ['**/*.css'] : false;
+  if (name in wasmOf) {
     const wasmDir = resolve(dest, 'dist/wasm');
     execFileSync('wasm-bindgen', [
-      '--target', 'web', '--out-dir', wasmDir, '--out-name', 'catchlight',
-      'target/wasm32-unknown-unknown/release/catchlight_editor_wasm.wasm',
+      '--target', 'web', '--remove-name-section', '--out-dir', wasmDir, '--out-name', 'catchlight',
+      `target/wasm32-unknown-unknown/release/${wasmOf[name]}.wasm`,
     ], { stdio: 'inherit' });
     pkg.exports['./wasm'] = {
       types: './dist/wasm/catchlight.d.ts',
@@ -74,12 +78,12 @@ for (const name of ['core', 'react', 'editor-ui']) {
   for (const file of ['LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-NOTICES.md']) {
     cpSync(file, resolve(dest, file));
   }
-  if (name === 'editor-ui') {
+  if (name === 'editor-web') {
     cpSync(resolve(source, 'src/theme.css'), resolve(dest, 'dist/theme.css'));
-    cpSync('assets/logo-transparent.svg', resolve(dest, 'dist/logo.svg'));
+    cpSync('assets/logo-transparent.svg', resolve(dest, 'dist/editor/logo.svg'));
   }
   paths[pkg.name] = [resolve(dest, 'dist/index.d.ts')];
-  if (name === 'core') paths['@catchlight/core/fakes'] = [resolve(dest, 'dist/fakes.d.ts')];
+  if (name in wasmOf) paths[`${pkg.name}/fakes`] = [resolve(dest, 'dist/fakes.d.ts')];
   const packed = JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', output], { cwd: dest, encoding: 'utf8' }))[0];
   releases.push({ name: pkg.name, version: pkg.version, filename: packed.filename, integrity: packed.integrity });
 }

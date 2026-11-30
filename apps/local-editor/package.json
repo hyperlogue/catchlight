@@ -10,8 +10,9 @@
     "e2e": "bun test e2e"
   },
   "dependencies": {
-    "@catchlight/core": "workspace:*",
-    "@catchlight/editor-ui": "workspace:*",
+    "@catchlight/editor-core": "workspace:*",
+    "@catchlight/editor-web": "workspace:*",
+    "@catchlight/player": "workspace:*",
     "@catchlight/wasm": "workspace:*",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

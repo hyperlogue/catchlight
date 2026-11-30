@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { openModel, selectNode } from "./model.ts";
-import type { Editor } from "@catchlight/core";
+import type { Editor } from "@catchlight/editor-core";
 import type { Page } from "playwright-core";
 
 type Step = (name: string, work: () => Promise<void>) => Promise<void>;

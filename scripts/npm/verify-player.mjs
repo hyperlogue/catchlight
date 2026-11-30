@@ -1,0 +1,136 @@
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+// The same Linux/Mesa flags as apps/site/e2e/drive.ts.
+const BASE = ['--no-sandbox', '--no-first-run', '--disable-dev-shm-usage', '--use-angle=vulkan', '--ignore-gpu-blocklist'];
+const TIERS = {
+  webgpu: [...BASE, '--ozone-platform=x11', '--enable-skia-graphite',
+    '--skia-graphite-dawn-backend=vulkan', '--enable-unsafe-webgpu'],
+  webgl2: [...BASE, '--headless=new', '--enable-features=Vulkan', '--use-vulkan=native',
+    '--disable-features=WebGPUService'],
+};
+
+const PAGE = `
+import { Player, READBACK } from '@catchlight/player';
+import init, * as wasm from '@catchlight/player/wasm';
+
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+// Chromium can drop the contexts of its first second while its GPU process starts.
+async function graphicsReady() {
+  for (let tries = 0; tries < 20; tries++) {
+    await navigator.gpu?.requestAdapter();
+    const gl = document.createElement('canvas').getContext('webgl2');
+    await sleep(1500);
+    if (gl && !gl.isContextLost()) return;
+  }
+  throw new Error('no graphics context outlived the browser starting');
+}
+
+window.start = async () => {
+  await graphicsReady();
+  await init();
+  const canvas = document.querySelector('canvas');
+  const clm = await (await fetch('/lan.clm')).arrayBuffer();
+  const player = await Player.create(wasm, canvas, clm, { background: [1, 0, 0] });
+  player.setMotionPaused(true);
+  await sleep(1000);
+  // A readback advances nothing, so a pose shows only after a frame.
+  const picture = async () => {
+    for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+    return (await canvas[READBACK]()).rgba;
+  };
+  const rest = await picture();
+  const changed = (a, b) => {
+    let pixels = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) pixels++;
+    }
+    return pixels;
+  };
+  const red = new Uint8Array(rest.length).map((_, i) => (i % 4 === 0 || i % 4 === 3 ? 255 : 0));
+  const result = {
+    still: changed(rest, await picture()),
+    tier: canvas.getContext('webgl2') ? 'webgl2' : 'webgpu',
+    corner: [...rest.slice(0, 4)],
+    drawn: changed(rest, red),
+    pixels: rest.length / 4,
+    bounds: player.bounds(),
+    posed: 0,
+  };
+  for (const param of player.params()) {
+    player.setParam(param.id, param.max);
+    result.posed = Math.max(result.posed, changed(rest, await picture()));
+    player.setParam(param.id, param.default);
+  }
+  result.framed = player.frame('full_body');
+  result.unmarked = player.frame('no such zone');
+  player.dispose();
+  return result;
+};
+`;
+
+export async function playerDraws(root, output, releases) {
+  const dir = mkdtempSync(resolve(tmpdir(), 'catchlight-player-'));
+  try {
+    writeFileSync(resolve(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+    const player = releases.find(p => p.name === '@catchlight/player');
+    execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', resolve(output, player.filename)],
+      { cwd: dir, stdio: 'inherit' });
+    assert.deepEqual(readdirSync(resolve(dir, 'node_modules')).filter(name => !name.startsWith('.')), ['@catchlight']);
+    assert.deepEqual(readdirSync(resolve(dir, 'node_modules/@catchlight')), ['player']);
+
+    const size = name => statSync(resolve(output, name, 'dist/wasm/catchlight_bg.wasm')).size;
+    assert(size('player') < size('editor-core') * 0.6, 'The player must stay much smaller than the editor');
+
+    const model = resolve(root, 'tests/models/lan.clm');
+    assert(!readFileSync(model).subarray(0, 40).toString('latin1').startsWith('version https://git-lfs'),
+      'Lan is a Git LFS pointer; run `git lfs pull --include=tests/models/lan.clm`.');
+    writeFileSync(resolve(dir, 'index.html'),
+      '<!doctype html><link rel="icon" href="data:,"><canvas style="width:400px;height:500px"></canvas><script type="module" src="/page.js"></script>');
+    writeFileSync(resolve(dir, 'page.js'), PAGE);
+
+    const require = createRequire(resolve(root, 'apps/site/package.json'));
+    const { build, preview } = await import(require.resolve('vite'));
+    const { chromium } = require('playwright-core');
+    await build({ root: dir, configFile: false, envDir: false, logLevel: 'warn', build: { target: 'es2022' } });
+    copyFileSync(model, resolve(dir, 'dist/lan.clm'));
+    assert(existsSync(resolve(dir, 'dist/index.html')));
+    const server = await preview({ root: dir, configFile: false, envDir: false, logLevel: 'warn',
+      preview: { host: '127.0.0.1', port: 0 } });
+    try {
+      const executablePath = process.env.CHROMIUM ?? execFileSync('which', ['chromium'], { encoding: 'utf8' }).trim();
+      for (const [tier, args] of Object.entries(TIERS)) {
+        const browser = await chromium.launch({ executablePath, headless: false, args });
+        try {
+          const page = await browser.newPage();
+          const errors = [];
+          page.on('pageerror', error => errors.push(error.message));
+          page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+          await page.goto(server.resolvedUrls.local[0]);
+          await page.waitForFunction(() => typeof window.start === 'function');
+          const result = await page.evaluate(() => window.start());
+          console.log(`player on ${tier}:`, JSON.stringify(result));
+          assert.deepEqual(errors, []);
+          assert.equal(result.tier, tier);
+          assert.deepEqual(result.corner, [255, 0, 0, 255]);
+          assert(result.drawn > result.pixels / 20, 'The model must be drawn');
+          assert.equal(result.still, 0, 'Nothing else may move the model');
+          assert(result.posed > 100, 'A param must move the model');
+          assert.equal(result.bounds?.length, 4);
+          assert.deepEqual([result.framed, result.unmarked], [true, false]);
+        } finally {
+          await browser.close();
+        }
+      }
+    } finally {
+      await new Promise((done, reject) => server.httpServer.close(error => error ? reject(error) : done()));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

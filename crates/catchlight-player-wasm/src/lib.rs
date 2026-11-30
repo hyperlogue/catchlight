@@ -1,0 +1,21 @@
+//! Loads, poses and draws a model in a browser, exported as
+//! `@catchlight/player/wasm`. The editor's module links this crate, so it
+//! exports the same classes over the model being edited.
+
+mod playback;
+pub use playback::{LiveInputsJson, ParamJson, Playback, Playing, VoiceJson};
+
+#[cfg(target_arch = "wasm32")]
+mod gpu;
+#[cfg(target_arch = "wasm32")]
+pub use gpu::Gpu;
+
+#[cfg(target_arch = "wasm32")]
+mod player;
+#[cfg(target_arch = "wasm32")]
+pub use player::{Drawn, Player, Scene, SharedScene};
+
+#[cfg(target_arch = "wasm32")]
+mod viewport;
+#[cfg(target_arch = "wasm32")]
+pub use viewport::Viewport;

@@ -43,7 +43,7 @@ export async function selectNode(page: Page, id: string, label = id.replaceAll("
 /** Independent controls isolate authoring assertions from Lan's existing bindings. */
 export async function prepareAuthoring(page: Page): Promise<void> {
   await page.evaluate(async () => {
-    const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: import("@catchlight/core").Editor } }).__catchlightProbe;
+    const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: import("@catchlight/editor-core").Editor } }).__catchlightProbe;
     const id = Number(document.querySelector("[data-catchlight-session][data-current]")!.getAttribute("data-session"));
     const session = editor.session(id)!;
     for (const [param, name] of [["test-drive", "Test drive"], ["test-pair", "Test pair"]] as const) {

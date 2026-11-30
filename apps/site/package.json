@@ -11,9 +11,9 @@
     "e2e": "bun run e2e/run.ts"
   },
   "dependencies": {
-    "@catchlight/core": "workspace:*",
-    "@catchlight/editor-ui": "workspace:*",
-    "@catchlight/react": "workspace:*",
+    "@catchlight/editor-core": "workspace:*",
+    "@catchlight/editor-web": "workspace:*",
+    "@catchlight/player": "workspace:*",
     "@catchlight/wasm": "workspace:*",
     "@mediapipe/tasks-vision": "0.10.32",
     "react": "^19.2.0",

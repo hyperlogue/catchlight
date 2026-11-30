@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Editor } from "@catchlight/core";
+import type { Editor } from "@catchlight/editor-core";
 import type { Page } from "playwright-core";
 
 export async function snapshots(page: Page): Promise<void> {

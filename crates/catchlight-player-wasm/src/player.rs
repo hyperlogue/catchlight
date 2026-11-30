@@ -1,0 +1,381 @@
+//! What JavaScript plays and a viewport draws: [`Player`].
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use catchlight_extension_expressions::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
+use catchlight_wgpu::{Pipelines, PrepareOptions, RenderCache, RenderList, WgpuRenderer};
+use wasm_bindgen::prelude::*;
+
+use crate::{Gpu, Playback};
+
+struct Render {
+    renderer: WgpuRenderer,
+    cache: Option<RenderCache>,
+}
+
+/// Something to draw: playback, alone or under an editor's replica.
+pub trait Scene: 'static {
+    fn playback(&self) -> &Playback;
+    fn playback_mut(&mut self) -> &mut Playback;
+}
+
+impl Scene for Playback {
+    fn playback(&self) -> &Playback {
+        self
+    }
+
+    fn playback_mut(&mut self) -> &mut Playback {
+        self
+    }
+}
+
+/// `Rc<RefCell<_>>`, not a lock: the browser runs the frame callback and the
+/// JS-facing methods on one thread with no overlap.
+pub type SharedScene = Rc<RefCell<Drawn<dyn Scene>>>;
+
+/// A scene with the GPU half attached.
+///
+/// Built with no GPU: pipelines need a surface format, so the first
+/// `Viewport::new` hands it the device, and the first frame builds the cache.
+pub struct Drawn<S: ?Sized> {
+    render: Option<Render>,
+    pub scene: S,
+}
+
+impl<S: Scene> Drawn<S> {
+    pub const fn new(scene: S) -> Self {
+        Self {
+            render: None,
+            scene,
+        }
+    }
+}
+
+impl<S: Scene + ?Sized> std::fmt::Debug for Drawn<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Drawn")
+            .field("playback", self.scene.playback())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: Scene + ?Sized> Drawn<S> {
+    pub(crate) fn renderer_mut(&mut self) -> Option<&mut WgpuRenderer> {
+        self.render.as_mut().map(|r| &mut r.renderer)
+    }
+
+    pub(crate) fn device(&self) -> Option<&wgpu::Device> {
+        self.render.as_ref().map(|r| &r.renderer.device)
+    }
+
+    /// The renderer for a surface of `format` on `gpu`. Errs when a later
+    /// viewport brings a different device or format, which its pipelines and
+    /// cache slots would not fit.
+    pub(crate) fn ensure_renderer(
+        &mut self,
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+    ) -> Result<(), String> {
+        let render = self.render.get_or_insert_with(|| Render {
+            // `Arc` because that is what a renderer shares pipelines
+            // through; on wasm there is one thread and nothing to send,
+            // exactly as in `WgpuRenderer::new`.
+            #[allow(
+                clippy::arc_with_non_send_sync,
+                reason = "fires only on wasm32, where wgpu types are not Send"
+            )]
+            renderer: WgpuRenderer::from_pipelines(
+                gpu.context.device.clone(),
+                gpu.context.queue.clone(),
+                Arc::new(Pipelines::new(
+                    &gpu.context.device,
+                    format,
+                    catchlight_wgpu::PipelineOptions::default(),
+                )),
+            ),
+            cache: None,
+        });
+        if render.renderer.device != gpu.context.device {
+            return Err("this player is already drawing on another device; \
+                 one page holds one Gpu and every viewport shares it"
+                .to_string());
+        }
+        if render.renderer.pipelines().surface_format != format {
+            return Err(format!(
+                "this player's renderer draws {:?} and the canvas wants {format:?}; \
+                 one tab shares one device and one swapchain format",
+                render.renderer.pipelines().surface_format,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Advance to `now_ms` (at most one tick per timestamp) and fill this
+    /// viewport's `list`. Returns whether the puppet is still moving.
+    pub(crate) fn frame(&mut self, now_ms: f64, list: &mut RenderList) -> Result<bool, String> {
+        let moving = self.scene.playback_mut().frame(now_ms);
+        let render = self
+            .render
+            .as_mut()
+            .ok_or("this player has no renderer; a viewport builds one")?;
+        let (model, puppet) = self.scene.playback().model_and_puppet();
+        if render.cache.is_none() {
+            render.cache = Some(
+                RenderCache::prepare(&mut render.renderer, model, PrepareOptions::default())
+                    .map_err(|e| format!("preparing the render cache: {e}"))?,
+            );
+        }
+        let Some(cache) = render.cache.as_mut() else {
+            return Ok(moving);
+        };
+        // Rebuilds itself when the model moved, keeping every texture payload it
+        // already holds.
+        cache
+            .refresh(&mut render.renderer, model, puppet)
+            .map_err(|e| e.to_string())?;
+        cache.collect_into(puppet, list);
+        Ok(moving)
+    }
+}
+
+/// A handle: every player made from one scene poses and draws the same puppet.
+#[wasm_bindgen]
+pub struct Player {
+    scene: SharedScene,
+}
+
+impl std::fmt::Debug for Player {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("Player");
+        if let Ok(scene) = self.scene.try_borrow() {
+            s.field("scene", &&*scene);
+        }
+        s.finish_non_exhaustive()
+    }
+}
+
+impl Player {
+    #[must_use]
+    pub fn of(scene: SharedScene) -> Self {
+        Self { scene }
+    }
+
+    pub(crate) fn scene(&self) -> SharedScene {
+        self.scene.clone()
+    }
+}
+
+#[wasm_bindgen]
+impl Player {
+    /// Plays the model in a `.clm` file's bytes; throws a string when they
+    /// cannot be read.
+    #[wasm_bindgen(constructor)]
+    pub fn new(clm: &[u8]) -> Result<Self, JsValue> {
+        console_error_panic_hook::set_once();
+        let playback = Playback::from_clm(clm).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(Self::of(Rc::new(RefCell::new(Drawn::new(playback)))))
+    }
+
+    /// What reading an older file changed to open it.
+    #[must_use]
+    #[wasm_bindgen(js_name = loadWarnings)]
+    pub fn load_warnings(&self) -> Vec<String> {
+        let scene = self.scene.borrow();
+        let warnings = scene.scene.playback().model().migration_warnings();
+        warnings.iter().map(ToString::to_string).collect()
+    }
+
+    #[must_use]
+    pub fn clips(&self) -> Vec<String> {
+        self.scene.borrow().scene.playback().clips()
+    }
+
+    #[must_use]
+    pub fn expressions(&self) -> Vec<String> {
+        self.scene.borrow().scene.playback().expressions()
+    }
+
+    #[must_use]
+    pub fn visemes(&self) -> Vec<String> {
+        self.scene.borrow().scene.playback().visemes()
+    }
+
+    #[must_use]
+    pub fn controls(&self) -> Vec<String> {
+        self.scene.borrow().scene.playback().controls()
+    }
+
+    /// As JSON `[{ id, name, min, max, default }]`.
+    #[must_use]
+    pub fn params(&self) -> String {
+        let params = self.scene.borrow().scene.playback().params();
+        serde_json::to_string(&params).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    #[must_use]
+    pub fn zones(&self) -> Vec<String> {
+        self.scene.borrow().scene.playback().zones()
+    }
+
+    /// `[min_x, min_y, max_x, max_y]` in world units, Y-up; `undefined` when
+    /// the zone is unmarked or draws nothing.
+    #[must_use]
+    #[wasm_bindgen(js_name = zoneBounds)]
+    pub fn zone_bounds(&self, zone: &str) -> Option<Vec<f32>> {
+        let scene = self.scene.borrow();
+        scene.scene.playback().zone_bounds(zone).map(|b| b.to_vec())
+    }
+
+    #[wasm_bindgen(js_name = setParam)]
+    #[must_use]
+    pub fn set_param(&self, id: &str, value: f32) -> bool {
+        self.scene
+            .borrow_mut()
+            .scene
+            .playback_mut()
+            .set_param(id, value)
+    }
+
+    #[wasm_bindgen(js_name = paramValue)]
+    #[must_use]
+    pub fn param_value(&self, id: &str) -> Option<f32> {
+        self.scene.borrow().scene.playback().param_value(id)
+    }
+
+    /// `undefined` clears the control's live value.
+    #[wasm_bindgen(js_name = setControl)]
+    pub fn set_control(&self, name: &str, value: Option<f32>) {
+        self.scene
+            .borrow_mut()
+            .scene
+            .playback_mut()
+            .set_control(name, value);
+    }
+
+    #[wasm_bindgen(js_name = setExpressionWeight)]
+    pub fn set_expression_weight(&self, name: &str, weight: Option<f32>) {
+        self.scene
+            .borrow_mut()
+            .scene
+            .playback_mut()
+            .set_expression_weight(name, weight);
+    }
+
+    #[wasm_bindgen(js_name = setVisemeWeight)]
+    pub fn set_viseme_weight(&self, name: &str, weight: Option<f32>) {
+        self.scene
+            .borrow_mut()
+            .scene
+            .playback_mut()
+            .set_viseme_weight(name, weight);
+    }
+
+    #[wasm_bindgen(js_name = clearInputs)]
+    pub fn clear_inputs(&self) {
+        self.scene.borrow_mut().scene.playback_mut().clear_inputs();
+    }
+
+    /// A mono voice's next samples, which the mouth follows, its shapes
+    /// read by `"fitted"` (the default) or `"formants"`; any other reader
+    /// is ignored.
+    #[wasm_bindgen(js_name = pushVoice)]
+    pub fn push_voice(&self, samples: &[f32], sample_rate: f32, reader: Option<String>) {
+        let reader = match reader.as_deref() {
+            None => ShapeReader::default(),
+            Some("fitted") => ShapeReader::Fitted,
+            Some("formants") => ShapeReader::Formants,
+            Some(_) => return,
+        };
+        self.scene
+            .borrow_mut()
+            .scene
+            .playback_mut()
+            .push_voice(samples, sample_rate, reader);
+    }
+
+    /// How far, in seconds, the mouth runs behind a voice at
+    /// `sample_rate` Hz.
+    #[must_use]
+    #[wasm_bindgen(js_name = voiceLatency)]
+    pub fn voice_latency(&self, sample_rate: f32) -> f32 {
+        LipSync::latency(sample_rate.round().clamp(1.0, u32::MAX as f32) as u32)
+    }
+
+    /// The visemes a voice drives; lip sync leaves every other at zero.
+    #[must_use]
+    #[wasm_bindgen(js_name = lipSyncVisemes)]
+    pub fn lip_sync_visemes(&self) -> Vec<String> {
+        LIP_SYNC_VISEMES.map(String::from).to_vec()
+    }
+
+    /// As JSON `{ level, visemes }`; `undefined` with no voice.
+    #[must_use]
+    pub fn voice(&self) -> Option<String> {
+        let voice = self.scene.borrow().scene.playback().voice()?;
+        serde_json::to_string(&voice).ok()
+    }
+
+    #[wasm_bindgen(js_name = clearVoice)]
+    pub fn clear_voice(&self) {
+        self.scene.borrow_mut().scene.playback_mut().clear_voice();
+    }
+
+    /// As JSON `{ controls, expressions, visemes }`, each a map of name to
+    /// value.
+    #[must_use]
+    pub fn inputs(&self) -> String {
+        serde_json::to_string(&self.scene.borrow().scene.playback().inputs())
+            .unwrap_or_else(|_| "{}".to_string())
+    }
+
+    #[must_use]
+    pub fn play(&self, name: &str) -> bool {
+        self.scene.borrow_mut().scene.playback_mut().play(name)
+    }
+
+    pub fn stop(&self) {
+        self.scene.borrow_mut().scene.playback_mut().stop();
+    }
+
+    /// As JSON `{ name, time, frame }`; `undefined` when nothing plays.
+    #[must_use]
+    pub fn playing(&self) -> Option<String> {
+        let playing = self.scene.borrow().scene.playback().playing()?;
+        serde_json::to_string(&playing).ok()
+    }
+
+    #[wasm_bindgen(js_name = setMotionPaused)]
+    pub fn set_motion_paused(&self, paused: bool) {
+        self.scene
+            .borrow_mut()
+            .scene
+            .playback_mut()
+            .set_motion_paused(paused);
+    }
+
+    #[wasm_bindgen(js_name = motionPaused)]
+    #[must_use]
+    pub fn motion_paused(&self) -> bool {
+        self.scene.borrow().scene.playback().motion_paused()
+    }
+
+    #[wasm_bindgen(js_name = motionRunning)]
+    #[must_use]
+    pub fn motion_running(&self) -> bool {
+        self.scene.borrow().scene.playback().motion_running()
+    }
+
+    /// `[min_x, min_y, max_x, max_y]` in world units, Y-up; `undefined` when
+    /// nothing is drawn.
+    #[must_use]
+    pub fn bounds(&self) -> Option<Vec<f32>> {
+        self.scene
+            .borrow()
+            .scene
+            .playback()
+            .bounds()
+            .map(|b| b.to_vec())
+    }
+}

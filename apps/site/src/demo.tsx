@@ -6,11 +6,11 @@ import {
   InTabBackend,
   MemoryStorage,
   OpfsStorage,
-} from "@catchlight/core";
-import type { Backend, Session, Storage } from "@catchlight/core";
-import { CatchlightEditor } from "@catchlight/editor-ui";
-import { EditorProvider, fitCamera } from "@catchlight/react";
-import "@catchlight/editor-ui/theme.css";
+} from "@catchlight/editor-core";
+import type { Backend, Session, Storage } from "@catchlight/editor-core";
+import { CatchlightEditor } from "@catchlight/editor-web";
+import { EditorProvider, fitCamera } from "@catchlight/editor-web";
+import "@catchlight/editor-web/theme.css";
 // wasm-bindgen's bundler target initializes itself on import.
 import * as catchlight from "@catchlight/wasm";
 import { StrictMode } from "react";

@@ -50,18 +50,17 @@ pub fn run(args: &[String]) -> Result<()> {
     std::fs::create_dir_all(&out)?;
     // `--target bundler` is what Vite consumes: ESM with a `.wasm` import the
     // bundler resolves, rather than a fetch the page has to sequence itself.
-    run_to_completion(
-        Command::new("wasm-bindgen")
-            .current_dir(&root)
-            .arg("--target")
-            .arg("bundler")
-            .arg("--out-dir")
-            .arg(&out)
-            .arg("--out-name")
-            .arg(OUT_NAME)
-            .arg(&wasm),
-        "wasm-bindgen",
-    )?;
+    let mut bindgen = Command::new("wasm-bindgen");
+    bindgen
+        .current_dir(&root)
+        .args(["--target", "bundler", "--out-name", OUT_NAME, "--out-dir"])
+        .arg(&out)
+        .arg(&wasm);
+    if profile == "release" {
+        // A quarter of the file, and only used to name functions in a trap.
+        bindgen.arg("--remove-name-section");
+    }
+    run_to_completion(&mut bindgen, "wasm-bindgen")?;
 
     std::fs::write(out.join("package.json"), package_json())?;
 

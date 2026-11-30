@@ -6,21 +6,20 @@
 //! hash (their bytes change under a stable key). Pose and scratch live on the
 //! puppet, never in the model, so they survive a rebake.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use catchlight_core::formats::clm::{
     ClmError, ClmTextureRef, TextureAlpha, TextureEncoding, decode_structure, extension_hash,
 };
 use catchlight_core::{
-    BlendMode, ExtensionKey, LoadError, Mat4, Model, ModelTexture, NodeId, NodeKind, ParamId,
-    Puppet, ScratchTransform, TexId, Vec2, Vec3,
+    ExtensionKey, LoadError, Mat4, ModelTexture, NodeId, NodeKind, ParamId, ScratchTransform,
+    TexId, Vec2, Vec3,
 };
 use catchlight_editor_protocol::{ErrorCode, Reply, Request, RequestId, SessionId};
 use catchlight_editor_server::{Editor, replica_reply};
-use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
-use catchlight_extension_expressions::{Expressions, LipSync, ShapeReader};
-use catchlight_extension_humanoid::Humanoid;
+use catchlight_player_wasm::Playback;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -38,33 +37,6 @@ pub struct Needs {
 pub struct ExtensionNeed {
     pub key: ExtensionKey,
     pub hash: String,
-}
-
-/// The clip a replica plays and where it is.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Playing {
-    pub name: String,
-    /// Seconds from the clip's start.
-    pub time: f32,
-    /// Fractional.
-    pub frame: f32,
-}
-
-/// What the voice a replica hears gives its mouth.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct VoiceJson {
-    /// How loud the voice is, 0..1, against the room and the speaker.
-    pub level: f32,
-    /// The weight lip sync gives each viseme it plays.
-    pub visemes: BTreeMap<String, f32>,
-}
-
-/// The live inputs a replica poses its puppet with, by name.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct LiveInputsJson {
-    pub controls: BTreeMap<String, f32>,
-    pub expressions: BTreeMap<String, f32>,
-    pub visemes: BTreeMap<String, f32>,
 }
 
 /// Straight-alpha sRGB artwork, tightly packed (`4 * width` bytes per row).
@@ -89,41 +61,23 @@ impl std::fmt::Debug for TextureImage {
 /// Live inputs and the playing clip are the tab's own, like its pose:
 /// never written to the model.
 pub struct ReplicaState {
-    model: Model,
-    puppet: Puppet,
+    playback: Playback,
     /// Shared with the model, so a rebuild is a pointer copy.
     textures: HashMap<TexId, Arc<[u8]>>,
     /// The hash rides along so deciding what to fetch costs no re-hashing.
     extension_bytes: HashMap<ExtensionKey, (String, Arc<[u8]>)>,
     /// The revision this model reads as, or `None` while pristine.
     rev: Option<u64>,
-    /// The last tick's animation-frame timestamp, in milliseconds.
-    last_frame_ms: Option<f64>,
-    /// Whether that tick left the puppet still moving, replayed to every later
-    /// caller framing at the same timestamp.
-    moving: bool,
-    player: AnimationPlayer,
-    inputs: LiveInputs,
-    /// The voice the mouth follows.
-    voice: Option<LipSync>,
-    /// `inputs` with the voice's visemes raised over them, for one tick.
-    voiced: LiveInputs,
-    editing: bool,
-    motion_paused: bool,
 }
 
 /// The model and the texture and extension bytes it shares are left out.
 impl std::fmt::Debug for ReplicaState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReplicaState")
-            .field("puppet", &self.puppet)
+            .field("playback", &self.playback)
             .field("textures", &self.textures.len())
             .field("extensions", &self.extension_bytes.len())
             .field("rev", &self.rev)
-            .field("last_frame_ms", &self.last_frame_ms)
-            .field("moving", &self.moving)
-            .field("editing", &self.editing)
-            .field("motion_paused", &self.motion_paused)
             .finish_non_exhaustive()
     }
 }
@@ -134,31 +88,40 @@ impl Default for ReplicaState {
     }
 }
 
+/// A replica plays as any player does; what it adds is the feed and editing.
+impl Deref for ReplicaState {
+    type Target = Playback;
+
+    fn deref(&self) -> &Playback {
+        &self.playback
+    }
+}
+
+impl DerefMut for ReplicaState {
+    fn deref_mut(&mut self) -> &mut Playback {
+        &mut self.playback
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl catchlight_player_wasm::Scene for ReplicaState {
+    fn playback(&self) -> &Playback {
+        &self.playback
+    }
+
+    fn playback_mut(&mut self) -> &mut Playback {
+        &mut self.playback
+    }
+}
+
 impl ReplicaState {
     #[must_use]
     pub fn new() -> Self {
-        // A connected tab builds only replicas, and must check the official
-        // extensions as the editor does. Registering the same types again is
-        // a no-op, and no other type takes these keys.
-        let _ = catchlight_core::extension::register_official::<Animations>()
-            .and_then(|()| catchlight_core::extension::register_official::<Humanoid>())
-            .and_then(|()| catchlight_core::extension::register_official::<Expressions>());
-        let model = Model::new();
-        let puppet = Puppet::new(&model);
         Self {
-            model,
-            puppet,
+            playback: Playback::new(),
             textures: HashMap::new(),
             extension_bytes: HashMap::new(),
             rev: None,
-            last_frame_ms: None,
-            moving: false,
-            player: AnimationPlayer::default(),
-            inputs: LiveInputs::default(),
-            voice: None,
-            voiced: LiveInputs::default(),
-            editing: false,
-            motion_paused: false,
         }
     }
 
@@ -168,16 +131,6 @@ impl ReplicaState {
 
     fn accepts(&self, rev: u64) -> bool {
         self.rev.is_none_or(|held| rev > held)
-    }
-
-    pub const fn model(&self) -> &Model {
-        &self.model
-    }
-
-    /// The model the puppet was last baked against, which the render cache's
-    /// generation gate checks.
-    pub const fn model_and_puppet(&self) -> (&Model, &Puppet) {
-        (&self.model, &self.puppet)
     }
 
     /// The textures and byte extensions `structure` names that are not held.
@@ -235,21 +188,23 @@ impl ReplicaState {
         }
         let textures = &self.textures;
         let extension_bytes = &self.extension_bytes;
-        self.model.replace_structure(
-            structure,
-            |id| {
-                textures.get(id).map(|data| ModelTexture {
-                    // `replace_structure` reads the structure's own manifest for these; any
-                    // value does.
-                    encoding: TextureEncoding::Png,
-                    alpha: TextureAlpha::Straight,
-                    data: data.clone(),
-                })
-            },
-            // A marker whose bytes were never put is an error naming the key.
-            |key| extension_bytes.get(key).map(|(_, data)| data.clone()),
-            None,
-        )?;
+        self.playback.update_model(|model| {
+            model.replace_structure(
+                structure,
+                |id| {
+                    textures.get(id).map(|data| ModelTexture {
+                        // `replace_structure` reads the structure's own manifest for these; any
+                        // value does.
+                        encoding: TextureEncoding::Png,
+                        alpha: TextureAlpha::Straight,
+                        data: data.clone(),
+                    })
+                },
+                // A marker whose bytes were never put is an error naming the key.
+                |key| extension_bytes.get(key).map(|(_, data)| data.clone()),
+                None,
+            )
+        })?;
         self.accept(rev);
         Ok(true)
     }
@@ -264,7 +219,9 @@ impl ReplicaState {
             return self.rev();
         }
         if editor
-            .with_model(session, |model| self.model.replace_from(model))
+            .with_model(session, |model| {
+                self.playback.update_model(|held| held.replace_from(model));
+            })
             .is_ok()
         {
             self.accept(rev);
@@ -275,14 +232,14 @@ impl ReplicaState {
     fn accept(&mut self, rev: u64) {
         self.rev = Some(rev);
         self.textures = self
-            .model
+            .model()
             .texture_ids()
             .iter()
-            .filter_map(|id| Some((id.clone(), self.model.texture(id)?.data.clone())))
+            .filter_map(|id| Some((id.clone(), self.model().texture(id)?.data.clone())))
             .collect();
         let held = std::mem::take(&mut self.extension_bytes);
         self.extension_bytes = self
-            .model
+            .model()
             .extensions()
             .iter()
             .filter_map(|(key, value)| {
@@ -294,21 +251,12 @@ impl ReplicaState {
                 Some((key.clone(), (hash, data.clone())))
             })
             .collect();
-        // Eagerly: `node_idx` answers off the bake, and a caller may pose a node the
-        // feed just added before any frame runs.
-        self.puppet.sync(&self.model);
-        let clips = self
-            .model
-            .extension::<Animations>()
-            .map(|animations| animations.clips().collect::<Vec<_>>())
-            .unwrap_or_default();
-        self.player.replace_clips(clips);
     }
 
     /// Answer one model-only JSON [`Request`]; anything else is `bad_request`.
     pub fn query(&self, request_json: &str) -> String {
         let reply = match serde_json::from_str::<Request>(request_json) {
-            Ok(request) => replica_reply(&self.model, self.rev(), request),
+            Ok(request) => replica_reply(self.model(), self.rev(), request),
             // Answer against the id the caller is waiting on, not against 0.
             Err(e) => Reply::Err {
                 op_index: None,
@@ -324,137 +272,6 @@ impl ReplicaState {
         })
     }
 
-    pub fn set_param(&mut self, id: &str, value: f32) -> bool {
-        let Ok(id) = id.parse::<ParamId>() else {
-            return false;
-        };
-        if !self.puppet.param_ids().any(|p| *p == id) {
-            return false;
-        }
-        self.puppet.set_param_value(&id, value);
-        // The slider wins over a live control mapped onto the same param.
-        if let Ok(humanoid) = self.model.extension::<Humanoid>() {
-            for control in humanoid.controls_for(&id) {
-                self.inputs.controls.remove(control);
-            }
-        }
-        true
-    }
-
-    /// Sets or, with `None`, clears one control's live value, clamped to
-    /// the control's range. Applied at once, so reads that follow see it.
-    pub fn set_control(&mut self, name: &str, value: Option<f32>) {
-        match value {
-            Some(value) => self.inputs.controls.set(name, value),
-            None => {
-                self.inputs.controls.remove(name);
-            }
-        }
-        self.tick(0.0);
-    }
-
-    /// Sets or clears one expression's live weight, clamped to 0..1.
-    pub fn set_expression_weight(&mut self, name: &str, weight: Option<f32>) {
-        match weight {
-            Some(weight) => self.inputs.expressions.set(name, weight),
-            None => {
-                self.inputs.expressions.remove(name);
-            }
-        }
-        self.tick(0.0);
-    }
-
-    /// Sets or clears one viseme's live weight, clamped to 0..1.
-    pub fn set_viseme_weight(&mut self, name: &str, weight: Option<f32>) {
-        match weight {
-            Some(weight) => self.inputs.visemes.set(name, weight),
-            None => {
-                self.inputs.visemes.remove(name);
-            }
-        }
-        self.tick(0.0);
-    }
-
-    pub fn clear_inputs(&mut self) {
-        self.inputs = LiveInputs::default();
-        self.tick(0.0);
-    }
-
-    /// Hears a mono voice's next `samples` at `sample_rate` Hz, its shapes
-    /// read by `reader`; the mouth follows it from the next tick, its visemes
-    /// raised over the live ones, and the puppet keeps moving until
-    /// [`Self::clear_voice`]. A new rate or reader starts the voice afresh; a
-    /// rate that is not a positive number is ignored.
-    pub fn push_voice(&mut self, samples: &[f32], sample_rate: f32, reader: ShapeReader) {
-        if !(sample_rate >= 1.0 && sample_rate <= u32::MAX as f32) {
-            return;
-        }
-        let rate = sample_rate.round() as u32;
-        let voice = match &mut self.voice {
-            Some(voice) if voice.sample_rate() == rate && voice.reader() == reader => voice,
-            slot => slot.insert(LipSync::with_reader(rate, reader)),
-        };
-        voice.push(samples);
-    }
-
-    /// What the voice gives the mouth now; `None` with no voice.
-    pub fn voice(&self) -> Option<VoiceJson> {
-        let voice = self.voice.as_ref()?;
-        Some(VoiceJson {
-            level: voice.level(),
-            visemes: voice.visemes().map(|(n, w)| (n.into(), w)).collect(),
-        })
-    }
-
-    /// Stops following the voice; the mouth returns at once.
-    pub fn clear_voice(&mut self) {
-        self.voice = None;
-        self.tick(0.0);
-    }
-
-    pub fn inputs(&self) -> LiveInputsJson {
-        let inputs = &self.inputs;
-        LiveInputsJson {
-            controls: inputs.controls.iter().map(|(n, v)| (n.into(), v)).collect(),
-            expressions: inputs
-                .expressions
-                .iter()
-                .map(|(n, v)| (n.into(), v))
-                .collect(),
-            visemes: inputs.visemes.iter().map(|(n, v)| (n.into(), v)).collect(),
-        }
-    }
-
-    /// Plays the model's clip named `name` from its start. `false` when the
-    /// model has no such clip.
-    pub fn play(&mut self, name: &str) -> bool {
-        if !self.player.play(name) {
-            return false;
-        }
-        self.tick(0.0);
-        true
-    }
-
-    pub fn stop(&mut self) {
-        self.player.stop();
-        self.tick(0.0);
-    }
-
-    pub fn playing(&self) -> Option<Playing> {
-        let sample = self.player.sample()?;
-        Some(Playing {
-            name: sample.name.to_owned(),
-            time: sample.time,
-            frame: sample.frame,
-        })
-    }
-
-    /// `None` when nothing posed it and no driver claims it, or it does not exist.
-    pub fn param_value(&self, id: &str) -> Option<f32> {
-        let id = id.parse::<ParamId>().ok()?;
-        self.puppet.param_value(&id)
-    }
-
     /// Write a node's scratch deform from a flat `[dx, dy, ...]` array, the cheap
     /// shape for a per-pointer-move call. A trailing odd value is dropped.
     pub fn set_scratch_deform(&mut self, node: &str, offsets: &[f32]) -> bool {
@@ -463,7 +280,7 @@ impl ReplicaState {
         };
         let (pairs, _odd) = offsets.as_chunks::<2>();
         let pairs: Vec<Vec2> = pairs.iter().map(|p| Vec2::new(p[0], p[1])).collect();
-        if !self.puppet.set_scratch_deform(idx, &pairs) {
+        if !self.playback.puppet_mut().set_scratch_deform(idx, &pairs) {
             return false;
         }
         self.combine_scratch_deforms();
@@ -474,7 +291,7 @@ impl ReplicaState {
         let Some(idx) = self.node_idx(node) else {
             return false;
         };
-        if !self.puppet.clear_scratch_deform(idx) {
+        if !self.playback.puppet_mut().clear_scratch_deform(idx) {
             return false;
         }
         self.combine_scratch_deforms();
@@ -497,19 +314,22 @@ impl ReplicaState {
         let Some(idx) = self.node_idx(node) else {
             return Ok(false);
         };
-        Ok(self.puppet.set_scratch_transform(idx, scratch))
+        Ok(self
+            .playback
+            .puppet_mut()
+            .set_scratch_transform(idx, scratch))
     }
 
     pub fn clear_scratch_transform(&mut self, node: &str) -> bool {
         let Some(idx) = self.node_idx(node) else {
             return false;
         };
-        self.puppet.clear_scratch_transform(idx)
+        self.playback.puppet_mut().clear_scratch_transform(idx)
     }
 
     /// End every edit in progress, without the caller tracking which nodes.
     pub fn clear_all_scratch(&mut self) {
-        self.puppet.clear_all_scratch();
+        self.playback.puppet_mut().clear_all_scratch();
         self.combine_scratch_deforms();
     }
 
@@ -518,17 +338,17 @@ impl ReplicaState {
     /// write must end with this or the drag never reaches [`Self::bounds`] or the
     /// render cache.
     fn combine_scratch_deforms(&mut self) {
-        self.puppet.combine_deforms();
+        self.playback.puppet_mut().combine_deforms();
     }
 
     /// Pick evaluated mesh triangles, front to back. Hidden ancestors and culled
     /// drawables do not hit.
     pub fn pick_node(&self, x: f32, y: f32) -> Option<String> {
         let hit =
-            catchlight_editor_core::picking::pick_all(&self.model, &self.puppet, Vec2::new(x, y))
+            catchlight_editor_core::picking::pick_all(self.model(), self.puppet(), Vec2::new(x, y))
                 .into_iter()
                 .next()?;
-        self.puppet
+        self.puppet()
             .node_id(catchlight_core::NodeIdx(hit))
             .map(ToString::to_string)
     }
@@ -536,19 +356,19 @@ impl ReplicaState {
     /// Evaluated part vertices in world coordinates, as the GPU draws them.
     pub fn node_vertices(&self, node: &str) -> Option<Vec<f32>> {
         let id = NodeId::new(node).ok()?;
-        let idx = self.puppet.node_idx(&id)?;
-        let NodeKind::Part(part) = &self.puppet.get(idx)?.kind else {
+        let idx = self.puppet().node_idx(&id)?;
+        let NodeKind::Part(part) = &self.puppet().get(idx)?.kind else {
             let mut vertices = Vec::new();
-            let mut pending = self.puppet.tree().get_children(idx);
+            let mut pending = self.puppet().tree().get_children(idx);
             while let Some(child) = pending.pop() {
-                let Some(node) = self.puppet.get(child) else {
+                let Some(node) = self.puppet().get(child) else {
                     continue;
                 };
                 if !node.enabled {
                     continue;
                 }
                 if let NodeKind::Part(part) = &node.kind {
-                    let transform = self.puppet.transforms().get(child);
+                    let transform = self.puppet().transforms().get(child);
                     for i in 0..part.mesh.vertices.len() {
                         vertices.extend(
                             catchlight_editor_core::picking::part_world_vertex(part, &transform, i)
@@ -556,11 +376,11 @@ impl ReplicaState {
                         );
                     }
                 }
-                pending.extend(self.puppet.tree().get_children(child));
+                pending.extend(self.puppet().tree().get_children(child));
             }
             return Some(vertices);
         };
-        let transform = self.puppet.transforms().get(idx);
+        let transform = self.puppet().transforms().get(idx);
         Some(
             (0..part.mesh.vertices.len())
                 .flat_map(|i| {
@@ -578,7 +398,7 @@ impl ReplicaState {
 
     pub fn texture_image(&self, texture: &str, limit: u32) -> Option<TextureImage> {
         let id = TexId::new(texture).ok()?;
-        let encoded = catchlight_core::texture::EncodedTexture::from(self.model.texture(&id)?);
+        let encoded = catchlight_core::texture::EncodedTexture::from(self.model().texture(&id)?);
         let mut decoded = encoded.decode().ok()?;
         while limit > 0 && decoded.width.max(decoded.height) > limit {
             decoded = decoded.halved();
@@ -595,39 +415,14 @@ impl ReplicaState {
     /// Editing pauses motion responses in this tab and stops the playing
     /// clip. Live inputs stay.
     pub fn set_editing(&mut self, editing: bool) {
-        self.editing = editing;
-        if editing {
-            self.player.stop();
-        }
-        self.apply_motion();
-    }
-
-    /// The person's own pause, apart from editing. A playing clip keeps
-    /// playing.
-    pub fn set_motion_paused(&mut self, paused: bool) {
-        self.motion_paused = paused;
-        self.apply_motion();
-    }
-
-    pub const fn motion_paused(&self) -> bool {
-        self.motion_paused
-    }
-
-    pub const fn motion_running(&self) -> bool {
-        !self.editing && !self.motion_paused
-    }
-
-    fn apply_motion(&mut self) {
-        self.puppet
-            .set_motion_responses_enabled(self.motion_running());
-        self.tick(0.0);
+        self.playback.set_held(editing);
     }
 
     pub fn mesh_draft(
         &self,
         node: &str,
     ) -> Result<crate::authoring::MeshDraftState, crate::authoring::AuthoringError> {
-        crate::authoring::MeshDraftState::new(&self.model, node)
+        crate::authoring::MeshDraftState::new(self.model(), node)
     }
 
     pub fn recording_pairs(&self, node: &str, param: &str) -> Vec<[String; 2]> {
@@ -636,9 +431,9 @@ impl ReplicaState {
         };
         let mut pairs = Vec::new();
         for b in self
-            .model
+            .model()
             .bindings_of_node(&node)
-            .chain(self.model.bindings_of_param(&param))
+            .chain(self.model().bindings_of_param(&param))
         {
             if b.params().contains(&param)
                 && let Some(y) = b.params().y()
@@ -660,13 +455,13 @@ impl ReplicaState {
         position: [f32; 2],
     ) -> Result<catchlight_editor_core::Recording, crate::authoring::AuthoringError> {
         self.tick(0.0);
-        crate::authoring::capture(&self.model, &self.puppet, node, param, param_y, position)
+        crate::authoring::capture(self.model(), self.puppet(), node, param, param_y, position)
     }
 
     /// A gesture captures these once, keeping the posed contribution while it
     /// edits the base.
     pub fn node_local_transform(&self, node: &str) -> Option<Vec<f32>> {
-        let transform = &self.puppet.get(self.node_idx(node)?)?.transform;
+        let transform = &self.puppet().get(self.node_idx(node)?)?.transform;
         Some(
             transform
                 .translation
@@ -681,7 +476,7 @@ impl ReplicaState {
     /// A world-space direction expressed in the selected mesh's frame.
     /// Collapsed transforms refuse a drag rather than producing NaNs.
     pub fn node_delta_from_world(&self, node: &str, dx: f32, dy: f32) -> Option<Vec<f32>> {
-        let transform = self.puppet.transforms().get(self.node_idx(node)?);
+        let transform = self.puppet().transforms().get(self.node_idx(node)?);
         let local = transform
             .inverse()
             .transform_vector3(Vec3::new(dx, dy, 0.0));
@@ -692,7 +487,7 @@ impl ReplicaState {
     /// column-major. A never-ticked puppet reports the identity.
     pub fn node_world_transform(&self, node: &str) -> Option<[f32; 16]> {
         let idx = self.node_idx(node)?;
-        Some(self.puppet.transforms().get(idx).to_cols_array())
+        Some(self.puppet().transforms().get(idx).to_cols_array())
     }
 
     /// The node's **authored** local translation moved by a world-space delta,
@@ -702,13 +497,13 @@ impl ReplicaState {
     /// node where it is rather than at NaN.
     pub fn translation_after_world_delta(&self, node: &str, dx: f32, dy: f32) -> Option<[f32; 3]> {
         let id = node.parse::<NodeId>().ok()?;
-        let authored = self.model.node(&id)?.properties.transform.translation;
+        let authored = self.model().node(&id)?.properties.transform.translation;
         let parent = self
-            .model
+            .model()
             .node(&id)
             .and_then(|n| n.parent())
-            .and_then(|p| self.puppet.node_idx(p))
-            .map_or(Mat4::IDENTITY, |idx| self.puppet.transforms().get(idx));
+            .and_then(|p| self.puppet().node_idx(p))
+            .map_or(Mat4::IDENTITY, |idx| self.puppet().transforms().get(idx));
         let local = parent.inverse().transform_vector3(Vec3::new(dx, dy, 0.0));
         if !local.is_finite() {
             return Some(authored);
@@ -716,106 +511,9 @@ impl ReplicaState {
         Some([authored[0] + local.x, authored[1] + local.y, authored[2]])
     }
 
-    /// Evaluate one step of `dt` seconds: the voice, the live inputs and the
-    /// playing clip, then the puppet. Returns whether the puppet is still
-    /// moving: a voice is heard, a clip plays or a motion response has not
-    /// settled. Viewports use [`Self::frame`] so two canvases do not step the
-    /// puppet twice.
-    pub fn tick(&mut self, dt: f32) -> bool {
-        let inputs = match &self.voice {
-            Some(voice) => {
-                self.voiced.clone_from(&self.inputs);
-                voice.raise_visemes(&mut self.voiced.visemes);
-                &self.voiced
-            }
-            None => &self.inputs,
-        };
-        self.player
-            .advance_with(&mut self.puppet, dt, Rig::of(&self.model), inputs);
-        let motion = self.puppet.tick(&self.model, dt);
-        motion.motion_responses || self.player.is_playing() || self.voice.is_some()
-    }
-
-    /// Advance to the animation frame stamped `now_ms`; ticks at most once per
-    /// timestamp, since `requestAnimationFrame` gives one batch the same
-    /// timestamp. Later callers get the same answer to whether it is still
-    /// moving. `dt` is clamped to 100 ms so a tab returning from hidden does
-    /// not integrate the whole gap.
-    pub fn frame(&mut self, now_ms: f64) -> bool {
-        if self.last_frame_ms != Some(now_ms) {
-            let dt = self.last_frame_ms.map_or(0.0, |last| {
-                ((now_ms - last) / 1000.0).clamp(0.0, 0.1) as f32
-            });
-            self.last_frame_ms = Some(now_ms);
-            self.moving = self.tick(dt);
-        }
-        self.moving
-    }
-
-    /// Posed world-space bounds of the drawn geometry after the last tick, as
-    /// `[min_x, min_y, max_x, max_y]`; `None` when nothing is drawn. Drawn means
-    /// what the render list counts, ignoring upload state.
-    pub fn bounds(&self) -> Option<[f32; 4]> {
-        let tree = self.puppet.tree();
-        let transforms = self.puppet.transforms();
-        // `enabled` is ANDed down the tree; depth-first visits parents first.
-        let mut enabled_cum = vec![true; self.puppet.len()];
-        let mut min = Vec2::splat(f32::INFINITY);
-        let mut max = Vec2::splat(f32::NEG_INFINITY);
-
-        tree.traverse_depth_first(|idx| {
-            let Some(node) = self.puppet.get(idx) else {
-                return;
-            };
-            let slot = idx.0 as usize;
-            let enabled = node.enabled
-                && tree
-                    .get_parent(idx)
-                    .and_then(|p| enabled_cum.get(p.0 as usize).copied())
-                    .unwrap_or(true);
-            if let Some(cell) = enabled_cum.get_mut(slot) {
-                *cell = enabled;
-            }
-            if !enabled {
-                return;
-            }
-            let NodeKind::Part(part) = &node.kind else {
-                return;
-            };
-            // Opacity 0 culls every blend mode but Darken, whose Min blend ignores blend
-            // factors, as the collector decides it.
-            if part
-                .albedo_texture
-                .is_none_or(|t| t.0 as usize >= self.model.texture_ids().len())
-            {
-                return;
-            }
-            if part.opacity == 0.0 && part.blend_mode != BlendMode::Darken {
-                return;
-            }
-            let deform = part
-                .deform_stack
-                .is_active()
-                .then(|| part.deform_stack.combined());
-            let world = transforms.get(idx);
-            let origin = part.mesh.origin;
-            for (i, vertex) in part.mesh.vertices.iter().enumerate() {
-                let offset = deform.and_then(|d| d.get(i).copied()).unwrap_or(Vec2::ZERO);
-                let p = world.transform_point3((*vertex - origin + offset).extend(0.0));
-                min = min.min(p.truncate());
-                max = max.max(p.truncate());
-            }
-        });
-
-        // Only an empty sweep leaves the seeds untouched; a NaN vertex would
-        // also poison the box, and a camera fitted to NaN shows nothing at all.
-        (min.x <= max.x && min.y <= max.y && min.is_finite() && max.is_finite())
-            .then_some([min.x, min.y, max.x, max.y])
-    }
-
     fn node_idx(&self, node: &str) -> Option<catchlight_core::components::NodeIdx> {
         let id = node.parse::<NodeId>().ok()?;
-        self.puppet.node_idx(&id)
+        self.puppet().node_idx(&id)
     }
 }
 
@@ -875,102 +573,13 @@ fn scratch_transform(
 pub mod browser {
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::Arc;
 
     use catchlight_editor_protocol::SessionId;
-    use catchlight_wgpu::{Pipelines, PrepareOptions, RenderCache, RenderList, WgpuRenderer};
+    use catchlight_player_wasm::{Drawn, Player};
     use wasm_bindgen::prelude::*;
 
-    use super::{LipSync, ReplicaState, ShapeReader};
-    use crate::{CatchlightEditor, Gpu};
-    use catchlight_extension_expressions::LIP_SYNC_VISEMES;
-
-    pub struct ReplicaRender {
-        pub(crate) renderer: WgpuRenderer,
-        cache: Option<RenderCache>,
-    }
-
-    /// `Rc<RefCell<_>>`, not a lock: the browser runs the frame callback and the
-    /// JS-facing methods on one thread with no overlap.
-    pub struct ReplicaInner {
-        pub(crate) state: ReplicaState,
-        pub(crate) render: Option<ReplicaRender>,
-    }
-
-    impl ReplicaInner {
-        pub(crate) fn device(&self) -> Option<&wgpu::Device> {
-            self.render.as_ref().map(|r| &r.renderer.device)
-        }
-
-        /// The renderer for a surface of `format` on `gpu`. Errs when a later
-        /// viewport brings a different device or format, which its pipelines and
-        /// cache slots would not fit.
-        pub(crate) fn ensure_renderer(
-            &mut self,
-            gpu: &Gpu,
-            format: wgpu::TextureFormat,
-        ) -> Result<&mut ReplicaRender, String> {
-            let render = self.render.get_or_insert_with(|| ReplicaRender {
-                // `Arc` because that is what a renderer shares pipelines
-                // through; on wasm there is one thread and nothing to send,
-                // exactly as in `WgpuRenderer::new`.
-                #[allow(
-                    clippy::arc_with_non_send_sync,
-                    reason = "fires only on wasm32, where wgpu types are not Send"
-                )]
-                renderer: WgpuRenderer::from_pipelines(
-                    gpu.context.device.clone(),
-                    gpu.context.queue.clone(),
-                    Arc::new(Pipelines::new(
-                        &gpu.context.device,
-                        format,
-                        catchlight_wgpu::PipelineOptions::default(),
-                    )),
-                ),
-                cache: None,
-            });
-            if render.renderer.device != gpu.context.device {
-                return Err("this replica is already drawing on another device; \
-                     one editor holds one Gpu and every viewport shares it"
-                    .to_string());
-            }
-            if render.renderer.pipelines().surface_format != format {
-                return Err(format!(
-                    "this replica's renderer draws {:?} and the canvas wants {format:?}; \
-                     one tab shares one device and one swapchain format",
-                    render.renderer.pipelines().surface_format,
-                ));
-            }
-            Ok(render)
-        }
-
-        /// Advance to `now_ms` (at most one tick per timestamp) and fill this
-        /// viewport's `list`. Returns whether the puppet is still moving.
-        pub(crate) fn frame(&mut self, now_ms: f64, list: &mut RenderList) -> Result<bool, String> {
-            let moving = self.state.frame(now_ms);
-            let render = self
-                .render
-                .as_mut()
-                .ok_or("this replica has no renderer; a viewport builds one")?;
-            let (model, puppet) = self.state.model_and_puppet();
-            if render.cache.is_none() {
-                render.cache = Some(
-                    RenderCache::prepare(&mut render.renderer, model, PrepareOptions::default())
-                        .map_err(|e| format!("preparing the render cache: {e}"))?,
-                );
-            }
-            let Some(cache) = render.cache.as_mut() else {
-                return Ok(moving);
-            };
-            // Rebuilds itself when the model moved, keeping every texture payload it
-            // already holds.
-            cache
-                .refresh(&mut render.renderer, model, puppet)
-                .map_err(|e| e.to_string())?;
-            cache.collect_into(puppet, list);
-            Ok(moving)
-        }
-    }
+    use super::ReplicaState;
+    use crate::CatchlightEditor;
 
     /// One bounded, straight-alpha artwork thumbnail.
     #[wasm_bindgen]
@@ -1015,22 +624,16 @@ pub mod browser {
 
     #[wasm_bindgen]
     pub struct Replica {
-        inner: Rc<RefCell<ReplicaInner>>,
+        inner: Rc<RefCell<Drawn<ReplicaState>>>,
     }
 
     impl std::fmt::Debug for Replica {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             let mut s = f.debug_struct("Replica");
             if let Ok(inner) = self.inner.try_borrow() {
-                s.field("state", &inner.state);
+                s.field("state", &inner.scene);
             }
             s.finish_non_exhaustive()
-        }
-    }
-
-    impl Replica {
-        pub(crate) fn inner(&self) -> Rc<RefCell<ReplicaInner>> {
-            self.inner.clone()
         }
     }
 
@@ -1048,16 +651,20 @@ pub mod browser {
         #[must_use]
         pub fn new() -> Self {
             Self {
-                inner: Rc::new(RefCell::new(ReplicaInner {
-                    state: ReplicaState::new(),
-                    render: None,
-                })),
+                inner: Rc::new(RefCell::new(Drawn::new(ReplicaState::new()))),
             }
+        }
+
+        /// Plays and draws this replica's model. Every one made is freed apart
+        /// from the replica.
+        #[must_use]
+        pub fn player(&self) -> Player {
+            Player::of(self.inner.clone())
         }
 
         #[must_use]
         pub fn rev(&self) -> f64 {
-            self.inner.borrow().state.rev() as f64
+            self.inner.borrow().scene.rev() as f64
         }
 
         /// As JSON `{ textures: [{ id, encoding, alpha }], extensions: [{ key, hash }] }`.
@@ -1065,7 +672,7 @@ pub mod browser {
             let needs = self
                 .inner
                 .borrow()
-                .state
+                .scene
                 .needs(structure)
                 .map_err(|e| JsValue::from_str(&e.to_string()))?;
             serde_json::to_string(&needs).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -1073,12 +680,12 @@ pub mod browser {
 
         #[wasm_bindgen(js_name = putTexture)]
         pub fn put_texture(&self, id: &str, bytes: Vec<u8>) {
-            self.inner.borrow_mut().state.put_texture(id, bytes);
+            self.inner.borrow_mut().scene.put_texture(id, bytes);
         }
 
         #[wasm_bindgen(js_name = putExtension)]
         pub fn put_extension(&self, key: &str, bytes: Vec<u8>) {
-            self.inner.borrow_mut().state.put_extension(key, bytes);
+            self.inner.borrow_mut().scene.put_extension(key, bytes);
         }
 
         /// Throws when the structure is malformed or names a texture that was not
@@ -1088,7 +695,7 @@ pub mod browser {
             let rev = js_u64(rev, "rev")?;
             self.inner
                 .borrow_mut()
-                .state
+                .scene
                 .apply_structure(structure, rev)
                 .map_err(|e| JsValue::from_str(&e.to_string()))
         }
@@ -1103,120 +710,13 @@ pub mod browser {
             Ok(self
                 .inner
                 .borrow_mut()
-                .state
+                .scene
                 .sync_from_editor(editor.editor(), session) as f64)
         }
 
         #[must_use]
         pub fn query(&self, request_json: &str) -> String {
-            self.inner.borrow().state.query(request_json)
-        }
-
-        #[wasm_bindgen(js_name = setParam)]
-        #[must_use]
-        pub fn set_param(&self, id: &str, value: f32) -> bool {
-            self.inner.borrow_mut().state.set_param(id, value)
-        }
-
-        #[wasm_bindgen(js_name = paramValue)]
-        #[must_use]
-        pub fn param_value(&self, id: &str) -> Option<f32> {
-            self.inner.borrow().state.param_value(id)
-        }
-
-        /// `undefined` clears the control's live value.
-        #[wasm_bindgen(js_name = setControl)]
-        pub fn set_control(&self, name: &str, value: Option<f32>) {
-            self.inner.borrow_mut().state.set_control(name, value);
-        }
-
-        #[wasm_bindgen(js_name = setExpressionWeight)]
-        pub fn set_expression_weight(&self, name: &str, weight: Option<f32>) {
-            self.inner
-                .borrow_mut()
-                .state
-                .set_expression_weight(name, weight);
-        }
-
-        #[wasm_bindgen(js_name = setVisemeWeight)]
-        pub fn set_viseme_weight(&self, name: &str, weight: Option<f32>) {
-            self.inner
-                .borrow_mut()
-                .state
-                .set_viseme_weight(name, weight);
-        }
-
-        #[wasm_bindgen(js_name = clearInputs)]
-        pub fn clear_inputs(&self) {
-            self.inner.borrow_mut().state.clear_inputs();
-        }
-
-        /// A mono voice's next samples, which the mouth follows, its shapes
-        /// read by `"fitted"` (the default) or `"formants"`; any other reader
-        /// is ignored.
-        #[wasm_bindgen(js_name = pushVoice)]
-        pub fn push_voice(&self, samples: &[f32], sample_rate: f32, reader: Option<String>) {
-            let reader = match reader.as_deref() {
-                None => ShapeReader::default(),
-                Some("fitted") => ShapeReader::Fitted,
-                Some("formants") => ShapeReader::Formants,
-                Some(_) => return,
-            };
-            self.inner
-                .borrow_mut()
-                .state
-                .push_voice(samples, sample_rate, reader);
-        }
-
-        /// How far, in seconds, the mouth runs behind a voice at
-        /// `sample_rate` Hz.
-        #[must_use]
-        #[wasm_bindgen(js_name = voiceLatency)]
-        pub fn voice_latency(&self, sample_rate: f32) -> f32 {
-            LipSync::latency(sample_rate.round().clamp(1.0, u32::MAX as f32) as u32)
-        }
-
-        /// The visemes a voice drives; lip sync leaves every other at zero.
-        #[must_use]
-        #[wasm_bindgen(js_name = lipSyncVisemes)]
-        pub fn lip_sync_visemes(&self) -> Vec<String> {
-            LIP_SYNC_VISEMES.map(String::from).to_vec()
-        }
-
-        /// As JSON `{ level, visemes }`; `undefined` with no voice.
-        #[must_use]
-        pub fn voice(&self) -> Option<String> {
-            let voice = self.inner.borrow().state.voice()?;
-            serde_json::to_string(&voice).ok()
-        }
-
-        #[wasm_bindgen(js_name = clearVoice)]
-        pub fn clear_voice(&self) {
-            self.inner.borrow_mut().state.clear_voice();
-        }
-
-        /// As JSON `{ controls, expressions, visemes }`, each a map of name to
-        /// value.
-        #[must_use]
-        pub fn inputs(&self) -> String {
-            serde_json::to_string(&self.inner.borrow().state.inputs())
-                .unwrap_or_else(|_| "{}".to_string())
-        }
-
-        #[must_use]
-        pub fn play(&self, name: &str) -> bool {
-            self.inner.borrow_mut().state.play(name)
-        }
-
-        pub fn stop(&self) {
-            self.inner.borrow_mut().state.stop();
-        }
-
-        /// As JSON `{ name, time, frame }`; `undefined` when nothing plays.
-        #[must_use]
-        pub fn playing(&self) -> Option<String> {
-            let playing = self.inner.borrow().state.playing()?;
-            serde_json::to_string(&playing).ok()
+            self.inner.borrow().scene.query(request_json)
         }
 
         /// Per-vertex offsets as pairs `[dx0, dy0, dx1, dy1, ...]`.
@@ -1225,14 +725,14 @@ pub mod browser {
         pub fn scratch_deform(&self, node: &str, offsets: &[f32]) -> bool {
             self.inner
                 .borrow_mut()
-                .state
+                .scene
                 .set_scratch_deform(node, offsets)
         }
 
         #[wasm_bindgen(js_name = clearScratchDeform)]
         #[must_use]
         pub fn clear_scratch_deform(&self, node: &str) -> bool {
-            self.inner.borrow_mut().state.clear_scratch_deform(node)
+            self.inner.borrow_mut().scene.clear_scratch_deform(node)
         }
 
         /// Absolute values, the ones a `node_set` patch will commit. NaN means
@@ -1251,7 +751,7 @@ pub mod browser {
         ) -> Result<bool, JsValue> {
             self.inner
                 .borrow_mut()
-                .state
+                .scene
                 .set_scratch_transform(
                     node,
                     translate.as_deref(),
@@ -1266,24 +766,24 @@ pub mod browser {
         #[wasm_bindgen(js_name = clearScratchTransform)]
         #[must_use]
         pub fn clear_scratch_transform(&self, node: &str) -> bool {
-            self.inner.borrow_mut().state.clear_scratch_transform(node)
+            self.inner.borrow_mut().scene.clear_scratch_transform(node)
         }
 
         #[wasm_bindgen(js_name = clearAllScratch)]
         pub fn clear_all_scratch(&self) {
-            self.inner.borrow_mut().state.clear_all_scratch();
+            self.inner.borrow_mut().scene.clear_all_scratch();
         }
 
         #[wasm_bindgen(js_name = pickNode)]
         #[must_use]
         pub fn pick_node(&self, x: f32, y: f32) -> Option<String> {
-            self.inner.borrow().state.pick_node(x, y)
+            self.inner.borrow().scene.pick_node(x, y)
         }
 
         #[wasm_bindgen(js_name = nodeVertices)]
         #[must_use]
         pub fn node_vertices(&self, node: &str) -> Option<Vec<f32>> {
-            self.inner.borrow().state.node_vertices(node)
+            self.inner.borrow().scene.node_vertices(node)
         }
 
         #[wasm_bindgen(js_name = meshDraft)]
@@ -1293,7 +793,7 @@ pub mod browser {
         ) -> Result<crate::authoring::browser::MeshEditDraft, JsValue> {
             self.inner
                 .borrow()
-                .state
+                .scene
                 .mesh_draft(node)
                 .map(|state| crate::authoring::browser::MeshEditDraft { state })
                 .map_err(|e| JsValue::from_str(&e.to_string()))
@@ -1302,7 +802,7 @@ pub mod browser {
         #[wasm_bindgen(js_name = recordingPairs)]
         #[must_use]
         pub fn recording_pairs(&self, node: &str, param: &str) -> String {
-            serde_json::to_string(&self.inner.borrow().state.recording_pairs(node, param))
+            serde_json::to_string(&self.inner.borrow().scene.recording_pairs(node, param))
                 .unwrap_or_default()
         }
 
@@ -1316,7 +816,7 @@ pub mod browser {
         ) -> Result<crate::authoring::browser::RecordingGesture, JsValue> {
             self.inner
                 .borrow_mut()
-                .state
+                .scene
                 .recording(node, param, param_y.as_deref(), [x, y])
                 .map(|state| crate::authoring::browser::RecordingGesture { state })
                 .map_err(|e| JsValue::from_str(&e.to_string()))
@@ -1324,37 +824,20 @@ pub mod browser {
 
         #[wasm_bindgen(js_name = setEditing)]
         pub fn set_editing(&self, editing: bool) {
-            self.inner.borrow_mut().state.set_editing(editing);
-        }
-
-        #[wasm_bindgen(js_name = setMotionPaused)]
-        pub fn set_motion_paused(&self, paused: bool) {
-            self.inner.borrow_mut().state.set_motion_paused(paused);
-        }
-
-        #[wasm_bindgen(js_name = motionPaused)]
-        #[must_use]
-        pub fn motion_paused(&self) -> bool {
-            self.inner.borrow().state.motion_paused()
-        }
-
-        #[wasm_bindgen(js_name = motionRunning)]
-        #[must_use]
-        pub fn motion_running(&self) -> bool {
-            self.inner.borrow().state.motion_running()
+            self.inner.borrow_mut().scene.set_editing(editing);
         }
 
         #[wasm_bindgen(js_name = textureImage)]
         #[must_use]
         pub fn texture_image(&self, texture: &str) -> Option<TextureThumbnail> {
-            let image = self.inner.borrow().state.texture_image(texture, 0)?;
+            let image = self.inner.borrow().scene.texture_image(texture, 0)?;
             Some(image.into())
         }
 
         #[wasm_bindgen(js_name = textureThumbnail)]
         #[must_use]
         pub fn texture_thumbnail(&self, texture: &str) -> Option<TextureThumbnail> {
-            let image = self.inner.borrow().state.texture_thumbnail(texture)?;
+            let image = self.inner.borrow().scene.texture_thumbnail(texture)?;
             Some(image.into())
         }
 
@@ -1363,7 +846,7 @@ pub mod browser {
         pub fn node_world_transform(&self, node: &str) -> Option<Vec<f32>> {
             self.inner
                 .borrow()
-                .state
+                .scene
                 .node_world_transform(node)
                 .map(|m| m.to_vec())
         }
@@ -1371,7 +854,7 @@ pub mod browser {
         #[wasm_bindgen(js_name = nodeLocalTransform)]
         #[must_use]
         pub fn node_local_transform(&self, node: &str) -> Option<Vec<f32>> {
-            self.inner.borrow().state.node_local_transform(node)
+            self.inner.borrow().scene.node_local_transform(node)
         }
 
         #[wasm_bindgen(js_name = nodeDeltaFromWorld)]
@@ -1379,15 +862,8 @@ pub mod browser {
         pub fn node_delta_from_world(&self, node: &str, dx: f32, dy: f32) -> Option<Vec<f32>> {
             self.inner
                 .borrow()
-                .state
+                .scene
                 .node_delta_from_world(node, dx, dy)
-        }
-
-        /// `[min_x, min_y, max_x, max_y]` in world units, Y-up; `undefined` when
-        /// nothing is drawn.
-        #[must_use]
-        pub fn bounds(&self) -> Option<Vec<f32>> {
-            self.inner.borrow().state.bounds().map(|b| b.to_vec())
         }
 
         #[wasm_bindgen(js_name = translationAfterWorldDelta)]
@@ -1400,7 +876,7 @@ pub mod browser {
         ) -> Option<Vec<f32>> {
             self.inner
                 .borrow()
-                .state
+                .scene
                 .translation_after_world_delta(node, dx, dy)
                 .map(|t| t.to_vec())
         }
@@ -1424,6 +900,7 @@ mod tests {
 
     use super::*;
     use crate::CatchlightEditor;
+    use catchlight_core::Model;
     use catchlight_editor_server::Attachments;
     use serde_json::{Value, json};
 
@@ -1771,7 +1248,7 @@ mod tests {
                 .unwrap()
         );
         let idx = replica.node_idx(&node).unwrap();
-        let scratch = *replica.puppet.scratch_transform(idx).unwrap();
+        let scratch = *replica.puppet().scratch_transform(idx).unwrap();
         assert_eq!(scratch.translation, Some(Vec3::new(1.0, 2.0, 3.0)));
         assert_eq!(scratch.rotation, None);
         assert_eq!(scratch.scale, None);
@@ -1799,7 +1276,7 @@ mod tests {
             Err(ScratchFieldError::NotFinite { field: "z_order" })
         );
         assert!(
-            replica.puppet.scratch_transform(idx).is_none(),
+            replica.puppet().scratch_transform(idx).is_none(),
             "a refused field sets nothing"
         );
     }
@@ -2058,7 +1535,7 @@ mod tests {
 
     fn deform_generation(replica: &ReplicaState, node: &str) -> u64 {
         let idx = replica.node_idx(node).expect("the node was baked");
-        let Some(NodeKind::Part(part)) = replica.puppet.get(idx).map(|n| &n.kind) else {
+        let Some(NodeKind::Part(part)) = replica.puppet().get(idx).map(|n| &n.kind) else {
             panic!("{node} is not a baked part");
         };
         part.deform_stack.generation()
@@ -2149,7 +1626,7 @@ mod tests {
             replica.sync_from_editor(editor.editor(), session);
             replica.tick(0.0);
             replica
-                .puppet
+                .puppet_mut()
                 .set_param_value(&ParamId::new(drive.as_str()).unwrap(), 1.0);
             replica
         };
@@ -2317,11 +1794,11 @@ mod tests {
         send(json!({"cmd":"node_set", "node":face, "name":"renamed"}));
         replica.sync_from_editor(editor.editor(), session);
         assert!(
-            !replica.puppet.motion_responses_enabled(),
+            !replica.puppet().motion_responses_enabled(),
             "rebaking keeps motion responses paused while editing"
         );
         replica.set_editing(false);
-        assert!(replica.puppet.motion_responses_enabled());
+        assert!(replica.puppet().motion_responses_enabled());
     }
 
     #[test]

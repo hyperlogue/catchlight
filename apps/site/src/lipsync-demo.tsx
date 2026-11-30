@@ -1,7 +1,7 @@
 /** Lip sync on the bundled Lan rig through `startLipSync`; drives the replica only. */
-import { startLipSync } from "@catchlight/core";
-import type { Camera, LipSync, Session, ShapeReader } from "@catchlight/core";
-import { useEditor, Viewport } from "@catchlight/react";
+import { startLipSync } from "@catchlight/editor-core";
+import type { Camera, LipSync, Session, ShapeReader } from "@catchlight/editor-core";
+import { useEditor, Viewport } from "@catchlight/editor-web";
 import { useEffect, useRef, useState } from "react";
 import { TierBadge, useGpuTier } from "./face-stats.js";
 import en from "./voices/en.m4a?url";
@@ -131,7 +131,7 @@ export function LipSyncDemo({ session }: { session: Session }) {
 function snippet(listening: Listening, reader: ShapeReader, delaySound: boolean): string {
   const options = [reader === "fitted" ? "" : `reader: "${reader}"`, delaySound ? "delaySound: true" : ""].filter(Boolean);
   const source = listening === "microphone" ? "undefined /* microphone */" : "audioElement";
-  return `import { startLipSync } from "@catchlight/core";
+  return `import { startLipSync } from "@catchlight/editor-core";
 
 const sync = await startLipSync(session, ${source}${options.length ? `, {\n  ${options.join(",\n  ")},\n}` : ""});
 sync.voice; // { level, visemes: { ae, iy, uw, ss } }

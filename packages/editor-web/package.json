@@ -1,0 +1,43 @@
+{
+  "name": "@catchlight/editor-web",
+  "version": "0.5.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./theme.css": "./src/theme.css"
+  },
+  "scripts": {
+    "typecheck": "tsc --project tsconfig.json",
+    "prepublishOnly": "node -e \"throw new Error('Publish the tarballs built by npm:pack; see .claude/skills/release/SKILL.md')\""
+  },
+  "peerDependencies": {
+    "@catchlight/editor-core": "workspace:*",
+    "@catchlight/player": "workspace:*",
+    "react": "^19",
+    "react-dom": "^19"
+  },
+  "devDependencies": {
+    "@catchlight/editor-core": "workspace:*",
+    "@catchlight/player": "workspace:*",
+    "@happy-dom/global-registrator": "^20.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "happy-dom": "^20.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "description": "React editor for Catchlight: a finished one with a default theme, and the hooks and unstyled parts it is made of",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hyperlogue/catchlight.git",
+    "directory": "packages/editor-web"
+  },
+  "homepage": "https://github.com/hyperlogue/catchlight#readme",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  }
+}

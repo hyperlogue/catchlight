@@ -1,5 +1,5 @@
 /** `TrackingStats` is mutated in place every frame; the overlay samples it, so it never re-renders the demo. */
-import type { Editor, Session } from "@catchlight/core";
+import type { Editor, Session } from "@catchlight/editor-core";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 /** Samples kept for each sparkline. */

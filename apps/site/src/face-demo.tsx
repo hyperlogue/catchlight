@@ -1,6 +1,6 @@
 /** Face and pose tracking mapped onto the bundled Lan rig; poses the replica only. */
-import type { Camera, Session } from "@catchlight/core";
-import { useEditor, Viewport } from "@catchlight/react";
+import type { Camera, Session } from "@catchlight/editor-core";
+import { useEditor, Viewport } from "@catchlight/editor-web";
 import type { FaceLandmarker, PoseLandmarker, PoseLandmarkerResult } from "@mediapipe/tasks-vision";
 import { useEffect, useRef, useState } from "react";
 import { StatsForNerds, TierBadge, trackingStats, useGpuTier } from "./face-stats.js";

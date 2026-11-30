@@ -1,0 +1,26 @@
+/** `@catchlight/player`: loads and plays a Catchlight character on a canvas. */
+
+export { Player } from "./player.js";
+export type { PlayerOptions } from "./player.js";
+export { Playback } from "./playback.js";
+export type {
+  LiveInputs,
+  Param,
+  Playing,
+  ShapeReader,
+  Unsubscribe,
+  Voice,
+} from "./playback.js";
+export { startLipSync } from "./lipsync.js";
+export type { LipSync, LipSyncOptions, VoiceSource } from "./lipsync.js";
+export { clampHeight, DEFAULT_CAMERA, fitCamera } from "./camera.js";
+export type { Bounds, Camera, Size } from "./camera.js";
+export { READBACK, Viewport, devicePixelSize } from "./viewport.js";
+export type {
+  PlayerModule,
+  WasmFrame,
+  WasmGpu,
+  WasmOwned,
+  WasmPlayer,
+  WasmViewport,
+} from "./wasm.js";

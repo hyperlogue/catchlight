@@ -13,7 +13,7 @@ const flags = process.argv.slice(2);
 if (flags.some(f => f !== '--publish' && f !== '--with-app')) throw new Error('Usage: node scripts/npm/publish.mjs [--publish] [--with-app]');
 const live = flags.includes('--publish');
 const sets = [{ dir: resolve(import.meta.dirname, '../../dist/npm'),
-  expected: ['@catchlight/core', '@catchlight/react', '@catchlight/editor-ui'] }];
+  expected: ['@catchlight/player', '@catchlight/editor-core', '@catchlight/editor-web'] }];
 if (flags.includes('--with-app')) {
   // Below 0.2.0 `@catchlight/editor` is the React component library; a
   // launcher published on that line would replace consumers' imports under
