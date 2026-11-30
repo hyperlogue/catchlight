@@ -335,7 +335,7 @@ impl ReplicaState {
 
     /// Sum every deform stack's active sources. A scratch deform only sets a dirty
     /// flag, and a still session's tick never folds, so every scratch-deform
-    /// write must end with this or the drag never reaches [`Self::bounds`] or the
+    /// write must end with this or the drag never reaches [`Playback::bounds`] or the
     /// render cache.
     fn combine_scratch_deforms(&mut self) {
         self.playback.puppet_mut().combine_deforms();

@@ -48,7 +48,7 @@ type FrameClosure = RefCell<Option<Closure<dyn FnMut(f64)>>>;
 type FrameCallback = Rc<FrameClosure>;
 
 /// The WebGL2 tier: one surface, one canvas, one frame loop for every
-/// viewport. Held by the [`Gpu`](crate::Gpu): dropping the element would take
+/// viewport. Held by the [`Gpu`]: dropping the element would take
 /// the device.
 pub struct GlStage {
     canvas: web_sys::HtmlCanvasElement,
