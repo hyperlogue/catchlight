@@ -1,16 +1,731 @@
-use crate::facepaint::one_colour;
-use crate::grid::Rgba8;
+use glam::{DVec2, dvec2};
 
+use crate::facepaint::one_colour;
+use crate::grid::{Grid, Mask, Rgb, Rgba8};
+use crate::layers::{Blend, Layers, Place};
+use crate::ops::cv::{self, Border, Texel};
+use crate::ops::math::{self, smoothstep};
+use crate::ops::{morph, sample};
+use crate::tags;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+impl Rect {
+    #[must_use]
+    pub const fn new(x0: f64, y0: f64, x1: f64, y1: f64) -> Self {
+        Self { x0, y0, x1, y1 }
+    }
+
+    #[must_use]
+    pub fn w(&self) -> f64 {
+        self.x1 - self.x0
+    }
+
+    #[must_use]
+    pub fn h(&self) -> f64 {
+        self.y1 - self.y0
+    }
+
+    #[must_use]
+    pub const fn cx(&self) -> f64 {
+        f64::midpoint(self.x0, self.x1)
+    }
+
+    #[must_use]
+    pub const fn cy(&self) -> f64 {
+        f64::midpoint(self.y0, self.y1)
+    }
+
+    #[must_use]
+    pub const fn corners(&self) -> [DVec2; 4] {
+        [
+            dvec2(self.x0, self.y0),
+            dvec2(self.x1, self.y0),
+            dvec2(self.x1, self.y1),
+            dvec2(self.x0, self.y1),
+        ]
+    }
+
+    #[must_use]
+    pub const fn union(&self, other: &Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+
+    #[must_use]
+    pub fn pad(&self, fraction: f64, minimum: f64) -> Self {
+        let dx = (self.w() * fraction).max(minimum);
+        let dy = (self.h() * fraction).max(minimum);
+        Self::new(self.x0 - dx, self.y0 - dy, self.x1 + dx, self.y1 + dy)
+    }
+
+    #[must_use]
+    pub fn of(points: &[DVec2]) -> Self {
+        assert!(!points.is_empty());
+        let lo = points.iter().copied().fold(DVec2::INFINITY, DVec2::min);
+        let hi = points.iter().copied().fold(DVec2::NEG_INFINITY, DVec2::max);
+        Self::new(lo.x, lo.y, hi.x, hi.y)
+    }
+
+    pub fn union_all(boxes: impl IntoIterator<Item = Option<Self>>) -> Option<Self> {
+        boxes.into_iter().flatten().reduce(|a, b| a.union(&b))
+    }
+}
+
+pub const SOLID: f64 = 0.35;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layer {
+    pub name: String,
+    pub tag: String,
+    pub rank: usize,
+    pub place: Place,
+    pub opacity: f64,
+    pub blend: Blend,
+    pub masks: Vec<String>,
+    pub image: Rgba8,
+    pub alpha: Grid<f32>,
+}
+
+impl Layer {
+    #[must_use]
+    pub fn new(name: impl Into<String>, place: Place, image: Rgba8) -> Self {
+        let name = name.into();
+        Self {
+            tag: name.clone(),
+            name,
+            rank: 0,
+            place,
+            opacity: 1.0,
+            blend: Blend::Normal,
+            masks: Vec::new(),
+            alpha: image.alpha_unit(),
+            image,
+        }
+    }
+
+    #[must_use]
+    pub fn motion_tag(&self) -> &str {
+        tags::garment_shadow(&self.tag).unwrap_or(&self.tag)
+    }
+
+    #[must_use]
+    pub const fn size(&self) -> DVec2 {
+        dvec2(self.alpha.w() as f64, self.alpha.h() as f64)
+    }
+
+    #[must_use]
+    pub fn texels_per_unit(&self) -> DVec2 {
+        self.size() / dvec2(self.place[2], self.place[3])
+    }
+
+    #[must_use]
+    pub fn to_canvas(&self, texel: DVec2) -> DVec2 {
+        dvec2(self.place[0], self.place[1]) + texel / self.texels_per_unit()
+    }
+
+    #[must_use]
+    pub fn to_texel(&self, point: DVec2) -> DVec2 {
+        (point - dvec2(self.place[0], self.place[1])) * self.texels_per_unit()
+    }
+
+    #[must_use]
+    pub fn uv(&self, point: DVec2) -> DVec2 {
+        self.to_texel(point) / self.size()
+    }
+
+    #[must_use]
+    pub fn solid_points(&self, threshold: f64) -> Vec<DVec2> {
+        let threshold = threshold as f32;
+        self.alpha
+            .cells()
+            .filter(|&(_, _, &alpha)| alpha >= threshold)
+            .map(|(y, x, _)| self.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5)))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn bbox(&self, threshold: f64) -> Option<Rect> {
+        let threshold = threshold as f32;
+        let window = self.alpha.map(|&alpha| alpha >= threshold).bounds()?;
+        let a = self.to_canvas(dvec2(window.x0 as f64, window.y0 as f64));
+        let b = self.to_canvas(dvec2(window.x1 as f64, window.y1 as f64));
+        Some(Rect::new(a.x, a.y, b.x, b.y))
+    }
+
+    #[must_use]
+    pub fn sample(&self, point: DVec2) -> f64 {
+        let at = self.to_texel(point) - 0.5;
+        let corner = at.floor();
+        let f = at - corner;
+        let (h, w) = self.alpha.shape();
+        let alpha = |dx: f64, dy: f64| {
+            let (x, y) = (corner.x + dx, corner.y + dy);
+            if x >= 0.0 && y >= 0.0 && x < w as f64 && y < h as f64 {
+                f64::from(self.alpha[(y as usize, x as usize)])
+            } else {
+                0.0
+            }
+        };
+        (1.0 - f.x) * (1.0 - f.y) * alpha(0.0, 0.0)
+            + f.x * (1.0 - f.y) * alpha(1.0, 0.0)
+            + (1.0 - f.x) * f.y * alpha(0.0, 1.0)
+            + f.x * f.y * alpha(1.0, 1.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stack {
+    pub world: DVec2,
+    pub layers: Vec<Layer>,
+}
+
+impl Stack {
+    #[must_use]
+    pub fn new(world: DVec2, mut layers: Vec<Layer>) -> Self {
+        for (rank, layer) in layers.iter_mut().enumerate() {
+            layer.rank = rank;
+        }
+        Self { world, layers }
+    }
+
+    #[must_use]
+    pub fn from_layers(layers: &Layers) -> Self {
+        let painted = layers
+            .parts
+            .iter()
+            .filter(|part| part.image.data().iter().any(|pixel| pixel[3] > 0))
+            .map(|part| Layer {
+                opacity: part.opacity,
+                blend: part.blend,
+                masks: part.masks.clone(),
+                ..Layer::new(part.name.clone(), part.place, part.image.clone())
+            })
+            .collect();
+        Self::new(dvec2(layers.width as f64, layers.height as f64), painted)
+    }
+
+    #[must_use]
+    pub fn position(&self, tag: &str) -> Option<usize> {
+        self.layers.iter().position(|layer| layer.tag == tag)
+    }
+
+    #[must_use]
+    pub fn get(&self, tag: &str) -> Option<&Layer> {
+        self.layers.iter().find(|layer| layer.tag == tag)
+    }
+
+    #[must_use]
+    pub fn bbox(&self, tags: &[&str]) -> Option<Rect> {
+        Rect::union_all(tags.iter().map(|tag| self.get(tag)?.bbox(SOLID)))
+    }
+}
+
+pub const HEADBACK: &str = "headback";
+pub const FACE_LINE: &str = "face-line";
+pub const FACE_OUT: &str = "face-out";
+pub const FEATURES: [&str; 2] = ["eye", "irides-"];
 pub const BLUSH_DEEP: &str = "blush-deep";
 pub const REST_BLUSH: f64 = 0.2;
 
 #[must_use]
-pub fn rest_blush(tag: &str, image: &Rgba8, paint: f64) -> f64 {
+pub fn rest_blush(tag: &str, image: &Rgba8) -> f64 {
     if tag.starts_with(BLUSH_DEEP) {
-        0.0
-    } else if one_colour(image) {
-        paint
-    } else {
-        1.0
+        return 0.0;
+    }
+    if one_colour(image) { REST_BLUSH } else { 1.0 }
+}
+
+const fn byte(value: f32) -> u8 {
+    value.clamp(0.0, 255.0) as u8
+}
+
+fn faded(mut layer: Layer, fade: impl Fn(usize, usize, f32) -> f32) -> Layer {
+    for y in 0..layer.image.h() {
+        for x in 0..layer.image.w() {
+            let pixel = &mut layer.image[(y, x)];
+            let alpha = fade(y, x, f32::from(pixel[3]));
+            pixel[3] = byte(alpha);
+            layer.alpha[(y, x)] = alpha / 255.0;
+        }
+    }
+    layer
+}
+
+#[must_use]
+pub fn with_side_face(stack: Stack) -> Stack {
+    let found = stack
+        .position("face")
+        .and_then(|at| Some((at, stack.layers[at].bbox(SOLID)?)));
+    let Some((face_at, bounds)) = found else {
+        return stack;
+    };
+    let face = &stack.layers[face_at];
+    let sx = face.texels_per_unit().x;
+    let face_alpha = face.image.alpha_unit();
+    let inside = sample::distance(&morph::fill_holes(&face_alpha.map(|&a| a >= 0.5)));
+    let depth = 3.2 * sx + 14.0 * sx;
+    let lift = |y, x| ((depth - inside[(y, x)]) / (14.0 * sx)).clamp(0.0, 1.0);
+
+    let ease = 0.25 * bounds.w();
+    let lines = [("r", -1.0), ("l", 1.0)].map(|(side, sign)| {
+        let line = Layer::new(
+            format!("{FACE_LINE}-{side}"),
+            face.place,
+            face.image.clone(),
+        );
+        faded(line, |y, x, alpha| {
+            let column = face.place[0] + (x as f64 + 0.5) / sx;
+            let keep = ((sign * (column - bounds.cx()) + ease) / ease).clamp(0.0, 1.0);
+            (f64::from(alpha) * (lift(y, x) * 10.0).clamp(0.0, 1.0) * keep) as f32
+        })
+    });
+    let mut back = stack.get(HEADBACK).cloned().unwrap_or_else(|| Layer {
+        rank: 0,
+        ..Layer::new(HEADBACK, face.place, Rgba8::new(0, 0, [0; 4]))
+    });
+    back.image = side_face(&face.image, &inside, depth, sx);
+    back.alpha = face_alpha;
+    let mut bare = face.clone();
+    for (y, x, pixel) in face.image.cells() {
+        let alpha = f64::from(pixel[3]) * (1.0 - lift(y, x));
+        bare.image[(y, x)][3] = byte(alpha as f32);
+    }
+    let reach = (0.12 * bounds.w() * sx).max(1.0);
+    let cheek_fade = inside.map(|&d| smoothstep(d / reach) as f32);
+    let skin = [&bare.name, &lines[0].name, &lines[1].name, HEADBACK].map(str::to_owned);
+    let drawn = |layer: Layer| {
+        if !layer.masks.contains(&skin[0]) {
+            return layer;
+        }
+        let mut layer = if layer.tag.starts_with("blush-") {
+            let fade = onto(&cheek_fade, bare.place, layer.place, layer.alpha.shape());
+            faded(layer, |y, x, alpha| alpha * fade[(y, x)])
+        } else {
+            layer
+        };
+        let mut masks: Vec<String> = Vec::new();
+        for mask in &layer.masks {
+            let expanded = if *mask == skin[0] {
+                &skin[..]
+            } else {
+                std::slice::from_ref(mask)
+            };
+            for mask in expanded {
+                if !masks.contains(mask) {
+                    masks.push(mask.clone());
+                }
+            }
+        }
+        layer.masks = masks;
+        layer
+    };
+
+    let ring = outside_face(face, &bounds);
+    let mut back = Some(back);
+    let mut out = Vec::with_capacity(stack.layers.len() + 4);
+    for (at, layer) in stack.layers.into_iter().enumerate() {
+        if at == face_at || layer.tag.starts_with("ears-") || layer.tag.starts_with("earwear-") {
+            out.extend(back.take());
+        }
+        if at == face_at {
+            out.push(bare.clone());
+            out.extend(lines.iter().chain([&ring]).cloned());
+        } else if layer.tag != HEADBACK {
+            out.push(drawn(layer));
+        }
+    }
+    Stack::new(stack.world, out)
+}
+
+fn side_face(face: &Rgba8, inside: &Grid<f64>, depth: f64, sx: f64) -> Rgba8 {
+    let (_, nearest) = sample::nearest(&inside.map(|&d| d <= depth));
+    let colours: Rgb = nearest.map(|&at| {
+        let [r, g, b, _] = face[at];
+        [r, g, b].map(f32::from)
+    });
+    let skin = cv::gaussian_blur(&colours, 2.0 * sx, Border::Reflect101);
+    Grid::from_fn(face.h(), face.w(), |y, x| {
+        let d = inside[(y, x)];
+        let line = ((1.2 * sx + sx - d) / sx).clamp(0.0, 1.0);
+        let flat = ((depth - d) / sx).clamp(0.0, 1.0) * (1.0 - line);
+        let mut pixel = face[(y, x)];
+        for (value, &skin) in pixel.iter_mut().zip(&skin[(y, x)]) {
+            *value = byte((f64::from(*value) * (1.0 - flat) + f64::from(skin) * flat) as f32);
+        }
+        pixel
+    })
+}
+
+fn outside_face(face: &Layer, bounds: &Rect) -> Layer {
+    let texels = face.texels_per_unit();
+    let pad = 0.3 * bounds.w();
+    let [x, y, w, h] = face.place;
+    let place = [x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad];
+    let size = (
+        (place[3] * texels.y).round_ties_even() as usize,
+        (place[2] * texels.x).round_ties_even() as usize,
+    );
+    let filled = morph::fill_holes(&face.alpha.map(|&alpha| alpha >= 0.5)).to_gray();
+    let outside = onto(&filled, face.place, place, size).map(|&v| 1.0 - v);
+    let image = outside.map(|&v| [0, 0, 0, (v * 255.0) as u8]);
+    Layer {
+        opacity: 0.0,
+        alpha: outside,
+        ..Layer::new(FACE_OUT, place, image)
+    }
+}
+
+#[must_use]
+pub fn onto<T: Texel>(image: &Grid<T>, from: Place, to: Place, (h, w): (usize, usize)) -> Grid<T> {
+    let map = |axis: usize, texels: usize, count: usize, i: usize| {
+        let canvas = to[axis] + (i as f64 + 0.5) / (count as f64 / to[axis + 2]);
+        ((canvas - from[axis]) * (texels as f64 / from[axis + 2]) - 0.5) as f32
+    };
+    let xs = Grid::from_fn(h, w, |_, x| map(0, image.w(), w, x));
+    let ys = Grid::from_fn(h, w, |y, _| map(1, image.h(), h, y));
+    cv::remap(image, &xs, &ys)
+}
+
+#[must_use]
+pub fn floats(image: &Rgba8) -> Grid<[f32; 4]> {
+    image.map(|pixel| pixel.map(f32::from))
+}
+
+#[must_use]
+pub fn with_chest_shadow_join(mut stack: Stack) -> Stack {
+    if let Some((index, image)) = joined_chest(&stack) {
+        let chest = &mut stack.layers[index];
+        chest.alpha = image.alpha_unit();
+        chest.image = image;
+    }
+    stack
+}
+
+fn joined_chest(stack: &Stack) -> Option<(usize, Rgba8)> {
+    let index = stack.position("topwear")?;
+    let chest = &stack.layers[index];
+    let (neck, shadow) = (stack.get("neck")?, stack.get("face-shadow")?);
+    let plain = |p: &Layer| p.opacity == 1.0 && p.masks.is_empty() && p.blend == Blend::Normal;
+    if shadow.blend != Blend::Multiply
+        || !shadow.masks.contains(&neck.name)
+        || !(neck.rank < shadow.rank && shadow.rank < chest.rank)
+        || !plain(neck)
+        || !plain(chest)
+    {
+        return None;
+    }
+    let [_, ny, nw, nh] = neck.place;
+    let [cx, cy, cw, _] = chest.place;
+    if !(ny < cy && cy < ny + nh) {
+        return None;
+    }
+    let texels = chest.texels_per_unit();
+    let count = |v: f64, least: usize| (v.round_ties_even() as usize).max(least);
+    let radius = count(0.16 * nh * texels.y, 2);
+    let margin = count(0.05 * nh * texels.y, 1);
+    let (h, w) = chest.alpha.shape();
+    let rows = h.min(margin + radius + 2);
+    let place = [cx, cy, cw, rows as f64 / texels.y];
+    let backing = onto(&floats(&neck.image), neck.place, place, (rows, w));
+    let opaque = |y, x| chest.alpha[(y, x)] >= 0.5;
+    let continues = |y, x| {
+        let (top, under) = (chest.image[(y, x)], backing[(y, x)]);
+        let similar = (0..3).all(|c| (f32::from(top[c]) - under[c]).abs() <= 24.0);
+        under[3] >= 254.0 && (!opaque(y, x) || similar)
+    };
+    let edges: Vec<Option<usize>> = (0..w).map(|x| (0..rows).find(|&y| opaque(y, x))).collect();
+    let valid: Vec<bool> = edges
+        .iter()
+        .enumerate()
+        .map(|(x, edge)| {
+            edge.is_some_and(|edge| {
+                edge <= margin
+                    && edge + radius < rows
+                    && (edge..=edge + radius).all(|y| continues(y, x))
+            })
+        })
+        .collect();
+    let mut valid = morph::open_1d(&valid, count(0.25 * nw * texels.x, 1));
+    if !valid.contains(&true) {
+        return None;
+    }
+    valid.insert(0, false);
+    valid.push(false);
+    let side = sample::distance_1d(&valid);
+    let mut image = chest.image.clone();
+    for (y, x, under) in backing.cells() {
+        if under[3] < 254.0 {
+            continue;
+        }
+        let depth = y as f64 - edges[x].unwrap_or(0) as f64;
+        let side = (side[x + 1] / (0.07 * nw * texels.x).max(1.0)).clamp(0.0, 1.0);
+        let reveal = side * (1.0 - smoothstep(depth / radius as f64));
+        let alpha = &mut image[(y, x)][3];
+        *alpha = ((f64::from(*alpha) * (1.0 - reveal)) as f32).round_ties_even() as u8;
+    }
+    Some((index, image))
+}
+
+#[must_use]
+pub fn with_neck_under_face(mut stack: Stack) -> Stack {
+    if let Some((index, neck)) = grown_neck(&stack) {
+        stack.layers[index] = neck;
+    }
+    stack
+}
+
+fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
+    let index = stack.position("neck")?;
+    let (neck, face) = (&stack.layers[index], stack.get("face")?);
+    neck.bbox(SOLID)?;
+    let bounds = face.bbox(SOLID)?;
+    let target = bounds.y0 + 0.55 * bounds.h();
+    let texels = neck.texels_per_unit();
+    let extra = (((neck.place[1] - target) * texels.y).ceil() + 2.0).max(0.0) as usize;
+    let mut out = floats(&neck.image).pad(extra, 0, 0, 0, [0.0; 4]);
+    let h = out.h();
+
+    let mut solid_tops = Vec::new();
+    let mut columns: Vec<Option<(usize, [f32; 4])>> = (0..out.w())
+        .map(|x| {
+            let column = out.column(x);
+            let most = column.iter().map(|pixel| pixel[3]).fold(0.0, f32::max);
+            let top = column.iter().position(|pixel| pixel[3] >= 0.5 * most)?;
+            if most == 0.0 {
+                return None;
+            }
+            if most >= (SOLID * 255.0) as f32 {
+                solid_tops.push(top as f64);
+            }
+            let band = &column[(top + 2).min(h)..(top + 10).min(h)];
+            Some((top, math::median_rgb(band)))
+        })
+        .collect();
+    if solid_tops.is_empty() {
+        return None;
+    }
+    let first = columns.iter().position(Option::is_some)?;
+    columns.drain(..first);
+    while columns.last()?.is_none() {
+        columns.pop();
+    }
+    let count = columns.len();
+    let half = count as f64 / 2.0;
+    let middle = first as f64 + (count - 1) as f64 / 2.0;
+    let neck_top = math::median(&solid_tops) + 2.0;
+    let target_row = (target - neck.place[1]) * texels.y + extra as f64;
+    let rise = (neck_top - target_row).max(1.0);
+    let lit = (bounds.h() * 0.1 * texels.y).max(1.0);
+    let skin = lit_skin(face);
+    let own: Vec<usize> = columns
+        .iter()
+        .map(|column| column.map_or(1, |(top, _)| top + 2))
+        .collect();
+    let colour = |i: usize| columns[i].map_or([0.0; 4], |(_, colour)| colour.map(f64::from));
+
+    let start = own.iter().copied().max()?.min(h - 1);
+    for row in (target_row.max(0.0) as usize..start).rev() {
+        let up = neck_top - row as f64;
+        let width = if up > 0.0 {
+            half * (1.0 - (up / rise).powi(2)).max(0.0).sqrt()
+        } else {
+            half
+        };
+        for (i, &top) in own.iter().enumerate() {
+            let x = first + i;
+            let u = (x as f64 + 0.5 - middle) / width.max(1e-6);
+            let support = out[(row + 1, x)][3];
+            let point = neck.to_canvas(dvec2(x as f64 + 0.5, row as f64 - extra as f64 + 0.5));
+            if row >= top || u.abs() >= 1.0 || support <= 0.0 || face.sample(point) < 0.95 {
+                continue;
+            }
+            let source = (middle + u * half - 0.5 - first as f64).clamp(0.0, (count - 1) as f64);
+            let low = (source as usize).min(count.saturating_sub(2));
+            let f = source - low as f64;
+            let (a, b) = (colour(low), colour((low + 1).min(count - 1)));
+            let mut paint: [f64; 4] = std::array::from_fn(|c| a[c] * (1.0 - f) + b[c] * f);
+            let k = (up / lit).clamp(0.0, 1.0) * (1.0 - u * u);
+            for (value, skin) in paint.iter_mut().zip(skin.into_iter().flatten()) {
+                *value += (f64::from(skin) - *value) * k;
+            }
+            let under = f64::from(out[(row, x)][3]);
+            paint[3] = under.max(paint[3].min(f64::from(support)));
+            out[(row, x)] = paint.map(|v| v as f32);
+        }
+    }
+    let [x, y, w, height] = neck.place;
+    let grown = extra as f64 / texels.y;
+    let neck = Layer {
+        place: [x, y - grown, w, height + grown],
+        image: out.map(|pixel| pixel.map(|v| v as u8)),
+        alpha: out.map(|pixel| pixel[3] / 255.0),
+        ..neck.clone()
+    };
+    Some((index, neck))
+}
+
+fn lit_skin(face: &Layer) -> Option<[f32; 3]> {
+    let deep: Vec<[f32; 3]> = face
+        .image
+        .data()
+        .iter()
+        .zip(face.alpha.data())
+        .filter(|&(_, &alpha)| alpha >= 0.95)
+        .map(|(&[r, g, b, _], _)| [r, g, b].map(f32::from))
+        .collect();
+    if deep.len() <= 50 {
+        return None;
+    }
+    let brightness: Vec<f32> = deep.iter().map(|[r, g, b]| (r + g + b) / 3.0).collect();
+    let bright = math::percentile_f32(&brightness, 40.0);
+    let lit: Vec<[f32; 3]> = deep
+        .iter()
+        .zip(&brightness)
+        .filter(|&(_, &value)| value >= bright)
+        .map(|(&colour, _)| colour)
+        .collect();
+    Some(math::median_rgb(&lit).map(|v| v * 0.9))
+}
+
+#[must_use]
+pub fn cut_layer(layer: &Layer, keep: &Mask, name: &str) -> Option<Layer> {
+    let window = keep.bounds()?;
+    let mut image = layer.image.crop(window);
+    image.zip_apply(&keep.crop(window), |pixel, &keep| {
+        if !keep {
+            pixel[3] = 0;
+        }
+    });
+    let corner = layer.to_canvas(dvec2(window.x0 as f64, window.y0 as f64));
+    let size = dvec2(window.w() as f64, window.h() as f64) / layer.texels_per_unit();
+    Some(Layer {
+        name: name.to_owned(),
+        tag: name.to_owned(),
+        place: [corner.x, corner.y, size.x, size.y],
+        alpha: image.alpha_unit(),
+        image,
+        ..layer.clone()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layer(name: &str, place: Place, (h, w): (usize, usize), colour: [u8; 4]) -> Layer {
+        Layer::new(name, place, Rgba8::new(h, w, colour))
+    }
+
+    #[test]
+    fn sampling_fades_to_nothing_at_the_border() {
+        let layer = layer("face", [10.0, 20.0, 4.0, 2.0], (4, 8), [0, 0, 0, 255]);
+        assert_eq!(layer.sample(dvec2(12.0, 21.0)), 1.0);
+        assert_eq!(layer.sample(dvec2(10.0, 21.0)), 0.5);
+        assert_eq!(layer.sample(dvec2(9.7, 21.0)), 0.0);
+        assert_eq!(layer.uv(dvec2(12.0, 21.0)), dvec2(0.5, 0.5));
+        assert_eq!(layer.bbox(SOLID), Some(Rect::new(10.0, 20.0, 14.0, 22.0)));
+    }
+
+    #[test]
+    fn the_head_side_goes_behind_the_ears_and_joins_the_face_masks() {
+        let face = layer(
+            "face",
+            [0.0, 0.0, 60.0, 60.0],
+            (60, 60),
+            [200, 150, 120, 255],
+        );
+        let ear = layer(
+            "ears-l",
+            [58.0, 20.0, 8.0, 8.0],
+            (8, 8),
+            [200, 150, 120, 255],
+        );
+        let mut blush = layer(
+            "blush-l",
+            [30.0, 30.0, 10.0, 10.0],
+            (10, 10),
+            [255, 90, 90, 90],
+        );
+        blush.masks = vec!["face".to_owned()];
+        let stack = with_side_face(Stack::new(dvec2(70.0, 70.0), vec![ear, face, blush]));
+        let names: Vec<&str> = stack.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "headback",
+                "ears-l",
+                "face",
+                "face-line-r",
+                "face-line-l",
+                "face-out",
+                "blush-l"
+            ]
+        );
+        assert_eq!(
+            stack.layers[6].masks,
+            ["face", "face-line-r", "face-line-l", "headback"]
+        );
+        assert_eq!(stack.layers[2].image[(30, 30)][3], 255);
+        assert_eq!(stack.layers[2].image[(0, 0)][3], 0);
+        assert_eq!(stack.layers[2].image[(0, 4)][3], 16);
+        assert_eq!(stack.layers[2].alpha[(0, 0)], 1.0);
+        assert!(stack.layers.iter().enumerate().all(|(i, l)| l.rank == i));
+    }
+
+    #[test]
+    fn the_neck_grows_up_behind_the_face() {
+        let face = layer(
+            "face",
+            [0.0, 0.0, 60.0, 60.0],
+            (60, 60),
+            [200, 150, 120, 255],
+        );
+        let neck = layer(
+            "neck",
+            [20.0, 50.0, 20.0, 30.0],
+            (30, 20),
+            [180, 130, 100, 255],
+        );
+        let stack = with_neck_under_face(Stack::new(dvec2(60.0, 80.0), vec![neck, face]));
+        let neck = &stack.layers[0];
+        assert_eq!(neck.place, [20.0, 31.0, 20.0, 49.0]);
+        assert_eq!(neck.image.shape(), (49, 20));
+        assert_eq!(neck.image[(0, 10)][3], 0);
+        assert_eq!(neck.image[(15, 10)][3], 255);
+        assert_eq!(neck.image[(12, 0)][3], 0);
+        assert_eq!(neck.image[(13, 0)][3], 255);
+    }
+
+    #[test]
+    fn a_blush_is_at_rest_by_how_it_is_painted() {
+        let mut image = Rgba8::new(1, 3, [255, 90, 90, 10]);
+        assert_eq!(rest_blush("blush-l", &image), REST_BLUSH);
+        assert_eq!(rest_blush("blush-deep-l", &image), 0.0);
+        image[(0, 1)] = [1, 2, 3, 0];
+        assert_eq!(rest_blush("blush-l", &image), REST_BLUSH);
+        image[(0, 1)] = [1, 2, 3, 4];
+        assert_eq!(rest_blush("blush-l", &image), 1.0);
+    }
+
+    #[test]
+    fn a_cut_layer_keeps_its_place() {
+        let layer = layer("legwear", [10.0, 20.0, 4.0, 2.0], (4, 8), [9, 9, 9, 255]);
+        let keep = Grid::from_fn(4, 8, |y, x| y >= 1 && x >= 2 && (y, x) != (1, 2));
+        let cut = cut_layer(&layer, &keep, "legwear-l").unwrap();
+        assert_eq!(cut.place, [11.0, 20.5, 3.0, 1.5]);
+        assert_eq!(cut.image.shape(), (3, 6));
+        assert_eq!(cut.image[(0, 0)], [9, 9, 9, 0]);
+        assert_eq!(cut.tag, "legwear-l");
     }
 }

@@ -7,7 +7,7 @@ use crate::layers::{Layers, Part};
 use crate::ops::color::{linear_u8, srgb};
 use crate::ops::cv::resize_linear;
 use crate::ops::filter::{gaussian, gaussian_rgb, maximum};
-use crate::rig::layers::{REST_BLUSH, rest_blush};
+use crate::rig::layers::rest_blush;
 
 pub fn cheek_paint(layers: &mut Layers) {
     let (Some(source), Some(index)) = (&layers.source, layers.position("face")) else {
@@ -48,7 +48,7 @@ pub fn cheek_paint(layers: &mut Layers) {
         }
         let image = sample(part);
         if part.name.starts_with("blush-") {
-            let strength = part.opacity * rest_blush(&part.name, &part.image, REST_BLUSH);
+            let strength = part.opacity * rest_blush(&part.name, &part.image);
             rendered.zip_apply(&image, |under, over| {
                 let a = f64::from(over[3]) / 255.0 * strength;
                 for c in 0..3 {

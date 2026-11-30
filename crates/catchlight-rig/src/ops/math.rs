@@ -48,6 +48,18 @@ pub fn linspace(start: f64, stop: f64, count: usize) -> Vec<f64> {
 }
 
 #[must_use]
+pub fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
+    let count = ((stop - start) / step).ceil().max(0.0) as usize;
+    let second = start + step;
+    (0..count)
+        .map(|i| match i {
+            1 => second,
+            _ => start + i as f64 * (second - start),
+        })
+        .collect()
+}
+
+#[must_use]
 pub fn gradient(values: &[f64], step: f64) -> Vec<f64> {
     let last = values.len().saturating_sub(1);
     (0..values.len())
@@ -674,6 +686,13 @@ mod tests {
                 1.4285714285714286,
             ],
         );
+    }
+
+    #[test]
+    fn ranges() {
+        assert_eq!(arange(0.5, 2.0, 0.5), [0.5, 1.0, 1.5]);
+        assert_eq!(arange(0.1, 0.4, 0.1), [0.1, 0.2, 0.30000000000000004, 0.4]);
+        assert!(arange(2.0, 1.0, 0.5).is_empty());
     }
 
     #[test]

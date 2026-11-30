@@ -1,0 +1,418 @@
+use std::collections::BTreeMap;
+
+use glam::{DVec2, dvec2};
+
+use super::layers::{Layer, Rect, SOLID, Stack};
+use crate::error::{Result, RigError};
+use crate::ops::filter::{Edge, gaussian_1d};
+use crate::ops::math::{interp, percentile_inverted_cdf};
+
+pub const SIDES: [&str; 2] = ["l", "r"];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Roll {
+    pub angle: f64,
+    pub pivot: DVec2,
+}
+
+impl Roll {
+    fn turn(&self, p: DVec2, angle: f64) -> DVec2 {
+        DVec2::from_angle(angle).rotate(p - self.pivot) + self.pivot
+    }
+
+    #[must_use]
+    pub fn to_aligned(&self, p: DVec2) -> DVec2 {
+        self.turn(p, -self.angle)
+    }
+
+    #[must_use]
+    pub fn to_canvas(&self, p: DVec2) -> DVec2 {
+        self.turn(p, self.angle)
+    }
+
+    #[must_use]
+    pub fn box_to_aligned(&self, rect: &Rect) -> Rect {
+        Rect::of(&rect.corners().map(|p| self.to_aligned(p)))
+    }
+
+    #[must_use]
+    pub fn box_to_canvas(&self, rect: &Rect) -> Rect {
+        Rect::of(&rect.corners().map(|p| self.to_canvas(p)))
+    }
+
+    fn solid_points(&self, layer: &Layer) -> Vec<DVec2> {
+        let mut points = layer.solid_points(SOLID);
+        for p in &mut points {
+            *p = self.to_aligned(*p);
+        }
+        points
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Eye {
+    pub opening: Rect,
+    pub corners: [DVec2; 2],
+    pub region: Rect,
+    pub iris: Option<Rect>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outline {
+    pub ys: Vec<f64>,
+    pub left: Vec<f64>,
+    pub right: Vec<f64>,
+}
+
+impl Outline {
+    #[must_use]
+    pub fn half(&self, left: bool, y: f64) -> f64 {
+        interp(y, &self.ys, if left { &self.left } else { &self.right })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Anchors {
+    pub roll: Roll,
+    pub face: Rect,
+    pub cx: f64,
+    pub cy: f64,
+    pub rx: f64,
+    pub ry: f64,
+    pub eye_y: f64,
+    pub mouth_y: f64,
+    pub chin_y: f64,
+    pub crown_y: f64,
+    pub outline: Outline,
+    pub front_outline: Outline,
+    pub head_outline: Outline,
+    pub eyes: BTreeMap<&'static str, Eye>,
+    pub brows: BTreeMap<&'static str, Rect>,
+    pub ears: BTreeMap<&'static str, Rect>,
+    pub nose: Option<Rect>,
+    pub mouth: Option<Rect>,
+    pub torso: Option<Rect>,
+    pub shoulder_y: f64,
+    pub waist_y: f64,
+    pub nose_width: Option<f64>,
+}
+
+#[must_use]
+pub fn aligned_box(layer: Option<&Layer>, roll: &Roll) -> Option<Rect> {
+    let points = roll.solid_points(layer?);
+    (!points.is_empty()).then(|| Rect::of(&points))
+}
+
+#[must_use]
+pub fn mean(points: impl IntoIterator<Item = DVec2>) -> DVec2 {
+    let (sum, count) = points
+        .into_iter()
+        .fold((DVec2::ZERO, 0.0), |(sum, count), p| (sum + p, count + 1.0));
+    sum / count
+}
+
+fn nose_width(layer: &Layer, roll: &Roll) -> Option<f64> {
+    let opacity = layer.opacity as f32;
+    let points: Vec<DVec2> = layer
+        .alpha
+        .cells()
+        .filter(|&(_, _, &alpha)| alpha * opacity >= SOLID as f32)
+        .map(|(y, x, _)| layer.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5)))
+        .map(|p| roll.to_aligned(p))
+        .collect();
+    if points.is_empty() {
+        return None;
+    }
+    let texel = layer.texels_per_unit().recip();
+    let (s, c) = roll.angle.sin_cos();
+    let (dx, dy) = (
+        (c * texel.x).hypot(s * texel.y),
+        (s * texel.x).hypot(c * texel.y),
+    );
+    let top = Rect::of(&points).y0;
+    let mut rows: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
+    for p in points {
+        let row = ((p.y - top) / dy).round_ties_even() as i64;
+        let span = rows.entry(row).or_insert((p.x, p.x));
+        *span = (span.0.min(p.x), span.1.max(p.x));
+    }
+    let widths: Vec<f64> = rows.values().map(|(x0, x1)| x1 - x0 + dx).collect();
+    Some(percentile_inverted_cdf(&widths, 75.0))
+}
+
+fn corners(layer: &Layer, roll: &Roll) -> [DVec2; 2] {
+    let points = roll.solid_points(layer);
+    let bounds = Rect::of(&points);
+    let band = bounds.w() * 0.04;
+    let points = || points.iter().copied();
+    [
+        mean(points().filter(|p| p.x <= bounds.x0 + band)),
+        mean(points().filter(|p| p.x >= bounds.x1 - band)),
+    ]
+}
+
+fn outline(
+    stack: &Stack,
+    roll: &Roll,
+    cx: f64,
+    face: &Rect,
+    hair: impl Fn(&str) -> bool,
+    fill: bool,
+) -> Outline {
+    let points: Vec<DVec2> = stack
+        .layers
+        .iter()
+        .filter(|layer| (hair(&layer.tag) && !layer.tag.contains("shadow")) || layer.tag == "face")
+        .flat_map(|layer| roll.solid_points(layer))
+        .collect();
+    if points.is_empty() {
+        return Outline {
+            ys: vec![face.y0, face.y1],
+            left: vec![cx - face.x0; 2],
+            right: vec![face.x1 - cx; 2],
+        };
+    }
+    let row = |y: f64| y.round_ties_even() as i64;
+    let bounds = Rect::of(&points);
+    let (low, high) = (row(bounds.y0), row(bounds.y1));
+    let count = (high - low) as usize + 1;
+    let mut left = vec![0.0_f64; count];
+    let mut right = vec![0.0_f64; count];
+    let mut hit = vec![false; count];
+    for p in points {
+        let at = (row(p.y) - low) as usize;
+        left[at] = left[at].max(cx - p.x);
+        right[at] = right[at].max(p.x - cx);
+        hit[at] = true;
+    }
+    let smooth = |side: Vec<f64>| {
+        let side = if fill {
+            let at: Vec<f64> = (0..count).filter(|&i| hit[i]).map(|i| i as f64).collect();
+            let known: Vec<f64> = (0..count).filter(|&i| hit[i]).map(|i| side[i]).collect();
+            (0..count).map(|i| interp(i as f64, &at, &known)).collect()
+        } else {
+            side
+        };
+        let mut side = gaussian_1d(&side, 0.1 * face.h(), Edge::Nearest);
+        for half in &mut side {
+            *half = half.max(1.0);
+        }
+        side
+    };
+    Outline {
+        ys: (low..=high).map(|y| y as f64).collect(),
+        left: smooth(left),
+        right: smooth(right),
+    }
+}
+
+fn opening<'a>(stack: &'a Stack, side: &str) -> Option<&'a Layer> {
+    ["eye-aperture", "eyewhite"]
+        .iter()
+        .filter_map(|tag| stack.get(&format!("{tag}-{side}")))
+        .find(|layer| layer.bbox(SOLID).is_some())
+}
+
+pub fn measure(stack: &Stack) -> Result<Anchors> {
+    let missing = || RigError::Rig("the rig needs a face layer to place the head".to_owned());
+    let face_layer = stack
+        .get("face")
+        .or_else(|| stack.get("head"))
+        .ok_or_else(missing)?;
+    let face0 = face_layer.bbox(SOLID).ok_or_else(missing)?;
+
+    let mut angle = 0.0;
+    if let [Some(left), Some(right)] = SIDES.map(|side| opening(stack, side)) {
+        let d = mean(left.solid_points(SOLID)) - mean(right.solid_points(SOLID));
+        angle = d.to_angle();
+        if angle.abs() < 1.5_f64.to_radians() {
+            angle = 0.0;
+        }
+    }
+    let roll = Roll {
+        angle,
+        pivot: dvec2(face0.cx(), face0.cy()),
+    };
+    let aligned = |tag: &str| aligned_box(stack.get(tag), &roll);
+    let sided = |tag: &str| {
+        SIDES
+            .into_iter()
+            .filter_map(|side| Some((side, aligned(&format!("{tag}-{side}"))?)))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let face = aligned_box(Some(face_layer), &roll).ok_or_else(missing)?;
+    let eye = |side: &str| {
+        let layer = opening(stack, side)?;
+        let parts = [
+            "eyewhite",
+            "eyelash",
+            "eyelash-bottom",
+            "irides",
+            "eye-aperture",
+        ];
+        Some(Eye {
+            opening: aligned_box(Some(layer), &roll)?,
+            corners: corners(layer, &roll),
+            region: Rect::union_all(parts.map(|tag| aligned(&format!("{tag}-{side}"))))?,
+            iris: aligned(&format!("irides-{side}")),
+        })
+    };
+    let eyes: BTreeMap<_, _> = SIDES
+        .into_iter()
+        .filter_map(|side| Some((side, eye(side)?)))
+        .collect();
+    let nose = aligned("nose");
+    let mouth = aligned("mouth").or_else(|| {
+        let parts = stack.layers.iter().filter(|l| l.tag.starts_with("mouth-"));
+        Rect::union_all(parts.map(|layer| aligned_box(Some(layer), &roll)))
+    });
+
+    let eye_centre = if eyes.is_empty() {
+        dvec2(face.cx(), face.y0 + face.h() * 0.45)
+    } else {
+        mean(
+            eyes.values()
+                .map(|eye| dvec2(eye.opening.cx(), eye.opening.cy())),
+        )
+    };
+    let mouth_y = mouth.map_or_else(|| face.y0 + face.h() * 0.78, |mouth| mouth.cy());
+    let cx = match (nose, mouth) {
+        (Some(nose), _) => eye_centre.x * 0.72 + nose.cx() * 0.28,
+        (None, Some(mouth)) => eye_centre.x * 0.82 + mouth.cx() * 0.18,
+        (None, None) => eye_centre.x,
+    };
+    let cx = cx.clamp(face.x0 + face.w() * 0.3, face.x1 - face.w() * 0.3);
+    let cy = (eye_centre.y + (mouth_y - eye_centre.y) * 0.38)
+        .clamp(face.y0 + face.h() * 0.3, face.y0 + face.h() * 0.62);
+
+    let crown_y = stack
+        .layers
+        .iter()
+        .filter(|layer| layer.tag.contains("hair") && !layer.tag.contains("shadow"))
+        .flat_map(|layer| roll.solid_points(layer))
+        .filter(|p| (p.x - cx).abs() < 0.3 * face.w() / 2.0)
+        .map(|p| p.y)
+        .reduce(f64::min)
+        .unwrap_or_else(|| face.y0 - 0.4 * face.h());
+
+    let torso = stack.bbox(&["topwear"]);
+    let shoulder_y = torso.map_or_else(|| face0.y1 + face0.h() * 0.2, |torso| torso.y0);
+    let waist_y = match (stack.bbox(&["bottomwear"]), torso) {
+        (Some(lower), _) => lower.y0,
+        (None, Some(torso)) => torso.y1,
+        (None, None) => shoulder_y + face0.h() * 1.5,
+    };
+
+    Ok(Anchors {
+        roll,
+        face,
+        cx,
+        cy,
+        rx: (cx - face.x0).max(face.x1 - cx),
+        ry: (cy - face.y0).max(face.y1 - cy),
+        eye_y: eye_centre.y,
+        mouth_y,
+        chin_y: face.y1,
+        crown_y: crown_y.min(face.y0),
+        outline: outline(stack, &roll, cx, &face, |tag| tag.contains("hair"), false),
+        front_outline: outline(
+            stack,
+            &roll,
+            cx,
+            &face,
+            |tag| tag.contains("hair") && !tag.contains("back"),
+            false,
+        ),
+        head_outline: outline(stack, &roll, cx, &face, |_| false, true),
+        eyes,
+        brows: sided("eyebrow"),
+        ears: sided("ears"),
+        nose,
+        mouth,
+        torso,
+        shoulder_y,
+        waist_y: waist_y.max(shoulder_y + face0.h() * 0.5),
+        nose_width: stack.get("nose").and_then(|nose| nose_width(nose, &roll)),
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::grid::{Grid, Rgba8};
+    use crate::layers::Place;
+
+    fn layer(name: &str, place: Place) -> Layer {
+        let size = (place[3] as usize, place[2] as usize);
+        Layer::new(name, place, Rgba8::new(size.0, size.1, [90, 80, 70, 255]))
+    }
+
+    pub fn portrait() -> Stack {
+        let (w, h) = (100, 120);
+        let oval = Grid::from_fn(h, w, |y, x| {
+            let u = (x as f64 + 0.5) / w as f64 * 2.0 - 1.0;
+            let v = (y as f64 + 0.5) / h as f64 * 2.0 - 1.0;
+            [230, 190, 170, if u * u + v * v < 1.0 { 255 } else { 0 }]
+        });
+        Stack::new(
+            dvec2(300.0, 400.0),
+            vec![
+                layer("back hair", [85.0, 20.0, 130.0, 160.0]),
+                Layer::new("face", [100.0, 40.0, 100.0, 120.0], oval),
+                layer("nose", [148.0, 110.0, 4.0, 6.0]),
+                layer("mouth", [140.0, 130.0, 20.0, 4.0]),
+                layer("eyewhite-r", [112.0, 90.0, 24.0, 12.0]),
+                layer("eyewhite-l", [164.0, 90.0, 24.0, 12.0]),
+                layer("irides-r", [119.0, 90.0, 10.0, 12.0]),
+                layer("irides-l", [171.0, 90.0, 10.0, 12.0]),
+                layer("ears-l", [196.0, 90.0, 10.0, 20.0]),
+                layer("topwear", [90.0, 180.0, 120.0, 100.0]),
+                layer("bottomwear", [100.0, 270.0, 100.0, 60.0]),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_level_face_is_measured_around_its_features() {
+        let a = measure(&portrait()).unwrap();
+        assert_eq!(a.roll.angle, 0.0);
+        assert_eq!((a.face.y0, a.face.y1), (40.5, 159.5));
+        assert_eq!((a.cx, a.eye_y, a.mouth_y), (150.0, 96.0, 132.0));
+        assert_eq!(a.crown_y, 20.5);
+        assert_eq!((a.shoulder_y, a.waist_y), (180.0, 270.0));
+        assert_eq!(a.nose_width, Some(4.0));
+        assert_eq!(
+            a.eyes["r"].corners,
+            [dvec2(112.5, 96.0), dvec2(135.5, 96.0)]
+        );
+        assert_eq!(a.ears.keys().copied().collect::<Vec<_>>(), ["l"]);
+        assert!((a.outline.half(true, 100.0) - 32.250_263_606_711_95).abs() < 1e-9);
+        let head = a.head_outline.half(false, 100.0);
+        assert!((head - 48.591_565_621_790_8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_tilted_head_is_measured_upright() {
+        let mut stack = portrait();
+        for layer in &mut stack.layers {
+            if layer.tag.ends_with("-l") {
+                layer.place[1] += 10.0;
+            }
+        }
+        let a = measure(&stack).unwrap();
+        assert!((a.roll.angle - (10.0_f64 / 52.0).atan()).abs() < 1e-9);
+        let eyes = a.eyes.values().map(|eye| eye.opening.cy());
+        let [left, right] = eyes.collect::<Vec<_>>()[..] else {
+            unreachable!()
+        };
+        assert!((left - right).abs() < 0.1);
+        let p = dvec2(7.0, 9.0);
+        assert!((a.roll.to_canvas(a.roll.to_aligned(p)) - p).length() < 1e-9);
+    }
+
+    #[test]
+    fn a_stack_without_a_face_is_refused() {
+        let stack = Stack::new(dvec2(10.0, 10.0), vec![layer("nose", [0.0, 0.0, 4.0, 4.0])]);
+        assert!(measure(&stack).is_err());
+    }
+}

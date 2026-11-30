@@ -1,0 +1,661 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::{PI, TAU};
+
+use glam::{DVec2, dvec2};
+
+use super::frame::Roll;
+use super::layers::{Layer, Rect};
+use crate::grid::{Mask, Window};
+use crate::ops::color::luma;
+use crate::ops::math::{arange, argmin, linspace};
+use crate::ops::mesh::{FIND_SIMPLEX_TOLERANCE, KdTree, Locator, Triangle, delaunay};
+use crate::ops::{cv, morph};
+
+pub const COVER: f64 = 0.02;
+const MARGIN: usize = 3;
+const SPOKES: usize = 16;
+const HAIR_FILL: usize = 48;
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PartMesh {
+    pub verts: Vec<DVec2>,
+    pub uvs: Vec<DVec2>,
+    pub tris: Vec<Triangle>,
+}
+
+impl PartMesh {
+    fn used(verts: &[DVec2], uvs: &[DVec2], mut tris: Vec<Triangle>) -> Self {
+        let used: BTreeSet<usize> = tris.iter().flatten().copied().collect();
+        let mut place = vec![0; verts.len()];
+        for (new, &old) in used.iter().enumerate() {
+            place[old] = new;
+        }
+        for corner in tris.as_flattened_mut() {
+            *corner = place[*corner];
+        }
+        Self {
+            verts: used.iter().map(|&i| verts[i]).collect(),
+            uvs: used.iter().map(|&i| uvs[i]).collect(),
+            tris,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    Feature,
+    Skin,
+    Hair,
+    Body,
+}
+
+impl Detail {
+    const fn steps(self) -> (f64, f64) {
+        match self {
+            Self::Feature => (1.0 / 14.0, 1.0 / 4.0),
+            Self::Skin => (1.0 / 10.0, 1.0 / 5.0),
+            Self::Hair => (1.0 / 28.0, 1.0 / 7.0),
+            Self::Body => (1.0 / 12.0, 1.0 / 4.0),
+        }
+    }
+
+    fn fill(self, tag: &str) -> Option<usize> {
+        match self {
+            Self::Hair => Some(HAIR_FILL),
+            Self::Body => Some(24),
+            Self::Feature | Self::Skin => (tag == "face").then_some(14),
+        }
+    }
+}
+
+#[must_use]
+pub fn split_at_row(mesh: &PartMesh, y: f64) -> PartMesh {
+    let height = |i: usize| mesh.verts[i].y - y;
+    let (crossing, mut tris): (Vec<Triangle>, Vec<Triangle>) = mesh
+        .tris
+        .iter()
+        .partition(|t| t.iter().any(|&i| height(i) < 0.0) && t.iter().any(|&i| height(i) > 0.0));
+    let (mut verts, mut uvs) = (mesh.verts.clone(), mesh.uvs.clone());
+    let mut cuts: BTreeMap<[usize; 2], usize> = BTreeMap::new();
+    for [i, j, k] in crossing {
+        for sign in [-1.0, 1.0] {
+            let mut polygon = Vec::with_capacity(4);
+            for [i, j] in [[i, j], [j, k], [k, i]] {
+                let (a, b) = (height(i), height(j));
+                if sign * a >= 0.0 {
+                    polygon.push(i);
+                }
+                if a * b < 0.0 {
+                    polygon.push(*cuts.entry([i.min(j), i.max(j)]).or_insert_with(|| {
+                        let t = -a / (b - a);
+                        let x = verts[i].x + t * (verts[j].x - verts[i].x);
+                        verts.push(dvec2(x, y));
+                        uvs.push(uvs[i] + t * (uvs[j] - uvs[i]));
+                        verts.len() - 1
+                    }));
+                }
+            }
+            tris.extend((2..polygon.len()).map(|n| [polygon[0], polygon[n - 1], polygon[n]]));
+        }
+    }
+    PartMesh { verts, uvs, tris }
+}
+
+fn resample(line: &[(i32, i32)], step: f64, closed: bool) -> Vec<DVec2> {
+    let mut points: Vec<DVec2> = line
+        .iter()
+        .map(|&(x, y)| dvec2(f64::from(x), f64::from(y)))
+        .collect();
+    if closed {
+        points.push(points[0]);
+    }
+    let mut out = Vec::new();
+    for pair in points.windows(2) {
+        let count = (pair[0].distance(pair[1]) / step).ceil().max(1.0);
+        let at = |i: usize| pair[0] + (pair[1] - pair[0]) * (i as f64 / count);
+        out.extend((0..count as usize).map(at));
+    }
+    if !closed {
+        out.extend(points.last());
+    }
+    out
+}
+
+fn outline(region: &Mask, eps: f64, step: f64) -> Vec<DVec2> {
+    cv::find_contours_external(region)
+        .iter()
+        .flat_map(|contour| {
+            if contour.len() < 3 {
+                let point = |&(x, y): &(i32, i32)| dvec2(f64::from(x), f64::from(y));
+                contour.iter().map(point).collect()
+            } else {
+                resample(&cv::approx_poly(contour, eps, true), step, true)
+            }
+        })
+        .collect()
+}
+
+fn lines(layer: &Layer, inner: &Mask, step: f64) -> Vec<Vec<DVec2>> {
+    let light = layer
+        .image
+        .map(|&[r, g, b, _]| luma([r, g, b].map(f32::from)) as u8);
+    let edges = cv::canny(&cv::gaussian_blur_u8(&light, 1.0), 80, 160).and(inner);
+    cv::find_contours_all(&edges)
+        .iter()
+        .filter(|line| cv::arc_length(line, false) >= 8.0 * step)
+        .map(|line| resample(&cv::approx_poly(line, step / 4.0, false), step, false))
+        .collect()
+}
+
+fn rectangle(layer: &Layer) -> PartMesh {
+    let unit = [DVec2::ZERO, DVec2::X, DVec2::ONE, DVec2::Y];
+    PartMesh {
+        verts: unit.map(|uv| layer.to_canvas(uv * layer.size())).to_vec(),
+        uvs: unit.to_vec(),
+        tris: vec![[0, 1, 2], [0, 2, 3]],
+    }
+}
+
+fn raster<'a>(
+    points: &[DVec2],
+    tris: impl Iterator<Item = &'a Triangle>,
+    (h, w): (usize, usize),
+) -> Mask {
+    let mut drawn = Mask::new(h, w, false);
+    for t in tris {
+        let corners = t.map(|i| {
+            let p = ((points[i] - 0.5) * 4.0).map(f64::round_ties_even);
+            (p.x as i32, p.y as i32)
+        });
+        cv::fill_convex_poly(&mut drawn, &corners, true, 2);
+    }
+    drawn
+}
+
+fn farther_than(points: &mut Vec<DVec2>, others: &[DVec2], distance: f64) {
+    let tree = KdTree::new(others);
+    points.retain(|&p| tree.nearest(p).0 > distance);
+}
+
+#[must_use]
+pub fn contour_mesh(layer: &Layer, detail: Detail, hub: Option<DVec2>) -> PartMesh {
+    let (rows, cols) = layer.alpha.shape();
+    let size = layer.size();
+    let cover = layer.alpha.map(|&alpha| alpha > COVER as f32);
+    let Some(window) = cover.bounds() else {
+        return rectangle(layer);
+    };
+    let at = |mask: &Mask, p: DVec2| {
+        let cell = p.clamp(DVec2::ZERO, size - 1.0);
+        mask[(cell.y as usize, cell.x as usize)]
+    };
+    let side = window.w().max(window.h()) as f64;
+    let (contour_step, fill_step) = detail.steps();
+    let step = (side * contour_step).max(3.0);
+    let pad = MARGIN + 1;
+    let grown = cover.pad(pad, pad, pad, pad, false);
+    let grown = morph::dilate(&grown, &morph::cross(), MARGIN);
+    let grown = cv::morph_close(&grown, ((step * 0.6) as usize | 1).max(3));
+    let region = grown.crop(Window {
+        y0: pad,
+        y1: pad + rows,
+        x0: pad,
+        x1: pad + cols,
+    });
+    let mut points = outline(&grown, MARGIN as f64 / 2.0, step);
+    for p in &mut points {
+        *p -= pad as f64;
+    }
+    if detail == Detail::Hair {
+        for mut line in lines(layer, &cv::erode(&cover, 5), step) {
+            farther_than(&mut line, &points, step / 3.0);
+            points.extend(line);
+        }
+    }
+    let (mut fill, fill_step) = if let Some(hub) = hub {
+        (spokes(&points, layer.to_texel(hub)), step * 2.0)
+    } else {
+        let step = (side * fill_step).max(6.0);
+        let lo = dvec2(window.x0 as f64, window.y0 as f64);
+        let hi = dvec2(window.x1 as f64, window.y1 as f64);
+        (staggered(lo, lo.x, hi, dvec2(step, step * 0.87)), step)
+    };
+    fill.retain(|&p| at(&cover, p));
+    farther_than(&mut fill, &points, fill_step * 0.5);
+    points.extend(fill);
+    for p in &mut points {
+        *p = (*p + 0.5).clamp(DVec2::ZERO, size);
+    }
+    let corners = [DVec2::ZERO, DVec2::X, DVec2::Y, DVec2::ONE].map(|uv| uv * size);
+    points.extend(corners.into_iter().filter(|&p| at(&region, p)));
+    if points.len() < 3 {
+        return rectangle(layer);
+    }
+    let mut tris = delaunay(&points);
+    let mut kept: Vec<bool> = tris
+        .iter()
+        .map(|&[a, b, c]| at(&region, (points[a] + points[b] + points[c]) / 3.0))
+        .collect();
+    let shown = tris.iter().zip(&kept).filter(|t| *t.1).map(|t| t.0);
+    let missing = cover.and_not(&raster(&points, shown, cover.shape()));
+    let locator = Locator::new(&points, &tris, FIND_SIMPLEX_TOLERANCE);
+    for (y, x) in missing.points() {
+        if let Some((hit, _)) = locator.find(dvec2(x as f64 + 0.5, y as f64 + 0.5)) {
+            kept[hit] = true;
+        }
+    }
+    let mut kept = kept.into_iter();
+    tris.retain(|_| kept.next() == Some(true));
+    let verts: Vec<DVec2> = points.iter().map(|&p| layer.to_canvas(p)).collect();
+    let uvs: Vec<DVec2> = points.iter().map(|&p| p / size).collect();
+    PartMesh::used(&verts, &uvs, tris)
+}
+
+fn spokes(rim: &[DVec2], hub: DVec2) -> Vec<DVec2> {
+    let angles: Vec<f64> = rim
+        .iter()
+        .map(|p| (p.y - hub.y).atan2(p.x - hub.x))
+        .collect();
+    let mut out = vec![hub];
+    for spoke in 0..SPOKES {
+        let angle = spoke as f64 * (TAU / SPOKES as f64) - PI;
+        let gaps: Vec<f64> = angles
+            .iter()
+            .map(|a| ((a - angle + PI).rem_euclid(TAU) - PI).abs())
+            .collect();
+        out.push(hub + (rim[argmin(&gaps)] - hub) * 0.5);
+    }
+    out
+}
+
+fn staggered(start: DVec2, left: f64, end: DVec2, step: DVec2) -> Vec<DVec2> {
+    let mut out = Vec::new();
+    for (row, y) in arange(start.y, end.y, step.y).into_iter().enumerate() {
+        let shift = if row % 2 == 1 { step.x / 2.0 } else { 0.0 };
+        let xs = arange(left + shift, end.x, step.x);
+        out.extend(xs.into_iter().map(|x| dvec2(x, y)));
+    }
+    out
+}
+
+#[must_use]
+pub fn mesh(layer: &Layer, detail: Detail, hub: Option<DVec2>) -> PartMesh {
+    let mesh = contour_mesh(layer, detail, hub);
+    match detail.fill(&layer.tag) {
+        Some(fill) if !mesh.tris.is_empty() => refill(layer, &mesh, fill),
+        _ => mesh,
+    }
+}
+
+#[must_use]
+pub fn cut_mesh(layer: &Layer) -> PartMesh {
+    let [x, y, w, h] = layer.place;
+    let step = w.max(h) / HAIR_FILL as f64;
+    let count = |length: f64| (length / step).ceil().max(1.0) as usize;
+    let (cols, rows) = (count(w), count(h));
+    let (verts, uvs, mut tris) = lattice(&Rect::new(x, y, x + w, y + h), cols, rows, &[]);
+    let spans = |texels: usize, cells: usize| {
+        let edges = linspace(0.0, texels as f64, cells + 1);
+        let span = |pair: &[f64]| {
+            let start = (pair[0].floor() as usize).saturating_sub(1);
+            start..(pair[1].ceil() as usize + 1).min(texels)
+        };
+        edges.windows(2).map(span).collect::<Vec<_>>()
+    };
+    let across = spans(layer.alpha.w(), cols);
+    let mut painted = Vec::with_capacity(tris.len());
+    for down in spans(layer.alpha.h(), rows) {
+        for across in &across {
+            let any = down
+                .clone()
+                .any(|y| layer.alpha.row(y)[across.clone()].iter().any(|&a| a != 0.0));
+            painted.extend([any; 2]);
+        }
+    }
+    let mut painted = painted.into_iter();
+    tris.retain(|_| painted.next() == Some(true));
+    PartMesh::used(&verts, &uvs, tris)
+}
+
+#[must_use]
+pub fn refill(layer: &Layer, mesh: &PartMesh, fill: usize) -> PartMesh {
+    let bounds = Rect::of(&mesh.verts);
+    let step = bounds.w().max(bounds.h()) / fill as f64;
+    let mut points = staggered(
+        dvec2(bounds.x0, bounds.y0 + step / 2.0),
+        bounds.x0,
+        dvec2(bounds.x1, bounds.y1),
+        dvec2(step, step * 0.866),
+    );
+    points.retain(|&p| layer.sample(p) > 0.5);
+    farther_than(&mut points, &mesh.verts, 0.6 * step);
+    let rim = rim_points(mesh, step);
+    if !rim.is_empty() {
+        farther_than(&mut points, &rim, 0.5 * step);
+        points.extend(rim);
+    }
+    let mut verts = mesh.verts.clone();
+    verts.extend(points);
+    let old: Vec<[DVec2; 3]> = mesh.tris.iter().map(|t| t.map(|i| mesh.verts[i])).collect();
+    let within = |[a, b, c]: &[DVec2; 3], p: DVec2| {
+        let sides = [(a, b), (b, c), (c, a)].map(|(a, b)| (b - a).perp_dot(p - a));
+        sides.iter().all(|&side| side >= 0.0) || sides.iter().all(|&side| side <= 0.0)
+    };
+    let mut tris = delaunay(&verts);
+    tris.retain(|t| {
+        let corners = t.map(|i| verts[i]);
+        let [a, b, c] = corners;
+        let centre = (a + b + c) / 3.0;
+        let area = 0.5 * (b - a).perp_dot(c - a).abs();
+        let mut probes = corners
+            .into_iter()
+            .chain([centre, (a + c) / 2.0, (b + a) / 2.0, (c + b) / 2.0])
+            .chain(corners.map(|corner| (2.0 * corner + centre) / 3.0));
+        area > 1e-3 * step * step
+            && probes.any(|p| layer.sample(p) > COVER)
+            && old.iter().any(|triangle| within(triangle, centre))
+    });
+    PartMesh {
+        uvs: verts.iter().map(|&p| layer.uv(p)).collect(),
+        verts,
+        tris,
+    }
+}
+
+fn rim_points(mesh: &PartMesh, step: f64) -> Vec<DVec2> {
+    let mut edges: BTreeMap<[usize; 2], usize> = BTreeMap::new();
+    for &[a, b, c] in &mesh.tris {
+        for [a, b] in [[a, b], [b, c], [c, a]] {
+            *edges.entry([a.min(b), a.max(b)]).or_default() += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for [i, j] in edges.into_iter().filter(|edge| edge.1 == 1).map(|e| e.0) {
+        let (a, b) = (mesh.verts[i], mesh.verts[j]);
+        let count = (a.distance(b) / step).floor() as usize;
+        out.extend((1..=count).map(|k| a + (b - a) * (k as f64 / (count + 1) as f64)));
+    }
+    out
+}
+
+#[must_use]
+pub fn lattice(
+    bounds: &Rect,
+    cols: usize,
+    rows: usize,
+    guide_rows: &[f64],
+) -> (Vec<DVec2>, Vec<DVec2>, Vec<Triangle>) {
+    let guides: Vec<f64> = guide_rows
+        .iter()
+        .filter(|&&y| bounds.y0 < y && y < bounds.y1)
+        .map(|y| (y - bounds.y0) / bounds.h())
+        .collect();
+    let mut down = linspace(0.0, 1.0, rows + 1);
+    down.retain(|&v| {
+        let clear = |guide: &f64| (v - guide).abs() > 0.08 / rows as f64;
+        v == 0.0 || v == 1.0 || guides.iter().all(clear)
+    });
+    down.extend(guides);
+    sort_distinct(&mut down);
+    let across = linspace(0.0, 1.0, cols + 1);
+    let uvs: Vec<DVec2> = down
+        .iter()
+        .flat_map(|&v| across.iter().map(move |&u| dvec2(u, v)))
+        .collect();
+    let corner = dvec2(bounds.x0, bounds.y0);
+    let size = dvec2(bounds.w(), bounds.h());
+    let verts = uvs.iter().map(|uv| corner + uv * size).collect();
+    let mut tris = Vec::with_capacity(2 * cols * down.len());
+    for row in 0..down.len() - 1 {
+        for column in 0..cols {
+            let a = row * (cols + 1) + column;
+            let (b, c, d) = (a + 1, a + cols + 2, a + cols + 1);
+            tris.extend([[b, c, a], [d, a, c]]);
+        }
+    }
+    (verts, uvs, tris)
+}
+
+fn sort_distinct(values: &mut Vec<f64>) {
+    values.sort_by(f64::total_cmp);
+    values.dedup();
+}
+
+#[must_use]
+pub fn guided_lattice(
+    bounds: &Rect,
+    cols: usize,
+    rows: usize,
+    guides: &[DVec2],
+    guide_rows: &[f64],
+) -> (Vec<DVec2>, Vec<Triangle>) {
+    let (mut verts, _, _) = lattice(bounds, cols, rows, guide_rows);
+    let mut cuts: Vec<f64> = guide_rows
+        .iter()
+        .copied()
+        .filter(|&y| bounds.y0 < y && y < bounds.y1)
+        .collect();
+    sort_distinct(&mut cuts);
+    let mut points: Vec<DVec2> = guides
+        .iter()
+        .copied()
+        .filter(|p| bounds.x0 < p.x && p.x < bounds.x1 && bounds.y0 < p.y && p.y < bounds.y1)
+        .collect();
+    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    points.dedup();
+    if !points.is_empty() {
+        let tree = KdTree::new(&points);
+        let gap = 0.08 * (bounds.w() / cols as f64).min(bounds.h() / rows as f64);
+        verts.retain(|&p| {
+            p.x == bounds.x0
+                || p.x == bounds.x1
+                || p.y == bounds.y0
+                || p.y == bounds.y1
+                || cuts.iter().any(|y| (p.y - y).abs() <= 1e-8)
+                || tree.nearest(p).0 > gap
+        });
+        verts.extend(points);
+    }
+    if cuts.is_empty() {
+        let tris = delaunay(&verts);
+        return (verts, tris);
+    }
+    let mut limits = vec![bounds.y0];
+    limits.append(&mut cuts);
+    limits.push(bounds.y1);
+    let mut tris = Vec::new();
+    for limit in limits.windows(2) {
+        let band: Vec<usize> = (0..verts.len())
+            .filter(|&i| verts[i].y >= limit[0] - 1e-8 && verts[i].y <= limit[1] + 1e-8)
+            .collect();
+        let points: Vec<DVec2> = band.iter().map(|&i| verts[i]).collect();
+        tris.extend(delaunay(&points).into_iter().map(|t| t.map(|i| band[i])));
+    }
+    (verts, tris)
+}
+
+#[must_use]
+pub fn columns_within(bounds: &Rect, columns: &[f64]) -> Vec<f64> {
+    let mut xs = vec![bounds.x0, bounds.x1];
+    xs.extend(columns.iter().map(|x| x.clamp(bounds.x0, bounds.x1)));
+    sort_distinct(&mut xs);
+    xs
+}
+
+#[must_use]
+pub fn band_mesh(
+    layer: &Layer,
+    roll: &Roll,
+    bounds: &Rect,
+    xs: &[f64],
+    edges: impl Fn(f64) -> (f64, f64),
+    rows: [usize; 3],
+) -> PartMesh {
+    let edges: Vec<(f64, f64)> = xs
+        .iter()
+        .map(|&x| {
+            let (top, bottom) = edges(x);
+            let top = top.clamp(bounds.y0, bounds.y1);
+            (top, bottom.max(top).clamp(bounds.y0, bounds.y1))
+        })
+        .collect();
+    let mut ys = vec![vec![bounds.y0; xs.len()]];
+    let mut band = |count: usize, span: fn((f64, f64), &Rect) -> (f64, f64)| {
+        for t in linspace(0.0, 1.0, count + 1).into_iter().skip(1) {
+            let y = |&edge: &(f64, f64)| {
+                let (from, to) = span(edge, bounds);
+                from + (to - from) * t
+            };
+            ys.push(edges.iter().map(y).collect());
+        }
+    };
+    band(rows[0], |(top, _), bounds| (bounds.y0, top));
+    band(rows[1], |edge, _| edge);
+    band(rows[2], |(_, bottom), bounds| (bottom, bounds.y1));
+    row_mesh(layer, roll, xs, &ys)
+}
+
+#[must_use]
+pub fn row_mesh(layer: &Layer, roll: &Roll, xs: &[f64], ys: &[Vec<f64>]) -> PartMesh {
+    let verts: Vec<DVec2> = ys
+        .iter()
+        .flat_map(|row| xs.iter().zip(row))
+        .map(|(&x, &y)| roll.to_canvas(dvec2(x, y)))
+        .collect();
+    let mut tris = Vec::with_capacity(2 * verts.len());
+    for row in 0..ys.len() - 1 {
+        for column in 0..xs.len() - 1 {
+            let a = row * xs.len() + column;
+            let (b, c, d) = (a + 1, a + xs.len() + 1, a + xs.len());
+            tris.extend([[a, b, c], [a, c, d]]);
+        }
+    }
+    PartMesh {
+        uvs: verts.iter().map(|&p| layer.uv(p)).collect(),
+        verts,
+        tris,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grid::Rgba8;
+
+    fn disc() -> Layer {
+        let image = Rgba8::from_fn(60, 80, |y, x| {
+            let (u, v) = ((x as f64 - 39.5) / 36.0, (y as f64 - 29.5) / 26.0);
+            [90, 80, 70, if u * u + v * v < 1.0 { 255 } else { 0 }]
+        });
+        Layer::new("face", [10.0, 20.0, 40.0, 30.0], image)
+    }
+
+    fn area(mesh: &PartMesh) -> f64 {
+        let area = |t: &Triangle| {
+            let [a, b, c] = t.map(|i| mesh.verts[i]);
+            (b - a).perp_dot(c - a).abs() / 2.0
+        };
+        mesh.tris.iter().map(area).sum()
+    }
+
+    fn covers(layer: &Layer, mesh: &PartMesh) -> bool {
+        let locator = Locator::new(&mesh.verts, &mesh.tris, 1e-9);
+        layer
+            .solid_points(0.5)
+            .into_iter()
+            .all(|p| locator.find(p).is_some())
+    }
+
+    #[test]
+    fn a_mesh_covers_its_paint() {
+        let disc = disc();
+        for (detail, hub) in [
+            (Detail::Feature, None),
+            (Detail::Skin, Some(dvec2(30.0, 35.0))),
+            (Detail::Hair, None),
+            (Detail::Body, None),
+        ] {
+            let mesh = mesh(&disc, detail, hub);
+            assert!(covers(&disc, &mesh), "{detail:?}");
+            for (vert, uv) in mesh.verts.iter().zip(&mesh.uvs) {
+                assert!((disc.uv(*vert) - *uv).length() < 1e-9);
+            }
+        }
+        let grid = cut_mesh(&disc);
+        assert!(covers(&disc, &grid));
+        assert!(area(&grid) < 1100.0);
+    }
+
+    #[test]
+    fn an_unpainted_layer_gets_a_rectangle() {
+        let layer = Layer::new("nose", [1.0, 2.0, 4.0, 6.0], Rgba8::new(3, 2, [0; 4]));
+        let mesh = mesh(&layer, Detail::Feature, None);
+        assert_eq!(mesh.verts[2], dvec2(5.0, 8.0));
+        assert_eq!(mesh.tris.len(), 2);
+    }
+
+    #[test]
+    fn splitting_at_a_row_keeps_the_area_and_shares_the_cuts() {
+        let disc = disc();
+        let mesh = contour_mesh(&disc, Detail::Body, None);
+        let split = split_at_row(&mesh, 33.3);
+        assert!((area(&mesh) - area(&split)).abs() < 1e-9);
+        assert!(split.tris.iter().all(|t| {
+            let sides = t.map(|i| split.verts[i].y - 33.3);
+            sides.iter().all(|&side| side >= 0.0) || sides.iter().all(|&side| side <= 0.0)
+        }));
+        let (verts, uvs, tris) = lattice(&Rect::new(0.0, 0.0, 2.0, 1.0), 2, 1, &[]);
+        let grid = PartMesh { verts, uvs, tris };
+        let split = split_at_row(&grid, 0.5);
+        assert_eq!((split.verts.len(), split.tris.len()), (11, 12));
+        assert_eq!(split_at_row(&grid, 1.0), grid);
+    }
+
+    #[test]
+    fn guide_rows_replace_the_rows_beside_them() {
+        let bounds = Rect::new(0.0, 0.0, 1.0, 10.0);
+        let rows = |guides: &[f64]| {
+            let (verts, _, tris) = lattice(&bounds, 1, 4, guides);
+            assert_eq!(tris.len(), verts.len() - 2);
+            verts.iter().step_by(2).map(|p| p.y).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&[]), [0.0, 2.5, 5.0, 7.5, 10.0]);
+        assert_eq!(
+            rows(&[5.1, 6.0, 0.1, 12.0]),
+            [0.0, 0.1, 2.5, 5.1, 6.0, 7.5, 10.0]
+        );
+    }
+
+    #[test]
+    fn a_guided_lattice_has_an_edge_along_each_cut() {
+        let bounds = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let guides = [dvec2(5.1, 5.0), dvec2(3.0, 3.3), dvec2(20.0, 3.0)];
+        let (verts, tris) = guided_lattice(&bounds, 4, 4, &guides, &[]);
+        assert_eq!(verts.len(), 26);
+        assert!(!verts.contains(&dvec2(5.0, 5.0)));
+        assert!(!tris.is_empty());
+        let (verts, tris) = guided_lattice(&bounds, 4, 4, &guides, &[4.0]);
+        assert!(tris.iter().all(|t| {
+            let sides = t.map(|i| verts[i].y - 4.0);
+            sides.iter().all(|&side| side >= 0.0) || sides.iter().all(|&side| side <= 0.0)
+        }));
+    }
+
+    #[test]
+    fn a_band_mesh_follows_its_edges() {
+        let roll = Roll {
+            angle: 0.0,
+            pivot: DVec2::ZERO,
+        };
+        let bounds = Rect::new(10.0, 20.0, 50.0, 50.0);
+        let xs = columns_within(&bounds, &[5.0, 30.0, 30.0]);
+        assert_eq!(xs, [10.0, 30.0, 50.0]);
+        let mesh = band_mesh(&disc(), &roll, &bounds, &xs, |x| (x, x + 4.0), [1, 2, 1]);
+        let ys: Vec<f64> = mesh.verts.iter().skip(1).step_by(3).map(|p| p.y).collect();
+        assert_eq!(ys, [20.0, 30.0, 32.0, 34.0, 50.0]);
+        assert_eq!(mesh.tris.len(), 16);
+        assert_eq!(mesh.uvs[0], DVec2::ZERO);
+        let seam = band_mesh(&disc(), &roll, &bounds, &xs, |x| (x, x), [1, 0, 1]);
+        assert_eq!(seam.verts.len(), 9);
+    }
+}

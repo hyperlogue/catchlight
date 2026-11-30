@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::grid::{Grid, Rgb8, Rgba8};
-use image::{DynamicImage, ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{DynamicImage, ExtendedColorType, ImageEncoder};
 use std::f64::consts::PI;
 
 const WEIGHT_BITS: u32 = 22;
@@ -373,15 +374,28 @@ pub fn fill_convex_polygon<T: Copy>(canvas: &mut Grid<T>, points: &[(i32, i32)],
     }
 }
 
-pub fn encode_png(image: &Rgba8) -> Result<Vec<u8>> {
+fn encode(
+    image: &Rgba8,
+    encoder: impl FnOnce(&mut Vec<u8>) -> PngEncoder<&mut Vec<u8>>,
+) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    PngEncoder::new(&mut out).write_image(
+    encoder(&mut out).write_image(
         image.data().as_flattened(),
         image.w() as u32,
         image.h() as u32,
         ExtendedColorType::Rgba8,
     )?;
     Ok(out)
+}
+
+pub fn encode_png(image: &Rgba8) -> Result<Vec<u8>> {
+    encode(image, |out| PngEncoder::new(out))
+}
+
+pub fn encode_small_png(image: &Rgba8) -> Result<Vec<u8>> {
+    encode(image, |out| {
+        PngEncoder::new_with_quality(out, CompressionType::Best, FilterType::Adaptive)
+    })
 }
 
 fn decode(data: &[u8]) -> Result<DynamicImage> {
