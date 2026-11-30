@@ -258,6 +258,11 @@ impl<'a> Lids<'a> {
         self.stack.get(&format!("{kind}-{}", self.side))
     }
 
+    fn fade(&self) -> Fade<'a> {
+        let axis = self.axis(&[0.0, 0.15, 0.3, 0.45, 0.6, 1.0]);
+        Fade::new(axis, |v| smoothstep((v[0] - 0.15) / 0.45))
+    }
+
     fn axis(&self, keys: &[f64]) -> [Axis; 1] {
         [Axis::new(&self.open, keys)]
     }
@@ -472,11 +477,14 @@ impl<'a> Builder<'a> {
             open: param(format!("eye_{}_open", long(side)), 0.0, 1.0, 1.0),
         };
         let mut members = self.lids(&lids)?;
-        members.extend(self.take_side(
-            Detail::Feature,
-            &["eyewhite", "eye-close", "eyelid-top", "eyelid-bottom"],
-            side,
-        ));
+        members.extend(self.take_side(Detail::Feature, &["eyewhite", "eye-close"], side));
+        let drawn_shut = lids.get("eyelash-closed").is_some();
+        for mut part in self.take_side(Detail::Feature, &["eyelid-top", "eyelid-bottom"], side) {
+            if drawn_shut {
+                part.fades.push(lids.fade());
+            }
+            members.push(part);
+        }
         let closure = lids.closure.clone();
         let axes = [cheek_raise(side), lids.open.clone()].map(|param| Axis::new(&param, UNIT));
         let cheek = self.aligned(axes, move |p, v| {
@@ -540,9 +548,7 @@ impl<'a> Builder<'a> {
                 if closed.is_some() {
                     part.fades.push(old());
                 } else if fades {
-                    let axis = lids.axis(&[0.0, 0.15, 0.3, 0.45, 0.6, 1.0]);
-                    part.fades
-                        .push(Fade::new(axis, |v| smoothstep((v[0] - 0.15) / 0.45)));
+                    part.fades.push(lids.fade());
                 }
                 members.push(part);
             }
@@ -1358,6 +1364,33 @@ mod tests {
                 puppet.param_limits(&ParamId::new(id).unwrap()).is_some(),
                 "{id}"
             );
+        }
+    }
+
+    #[test]
+    fn lid_paint_is_gone_once_a_drawn_eye_is_shut() {
+        for drawn in [true, false] {
+            let mut stack = character();
+            stack
+                .layers
+                .push(solid("eyelid-top-r", [110.0, 84.0, 28.0, 4.0]));
+            if drawn {
+                stack
+                    .layers
+                    .push(solid("eyelash-closed-r", [110.0, 98.0, 28.0, 3.0]));
+            }
+            let stack = Stack::new(stack.world, stack.layers);
+            let file = document(&Rig::new(&stack, None).unwrap()).unwrap();
+            let model = Loaded::from_clm_bytes(&file.encode().unwrap()).unwrap();
+            let mut puppet = Puppet::new(&model);
+            let mut shown = |open| {
+                puppet.set_param_value(&ParamId::new("eye_right_open").unwrap(), open);
+                puppet.tick(&model, 1.0 / 60.0);
+                let lid = NodeId::new("eyelid-top-r").unwrap();
+                puppet.opacity(puppet.node_idx(&lid).unwrap()).unwrap()
+            };
+            assert_eq!(shown(1.0), 1.0);
+            assert_eq!(shown(0.0), if drawn { 0.0 } else { 1.0 });
         }
     }
 
