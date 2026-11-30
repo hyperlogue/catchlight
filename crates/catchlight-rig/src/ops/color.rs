@@ -79,6 +79,33 @@ pub fn srgb_to_lab(rgb: [f32; 3]) -> [f32; 3] {
 }
 
 #[must_use]
+pub fn lab_to_srgb([l, a, b]: [f32; 3]) -> [f32; 3] {
+    let y = (l + 16.0) / 116.0;
+    let [x, y, z] = [y + a / 500.0, y, y - b / 200.0].map(|v| {
+        let cube = v.powi(3);
+        if cube > 0.008_856 {
+            cube
+        } else {
+            (v - 16.0 / 116.0) / 7.787
+        }
+    });
+    let (x, z) = (x * 0.95047, z * 1.08883);
+    [
+        x * 3.2406 + y * -1.5372 + z * -0.4986,
+        x * -0.9689 + y * 1.8758 + z * 0.0415,
+        x * 0.0557 + y * -0.2040 + z * 1.0570,
+    ]
+    .map(|v| {
+        let v = if v > 0.003_130_8 {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        } else {
+            12.92 * v
+        };
+        (v * 255.0).clamp(0.0, 255.0)
+    })
+}
+
+#[must_use]
 pub fn srgb_to_lab_grid(rgb: &Rgb) -> Rgb {
     rgb.map(|&p| srgb_to_lab(p))
 }
@@ -199,6 +226,14 @@ mod tests {
             [2.741_734, 0.000_38, -0.000_739],
         ];
         assert_close(found.data().as_flattened(), wanted.as_flattened(), 1e-4);
+    }
+
+    #[test]
+    fn lab_comes_back_as_srgb() {
+        for rgb in [[255.0, 128.0, 0.0], [2.0, 3.0, 1.0]] {
+            assert_close(&lab_to_srgb(srgb_to_lab(rgb)), &rgb, 0.1);
+        }
+        assert_eq!(lab_to_srgb([120.0, 0.0, 0.0]), [255.0; 3]);
     }
 
     #[test]

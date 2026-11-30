@@ -642,10 +642,43 @@ fn quantile_centres<const N: usize>(points: &[[f64; N]], k: usize) -> Vec<[f64; 
         .collect()
 }
 
+fn distant_centres<const N: usize>(points: &[[f64; N]], k: usize) -> Vec<[f64; N]> {
+    let mean: [f64; N] =
+        std::array::from_fn(|c| points.iter().map(|p| p[c]).sum::<f64>() / points.len() as f64);
+    let mut gaps: Vec<f64> = points.iter().map(|p| apart(p, &mean)).collect();
+    let mut centres = vec![points[argmax(&gaps)]];
+    gaps.fill(f64::INFINITY);
+    while centres.len() < k {
+        let last = centres[centres.len() - 1];
+        for (gap, point) in gaps.iter_mut().zip(points) {
+            *gap = gap.min(apart(point, &last));
+        }
+        centres.push(points[argmax(&gaps)]);
+    }
+    centres
+}
+
 #[must_use]
 pub fn kmeans2<const N: usize>(points: &[[f64; N]], k: usize) -> (Vec<[f64; N]>, Vec<usize>) {
     assert!(!points.is_empty() && k > 0);
-    let mut centres = quantile_centres(points, k);
+    let spread = |(centres, labels): &(Vec<[f64; N]>, Vec<usize>)| -> f64 {
+        let nearest = points.iter().zip(labels);
+        nearest.map(|(p, &label)| apart(p, &centres[label])).sum()
+    };
+    let found = settle(points, quantile_centres(points, k));
+    let other = settle(points, distant_centres(points, k));
+    if spread(&other) < spread(&found) {
+        other
+    } else {
+        found
+    }
+}
+
+fn settle<const N: usize>(
+    points: &[[f64; N]],
+    mut centres: Vec<[f64; N]>,
+) -> (Vec<[f64; N]>, Vec<usize>) {
+    let k = centres.len();
     let mut labels = vec![0; points.len()];
     for _ in 0..10 {
         let mut sums = vec![([0.0; N], 0_usize); k];
@@ -832,6 +865,11 @@ mod tests {
         let (centres, labels) = kmeans2(&points, 2);
         assert!((centres[0][0] - 12.).abs() < 1e-9);
         assert_eq!(labels.iter().filter(|&&label| label == 0).count(), 15);
+        let mut points: Vec<[f64; 1]> = (0..12).map(|i| [f64::from(i % 2)]).collect();
+        points.extend([[50.], [50.], [100.], [100.]]);
+        let mut centres = kmeans2(&points, 3).0;
+        centres.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(centres, [[0.5], [50.], [100.]]);
         let (centres, labels) = kmeans2(&[[4.], [4.]], 3);
         assert_eq!((centres, labels), (vec![[4.]; 3], vec![0, 0]));
     }

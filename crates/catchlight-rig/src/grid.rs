@@ -1,4 +1,4 @@
-use std::ops::{Index, IndexMut};
+use std::ops::{Index, IndexMut, Range};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Grid<T> {
@@ -30,6 +30,16 @@ impl Window {
     #[must_use]
     pub const fn w(&self) -> usize {
         self.x1 - self.x0
+    }
+
+    #[must_use]
+    pub fn grown(&self, by: usize, (h, w): (usize, usize)) -> Self {
+        Self {
+            y0: self.y0.saturating_sub(by),
+            y1: (self.y1 + by).min(h),
+            x0: self.x0.saturating_sub(by),
+            x1: (self.x1 + by).min(w),
+        }
     }
 }
 
@@ -201,6 +211,15 @@ impl<T: Clone> Grid<T> {
             h: window.h(),
             w: window.w(),
             data,
+        }
+    }
+
+    #[must_use]
+    pub fn crop_rows(&self, rows: Range<usize>) -> Self {
+        Self {
+            h: rows.len(),
+            w: self.w,
+            data: self.data[rows.start * self.w..rows.end * self.w].to_vec(),
         }
     }
 

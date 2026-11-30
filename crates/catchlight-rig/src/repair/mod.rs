@@ -1,6 +1,9 @@
 mod back_hair_deghost;
 mod blush_split;
 mod cheek_paint;
+mod clothing_shadows;
+mod collar_cut;
+mod dropped_restore;
 mod ears;
 mod eyewhite_recover;
 mod eyewhite_shape;
@@ -9,16 +12,28 @@ mod face_rebuild;
 mod face_shadow_split;
 mod feature_underpaint;
 mod fringe_shadow;
+mod garment_project;
+mod hair_edge_unmatte;
+mod hair_under;
+mod hair_underlay;
+mod hole_fill;
 mod iris_gloss;
 mod iris_shape;
+mod legwear_deshadow;
 mod lid_crease;
 mod mouth_shadow;
 mod mouth_split;
 mod mouth_underpaint;
+mod neck_join_clean;
+mod neck_join_contour;
+mod neck_shadow_split;
+mod neckline_repair;
 mod nose_cut;
 mod sclera_clean;
+pub mod shadows;
 mod silhouette_refine;
 mod skin_tone;
+mod unclaimed_adopt;
 
 use crate::lashsplit::eyelash_split;
 use crate::layers::Layers;
@@ -45,12 +60,27 @@ const REPAIRS: &[Repair] = &[
     skin_tone::skin_tone,
     mouth_split::mouth_split,
     mouth_shadow::mouth_shadow,
+    legwear_deshadow::legwear_deshadow,
+    collar_cut::collar_cut,
+    neck_shadow_split::neck_shadow_split,
+    shadows::shadows,
+    garment_project::garment_project,
+    neck_join_clean::neck_join_clean,
+    neck_join_contour::neck_join_contour,
+    unclaimed_adopt::unclaimed_adopt,
+    hair_underlay::hair_underlay,
+    hole_fill::hole_fill,
+    neckline_repair::neckline_repair,
+    hair_edge_unmatte::hair_edge_unmatte,
+    dropped_restore::dropped_restore,
 ];
 
 const FINISHES: &[Repair] = &[
     ears::restore_ears,
     cheek_paint::cheek_paint,
     fringe_shadow::fringe_shadow,
+    clothing_shadows::clothing_shadows,
+    hair_under::paint_under_front_hair,
 ];
 
 pub fn repair(layers: &mut Layers) {

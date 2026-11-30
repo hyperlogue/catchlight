@@ -1,5 +1,5 @@
 use super::filter::Edge;
-use crate::grid::{Grid, Mask, Real};
+use crate::grid::{Grid, Mask, Real, Window};
 
 fn place(at: f64, n: usize, edge: Edge) -> Option<([usize; 2], [f64; 2])> {
     let last = n.checked_sub(1)? as f64;
@@ -259,6 +259,16 @@ pub fn distance(mask: &Mask) -> Grid<f64> {
 }
 
 #[must_use]
+pub fn inset(mask: &Mask) -> Grid<f64> {
+    distance(&mask.pad(1, 1, 1, 1, false)).crop(Window {
+        y0: 1,
+        y1: mask.h() + 1,
+        x0: 1,
+        x1: mask.w() + 1,
+    })
+}
+
+#[must_use]
 pub fn distance_scaled(mask: &Mask, sampling: (f64, f64)) -> Grid<f64> {
     distances(&features(mask, sampling), sampling)
 }
@@ -372,6 +382,10 @@ mod tests {
         let (far, cells) = nearest(&Grid::new(2, 3, true));
         close(&[far[(0, 0)], far[(1, 2)]], &[1.0, 8.0_f64.sqrt()]);
         assert_eq!(cells[(0, 2)], (1, 0));
+        assert_eq!(
+            inset(&Grid::new(3, 3, true)).data(),
+            [1., 1., 1., 1., 2., 1., 1., 1., 1.]
+        );
         assert_eq!(
             distance_1d(&[true, true, false, true, true, true, false]),
             [2., 1., 0., 1., 2., 1., 0.]

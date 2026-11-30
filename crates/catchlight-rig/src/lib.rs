@@ -14,6 +14,7 @@ pub mod ops;
 pub mod paint;
 mod psd;
 mod repair;
+pub mod restholes;
 pub mod rig;
 mod see_through;
 pub mod tags;
