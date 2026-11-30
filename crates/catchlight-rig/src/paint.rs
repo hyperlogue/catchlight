@@ -6,7 +6,7 @@ use crate::ops::math::{interp_periodic, median_rgb};
 use crate::ops::sample;
 
 const POLAR_RHO: usize = 256;
-const POLAR_THETA: usize = 720;
+pub const POLAR_THETA: usize = 720;
 const CORNER_BAND: f64 = 0.1;
 
 #[must_use]

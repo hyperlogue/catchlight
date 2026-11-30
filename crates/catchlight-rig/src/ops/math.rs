@@ -47,6 +47,26 @@ pub fn linspace(start: f64, stop: f64, count: usize) -> Vec<f64> {
         .collect()
 }
 
+// numpy's pairwise order, so that single precision totals agree to the last bit.
+#[must_use]
+pub fn sum_f32(values: &[f32]) -> f32 {
+    if values.len() > 128 {
+        let half = values.len() / 2;
+        let (low, high) = values.split_at(half - half % 8);
+        return sum_f32(low) + sum_f32(high);
+    }
+    let (blocks, rest) = values.as_chunks::<8>();
+    let mut lanes = [0.0; 8];
+    for block in blocks {
+        for (lane, v) in lanes.iter_mut().zip(block) {
+            *lane += v;
+        }
+    }
+    let [a, b, c, d, e, f, g, h] = lanes;
+    let total = ((a + b) + (c + d)) + ((e + f) + (g + h));
+    rest.iter().fold(total, |total, v| total + v)
+}
+
 #[must_use]
 pub fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
     let count = ((stop - start) / step).ceil().max(0.0) as usize;
@@ -650,6 +670,14 @@ pub fn kmeans2<const N: usize>(points: &[[f64; N]], k: usize) -> (Vec<[f64; N]>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_precision_sums_pair_like_numpy() {
+        for (count, want) in [(5, 1.450_980_4), (20_011, 10_003.588), (90_001, 44_999.188)] {
+            let values: Vec<f32> = (0..count).map(|i| (i * 37 % 256) as f32 / 255.0).collect();
+            assert_eq!(sum_f32(&values).to_bits(), f32::to_bits(want));
+        }
+    }
 
     fn close(got: &[f64], want: &[f64]) {
         assert_eq!(got.len(), want.len());

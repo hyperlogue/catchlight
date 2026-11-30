@@ -44,6 +44,16 @@ pub fn luma([r, g, b]: [f32; 3]) -> f32 {
 }
 
 #[must_use]
+pub const fn max_channel([r, g, b]: [f32; 3]) -> f32 {
+    r.max(g).max(b)
+}
+
+#[must_use]
+pub const fn min_channel([r, g, b]: [f32; 3]) -> f32 {
+    r.min(g).min(b)
+}
+
+#[must_use]
 pub fn srgb_to_lab(rgb: [f32; 3]) -> [f32; 3] {
     let [r, g, b] = rgb.map(|v| {
         let v = v / 255.0;
@@ -164,6 +174,13 @@ mod tests {
             assert_eq!(srgb_u8(linear_u8(v)), v);
         }
         assert_eq!([-1.0, 2.0, f64::NAN].map(srgb_u8), [0, 255, 0]);
+    }
+
+    #[test]
+    fn channels_have_extremes() {
+        for rgb in [[1.0, 2.0, 3.0], [2.0, 3.0, 1.0], [3.0, 1.0, 2.0]] {
+            assert_eq!((min_channel(rgb), max_channel(rgb)), (1.0, 3.0));
+        }
     }
 
     #[test]

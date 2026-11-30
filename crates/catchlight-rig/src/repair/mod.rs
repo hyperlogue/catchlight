@@ -1,22 +1,40 @@
+mod back_hair_deghost;
 mod blush_split;
 mod cheek_paint;
 mod ears;
+mod eyewhite_recover;
+mod eyewhite_shape;
 mod face_clean;
 mod face_rebuild;
 mod face_shadow_split;
 mod feature_underpaint;
 mod fringe_shadow;
+mod iris_gloss;
+mod iris_shape;
+mod lid_crease;
 mod mouth_shadow;
 mod mouth_split;
 mod mouth_underpaint;
 mod nose_cut;
+mod sclera_clean;
+mod silhouette_refine;
 mod skin_tone;
 
+use crate::lashsplit::eyelash_split;
 use crate::layers::Layers;
 
 type Repair = fn(&mut Layers);
 
 const REPAIRS: &[Repair] = &[
+    silhouette_refine::silhouette_refine,
+    back_hair_deghost::back_hair_deghost,
+    eyewhite_recover::eyewhite_recover,
+    eyewhite_shape::eyewhite_shape,
+    sclera_clean::sclera_clean,
+    iris_shape::iris_shape,
+    iris_gloss::iris_gloss,
+    eyelash_split,
+    lid_crease::lid_crease,
     face_clean::face_clean,
     feature_underpaint::feature_underpaint,
     blush_split::blush_split,
