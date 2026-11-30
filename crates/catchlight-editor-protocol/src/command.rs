@@ -18,6 +18,12 @@ macro_rules! commands {
             payload: false,
         }
     };
+    (@bytes attach($($attachment:ident($name:literal)),+ $(,)?), payload) => {
+        CommandBytes {
+            attachments: &[$(Attachment::$attachment($name)),+],
+            payload: true,
+        }
+    };
     (@bytes payload) => {
         CommandBytes {
             attachments: &[],
@@ -105,6 +111,39 @@ pub enum Command {
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<SessionSource>,
+    },
+    /// Draw one picture for a [`SessionSource::SeeThrough`] as the reply's PNG
+    /// payload, from the same artwork attachments. Each call is a paid
+    /// image edit.
+    #[serde(rename = "expression_art_draw")]
+    #[command(
+        ServerQuery,
+        attach(
+            Optional("psd"),
+            Optional("info"),
+            Optional("drawing"),
+            Optional("head"),
+            Family("texture"),
+        ),
+        payload
+    )]
+    ExpressionArtDraw {
+        art: ExpressionArtKind,
+    },
+    /// Which image model draws expression art and where its key comes from,
+    /// but never the key.
+    #[serde(rename = "image_model_get")]
+    #[command(ServerQuery)]
+    ImageModelGet,
+    /// Change this user's image model. Attachment `openai_key` replaces the
+    /// saved key.
+    #[serde(rename = "image_model_set")]
+    #[command(ServerQuery, attach(Optional("openai_key")))]
+    ImageModelSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default)]
+        remove_key: bool,
     },
     /// Open the `.clm` the server's store holds at `path`.
     #[serde(rename = "session_open")]
@@ -1035,7 +1074,12 @@ impl Command {
     #[must_use]
     pub const fn session(&self) -> Option<SessionId> {
         match self {
-            Self::SessionNew { .. } | Self::SessionOpen { .. } | Self::SessionList => None,
+            Self::SessionNew { .. }
+            | Self::SessionOpen { .. }
+            | Self::SessionList
+            | Self::ExpressionArtDraw { .. }
+            | Self::ImageModelGet
+            | Self::ImageModelSet { .. } => None,
             Self::SessionClose { session }
             | Self::EditApply { session, .. }
             | Self::EditValidate { session, .. }

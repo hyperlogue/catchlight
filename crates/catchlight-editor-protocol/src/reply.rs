@@ -291,6 +291,13 @@ pub enum ResponseBody {
     Preview {
         preview: PreviewInfo,
     },
+    ExpressionArt {
+        art: ExpressionArtKind,
+    },
+    ImageModel {
+        model: String,
+        key: ApiKeySource,
+    },
     Saved {
         path: String,
     },
@@ -680,9 +687,20 @@ pub struct MaskInfo {
     pub mode: MaskMode,
 }
 
+/// Where the image model's API key comes from.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ApiKeySource {
+    Missing,
+    Saved,
+    /// `OPENAI_API_KEY`, which wins over a saved key.
+    Environment,
+}
+
+/// The size of a [`Command::Preview`] PNG, which is the reply's payload.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-/// The size of a [`Command::Preview`] PNG, which is the reply's payload.
 pub struct PreviewInfo {
     pub width: u32,
     pub height: u32,

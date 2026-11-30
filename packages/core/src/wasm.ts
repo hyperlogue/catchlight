@@ -4,7 +4,7 @@
  * JSON, so a drag spends no `JSON.parse` per event.
  */
 
-import type { NodeId, ParamId, TexId } from "./protocol.gen.js";
+import type { ExpressionArtKind, NodeId, ParamId, TexId } from "./protocol.gen.js";
 import type { Attachment } from "./backend.js";
 import type { ShapeReader } from "./session.js";
 
@@ -18,7 +18,19 @@ export interface WasmOwned {
   [Symbol.dispose](): void;
 }
 
+/** An image edit to send: `picture` is a PNG, `size` is `<width>x<height>`. */
+export interface ArtRequest {
+  picture: Uint8Array;
+  prompt: string;
+  size: string;
+}
+
+/** A string is why that art cannot be drawn. */
+export type ArtRequests = Record<ExpressionArtKind, ArtRequest | string>;
+
 export interface WasmEditor extends WasmOwned {
+  expressionArtRequests(attachments: Attachment[]): ArtRequests;
+  defaultImageModel(): string;
   handle(requestJson: string): string;
   handleWith(
     requestJson: string,

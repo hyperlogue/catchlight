@@ -14,10 +14,10 @@ use catchlight_core::id::Name;
 use catchlight_core::{LoadBudget, Model, ModelError};
 use catchlight_editor_core::{Manifest, ModelManifestExt as _, TextureData};
 use catchlight_editor_protocol::*;
-use catchlight_rig::{Export, ExpressionArt, SeeThrough};
 
 use crate::editor::lock;
 use crate::ops::{clm_file_from_json, encoding_from_path, fragment_under};
+use crate::see_through::rig_see_through;
 use crate::session::{Captured, Session};
 use crate::{
     Attachments, Editor, EditorError, Payload, join_key, key_stem, parent_key, review, versions,
@@ -136,7 +136,9 @@ impl Editor {
                 let name = (!manifest.name.is_empty()).then_some(manifest.name);
                 (model, name)
             }
-            Some(SessionSource::SeeThrough {}) => (rig_see_through(attachments)?, None),
+            Some(SessionSource::SeeThrough { options }) => {
+                (rig_see_through(options, attachments)?, None)
+            }
         };
         self.publish_session(model, name.or(derived_name), None, None)
     }
@@ -474,13 +476,16 @@ fn model_title(model: &Model) -> Option<String> {
     (!title.is_empty()).then(|| title.to_string())
 }
 
-fn required_attachment(attachments: &mut Attachments, name: &str) -> Result<Vec<u8>, EditorError> {
+pub fn required_attachment(
+    attachments: &mut Attachments,
+    name: &str,
+) -> Result<Vec<u8>, EditorError> {
     attachments
         .take(name)
         .ok_or_else(|| EditorError::BadRequest(format!("missing attachment {name}")))
 }
 
-fn check_source_attachments(
+pub fn check_source_attachments(
     source: Option<&SessionSource>,
     attachments: &Attachments,
 ) -> Result<(), EditorError> {
@@ -490,7 +495,7 @@ fn check_source_attachments(
         Some(SessionSource::Clm {}) => (Some("model"), &[], false),
         Some(SessionSource::Json { .. }) => (Some("structure"), &[], true),
         Some(SessionSource::Manifest {}) => (Some("manifest"), &[], true),
-        Some(SessionSource::SeeThrough {}) => (
+        Some(SessionSource::SeeThrough { .. }) => (
             Some(if layered { "info" } else { "psd" }),
             &["drawing", "head", "mouth_sheet", "closed_eyes"],
             layered,
@@ -514,28 +519,6 @@ fn check_source_attachments(
         }
     }
     Ok(())
-}
-
-fn rig_see_through(attachments: &mut Attachments) -> Result<Model, EditorError> {
-    let export = match attachments.take("info") {
-        Some(info) => Export::Optimized {
-            info,
-            images: attachments.take_family("texture").into_iter().collect(),
-        },
-        None => Export::Psd(required_attachment(attachments, "psd")?),
-    };
-    let source = SeeThrough {
-        export,
-        drawing: attachments.take("drawing"),
-        head: attachments.take("head"),
-    };
-    let art = ExpressionArt {
-        mouth_sheet: attachments.take("mouth_sheet"),
-        closed_eyes: attachments.take("closed_eyes"),
-        editor: None,
-    };
-    catchlight_rig::build_model(&source, &art)
-        .map_err(|error| EditorError::BadRequest(error.to_string()))
 }
 
 /// A session installs addons and checks its model, which merge and check the

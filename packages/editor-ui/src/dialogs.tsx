@@ -87,8 +87,8 @@ export function CommandPalette({
               }
               if (e.key === "Enter" && results[active]) {
                 e.preventDefault();
-                results[active]?.run();
                 onClose();
+                results[active]?.run();
               }
             }}
           />
@@ -111,8 +111,8 @@ export function CommandPalette({
               key={`${i}:${action.name}`}
               onMouseEnter={() => setActive(i)}
               onClick={() => {
-                action.run();
                 onClose();
+                action.run();
               }}
             >
               <Icon name={action.icon} />

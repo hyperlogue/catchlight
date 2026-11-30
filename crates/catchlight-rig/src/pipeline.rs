@@ -1,50 +1,70 @@
 use catchlight_core::Model;
 
 use crate::error::Result;
-use crate::expressions::{enhance, reference};
-use crate::image_edit::ImageEditor;
+use crate::expressions::{self, ArtRequest, Drawing, enhance, reference};
+use crate::grid::Rgb8;
+use crate::repair::Options;
 use crate::rig::build::{Rig, document};
 use crate::rig::fits::{fit_hair, fit_mouth};
-use crate::rig::frame;
+use crate::rig::frame::{self, Anchors};
 use crate::rig::layers::{Stack, with_chest_shadow_join, with_neck_under_face, with_side_face};
 use crate::see_through::SeeThrough;
 
 #[derive(Debug, Clone, Default)]
-pub struct ExpressionArt<'a> {
+pub struct ExpressionArt {
     pub mouth_sheet: Option<Vec<u8>>,
     pub closed_eyes: Option<Vec<u8>>,
-    pub editor: Option<&'a dyn ImageEditor>,
 }
 
-impl ExpressionArt<'_> {
-    const fn is_empty(&self) -> bool {
-        self.mouth_sheet.is_none() && self.closed_eyes.is_none() && self.editor.is_none()
+#[derive(Debug, Clone)]
+pub struct Character {
+    picture: Rgb8,
+    stack: Stack,
+    anchors: Anchors,
+    options: Options,
+}
+
+impl Character {
+    pub fn new(source: &SeeThrough, options: Options) -> Result<Self> {
+        let mut layers = source.layers()?;
+        let picture = reference(&layers);
+        crate::repair(&mut layers, options);
+        let stack = Stack::from_layers(&layers);
+        let anchors = frame::measure(&stack)?;
+        Ok(Self {
+            picture,
+            stack,
+            anchors,
+            options,
+        })
+    }
+
+    pub fn request(&self, drawing: Drawing) -> Result<Option<ArtRequest>> {
+        expressions::request(drawing, &self.picture, &self.anchors)
+    }
+
+    pub fn build(self, art: &ExpressionArt) -> Result<Model> {
+        let guides = enhance(
+            &self.stack,
+            &self.anchors,
+            &self.picture,
+            art.mouth_sheet.as_deref(),
+            art.closed_eyes.as_deref(),
+        )?;
+        let stack = with_side_face(self.stack);
+        let stack = with_neck_under_face(with_chest_shadow_join(stack));
+        let rig = Rig::new(&stack, Some(&guides))?;
+        let mut model = Model::from_clm_file(&document(&rig)?)?;
+        fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
+        if self.options.tune_hair {
+            fit_hair(&mut model)?;
+        }
+        Ok(model)
     }
 }
 
-pub fn build_model(source: &SeeThrough, art: &ExpressionArt<'_>) -> Result<Model> {
-    let mut layers = source.layers()?;
-    let picture = (!art.is_empty()).then(|| reference(&layers));
-    crate::repair(&mut layers);
-    let stack = Stack::from_layers(&layers);
-    let guides = match picture {
-        Some(picture) => Some(enhance(
-            &stack,
-            &frame::measure(&stack)?,
-            &picture,
-            art.editor,
-            art.mouth_sheet.as_deref(),
-            art.closed_eyes.as_deref(),
-        )?),
-        None => None,
-    };
-    let stack = with_neck_under_face(with_chest_shadow_join(with_side_face(stack)));
-    let rig = Rig::new(&stack, guides.as_ref())?;
-    let mut model = Model::from_clm_file(&document(&rig)?)?;
-    let drawn = guides.as_ref().and_then(|guides| guides.mouth.as_ref());
-    fit_mouth(&mut model, drawn.zip(rig.mouth_hole()))?;
-    fit_hair(&mut model)?;
-    Ok(model)
+pub fn build_model(source: &SeeThrough, art: &ExpressionArt, options: Options) -> Result<Model> {
+    Character::new(source, options)?.build(art)
 }
 
 #[cfg(test)]
@@ -89,7 +109,7 @@ mod tests {
             mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
             ..ExpressionArt::default()
         };
-        let model = build_model(&export(), &art).unwrap();
+        let model = build_model(&export(), &art, Options::default()).unwrap();
         let expressions = model.extension::<Expressions>().unwrap();
         assert_eq!(expressions.count(Group::Viseme), 21);
         let value = |viseme: &str, param: &str| {
@@ -105,13 +125,13 @@ mod tests {
         assert!(value("uw", "mouth_funnel") > value("aa", "mouth_funnel"));
         assert!(value("ss", "teeth_upper_height") < value("aa", "teeth_upper_height"));
 
-        let again = build_model(&export(), &art).unwrap();
+        let again = build_model(&export(), &art, Options::default()).unwrap();
         assert_eq!(model.to_clm_bytes().unwrap(), again.to_clm_bytes().unwrap());
     }
 
     #[test]
     fn a_model_without_art_has_no_visemes() {
-        let model = build_model(&export(), &ExpressionArt::default()).unwrap();
+        let model = build_model(&export(), &ExpressionArt::default(), Options::default()).unwrap();
         assert!(model.extension::<Expressions>().is_err());
     }
 }

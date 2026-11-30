@@ -577,13 +577,16 @@ pub fn eyes(
             continue;
         };
         let [top, bottom, opening] = [upper, lower, aperture].map(|at| &stack.layers[at]);
+        let mut parts = vec![
+            Part::new(&top.tag, top.place, rejoined_lashes(top, bottom)),
+            Part::new(&opening.tag, opening.place, opening.image.clone()),
+        ];
+        let face = stack.position("face").map(|at| &stack.layers[at]);
+        parts.extend(face.map(|face| Part::new(&face.tag, face.place, face.image.clone())));
         let mut view = Layers {
             width: stack.world.x as usize,
             height: stack.world.y as usize,
-            parts: vec![
-                Part::new(&top.tag, top.place, rejoined_lashes(top, bottom)),
-                Part::new(&opening.tag, opening.place, opening.image.clone()),
-            ],
+            parts,
             source: None,
             mattes: BTreeMap::new(),
             head: None,
@@ -714,7 +717,8 @@ mod tests {
     #[test]
     fn closed_eyes_are_drawn_over_the_open_lashes() {
         let (stack, anchors, picture, pages) = setting(0.12);
-        let guides = enhance(&stack, &anchors, &picture, Some(&pages), None, None).unwrap();
+        let shut = crate::ops::pil::encode_rgb_png(&pages.shut).unwrap();
+        let guides = enhance(&stack, &anchors, &picture, None, Some(&shut)).unwrap();
         let drawn = eyes(stack, &anchors, &guides.closed_eyes.unwrap()).unwrap();
         assert_eq!(
             names(&drawn)[11..],

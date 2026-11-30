@@ -11,6 +11,8 @@ mod editor;
 mod error;
 #[cfg(not(target_arch = "wasm32"))]
 mod http;
+#[cfg(not(target_arch = "wasm32"))]
+mod image_model;
 mod kept_store;
 mod lifecycle;
 mod limits;
@@ -20,6 +22,7 @@ mod ops;
 mod preview;
 mod query;
 mod review;
+mod see_through;
 mod session;
 mod storage;
 #[cfg(unix)]
@@ -30,12 +33,15 @@ pub use editor::{Attachments, Editor, Observer, Payload, Subscription};
 pub use error::EditorError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::{HttpOptions, HttpServer, UiFiles, bind_http, serve_http};
+#[cfg(not(target_arch = "wasm32"))]
+pub use image_model::{ImageModel, ImageModelChange};
 pub use kept_store::{KeptStore, NoKeptStore};
 #[cfg(not(target_arch = "wasm32"))]
 pub use kept_store::{SidecarKeptStore, UnusedKept, UserKeptStore, user_kept_dir};
 #[cfg(not(target_arch = "wasm32"))]
 pub use preview::PreviewError;
 pub use query::{extension_value_info, replica_query, replica_reply};
+pub use see_through::{ArtRequests, expression_art_requests};
 #[cfg(not(target_arch = "wasm32"))]
 pub use storage::FileStorage;
 pub use storage::{NoStorage, Storage, join_key, key_stem, parent_key};

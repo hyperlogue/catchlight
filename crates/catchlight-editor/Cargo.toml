@@ -33,6 +33,7 @@ catchlight-rig = { workspace = true, features = ["gpt"] }
 anyhow.workspace = true
 serde_json.workspace = true
 shlex = "1.3"
+rpassword = "7.5.5"
 
 # A signal removes the connection file instead of leaving it stale, and the
 # exit code names the signal.

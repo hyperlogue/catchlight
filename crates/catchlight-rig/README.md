@@ -10,11 +10,11 @@ cargo add catchlight-rig
 ```
 
 ```rust,no_run
-use catchlight_rig::{ExpressionArt, SeeThrough, build_model};
+use catchlight_rig::{ExpressionArt, Options, SeeThrough, build_model};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let source = SeeThrough::read("portrait.psd".as_ref())?;
-let model = build_model(&source, &ExpressionArt::default())?;
+let model = build_model(&source, &ExpressionArt::default(), Options::default())?;
 std::fs::write("portrait.clm", model.to_clm_bytes()?)?;
 # Ok(())
 # }

@@ -141,7 +141,7 @@ describe("opening a file", () => {
       </EditorProvider>,
     );
     const input = view.container.querySelector("input") as HTMLInputElement;
-    expect(input.getAttribute("accept")).toBe(".clm,.psd,.json,.png");
+    expect(input.getAttribute("accept")).toBe(".clm");
 
     const file = new File([new Uint8Array([1, 2, 3])], "Akari Final.clm");
     Object.defineProperty(input, "files", { value: [file], configurable: true });

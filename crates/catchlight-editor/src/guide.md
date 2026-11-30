@@ -26,7 +26,10 @@ connection record.
 To start from a character drawing that
 [See-through](https://github.com/shitagaki-lab/see-through) split into layers,
 build a rigged model first. This needs no running editor; `rig --help` lists
-the mouth and closed-eye art it also takes:
+the steps it can skip and the mouth and closed-eye art it also takes. `--gpt`
+draws that art with two paid image edits, so ask the user first. Only the user
+sets the OpenAI key, with `config set-key` or in the editor's File → Import
+from layers; never ask for the key itself:
 
 ```sh
 catchlight-editor rig portrait.psd -o portrait.clm

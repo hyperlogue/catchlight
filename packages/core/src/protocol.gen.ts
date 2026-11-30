@@ -30,6 +30,18 @@ export type Command =
     source?: SessionSource | null,
   }
   | {
+    "cmd": "expression_art_draw",
+    art: ExpressionArtKind,
+  }
+  | {
+    "cmd": "image_model_get"
+  }
+  | {
+    "cmd": "image_model_set",
+    model?: string | null,
+    remove_key: boolean,
+  }
+  | {
     "cmd": "session_open",
     path: string,
   }
@@ -1201,7 +1213,40 @@ export type SessionSource =
   }
   | {
     "format": "see_through",
+    /**
+     * Every step runs when absent.
+     */
+    options?: RigOptions | null,
   };
+
+/**
+ * The optional steps of rigging layers.
+ */
+export type RigOptions = {
+  /**
+   * Put the blush on layers of its own, which `face_blush` fades.
+   */
+  blush: boolean,
+  /**
+   * Shade the face under the front hair.
+   */
+  hair_shadow: boolean,
+  /**
+   * Shade each garment where another overlaps it.
+   */
+  clothing_shadows: boolean,
+  /**
+   * Simulate the hair to keep its swing from folding the artwork.
+   */
+  tune_hair: boolean,
+};
+
+/**
+ * A picture that gives a rigged character expressions it was not drawn with.
+ */
+export type ExpressionArtKind =
+  | "mouth_sheet"
+  | "closed_eyes";
 
 export type ModelFormat = "clm";
 
@@ -1927,6 +1972,15 @@ export type ResponseBody =
     preview: PreviewInfo,
   }
   | {
+    "result": "expression_art",
+    art: ExpressionArtKind,
+  }
+  | {
+    "result": "image_model",
+    model: string,
+    key: ApiKeySource,
+  }
+  | {
     "result": "saved",
     path: string,
   }
@@ -2346,6 +2400,14 @@ export type PreviewInfo = {
 };
 
 /**
+ * Where the image model's API key comes from.
+ */
+export type ApiKeySource =
+  | "missing"
+  | "saved"
+  | "environment";
+
+/**
  * A command that changes a session's model, or which sessions exist.
  *
  * The session's revision moves, so every view of it re-reads. These are the
@@ -2482,6 +2544,9 @@ export type ReplicaQueryCommand = Extract<Command, { cmd: ReplicaQueryCommandTag
  * A replica cannot answer one, so these always go over the wire.
  */
 export type ServerQueryCommandTag =
+  | "expression_art_draw"
+  | "image_model_get"
+  | "image_model_set"
   | "model_export"
   | "session_list"
   | "manifest_export"
@@ -2537,6 +2602,22 @@ export const COMMAND_BYTES: Record<
       { kind: "optional", name: "mouth_sheet" },
       { kind: "optional", name: "closed_eyes" },
       { kind: "family", name: "texture" },
+    ],
+    payload: false,
+  },
+  expression_art_draw: {
+    attachments: [
+      { kind: "optional", name: "psd" },
+      { kind: "optional", name: "info" },
+      { kind: "optional", name: "drawing" },
+      { kind: "optional", name: "head" },
+      { kind: "family", name: "texture" },
+    ],
+    payload: true,
+  },
+  image_model_set: {
+    attachments: [
+      { kind: "optional", name: "openai_key" },
     ],
     payload: false,
   },

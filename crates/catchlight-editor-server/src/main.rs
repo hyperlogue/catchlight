@@ -23,8 +23,8 @@ mod native {
     use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody};
     use catchlight_editor_server::connection::ConnectionFile;
     use catchlight_editor_server::{
-        Editor, FileStorage, HttpOptions, KeptStore, SidecarKeptStore, UserKeptStore, bind_http,
-        user_kept_dir,
+        Editor, FileStorage, HttpOptions, ImageModel, KeptStore, SidecarKeptStore, UserKeptStore,
+        bind_http, user_kept_dir,
     };
 
     const USAGE: &str = "usage: catchlight-editor-server [--socket <path>] [--root <dir>] \
@@ -127,7 +127,11 @@ mod native {
         };
         let root = store.root().to_path_buf();
         let kept = Keep::chosen(args.keep).store(&root);
-        let editor = Arc::new(Editor::with_storage(Arc::new(store)).with_kept_store(kept));
+        let editor = Arc::new(
+            Editor::with_storage(Arc::new(store))
+                .with_kept_store(kept)
+                .with_image_model(ImageModel::for_user()),
+        );
 
         if let Some(path) = model {
             // Through `handle` so the session shows up in `session_list`.

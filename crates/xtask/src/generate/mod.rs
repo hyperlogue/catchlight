@@ -132,6 +132,8 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::GeometryNode,
         proto::ModelTextureHeader,
         proto::SessionSource,
+        proto::RigOptions,
+        proto::ExpressionArtKind,
         proto::ModelFormat,
         proto::SessionOrigin,
         proto::LimitInfo,
@@ -193,6 +195,7 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::SlotInfo,
         proto::WeldInfo,
         proto::PreviewInfo,
+        proto::ApiKeySource,
     ]
 }
 

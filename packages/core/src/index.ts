@@ -2,8 +2,8 @@
 
 export * from "./protocol.gen.js";
 
-export { Editor, fileKey, opensModel } from "./editor.js";
-export type { ExportedModel } from "./editor.js";
+export { Editor, fileKey, opensLayers, opensModel } from "./editor.js";
+export type { ExportedModel, ImageModel, ImageModelChange, Layers } from "./editor.js";
 export { Session } from "./session.js";
 export { startLipSync } from "./lipsync.js";
 export type { LipSync, LipSyncOptions, VoiceSource } from "./lipsync.js";
@@ -41,6 +41,8 @@ export type {
   Unsubscribe,
 } from "./backend.js";
 export { InTabBackend } from "./in-tab.js";
+export type { InTabOptions } from "./in-tab.js";
+export type { PageFetch, Settings } from "./openai.js";
 export { ConnectedBackend } from "./connected.js";
 export type {
   ConnectOptions,
@@ -54,6 +56,8 @@ export { MemoryStorage, NotFoundError, OpfsStorage } from "./storage.js";
 export type { Storage } from "./storage.js";
 export { READBACK, Viewport, devicePixelSize } from "./viewport.js";
 export type {
+  ArtRequest,
+  ArtRequests,
   ExtensionRequest,
   Needs,
   TextureRequest,

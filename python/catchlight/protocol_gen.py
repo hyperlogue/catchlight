@@ -276,6 +276,60 @@ class SessionNew:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ExpressionArtDraw:
+    """Draw one picture for a [`SessionSource::SeeThrough`] as the reply's PNG
+    payload, from the same artwork attachments. Each call is a paid
+    image edit.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "expression_art_draw"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    art: ExpressionArtKind
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ImageModelGet:
+    """Which image model draws expression art and where its key comes from,
+    but never the key.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "image_model_get"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ImageModelSet:
+    """Change this user's image model. Attachment `openai_key` replaces the
+    saved key.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "image_model_set"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    model: str | None = None
+    remove_key: bool = False
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class SessionOpen:
     """Open the `.clm` the server's store holds at `path`."""
 
@@ -2060,6 +2114,9 @@ class VersionOpen:
 
 Command = (
     SessionNew
+    | ExpressionArtDraw
+    | ImageModelGet
+    | ImageModelSet
     | SessionOpen
     | SessionFork
     | ModelExport
@@ -2160,6 +2217,9 @@ Command = (
 
 COMMAND_VARIANTS: dict[str, type[Command]] = {
     "session_create": SessionNew,
+    "expression_art_draw": ExpressionArtDraw,
+    "image_model_get": ImageModelGet,
+    "image_model_set": ImageModelSet,
     "session_open": SessionOpen,
     "session_fork": SessionFork,
     "model_export": ModelExport,
@@ -2273,6 +2333,9 @@ def parse_command(message: Mapping[str, Any]) -> Command:
 # build rather than reaching a client unclassified.
 COMMAND_KINDS: dict[str, CommandKind] = {
     "session_create": CommandKind.EDIT,
+    "expression_art_draw": CommandKind.SERVER_QUERY,
+    "image_model_get": CommandKind.SERVER_QUERY,
+    "image_model_set": CommandKind.SERVER_QUERY,
     "session_open": CommandKind.EDIT,
     "session_fork": CommandKind.EDIT,
     "model_export": CommandKind.SERVER_QUERY,
@@ -2392,6 +2455,22 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
             Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
             Attachment(AttachmentKind.FAMILY, "texture"),
+        ),
+        False,
+    ),
+    "expression_art_draw": CommandBytes(
+        (
+            Attachment(AttachmentKind.OPTIONAL, "psd"),
+            Attachment(AttachmentKind.OPTIONAL, "info"),
+            Attachment(AttachmentKind.OPTIONAL, "drawing"),
+            Attachment(AttachmentKind.OPTIONAL, "head"),
+            Attachment(AttachmentKind.FAMILY, "texture"),
+        ),
+        True,
+    ),
+    "image_model_set": CommandBytes(
+        (
+            Attachment(AttachmentKind.OPTIONAL, "openai_key"),
         ),
         False,
     ),
@@ -2563,7 +2642,10 @@ ReplicaQueryCommand = (
 #
 # A replica cannot answer one, so these always go over the wire.
 ServerQueryCommand = (
-    ModelExport
+    ExpressionArtDraw
+    | ImageModelGet
+    | ImageModelSet
+    | ModelExport
     | SessionList
     | ExportManifest
     | Status
@@ -3425,6 +3507,9 @@ class SessionSourceSeeThrough:
     TAG_FIELD: ClassVar[str] = "format"
     TAG: ClassVar[str] = "see_through"
 
+    # Every step runs when absent.
+    options: RigOptions | None = None
+
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
         return _wire_fields(self)
@@ -3453,6 +3538,28 @@ def parse_session_source(message: Mapping[str, Any]) -> SessionSource:
     if found is None:
         raise ValueError(f"no SessionSource carries the format {tag!r}")
     return _decode_class(found, message)
+
+
+@dataclass(frozen=True, kw_only=True)
+class RigOptions:
+    """The optional steps of rigging layers."""
+
+    # Put the blush on layers of its own, which `face_blush` fades.
+    blush: bool
+    # Shade the face under the front hair.
+    hair_shadow: bool
+    # Shade each garment where another overlaps it.
+    clothing_shadows: bool
+    # Simulate the hair to keep its swing from folding the artwork.
+    tune_hair: bool
+
+
+class ExpressionArtKind(StrEnum):
+    """A picture that gives a rigged character expressions it was not drawn with."""
+
+    # Nine mouth shapes, which also give the model its visemes.
+    MOUTH_SHEET = "mouth_sheet"
+    CLOSED_EYES = "closed_eyes"
 
 
 class ModelFormat(StrEnum):
@@ -4654,6 +4761,31 @@ class ResponseBodyPreview:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ResponseBodyExpressionArt:
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "expression_art"
+
+    art: ExpressionArtKind
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyImageModel:
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "image_model"
+
+    model: str
+    key: ApiKeySource
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ResponseBodySaved:
     TAG_FIELD: ClassVar[str] = "result"
     TAG: ClassVar[str] = "saved"
@@ -5103,6 +5235,8 @@ ResponseBody = (
     | ResponseBodyStatus
     | ResponseBodyWarnings
     | ResponseBodyPreview
+    | ResponseBodyExpressionArt
+    | ResponseBodyImageModel
     | ResponseBodySaved
     | ResponseBodyPresence
     | ResponseBodySlots
@@ -5158,6 +5292,8 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "status": ResponseBodyStatus,
     "warnings": ResponseBodyWarnings,
     "preview": ResponseBodyPreview,
+    "expression_art": ResponseBodyExpressionArt,
+    "image_model": ResponseBodyImageModel,
     "saved": ResponseBodySaved,
     "presence": ResponseBodyPresence,
     "slots": ResponseBodySlots,
@@ -5516,6 +5652,15 @@ class PreviewInfo:
     width: int
     height: int
 
+
+class ApiKeySource(StrEnum):
+    """Where the image model's API key comes from."""
+
+    MISSING = "missing"
+    SAVED = "saved"
+    # `OPENAI_API_KEY`, which wins over a saved key.
+    ENVIRONMENT = "environment"
+
 __all__ = [
     "Clear",
     "CLEAR",
@@ -5529,6 +5674,9 @@ __all__ = [
     "TexId",
     "SlotId",
     "SessionNew",
+    "ExpressionArtDraw",
+    "ImageModelGet",
+    "ImageModelSet",
     "SessionOpen",
     "SessionFork",
     "ModelExport",
@@ -5704,6 +5852,8 @@ __all__ = [
     "SessionSource",
     "SESSION_SOURCE_VARIANTS",
     "parse_session_source",
+    "RigOptions",
+    "ExpressionArtKind",
     "ModelFormat",
     "SessionOrigin",
     "LimitInfo",
@@ -5808,6 +5958,8 @@ __all__ = [
     "ResponseBodyStatus",
     "ResponseBodyWarnings",
     "ResponseBodyPreview",
+    "ResponseBodyExpressionArt",
+    "ResponseBodyImageModel",
     "ResponseBodySaved",
     "ResponseBodyPresence",
     "ResponseBodySlots",
@@ -5867,4 +6019,5 @@ __all__ = [
     "SlotInfo",
     "WeldInfo",
     "PreviewInfo",
+    "ApiKeySource",
 ]

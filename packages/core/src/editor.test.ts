@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { Editor, fileKey } from "./editor.js";
+import { Editor, fileKey, opensLayers, opensModel } from "./editor.js";
 import { FakeEditor, fakeWasm, readStructure, ScriptedBackend } from "./fakes.js";
 import { InTabBackend } from "./in-tab.js";
 import { MemoryStorage } from "./storage.js";
@@ -138,32 +138,40 @@ describe("opening models", () => {
     expect(await storage.list()).toEqual([]);
   });
 
-  test("a see-through export sends only the files it uses", async () => {
+  test("layers are read once, then rigged with their options and art", async () => {
     const { editor, wasm } = await inTab();
     const file = (name: string) => new File([name], name);
+    const encoded = (text: string) => new TextEncoder().encode(text);
 
-    await editor.openFiles([file("notes.png"), file("head.png"), file("Akari.psd")]);
+    const layers = await editor.readLayers([file("notes.png"), file("head.png"), file("Akari.psd")]);
+    expect(layers.title).toBe("Akari");
+    expect(wasm.requests).toEqual([]);
+    const options = { blush: false, hair_shadow: true, clothing_shadows: true, tune_hair: false };
+    await editor.importLayers({ ...layers, closedEyes: encoded("shut") }, options);
 
     expect(wasm.requests).toMatchObject([
-      { cmd: "session_create", name: "Akari.clm", source: { format: "see_through" } },
+      { cmd: "session_create", name: "Akari.clm", source: { format: "see_through", options } },
     ]);
-    const encoded = (text: string) => new TextEncoder().encode(text);
-    expect(wasm.attached[0]).toEqual({ psd: encoded("Akari.psd"), head: encoded("head.png") });
+    expect(wasm.attached[0]).toEqual({
+      psd: encoded("Akari.psd"),
+      head: encoded("head.png"),
+      closed_eyes: encoded("shut"),
+    });
   });
 
-  test("a model among the files opens as itself", async () => {
+  test("files with no layers among them are refused", async () => {
     const { editor, wasm } = await inTab();
 
-    await editor.openFiles([new File(["art"], "art.png"), new File(["a model"], "akari.clm")]);
-
-    expect(wasm.requests[0]).toMatchObject({ name: "akari.clm", source: { format: "clm" } });
-  });
-
-  test("files with no see-through export are refused", async () => {
-    const { editor, wasm } = await inTab();
-
-    await expect(editor.openFiles([new File(["art"], "art.png")])).rejects.toThrow("colour PSD");
+    await expect(editor.readLayers([new File(["art"], "art.png")])).rejects.toThrow("colour PSD");
     expect(wasm.requests).toEqual([]);
+  });
+
+  test("a model among dropped files is found, and layers are told from loose artwork", () => {
+    const file = (name: string) => new File([], name);
+    expect(opensModel([file("art.png"), file("akari.clm")])?.name).toBe("akari.clm");
+    expect(opensModel([file("akari.psd")])).toBeUndefined();
+    expect(opensLayers([file("akari.psd")])).toBe(true);
+    expect(opensLayers([file("art.png")])).toBe(false);
   });
 
   test("a file in an older format opens with what reading it changed", async () => {

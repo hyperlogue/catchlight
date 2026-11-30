@@ -40,6 +40,7 @@ import { FeedQueue, ProtocolError } from "./backend.js";
 import type { FetchInit, HttpResponse, SocketLike } from "./connected.js";
 import type { Playing, LiveInputs, ShapeReader } from "./session.js";
 import type {
+  ArtRequests,
   Needs,
   WasmEditor,
   WasmGpu,
@@ -201,6 +202,21 @@ export class FakeEditor implements WasmEditor {
   #nextNode = 1;
   #nextReviewId = 1;
   #payload: Uint8Array | undefined;
+
+  /** Each artwork that {@link expressionArtRequests} prepared pictures from. */
+  prepared: Attachment[][] = [];
+
+  expressionArtRequests(attachments: Attachment[]): ArtRequests {
+    this.prepared.push(attachments);
+    return {
+      mouth_sheet: { picture: new Uint8Array([1]), prompt: "nine mouths", size: "1536x1024" },
+      closed_eyes: "this character has no pair of open eyes to draw from",
+    };
+  }
+
+  defaultImageModel(): string {
+    return "default-model";
+  }
 
   handleWith(
     requestJson: string,

@@ -56,24 +56,32 @@ fn failed(message: impl fmt::Display) -> RigError {
 fn unsent(error: &ureq::Error) -> RigError {
     match error {
         ureq::Error::BadUri(_) | ureq::Error::Http(_) => {
-            failed("OPENAI_BASE_URL or OPENAI_API_KEY is not usable")
+            failed("OPENAI_BASE_URL or the API key is not usable")
         }
         error => failed(error),
     }
 }
 
 impl GptEditor {
-    pub fn from_env(model: impl Into<String>) -> Result<Self> {
-        Self::from_vars(model.into(), |name| std::env::var(name).ok())
+    /// `OPENAI_API_KEY` wins over `saved_key`.
+    pub fn new(model: impl Into<String>, saved_key: Option<String>) -> Result<Self> {
+        let var = |name: &str| std::env::var(name).ok();
+        Self::from_vars(model.into(), saved_key, var)
     }
 
-    fn from_vars(model: String, var: impl Fn(&str) -> Option<String>) -> Result<Self> {
-        let var = |name: &str| {
-            let value = var(name)?.trim().to_owned();
+    fn from_vars(
+        model: String,
+        saved_key: Option<String>,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self> {
+        let trimmed = |value: String| {
+            let value = value.trim().to_owned();
             (!value.is_empty()).then_some(value)
         };
-        let key = var("OPENAI_API_KEY").ok_or_else(|| {
-            RigError::Expression("set OPENAI_API_KEY to use an image model".to_owned())
+        let var = |name: &str| var(name).and_then(trimmed);
+        let key = var("OPENAI_API_KEY").or_else(|| saved_key.and_then(trimmed));
+        let key = key.ok_or_else(|| {
+            RigError::Expression("save an OpenAI API key or set OPENAI_API_KEY first".to_owned())
         })?;
         let service = var("OPENAI_BASE_URL").unwrap_or_else(|| SERVICE.to_owned());
         let account = ACCOUNT.into_iter();
@@ -97,7 +105,7 @@ impl GptEditor {
 
     fn refused(&self, status: u16, reply: &[u8]) -> RigError {
         if status == 401 {
-            return failed("the service did not accept OPENAI_API_KEY");
+            return failed("OpenAI did not accept the API key");
         }
         let reply: Value = serde_json::from_slice(reply).unwrap_or_default();
         let message = reply["error"]["message"]
@@ -139,7 +147,7 @@ fn form(fields: &[(&str, &str)], png: &[u8]) -> (String, Vec<u8>) {
     }
     let image = format!(
         "--{boundary}\r\n\
-         Content-Disposition: form-data; name=\"image\"; filename=\"reference.png\"\r\n\
+         Content-Disposition: form-data; name=\"image[]\"; filename=\"reference.png\"\r\n\
          Content-Type: image/png\r\n\r\n"
     );
     body.extend_from_slice(image.as_bytes());
@@ -248,7 +256,7 @@ mod tests {
             "OPENAI_ORG_ID" => Some(String::new()),
             _ => None,
         };
-        GptEditor::from_vars("a-model".to_owned(), vars).unwrap()
+        GptEditor::from_vars("a-model".to_owned(), None, vars).unwrap()
     }
 
     fn reference() -> Rgb8 {
@@ -305,7 +313,7 @@ mod tests {
                 field("n", "1"),
                 field("quality", "high"),
                 field("size", "16x32"),
-                "--catchlight-rig\r\nContent-Disposition: form-data; name=\"image\"; \
+                "--catchlight-rig\r\nContent-Disposition: form-data; name=\"image[]\"; \
                  filename=\"reference.png\"\r\nContent-Type: image/png\r\n\r\n"
                     .to_owned(),
             ]
@@ -327,7 +335,7 @@ mod tests {
     fn errors_never_show_the_key() {
         let reason = |text: &str| format!(r#"{{"error":{{"message":"{text}"}}}}"#);
         for (status, reply, wanted) in [
-            ("401 No", reason("bad key"), "did not accept OPENAI_API_KEY"),
+            ("401 No", reason("bad key"), "did not accept the API key"),
             ("400 Bad", reason("no drawing"), "no drawing (status 400)"),
             ("403 No", reason(KEY), "quotes the API key (status 403)"),
             (
@@ -371,7 +379,7 @@ mod tests {
             "OPENAI_BASE_URL" => Some("http://127.0.0.1:9".to_owned()),
             _ => None,
         };
-        let editor = GptEditor::from_vars("a-model".to_owned(), vars).unwrap();
+        let editor = GptEditor::from_vars("a-model".to_owned(), None, vars).unwrap();
         let error = editor.edit(&reference(), "draw", (16, 32)).unwrap_err();
         let shown = format!("{error} {error:?}");
         assert!(
@@ -381,11 +389,19 @@ mod tests {
     }
 
     #[test]
-    fn a_key_is_needed() {
-        for key in [None, Some(" ".to_owned())] {
-            let found = GptEditor::from_vars("a-model".to_owned(), |_| key.clone());
-            let error = found.unwrap_err().to_string();
-            assert_eq!(error, "set OPENAI_API_KEY to use an image model");
+    fn the_environment_wins_over_a_saved_key_and_one_is_needed() {
+        let blank = || Some(" ".to_owned());
+        let text = |key: &str| Some(key.to_owned());
+        let key = |saved: Option<String>, env: Option<String>| {
+            let var = |name: &str| env.clone().filter(|_| name == "OPENAI_API_KEY");
+            GptEditor::from_vars("a-model".to_owned(), saved, var).map(|editor| editor.key)
+        };
+        assert_eq!(key(text("saved\n"), None).unwrap(), "saved");
+        assert_eq!(key(text("saved"), blank()).unwrap(), "saved");
+        assert_eq!(key(text("saved"), text("env")).unwrap(), "env");
+        for (saved, env) in [(None, None), (blank(), blank())] {
+            let error = key(saved, env).unwrap_err().to_string();
+            assert_eq!(error, "save an OpenAI API key or set OPENAI_API_KEY first");
         }
     }
 }

@@ -1825,6 +1825,127 @@
     background: var(--cl-accent);
     color: var(--cl-on-accent);
   }
+  .catchlight [data-catchlight-import] {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    font-size: 13px;
+  }
+  .catchlight [data-catchlight-import] h3 {
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 4px;
+  }
+  .catchlight [data-catchlight-import] strong {
+    font-weight: 500;
+  }
+  .catchlight [data-catchlight-import] small {
+    color: var(--cl-text-dim);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .catchlight [data-catchlight-import-files],
+  .catchlight [data-catchlight-import-picture] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .catchlight [data-catchlight-import-files] {
+    margin-bottom: 8px;
+  }
+  .catchlight
+    :where([data-catchlight-import-files], [data-catchlight-import-picture], [data-catchlight-import-row])
+    > button {
+    background: var(--cl-surface-raised);
+    flex: none;
+  }
+  .catchlight [data-catchlight-import-chosen] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--cl-ok);
+  }
+  .catchlight [data-catchlight-import-row] {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 8px 0;
+    border-top: 1px solid var(--cl-border);
+  }
+  .catchlight [data-catchlight-import-row] > span {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-import-row] > select {
+    flex: none;
+    width: 148px;
+  }
+  .catchlight [data-catchlight-import-row] > input {
+    flex: none;
+  }
+  .catchlight [data-catchlight-import-picture] {
+    padding-bottom: 12px;
+  }
+  .catchlight [data-catchlight-import-picture] img {
+    display: block;
+    height: 120px;
+    max-width: 100%;
+    object-fit: contain;
+    border-radius: var(--cl-radius);
+    background: #fff;
+  }
+  .catchlight [data-catchlight-import-picture] a {
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-import-model] {
+    padding: 14px;
+    border-radius: var(--cl-radius);
+    background: var(--cl-well);
+  }
+  .catchlight [data-catchlight-import-model] [data-catchlight-import-row] {
+    border-top: 0;
+    padding: 0;
+  }
+  .catchlight [data-catchlight-import-model] form {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: end;
+    gap: 8px;
+  }
+  .catchlight [data-catchlight-import-model] form > label {
+    margin: 0;
+  }
+  .catchlight [data-catchlight-import-model] form > button {
+    min-height: 36px;
+    background: var(--cl-surface-raised);
+  }
+  .catchlight [data-catchlight-import-model] form > small {
+    grid-column: 1 / -1;
+  }
+  .catchlight [data-catchlight-import-error] {
+    color: var(--cl-danger);
+    overflow-wrap: anywhere;
+  }
+  .catchlight [data-catchlight-import] > [data-catchlight-dialog-actions] {
+    position: sticky;
+    bottom: 0;
+    align-items: center;
+    justify-content: space-between;
+    margin: 0 -20px -20px;
+    padding: 12px 20px;
+    background: var(--cl-mantle);
+    border-top: 1px solid var(--cl-border);
+  }
+  .catchlight [data-catchlight-import] > [data-catchlight-dialog-actions] > button {
+    flex: none;
+    min-width: 96px;
+    min-height: 34px;
+  }
   .catchlight [data-catchlight-palette] {
     margin: -8px;
   }

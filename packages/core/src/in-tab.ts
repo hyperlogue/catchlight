@@ -20,8 +20,16 @@ import {
   readReply,
   refuseIfItCarriesBytes,
 } from "./backend.js";
+import type { PageFetch, Settings } from "./openai.js";
+import { OpenAi, pageSettings } from "./openai.js";
 import type { Storage } from "./storage.js";
-import type { WasmEditor, WasmReplica } from "./wasm.js";
+import type { ArtRequests, WasmEditor, WasmReplica } from "./wasm.js";
+
+export interface InTabOptions {
+  /** Where the image model and its API key are kept; `localStorage` by default. */
+  settings?: Settings;
+  fetch?: PageFetch;
+}
 
 export class InTabBackend implements Backend {
   readonly kind = "in-tab";
@@ -31,11 +39,18 @@ export class InTabBackend implements Backend {
   #listeners = new Set<(event: Event) => void>();
   #feeds = new FeedQueue();
   #nextId = 1;
+  #openai: OpenAi;
+  #prepared: { artwork: readonly Attachment[]; requests: ArtRequests } | undefined;
 
   /** Takes ownership of `editor`: [`close`] frees it. */
-  constructor(editor: WasmEditor, storage: Storage) {
+  constructor(editor: WasmEditor, storage: Storage, options: InTabOptions = {}) {
     this.#editor = editor;
     this.#storage = storage;
+    this.#openai = new OpenAi(
+      editor.defaultImageModel(),
+      options.settings ?? pageSettings(),
+      options.fetch ?? ((url, init) => fetch(url, init)),
+    );
   }
 
   async send(command: Command): Promise<OkReply> {
@@ -47,6 +62,11 @@ export class InTabBackend implements Backend {
     command: Command,
     attachments: readonly Attachment[],
   ): Promise<OkReplyWithPayload> {
+    if (command.cmd === "image_model_get") return this.#openai.status();
+    if (command.cmd === "image_model_set") return this.#openai.change(command, attachments);
+    if (command.cmd === "expression_art_draw") return this.#draw(command.art, attachments);
+    if (rigs(command)) await painted();
+
     const editor = this.#live();
     const written = writesBytes(command) ? new Set(editor.writtenKeys()) : undefined;
     const request: Request = { id: this.#nextId++, ...command };
@@ -93,7 +113,28 @@ export class InTabBackend implements Backend {
   close(): void {
     this.#editor?.free();
     this.#editor = undefined;
+    this.#prepared = undefined;
     this.#listeners.clear();
+  }
+
+  async #draw(
+    art: keyof ArtRequests,
+    artwork: readonly Attachment[],
+  ): Promise<OkReplyWithPayload> {
+    await painted();
+    if (!this.#prepared || !sameBytes(this.#prepared.artwork, artwork)) {
+      try {
+        const requests = this.#live().expressionArtRequests([...artwork]);
+        this.#prepared = { artwork, requests };
+      } catch (cause) {
+        throw asProtocolError(cause, "bad_request");
+      }
+    }
+    const request = this.#prepared.requests[art];
+    if (typeof request === "string") {
+      throw new ProtocolError({ code: "bad_request", message: request });
+    }
+    return this.#openai.draw(art, request);
   }
 
   #live(): WasmEditor {
@@ -138,6 +179,23 @@ export class InTabBackend implements Backend {
       await this.#storage.write(key, bytes);
     }
   }
+}
+
+function rigs(command: Command): boolean {
+  return command.cmd === "session_create" && command.source?.format === "see_through";
+}
+
+/** Rigging blocks this thread, so the page first shows that it has started. */
+function painted(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+/** Both pictures come from one slow pass over the same artwork. */
+function sameBytes(a: readonly Attachment[], b: readonly Attachment[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(([name, bytes], i) => name === b[i]![0] && bytes === b[i]![1])
+  );
 }
 
 function writesBytes(command: Command): boolean {

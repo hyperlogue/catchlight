@@ -12,8 +12,9 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use catchlight_editor_protocol::{
-    BindingAddArgs, BindingParams, Camera, Command, ErrorCode, ImportTexture, NodeId, NodeKindArg,
-    ParamId, Reply, Request, ResponseBody, SessionId, SessionSource, TexId, TextureEncoding,
+    BindingAddArgs, BindingParams, Camera, Command, ErrorCode, ExpressionArtKind, ImportTexture,
+    NodeId, NodeKindArg, ParamId, Reply, Request, ResponseBody, RigOptions, SessionId,
+    SessionSource, TexId, TextureEncoding,
 };
 use catchlight_editor_server::{Attachments, Editor, Payload, Storage};
 
@@ -613,7 +614,7 @@ fn rig(attachments: Vec<(&str, Vec<u8>)>) -> (Editor, Reply) {
     let ed = editor();
     let command = Command::SessionNew {
         name: Some("akari".to_string()),
-        source: Some(SessionSource::SeeThrough {}),
+        source: Some(SessionSource::SeeThrough { options: None }),
     };
     let (reply, _) = send(&ed, 1, command, with(attachments));
     (ed, reply)
@@ -659,6 +660,75 @@ fn a_see_through_export_is_refused_naming_what_is_wrong() {
             other => panic!("expected Err, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn the_steps_left_out_of_a_rig_change_its_model() {
+    let parts = |options| {
+        let ed = editor();
+        let command = Command::SessionNew {
+            name: None,
+            source: Some(SessionSource::SeeThrough { options }),
+        };
+        let (reply, _) = send(&ed, 1, command, with(see_through_export()));
+        ed.with_model(session_of(reply), |model| model.to_clm_bytes().unwrap())
+            .unwrap()
+    };
+    let every = RigOptions {
+        blush: true,
+        hair_shadow: true,
+        clothing_shadows: true,
+        tune_hair: true,
+    };
+    assert_eq!(parts(Some(every)), parts(None));
+    let plain = RigOptions {
+        blush: false,
+        ..every
+    };
+    assert_ne!(parts(Some(plain)), parts(None));
+}
+
+#[test]
+fn each_drawing_asks_for_its_own_picture() {
+    let requests =
+        |attachments| catchlight_editor_server::expression_art_requests(with(attachments));
+    let found = requests(see_through_export()).unwrap();
+    let [(mouth_kind, mouth), (eyes_kind, eyes)] = <[_; 2]>::try_from(found).unwrap();
+    assert_eq!(mouth_kind, ExpressionArtKind::MouthSheet);
+    assert_eq!(eyes_kind, ExpressionArtKind::ClosedEyes);
+    let (mouth, eyes) = (mouth.unwrap(), eyes.unwrap());
+    assert_ne!(mouth.prompt, eyes.prompt);
+    assert_eq!(eyes.picture.shape(), (eyes.size.1, eyes.size.0));
+    assert!(mouth.png().unwrap().starts_with(b"\x89PNG"));
+    let mut art = see_through_export();
+    art.push(("psd", Vec::new()));
+    let error = requests(art).unwrap_err();
+    assert!(error.to_string().contains("does not use attachment psd"));
+}
+
+#[test]
+fn an_image_model_is_kept_without_telling_its_key() {
+    const KEY: &str = "test-Zq7Xw9Kv3Jm5";
+    let refused = send(&editor(), 1, Command::ImageModelGet, Attachments::none()).0;
+    assert!(matches!(refused, Reply::Err { .. }));
+
+    let dir = std::env::temp_dir().join(format!("catchlight-image-{}", std::process::id()));
+    let ed = editor().with_image_model(Some(catchlight_editor_server::ImageModel::in_dir(&dir)));
+    let set = Command::ImageModelSet {
+        model: Some("a-model".to_owned()),
+        remove_key: false,
+    };
+    let key = vec![("openai_key", KEY.as_bytes().to_vec())];
+    let replies = [
+        send(&ed, 1, set, with(key)).0,
+        send(&ed, 2, Command::ImageModelGet, Attachments::none()).0,
+    ];
+    for reply in replies {
+        let told = serde_json::to_string(&reply).unwrap();
+        assert!(told.contains("a-model") && !told.contains(KEY), "{told}");
+        assert!(!told.contains("missing"), "{told}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

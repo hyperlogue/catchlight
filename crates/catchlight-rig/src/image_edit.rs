@@ -7,6 +7,8 @@ pub use gpt::GptEditor;
 use crate::error::Result;
 use crate::grid::Rgb8;
 
+pub const DEFAULT_MODEL: &str = "gpt-image-2.6-sunburst";
+
 const MAX_EDGE: f64 = 3840.0;
 const BUDGET: f64 = 3840.0 * 2160.0;
 const MIN_BUDGET: f64 = 655_360.0;

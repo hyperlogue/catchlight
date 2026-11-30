@@ -60,6 +60,26 @@ pub fn see_through_attachments_js(names: Vec<String>) -> Result<Vec<String>, JsV
         .collect())
 }
 
+#[cfg(target_arch = "wasm32")]
+fn attachments_of(entries: &js_sys::Array) -> Result<Attachments, JsValue> {
+    let mut taken = Attachments::none();
+    for entry in entries.iter() {
+        let pair: js_sys::Array = entry
+            .dyn_into()
+            .map_err(|_| JsValue::from_str("an attachment is a [name, Uint8Array] pair"))?;
+        let name = pair
+            .get(0)
+            .as_string()
+            .ok_or_else(|| JsValue::from_str("an attachment's name is a string"))?;
+        let bytes: js_sys::Uint8Array = pair
+            .get(1)
+            .dyn_into()
+            .map_err(|_| JsValue::from_str("an attachment's bytes are a Uint8Array"))?;
+        taken.insert(name, bytes.to_vec());
+    }
+    Ok(taken)
+}
+
 /// Where a `save` or `export_manifest` leaves its bytes until TypeScript
 /// drains them. Outward only: reading a key is a plain `NotFound`.
 #[derive(Debug, Default)]
@@ -202,21 +222,7 @@ impl CatchlightEditor {
         #[wasm_bindgen(unchecked_param_type = "Array<[string, Uint8Array]>")]
         attachments: js_sys::Array,
     ) -> Result<js_sys::Object, JsValue> {
-        let mut taken = Attachments::none();
-        for entry in attachments.iter() {
-            let pair: js_sys::Array = entry
-                .dyn_into()
-                .map_err(|_| JsValue::from_str("an attachment is a [name, Uint8Array] pair"))?;
-            let name = pair
-                .get(0)
-                .as_string()
-                .ok_or_else(|| JsValue::from_str("an attachment's name is a string"))?;
-            let bytes: js_sys::Uint8Array = pair
-                .get(1)
-                .dyn_into()
-                .map_err(|_| JsValue::from_str("an attachment's bytes are a Uint8Array"))?;
-            taken.insert(name, bytes.to_vec());
-        }
+        let taken = attachments_of(&attachments)?;
         let (reply, payload) = self.dispatch_with(request_json, taken);
         let out = js_sys::Object::new();
         js_sys::Reflect::set(
@@ -232,6 +238,51 @@ impl CatchlightEditor {
             )?;
         }
         Ok(out)
+    }
+
+    /// What `expression_art_draw` asks an image model for, by kind of art;
+    /// sending it needs `fetch`. `attachments` are the command's.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(
+        js_name = expressionArtRequests,
+        unchecked_return_type = "Record<\"mouth_sheet\" | \"closed_eyes\", { picture: Uint8Array; prompt: string; size: string } | string>"
+    )]
+    pub fn expression_art_requests(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "Array<[string, Uint8Array]>")]
+        attachments: js_sys::Array,
+    ) -> Result<js_sys::Object, JsValue> {
+        let failed = |e: &dyn std::fmt::Display| JsValue::from_str(&e.to_string());
+        let requests =
+            catchlight_editor_server::expression_art_requests(attachments_of(&attachments)?)
+                .map_err(|e| failed(&e))?;
+        let out = js_sys::Object::new();
+        for (kind, request) in requests {
+            let kind = serde_json::to_value(kind).map_err(|e| failed(&e))?;
+            let kind = JsValue::from_str(kind.as_str().unwrap_or_default());
+            let request = match request {
+                Ok(request) => {
+                    let made = js_sys::Object::new();
+                    let picture = request.png().map_err(|e| failed(&e))?;
+                    let picture = js_sys::Uint8Array::from(picture.as_slice());
+                    let size = format!("{}x{}", request.size.0, request.size.1);
+                    js_sys::Reflect::set(&made, &"picture".into(), &picture)?;
+                    js_sys::Reflect::set(&made, &"prompt".into(), &request.prompt.into())?;
+                    js_sys::Reflect::set(&made, &"size".into(), &size.into())?;
+                    made.into()
+                }
+                Err(error) => failed(&error),
+            };
+            js_sys::Reflect::set(&out, &kind, &request)?;
+        }
+        Ok(out)
+    }
+
+    /// What draws expression art until another model is chosen.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(js_name = defaultImageModel)]
+    pub fn default_image_model(&self) -> String {
+        catchlight_rig::image_edit::DEFAULT_MODEL.to_owned()
     }
 
     /// Removes and returns what a command wrote under `key`. Taking, not

@@ -4,6 +4,7 @@
 //! catchlight-editor [serve] [--port <port>] [--root <dir>] [--keep <where>] [--no-open] [<model.clm>]
 //! catchlight-editor gc [--dry-run] [--unused-days <n>] [--keep <user|dir>]
 //! catchlight-editor rig <source> -o <model.clm> [options]
+//! catchlight-editor config [set-key | remove-key | set-model <model>]
 //! catchlight-editor <command> ...
 //! ```
 //!
@@ -35,10 +36,11 @@ use catchlight_editor_server::connection::{
     Connection, ConnectionFile, default_connection_path, read_connection,
 };
 use catchlight_editor_server::{
-    Editor, FileStorage, HttpOptions, KeptStore, SidecarKeptStore, UiFiles, UserKeptStore,
-    bind_http, user_kept_dir,
+    Editor, FileStorage, HttpOptions, ImageModel, KeptStore, SidecarKeptStore, UiFiles,
+    UserKeptStore, bind_http, user_kept_dir,
 };
 
+mod config;
 mod rig;
 mod ui {
     include!(concat!(env!("OUT_DIR"), "/ui.rs"));
@@ -57,6 +59,7 @@ usage:
   catchlight-editor [serve] [--port <port>] [--root <dir>] [--keep <where>] [--no-open] [<model.clm>]
   catchlight-editor gc [--dry-run] [--unused-days <n>] [--keep <user|dir>]
   catchlight-editor rig <source> -o <model.clm> [options]
+  catchlight-editor config [set-key | remove-key | set-model <model>]
   catchlight-editor <command> ...
 
 serve (the default) starts the editor on 127.0.0.1, opens it in the browser and
@@ -77,6 +80,9 @@ gc removes the threads and versions kept for models that no longer exist; see
 
 rig builds a rigged model from See-through's layers; see
 `catchlight-editor rig --help`.
+
+config saves the OpenAI API key and model that draw a rig's mouth shapes and
+closed eyes; see `catchlight-editor config --help`.
 
 Every other command drives the running editor, e.g.
   catchlight-editor session list
@@ -128,6 +134,7 @@ fn main() -> Result<ExitCode> {
         Some("guide") if args.len() == 2 => print!("{GUIDE}"),
         Some("gc") => gc_command(&args[2..])?,
         Some("rig") => rig::command(&args[2..])?,
+        Some("config") => config::command(&args[2..])?,
         Some("serve") => return serve(parse_serve(&args[2..])?),
         None => return serve(parse_serve(&[])?),
         Some(first) if is_serve_argument(first) => return serve(parse_serve(&args[1..])?),
@@ -231,7 +238,11 @@ fn serve(options: Serve) -> Result<ExitCode> {
     let store = FileStorage::new(&root)?;
     let root = store.root().to_path_buf();
     let kept = Keep::chosen(options.keep).store(&root);
-    let editor = Arc::new(Editor::with_storage(Arc::new(store)).with_kept_store(kept));
+    let editor = Arc::new(
+        Editor::with_storage(Arc::new(store))
+            .with_kept_store(kept)
+            .with_image_model(ImageModel::for_user()),
+    );
     if let Some(model) = model {
         match editor.handle(Request {
             id: 0,
@@ -672,7 +683,7 @@ mod tests {
                 }
                 assert!(
                     commands.contains(&word)
-                        || matches!(word.as_str(), "guide" | "help" | "gc" | "rig"),
+                        || matches!(word.as_str(), "guide" | "help" | "gc" | "rig" | "config"),
                     "the guide names `{NAME} {word}`, which is no command"
                 );
                 checked += 1;

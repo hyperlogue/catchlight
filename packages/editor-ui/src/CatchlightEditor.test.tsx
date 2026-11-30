@@ -53,6 +53,27 @@ describe("the assembled editor", () => {
     stop();
   });
 
+  test("a command that opens a dialog replaces the palette with it", async () => {
+    const stop = stubObservers();
+    const editor = await fakeEditor();
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    await settle();
+
+    await run(() => view.querySelector<HTMLElement>('[aria-label="Catchlight home"]')?.click());
+    const command = [...view.querySelectorAll<HTMLElement>('[role="option"]')].find((option) =>
+      option.textContent?.includes("Import from layers"),
+    );
+    await run(() => command?.click());
+    await settle();
+
+    expect(view.querySelector("[data-catchlight-palette]")).toBeNull();
+    expect(view.querySelector("[data-catchlight-import]")).not.toBeNull();
+
+    await unmount();
+    editor.close();
+    stop();
+  });
+
   test("C opens the review tab aimed at the selection", async () => {
     const stop = stubObservers();
     const editor = await fakeEditor();

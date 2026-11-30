@@ -170,6 +170,18 @@ pub fn print_body(body: &ResponseBody) {
         ResponseBody::Preview { preview } => {
             println!("preview {}x{}", preview.width, preview.height);
         }
+        ResponseBody::ExpressionArt { art } => match art {
+            ExpressionArtKind::MouthSheet => println!("drew the mouth sheet"),
+            ExpressionArtKind::ClosedEyes => println!("drew the closed eyes"),
+        },
+        ResponseBody::ImageModel { model, key } => {
+            let key = match key {
+                ApiKeySource::Missing => "not set",
+                ApiKeySource::Saved => "saved",
+                ApiKeySource::Environment => "from OPENAI_API_KEY",
+            };
+            println!("image model {model}, API key {key}");
+        }
 
         ResponseBody::Saved { path } => println!("saved -> {path}"),
         ResponseBody::Presence { presence } => match presence {

@@ -161,6 +161,8 @@ pub struct Editor {
     pub(crate) version_limits: versions::VersionLimits,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) preview: Mutex<Option<PreviewRenderer>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) image_model: Option<crate::ImageModel>,
 }
 
 /// Reads no lock, so it is safe while a session is held.
@@ -262,7 +264,17 @@ impl Editor {
             version_limits: versions::VersionLimits::default(),
             #[cfg(not(target_arch = "wasm32"))]
             preview: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            image_model: None,
         }
+    }
+
+    /// What draws expression art; without this, nothing does.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn with_image_model(mut self, image_model: Option<crate::ImageModel>) -> Self {
+        self.image_model = image_model;
+        self
     }
 
     /// [`Self::handle_with`] with nothing attached; byte-bearing commands are
@@ -420,6 +432,20 @@ impl Editor {
         };
         match cmd {
             Command::SessionNew { name, source } => self.create_session(name, source, attachments),
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::ExpressionArtDraw { art } => {
+                self.draw_expression_art(art, attachments, payload)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::ImageModelGet => self.image_model_status(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::ImageModelSet { model, remove_key } => {
+                self.change_image_model(model, remove_key, attachments)
+            }
+            #[cfg(target_arch = "wasm32")]
+            Command::ExpressionArtDraw { .. }
+            | Command::ImageModelGet
+            | Command::ImageModelSet { .. } => Err(EditorError::NativeOnly),
             Command::SessionOpen { path } => self.open_session(path),
             Command::SessionFork {
                 session,

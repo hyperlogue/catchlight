@@ -1,5 +1,5 @@
 /** A close moves the screen to a live session before an effect frees the old replica. */
-import { opensModel } from "@catchlight/core";
+import { opensLayers, opensModel } from "@catchlight/core";
 import type { Editor, ParamId, Session, SessionInfo } from "@catchlight/core";
 import {
   AnimationsPanel,
@@ -44,6 +44,7 @@ import {
   kindLabels,
   useEditor,
   useFileSave,
+  useLayerImport,
   useParams,
   usePosePublisher,
   usePlayingClip,
@@ -66,6 +67,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Stage, Environment } from "./stage.js";
 import { CommandPalette, Shortcuts } from "./dialogs.js";
+import { ImportPanel } from "./import-panel.js";
 import { Notification } from "./notification.js";
 import type { PaletteAction } from "./dialogs.js";
 
@@ -433,7 +435,7 @@ function Workspace({
   const [focus, setFocus] = useState(false);
   const [search, setSearch] = useState("");
   const { param, selectParam: setParam } = editing;
-  const [dialog, setDialog] = useState<"save" | "commands" | "help">();
+  const [dialog, setDialog] = useState<"save" | "commands" | "help" | "layers">();
   const viewing = versionView.viewing;
   const [saveVersionAsked, setSaveVersionAsked] = useState(0);
   const askSaveVersion = () => {
@@ -595,6 +597,16 @@ function Workspace({
         ),
     );
   const openModel = () => editing.guard(() => file.current?.click());
+  const layerImport = useLayerImport();
+  const importLayers = () => editing.guard(() => setDialog("layers"));
+  const startImport = () =>
+    editing.guard(() => {
+      void layerImport.start().then((imported) => {
+        if (!imported) return;
+        setDialog((open) => (open === "layers" ? undefined : open));
+        onOpened(imported);
+      });
+    });
   const newModel = () => editing.guard(onNew);
   const importImages = () => editing.guard(() => art.current?.click());
   const saveCopy = () => editing.guard(() => setDialog("save"));
@@ -619,6 +631,12 @@ function Workspace({
       key: "⌘ S",
       run: quickSave,
       disabled: !session,
+    },
+    {
+      name: "Import from layers…",
+      detail: "Rig a See-through PSD or folder",
+      icon: "spark",
+      run: importLayers,
     },
     {
       name: "Import artwork…",
@@ -881,6 +899,7 @@ function Workspace({
             <div role="group" aria-label="File actions">
               {menuItem("New model", "plus", newModel)}
               {menuItem("Open model…", "group", openModel, false, "⌘ O")}
+              {menuItem("Import from layers…", "spark", importLayers)}
               {menuItem("Import artwork…", "upload", importImages, !session)}
               <hr />
               {menuItem("Save", "save", quickSave, !session, "⌘ S")}
@@ -1171,8 +1190,16 @@ function Workspace({
             setDragOver(false);
             const files = Array.from(e.dataTransfer.files);
             editing.guard(() => {
-              if (opensModel(files))
-                void editor.openFiles(files).then(onOpened, onError);
+              const model = opensModel(files);
+              if (model)
+                void model
+                  .arrayBuffer()
+                  .then((bytes) => editor.openFile(new Uint8Array(bytes), model.name))
+                  .then(onOpened, onError);
+              else if (opensLayers(files)) {
+                setDialog("layers");
+                if (!layerImport.busy) void layerImport.chooseLayers(files);
+              }
               else if (session) void actions.importImages(files);
               else
                 onError(
@@ -1321,6 +1348,10 @@ function Workspace({
                 <button type="button" onClick={openModel}>
                   <Icon name="group" />
                   Open a model
+                </button>
+                <button type="button" onClick={importLayers}>
+                  <Icon name="spark" />
+                  Import from layers
                 </button>
               </div>
               {onOpenStarter && (
@@ -1641,6 +1672,13 @@ function Workspace({
             Save model
           </FileSave.Root>
         </Modal>
+      )}
+      {dialog === "layers" && (
+        <ImportPanel
+          layerImport={layerImport}
+          onImport={startImport}
+          onClose={() => setDialog(undefined)}
+        />
       )}
       {dialog === "commands" && (
         <CommandPalette

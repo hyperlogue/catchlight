@@ -3,7 +3,14 @@
  * this package; anything a native editor would also need belongs in Rust.
  */
 
-import type { Command, ResponseBody, SessionId, SessionInfo } from "./protocol.gen.js";
+import type {
+  Command,
+  ExpressionArtKind,
+  ResponseBody,
+  RigOptions,
+  SessionId,
+  SessionInfo,
+} from "./protocol.gen.js";
 import type { Attachment, Backend, OkReply, OkReplyWithPayload, Unsubscribe } from "./backend.js";
 import { asProtocolError, expectResult, ProtocolError } from "./backend.js";
 import { Session } from "./session.js";
@@ -15,6 +22,23 @@ export type ExportedModel = Omit<Extract<ResponseBody, { result: "model_export" 
   readonly bytes: Uint8Array;
   readonly rev: number;
 };
+
+/** A See-through export, with any expression art drawn for it. */
+export interface Layers {
+  title: string;
+  artwork: Attachment[];
+  mouthSheet?: Uint8Array;
+  closedEyes?: Uint8Array;
+}
+
+export type ImageModel = Omit<Extract<ResponseBody, { result: "image_model" }>, "result">;
+
+/** An absent field is left as it is. */
+export interface ImageModelChange {
+  model?: string;
+  key?: string;
+  removeKey?: boolean;
+}
 
 export class Editor {
   #wasm: WasmModule;
@@ -101,10 +125,8 @@ export class Editor {
     ));
   }
 
-  /** Opens a picked or dropped `.clm`, or rigs a See-through export. */
-  async openFiles(files: readonly File[]): Promise<Session> {
-    const model = files.find((file) => /\.clm$/i.test(file.name));
-    if (model) return this.openFile(await bytesOf(model), model.name);
+  /** The files of a See-through export among `files`, read into memory. */
+  async readLayers(files: readonly File[]): Promise<Layers> {
     const named = new Map(files.map((file) => [file.webkitRelativePath || file.name, file]));
     let found: string[];
     try {
@@ -112,18 +134,57 @@ export class Editor {
     } catch (cause) {
       throw asProtocolError(cause, "bad_request");
     }
-    const attachments: Attachment[] = [];
-    let title = "see-through";
+    const layers: Layers = { title: "see-through", artwork: [] };
     for (let i = 0; i + 1 < found.length; i += 2) {
       const [attachment, name] = [found[i]!, found[i + 1]!];
-      attachments.push([attachment, await bytesOf(named.get(name)!)]);
-      if (attachment === "psd") title = name.replace(/\.psd$/i, "");
+      const bytes = await bytesOf(named.get(name)!);
+      if (attachment === "mouth_sheet") layers.mouthSheet = bytes;
+      else if (attachment === "closed_eyes") layers.closedEyes = bytes;
+      else layers.artwork.push([attachment, bytes]);
+      if (attachment === "psd") layers.title = name.replace(/\.psd$/i, "");
       if (attachment === "info") {
-        title = name.split("/").slice(0, -1).filter((part) => part !== "optimized").pop() ?? title;
+        const folders = name.split("/").slice(0, -1);
+        layers.title = folders.filter((part) => part !== "optimized").pop() ?? layers.title;
       }
     }
+    return layers;
+  }
+
+  /** Rigs `layers` into a new session, which has no store path until saved. */
+  async importLayers(layers: Layers, options: RigOptions): Promise<Session> {
+    const attachments = [...layers.artwork];
+    if (layers.mouthSheet) attachments.push(["mouth_sheet", layers.mouthSheet]);
+    if (layers.closedEyes) attachments.push(["closed_eyes", layers.closedEyes]);
+    const name = fileKey(`${layers.title}.clm`);
     return this.#adopt(await this.#backend.sendWith(
-      { cmd: "session_create", name: fileKey(`${title}.clm`), source: { format: "see_through" } },
+      { cmd: "session_create", name, source: { format: "see_through", options } },
+      attachments,
+    ));
+  }
+
+  /** Draws one PNG from `layers`, which costs a paid OpenAI image edit. */
+  async drawExpressionArt(art: ExpressionArtKind, layers: Layers): Promise<Uint8Array> {
+    const reply = await this.#backend.sendWith({ cmd: "expression_art_draw", art }, layers.artwork);
+    expectResult(reply.body, "expression_art");
+    if (!reply.payload) {
+      throw new ProtocolError({ code: "bad_reply", message: "the drawing came back empty" });
+    }
+    return reply.payload;
+  }
+
+  /** The image model that draws expression art; its API key is never told. */
+  async imageModel(): Promise<ImageModel> {
+    const reply = await this.#backend.send({ cmd: "image_model_get" });
+    return imageModel(reply);
+  }
+
+  async setImageModel(change: ImageModelChange): Promise<ImageModel> {
+    const attachments: Attachment[] = [];
+    if (change.key !== undefined) {
+      attachments.push(["openai_key", new TextEncoder().encode(change.key)]);
+    }
+    return imageModel(await this.#backend.sendWith(
+      { cmd: "image_model_set", model: change.model ?? null, remove_key: change.removeKey ?? false },
       attachments,
     ));
   }
@@ -293,19 +354,29 @@ export class Editor {
   }
 }
 
-/**
- * Keeps only the last path segment, so a save never writes back into a tree
- * the user did not name, and maps characters outside the key charset to `_`.
- */
-/** Whether {@link Editor.openFiles} takes these files, rather than loose artwork. */
-export function opensModel(files: readonly File[]): boolean {
-  return files.some((file) => /\.(clm|psd)$/i.test(file.name) || file.name === "info.json");
+/** The model among these files, if any; the rest is artwork to import. */
+export function opensModel(files: readonly File[]): File | undefined {
+  return files.find((file) => /\.clm$/i.test(file.name));
+}
+
+/** Whether these files look like a See-through export, rather than loose artwork. */
+export function opensLayers(files: readonly File[]): boolean {
+  return files.some((file) => /\.psd$/i.test(file.name) || file.name === "info.json");
+}
+
+function imageModel(reply: OkReply): ImageModel {
+  const { model, key } = expectResult(reply.body, "image_model");
+  return { model, key };
 }
 
 async function bytesOf(file: File): Promise<Uint8Array> {
   return new Uint8Array(await file.arrayBuffer());
 }
 
+/**
+ * Keeps only the last path segment, so a save never writes back into a tree
+ * the user did not name, and maps characters outside the key charset to `_`.
+ */
 export function fileKey(name: string): string {
   const last = name.split(/[\\/]/).pop() ?? "";
   const safe = last.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[.-]+/, "");

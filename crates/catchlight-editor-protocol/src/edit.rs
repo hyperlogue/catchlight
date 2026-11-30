@@ -452,7 +452,36 @@ pub enum SessionSource {
     Manifest {},
     /// Rigs the layers See-through split a drawing into: `psd`, or `info` with
     /// each layer as `texture:<name>`. The other pictures are optional.
-    SeeThrough {},
+    SeeThrough {
+        /// Every step runs when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        options: Option<RigOptions>,
+    },
+}
+
+/// The optional steps of rigging layers.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RigOptions {
+    /// Put the blush on layers of its own, which `face_blush` fades.
+    pub blush: bool,
+    /// Shade the face under the front hair.
+    pub hair_shadow: bool,
+    /// Shade each garment where another overlaps it.
+    pub clothing_shadows: bool,
+    /// Simulate the hair to keep its swing from folding the artwork.
+    pub tune_hair: bool,
+}
+
+/// A picture that gives a rigged character expressions it was not drawn with.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ExpressionArtKind {
+    /// Nine mouth shapes, which also give the model its visemes.
+    MouthSheet,
+    ClosedEyes,
 }
 
 /// The param, or the pair of params, a binding is keyed by. With `param_y`

@@ -40,7 +40,7 @@ use crate::layers::Layers;
 
 type Repair = fn(&mut Layers);
 
-const REPAIRS: &[Repair] = &[
+const BEFORE_BLUSH: &[Repair] = &[
     silhouette_refine::silhouette_refine,
     back_hair_deghost::back_hair_deghost,
     eyewhite_recover::eyewhite_recover,
@@ -52,7 +52,9 @@ const REPAIRS: &[Repair] = &[
     lid_crease::lid_crease,
     face_clean::face_clean,
     feature_underpaint::feature_underpaint,
-    blush_split::blush_split,
+];
+
+const AFTER_BLUSH: &[Repair] = &[
     face_shadow_split::face_shadow_split,
     nose_cut::nose_cut,
     mouth_underpaint::mouth_underpaint,
@@ -75,27 +77,49 @@ const REPAIRS: &[Repair] = &[
     dropped_restore::dropped_restore,
 ];
 
-const FINISHES: &[Repair] = &[
-    ears::restore_ears,
-    cheek_paint::cheek_paint,
-    fringe_shadow::fringe_shadow,
-    clothing_shadows::clothing_shadows,
-    hair_under::paint_under_front_hair,
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    pub blush: bool,
+    pub hair_shadow: bool,
+    pub clothing_shadows: bool,
+    pub tune_hair: bool,
+}
 
-pub fn repair(layers: &mut Layers) {
-    for repair in REPAIRS {
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            blush: true,
+            hair_shadow: true,
+            clothing_shadows: true,
+            tune_hair: true,
+        }
+    }
+}
+
+pub fn repair(layers: &mut Layers, options: Options) {
+    let blush: &[Repair] = if options.blush {
+        &[blush_split::blush_split]
+    } else {
+        &[]
+    };
+    for repair in [BEFORE_BLUSH, blush, AFTER_BLUSH].into_iter().flatten() {
         let original = layers.parts.len();
         repair(layers);
         layers.place_additions(original);
     }
-    for finish in FINISHES {
-        finish(layers);
+    ears::restore_ears(layers);
+    cheek_paint::cheek_paint(layers);
+    if options.hair_shadow {
+        fringe_shadow::fringe_shadow(layers);
     }
+    if options.clothing_shadows {
+        clothing_shadows::clothing_shadows(layers);
+    }
+    hair_under::paint_under_front_hair(layers);
 }
 
 #[cfg(test)]
-mod drawn {
+pub mod drawn {
     use std::collections::BTreeMap;
 
     use crate::grid::{Grid, Rgba8};

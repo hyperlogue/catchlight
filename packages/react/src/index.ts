@@ -14,6 +14,9 @@ export {
   useTree,
 } from "./replica.js";
 
+export { useLayerImport } from "./layer-import.js";
+export type { ArtChoice, ArtSource, LayerImport } from "./layer-import.js";
+
 export { useSessions } from "./sessions.js";
 export type { Sessions } from "./sessions.js";
 
