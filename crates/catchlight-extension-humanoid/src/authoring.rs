@@ -1,12 +1,15 @@
 //! Checked edits a tool makes on a person's behalf. [`Humanoid::set`],
 //! [`Humanoid::set_zone`], [`Humanoid::set_landmark`] and their removals
 //! take anything; these refuse a request that names a param, node, part,
-//! slot or vertex the model lacks, or a name outside the standard lists.
+//! slot or vertex the model lacks, or a name the standard does not allow.
 
 use catchlight_core::extension::ExtensionError;
 use catchlight_core::{Model, NodeId, ParamId, SlotId};
 
-use crate::{CONTROLS, Control, ControlMapping, Humanoid, Landmark, Zone, control};
+use crate::{
+    CONTROLS, Control, ControlMapping, Humanoid, Landmark, Zone, control, is_custom_key,
+    is_well_formed_key,
+};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum AuthoringError {
@@ -27,7 +30,7 @@ pub enum AuthoringError {
     #[error("no control {0:?} is mapped")]
     NotMapped(String),
     #[error(
-        "{name:?} is not a standard humanoid zone{}",
+        "{name:?} is neither a standard humanoid zone nor a custom one, such as \"mystudio.tail\"{}",
         .nearest.map(|n| format!(" (did you mean {n:?}?)")).unwrap_or_default()
     )]
     NonstandardZone {
@@ -35,13 +38,18 @@ pub enum AuthoringError {
         nearest: Option<&'static str>,
     },
     #[error(
-        "{name:?} is not a standard humanoid landmark{}",
+        "{name:?} is neither a standard humanoid landmark nor a custom one, such as \"mystudio.tail_tip\"{}",
         .nearest.map(|n| format!(" (did you mean {n:?}?)")).unwrap_or_default()
     )]
     NonstandardLandmark {
         name: String,
         nearest: Option<&'static str>,
     },
+    #[error(
+        "{0:?} cannot be a zone or landmark key: use lowercase words of letters, digits and \
+         underscores, each starting with a letter, with dots between them"
+    )]
+    MalformedKey(String),
     #[error("the model has no node {0:?}")]
     NoNode(NodeId),
     #[error("node {0:?} is not a part")]
@@ -185,20 +193,44 @@ pub fn unmap(model: &mut Model, control_name: &str) -> Result<ControlMapping, Au
     Ok(removed)
 }
 
-/// The standard zone named `name`.
-pub fn standard_zone(name: &str) -> Result<Zone, AuthoringError> {
-    Zone::named(name).ok_or_else(|| AuthoringError::NonstandardZone {
-        name: name.to_string(),
-        nearest: nearest(name, Zone::ALL.iter().map(|z| z.name())),
+/// Which zone and landmark keys an edit accepts. None accepts a key that is
+/// not [well formed](is_well_formed_key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkKeys {
+    /// Standard keys, and an author's own, which have a dot.
+    StandardOrCustom,
+    /// Also one word outside the standard, so a key from a newer standard
+    /// can be marked.
+    AllowNonstandard,
+}
+
+/// Whether an edit may write zone key `key`.
+pub fn check_zone_key(key: &str, keys: MarkKeys) -> Result<(), AuthoringError> {
+    if accepts(key, keys, Zone::named(key).is_some())? {
+        return Ok(());
+    }
+    Err(AuthoringError::NonstandardZone {
+        name: key.to_string(),
+        nearest: nearest(key, Zone::ALL.iter().map(|z| z.name())),
     })
 }
 
-/// The standard landmark named `name`.
-pub fn standard_landmark(name: &str) -> Result<Landmark, AuthoringError> {
-    Landmark::named(name).ok_or_else(|| AuthoringError::NonstandardLandmark {
-        name: name.to_string(),
-        nearest: nearest(name, Landmark::ALL.iter().map(|l| l.name())),
+/// Whether an edit may write landmark key `key`.
+pub fn check_landmark_key(key: &str, keys: MarkKeys) -> Result<(), AuthoringError> {
+    if accepts(key, keys, Landmark::named(key).is_some())? {
+        return Ok(());
+    }
+    Err(AuthoringError::NonstandardLandmark {
+        name: key.to_string(),
+        nearest: nearest(key, Landmark::ALL.iter().map(|l| l.name())),
     })
+}
+
+fn accepts(key: &str, keys: MarkKeys, standard: bool) -> Result<bool, AuthoringError> {
+    if !is_well_formed_key(key) {
+        return Err(AuthoringError::MalformedKey(key.to_string()));
+    }
+    Ok(standard || is_custom_key(key) || keys == MarkKeys::AllowNonstandard)
 }
 
 /// Marks `nodes` as `zone`, replacing what it was, and returns what it
@@ -206,11 +238,13 @@ pub fn standard_landmark(name: &str) -> Result<Landmark, AuthoringError> {
 /// covers every part at or under it.
 pub fn mark_zone(
     model: &mut Model,
-    zone: Zone,
+    zone: &str,
     nodes: &[NodeId],
+    keys: MarkKeys,
 ) -> Result<Option<Vec<NodeId>>, AuthoringError> {
+    check_zone_key(zone, keys)?;
     if nodes.is_empty() {
-        return Err(AuthoringError::EmptyZone(zone.name().to_string()));
+        return Err(AuthoringError::EmptyZone(zone.to_string()));
     }
     if let Some(missing) = nodes.iter().find(|id| model.node(id).is_none()) {
         return Err(AuthoringError::NoNode(missing.clone()));
@@ -218,7 +252,7 @@ pub fn mark_zone(
     let humanoid = model
         .extension_or_default::<Humanoid>()
         .map_err(AuthoringError::Unreadable)?;
-    Ok(humanoid.set_zone(zone.name(), nodes.iter().cloned()))
+    Ok(humanoid.set_zone(zone, nodes.iter().cloned()))
 }
 
 /// Removes zone `name`'s marking and returns its nodes. Removing the
@@ -232,10 +266,12 @@ pub fn unmark_zone(model: &mut Model, name: &str) -> Result<Vec<NodeId>, Authori
 /// pinned to, and returns that.
 pub fn mark_landmark(
     model: &mut Model,
-    landmark: Landmark,
+    landmark: &str,
     part: &NodeId,
     slot: &SlotId,
+    keys: MarkKeys,
 ) -> Result<Option<(NodeId, SlotId)>, AuthoringError> {
+    check_landmark_key(landmark, keys)?;
     check_part(model, part)?;
     if model.slot(part, slot).is_none() {
         return Err(AuthoringError::NoSlot {
@@ -246,14 +282,14 @@ pub fn mark_landmark(
     let humanoid = model
         .extension_or_default::<Humanoid>()
         .map_err(AuthoringError::Unreadable)?;
-    Ok(humanoid.set_landmark(landmark.name(), part.clone(), slot.clone()))
+    Ok(humanoid.set_landmark(landmark, part.clone(), slot.clone()))
 }
 
 /// The slot [`mark_landmark_at`] keeps for `landmark` on a part:
-/// `landmark-<name>`. Every standard name makes a valid Id.
+/// `landmark-<key>`. Every well-formed key makes a valid Id.
 #[must_use]
-pub fn landmark_slot(landmark: Landmark) -> Option<SlotId> {
-    SlotId::new(format!("landmark-{}", landmark.name())).ok()
+pub fn landmark_slot(landmark: &str) -> Option<SlotId> {
+    SlotId::new(format!("landmark-{landmark}")).ok()
 }
 
 /// Pins `landmark` to `vertex` of `part`: fills the part's
@@ -261,10 +297,12 @@ pub fn landmark_slot(landmark: Landmark) -> Option<SlotId> {
 /// an earlier mark added on another part is left in place.
 pub fn mark_landmark_at(
     model: &mut Model,
-    landmark: Landmark,
+    landmark: &str,
     part: &NodeId,
     vertex: u32,
+    keys: MarkKeys,
 ) -> Result<Option<(NodeId, SlotId)>, AuthoringError> {
+    check_landmark_key(landmark, keys)?;
     let vertices = check_part(model, part)?;
     if vertex as usize >= vertices {
         return Err(AuthoringError::NoVertex {
@@ -272,10 +310,8 @@ pub fn mark_landmark_at(
             vertex,
         });
     }
-    let slot = landmark_slot(landmark).ok_or_else(|| AuthoringError::NonstandardLandmark {
-        name: landmark.name().to_string(),
-        nearest: None,
-    })?;
+    let slot = landmark_slot(landmark)
+        .ok_or_else(|| AuthoringError::MalformedKey(landmark.to_string()))?;
     if model.slot(part, &slot).is_none() {
         model
             .slot_add(part, slot.clone())
@@ -287,7 +323,7 @@ pub fn mark_landmark_at(
             part: part.clone(),
             vertex,
         })?;
-    mark_landmark(model, landmark, part, &slot)
+    mark_landmark(model, landmark, part, &slot, keys)
 }
 
 /// Removes landmark `name` and returns the slot it was pinned to, if that

@@ -71,6 +71,16 @@ def test_marking_a_zone_reads_back_and_unmarking_takes_it_away(either: Client) -
     assert either.humanoid(session).zones == []
 
 
+def test_a_custom_zone_is_taken_and_an_unknown_word_only_when_allowed(either: Client) -> None:
+    session, _ = rig(either)
+    either.humanoid_mark_zone(session, "mystudio.tail", ["root"])
+    with pytest.raises(ProtocolError) as raised:
+        either.humanoid_mark_zone(session, "tail", ["root"])
+    assert raised.value.code is ErrorCode.NONSTANDARD_KEY
+    either.humanoid_mark_zone(session, "tail", ["root"], nonstandard=True)
+    assert [z.zone for z in either.humanoid(session).zones] == ["mystudio.tail", "tail"]
+
+
 def test_a_landmark_goes_on_a_part_and_unmarking_needs_a_mark(either: Client) -> None:
     session, _ = rig(either)
     listed = either.humanoid(session)

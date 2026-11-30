@@ -285,6 +285,7 @@ describe("zones", () => {
       cmd: "humanoid_mark_zone",
       zone: "head",
       nodes: ["root/group-face"],
+      nonstandard: false,
     });
     const head = row(view.container, "head");
     expect(head.hasAttribute("data-marked")).toBe(true);
@@ -317,6 +318,47 @@ describe("zones", () => {
     expect(names[1]!.hasAttribute("data-selected")).toBe(true);
     await run(() => names[0]!.click());
     expect(chosen).toEqual(["root/group-face"]);
+    await view.unmount();
+  });
+
+  test("an added custom key is marked like any other, and clearing it removes its row", async () => {
+    const { wasm, view } = await seeded(face, { selected: "root/group-face" });
+    const input = () => view.container.querySelector<HTMLInputElement>("[aria-label='Custom zone key']")!;
+    const add = () => input().form!.querySelector<HTMLButtonElement>("button")!;
+    await enter(input(), "head");
+    expect(add().disabled).toBe(true);
+    await enter(input(), "mystudio.tail");
+    const sent = wasm.requests.filter((r) => r.cmd === "humanoid_mark_zone").length;
+    await run(() => add().click());
+    expect(wasm.requests.filter((r) => r.cmd === "humanoid_mark_zone")).toHaveLength(sent);
+    expect(input().value).toBe("");
+    const tail = () => row(view.container, "mystudio.tail");
+    expect(tail().querySelector("[data-catchlight-body-mark-name]")?.textContent).toBe("mystudio.tail");
+
+    await run(() => button(tail(), "Use selection").click());
+    expect(wasm.requests.at(-1)).toMatchObject({ cmd: "humanoid_mark_zone", zone: "mystudio.tail" });
+    expect(tail().hasAttribute("data-marked")).toBe(true);
+    await run(() => tail().querySelector<HTMLButtonElement>("[aria-label='Clear mystudio.tail']")!.click());
+    expect(view.container.querySelector("[data-zone='mystudio.tail']")).toBeNull();
+    await view.unmount();
+  });
+
+  test("one unknown word asks before it is kept, and is not asked about again", async () => {
+    const { wasm, view } = await seeded(face, { selected: "root/group-face" });
+    const input = view.container.querySelector<HTMLInputElement>("[aria-label='Custom zone key']")!;
+    await enter(input, "tail");
+    await run(() => input.form!.querySelector<HTMLButtonElement>("button")!.click());
+    await run(() => button(row(view.container, "tail"), "Use selection").click());
+    expect(row(view.container, "tail").hasAttribute("data-marked")).toBe(false);
+    expect(document.body.textContent).toContain("add a dot");
+    const keep = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent === "Keep the name",
+    )!;
+    await run(() => keep.click());
+    expect(wasm.requests.at(-1)).toMatchObject({ zone: "tail", nonstandard: true });
+    expect(row(view.container, "tail").hasAttribute("data-marked")).toBe(true);
+    await run(() => button(row(view.container, "tail"), "Use selection").click());
+    expect(wasm.requests.at(-1)).toMatchObject({ zone: "tail", nonstandard: true });
     await view.unmount();
   });
 });
@@ -367,6 +409,7 @@ describe("landmarks", () => {
       landmark: "chest",
       part: "root/part-torso",
       vertex: 5,
+      nonstandard: false,
     });
     const chest = row(view.container, "chest");
     expect(chest.hasAttribute("data-marked")).toBe(true);
@@ -376,6 +419,19 @@ describe("landmarks", () => {
     await run(() => chest.querySelector<HTMLButtonElement>("[aria-label='Clear Chest']")!.click());
     expect(wasm.requests.at(-1)).toMatchObject({ cmd: "humanoid_unmark_landmark", landmark: "chest" });
     expect(row(view.container, "chest").hasAttribute("data-marked")).toBe(false);
+    await view.unmount();
+  });
+
+  test("a custom landmark is added, then set on the selected part", async () => {
+    const { wasm, view } = await seeded(torso, { selected: "root/part-torso" });
+    const input = view.container.querySelector<HTMLInputElement>("[aria-label='Custom landmark key']")!;
+    await enter(input, "mystudio.tail_tip");
+    await run(() => input.form!.querySelector<HTMLButtonElement>("button")!.click());
+    const tip = () => row(view.container, "mystudio.tail_tip");
+    await enter(index(tip()), "3");
+    await run(() => set(tip()).click());
+    expect(wasm.requests.at(-1)).toMatchObject({ landmark: "mystudio.tail_tip", vertex: 3 });
+    expect(tip().hasAttribute("data-marked")).toBe(true);
     await view.unmount();
   });
 

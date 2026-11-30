@@ -5,11 +5,16 @@ use catchlight_core::{Model, ModelNodeKind, NodeId, Puppet, Vec2};
 
 use crate::Humanoid;
 
-/// A stretch of the body an author marks as a list of nodes, for a camera
-/// to frame: everything drawn by the parts at or under them.
+/// A standard zone: a stretch of the body an author marks as a list of
+/// nodes, for a camera to frame. It is everything drawn by the parts at or
+/// under them. Every zone is optional.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Zone {
+    /// The face, the ears, the hair around the skull and small accessories
+    /// on it. Not long hair that hangs below the head, nor a large hat.
     Head,
+    /// The whole character, without props or a background. Unmarked, it is
+    /// every part.
     FullBody,
 }
 
@@ -31,13 +36,14 @@ impl Zone {
     }
 }
 
-/// A point on the body an author pins to a vertex slot, so it moves with
-/// the vertex.
+/// A standard landmark: a point on the body an author pins to a vertex
+/// slot, so it moves with the vertex. Every landmark is optional.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Landmark {
-    /// Where a bust shot ends.
+    /// On the body's centre line, at the height where a bust shot ends.
     Chest,
-    /// Where a waist-up shot ends.
+    /// On the body's centre line, at the natural waist, where a waist-up
+    /// shot ends.
     Waist,
 }
 
@@ -96,11 +102,19 @@ impl Body {
         geometry: &EvaluatedGeometry,
         zone: Zone,
     ) -> Result<Option<Bounds2>, GeometryError> {
-        let marked = humanoid(model).and_then(|h| h.zone(zone.name()));
-        match (marked, zone) {
-            (Some(nodes), _) => drawn_bounds(geometry, &parts_under(model, &nodes)),
-            (None, Zone::FullBody) => drawn_bounds(geometry, &all_parts(model)),
-            (None, _) => Ok(None),
+        Self::zone_named(model, geometry, zone.name())
+    }
+
+    /// As [`Self::zone`], for any key: a standard one, or an author's own.
+    pub fn zone_named(
+        model: &Model,
+        geometry: &EvaluatedGeometry,
+        key: &str,
+    ) -> Result<Option<Bounds2>, GeometryError> {
+        match humanoid(model).and_then(|h| h.zone(key)) {
+            Some(nodes) => drawn_bounds(geometry, &parts_under(model, &nodes)),
+            None if key == Zone::FullBody.name() => drawn_bounds(geometry, &all_parts(model)),
+            None => Ok(None),
         }
     }
 
@@ -110,7 +124,17 @@ impl Body {
         geometry: &EvaluatedGeometry,
         landmark: Landmark,
     ) -> Result<Option<Vec2>, GeometryError> {
-        let Some((part, slot)) = humanoid(model).and_then(|h| h.landmark(landmark.name())) else {
+        Self::landmark_named(model, geometry, landmark.name())
+    }
+
+    /// As [`Self::landmark`], for any key: a standard one, or an author's
+    /// own.
+    pub fn landmark_named(
+        model: &Model,
+        geometry: &EvaluatedGeometry,
+        key: &str,
+    ) -> Result<Option<Vec2>, GeometryError> {
+        let Some((part, slot)) = humanoid(model).and_then(|h| h.landmark(key)) else {
             return Ok(None);
         };
         let Some(vertex) = model

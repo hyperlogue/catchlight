@@ -312,3 +312,51 @@ fn zones_and_landmarks_are_marked_listed_refused_and_unmarked() {
     // The landmark's slot stays on its part, so the file is not the original.
     assert_ne!(common::read(&path), original);
 }
+
+#[test]
+fn a_custom_key_is_taken_quietly_and_an_unknown_word_only_when_kept() {
+    let path = grid("humanoid-custom-keys");
+    let model = loaded(&path);
+    let part = model
+        .nodes_in_order()
+        .into_iter()
+        .find(|id| model.slots(id).is_some())
+        .unwrap()
+        .to_string();
+
+    ok(&["mark-zone", "mystudio.tail", &part], &path);
+    let (pinned, _) = ok(
+        &["mark-landmark", "mystudio.tail_tip", &part, "--vertex", "0"],
+        &path,
+    );
+    assert_eq!(pinned["slot"]["slot"], "landmark-mystudio.tail_tip");
+    let (listing, _) = ok(&["list"], &path);
+    assert_eq!(listing["zones"][0]["zone"], "mystudio.tail");
+    assert_eq!(listing["warnings"], json!([]));
+
+    refused(&["mark-zone", "tail", &part], &path, "--nonstandard");
+    refused(
+        &["mark-landmark", "tip", &part, "--vertex", "0"],
+        &path,
+        "--nonstandard",
+    );
+    refused(
+        &["mark-zone", "Tail", &part, "--nonstandard"],
+        &path,
+        "lowercase",
+    );
+    ok(&["mark-zone", "tail", &part, "--nonstandard"], &path);
+    ok(
+        &[
+            "mark-landmark",
+            "tip",
+            &part,
+            "--vertex",
+            "0",
+            "--nonstandard",
+        ],
+        &path,
+    );
+    let (listing, _) = ok(&["list"], &path);
+    assert_eq!(listing["warnings"].as_array().unwrap().len(), 2);
+}

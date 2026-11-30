@@ -677,15 +677,19 @@ pub enum Command {
         session: SessionId,
         control: String,
     },
-    /// Mark a standard zone as the parts at or under `nodes`, replacing
-    /// what it was. A name outside the standard zones is
-    /// [`ErrorCode::BadRequest`].
+    /// Mark a zone as the parts at or under `nodes`, replacing what it was.
+    /// Its key is a standard one or the author's own, lowercase words with
+    /// a dot between them, such as `mystudio.tail`. One word outside the
+    /// standard is [`ErrorCode::NonstandardKey`] unless `nonstandard`; any
+    /// other key is [`ErrorCode::BadRequest`].
     #[serde(rename = "humanoid_mark_zone")]
     #[command(Edit)]
     HumanoidMarkZone {
         session: SessionId,
         zone: String,
         nodes: Vec<NodeId>,
+        #[serde(default)]
+        nonstandard: bool,
     },
     /// Remove a zone marking; removing the last mapping or mark
     /// removes the extension.
@@ -695,11 +699,11 @@ pub enum Command {
         session: SessionId,
         zone: String,
     },
-    /// Pin a standard landmark to `vertex` of `part`, replacing what it was
-    /// pinned to. The part's `landmark-<name>` slot is added if missing and
-    /// filled with the vertex. A name outside the standard landmarks, a
-    /// node that is not a part, or a vertex the part lacks is
-    /// [`ErrorCode::BadRequest`].
+    /// Pin a landmark to `vertex` of `part`, replacing what it was pinned
+    /// to. The part's `landmark-<key>` slot is added if missing and filled
+    /// with the vertex. Its key follows the rules of
+    /// [`Command::HumanoidMarkZone`]. A node that is not a part, or a
+    /// vertex the part lacks, is [`ErrorCode::BadRequest`].
     #[serde(rename = "humanoid_mark_landmark")]
     #[command(Edit)]
     HumanoidMarkLandmark {
@@ -707,6 +711,8 @@ pub enum Command {
         landmark: String,
         part: NodeId,
         vertex: u32,
+        #[serde(default)]
+        nonstandard: bool,
     },
     /// Remove a landmark; its slot stays on the part. Removing the last
     /// mapping or mark removes the extension.

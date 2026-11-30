@@ -32,12 +32,12 @@ pub const fn humanoid_code(e: &humanoid::AuthoringError) -> ErrorCode {
     match e {
         E::EmptyControlName
         | E::NonFiniteStop { .. }
-        | E::NonstandardZone { .. }
-        | E::NonstandardLandmark { .. }
+        | E::MalformedKey(_)
         | E::NoVertex { .. }
         | E::NotAPart(_)
         | E::EmptyZone(_) => ErrorCode::BadRequest,
         E::NonstandardControl { .. } => ErrorCode::NonstandardControl,
+        E::NonstandardZone { .. } | E::NonstandardLandmark { .. } => ErrorCode::NonstandardKey,
         E::NoParam(_) => ErrorCode::NoParam,
         E::NoNode(_) | E::NoSlot { .. } => ErrorCode::NoNode,
         E::NotMapped(_) | E::NotMarked(_) => ErrorCode::Edit,
@@ -134,6 +134,14 @@ pub fn humanoid_unmap(model: &mut Model, control: &str) -> Result<ResponseBody, 
     })
 }
 
+const fn mark_keys(nonstandard: bool) -> humanoid::MarkKeys {
+    if nonstandard {
+        humanoid::MarkKeys::AllowNonstandard
+    } else {
+        humanoid::MarkKeys::StandardOrCustom
+    }
+}
+
 fn zone_info(zone: &str, nodes: Vec<NodeId>) -> ZoneInfo {
     ZoneInfo {
         zone: zone.to_string(),
@@ -156,9 +164,9 @@ pub fn humanoid_mark_zone(
     model: &mut Model,
     zone: &str,
     nodes: &[NodeId],
+    nonstandard: bool,
 ) -> Result<ResponseBody, EditorError> {
-    let standard = humanoid::standard_zone(zone)?;
-    let replaced = humanoid::mark_zone(model, standard, nodes)?;
+    let replaced = humanoid::mark_zone(model, zone, nodes, mark_keys(nonstandard))?;
     let marked = model
         .extension::<Humanoid>()
         .ok()
@@ -182,15 +190,16 @@ pub fn humanoid_mark_landmark(
     landmark: &str,
     part: &NodeId,
     vertex: u32,
+    nonstandard: bool,
 ) -> Result<ResponseBody, EditorError> {
-    let standard = humanoid::standard_landmark(landmark)?;
     // Read before the edit: re-pinning on the same part refills the slot.
     let before = model
         .extension::<Humanoid>()
         .ok()
         .and_then(|h| h.landmark(landmark))
         .map(|slot| landmark_info(model, landmark, Some(slot)));
-    let replaced = humanoid::mark_landmark_at(model, standard, part, vertex)?;
+    let replaced =
+        humanoid::mark_landmark_at(model, landmark, part, vertex, mark_keys(nonstandard))?;
     let marked = model
         .extension::<Humanoid>()
         .ok()

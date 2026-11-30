@@ -150,13 +150,19 @@ const samePlaying = (a: Playing | undefined, b: Playing | undefined) =>
 type Nonstandard = Extract<SessionEditCommand, { nonstandard: boolean }>;
 
 /**
- * Edits that may name a control outside the humanoid standard. A refusal for
+ * Edits that may name a control, or key a zone or landmark, outside the
+ * humanoid standard. A refusal for
  * that waits in `asking` until the person keeps the name (resent with
  * `nonstandard`) or cancels; every other failure goes to `onError`.
  */
 export function useOfficialCommand(session: Session, onError: ErrorHandler) {
   const [pending, setPending] = useState(0);
-  const [asking, setAsking] = useState<{ command: Nonstandard; message: string; done?: () => void }>();
+  const [asking, setAsking] = useState<{
+    command: Nonstandard;
+    code: string;
+    message: string;
+    done?: () => void;
+  }>();
   const live = useRef({ session, onError });
   live.current = { session, onError };
   const run = useCallback(
@@ -169,11 +175,11 @@ export function useOfficialCommand(session: Session, onError: ErrorHandler) {
       } catch (cause) {
         if (
           cause instanceof ProtocolError &&
-          cause.code === "nonstandard_control" &&
+          (cause.code === "nonstandard_control" || cause.code === "nonstandard_key") &&
           "nonstandard" in command &&
           !command.nonstandard
         ) {
-          setAsking({ command, message: cause.message, ...(done ? { done } : {}) });
+          setAsking({ command, code: cause.code, message: cause.message, ...(done ? { done } : {}) });
         } else live.current.onError(cause);
         return undefined;
       } finally {
@@ -196,15 +202,22 @@ export function NonstandardDialog({
   onKeep,
   onCancel,
 }: {
-  asking: { message: string } | undefined;
+  asking: { code: string; message: string } | undefined;
   onKeep: () => void;
   onCancel: () => void;
 }) {
   if (!asking) return null;
+  const key = asking.code === "nonstandard_key";
   return (
-    <Modal title="Keep a control outside the standard?" onClose={onCancel}>
+    <Modal
+      title={key ? "Keep a key outside the standard?" : "Keep a control outside the standard?"}
+      onClose={onCancel}
+    >
       <p data-catchlight-hint="">
-        {capitalize(asking.message)}. Apps that speak the humanoid standard will not drive it.
+        {capitalize(asking.message)}.{" "}
+        {key
+          ? "For a key of your own, cancel and add a dot. Keep this one only if it comes from a newer standard."
+          : "Apps that speak the humanoid standard will not drive it."}
       </p>
       <div data-catchlight-dialog-actions="">
         <button type="button" onClick={onCancel}>

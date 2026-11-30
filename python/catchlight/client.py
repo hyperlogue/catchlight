@@ -599,12 +599,20 @@ class Client:
         return body.mapping
 
     def humanoid_mark_zone(
-        self, session: SessionId, zone: str, nodes: list[NodeId]
+        self,
+        session: SessionId,
+        zone: str,
+        nodes: list[NodeId],
+        *,
+        nonstandard: bool = False,
     ) -> ResponseBodyHumanoidZoneMarked:
-        """Marks a standard zone (`head` or `full_body`) as every part at or
-        under `nodes`, replacing what it was."""
+        """Marks a zone as every part at or under `nodes`, replacing what it
+        was. The key is `head`, `full_body`, or one of your own with a dot,
+        such as `mystudio.tail`; any other word needs `nonstandard`."""
         return self._expect(
-            HumanoidMarkZone(session=session, zone=zone, nodes=nodes),
+            HumanoidMarkZone(
+                session=session, zone=zone, nodes=nodes, nonstandard=nonstandard
+            ),
             ResponseBodyHumanoidZoneMarked,
         )
 
@@ -618,13 +626,26 @@ class Client:
         return body.unmarked
 
     def humanoid_mark_landmark(
-        self, session: SessionId, landmark: str, part: NodeId, vertex: int
+        self,
+        session: SessionId,
+        landmark: str,
+        part: NodeId,
+        vertex: int,
+        *,
+        nonstandard: bool = False,
     ) -> ResponseBodyHumanoidLandmarkMarked:
-        """Pins a standard landmark (`chest` or `waist`) to `vertex` of
-        `part`, filling the part's `landmark-<name>` slot, and replacing what
-        it was pinned to."""
+        """Pins a landmark to `vertex` of `part`, filling the part's
+        `landmark-<key>` slot, and replacing what it was pinned to. The key
+        is `chest`, `waist`, or one of your own with a dot, such as
+        `mystudio.tail_tip`; any other word needs `nonstandard`."""
         return self._expect(
-            HumanoidMarkLandmark(session=session, landmark=landmark, part=part, vertex=vertex),
+            HumanoidMarkLandmark(
+                session=session,
+                landmark=landmark,
+                part=part,
+                vertex=vertex,
+                nonstandard=nonstandard,
+            ),
             ResponseBodyHumanoidLandmarkMarked,
         )
 

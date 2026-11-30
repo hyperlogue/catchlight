@@ -338,6 +338,7 @@ impl Fixture {
             session: self.session,
             zone: zone.into(),
             nodes: nodes.iter().map(|n| nid(n)).collect(),
+            nonstandard: false,
         }
     }
 
@@ -363,6 +364,7 @@ impl Fixture {
             landmark: landmark.into(),
             part: nid(part),
             vertex,
+            nonstandard: false,
         }
     }
 
@@ -444,7 +446,9 @@ fn humanoid_mark_zone_replaces_in_one_undo_step() {
 fn humanoid_mark_zone_refuses_what_the_extension_refuses() {
     let mut f = Fixture::with(&figure());
     let before = f.rev();
-    assert_eq!(f.code(f.mark("hed", &["face"])), ErrorCode::BadRequest);
+    assert_eq!(f.code(f.mark("hed", &["face"])), ErrorCode::NonstandardKey);
+    assert_eq!(f.code(f.mark("Head", &["face"])), ErrorCode::BadRequest);
+    assert_eq!(f.code(f.pin("tip", "torso", 0)), ErrorCode::NonstandardKey);
     match f.send(f.mark("hed", &["face"])) {
         Reply::Err { message, .. } => assert!(message.contains("head"), "{message}"),
         other => panic!("{other:?}"),
@@ -453,6 +457,32 @@ fn humanoid_mark_zone_refuses_what_the_extension_refuses() {
     assert_eq!(f.code(f.mark("head", &["tail"])), ErrorCode::NoNode);
     assert_eq!(f.rev(), before);
     assert!(f.model().extensions().is_empty());
+}
+
+#[test]
+fn humanoid_marks_take_a_custom_key_and_keep_an_unknown_word_only_when_told_to() {
+    let mut f = Fixture::with(&figure());
+    f.ok(f.mark("mystudio.tail", &["face"]));
+    match f.ok(f.pin("mystudio.tail_tip", "torso", 0)) {
+        ResponseBody::HumanoidLandmarkMarked { marked, .. } => {
+            let slot = marked.slot.unwrap().slot;
+            assert_eq!(slot.as_str(), "landmark-mystudio.tail_tip");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.zones(), [zone("mystudio.tail", &["face"])]);
+
+    let mut kept_zone = f.mark("tail", &["face"]);
+    let mut kept_landmark = f.pin("tip", "torso", 0);
+    for command in [&mut kept_zone, &mut kept_landmark] {
+        assert_eq!(f.code(command.clone()), ErrorCode::NonstandardKey);
+        match command {
+            Command::HumanoidMarkZone { nonstandard, .. }
+            | Command::HumanoidMarkLandmark { nonstandard, .. } => *nonstandard = true,
+            other => panic!("{other:?}"),
+        }
+        f.ok(command.clone());
+    }
 }
 
 #[test]
@@ -546,7 +576,7 @@ fn humanoid_mark_landmark_refuses_what_the_extension_refuses() {
     let before = f.rev();
     match f.send(f.pin("chst", "torso", 0)) {
         Reply::Err { code, message, .. } => {
-            assert_eq!(code, ErrorCode::BadRequest);
+            assert_eq!(code, ErrorCode::NonstandardKey);
             assert!(message.contains("chest"), "{message}");
         }
         other => panic!("{other:?}"),

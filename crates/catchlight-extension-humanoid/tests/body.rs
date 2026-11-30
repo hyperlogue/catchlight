@@ -10,8 +10,10 @@ use catchlight_core::{
     BindingKey, BindingTarget, ExtensionValue, Model, ModelNode, ModelNodeKind, ModelParam,
     ModelPart, Name, NodeId, ParamId, Puppet, ScalarTarget, SlotId, Vec2,
 };
-use catchlight_extension_humanoid::authoring::{self, AuthoringError};
+use catchlight_extension_humanoid::authoring::{self, AuthoringError, MarkKeys};
 use catchlight_extension_humanoid::{Body, Humanoid, Landmark, Zone, codes};
+
+const KNOWN: MarkKeys = MarkKeys::StandardOrCustom;
 
 fn rect(min: [f32; 2], max: [f32; 2]) -> ClmMesh {
     ClmMesh {
@@ -109,7 +111,7 @@ fn unmarked_only_the_full_body_is_known_and_it_is_every_part() {
 #[test]
 fn a_marked_head_follows_the_pose() {
     let mut model = figure();
-    authoring::mark_zone(&mut model, Zone::Head, &[nid("head")]).unwrap();
+    authoring::mark_zone(&mut model, Zone::Head.name(), &[nid("head")], KNOWN).unwrap();
     assert_eq!(
         Body::at_rest(&model).unwrap().head,
         Some(b([-1.0, 8.0], [1.0, 10.0]))
@@ -122,8 +124,14 @@ fn a_marked_head_follows_the_pose() {
 #[test]
 fn a_marked_group_covers_every_part_under_it_and_a_list_covers_them_all() {
     let mut model = figure();
-    authoring::mark_zone(&mut model, Zone::Head, &[nid("top")]).unwrap();
-    authoring::mark_zone(&mut model, Zone::FullBody, &[nid("body"), nid("head")]).unwrap();
+    authoring::mark_zone(&mut model, Zone::Head.name(), &[nid("top")], KNOWN).unwrap();
+    authoring::mark_zone(
+        &mut model,
+        Zone::FullBody.name(),
+        &[nid("body"), nid("head")],
+        KNOWN,
+    )
+    .unwrap();
     let body = turned(&model, -1.0);
     assert_eq!(body.head, Some(b([-2.0, 8.0], [0.0, 11.0])));
     // A marked full body is exactly what was marked: the hat is left out.
@@ -134,7 +142,8 @@ fn a_marked_group_covers_every_part_under_it_and_a_list_covers_them_all() {
 fn a_landmark_is_its_vertex_wherever_the_pose_puts_it() {
     let mut model = figure();
     // The head's vertex 0 is its bottom-left corner, (-1, 8) at rest.
-    authoring::mark_landmark_at(&mut model, Landmark::Chest, &nid("head"), 0).unwrap();
+    authoring::mark_landmark_at(&mut model, Landmark::Chest.name(), &nid("head"), 0, KNOWN)
+        .unwrap();
     assert_eq!(
         Body::at_rest(&model).unwrap().chest,
         Some(Vec2::new(-1.0, 8.0))
@@ -153,7 +162,7 @@ fn a_landmark_is_its_vertex_wherever_the_pose_puts_it() {
 #[test]
 fn a_shot_down_to_a_landmark_spans_the_art_between_it_and_the_crown() {
     let mut model = figure();
-    authoring::mark_zone(&mut model, Zone::Head, &[nid("top")]).unwrap();
+    authoring::mark_zone(&mut model, Zone::Head.name(), &[nid("top")], KNOWN).unwrap();
     assert_eq!(
         rest_geometry_band(&model, Landmark::Chest),
         None,
@@ -161,8 +170,10 @@ fn a_shot_down_to_a_landmark_spans_the_art_between_it_and_the_crown() {
     );
     // The body's vertex 3 is its top-left corner, (-3, 8); vertex 0 is
     // its bottom-left, (-3, 0).
-    authoring::mark_landmark_at(&mut model, Landmark::Chest, &nid("body"), 3).unwrap();
-    authoring::mark_landmark_at(&mut model, Landmark::Waist, &nid("body"), 0).unwrap();
+    authoring::mark_landmark_at(&mut model, Landmark::Chest.name(), &nid("body"), 3, KNOWN)
+        .unwrap();
+    authoring::mark_landmark_at(&mut model, Landmark::Waist.name(), &nid("body"), 0, KNOWN)
+        .unwrap();
     assert_eq!(
         rest_geometry_band(&model, Landmark::Chest),
         Some(b([-3.0, 8.0], [3.0, 11.0]))
@@ -177,33 +188,33 @@ fn a_shot_down_to_a_landmark_spans_the_art_between_it_and_the_crown() {
 fn marking_refuses_what_the_model_lacks_and_unmarking_the_last_removes_the_data() {
     let mut model = figure();
     assert_eq!(
-        authoring::mark_zone(&mut model, Zone::Head, &[nid("tail")]),
+        authoring::mark_zone(&mut model, Zone::Head.name(), &[nid("tail")], KNOWN),
         Err(AuthoringError::NoNode(nid("tail")))
     );
     assert!(matches!(
-        authoring::mark_zone(&mut model, Zone::Head, &[]),
+        authoring::mark_zone(&mut model, Zone::Head.name(), &[], KNOWN),
         Err(AuthoringError::EmptyZone(_))
     ));
     assert!(matches!(
-        authoring::standard_zone("haed"),
+        authoring::check_zone_key("haed", KNOWN),
         Err(AuthoringError::NonstandardZone {
             nearest: Some("head"),
             ..
         })
     ));
     assert!(matches!(
-        authoring::standard_landmark("chset"),
+        authoring::check_landmark_key("chset", KNOWN),
         Err(AuthoringError::NonstandardLandmark {
             nearest: Some("chest"),
             ..
         })
     ));
     assert_eq!(
-        authoring::mark_landmark_at(&mut model, Landmark::Chest, &nid("top"), 0),
+        authoring::mark_landmark_at(&mut model, Landmark::Chest.name(), &nid("top"), 0, KNOWN),
         Err(AuthoringError::NotAPart(nid("top")))
     );
     assert_eq!(
-        authoring::mark_landmark_at(&mut model, Landmark::Chest, &nid("body"), 4),
+        authoring::mark_landmark_at(&mut model, Landmark::Chest.name(), &nid("body"), 4, KNOWN),
         Err(AuthoringError::NoVertex {
             part: nid("body"),
             vertex: 4
@@ -211,7 +222,13 @@ fn marking_refuses_what_the_model_lacks_and_unmarking_the_last_removes_the_data(
     );
     let missing = SlotId::new("nope").unwrap();
     assert_eq!(
-        authoring::mark_landmark(&mut model, Landmark::Chest, &nid("body"), &missing),
+        authoring::mark_landmark(
+            &mut model,
+            Landmark::Chest.name(),
+            &nid("body"),
+            &missing,
+            KNOWN
+        ),
         Err(AuthoringError::NoSlot {
             part: nid("body"),
             slot: missing
@@ -222,10 +239,12 @@ fn marking_refuses_what_the_model_lacks_and_unmarking_the_last_removes_the_data(
         "a refusal wrote data"
     );
 
-    authoring::mark_zone(&mut model, Zone::Head, &[nid("head")]).unwrap();
-    let replaced = authoring::mark_zone(&mut model, Zone::Head, &[nid("top")]).unwrap();
+    authoring::mark_zone(&mut model, Zone::Head.name(), &[nid("head")], KNOWN).unwrap();
+    let replaced =
+        authoring::mark_zone(&mut model, Zone::Head.name(), &[nid("top")], KNOWN).unwrap();
     assert_eq!(replaced, Some(vec![nid("head")]));
-    authoring::mark_landmark_at(&mut model, Landmark::Waist, &nid("body"), 0).unwrap();
+    authoring::mark_landmark_at(&mut model, Landmark::Waist.name(), &nid("body"), 0, KNOWN)
+        .unwrap();
     assert_eq!(
         authoring::unmark_zone(&mut model, "head").unwrap(),
         [nid("top")]
@@ -252,8 +271,15 @@ fn marking_refuses_what_the_model_lacks_and_unmarking_the_last_removes_the_data(
 #[test]
 fn zones_and_landmarks_round_trip_through_a_file_as_references() {
     let mut model = figure();
-    authoring::mark_zone(&mut model, Zone::Head, &[nid("head"), nid("hat")]).unwrap();
-    authoring::mark_landmark_at(&mut model, Landmark::Chest, &nid("body"), 3).unwrap();
+    authoring::mark_zone(
+        &mut model,
+        Zone::Head.name(),
+        &[nid("head"), nid("hat")],
+        KNOWN,
+    )
+    .unwrap();
+    authoring::mark_landmark_at(&mut model, Landmark::Chest.name(), &nid("body"), 3, KNOWN)
+        .unwrap();
     let Some(ExtensionValue::Maintained(raw)) = model.extensions().get(Humanoid::KEY) else {
         panic!("not maintained");
     };
@@ -296,14 +322,97 @@ fn version_one_data_reads_as_unmarked() {
 }
 
 #[test]
-fn check_reports_a_zone_outside_the_standard() {
+fn check_reports_a_single_word_outside_the_standard_and_accepts_a_custom_key() {
     let mut humanoid = Humanoid::default();
-    humanoid.set_zone("torso", [nid("body")]);
+    let slot = SlotId::new("tip").unwrap();
+    humanoid.set_zone("mystudio.tail", [nid("body")]);
+    humanoid.set_landmark("mystudio.tail_tip", nid("body"), slot.clone());
+    assert_eq!(humanoid.check(&figure()), []);
+
+    for (key, code) in [
+        ("torso", codes::NONSTANDARD_ZONE),
+        ("MyStudio.Tail", codes::NONSTANDARD_ZONE),
+    ] {
+        let mut humanoid = Humanoid::default();
+        humanoid.set_zone(key, [nid("body")]);
+        let found: Vec<_> = humanoid
+            .check(&figure())
+            .into_iter()
+            .map(|w| w.code)
+            .collect();
+        assert_eq!(found, [code], "{key}");
+    }
+    let mut humanoid = Humanoid::default();
+    humanoid.set_landmark("elbow", nid("body"), slot);
     let warnings = humanoid.check(&figure());
-    assert!(
-        warnings.iter().any(|w| w.code == codes::NONSTANDARD_ZONE),
-        "{warnings:?}"
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].code, codes::NONSTANDARD_LANDMARK);
+}
+
+#[test]
+fn an_edit_takes_custom_keys_and_takes_unknown_words_only_when_told_to() {
+    const ANY: MarkKeys = MarkKeys::AllowNonstandard;
+    for key in ["head", "mystudio.tail", "my_studio.v2.tail_tip"] {
+        assert_eq!(authoring::check_zone_key(key, KNOWN), Ok(()), "{key}");
+    }
+    assert_eq!(
+        authoring::check_zone_key("tail", KNOWN),
+        Err(AuthoringError::NonstandardZone {
+            name: "tail".into(),
+            nearest: None
+        })
     );
+    assert_eq!(authoring::check_zone_key("tail", ANY), Ok(()));
+    // A zone's key is no standard landmark, nor the other way round.
+    assert!(authoring::check_landmark_key("head", KNOWN).is_err());
+    let long = format!("mystudio.{}", "a".repeat(256));
+    for key in [
+        "",
+        ".",
+        "a.",
+        ".a",
+        "a..b",
+        "Tail",
+        "mystudio.Tail",
+        "my-studio.tail",
+        "my studio.tail",
+        "mystudio.2tail",
+        "_tail",
+        "mystudio.尾",
+        &long,
+    ] {
+        for keys in [KNOWN, ANY] {
+            let refused = Err(AuthoringError::MalformedKey(key.to_string()));
+            assert_eq!(authoring::check_zone_key(key, keys), refused);
+            assert_eq!(authoring::check_landmark_key(key, keys), refused);
+        }
+    }
+}
+
+#[test]
+fn custom_zones_and_landmarks_are_measured_by_key_in_any_pose() {
+    let mut model = figure();
+    authoring::mark_zone(&mut model, "mystudio.face", &[nid("head")], KNOWN).unwrap();
+    authoring::mark_landmark_at(&mut model, "mystudio.jaw", &nid("head"), 0, KNOWN).unwrap();
+    let mut model = Model::from_clm_bytes(&model.to_clm_bytes().unwrap()).unwrap();
+    let mut puppet = Puppet::new(&model);
+    puppet.set_param_value(&ParamId::new("turn").unwrap(), 1.0);
+    puppet.tick(&model, 0.0);
+    let geometry = EvaluatedGeometry::new(&model, &puppet).unwrap();
+    let zone = |key| Body::zone_named(&model, &geometry, key).unwrap();
+    assert_eq!(zone("mystudio.face"), Some(b([0.0, 8.0], [2.0, 10.0])));
+    assert_eq!(zone("mystudio.tail"), None);
+    assert_eq!(
+        zone("full_body"),
+        Body::zone(&model, &geometry, Zone::FullBody).unwrap()
+    );
+    assert_eq!(
+        Body::landmark_named(&model, &geometry, "mystudio.jaw").unwrap(),
+        Some(Vec2::new(0.0, 8.0))
+    );
+    authoring::unmark_zone(&mut model, "mystudio.face").unwrap();
+    authoring::unmark_landmark(&mut model, "mystudio.jaw").unwrap();
+    assert!(model.extension::<Humanoid>().is_err());
 }
 
 #[test]
@@ -325,10 +434,18 @@ fn references_of_the_wrong_kind_are_refused() {
 #[test]
 fn deleting_marked_nodes_and_slots_drops_them_and_whatever_they_emptied() {
     let mut model = figure();
-    authoring::mark_zone(&mut model, Zone::Head, &[nid("head"), nid("hat")]).unwrap();
-    authoring::mark_zone(&mut model, Zone::FullBody, &[nid("body")]).unwrap();
-    authoring::mark_landmark_at(&mut model, Landmark::Chest, &nid("body"), 3).unwrap();
-    authoring::mark_landmark_at(&mut model, Landmark::Waist, &nid("head"), 0).unwrap();
+    authoring::mark_zone(
+        &mut model,
+        Zone::Head.name(),
+        &[nid("head"), nid("hat")],
+        KNOWN,
+    )
+    .unwrap();
+    authoring::mark_zone(&mut model, Zone::FullBody.name(), &[nid("body")], KNOWN).unwrap();
+    authoring::mark_landmark_at(&mut model, Landmark::Chest.name(), &nid("body"), 3, KNOWN)
+        .unwrap();
+    authoring::mark_landmark_at(&mut model, Landmark::Waist.name(), &nid("head"), 0, KNOWN)
+        .unwrap();
     model.delete_node(&nid("hat")).unwrap();
     model.delete_node(&nid("body")).unwrap();
     model
@@ -345,7 +462,8 @@ fn deleting_marked_nodes_and_slots_drops_them_and_whatever_they_emptied() {
 #[test]
 fn a_landmark_on_an_emptied_slot_is_nowhere_and_warned_about() {
     let mut model = figure();
-    authoring::mark_landmark_at(&mut model, Landmark::Chest, &nid("body"), 3).unwrap();
+    authoring::mark_landmark_at(&mut model, Landmark::Chest.name(), &nid("body"), 3, KNOWN)
+        .unwrap();
     model
         .slot_clear(&nid("body"), &SlotId::new("landmark-chest").unwrap())
         .unwrap();

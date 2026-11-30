@@ -6,7 +6,7 @@ use std::path::Path;
 use catchlight_core::extension::{Extension, Warning};
 use catchlight_core::formats::clm::ClmFile;
 use catchlight_core::{Model, NodeId, ParamId, SlotId};
-use catchlight_extension_humanoid::authoring::{self, AuthoringError, ControlNames};
+use catchlight_extension_humanoid::authoring::{self, AuthoringError, ControlNames, MarkKeys};
 use catchlight_extension_humanoid::{CONTROLS, Humanoid};
 use serde::Serialize;
 
@@ -240,16 +240,22 @@ fn parse_node(id: &str) -> Result<NodeId, Error> {
 }
 
 /// Marks `zone` as the parts at or under `nodes`, replacing what it was.
-pub fn mark_zone(path: &Path, zone: &str, nodes: &[String]) -> Result<Edited<ZoneMarked>, Error> {
-    let standard = authoring::standard_zone(zone).map_err(|e| authoring_error(e, path))?;
+pub fn mark_zone(
+    path: &Path,
+    zone: &str,
+    nodes: &[String],
+    nonstandard: bool,
+) -> Result<Edited<ZoneMarked>, Error> {
+    let keys = mark_keys(nonstandard);
+    authoring::check_zone_key(zone, keys).map_err(|e| authoring_error(e, path))?;
     let nodes = nodes
         .iter()
         .map(|id| parse_node(id))
         .collect::<Result<Vec<_>, _>>()?;
     let mut clm = file::read(path)?;
     let (mut model, _) = file::load(&clm, path)?;
-    let replaced =
-        authoring::mark_zone(&mut model, standard, &nodes).map_err(|e| authoring_error(e, path))?;
+    let replaced = authoring::mark_zone(&mut model, zone, &nodes, keys)
+        .map_err(|e| authoring_error(e, path))?;
     let warnings = save(&mut clm, path, &model)?;
     Ok(Edited {
         result: ZoneMarked {
@@ -277,7 +283,7 @@ pub fn unmark_zone(path: &Path, zone: &str) -> Result<Edited<ZoneMark>, Error> {
 }
 
 /// Where a landmark goes: an existing slot, or a vertex to fill the part's
-/// `landmark-<name>` slot with.
+/// `landmark-<key>` slot with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pin {
     Slot(String),
@@ -290,8 +296,10 @@ pub fn mark_landmark(
     landmark: &str,
     part: &str,
     pin: &Pin,
+    nonstandard: bool,
 ) -> Result<Edited<LandmarkMarked>, Error> {
-    let standard = authoring::standard_landmark(landmark).map_err(|e| authoring_error(e, path))?;
+    let keys = mark_keys(nonstandard);
+    authoring::check_landmark_key(landmark, keys).map_err(|e| authoring_error(e, path))?;
     let part = parse_node(part)?;
     let mut clm = file::read(path)?;
     let (mut model, _) = file::load(&clm, path)?;
@@ -301,9 +309,11 @@ pub fn mark_landmark(
                 value: slot.clone(),
                 source,
             })?;
-            authoring::mark_landmark(&mut model, standard, &part, &slot)
+            authoring::mark_landmark(&mut model, landmark, &part, &slot, keys)
         }
-        Pin::Vertex(vertex) => authoring::mark_landmark_at(&mut model, standard, &part, *vertex),
+        Pin::Vertex(vertex) => {
+            authoring::mark_landmark_at(&mut model, landmark, &part, *vertex, keys)
+        }
     }
     .map_err(|e| authoring_error(e, path))?;
     if let Pin::Vertex(_) = pin {
@@ -323,7 +333,7 @@ pub fn mark_landmark(
     let (part, slot) = model
         .extension::<Humanoid>()
         .ok()
-        .and_then(|h| h.landmark(standard.name()))
+        .and_then(|h| h.landmark(landmark))
         .ok_or_else(|| Error::BadValue {
             field: "a landmark".into(),
             expected: "a slot after marking".into(),
@@ -401,15 +411,16 @@ pub(crate) fn authoring_error(error: AuthoringError, path: &Path) -> Error {
             path: path.to_path_buf(),
             control,
         },
-        AuthoringError::NonstandardZone { name, nearest } => Error::BadValue {
-            field: "the zone".into(),
-            expected: standard_names("head, full_body", nearest),
-            value: name,
+        error @ (AuthoringError::NonstandardZone { .. }
+        | AuthoringError::NonstandardLandmark { .. }) => Error::NonstandardMark {
+            problem: error.to_string(),
         },
-        AuthoringError::NonstandardLandmark { name, nearest } => Error::BadValue {
-            field: "the landmark".into(),
-            expected: standard_names("chest, waist", nearest),
-            value: name,
+        AuthoringError::MalformedKey(key) => Error::BadValue {
+            field: "the zone or landmark key".into(),
+            expected: "lowercase words of letters, digits and underscores, each starting \
+                       with a letter, with dots between them"
+                .into(),
+            value: key,
         },
         AuthoringError::EmptyZone(zone) => Error::BadValue {
             field: format!("the nodes of zone {zone}"),
@@ -445,13 +456,12 @@ pub(crate) fn authoring_error(error: AuthoringError, path: &Path) -> Error {
     }
 }
 
-fn standard_names(names: &str, nearest: Option<&str>) -> String {
-    format!(
-        "one of {names}{}",
-        nearest
-            .map(|n| format!(" (did you mean {n:?}?)"))
-            .unwrap_or_default()
-    )
+const fn mark_keys(nonstandard: bool) -> MarkKeys {
+    if nonstandard {
+        MarkKeys::AllowNonstandard
+    } else {
+        MarkKeys::StandardOrCustom
+    }
 }
 
 /// `low,mid,high`, each finite.

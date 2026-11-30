@@ -82,7 +82,7 @@ catchlight-editor humanoid controls             # the standard controls
 catchlight-editor humanoid map mouth_open <param> [--stops 0,0.2,1]
 catchlight-editor humanoid list                 # mappings, zones, landmarks, unmapped controls, warnings
 catchlight-editor humanoid unmap mouth_open
-catchlight-editor humanoid mark-zone head <node>...   # head or full_body
+catchlight-editor humanoid mark-zone head <node>...   # head, full_body, or your own key with a dot: mystudio.tail
 catchlight-editor humanoid unmark-zone head
 catchlight-editor humanoid mark-landmark chest <part> --vertex 12   # chest or waist
 catchlight-editor humanoid unmark-landmark chest

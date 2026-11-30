@@ -170,6 +170,9 @@ pub enum ErrorCode {
     /// A control name outside the humanoid standard; the command takes
     /// `nonstandard` to keep it anyway.
     NonstandardControl,
+    /// A zone or landmark key of one word outside the humanoid standard;
+    /// the command takes `nonstandard` to keep it anyway.
+    NonstandardKey,
     /// An official extension's data cannot be read by this editor: written
     /// by a newer version, failing to decode, or a plain value under its
     /// key. It is kept as stored, so it is neither shown nor edited.

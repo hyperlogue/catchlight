@@ -817,8 +817,9 @@ impl Editor {
                 session,
                 zone,
                 nodes,
+                nonstandard,
             } => self.edit_session_captured(session, |s| {
-                official::humanoid_mark_zone(&mut s.model, &zone, &nodes)
+                official::humanoid_mark_zone(&mut s.model, &zone, &nodes, nonstandard)
             }),
             Command::HumanoidUnmarkZone { session, zone } => self
                 .edit_session_captured(session, |s| {
@@ -829,8 +830,15 @@ impl Editor {
                 landmark,
                 part,
                 vertex,
+                nonstandard,
             } => self.edit_session_captured(session, |s| {
-                official::humanoid_mark_landmark(&mut s.model, &landmark, &part, vertex)
+                official::humanoid_mark_landmark(
+                    &mut s.model,
+                    &landmark,
+                    &part,
+                    vertex,
+                    nonstandard,
+                )
             }),
             Command::HumanoidUnmarkLandmark { session, landmark } => self
                 .edit_session_captured(session, |s| {

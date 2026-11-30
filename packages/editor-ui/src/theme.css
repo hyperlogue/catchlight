@@ -3835,6 +3835,11 @@
   .catchlight [data-catchlight-body-mark]:not([data-marked]) [data-catchlight-body-mark-name] {
     color: var(--cl-text-dim);
   }
+  .catchlight [data-catchlight-body-mark][data-nonstandard] [data-catchlight-body-mark-name] {
+    flex: 0 1 auto;
+    min-width: 76px;
+    overflow-wrap: anywhere;
+  }
   .catchlight [data-catchlight-body-mark-nodes] {
     display: flex;
     flex: 1;
@@ -3890,6 +3895,24 @@
     width: 64px;
     min-height: 24px;
     padding: 2px 6px;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-add-key] {
+    display: flex;
+    gap: 6px;
+    padding: 4px 4px 0 8px;
+  }
+  .catchlight [data-catchlight-add-key] > input {
+    flex: 1;
+    min-width: 0;
+    min-height: 24px;
+    padding: 2px 6px;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-add-key] > button {
+    flex: none;
+    min-height: 24px;
+    padding: 2px 8px;
     font-size: 11px;
   }
   .catchlight [data-catchlight-expression-groups] {

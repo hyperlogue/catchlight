@@ -23,10 +23,12 @@ mod arkit;
 pub mod authoring;
 mod body;
 mod controls;
+mod keys;
 
 pub use arkit::{ARKIT_BLEND_SHAPES, controls_from_arkit};
 pub use body::{Body, Landmark, Zone};
 pub use controls::{CONTROLS, Control, ControlValues, clamp_control, control};
+pub use keys::{is_custom_key, is_well_formed_key};
 
 use std::collections::BTreeMap;
 
@@ -428,18 +430,24 @@ impl Extension for Humanoid {
             }
         }
         for name in self.zones.keys() {
-            if Zone::named(name).is_none() {
+            if Zone::named(name).is_none() && !is_custom_key(name) {
                 out.push(Warning::new(
                     codes::NONSTANDARD_ZONE,
-                    format!("{name:?} is not a standard humanoid zone"),
+                    format!(
+                        "{name:?} is neither a standard humanoid zone nor a custom \
+                         one, whose key has a dot"
+                    ),
                 ));
             }
         }
         for (name, &index) in &self.landmarks {
-            if Landmark::named(name).is_none() {
+            if Landmark::named(name).is_none() && !is_custom_key(name) {
                 out.push(Warning::new(
                     codes::NONSTANDARD_LANDMARK,
-                    format!("{name:?} is not a standard humanoid landmark"),
+                    format!(
+                        "{name:?} is neither a standard humanoid landmark nor a custom \
+                         one, whose key has a dot"
+                    ),
                 ));
             }
             if let (Some((part, slot)), Some(r)) = (self.refs.slot(index), self.refs.get(index))

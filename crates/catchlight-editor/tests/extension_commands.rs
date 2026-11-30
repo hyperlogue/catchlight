@@ -261,7 +261,11 @@ fn the_typed_commands_print_what_the_file_cli_prints() {
     );
     assert_eq!(listed["landmarks"], json!([]));
     let why = s.refused(&["humanoid", "mark-zone", "torso", "root"]);
-    assert!(why.contains("bad_request"), "{why}");
+    assert!(why.contains("nonstandard_key"), "{why}");
+    s.ok(&["humanoid", "mark-zone", "torso", "root", "--nonstandard"]);
+    s.ok(&["humanoid", "unmark-zone", "torso"]);
+    s.ok(&["humanoid", "mark-zone", "mystudio.tail", "root"]);
+    s.ok(&["humanoid", "unmark-zone", "mystudio.tail"]);
     let unmarked: Value =
         serde_json::from_str(&s.ok(&["humanoid", "unmark-zone", "full_body"])).unwrap();
     assert_eq!(unmarked, json!({"zone": "full_body", "nodes": ["root"]}));

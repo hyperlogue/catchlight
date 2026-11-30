@@ -403,7 +403,7 @@ describe("reads", () => {
       body: { result: "humanoid_zone_marked", marked, replaced: null },
       rev: 2,
     });
-    const sending = session.send({ cmd: "humanoid_mark_zone", zone: "head", nodes: ["root/group-1"] });
+    const sending = session.send({ cmd: "humanoid_mark_zone", zone: "head", nodes: ["root/group-1"], nonstandard: false });
     const doc = emptyDoc("marked");
     doc.zones = [marked];
     replica.applyStructure(structureBytes(doc), 2);
@@ -413,6 +413,7 @@ describe("reads", () => {
       session: 1,
       zone: "head",
       nodes: ["root/group-1"],
+      nonstandard: false,
     });
 
     const chest = { landmark: "chest", slot: { part: "root/part-1", slot: "landmark-chest", vertex: 3 } };
@@ -420,7 +421,7 @@ describe("reads", () => {
       body: { result: "humanoid_landmark_marked", marked: chest, replaced: null },
       rev: 3,
     });
-    const pinning = session.send({ cmd: "humanoid_mark_landmark", landmark: "chest", part: "root/part-1", vertex: 3 });
+    const pinning = session.send({ cmd: "humanoid_mark_landmark", landmark: "chest", part: "root/part-1", vertex: 3, nonstandard: false });
     doc.landmarks = [chest];
     replica.applyStructure(structureBytes(doc), 3);
     expect(await pinning).toEqual({ result: "humanoid_landmark_marked", marked: chest, replaced: null });

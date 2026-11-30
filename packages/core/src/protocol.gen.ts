@@ -509,6 +509,7 @@ export type Command =
     session: SessionId,
     zone: string,
     nodes: Array<NodeId>,
+    nonstandard: boolean,
   }
   | {
     "cmd": "humanoid_unmark_zone",
@@ -521,6 +522,7 @@ export type Command =
     landmark: string,
     part: NodeId,
     vertex: number,
+    nonstandard: boolean,
   }
   | {
     "cmd": "humanoid_unmark_landmark",
@@ -1786,6 +1788,7 @@ export type ErrorCode =
   | "no_version"
   | "read_only"
   | "nonstandard_control"
+  | "nonstandard_key"
   | "extension_unread";
 
 export type ResponseBody =

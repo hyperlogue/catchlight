@@ -165,6 +165,7 @@ impl Fixture {
             landmark: "waist".into(),
             part: skirt.clone(),
             vertex: 1,
+            nonstandard: false,
         });
         fixture.step(Command::WeldSet {
             session,
@@ -185,6 +186,7 @@ impl Fixture {
             session,
             zone: "full_body".into(),
             nodes: vec![group.clone()],
+            nonstandard: false,
         });
 
         Self {

@@ -275,11 +275,15 @@ enum HumanoidCmd {
     MarkZone {
         /// The .clm to edit, in place.
         file: PathBuf,
-        /// The zone: `head` or `full_body`.
+        /// The zone: `head`, `full_body`, or a key of your own with a dot,
+        /// such as `mystudio.tail`.
         zone: String,
         /// Node ids: parts, or any nodes above parts.
         #[arg(required = true)]
         nodes: Vec<String>,
+        /// Keep one word outside the standard, as from a newer standard.
+        #[arg(long)]
+        nonstandard: bool,
     },
     /// Remove a zone mark. Removing the last mapping or mark drops the
     /// extension.
@@ -290,12 +294,13 @@ enum HumanoidCmd {
         zone: String,
     },
     /// Pin a landmark to a vertex of a part, so it moves with the vertex:
-    /// with --vertex, the part's `landmark-<name>` slot is added if needed
+    /// with --vertex, the part's `landmark-<key>` slot is added if needed
     /// and filled; with --slot, an existing slot is used.
     MarkLandmark {
         /// The .clm to edit, in place.
         file: PathBuf,
-        /// The landmark: `chest` or `waist`.
+        /// The landmark: `chest`, `waist`, or a key of your own with a dot,
+        /// such as `mystudio.tail_tip`.
         landmark: String,
         /// The part id.
         part: String,
@@ -305,6 +310,9 @@ enum HumanoidCmd {
         /// An existing vertex slot id on the part.
         #[arg(long)]
         slot: Option<String>,
+        /// Keep one word outside the standard, as from a newer standard.
+        #[arg(long)]
+        nonstandard: bool,
     },
     /// Remove a landmark; its slot stays on the part. Removing the last
     /// mapping or mark drops the extension.
@@ -507,9 +515,15 @@ fn run_humanoid(cmd: HumanoidCmd, stdout: &mut dyn Write) -> Result<(), Error> {
         HumanoidCmd::Unmap { file, control } => {
             print_edit(stdout, humanoid::unmap(&file, &control)?)
         }
-        HumanoidCmd::MarkZone { file, zone, nodes } => {
-            print_edit(stdout, humanoid::mark_zone(&file, &zone, &nodes)?)
-        }
+        HumanoidCmd::MarkZone {
+            file,
+            zone,
+            nodes,
+            nonstandard,
+        } => print_edit(
+            stdout,
+            humanoid::mark_zone(&file, &zone, &nodes, nonstandard)?,
+        ),
         HumanoidCmd::UnmarkZone { file, zone } => {
             print_edit(stdout, humanoid::unmark_zone(&file, &zone)?)
         }
@@ -519,6 +533,7 @@ fn run_humanoid(cmd: HumanoidCmd, stdout: &mut dyn Write) -> Result<(), Error> {
             part,
             vertex,
             slot,
+            nonstandard,
         } => {
             let pin = match (vertex, slot) {
                 (Some(vertex), _) => humanoid::Pin::Vertex(vertex),
@@ -533,7 +548,7 @@ fn run_humanoid(cmd: HumanoidCmd, stdout: &mut dyn Write) -> Result<(), Error> {
             };
             print_edit(
                 stdout,
-                humanoid::mark_landmark(&file, &landmark, &part, &pin)?,
+                humanoid::mark_landmark(&file, &landmark, &part, &pin, nonstandard)?,
             )
         }
         HumanoidCmd::UnmarkLandmark { file, landmark } => {

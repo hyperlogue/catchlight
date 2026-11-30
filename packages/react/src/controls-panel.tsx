@@ -160,16 +160,25 @@ export function ControlsPanel({
         </EmptyState>
       )}
       <ZoneMarks
+        key={`zones ${session.id}`}
         standard={read.body.standard_zones}
         zones={read.body.zones}
         names={names}
         selected={selected}
         busy={command.busy}
-        onMark={(zone, nodes) => void command.run({ cmd: "humanoid_mark_zone", zone, nodes })}
+        onMark={(zone, nodes) =>
+          void command.run({
+            cmd: "humanoid_mark_zone",
+            zone,
+            nodes,
+            nonstandard: kept.has(`zone ${zone}`),
+          })
+        }
         onUnmark={(zone) => void command.run({ cmd: "humanoid_unmark_zone", zone })}
         {...(onSelectNode ? { onSelectNode } : {})}
       />
       <LandmarkMarks
+        key={`landmarks ${session.id}`}
         session={session}
         standard={read.body.standard_landmarks}
         landmarks={read.body.landmarks}
@@ -177,7 +186,13 @@ export function ControlsPanel({
         selected={selected}
         busy={command.busy}
         onMark={(landmark, part, vertex) =>
-          void command.run({ cmd: "humanoid_mark_landmark", landmark, part, vertex })
+          void command.run({
+            cmd: "humanoid_mark_landmark",
+            landmark,
+            part,
+            vertex,
+            nonstandard: kept.has(`landmark ${landmark}`),
+          })
         }
         onUnmark={(landmark) => void command.run({ cmd: "humanoid_unmark_landmark", landmark })}
         {...(onSelectNode ? { onSelectNode } : {})}
@@ -187,7 +202,15 @@ export function ControlsPanel({
         onCancel={command.dismiss}
         onKeep={() => {
           const asked = command.asking?.command;
-          if (asked?.cmd === "humanoid_map") setKept((k) => new Set([...k, asked.control]));
+          const name =
+            asked?.cmd === "humanoid_map"
+              ? asked.control
+              : asked?.cmd === "humanoid_mark_zone"
+                ? `zone ${asked.zone}`
+                : asked?.cmd === "humanoid_mark_landmark"
+                  ? `landmark ${asked.landmark}`
+                  : undefined;
+          if (name !== undefined) setKept((k) => new Set([...k, name]));
           command.keep();
         }}
       />
@@ -309,9 +332,61 @@ function nodeNames(tree: TreeNode): Map<NodeId, string> {
   return names;
 }
 
+/** The keys to show: the standard ones, any other marked, then those added here. */
+function useKeyRows(standard: readonly string[], marked: readonly string[]) {
+  const [added, setAdded] = useState<readonly string[]>([]);
+  return {
+    keys: [...new Set([...standard, ...marked, ...added])],
+    add: (key: string) => setAdded((a) => [...a, key]),
+    drop: (key: string) => setAdded((a) => a.filter((k) => k !== key)),
+    added: (key: string) => added.includes(key),
+  };
+}
+
+/** Adds a row for a key; nothing is marked, or checked, until the row is set. */
+function AddKey({
+  what,
+  example,
+  shown,
+  onAdd,
+}: {
+  what: string;
+  example: string;
+  shown: readonly string[];
+  onAdd: (key: string) => void;
+}) {
+  const [typed, setTyped] = useState("");
+  const key = typed.trim();
+  return (
+    <form
+      data-catchlight-add-key=""
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!key || shown.includes(key)) return;
+        onAdd(key);
+        setTyped("");
+      }}
+    >
+      <input
+        type="text"
+        aria-label={`Custom ${what} key`}
+        placeholder={example}
+        title={`A key of your own has a dot, such as ${example}`}
+        autoCapitalize="none"
+        spellCheck={false}
+        value={typed}
+        onChange={(e) => setTyped(e.currentTarget.value)}
+      />
+      <button type="submit" disabled={!key || shown.includes(key)}>
+        Add {what}
+      </button>
+    </form>
+  );
+}
+
 /**
- * The standard zones, then any other marked one, each with the nodes it is
- * marked as. Use selection replaces it with the selected node; Add extends it.
+ * The standard zones, then any other, each with the nodes it is marked as.
+ * Use selection replaces it with the selected node; Add extends it.
  */
 function ZoneMarks({
   standard,
@@ -333,7 +408,7 @@ function ZoneMarks({
   onSelectNode?: (node: NodeId) => void;
 }) {
   const marked = new Map(zones.map((z) => [z.zone, z.nodes]));
-  const shown = [...standard, ...zones.map((z) => z.zone).filter((z) => !standard.includes(z))];
+  const rows = useKeyRows(standard, [...marked.keys()]);
   const pick = selected !== undefined && names.has(selected) ? selected : undefined;
   return (
     <section data-catchlight-zones="" aria-label="Zones" aria-busy={busy || undefined}>
@@ -344,9 +419,9 @@ function ZoneMarks({
         A zone covers every part at or under its nodes, for a camera to frame. An unmarked full
         body is every part.
       </p>
-      {shown.map((name) => {
+      {rows.keys.map((name) => {
         const nodes = marked.get(name);
-        const label = nameLabel(name);
+        const label = standard.includes(name) ? nameLabel(name) : name;
         return (
           <div
             key={name}
@@ -377,7 +452,7 @@ function ZoneMarks({
               type="button"
               aria-label={`Set ${label} to the selected node`}
               title={pick ? `Mark ${label} as ${names.get(pick)}` : "Select a node to mark it"}
-              disabled={!pick || !standard.includes(name)}
+              disabled={!pick}
               onClick={() => pick && onMark(name, [pick])}
             >
               Use selection
@@ -385,7 +460,7 @@ function ZoneMarks({
             <button
               type="button"
               aria-label={`Add the selected node to ${label}`}
-              disabled={!pick || !nodes || nodes.includes(pick) || !standard.includes(name)}
+              disabled={!pick || !nodes || nodes.includes(pick)}
               onClick={() => pick && nodes && onMark(name, [...nodes, pick])}
             >
               Add
@@ -393,18 +468,22 @@ function ZoneMarks({
             <IconButton
               icon="close"
               label={`Clear ${label}`}
-              disabled={!nodes}
-              onClick={() => onUnmark(name)}
+              disabled={!nodes && !rows.added(name)}
+              onClick={() => {
+                rows.drop(name);
+                if (nodes) onUnmark(name);
+              }}
             />
           </div>
         );
       })}
+      <AddKey what="zone" example="mystudio.tail" shown={rows.keys} onAdd={rows.add} />
     </section>
   );
 }
 
 /**
- * The standard landmarks, then any other marked one, each with the part and
+ * The standard landmarks, then any other, each with the part and
  * vertex it is pinned to. A landmark is set on the selected part at the
  * vertex index typed beside it.
  */
@@ -432,7 +511,7 @@ function LandmarkMarks({
   const info = useNodeInfo(session, selected);
   const part = info?.kind === "part" ? info : undefined;
   const marked = new Map(landmarks.map((l) => [l.landmark, l]));
-  const shown = [...standard, ...landmarks.map((l) => l.landmark).filter((l) => !standard.includes(l))];
+  const rows = useKeyRows(standard, [...marked.keys()]);
   return (
     <section data-catchlight-landmarks="" aria-label="Landmarks" aria-busy={busy || undefined}>
       <header>
@@ -442,20 +521,25 @@ function LandmarkMarks({
         A landmark is a vertex of a part, so it moves with the art. Select a part and type the
         vertex index to set one.
       </p>
-      {shown.map((name) => (
+      {rows.keys.map((name) => (
         <LandmarkRow
           key={name}
           name={name}
           standard={standard.includes(name)}
           mark={marked.get(name)}
+          added={rows.added(name)}
           names={names}
           selected={selected}
           part={part ? { id: part.id, vertices: part.vertex_count ?? 0 } : undefined}
           onMark={(at, vertex) => onMark(name, at, vertex)}
-          onUnmark={() => onUnmark(name)}
+          onClear={() => {
+            rows.drop(name);
+            if (marked.has(name)) onUnmark(name);
+          }}
           {...(onSelectNode ? { onSelectNode } : {})}
         />
       ))}
+      <AddKey what="landmark" example="mystudio.tail_tip" shown={rows.keys} onAdd={rows.add} />
     </section>
   );
 }
@@ -464,25 +548,28 @@ function LandmarkRow({
   name,
   standard,
   mark,
+  added,
   names,
   selected,
   part,
   onMark,
-  onUnmark,
+  onClear,
   onSelectNode,
 }: {
   name: string;
   standard: boolean;
   mark: LandmarkInfo | undefined;
+  /** Whether the row was added here, so clearing removes it. */
+  added: boolean;
   names: ReadonlyMap<NodeId, string>;
   selected: NodeId | undefined;
   /** The selected node when it is a part. */
   part: { id: NodeId; vertices: number } | undefined;
   onMark: (part: NodeId, vertex: number) => void;
-  onUnmark: () => void;
+  onClear: () => void;
   onSelectNode?: (node: NodeId) => void;
 }) {
-  const label = nameLabel(name);
+  const label = standard ? nameLabel(name) : name;
   const slot = mark?.slot ?? undefined;
   const [typed, setTyped] = useState("");
   const vertex = typed.trim() === "" ? NaN : Number(typed);
@@ -521,7 +608,7 @@ function LandmarkRow({
         max={part ? Math.max(part.vertices - 1, 0) : undefined}
         step={1}
         value={typed}
-        disabled={!part || !standard}
+        disabled={!part}
         onChange={(e) => setTyped(e.currentTarget.value)}
       />
       <button
@@ -534,12 +621,12 @@ function LandmarkRow({
               ? `Pin ${label} to vertex ${vertex} of ${names.get(part.id) ?? part.id}`
               : `Type a vertex index from 0 to ${part.vertices - 1}`
         }
-        disabled={!valid || !standard}
+        disabled={!valid}
         onClick={() => part && valid && onMark(part.id, vertex)}
       >
         Set
       </button>
-      <IconButton icon="close" label={`Clear ${label}`} disabled={!mark} onClick={onUnmark} />
+      <IconButton icon="close" label={`Clear ${label}`} disabled={!mark && !added} onClick={onClear} />
     </div>
   );
 }

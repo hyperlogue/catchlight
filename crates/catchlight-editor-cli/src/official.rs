@@ -41,25 +41,33 @@ pub enum HumanoidCmd {
     /// given nodes, replacing what it was. Unmarked, the head is unknown and
     /// the full body is every part.
     MarkZone {
-        /// The zone: `head` or `full_body`.
+        /// The zone: `head`, `full_body`, or a key of your own with a dot,
+        /// such as `mystudio.tail`.
         zone: String,
         /// Node ids: parts, or any nodes above parts.
         #[arg(required = true)]
         nodes: Vec<NodeId>,
+        /// Keep one word outside the standard, as from a newer standard.
+        #[arg(long)]
+        nonstandard: bool,
     },
     /// Remove a zone mark. Removing the last mapping or mark drops the
     /// extension.
     UnmarkZone { zone: String },
     /// Pin a landmark to a vertex of a part, so it moves with the vertex.
-    /// The part's `landmark-<name>` slot is added if needed and filled.
+    /// The part's `landmark-<key>` slot is added if needed and filled.
     MarkLandmark {
-        /// The landmark: `chest` or `waist`.
+        /// The landmark: `chest`, `waist`, or a key of your own with a dot,
+        /// such as `mystudio.tail_tip`.
         landmark: String,
         /// The part id.
         part: NodeId,
         /// A vertex index of the part.
         #[arg(long)]
         vertex: u32,
+        /// Keep one word outside the standard, as from a newer standard.
+        #[arg(long)]
+        nonstandard: bool,
     },
     /// Remove a landmark; its slot stays on the part. Removing the last
     /// mapping or mark drops the extension.
@@ -260,11 +268,16 @@ pub fn humanoid(cli: &Cli, action: &HumanoidCmd, stream: &mut transport::Transpo
             },
             HUMANOID,
         ),
-        HumanoidCmd::MarkZone { zone, nodes } => Plan::Edit(
+        HumanoidCmd::MarkZone {
+            zone,
+            nodes,
+            nonstandard,
+        } => Plan::Edit(
             Command::HumanoidMarkZone {
                 session,
                 zone: zone.clone(),
                 nodes: nodes.clone(),
+                nonstandard: *nonstandard,
             },
             HUMANOID,
         ),
@@ -279,12 +292,14 @@ pub fn humanoid(cli: &Cli, action: &HumanoidCmd, stream: &mut transport::Transpo
             landmark,
             part,
             vertex,
+            nonstandard,
         } => Plan::Edit(
             Command::HumanoidMarkLandmark {
                 session,
                 landmark: landmark.clone(),
                 part: part.clone(),
                 vertex: *vertex,
+                nonstandard: *nonstandard,
             },
             HUMANOID,
         ),

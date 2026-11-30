@@ -259,6 +259,8 @@ pub enum Error {
         name: String,
         nearest: Option<&'static str>,
     },
+    #[error("{problem}; --nonstandard keeps one word outside the standard")]
+    NonstandardMark { problem: String },
     /// Every in-memory edit names an already-checked node, so this is a bug.
     #[error("editing the model in memory failed: {0}")]
     Model(#[from] ModelError),

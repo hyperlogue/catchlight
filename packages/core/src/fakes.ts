@@ -421,8 +421,8 @@ export class FakeEditor implements WasmEditor {
       case "humanoid_mark_zone": {
         const doc = this.docs.get(request.session);
         if (!doc) return this.#noSession(id, request.session);
-        if (!FAKE_ZONES.includes(request.zone))
-          return this.#err(id, "bad_request", `${JSON.stringify(request.zone)} is not a standard humanoid zone`);
+        if (!FAKE_ZONES.includes(request.zone) && !request.zone.includes(".") && !request.nonstandard)
+          return this.#err(id, "nonstandard_key", `${JSON.stringify(request.zone)} is not a standard humanoid zone`);
         if (request.nodes.length === 0)
           return this.#err(id, "bad_request", `zone ${JSON.stringify(request.zone)} needs at least one node`);
         const missing = request.nodes.find((n) => !holds(doc.root, n));
@@ -445,8 +445,8 @@ export class FakeEditor implements WasmEditor {
       case "humanoid_mark_landmark": {
         const doc = this.docs.get(request.session);
         if (!doc) return this.#noSession(id, request.session);
-        if (!FAKE_LANDMARKS.includes(request.landmark))
-          return this.#err(id, "bad_request", `${JSON.stringify(request.landmark)} is not a standard humanoid landmark`);
+        if (!FAKE_LANDMARKS.includes(request.landmark) && !request.landmark.includes(".") && !request.nonstandard)
+          return this.#err(id, "nonstandard_key", `${JSON.stringify(request.landmark)} is not a standard humanoid landmark`);
         const part = findNode(doc.root, request.part);
         if (!part) return this.#err(id, "no_node", `no node ${request.part}`);
         if (part.kind !== "part") return this.#err(id, "bad_request", `node ${request.part} is not a part`);

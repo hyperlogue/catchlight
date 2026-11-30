@@ -430,6 +430,19 @@ land on, linear between them. The 0 stop need not be the param's default,
 and a stop may lie outside the param's range.
 _Avoid_: binding (that's a param driving a node)
 
+**Zone**:
+A stretch of the body the humanoid data marks as a list of nodes, such as
+the head: everything drawn by the parts at or under them, in any pose. Its
+key is a standard one, which means the same on every model, or a **custom
+key**, the author's own, which always has a dot (`mystudio.tail`). No
+standard key has one. Landmark keys follow the same rule.
+_Avoid_: region, anatomy, body part
+
+**Landmark**:
+A point on the body, such as the waist, that the humanoid data pins to a
+vertex slot, so it moves with the art.
+_Avoid_: marker, anchor
+
 **Expression**:
 A named pose a model carries in the official `catchlight.expressions`
 extension, faded in by a weight from 0 to 1. Each of its **settings** gives

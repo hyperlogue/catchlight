@@ -1489,9 +1489,11 @@ class HumanoidUnmap:
 
 @dataclass(frozen=True, kw_only=True)
 class HumanoidMarkZone:
-    """Mark a standard zone as the parts at or under `nodes`, replacing
-    what it was. A name outside the standard zones is
-    [`ErrorCode::BadRequest`].
+    """Mark a zone as the parts at or under `nodes`, replacing what it was.
+    Its key is a standard one or the author's own, lowercase words with
+    a dot between them, such as `mystudio.tail`. One word outside the
+    standard is [`ErrorCode::NonstandardKey`] unless `nonstandard`; any
+    other key is [`ErrorCode::BadRequest`].
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -1502,6 +1504,7 @@ class HumanoidMarkZone:
     session: SessionId
     zone: str
     nodes: list[NodeId]
+    nonstandard: bool = False
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -1529,11 +1532,11 @@ class HumanoidUnmarkZone:
 
 @dataclass(frozen=True, kw_only=True)
 class HumanoidMarkLandmark:
-    """Pin a standard landmark to `vertex` of `part`, replacing what it was
-    pinned to. The part's `landmark-<name>` slot is added if missing and
-    filled with the vertex. A name outside the standard landmarks, a
-    node that is not a part, or a vertex the part lacks is
-    [`ErrorCode::BadRequest`].
+    """Pin a landmark to `vertex` of `part`, replacing what it was pinned
+    to. The part's `landmark-<key>` slot is added if missing and filled
+    with the vertex. Its key follows the rules of
+    [`Command::HumanoidMarkZone`]. A node that is not a part, or a
+    vertex the part lacks, is [`ErrorCode::BadRequest`].
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -1545,6 +1548,7 @@ class HumanoidMarkLandmark:
     landmark: str
     part: NodeId
     vertex: int
+    nonstandard: bool = False
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -4312,6 +4316,9 @@ class ErrorCode(StrEnum):
     # A control name outside the humanoid standard; the command takes
     # `nonstandard` to keep it anyway.
     NONSTANDARD_CONTROL = "nonstandard_control"
+    # A zone or landmark key of one word outside the humanoid standard;
+    # the command takes `nonstandard` to keep it anyway.
+    NONSTANDARD_KEY = "nonstandard_key"
     # An official extension's data cannot be read by this editor: written
     # by a newer version, failing to decode, or a plain value under its
     # key. It is kept as stored, so it is neither shown nor edited.
