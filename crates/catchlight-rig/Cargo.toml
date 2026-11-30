@@ -1,0 +1,25 @@
+[package]
+name = "catchlight-rig"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Builds a rigged catchlight model from See-through layers"
+
+[dependencies]
+catchlight-core.workspace = true
+catchlight-extension-expressions.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+glam.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+spade = "2.15.1"
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

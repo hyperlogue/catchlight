@@ -2105,6 +2105,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "catchlight-rig"
+version = "0.4.0"
+dependencies = [
+ "catchlight-core",
+ "catchlight-extension-expressions",
+ "flate2",
+ "glam",
+ "image",
+ "serde",
+ "serde_json",
+ "spade",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
 name = "catchlight-stage"
 version = "0.4.0"
 dependencies = [
