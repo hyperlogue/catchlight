@@ -81,8 +81,8 @@ const ARGS: Record<string, string[]> = {
     "--ignore-gpu-blocklist",
     "--enable-unsafe-webgpu",
   ],
-  webgl2: [...BASE_ARGS, "--headless=new", ...WEBGL_GPU, "--disable-features=WebGPU"],
-  none: [...BASE_ARGS, "--headless=new", "--disable-features=WebGPU", "--disable-webgl"],
+  webgl2: [...BASE_ARGS, "--headless=new", ...WEBGL_GPU, "--disable-features=WebGPUService"],
+  none: [...BASE_ARGS, "--headless=new", "--disable-features=WebGPUService", "--disable-webgl"],
 };
 
 const [exe, site, server] = process.argv.slice(2);
