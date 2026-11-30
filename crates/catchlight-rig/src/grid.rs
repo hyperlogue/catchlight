@@ -1,6 +1,6 @@
 use std::ops::{Index, IndexMut};
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Grid<T> {
     h: usize,
     w: usize,
@@ -101,7 +101,7 @@ impl<T> Grid<T> {
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
 
@@ -236,6 +236,7 @@ impl<T: Clone> Grid<T> {
         (0..self.h).map(|y| self[(y, x)].clone()).collect()
     }
 
+    #[must_use]
     pub fn select(&self, mask: &Mask) -> Vec<T> {
         assert_eq!(self.shape(), mask.shape());
         self.data
