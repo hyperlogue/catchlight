@@ -1,0 +1,642 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use catchlight_core::{
+    BindingKey, BindingParams, BindingTarget, Model, ModelBinding, ModelError, ModelNode,
+    ModelNodeKind, ModelParam, MotionResponse, Name, NodeId, ParamId, ResponseInput,
+    ResponseSource, SlotId,
+};
+use glam::{DMat2, DVec2, dvec2};
+
+use super::hair_regions::{self, Chain, Guide, Layer, Link, Section};
+use super::layers::Rect;
+use super::motion_fit;
+use super::parts::PartMesh;
+use crate::error::{Result, RigError};
+use crate::grid::Grid;
+use crate::ops::math::{argmin, interp, linspace, lstsq, smoothstep};
+use crate::rigmeasure::{FoldRows, Geometry, geometry, hair_parts, hair_responses, mesh, textured};
+
+#[must_use]
+pub fn weights(height: f64, crown: f64, tip: f64, face_width: f64) -> (f64, f64) {
+    let length = (crown - tip).max(1.0);
+    let anchor = (0.12 * face_width).min(0.12 * length);
+    let hanging = length - anchor;
+    let drop = (crown - anchor - height).max(0.0);
+    let bend = drop / (0.8 * face_width).min(0.60 * hanging);
+    let upper = (0.30 * face_width).min(0.24 * hanging) * smoothstep(bend);
+    let bend = (drop / hanging - 0.18) / 0.82;
+    let distal = (0.46 * face_width).min(0.30 * hanging) * smoothstep(bend);
+    let strength = interp(hanging / face_width, &[1.0, 3.0], &[0.26, 0.63]);
+    (strength * upper, strength * distal)
+}
+
+struct Shape {
+    bend: Vec<f64>,
+    depth: Vec<DVec2>,
+    hinge: f64,
+}
+
+fn shape(points: &[DVec2], guide: &Guide, layer: &Layer, link: usize, width: f64) -> Shape {
+    let end = guide.tip().y;
+    let hang = layer.top - (0.12 * width).min(0.12 * (layer.top - layer.bottom));
+    let top = guide.top().y.min(hang);
+    let run = (top - end).max(0.035 * width);
+    let (upper, distal) = weights(end, layer.top, layer.bottom, width);
+    let mut stops = vec![0.0];
+    if guide.links > 2 {
+        stops.extend(linspace(0.20, 0.65, guide.links - 1));
+    } else {
+        stops.push(0.24);
+    }
+    let links = guide.links as f64;
+    let total = links * (links - 1.0) / 2.0;
+    let sink = (0.08 * width).min(0.09 * run);
+    let (mut bend, mut depth) = (Vec::new(), Vec::new());
+    for p in points {
+        let progress = (top - p.y) / run;
+        let local = ((progress - stops[link]) / (1.0 - stops[link])).clamp(0.0, 1.0);
+        bend.push(if link == 0 {
+            let start = progress / (0.75 * width / run).min(0.65);
+            let fade = 0.47 * smoothstep((progress - 0.36) / 0.60);
+            upper * smoothstep(start) * (1.0 - fade)
+        } else {
+            (distal + 0.47 * upper) * link as f64 / total * smoothstep(local)
+        });
+        let z = smoothstep(local) * sink / links;
+        let across = ((p.x - guide.x_at(p.y)) / width).clamp(-0.8, 0.8);
+        depth.push(dvec2(across * z, z));
+    }
+    Shape {
+        bend,
+        depth,
+        hinge: top - stops[link] * run,
+    }
+}
+
+fn parts_under(model: &Model, group: &NodeId) -> Vec<NodeId> {
+    let under = |id: &NodeId| {
+        let node = model.node(id);
+        let mut above = node.filter(|node| matches!(node.kind, ModelNodeKind::Part(_)));
+        while let Some(parent) = above.and_then(|node| node.parent()) {
+            if parent == group {
+                return true;
+            }
+            above = model.node(parent);
+        }
+        false
+    };
+    let mut parts = model.nodes_in_order();
+    parts.retain(under);
+    parts
+}
+
+fn is_paint(model: &Model, part: &NodeId) -> bool {
+    model.node(part).is_some_and(|node| {
+        let name = node.properties.name.as_str();
+        !name.to_lowercase().contains("shadow") && !name.ends_with(" under")
+    })
+}
+
+fn tangent(local: &[DVec2], world: &[DVec2]) -> DMat2 {
+    let centred = |points: &[DVec2]| {
+        let middle = points.iter().sum::<DVec2>() / points.len() as f64;
+        let rows = points.iter().map(|&p| (p - middle).to_array());
+        rows.collect::<Vec<_>>()
+    };
+    let [x, y] = lstsq(&centred(world), &centred(local));
+    DMat2::from_cols(x.into(), y.into())
+}
+
+const LARGEST_MASK: f64 = 1e8;
+
+#[derive(Debug)]
+struct Paint {
+    part: NodeId,
+    ink: Vec<usize>,
+}
+
+#[derive(Debug)]
+pub struct Hair {
+    name: &'static str,
+    group: NodeId,
+    parts: Vec<NodeId>,
+    paint: Vec<Paint>,
+    layout: Layer,
+    face: Vec<DVec2>,
+    face_width: f64,
+    world: Geometry,
+    chains: Vec<Chain>,
+}
+
+impl Hair {
+    fn painted(
+        model: &Model,
+        name: &'static str,
+        group: &NodeId,
+        face: &NodeId,
+    ) -> Result<Option<Self>> {
+        let parts = parts_under(model, group);
+        let painted: Vec<&NodeId> = parts.iter().filter(|part| is_paint(model, part)).collect();
+        if painted.is_empty() {
+            return Ok(None);
+        }
+        let world = geometry(model, &[], parts.iter().chain([group, face]))?;
+        let outline = world[face].clone();
+        let face = Rect::of(&outline);
+        if face.w() < 1.0 {
+            return Ok(None);
+        }
+        let all: Vec<DVec2> = painted
+            .iter()
+            .flat_map(|&part| &world[part])
+            .copied()
+            .collect();
+        let all = Rect::of(&all);
+        let step = (face.w() / 90.0).max(0.5);
+        let origin = dvec2(all.x0, all.y0) - 2.0 * step;
+        let size = ((dvec2(all.x1, all.y1) - origin) / step).ceil() + 3.0;
+        if size.x * size.y > LARGEST_MASK {
+            return Err(RigError::Rig(format!("{group} is too large for its face")));
+        }
+        let mut mask = Grid::new(size.y as usize, size.x as usize, 0_u8);
+        let mut paint = Vec::new();
+        for part in painted {
+            let (PartMesh { uvs, tris, .. }, alpha) = textured(model, part)?;
+            let last = dvec2(alpha.w() as f64 - 1.0, alpha.h() as f64 - 1.0);
+            let solid = |uv: &DVec2| {
+                let texel = (*uv * last)
+                    .map(f64::round_ties_even)
+                    .clamp(DVec2::ZERO, last);
+                alpha[(texel.y as usize, texel.x as usize)] >= 128
+            };
+            let ink = (0..uvs.len()).filter(|&i| solid(&uvs[i])).collect();
+            let points: Vec<DVec2> = world[part].iter().map(|&p| (p - origin) / step).collect();
+            let shape = mask.shape();
+            let tile = hair_regions::raster(&alpha, &uvs, &points, &tris, shape);
+            mask.zip_apply(&tile, |out, &value| *out = value.max(*out));
+            paint.push(Paint {
+                part: part.clone(),
+                ink,
+            });
+        }
+        let front = name == "front";
+        let layout = hair_regions::layout(&mask, origin, step, face.cx(), face.w(), front);
+        Ok(layout.map(|layout| Self {
+            name,
+            group: group.clone(),
+            paint,
+            layout,
+            face: outline,
+            face_width: face.w(),
+            world,
+            chains: Vec::new(),
+            parts,
+        }))
+    }
+
+    fn root(&self, model: &mut Model, prefix: &str, guide: &Guide) -> Result<ResponseSource> {
+        let blank = self.paint.iter().all(|paint| paint.ink.is_empty());
+        let mut nearest: Option<(f64, &NodeId, usize)> = None;
+        for Paint { part, ink } in &self.paint {
+            let points = &self.world[part];
+            let every: Vec<usize> = (0..points.len()).collect();
+            let vertices = if blank { &every } else { ink };
+            if vertices.is_empty() {
+                continue;
+            }
+            let away = |&i: &usize| points[i].distance(guide.top());
+            let distances: Vec<f64> = vertices.iter().map(away).collect();
+            let at = argmin(&distances);
+            let site = (distances[at], part, vertices[at]);
+            if nearest.is_none_or(|best| site < best) {
+                nearest = Some(site);
+            }
+        }
+        let (_, part, vertex) =
+            nearest.ok_or_else(|| RigError::Rig(format!("{prefix} has no paint")))?;
+        let slot = SlotId::new(format!("{prefix}_root")).map_err(ModelError::from)?;
+        model.slot_add(part, slot.clone())?;
+        model.slot_fill(part, &slot, vertex as u32)?;
+        let direction = guide.path[3.min(guide.path.len() - 1)] - guide.top();
+        Ok(ResponseSource::PartSlot {
+            part: part.clone(),
+            slot,
+            angle_deg: direction.x.atan2(-direction.y).to_degrees() as f32,
+            reference_length: guide.length as f32,
+        })
+    }
+
+    fn axis(
+        &self,
+        model: &mut Model,
+        parent: &NodeId,
+        output: &ParamId,
+        response: MotionResponse,
+        offsets: &[DVec2],
+    ) -> Result<NodeId> {
+        let id = NodeId::new(format!("motion/{output}")).map_err(ModelError::from)?;
+        let name = output.as_str();
+        let param = ModelParam::new(Name::truncated(name), -1.0, 1.0, 0.0);
+        model.add_param_with_id(output.clone(), param)?;
+        let node = ModelNode::new(name, ModelNodeKind::MotionResponse(response));
+        model.add_node_with_id(id.clone(), parent, node)?;
+        let key = deform(output, &self.group);
+        model.add_binding_with_positions(&key, vec![vec![0.0, 0.5, 1.0]])?;
+        for (x, sign) in [(0, -1.0), (1, 0.0), (2, 1.0)] {
+            model.set_deform_vertices(&key, [x, 0], flat(offsets.iter().map(|&v| sign * v)))?;
+        }
+        Ok(id)
+    }
+
+    fn chain(
+        &self,
+        model: &mut Model,
+        column: usize,
+        amplitude: f64,
+        damping: f64,
+    ) -> Result<Chain> {
+        let guide = &self.layout.guides[column];
+        let prefix = format!("{}_hair_chain_{}", self.name, column + 1);
+        let root = self.root(model, &prefix, guide)?;
+        let gain = amplitude * (0.40 / guide.period).powf(0.65);
+        let input = |source, gain: f64| ResponseInput {
+            source,
+            gain: gain as f32,
+        };
+        let pose = |param: &str, gain| {
+            let param = ParamId::new(param).map_err(ModelError::from)?;
+            Ok::<_, RigError>(input(ResponseSource::PoseParam { param }, gain))
+        };
+        let xy = vec![
+            input(root, 0.42 * gain),
+            pose("head_yaw", 0.034 * gain)?,
+            pose("head_roll", 0.017 * gain)?,
+        ];
+        let z = vec![
+            pose("head_pitch", -0.025 * amplitude)?,
+            pose("body_pitch", 0.11 * amplitude)?,
+            pose("hair_root_z", 0.25 * amplitude)?,
+        ];
+        let mut inputs = [xy, z];
+        let mut parents = [self.group.clone(), self.group.clone()];
+        let points = &self.world[&self.group];
+        let shares = self.layout.shares(points).column(column);
+        let tangent = tangent(&mesh(model, &self.group)?.verts, points);
+        let mut links = Vec::new();
+        for link in 0..guide.links {
+            let shape = shape(points, guide, &self.layout, link, self.face_width);
+            let bend: Vec<f64> = shares
+                .iter()
+                .zip(&shape.bend)
+                .map(|(s, dx)| s * dx)
+                .collect();
+            if bend.iter().all(|dx| dx.abs() < 0.002) {
+                continue;
+            }
+            let period = guide.period * (1.0 + 0.38 * link as f64 / (guide.links - 1) as f64);
+            let name = format!("{prefix}_link_{}", link + 1);
+            let outputs = [
+                ParamId::new(&name).map_err(ModelError::from)?,
+                ParamId::new(format!("{name}_z")).map_err(ModelError::from)?,
+            ];
+            let depth = shares.iter().zip(&shape.depth);
+            let offsets = [
+                bend.iter().map(|dx| *dx * tangent.x_axis).collect(),
+                depth.map(|(s, depth)| tangent * (*s * *depth)).collect(),
+            ];
+            for axis in 0..2 {
+                let response = MotionResponse {
+                    inputs: std::mem::take(&mut inputs[axis]),
+                    period_s: ([1.0, 1.12][axis] * period) as f32,
+                    damping_ratio: (guide.damping * damping) as f32,
+                    output_param: Some(outputs[axis].clone()),
+                };
+                let offsets: &Vec<DVec2> = &offsets[axis];
+                parents[axis] =
+                    self.axis(model, &parents[axis], &outputs[axis], response, offsets)?;
+                inputs[axis] = vec![input(ResponseSource::Parent, 0.98)];
+            }
+            let [xy, z] = outputs;
+            links.push(Link {
+                xy,
+                z,
+                hinge: dvec2(guide.x_at(shape.hinge), shape.hinge),
+            });
+        }
+        Ok(Chain {
+            column,
+            guide: guide.clone(),
+            section: Section::of(guide, &self.face, self.name == "front"),
+            links,
+        })
+    }
+}
+
+fn deform(param: &ParamId, node: &NodeId) -> BindingKey {
+    BindingKey::new(param.clone(), node.clone(), BindingTarget::Deform)
+}
+
+fn flat(offsets: impl Iterator<Item = DVec2>) -> Vec<f32> {
+    offsets.flat_map(|v| v.as_vec2().to_array()).collect()
+}
+
+fn lift(binding: &ModelBinding) -> Option<(&'static str, &NodeId)> {
+    let BindingParams::One(param) = binding.params() else {
+        return None;
+    };
+    let layer = param.as_str().strip_suffix("_hair_lift")?;
+    let name = ["front", "back"].into_iter().find(|name| *name == layer)?;
+    Some((name, binding.node()))
+}
+
+pub fn install(model: &mut Model, amplitude: f64, damping: f64) -> Result<Vec<Hair>> {
+    let mut groups: Vec<(&'static str, NodeId)> = Vec::new();
+    for (name, group) in model.bindings().filter_map(lift) {
+        match groups.iter_mut().find(|(other, _)| *other == name) {
+            Some((_, found)) => *found = group.clone(),
+            None => groups.push((name, group.clone())),
+        }
+    }
+    let face = NodeId::new("face").map_err(ModelError::from)?;
+    if model.node(&face).is_none() {
+        return Ok(Vec::new());
+    }
+    let old = hair_responses(model);
+    let mut installed = Vec::new();
+    for (name, group) in groups {
+        let Some(mut hair) = Hair::painted(model, name, &group, &face)? else {
+            continue;
+        };
+        for (id, output, _) in &old {
+            let output = output.as_str();
+            let obsolete = output.starts_with(name) && !output.ends_with("_lift");
+            if obsolete && model.node(id).is_some() {
+                model.delete_node(id)?;
+            }
+        }
+        for column in 0..hair.layout.guides.len() {
+            let chain = hair.chain(model, column, amplitude, damping)?;
+            if !chain.links.is_empty() {
+                hair.chains.push(chain);
+            }
+        }
+        installed.push(hair);
+    }
+    installed.retain(|hair| !hair.chains.is_empty());
+    Ok(installed)
+}
+
+#[must_use]
+pub fn upper_response(length_in_faces: f64, along: f64) -> f64 {
+    let long_lock = smoothstep((length_in_faces - 1.10) / (1.55 - 1.10));
+    let upper = 1.0 - smoothstep((along - 0.50) / (0.75 - 0.50));
+    1.0 - 0.30 * long_lock * upper
+}
+
+fn reweight<T>(
+    model: &Model,
+    changes: &BTreeMap<&ParamId, T>,
+    weight: impl Fn(&T, f64) -> f64,
+) -> Result<Option<Model>> {
+    let change = |binding: &ModelBinding| match binding.params() {
+        BindingParams::One(param) => changes.contains_key(param),
+        BindingParams::Two(..) => false,
+    };
+    let bindings: Vec<&ModelBinding> = model.bindings().filter(|b| change(b)).collect();
+    if bindings.is_empty() {
+        return Ok(None);
+    }
+    let world = geometry(model, &[], bindings.iter().map(|binding| binding.node()))?;
+    let mut out = model.clone();
+    for binding in bindings {
+        let (points, change) = (&world[binding.node()], &changes[binding.params().x()]);
+        motion_fit::scale_deform_binding(&mut out, binding, |i| weight(change, points[i].y))?;
+    }
+    Ok(Some(out))
+}
+
+pub fn attenuate_upper(model: &Model, hair: &[Hair]) -> Result<Option<Model>> {
+    let mut changes = BTreeMap::new();
+    for hair in hair {
+        for chain in &hair.chains {
+            let length = chain.guide.length / hair.face_width;
+            if upper_response(length, 0.0) < 1.0 {
+                let params = chain.links.iter().flat_map(|link| [&link.xy, &link.z]);
+                changes.extend(params.map(|param| (param, (length, &chain.guide))));
+            }
+        }
+    }
+    reweight(model, &changes, |(length, guide), y| {
+        let (top, end) = (guide.top().y, guide.tip().y);
+        upper_response(*length, (top - y) / (top - end).max(1.0))
+    })
+}
+
+pub fn tune_sections(model: &Model, hair: &[Hair]) -> Result<Model> {
+    let mut out = model.clone();
+    for hair in hair {
+        let group = &hair.group;
+        let links = hair.chains.iter().flat_map(|chain| &chain.links);
+        let links: BTreeSet<&ParamId> = links.flat_map(|link| [&link.xy, &link.z]).collect();
+        let lifts = |binding: &ModelBinding| lift(binding) == Some((hair.name, group));
+        let driven = |binding: &&ModelBinding| match binding.params() {
+            BindingParams::One(param) => links.contains(param) || lifts(binding),
+            BindingParams::Two(..) => false,
+        };
+        let bindings = model.bindings().filter(driven);
+        let weights = |node: &NodeId| {
+            let points = &hair.world[node];
+            let shares = hair.layout.shares(points);
+            hair_regions::section_weights(&hair.chains, points, &shares, hair.face_width)
+        };
+        let tris = mesh(model, group)?.tris;
+        if !hair_regions::coarse_fringe(&tris, &hair.world[group], &hair.chains) {
+            let weights = weights(group);
+            for binding in bindings {
+                motion_fit::scale_deform_binding(&mut out, binding, |i| weights[i])?;
+            }
+            continue;
+        }
+        let mut parts = Vec::new();
+        for part in &hair.parts {
+            let tangent = tangent(&mesh(model, part)?.verts, &hair.world[part]);
+            parts.push((part, weights(part), tangent));
+        }
+        for binding in bindings {
+            let param = binding.params().x();
+            let range = model.param(param);
+            let range = range.ok_or_else(|| RigError::Rig(format!("unknown param {param}")))?;
+            let pose = |value: f32| geometry(model, &[(param, value.into())], &hair.parts);
+            let poses = [pose(range.min)?, pose(range.max)?];
+            for (part, weights, tangent) in &parts {
+                let rest = &hair.world[*part];
+                let [low, high] = [&poses[0], &poses[1]].map(|posed| {
+                    let moved = posed[*part].iter().zip(rest).zip(weights);
+                    let change = |((posed, rest), weight): ((&DVec2, &DVec2), &f64)| {
+                        *tangent * (*posed - *rest) * (weight - 1.0)
+                    };
+                    moved.map(change).collect::<Vec<_>>()
+                });
+                let offsets = low.iter().chain(&high);
+                if offsets.map(|v| v.abs().max_element()).fold(0.0, f64::max) < 0.0001 {
+                    continue;
+                }
+                let key = deform(param, part);
+                out.add_binding_with_positions(&key, vec![vec![0.0, 0.5, 1.0]])?;
+                let none = vec![DVec2::ZERO; rest.len()];
+                for (x, offsets) in [low, none, high].into_iter().enumerate() {
+                    let offsets = flat(offsets.into_iter());
+                    out.set_deform_vertices(&key, [x as u32, 0], offsets)?;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn move_fringe_hinges(model: &Model, hair: &[Hair]) -> Result<Option<Model>> {
+    let mut changes = BTreeMap::new();
+    for chain in hair.iter().flat_map(|hair| &hair.chains) {
+        if chain.section != Section::Fringe || chain.links.len() < 2 {
+            continue;
+        }
+        let hinges: Vec<DVec2> = chain.links.iter().map(|link| link.hinge).collect();
+        let moved = hair_regions::fringe_hinge_positions(&chain.guide, &hinges);
+        for (link, new) in chain.links[1..].iter().zip(moved) {
+            let shift = (link.hinge.y, new.y, chain.guide.tip().y);
+            changes.extend([(&link.xy, shift), (&link.z, shift)]);
+        }
+    }
+    reweight(model, &changes, |&(old, new, tip), y| {
+        hair_regions::shifted_hinge_weight(y, old, new, tip)
+    })
+}
+
+pub fn fit(model: &mut Model, amplitude: f64, damping: f64) -> Result<Option<FoldRows>> {
+    let parts = hair_parts(model);
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    let verify = |model: &mut Model| {
+        let folds = motion_fit::all_folds(model, &parts)?;
+        motion_fit::fit_envelope(model, folds, true)
+    };
+    let mut candidate = model.clone();
+    let reference = motion_fit::calibration_amplitude(amplitude);
+    motion_fit::scale_responses(&mut candidate, reference, damping)?;
+    let hair = install(&mut candidate, reference, damping)?;
+    if hair.is_empty() {
+        return Ok(None);
+    }
+    let mut folds = verify(&mut candidate)?;
+    if motion_fit::any_squeezed(&folds) {
+        tracing::warn!("using the original hair rig after the painted strand fit failed");
+        return Ok(None);
+    }
+    if let Some(mut upper) = attenuate_upper(&candidate, &hair)? {
+        let trial = verify(&mut upper)?;
+        if motion_fit::any_squeezed(&trial) {
+            tracing::warn!("keeping the strand weights after the upper shaft compressed");
+        } else {
+            (candidate, folds) = (upper, trial);
+        }
+    }
+    if amplitude != reference {
+        motion_fit::scale_fitted(&mut candidate, amplitude / reference)?;
+        folds = verify(&mut candidate)?;
+        if motion_fit::any_squeezed(&folds) {
+            return Ok(None);
+        }
+    }
+    let mut sections = tune_sections(&candidate, &hair)?;
+    if let Some(fringe) = move_fringe_hinges(&sections, &hair)? {
+        let trial = motion_fit::all_folds(&fringe, &parts)?;
+        if !motion_fit::any_squeezed(&trial) {
+            *model = fringe;
+            return Ok(Some(trial));
+        }
+        tracing::warn!("keeping the fringe hinges after a mesh compressed");
+    }
+    let trial = verify(&mut sections)?;
+    if !motion_fit::any_squeezed(&trial) {
+        *model = sections;
+        return Ok(Some(trial));
+    }
+    tracing::warn!("keeping the hair weights after a section compressed");
+    *model = candidate;
+    Ok(Some(folds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rig::fixture::{add_part, hair, node};
+    use crate::rigmeasure::hair_trace;
+
+    #[test]
+    fn strands_bend_most_at_their_tips() {
+        assert_eq!(weights(400.0, 400.0, 0.0, 100.0), (0.0, 0.0));
+        let (upper, distal) = weights(0.0, 400.0, 0.0, 100.0);
+        assert!((upper - 0.63 * 30.0).abs() < 1e-9);
+        assert!((distal - 0.63 * 46.0).abs() < 1e-9);
+        assert_eq!(upper_response(1.0, 0.0), 1.0);
+        assert!((upper_response(2.0, 0.2) - 0.7).abs() < 1e-12);
+        assert_eq!(upper_response(2.0, 0.9), 1.0);
+    }
+
+    #[test]
+    fn painted_chains_replace_the_old_strands() {
+        let mut model = hair(0.1, 0.02).unwrap();
+        let installed = install(&mut model, 5.0, 1.0).unwrap();
+        assert_eq!(installed.len(), 1);
+        assert!(
+            model
+                .node(&node("motion/front_hair_strand").unwrap())
+                .is_none()
+        );
+        assert!(
+            model
+                .node(&node("motion/front_hair_lift").unwrap())
+                .is_some()
+        );
+        let chains = &installed[0].chains;
+        assert_eq!(chains.len(), 5);
+        let links: Vec<&Link> = chains.iter().flat_map(|chain| &chain.links).collect();
+        assert_eq!(hair_responses(&model).len(), 1 + 2 * links.len());
+        let outputs = [links[0].xy.clone(), links[0].z.clone()];
+        let trace = hair_trace(&model, &outputs).unwrap();
+        assert!(
+            trace
+                .iter()
+                .all(|values| values.iter().any(|v| v.abs() > 1e-3))
+        );
+        assert!(tune_sections(&model, &installed).is_ok());
+    }
+
+    #[test]
+    fn fitted_hair_stays_open() {
+        let mut model = hair(0.1, 0.02).unwrap();
+        let folds = fit(&mut model, 2.5, 1.0).unwrap().unwrap();
+        assert!(!motion_fit::any_squeezed(&folds));
+        assert!(hair_responses(&model).len() > 2);
+    }
+
+    #[test]
+    fn hair_without_a_face_or_paint_is_left_alone() {
+        let before = hair(0.1, 0.02).unwrap();
+        let untouched = |mut model: Model| {
+            let bytes = model.to_clm_bytes().unwrap();
+            assert!(fit(&mut model, 2.5, 1.0).unwrap().is_none());
+            assert_eq!(model.to_clm_bytes().unwrap(), bytes);
+        };
+        let mut model = before.clone();
+        model.delete_node(&node("face").unwrap()).unwrap();
+        untouched(model);
+        let mut model = before;
+        model.delete_node(&node("fringe").unwrap()).unwrap();
+        let area = Rect::new(-60.0, 0.0, 60.0, 100.0);
+        let group = node("mg-hair").unwrap();
+        add_part(&mut model, "hair-shadow", &group, area).unwrap();
+        untouched(model);
+    }
+}

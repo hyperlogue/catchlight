@@ -15,6 +15,8 @@ pub enum RigError {
     Load(#[from] catchlight_core::LoadError),
     #[error("model: {0}")]
     Model(#[from] catchlight_core::ModelError),
+    #[error("model: {0}")]
+    Geometry(#[from] catchlight_core::geometry::GeometryError),
     #[error("i/o: {0}")]
     Io(#[from] std::io::Error),
 }

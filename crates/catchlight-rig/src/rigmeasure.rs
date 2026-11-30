@@ -1,0 +1,491 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::PI;
+
+use catchlight_core::formats::clm::ClmIndices;
+use catchlight_core::geometry::{EvaluatedGeometry, EvaluatedMesh};
+use catchlight_core::{
+    Model, ModelBinding, ModelNodeKind, MotionResponse, NodeId, ParamId, Pose, Puppet,
+};
+use glam::{DVec2, Vec2};
+
+use crate::error::{Result, RigError};
+use crate::grid::Grid;
+use crate::ops::math::smoothstep;
+use crate::ops::pil;
+use crate::rig::parts::PartMesh;
+
+const HAIR_SQUEEZE: f64 = 0.2;
+
+pub type Geometry = BTreeMap<NodeId, Vec<DVec2>>;
+
+fn finite(mesh: &EvaluatedMesh<'_>) -> Result<Vec<DVec2>> {
+    let world: Vec<DVec2> = mesh
+        .vertices()
+        .map(|vertex| vertex.world.truncate().as_dvec2())
+        .collect();
+    if world.iter().all(|p| p.is_finite()) {
+        Ok(world)
+    } else {
+        Err(RigError::Rig(format!("{} moves out of range", mesh.node())))
+    }
+}
+
+pub fn geometry<'a>(
+    model: &Model,
+    pose: &[(&ParamId, f64)],
+    nodes: impl IntoIterator<Item = &'a NodeId>,
+) -> Result<Geometry> {
+    let mut puppet = Puppet::new(model);
+    puppet.set_motion_responses_enabled(false);
+    for &(param, value) in pose {
+        puppet.set_param_value(param, value as f32);
+    }
+    puppet.tick(model, 0.0);
+    let evaluated = EvaluatedGeometry::new(model, &puppet)?;
+    let mut out = Geometry::new();
+    for node in nodes {
+        let world = finite(&evaluated.mesh(node)?)?;
+        if world.is_empty() {
+            return Err(RigError::Rig(format!("{node} has no mesh")));
+        }
+        out.insert(node.clone(), world);
+    }
+    Ok(out)
+}
+
+pub fn mesh(model: &Model, node: &NodeId) -> Result<PartMesh> {
+    let mesh = model.node_mesh(node);
+    let mesh = mesh.ok_or_else(|| RigError::Rig(format!("{node} has no mesh")))?;
+    let points = |flat: &[f32]| {
+        let pairs = flat.as_chunks::<2>().0.iter();
+        pairs.map(|&pair| Vec2::from(pair).as_dvec2()).collect()
+    };
+    let indices: Vec<usize> = match &mesh.indices {
+        ClmIndices::U16(indices) => indices.iter().copied().map(usize::from).collect(),
+        ClmIndices::U32(indices) => indices.iter().map(|&i| i as usize).collect(),
+    };
+    Ok(PartMesh {
+        verts: points(&mesh.verts),
+        uvs: points(&mesh.uvs),
+        tris: indices.as_chunks().0.to_vec(),
+    })
+}
+
+pub fn textured(model: &Model, part: &NodeId) -> Result<(PartMesh, Grid<u8>)> {
+    let albedo = match model.node(part).map(|node| &node.kind) {
+        Some(ModelNodeKind::Part(part)) => part.albedo(),
+        _ => None,
+    };
+    let texture = albedo.and_then(|albedo| model.texture(albedo));
+    let mesh = mesh(model, part)?;
+    match texture {
+        Some(texture) if mesh.uvs.len() == mesh.verts.len() => {
+            Ok((mesh, pil::decode_rgba(&texture.data)?.alpha()))
+        }
+        _ => Err(RigError::Rig(format!("{part} has no texture"))),
+    }
+}
+
+const HAIR_BURSTS: [(&str, f64, f64, f64, f64); 4] = [
+    ("head_yaw", 0.2, 1.5, 2.0, 30.0),
+    ("head_roll", 2.4, 1.6, 2.0, 30.0),
+    ("head_pitch", 4.8, 1.3, 2.0, 30.0),
+    ("hair_root_z", 3.8, 1.3, 2.0, 1.0),
+];
+const HAIR_BURST_SECONDS: f64 = 6.8;
+const HAIR_BURST_HZ: f64 = 48.0;
+const HAIR_BURST_EVERY: usize = 2;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Clip {
+    pub length: usize,
+    pub lanes: Vec<(ParamId, Vec<f32>)>,
+}
+
+fn find<'a>(model: &'a Model, param: &str) -> Option<&'a ParamId> {
+    model.param_ids().iter().find(|id| id.as_str() == param)
+}
+
+fn rounded(value: f64, unit: f64) -> f32 {
+    ((value * unit).round_ties_even() / unit) as f32
+}
+
+fn clip<'a>(
+    model: &Model,
+    length: usize,
+    lanes: impl IntoIterator<Item = (&'a str, Vec<f32>)>,
+) -> Clip {
+    let lane = |(param, keys)| Some((find(model, param)?.clone(), keys));
+    Clip {
+        length,
+        lanes: lanes.into_iter().filter_map(lane).collect(),
+    }
+}
+
+#[must_use]
+pub fn hair_burst(model: &Model) -> Clip {
+    let length = (HAIR_BURST_SECONDS * HAIR_BURST_HZ).round_ties_even() as usize + 1;
+    let lanes = HAIR_BURSTS.map(|(param, start, seconds, swings, limit)| {
+        let key = |frame| {
+            let u = (frame as f64 / HAIR_BURST_HZ - start) / seconds;
+            let value = if 0.0 < u && u < 1.0 {
+                1.171 * (2.0 * PI * swings * u).sin() * (PI * u).sin().powi(2)
+            } else {
+                0.0
+            };
+            rounded(limit * value.clamp(-1.0, 1.0), 1e3)
+        };
+        (param, (0..length).map(key).collect())
+    });
+    clip(model, length, lanes)
+}
+
+const RELEASE_PARAMS: [&str; 4] = ["head_yaw", "head_pitch", "head_roll", "body_pitch"];
+const RELEASE_POSES: [(f64, [f64; 4]); 16] = [
+    (0.0, [0.0, 0.0, 0.0, 0.0]),
+    (0.12, [0.0, 0.0, 0.0, 0.0]),
+    (0.44, [11.0, 3.0, 3.0, 0.0]),
+    (0.70, [11.0, 3.0, 3.0, 0.0]),
+    (1.02, [-10.0, -3.0, -3.0, 0.0]),
+    (1.28, [-6.0, 8.0, -1.0, 0.6]),
+    (1.59, [4.0, -4.0, 2.0, -0.3]),
+    (1.94, [0.0, 0.0, 0.0, 0.0]),
+    (2.25, [0.0, 0.0, 0.0, 0.0]),
+    (2.53, [28.0, 3.0, 13.0, 0.4]),
+    (2.78, [28.0, 3.0, 13.0, 0.4]),
+    (3.10, [-28.0, -8.0, -15.0, -1.0]),
+    (3.38, [-15.0, 21.0, -3.0, 2.0]),
+    (3.63, [12.0, -16.0, 7.0, -1.7]),
+    (3.92, [0.0, 0.0, 0.0, 0.0]),
+    (12.0, [0.0, 0.0, 0.0, 0.0]),
+];
+
+fn eased(keys: &[(f64, f64)], length: usize, segment: impl Fn(f64) -> usize) -> Vec<f32> {
+    let key = |frame| {
+        let t = frame as f64 / HAIR_BURST_HZ;
+        let at = segment(t).saturating_sub(1).min(keys.len() - 2);
+        let ((start, a), (end, b)) = (keys[at], keys[at + 1]);
+        let u = (t - start) / (end - start);
+        rounded(a + smoothstep(u) * (b - a), 1e5)
+    };
+    (0..length).map(key).collect()
+}
+
+#[must_use]
+pub fn hair_release(model: &Model) -> Clip {
+    let length = 12 * HAIR_BURST_HZ as usize + 1;
+    let lanes = RELEASE_PARAMS.into_iter().enumerate().map(|(axis, param)| {
+        let keys = RELEASE_POSES.map(|(at, pose)| (at, pose[axis]));
+        let before = |t: f64| keys.partition_point(|key| key.0 < t);
+        (param, eased(&keys, length, before))
+    });
+    clip(model, length, lanes)
+}
+
+const HAIR_SWING: [(&str, &[(f64, f64)]); 3] = [
+    (
+        "head_yaw",
+        &[
+            (0.5, 0.0),
+            (0.75, 22.0),
+            (0.9, 22.0),
+            (1.25, -22.0),
+            (1.8, -22.0),
+            (2.1, 0.0),
+        ],
+    ),
+    ("head_pitch", &[(2.7, 0.0), (2.9, -14.0), (3.1, 0.0)]),
+    (
+        "head_roll",
+        &[(3.6, 0.0), (3.9, 12.0), (4.3, 12.0), (4.6, 0.0)],
+    ),
+];
+const HAIR_SWING_SECONDS: f64 = 5.6;
+
+#[must_use]
+pub fn hair_swing(model: &Model) -> Clip {
+    let length = (HAIR_SWING_SECONDS * HAIR_BURST_HZ).round_ties_even() as usize + 1;
+    let lanes = HAIR_SWING.iter().filter_map(|&(param, swing)| {
+        let range = model.param(find(model, param)?)?;
+        let (low, high) = (0.9 * f64::from(range.min), 0.9 * f64::from(range.max));
+        let ends = [(0.0, 0.0), (HAIR_SWING_SECONDS, 0.0)];
+        let mut keys = vec![ends[0]];
+        keys.extend_from_slice(swing);
+        keys.push(ends[1]);
+        for key in &mut keys {
+            key.1 = key.1.max(low).min(high);
+        }
+        let reached = |t: f64| keys.partition_point(|key| key.0 <= t);
+        Some((param, eased(&keys, length, reached)))
+    });
+    clip(model, length, lanes)
+}
+
+fn sample(keys: &[f32], frame: f32) -> f32 {
+    let last = keys.len() - 1;
+    if frame <= 0.0 {
+        return keys[0];
+    }
+    if frame >= last as f32 {
+        return keys[last];
+    }
+    let next = frame.ceil();
+    let (a, b) = (keys[next as usize - 1], keys[next as usize]);
+    a + (b - a) * (frame - (next - 1.0))
+}
+
+pub fn play(
+    model: &Model,
+    clip: &Clip,
+    mut observe: impl FnMut(usize, &Puppet) -> Result<()>,
+) -> Result<()> {
+    let step = (1.0 / HAIR_BURST_HZ) as f32;
+    let mut puppet = Puppet::new(model);
+    puppet.apply_pose(&Pose::new());
+    for (param, keys) in &clip.lanes {
+        puppet.set_param_value(param, keys[0]);
+    }
+    puppet.tick(model, 0.0);
+    let mut time = 0.0_f32;
+    for index in 0..clip.length {
+        if index > 0 {
+            time += step;
+            let frame = (time / step).min((clip.length - 1) as f32);
+            for (param, keys) in &clip.lanes {
+                if !puppet.is_driven(param) {
+                    puppet.set_param_value(param, sample(keys, frame));
+                }
+            }
+            puppet.tick(model, step);
+        }
+        observe(index, &puppet)?;
+    }
+    Ok(())
+}
+
+pub fn hair_trace(model: &Model, params: &[ParamId]) -> Result<Vec<Vec<f64>>> {
+    let mut trace = vec![Vec::new(); params.len()];
+    play(model, &hair_swing(model), |_, puppet| {
+        for (param, values) in params.iter().zip(&mut trace) {
+            let default = model.param(param).map(|param| param.default);
+            let value = puppet.param_value(param).or(default);
+            let value = value.filter(|value| value.is_finite());
+            let value = value.ok_or_else(|| RigError::Rig(format!("{param} has no value")))?;
+            values.push(f64::from(value));
+        }
+        Ok(())
+    })?;
+    Ok(trace)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Folds {
+    pub flipped: usize,
+    pub squeezed: usize,
+    pub frames_flipped: usize,
+}
+
+pub type FoldRows = BTreeMap<NodeId, Folds>;
+
+fn areas(mesh: &EvaluatedMesh<'_>) -> Result<Vec<f64>> {
+    let world = finite(mesh)?;
+    let area = |(_, triangle): (usize, [u32; 3])| {
+        let [a, b, c] = triangle.map(|i| world[i as usize]);
+        (b - a).perp_dot(c - a)
+    };
+    Ok(mesh.triangles().map(area).collect())
+}
+
+pub fn hair_folds(model: &Model, parts: &BTreeSet<NodeId>, release: bool) -> Result<FoldRows> {
+    let mut rest = Puppet::new(model);
+    rest.set_motion_responses_enabled(false);
+    rest.tick(model, 0.0);
+    let rest = EvaluatedGeometry::new(model, &rest)?;
+    let base: Vec<Vec<f64>> = parts
+        .iter()
+        .map(|part| areas(&rest.mesh(part)?))
+        .collect::<Result<_>>()?;
+    let mut rows = vec![Folds::default(); parts.len()];
+    let clip = if release {
+        hair_release(model)
+    } else {
+        hair_burst(model)
+    };
+    play(model, &clip, |index, puppet| {
+        if !index.is_multiple_of(HAIR_BURST_EVERY) {
+            return Ok(());
+        }
+        let geometry = EvaluatedGeometry::new(model, puppet)?;
+        for ((part, base), row) in parts.iter().zip(&base).zip(&mut rows) {
+            let (mut flipped, mut squeezed) = (0, 0);
+            for (posed, base) in areas(&geometry.mesh(part)?)?.into_iter().zip(base) {
+                if base.abs() > 1e-6 {
+                    let ratio = posed / base;
+                    flipped += usize::from(ratio <= 0.0);
+                    squeezed += usize::from(ratio < HAIR_SQUEEZE);
+                }
+            }
+            row.flipped = row.flipped.max(flipped);
+            row.squeezed = row.squeezed.max(squeezed);
+            row.frames_flipped += usize::from(flipped > 0);
+        }
+        Ok(())
+    })?;
+    Ok(parts.iter().cloned().zip(rows).collect())
+}
+
+pub fn hair_responses(model: &Model) -> Vec<(NodeId, ParamId, MotionResponse)> {
+    let response = |id: NodeId| match &model.node(&id)?.kind {
+        ModelNodeKind::MotionResponse(response) => {
+            let output = response.output_param.clone()?;
+            let hair = ["front_hair_", "back_hair_"];
+            let hair = hair.iter().any(|name| output.as_str().starts_with(name));
+            hair.then(|| (id, output, response.clone()))
+        }
+        _ => None,
+    };
+    let nodes = model.nodes_in_order().into_iter();
+    nodes.filter_map(response).collect()
+}
+
+#[must_use]
+pub fn hair_parts(model: &Model) -> BTreeSet<NodeId> {
+    let responses = hair_responses(model);
+    let outputs: BTreeSet<&ParamId> = responses.iter().map(|(_, output, _)| output).collect();
+    let driven = |binding: &&ModelBinding| binding.params().iter().any(|p| outputs.contains(p));
+    let bound: BTreeSet<&NodeId> = model
+        .bindings()
+        .filter(driven)
+        .map(ModelBinding::node)
+        .collect();
+    let moved = |id: &&NodeId| {
+        let node = model.node(id);
+        let mut above = node.filter(|node| matches!(node.kind, ModelNodeKind::Part(_)));
+        while let Some(parent) = above.and_then(|node| node.parent()) {
+            if bound.contains(parent) {
+                return true;
+            }
+            above = model.node(parent);
+        }
+        false
+    };
+    model.node_ids().filter(moved).cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::dvec2;
+
+    use super::*;
+    use crate::rig::fixture::{bend, deform, hair, head, node, param};
+    use crate::rig::layers::Rect;
+
+    #[test]
+    fn clips_move_only_the_params_a_model_has() {
+        let mut model = head().unwrap();
+        let [burst, release] = [hair_burst(&model), hair_release(&model)];
+        assert_eq!((burst.length, burst.lanes.len()), (327, 4));
+        assert_eq!((release.length, release.lanes.len()), (577, 4));
+        let key = |clip: &Clip, lane: usize, frame: usize| clip.lanes[lane].1[frame];
+        assert_eq!([key(&burst, 0, 0), key(&burst, 0, 326)], [0.0; 2]);
+        assert_eq!([key(&release, 0, 30), key(&release, 1, 30)], [11.0, 3.0]);
+        model.delete_param(&param("hair_root_z").unwrap()).unwrap();
+        assert_eq!(hair_burst(&model).lanes.len(), 3);
+
+        let yaw = param("head_yaw").unwrap();
+        model.set_param_range(&yaw, -10.0, 10.0).unwrap();
+        let swing = hair_swing(&model);
+        assert_eq!((swing.length, swing.lanes.len()), (270, 3));
+        assert_eq!([key(&swing, 0, 40), key(&swing, 0, 70)], [9.0, -9.0]);
+    }
+
+    #[test]
+    fn keys_between_frames_are_mixed() {
+        let keys = [0.0, 2.0, 6.0];
+        let at = [-1.0, 0.5, 1.0, 1.5, 9.0].map(|frame| sample(&keys, frame));
+        assert_eq!(at, [0.0, 1.0, 2.0, 4.0, 6.0]);
+    }
+
+    #[test]
+    fn playing_a_clip_leaves_driven_params_to_their_responses() {
+        let model = hair(0.1, 0.02).unwrap();
+        let strand = param("front_hair_strand").unwrap();
+        let yaw = param("head_yaw").unwrap();
+        let clip = Clip {
+            length: 20,
+            lanes: vec![
+                (yaw.clone(), vec![20.0; 20]),
+                (strand.clone(), vec![0.75; 20]),
+            ],
+        };
+        let mut frames = Vec::new();
+        play(&model, &clip, |index, puppet| {
+            assert_eq!(index, frames.len());
+            assert_eq!(puppet.param_value(&yaw), Some(20.0));
+            frames.push(puppet.param_value(&strand).unwrap());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(frames.len(), 20);
+        assert!(frames.iter().all(|&value| value != 0.75));
+
+        let trace = hair_trace(&model, &[yaw, strand]).unwrap();
+        assert_eq!([trace[0].len(), trace[1].len()], [270; 2]);
+        assert!(trace[1].iter().any(|&value| value > 0.0));
+    }
+
+    #[test]
+    fn folds_are_counted_in_the_clip_that_makes_them() {
+        let mut model = head().unwrap();
+        let face = BTreeSet::from([node("face").unwrap()]);
+        let flat = [Folds::default()];
+        for release in [false, true] {
+            let rows = hair_folds(&model, &face, release).unwrap();
+            assert_eq!(rows.into_values().collect::<Vec<_>>(), flat);
+        }
+        let lean = deform("body_pitch", "face").unwrap();
+        bend(&mut model, &lean, &[0.0, 0.5, 1.0], |x, p| {
+            dvec2(-12.0 * (x as f64 - 1.0) * p.x, 0.0)
+        })
+        .unwrap();
+        let burst = hair_folds(&model, &face, false).unwrap();
+        assert_eq!(burst.into_values().collect::<Vec<_>>(), flat);
+        let release = hair_folds(&model, &face, true).unwrap();
+        let row = release.into_values().next().unwrap();
+        assert_eq!((row.flipped, row.squeezed), (72, 72));
+        assert!(row.frames_flipped > 0);
+    }
+
+    #[test]
+    fn hair_is_whatever_hangs_below_a_driven_mesh() {
+        let mut model = hair(0.1, 0.02).unwrap();
+        let outputs: Vec<String> = hair_responses(&model)
+            .into_iter()
+            .map(|(_, output, _)| output.to_string())
+            .collect();
+        assert_eq!(outputs, ["front_hair_lift", "front_hair_strand"]);
+        assert_eq!(
+            hair_parts(&model),
+            BTreeSet::from([node("fringe").unwrap()])
+        );
+        for output in outputs {
+            model
+                .delete_node(&node(&format!("motion/{output}")).unwrap())
+                .unwrap();
+        }
+        assert!(hair_parts(&model).is_empty());
+    }
+
+    #[test]
+    fn only_a_mesh_can_be_measured() {
+        let mut model = head().unwrap();
+        let [face, root] = [node("face").unwrap(), model.roots()[0].clone()];
+        let rest = geometry(&model, &[], [&face]).unwrap();
+        assert_eq!(Rect::of(&rest[&face]), Rect::new(-50.0, -60.0, 50.0, 60.0));
+        assert_eq!(textured(&model, &face).unwrap().1.shape(), (24, 24));
+        assert!(geometry(&model, &[], [&root]).is_err());
+        assert!(mesh(&model, &root).is_err());
+        model.set_part_albedo(&face, None).unwrap();
+        assert!(textured(&model, &face).is_err());
+    }
+}
