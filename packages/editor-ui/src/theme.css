@@ -1771,6 +1771,9 @@
   .catchlight [data-catchlight-dialog][data-wide] {
     width: min(720px, calc(100vw - 32px));
   }
+  .catchlight [data-catchlight-dialog]:has([data-catchlight-import]) {
+    scroll-padding-bottom: 76px;
+  }
   .catchlight [data-catchlight-dialog]::backdrop {
     background: #070a0eb3;
     backdrop-filter: blur(5px);
