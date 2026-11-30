@@ -128,7 +128,7 @@ impl GptEditor {
 }
 
 fn form(fields: &[(&str, &str)], png: &[u8]) -> (String, Vec<u8>) {
-    let mut boundary = "catchlight-rig".to_owned();
+    let mut boundary = "catchlight-auto-rig".to_owned();
     while png
         .windows(boundary.len())
         .any(|part| part == boundary.as_bytes())
@@ -294,7 +294,7 @@ mod tests {
             for header in [
                 &format!("authorization: bearer {}", KEY.to_lowercase()),
                 "accept: application/json",
-                "content-type: multipart/form-data; boundary=catchlight-rig",
+                "content-type: multipart/form-data; boundary=catchlight-auto-rig",
                 "openai-project: a-project",
             ] {
                 assert!(headers.lines().any(|line| line == header), "{header}");
@@ -303,7 +303,7 @@ mod tests {
 
             let field = |name: &str, value: &str| {
                 format!(
-                    "--catchlight-rig\r\nContent-Disposition: form-data; \
+                    "--catchlight-auto-rig\r\nContent-Disposition: form-data; \
                      name=\"{name}\"\r\n\r\n{value}\r\n"
                 )
             };
@@ -313,22 +313,27 @@ mod tests {
                 field("n", "1"),
                 field("quality", "high"),
                 field("size", "16x32"),
-                "--catchlight-rig\r\nContent-Disposition: form-data; name=\"image[]\"; \
+                "--catchlight-auto-rig\r\nContent-Disposition: form-data; name=\"image[]\"; \
                  filename=\"reference.png\"\r\nContent-Type: image/png\r\n\r\n"
                     .to_owned(),
             ]
             .concat();
             let png = body.strip_prefix(start.as_bytes()).unwrap();
-            let png = png.strip_suffix(b"\r\n--catchlight-rig--\r\n").unwrap();
+            let png = png
+                .strip_suffix(b"\r\n--catchlight-auto-rig--\r\n")
+                .unwrap();
             assert_eq!(png, pil::encode_rgb_png(&reference()).unwrap());
         }
     }
 
     #[test]
     fn the_boundary_is_never_part_of_the_content() {
-        let (kind, body) = form(&[("prompt", "catchlight-rig0")], b"catchlight-rig");
-        assert_eq!(kind, "multipart/form-data; boundary=catchlight-rig00");
-        assert!(body.ends_with(b"\r\n--catchlight-rig00--\r\n"));
+        let (kind, body) = form(
+            &[("prompt", "catchlight-auto-rig0")],
+            b"catchlight-auto-rig",
+        );
+        assert_eq!(kind, "multipart/form-data; boundary=catchlight-auto-rig00");
+        assert!(body.ends_with(b"\r\n--catchlight-auto-rig00--\r\n"));
     }
 
     #[test]

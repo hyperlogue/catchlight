@@ -1,10 +1,10 @@
 //! Rigging See-through layers, and drawing their expression art.
 
-use catchlight_core::Model;
-use catchlight_editor_protocol::*;
-use catchlight_rig::{
+use catchlight_auto_rig::{
     ArtRequest, Character, Drawing, Export, ExpressionArt, Options, RigError, SeeThrough,
 };
+use catchlight_core::Model;
+use catchlight_editor_protocol::*;
 
 use crate::lifecycle::{check_source_attachments, required_attachment};
 use crate::{Attachments, EditorError};
@@ -43,7 +43,7 @@ pub fn rig_see_through(
         clothing_shadows: options.clothing_shadows,
         tune_hair: options.tune_hair,
     });
-    catchlight_rig::build_model(&source, &art, options).map_err(|error| refused(&error))
+    catchlight_auto_rig::build_model(&source, &art, options).map_err(|error| refused(&error))
 }
 
 pub type ArtRequests = Vec<(ExpressionArtKind, Result<ArtRequest, EditorError>)>;

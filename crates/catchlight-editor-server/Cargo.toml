@@ -13,7 +13,7 @@ description = "Multi-session editor server for catchlight: a Model per session p
 catchlight-editor-core.workspace = true
 catchlight-editor-protocol.workspace = true
 catchlight-core.workspace = true
-catchlight-rig.workspace = true
+catchlight-auto-rig.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
@@ -27,7 +27,7 @@ tracing.workspace = true
 # The headless preview renderer is native-only; the wasm build keeps just the
 # model/session core (the browser GUI renders on its own device).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-catchlight-rig = { workspace = true, features = ["gpt"] }
+catchlight-auto-rig = { workspace = true, features = ["gpt"] }
 catchlight-wgpu.workspace = true
 glam.workspace = true
 wgpu.workspace = true

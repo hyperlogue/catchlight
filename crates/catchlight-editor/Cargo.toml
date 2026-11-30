@@ -29,7 +29,7 @@ path = "src/main.rs"
 catchlight-editor-server.workspace = true
 catchlight-editor-protocol.workspace = true
 catchlight-editor-cli.workspace = true
-catchlight-rig = { workspace = true, features = ["gpt"] }
+catchlight-auto-rig = { workspace = true, features = ["gpt"] }
 anyhow.workspace = true
 serde_json.workspace = true
 rpassword = "7.5.5"

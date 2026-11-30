@@ -1859,6 +1859,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "catchlight-auto-rig"
+version = "0.5.0"
+dependencies = [
+ "base64 0.22.1",
+ "catchlight-core",
+ "catchlight-extension-expressions",
+ "flate2",
+ "glam",
+ "image",
+ "serde",
+ "serde_json",
+ "spade",
+ "thiserror 2.0.18",
+ "tracing",
+ "ureq",
+]
+
+[[package]]
 name = "catchlight-bevy"
 version = "0.5.0"
 dependencies = [
@@ -1927,10 +1945,10 @@ name = "catchlight-editor"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "catchlight-auto-rig",
  "catchlight-editor-cli",
  "catchlight-editor-protocol",
  "catchlight-editor-server",
- "catchlight-rig",
  "ctrlc",
  "rpassword",
  "serde_json",
@@ -1977,13 +1995,13 @@ dependencies = [
 name = "catchlight-editor-server"
 version = "0.5.0"
 dependencies = [
+ "catchlight-auto-rig",
  "catchlight-core",
  "catchlight-editor-core",
  "catchlight-editor-protocol",
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
- "catchlight-rig",
  "catchlight-wgpu",
  "ciborium",
  "ctrlc",
@@ -2006,6 +2024,7 @@ dependencies = [
 name = "catchlight-editor-wasm"
 version = "0.5.0"
 dependencies = [
+ "catchlight-auto-rig",
  "catchlight-core",
  "catchlight-editor-core",
  "catchlight-editor-protocol",
@@ -2013,7 +2032,6 @@ dependencies = [
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
- "catchlight-rig",
  "catchlight-wgpu",
  "console_error_panic_hook",
  "glam",
@@ -2106,24 +2124,6 @@ version = "0.5.0"
 dependencies = [
  "catchlight-frame-share",
  "libc",
-]
-
-[[package]]
-name = "catchlight-rig"
-version = "0.5.0"
-dependencies = [
- "base64 0.22.1",
- "catchlight-core",
- "catchlight-extension-expressions",
- "flate2",
- "glam",
- "image",
- "serde",
- "serde_json",
- "spade",
- "thiserror 2.0.18",
- "tracing",
- "ureq",
 ]
 
 [[package]]

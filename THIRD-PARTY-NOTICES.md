@@ -24,7 +24,7 @@ MediaPipe face landmarker, models and method both, as listed under
 - `catchlight-core`'s `puppet/mod.rs` and `catchlight-extension-animations`'
   `player.rs` and `sample.rs` — tick order and keyframe timing derive from
   inochi2d's.
-- `catchlight-rig`'s `ops` — image and numeric operations written to give
+- `catchlight-auto-rig`'s `ops` — image and numeric operations written to give
   the results of OpenCV, SciPy, NumPy and Pillow, and informed by their
   implementations.
 - `catchlight-importer`'s `to_clm.rs` — the reader is pinned to

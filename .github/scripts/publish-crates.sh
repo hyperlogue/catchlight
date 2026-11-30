@@ -7,7 +7,7 @@ export CATCHLIGHT_EDITOR_REQUIRE_UI=1
 crates=(
   catchlight
   catchlight-core catchlight-extension-humanoid catchlight-extension-expressions catchlight-extension-animations catchlight-wgpu catchlight-bevy catchlight-cli
-  catchlight-rig
+  catchlight-auto-rig
   catchlight-editor-core catchlight-editor-protocol catchlight-editor-server catchlight-editor-cli
   catchlight-editor
 )

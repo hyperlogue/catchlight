@@ -2,8 +2,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
+use catchlight_auto_rig::{ArtRequest, Character, Drawing, ExpressionArt, Options, SeeThrough};
 use catchlight_editor_server::{FileStorage, ImageModel, Storage};
-use catchlight_rig::{ArtRequest, Character, Drawing, ExpressionArt, Options, SeeThrough};
 
 const USAGE: &str = "\
 usage: catchlight-editor rig <source> -o <model.clm> [options]

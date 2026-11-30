@@ -18,7 +18,7 @@ catchlight-core.workspace = true
 catchlight-editor-core.workspace = true
 catchlight-editor-server.workspace = true
 catchlight-editor-protocol.workspace = true
-catchlight-rig.workspace = true
+catchlight-auto-rig.workspace = true
 # Registered where a replica is built, so the tab checks them as the editor does.
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true

@@ -3,8 +3,8 @@
 use std::io;
 use std::path::PathBuf;
 
+use catchlight_auto_rig::image_edit::{DEFAULT_MODEL, GptEditor};
 use catchlight_editor_protocol::{ApiKeySource, ResponseBody};
-use catchlight_rig::image_edit::{DEFAULT_MODEL, GptEditor};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic;
@@ -139,7 +139,7 @@ impl ImageModel {
     }
 
     /// `model` in place of the saved one.
-    pub fn editor(&self, model: Option<&str>) -> Result<GptEditor, catchlight_rig::RigError> {
+    pub fn editor(&self, model: Option<&str>) -> Result<GptEditor, catchlight_auto_rig::RigError> {
         let saved = self.read()?;
         let model = model.map(str::to_owned).or(saved.image_model);
         let model = model.unwrap_or_else(|| DEFAULT_MODEL.to_owned());

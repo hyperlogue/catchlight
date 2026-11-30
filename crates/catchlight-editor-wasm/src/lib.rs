@@ -52,7 +52,7 @@ pub fn manifest_requirements_js(json: &str) -> Result<Vec<String>, JsValue> {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(js_name = seeThroughAttachments)]
 pub fn see_through_attachments_js(names: Vec<String>) -> Result<Vec<String>, JsValue> {
-    let found = catchlight_rig::see_through::attachments(&names)
+    let found = catchlight_auto_rig::see_through::attachments(&names)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
     Ok(found
         .into_iter()
@@ -282,7 +282,7 @@ impl CatchlightEditor {
     #[cfg(target_arch = "wasm32")]
     #[wasm_bindgen(js_name = defaultImageModel)]
     pub fn default_image_model(&self) -> String {
-        catchlight_rig::image_edit::DEFAULT_MODEL.to_owned()
+        catchlight_auto_rig::image_edit::DEFAULT_MODEL.to_owned()
     }
 
     /// Removes and returns what a command wrote under `key`. Taking, not

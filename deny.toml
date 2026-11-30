@@ -66,7 +66,7 @@ allow = [
     "OFL-1.1",
     "Ubuntu-font-1.0",
     # webpki-roots: the certificate roots `ort-sys`'s build script trusts
-    # while fetching ONNX Runtime, and catchlight-rig's optional `gpt` feature
+    # while fetching ONNX Runtime, and catchlight-auto-rig's optional `gpt` feature
     # trusts at run time. Data only.
     "CDLA-Permissive-2.0",
     # enum-iterator, via gpui-component
