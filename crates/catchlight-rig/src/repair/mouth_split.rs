@@ -15,6 +15,7 @@ const LINE_DARK: f32 = 4.0;
 const LINE_REACH: f64 = 0.03;
 const LINE_GAP: f64 = 0.2;
 const APERTURE_MIN_AREA: f64 = 0.05;
+const APERTURE_MIN_WIDTH: f64 = 1.0 / 3.0;
 const TEETH_SAT: f32 = 0.30;
 const LINE_GAP_L: f64 = 12.0;
 const LINE_GAP_PAD: usize = 2;
@@ -225,9 +226,12 @@ pub fn mouth_split(layers: &mut Layers) {
     if (aperture.count() as f64) < APERTURE_MIN_AREA * ink.count() as f64 {
         return;
     }
-    let Some(window) = aperture.bounds() else {
+    let (Some(window), Some(inked)) = (aperture.bounds(), ink.bounds()) else {
         return;
     };
+    if (window.w() as f64) < APERTURE_MIN_WIDTH * inked.w() as f64 {
+        return;
+    }
     if window.y0 == 0 || window.x0 == 0 || window.y1 == h || window.x1 == w {
         return;
     }
@@ -469,6 +473,20 @@ mod tests {
             ("mouth-upper", [2_727_999, 2_168_762, 1_989_973, 731_595]),
         ] {
             assert_sums(&layers, name, sums);
+        }
+    }
+
+    #[test]
+    fn a_piece_of_a_smile_line_is_not_an_open_mouth() {
+        for (rx, open) in [(30.0, true), (12.0, false)] {
+            let mouth = paint(60, 140, |y, x| {
+                let hole = oval((y, x), (30.0, 40.0), (12.0, rx));
+                let shown = oval((y, x), (30.0, 70.0), (28.0, 66.0));
+                (if hole { [90, 30, 35] } else { SKIN }, shown)
+            });
+            let mut layers = layers([("mouth", [10.0, 10.0, 140.0, 60.0], mouth)]);
+            super::mouth_split(&mut layers);
+            assert_eq!(layers.has("mouth-cavity"), open, "{rx}");
         }
     }
 }

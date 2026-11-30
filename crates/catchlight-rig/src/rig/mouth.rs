@@ -29,6 +29,7 @@ const PRESS_REACH: f64 = 0.11;
 const LOWER_SLOPE: f64 = 0.6;
 const LOWER_REACH: f64 = 0.3;
 pub const LIP_LIFT: f64 = 0.88;
+const RIM_STRETCH: f64 = 1.5;
 pub const RIM_ROOM: f64 = 0.4;
 const RIM_FADE: f64 = 0.1;
 
@@ -121,7 +122,13 @@ fn painted_rim(
             d.length() / d.x.abs().max(1e-9)
         };
         let (own, side) = [(p.y - top.y, 1.0), (bottom.y - p.y, -1.0)][lower];
-        let inward = own * secant(posed) / secant(rest);
+        let stretch = secant(posed) / secant(rest);
+        let inward = own
+            * if own < 0.0 {
+                stretch.min(RIM_STRETCH)
+            } else {
+                stretch
+            };
         let room = (posed[0][1].y - posed[0][0].y).max(0.0) * RIM_ROOM;
         let inside = room * (inward.max(0.0) / room.max(1e-9)).tanh();
         let end = smoothstep((across(p.x, hole).abs() - 0.75) / 0.25);
@@ -707,6 +714,21 @@ mod tests {
         assert_eq!(funnel_width(1.0, 0.0, 1.0), 1.0);
         assert!(funnel_width(1.0, 1.0, 1.0) < 0.7);
         assert!(funnel_width(1.0, 2.0, 1.0) < funnel_width(1.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn a_steep_outline_does_not_stretch_the_paint_around_it() {
+        let hole = hole();
+        let far = 2.0;
+        let x = hole.x0 + 0.01 * hole.span();
+        let (top, ..) = hole.edges(x);
+        let steep = |edges: &[DVec2]| {
+            let tall = |p: &DVec2| dvec2(p.x, p.y + 40.0 * (p.x - x));
+            edges.iter().map(tall).collect()
+        };
+        let moved = painted_rim(&[dvec2(x, top), dvec2(x, top - far)], &hole, 1.0, steep);
+        let reach = moved[0].y - moved[1].y;
+        assert!(reach > 0.0 && reach <= RIM_STRETCH * far + 1e-9, "{reach}");
     }
 
     #[test]

@@ -4,9 +4,9 @@ use glam::DVec2;
 
 use crate::grid::{Gray, Grid, Mask};
 use crate::layers::{Layers, Order, Part};
-use crate::ops::color::luma;
+use crate::ops::color::{delta_e, luma, srgb_to_lab};
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::math::{Graph, Polynomial, dijkstra, interp, linspace, median_f32};
+use crate::ops::math::{Graph, Polynomial, dijkstra, interp, linspace, median_f32, median_rgb};
 use crate::ops::morph::{cross, dilate, disk, erode, propagate};
 use crate::ops::sample::distance;
 use crate::paint::nc_fill;
@@ -15,6 +15,7 @@ const LASH_INK_LUMA: f32 = 0.45;
 const LASH_PIECE_MIN: f64 = 4.0;
 const LASH_SKIRT: f64 = 2.0;
 const LID_FILL_SIGMA: f64 = 0.08;
+const LID_SKIN: f32 = 24.0;
 
 #[must_use]
 pub fn stroke_ownership(alpha: &Gray, upper: &Mask, stroke: &Mask) -> Mask {
@@ -154,7 +155,15 @@ fn socket_divider(socket: &Part, centre: DVec2, tilt: f64, lash: &Part) -> Grid<
     })
 }
 
-fn split(layers: &mut Layers, side: &str, tilt: f64) {
+fn skin(layers: &Layers) -> Option<[f32; 3]> {
+    let face = &layers.get("face")?.image;
+    let solid = face.map(|pixel| pixel[3] > 250);
+    let found = face.rgb().select(&solid);
+    let lab: Vec<_> = found.into_iter().map(srgb_to_lab).collect();
+    (!lab.is_empty()).then(|| median_rgb(&lab))
+}
+
+fn split(layers: &mut Layers, side: &str, tilt: f64, skin: Option<[f32; 3]>) {
     let name = format!("eyelash-{side}");
     let (Some(lash), Some(socket)) = (layers.get(&name), socket(layers, side)) else {
         return;
@@ -178,7 +187,15 @@ fn split(layers: &mut Layers, side: &str, tilt: f64) {
     let light = rgb.map(|&pixel| luma(pixel) / 255.0);
     let ink = body.zip(&light, |&body, &light| body && light < LASH_INK_LUMA);
     let clean = body.and_not(&dilate(&ink, &disk(1.0), 1));
-    let stroke = if area(&erode(&clean, &disk(1.0), 1)) >= LASH_PIECE_MIN {
+    let like_skin = skin.is_none_or(|skin| {
+        let off: Vec<f32> = rgb
+            .select(&clean)
+            .into_iter()
+            .map(|pixel| delta_e(srgb_to_lab(pixel), skin))
+            .collect();
+        median_f32(&off) < LID_SKIN
+    });
+    let stroke = if like_skin && area(&erode(&clean, &disk(1.0), 1)) >= LASH_PIECE_MIN {
         let skirt = dilate(&ink, &disk(LASH_SKIRT), 1);
         let limit = median_f32(&light.select(&clean));
         seen.and(&skirt)
@@ -238,7 +255,42 @@ fn split(layers: &mut Layers, side: &str, tilt: f64) {
 
 pub fn eyelash_split(layers: &mut Layers) {
     let tilt = socket_tilt(layers);
+    let skin = skin(layers);
     for side in ["r", "l"] {
-        split(layers, side, tilt);
+        split(layers, side, tilt, skin);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::repair::drawn::{DARK, SKIN, layers, oval, paint};
+
+    #[test]
+    fn only_skin_coloured_paint_becomes_a_lid() {
+        let lash = |fill| {
+            paint(40, 60, |y, x| {
+                let ink = (12..16).contains(&y);
+                (
+                    if ink { DARK } else { fill },
+                    y < 16 && (5..55).contains(&x),
+                )
+            })
+        };
+        for (fill, lid) in [(SKIN, true), ([216, 110, 90], false)] {
+            let white = paint(40, 60, |y, x| {
+                ([245, 245, 245], oval((y, x), (20.0, 30.0), (10.0, 25.0)))
+            });
+            let mut layers = layers([
+                (
+                    "face",
+                    [0.0, 0.0, 100.0, 100.0],
+                    paint(100, 100, |_, _| (SKIN, true)),
+                ),
+                ("eyewhite-l", [20.0, 20.0, 60.0, 40.0], white),
+                ("eyelash-l", [20.0, 20.0, 60.0, 40.0], lash(fill)),
+            ]);
+            super::eyelash_split(&mut layers);
+            assert_eq!(layers.has("eyelid-top-l"), lid, "{fill:?}");
+        }
     }
 }

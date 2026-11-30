@@ -332,7 +332,30 @@ fn parts(width: usize, raw: Vec<Raw>) -> Result<Vec<Part>> {
     if parts.iter().all(|part| part.name != "face") {
         return Err(source("the V3 export needs a visible face layer"));
     }
+    raise_front_hair(&mut parts);
     Ok(parts)
+}
+
+/// See-through sometimes measures the fringe as farther away than the face.
+fn raise_front_hair(parts: &mut [Part]) {
+    let at = |name: &str| parts.iter().position(|part| part.name == name);
+    let (Some(hair), Some(face)) = (at("front hair"), at("face")) else {
+        return;
+    };
+    let Some(top) = parts.iter().rposition(|part| on_face(&part.name)) else {
+        return;
+    };
+    if hair < face {
+        parts[hair..=top].rotate_left(1);
+    }
+}
+
+fn on_face(tag: &str) -> bool {
+    let base = tag.strip_suffix("-l").or_else(|| tag.strip_suffix("-r"));
+    matches!(
+        base.unwrap_or(tag),
+        "face" | "irides" | "eyebrow" | "eyewhite" | "eyelash" | "nose" | "mouth"
+    )
 }
 
 fn part(name: String, left: i32, top: i32, pixels: &Rgba8, window: Window) -> Part {
@@ -466,6 +489,29 @@ mod tests {
             |names: &[&str]| attachments(&names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>());
         assert!(pick(&["face.png"]).is_err());
         assert!(pick(&["a.psd", "b.psd"]).is_err());
+    }
+
+    #[test]
+    fn front_hair_behind_the_face_is_raised_over_its_features() {
+        for (names, expected) in [
+            (
+                &["front hair", "face", "eyelash-l", "headwear"] as &[_],
+                &["face", "eyelash-l", "front hair", "headwear"] as &[_],
+            ),
+            (
+                &["face", "front hair", "mouth"],
+                &["face", "front hair", "mouth"],
+            ),
+            (&["back hair", "face"], &["back hair", "face"]),
+        ] {
+            let mut parts: Vec<Part> = names
+                .iter()
+                .map(|&name| Part::new(name, [0.0, 0.0, 1.0, 1.0], Rgba8::new(1, 1, [0; 4])))
+                .collect();
+            raise_front_hair(&mut parts);
+            let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
+            assert_eq!(names, expected);
+        }
     }
 
     #[test]

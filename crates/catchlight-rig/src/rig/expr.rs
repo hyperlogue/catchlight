@@ -275,12 +275,20 @@ pub fn mouth_hole(
         let (xs, ys, alpha) = grid(layer, roll, &bounds.pad(0.05, 0.0), step);
         (xs, ys, alpha.map(|&a| a >= 0.5))
     };
+    let columns = |mask: &Mask| {
+        let (h, w) = mask.shape();
+        (0..w).filter(|&x| (0..h).any(|y| mask[(y, x)])).count()
+    };
+    let cavity = cavity.map(solid);
+    let least = cavity.as_ref().map_or(0, |(_, _, mask)| columns(mask));
     let inside = ring.and_then(|ring| {
         let (xs, ys, ring) = solid(ring);
-        measured_hole(&xs, &ys, &morph::fill_holes(&ring).and_not(&ring), step)
+        let hole = morph::fill_holes(&ring).and_not(&ring);
+        // A pinhole in the lips is not the opening.
+        (2 * columns(&hole) >= least).then(|| measured_hole(&xs, &ys, &hole, step))?
     });
     inside.or_else(|| {
-        let (xs, ys, cavity) = solid(cavity?);
+        let (xs, ys, cavity) = cavity?;
         measured_hole(&xs, &ys, &cavity, step)
     })
 }
@@ -510,6 +518,11 @@ mod tests {
         assert!(mouth_hole(Some(&line), None, &LEVEL, &bounds).is_none());
         let cavity = mouth_hole(Some(&line), Some(&line), &LEVEL, &bounds).unwrap();
         assert!(cavity.span() > hole.span());
+        let pinhole = lips(|r| (0.12..1.0).contains(&r));
+        let alone = mouth_hole(Some(&pinhole), None, &LEVEL, &bounds).unwrap();
+        assert!(alone.span() < cavity.span() / 2.0);
+        let found = mouth_hole(Some(&pinhole), Some(&line), &LEVEL, &bounds).unwrap();
+        assert_eq!(found.span(), cavity.span());
     }
 
     #[test]
