@@ -23,6 +23,15 @@ again while one is up reuses that editor instead of starting a second. Stop an
 editor only if you started it, with Ctrl-C (SIGINT), which also removes its
 connection record.
 
+To start from a character drawing that
+[See-through](https://github.com/shitagaki-lab/see-through) split into layers,
+build a rigged model first. This needs no running editor; `rig --help` lists
+the mouth and closed-eye art it also takes:
+
+```sh
+catchlight-editor rig portrait.psd -o portrait.clm
+```
+
 ## 2. Pick the session
 
 ```sh

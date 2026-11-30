@@ -29,8 +29,10 @@ path = "src/main.rs"
 catchlight-editor-server.workspace = true
 catchlight-editor-protocol.workspace = true
 catchlight-editor-cli.workspace = true
+catchlight-rig = { workspace = true, features = ["gpt"] }
 anyhow.workspace = true
 serde_json.workspace = true
+shlex = "1.3"
 
 # A signal removes the connection file instead of leaving it stale, and the
 # exit code names the signal.

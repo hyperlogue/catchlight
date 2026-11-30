@@ -1930,8 +1930,10 @@ dependencies = [
  "catchlight-editor-cli",
  "catchlight-editor-protocol",
  "catchlight-editor-server",
+ "catchlight-rig",
  "ctrlc",
  "serde_json",
+ "shlex",
  "signal-hook",
 ]
 

@@ -7,6 +7,7 @@ drive the same session from the command line while you watch.
 ```sh
 cargo install catchlight-editor
 catchlight-editor character.clm        # start the editor and open a model
+catchlight-editor rig layers.psd -o character.clm   # rig See-through layers
 ```
 
 From another terminal, or from an agent:

@@ -3,6 +3,7 @@
 //! ```text
 //! catchlight-editor [serve] [--port <port>] [--root <dir>] [--keep <where>] [--no-open] [<model.clm>]
 //! catchlight-editor gc [--dry-run] [--unused-days <n>] [--keep <user|dir>]
+//! catchlight-editor rig <source> -o <model.clm> [options]
 //! catchlight-editor <command> ...
 //! ```
 //!
@@ -38,6 +39,7 @@ use catchlight_editor_server::{
     bind_http, user_kept_dir,
 };
 
+mod rig;
 mod ui {
     include!(concat!(env!("OUT_DIR"), "/ui.rs"));
 }
@@ -54,6 +56,7 @@ catchlight-editor: the Catchlight editor in your browser, drivable by local agen
 usage:
   catchlight-editor [serve] [--port <port>] [--root <dir>] [--keep <where>] [--no-open] [<model.clm>]
   catchlight-editor gc [--dry-run] [--unused-days <n>] [--keep <user|dir>]
+  catchlight-editor rig <source> -o <model.clm> [options]
   catchlight-editor <command> ...
 
 serve (the default) starts the editor on 127.0.0.1, opens it in the browser and
@@ -71,6 +74,9 @@ running, it opens that one instead.
 
 gc removes the threads and versions kept for models that no longer exist; see
 `catchlight-editor gc --help`.
+
+rig builds a rigged model from See-through's layers; see
+`catchlight-editor rig --help`.
 
 Every other command drives the running editor, e.g.
   catchlight-editor session list
@@ -121,6 +127,7 @@ fn main() -> Result<ExitCode> {
         Some("-V" | "--version") => println!("{NAME} {}", env!("CARGO_PKG_VERSION")),
         Some("guide") if args.len() == 2 => print!("{GUIDE}"),
         Some("gc") => gc_command(&args[2..])?,
+        Some("rig") => rig::command(&args[2..])?,
         Some("serve") => return serve(parse_serve(&args[2..])?),
         None => return serve(parse_serve(&[])?),
         Some(first) if is_serve_argument(first) => return serve(parse_serve(&args[1..])?),
@@ -664,7 +671,8 @@ mod tests {
                     continue;
                 }
                 assert!(
-                    commands.contains(&word) || matches!(word.as_str(), "guide" | "help" | "gc"),
+                    commands.contains(&word)
+                        || matches!(word.as_str(), "guide" | "help" | "gc" | "rig"),
                     "the guide names `{NAME} {word}`, which is no command"
                 );
                 checked += 1;
