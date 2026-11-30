@@ -7,7 +7,7 @@ import type { FakeDoc } from "@catchlight/core/fakes";
 import { ControlsPanel, EditorProvider, groupControls } from "./index.js";
 import { enter, fakeReplica, fire, harness, mount, run } from "./test/harness.js";
 
-async function seeded(setup?: (doc: FakeDoc) => void) {
+async function seeded(setup?: (doc: FakeDoc) => void, selection?: { selected?: string; onSelectNode?: (node: string) => void }) {
   const { editor, wasm } = await harness();
   const session = await editor.newSession();
   const errors: unknown[] = [];
@@ -20,7 +20,7 @@ async function seeded(setup?: (doc: FakeDoc) => void) {
   }
   const view = await mount(
     <EditorProvider editor={editor}>
-      <ControlsPanel session={session} onError={(e) => errors.push(e)} />
+      <ControlsPanel session={session} onError={(e) => errors.push(e)} {...selection} />
     </EditorProvider>,
   );
   return { session, wasm, view, errors };
@@ -237,6 +237,154 @@ describe("the controls panel", () => {
     expect(view.container.querySelector("[data-catchlight-extension-unread]")?.textContent).toContain("cannot read");
     expect(view.container.querySelector("[data-catchlight-control-card]")).toBeNull();
     expect(view.container.querySelector("select, input")).toBeNull();
+    await view.unmount();
+  });
+});
+
+describe("zones", () => {
+  function row(container: HTMLElement, name: string): HTMLElement {
+    const found = container.querySelector<HTMLElement>(`[data-catchlight-body-mark][data-zone="${name}"]`);
+    if (!found) throw new Error(`no row for ${name}`);
+    return found;
+  }
+
+  function button(row: HTMLElement, text: string): HTMLButtonElement {
+    return [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!;
+  }
+
+  function face(doc: FakeDoc) {
+    doc.root.children.push(
+      { id: "root/group-face", name: "Face", kind: "group", z_order: 0, enabled: true, children: [] },
+      { id: "root/group-hair", name: "Hair", kind: "group", z_order: 0, enabled: true, children: [] },
+    );
+  }
+
+  test("lists the standard zones unmarked, the full body as every part", async () => {
+    const { view } = await seeded();
+    const rows = [...view.container.querySelectorAll("[data-catchlight-zones] [data-catchlight-body-mark]")];
+    expect(rows.map((r) => r.querySelector("[data-catchlight-body-mark-name]")?.textContent)).toEqual([
+      "Head",
+      "Full body",
+    ]);
+    expect(row(view.container, "head").textContent).toContain("Not marked");
+    expect(row(view.container, "full_body").textContent).toContain("Every part");
+    expect(view.container.querySelector("[data-catchlight-zones] [data-catchlight-hint]")?.textContent).toContain(
+      "An unmarked full body is every part",
+    );
+    expect(button(row(view.container, "head"), "Use selection").disabled).toBe(true);
+    expect(row(view.container, "head").querySelector<HTMLButtonElement>("[aria-label='Clear Head']")!.disabled).toBe(true);
+    await view.unmount();
+  });
+
+  test("Use selection marks the selected node, Add extends, and clearing unmarks", async () => {
+    const { session, wasm, view } = await seeded(face, { selected: "root/group-face" });
+    await run(() => button(row(view.container, "head"), "Use selection").click());
+    expect(wasm.requests.at(-1)).toEqual({
+      id: expect.any(Number),
+      session: session.id,
+      cmd: "humanoid_mark_zone",
+      zone: "head",
+      nodes: ["root/group-face"],
+    });
+    const head = row(view.container, "head");
+    expect(head.hasAttribute("data-marked")).toBe(true);
+    expect([...head.querySelectorAll("[data-catchlight-body-mark-node]")].map((n) => n.textContent)).toEqual(["Face"]);
+    expect(button(head, "Add").disabled).toBe(true);
+
+    await run(() => row(view.container, "head").querySelector<HTMLButtonElement>("[aria-label='Clear Head']")!.click());
+    expect(wasm.requests.at(-1)).toMatchObject({ cmd: "humanoid_unmark_zone", zone: "head" });
+    expect(row(view.container, "head").hasAttribute("data-marked")).toBe(false);
+    await view.unmount();
+  });
+
+  test("Add puts the selected node after the marked ones, and a marked node selects", async () => {
+    const chosen: string[] = [];
+    const { wasm, view } = await seeded(
+      (doc) => {
+        face(doc);
+        doc.zones = [{ zone: "full_body", nodes: ["root/group-face"] }];
+      },
+      { selected: "root/group-hair", onSelectNode: (node) => chosen.push(node) },
+    );
+    await run(() => button(row(view.container, "full_body"), "Add").click());
+    expect(wasm.requests.at(-1)).toMatchObject({
+      cmd: "humanoid_mark_zone",
+      zone: "full_body",
+      nodes: ["root/group-face", "root/group-hair"],
+    });
+    const names = row(view.container, "full_body").querySelectorAll<HTMLButtonElement>("[data-catchlight-body-mark-node]");
+    expect([...names].map((n) => n.textContent)).toEqual(["Face", "Hair"]);
+    expect(names[1]!.hasAttribute("data-selected")).toBe(true);
+    await run(() => names[0]!.click());
+    expect(chosen).toEqual(["root/group-face"]);
+    await view.unmount();
+  });
+});
+
+describe("landmarks", () => {
+  function row(container: HTMLElement, name: string): HTMLElement {
+    const found = container.querySelector<HTMLElement>(`[data-catchlight-body-mark][data-landmark="${name}"]`);
+    if (!found) throw new Error(`no row for ${name}`);
+    return found;
+  }
+
+  function torso(doc: FakeDoc) {
+    doc.root.children.push(
+      { id: "root/part-torso", name: "Torso", kind: "part", z_order: 0, enabled: true, children: [] },
+      { id: "root/group-arms", name: "Arms", kind: "group", z_order: 0, enabled: true, children: [] },
+    );
+    doc.vertices["root/part-torso"] = 8;
+  }
+
+  const set = (r: HTMLElement) => r.querySelector<HTMLButtonElement>("[aria-label^='Set ']")!;
+  const index = (r: HTMLElement) => r.querySelector<HTMLInputElement>("[data-catchlight-landmark-vertex-input]")!;
+
+  test("lists chest and waist unmarked, and needs a selected part to set one", async () => {
+    const { view } = await seeded(torso, { selected: "root/group-arms" });
+    const rows = [...view.container.querySelectorAll("[data-catchlight-landmarks] [data-catchlight-body-mark]")];
+    expect(rows.map((r) => r.querySelector("[data-catchlight-body-mark-name]")?.textContent)).toEqual([
+      "Chest",
+      "Waist",
+    ]);
+    const chest = row(view.container, "chest");
+    expect(chest.textContent).toContain("Not marked");
+    expect(index(chest).disabled).toBe(true);
+    expect(set(chest).disabled).toBe(true);
+    expect(chest.querySelector<HTMLButtonElement>("[aria-label='Clear Chest']")!.disabled).toBe(true);
+    await view.unmount();
+  });
+
+  test("Set pins the landmark to the typed vertex of the selected part, and clearing unmarks", async () => {
+    const { session, wasm, view } = await seeded(torso, { selected: "root/part-torso" });
+    await enter(index(row(view.container, "chest")), "8");
+    expect(set(row(view.container, "chest")).disabled).toBe(true);
+    await enter(index(row(view.container, "chest")), "5");
+    await run(() => set(row(view.container, "chest")).click());
+    expect(wasm.requests.at(-1)).toEqual({
+      id: expect.any(Number),
+      session: session.id,
+      cmd: "humanoid_mark_landmark",
+      landmark: "chest",
+      part: "root/part-torso",
+      vertex: 5,
+    });
+    const chest = row(view.container, "chest");
+    expect(chest.hasAttribute("data-marked")).toBe(true);
+    expect(chest.querySelector("[data-catchlight-body-mark-node]")?.textContent).toBe("Torso");
+    expect(chest.querySelector("[data-catchlight-landmark-vertex]")?.textContent).toBe("vertex 5");
+
+    await run(() => chest.querySelector<HTMLButtonElement>("[aria-label='Clear Chest']")!.click());
+    expect(wasm.requests.at(-1)).toMatchObject({ cmd: "humanoid_unmark_landmark", landmark: "chest" });
+    expect(row(view.container, "chest").hasAttribute("data-marked")).toBe(false);
+    await view.unmount();
+  });
+
+  test("a landmark whose slot is gone says so", async () => {
+    const { view } = await seeded((doc) => {
+      torso(doc);
+      doc.landmarks = [{ landmark: "waist", slot: null }];
+    });
+    expect(row(view.container, "waist").textContent).toContain("Slot removed");
     await view.unmount();
   });
 });

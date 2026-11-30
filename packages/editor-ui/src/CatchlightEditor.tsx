@@ -1489,7 +1489,13 @@ function Workspace({
                 ) : editing.mode === "record" ? (
                   <RecordingKeys />
                 ) : dock === "controls" ? (
-                  <ControlsPanel key={session.id} session={session} onError={onError} />
+                  <ControlsPanel
+                    key={session.id}
+                    session={session}
+                    onError={onError}
+                    selected={node}
+                    onSelectNode={select}
+                  />
                 ) : dock === "expressions" ? (
                   <ExpressionsPanel key={session.id} session={session} onError={onError} />
                 ) : dock === "animations" ? (

@@ -1,5 +1,13 @@
-import type { ControlMappingInfo, ParamInfo, Session } from "@catchlight/core";
-import { useState } from "react";
+import type {
+  ControlMappingInfo,
+  LandmarkInfo,
+  NodeId,
+  ParamInfo,
+  Session,
+  TreeNode,
+  ZoneInfo,
+} from "@catchlight/core";
+import { useMemo, useState } from "react";
 
 import type { ErrorHandler } from "./authoring.js";
 import { EmptyState, IconButton, NumberField, round } from "./controls.js";
@@ -15,7 +23,7 @@ import {
   useLiveInputs,
   warningsOn,
 } from "./official.js";
-import { useParams } from "./replica.js";
+import { useNodeInfo, useParams, useTree } from "./replica.js";
 
 /** Headings in order, each with the name prefixes it collects. */
 export const CONTROL_GROUPS: readonly (readonly [string, readonly string[]])[] = [
@@ -67,9 +75,21 @@ export function groupControls(
 
 /**
  * The humanoid controls: map each onto a param and try it live. A live value is
- * per tab and authors nothing; mapping is an edit.
+ * per tab and authors nothing; mapping is an edit. Below them, the zones and
+ * landmarks a camera frames: each marked from `selected`, the node selected in
+ * the editor.
  */
-export function ControlsPanel({ session, onError }: { session: Session; onError: ErrorHandler }) {
+export function ControlsPanel({
+  session,
+  onError,
+  selected,
+  onSelectNode,
+}: {
+  session: Session;
+  onError: ErrorHandler;
+  selected?: NodeId | undefined;
+  onSelectNode?: (node: NodeId) => void;
+}) {
   const read = useHumanoid(session);
   const { warnings, params: warned } = useExtensionWarnings(session, HUMANOID);
   const params = useParams(session);
@@ -78,6 +98,8 @@ export function ControlsPanel({ session, onError }: { session: Session; onError:
   const [mappedOnly, setMappedOnly] = useState(false);
   // Names outside the standard the person chose to keep, sent as such from then on.
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set());
+  const tree = useTree(session);
+  const names = useMemo(() => nodeNames(tree), [tree]);
   if (read.unread !== undefined)
     return (
       <div data-catchlight-controls-panel="">
@@ -137,6 +159,29 @@ export function ControlsPanel({ session, onError }: { session: Session; onError:
           Pick a param for a control to map it, or show every control to see what is left.
         </EmptyState>
       )}
+      <ZoneMarks
+        standard={read.body.standard_zones}
+        zones={read.body.zones}
+        names={names}
+        selected={selected}
+        busy={command.busy}
+        onMark={(zone, nodes) => void command.run({ cmd: "humanoid_mark_zone", zone, nodes })}
+        onUnmark={(zone) => void command.run({ cmd: "humanoid_unmark_zone", zone })}
+        {...(onSelectNode ? { onSelectNode } : {})}
+      />
+      <LandmarkMarks
+        session={session}
+        standard={read.body.standard_landmarks}
+        landmarks={read.body.landmarks}
+        names={names}
+        selected={selected}
+        busy={command.busy}
+        onMark={(landmark, part, vertex) =>
+          void command.run({ cmd: "humanoid_mark_landmark", landmark, part, vertex })
+        }
+        onUnmark={(landmark) => void command.run({ cmd: "humanoid_unmark_landmark", landmark })}
+        {...(onSelectNode ? { onSelectNode } : {})}
+      />
       <NonstandardDialog
         asking={command.asking}
         onCancel={command.dismiss}
@@ -245,6 +290,282 @@ function ControlCard({
         </div>
       )}
     </div>
+  );
+}
+
+/** `full_body` reads as "Full body". */
+export function nameLabel(name: string): string {
+  const words = name.replaceAll("_", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function nodeNames(tree: TreeNode): Map<NodeId, string> {
+  const names = new Map<NodeId, string>();
+  const visit = (node: TreeNode) => {
+    names.set(node.id, node.name);
+    node.children.forEach(visit);
+  };
+  visit(tree);
+  return names;
+}
+
+/**
+ * The standard zones, then any other marked one, each with the nodes it is
+ * marked as. Use selection replaces it with the selected node; Add extends it.
+ */
+function ZoneMarks({
+  standard,
+  zones,
+  names,
+  selected,
+  busy,
+  onMark,
+  onUnmark,
+  onSelectNode,
+}: {
+  standard: readonly string[];
+  zones: readonly ZoneInfo[];
+  names: ReadonlyMap<NodeId, string>;
+  selected: NodeId | undefined;
+  busy: boolean;
+  onMark: (zone: string, nodes: NodeId[]) => void;
+  onUnmark: (zone: string) => void;
+  onSelectNode?: (node: NodeId) => void;
+}) {
+  const marked = new Map(zones.map((z) => [z.zone, z.nodes]));
+  const shown = [...standard, ...zones.map((z) => z.zone).filter((z) => !standard.includes(z))];
+  const pick = selected !== undefined && names.has(selected) ? selected : undefined;
+  return (
+    <section data-catchlight-zones="" aria-label="Zones" aria-busy={busy || undefined}>
+      <header>
+        <h3>Zones</h3>
+      </header>
+      <p data-catchlight-hint="">
+        A zone covers every part at or under its nodes, for a camera to frame. An unmarked full
+        body is every part.
+      </p>
+      {shown.map((name) => {
+        const nodes = marked.get(name);
+        const label = nameLabel(name);
+        return (
+          <div
+            key={name}
+            data-catchlight-body-mark=""
+            data-zone={name}
+            data-marked={nodes ? "" : undefined}
+            data-nonstandard={standard.includes(name) ? undefined : ""}
+          >
+            <span data-catchlight-body-mark-name="">{label}</span>
+            <span data-catchlight-body-mark-nodes="">
+              {nodes ? (
+                nodes.map((node) => (
+                  <NodeChip
+                    key={node}
+                    node={node}
+                    names={names}
+                    selected={selected}
+                    {...(onSelectNode ? { onSelectNode } : {})}
+                  />
+                ))
+              ) : (
+                <span data-catchlight-body-mark-unmarked="">
+                  {name === "full_body" ? "Every part" : "Not marked"}
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              aria-label={`Set ${label} to the selected node`}
+              title={pick ? `Mark ${label} as ${names.get(pick)}` : "Select a node to mark it"}
+              disabled={!pick || !standard.includes(name)}
+              onClick={() => pick && onMark(name, [pick])}
+            >
+              Use selection
+            </button>
+            <button
+              type="button"
+              aria-label={`Add the selected node to ${label}`}
+              disabled={!pick || !nodes || nodes.includes(pick) || !standard.includes(name)}
+              onClick={() => pick && nodes && onMark(name, [...nodes, pick])}
+            >
+              Add
+            </button>
+            <IconButton
+              icon="close"
+              label={`Clear ${label}`}
+              disabled={!nodes}
+              onClick={() => onUnmark(name)}
+            />
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+/**
+ * The standard landmarks, then any other marked one, each with the part and
+ * vertex it is pinned to. A landmark is set on the selected part at the
+ * vertex index typed beside it.
+ */
+function LandmarkMarks({
+  session,
+  standard,
+  landmarks,
+  names,
+  selected,
+  busy,
+  onMark,
+  onUnmark,
+  onSelectNode,
+}: {
+  session: Session;
+  standard: readonly string[];
+  landmarks: readonly LandmarkInfo[];
+  names: ReadonlyMap<NodeId, string>;
+  selected: NodeId | undefined;
+  busy: boolean;
+  onMark: (landmark: string, part: NodeId, vertex: number) => void;
+  onUnmark: (landmark: string) => void;
+  onSelectNode?: (node: NodeId) => void;
+}) {
+  const info = useNodeInfo(session, selected);
+  const part = info?.kind === "part" ? info : undefined;
+  const marked = new Map(landmarks.map((l) => [l.landmark, l]));
+  const shown = [...standard, ...landmarks.map((l) => l.landmark).filter((l) => !standard.includes(l))];
+  return (
+    <section data-catchlight-landmarks="" aria-label="Landmarks" aria-busy={busy || undefined}>
+      <header>
+        <h3>Landmarks</h3>
+      </header>
+      <p data-catchlight-hint="">
+        A landmark is a vertex of a part, so it moves with the art. Select a part and type the
+        vertex index to set one.
+      </p>
+      {shown.map((name) => (
+        <LandmarkRow
+          key={name}
+          name={name}
+          standard={standard.includes(name)}
+          mark={marked.get(name)}
+          names={names}
+          selected={selected}
+          part={part ? { id: part.id, vertices: part.vertex_count ?? 0 } : undefined}
+          onMark={(at, vertex) => onMark(name, at, vertex)}
+          onUnmark={() => onUnmark(name)}
+          {...(onSelectNode ? { onSelectNode } : {})}
+        />
+      ))}
+    </section>
+  );
+}
+
+function LandmarkRow({
+  name,
+  standard,
+  mark,
+  names,
+  selected,
+  part,
+  onMark,
+  onUnmark,
+  onSelectNode,
+}: {
+  name: string;
+  standard: boolean;
+  mark: LandmarkInfo | undefined;
+  names: ReadonlyMap<NodeId, string>;
+  selected: NodeId | undefined;
+  /** The selected node when it is a part. */
+  part: { id: NodeId; vertices: number } | undefined;
+  onMark: (part: NodeId, vertex: number) => void;
+  onUnmark: () => void;
+  onSelectNode?: (node: NodeId) => void;
+}) {
+  const label = nameLabel(name);
+  const slot = mark?.slot ?? undefined;
+  const [typed, setTyped] = useState("");
+  const vertex = typed.trim() === "" ? NaN : Number(typed);
+  const valid = !!part && Number.isInteger(vertex) && vertex >= 0 && vertex < part.vertices;
+  return (
+    <div
+      data-catchlight-body-mark=""
+      data-landmark={name}
+      data-marked={mark ? "" : undefined}
+      data-nonstandard={standard ? undefined : ""}
+    >
+      <span data-catchlight-body-mark-name="">{label}</span>
+      <span data-catchlight-body-mark-nodes="">
+        {slot ? (
+          <>
+            <NodeChip
+              node={slot.part}
+              names={names}
+              selected={selected}
+              {...(onSelectNode ? { onSelectNode } : {})}
+            />
+            <span data-catchlight-landmark-vertex="" title={slot.slot}>
+              {slot.vertex == null ? "slot empty" : `vertex ${slot.vertex}`}
+            </span>
+          </>
+        ) : (
+          <span data-catchlight-body-mark-unmarked="">{mark ? "Slot removed" : "Not marked"}</span>
+        )}
+      </span>
+      <input
+        type="number"
+        data-catchlight-landmark-vertex-input=""
+        aria-label={`${label} vertex index`}
+        placeholder="vertex"
+        min={0}
+        max={part ? Math.max(part.vertices - 1, 0) : undefined}
+        step={1}
+        value={typed}
+        disabled={!part || !standard}
+        onChange={(e) => setTyped(e.currentTarget.value)}
+      />
+      <button
+        type="button"
+        aria-label={`Set ${label} on the selected part`}
+        title={
+          !part
+            ? "Select a part to pin it to"
+            : valid
+              ? `Pin ${label} to vertex ${vertex} of ${names.get(part.id) ?? part.id}`
+              : `Type a vertex index from 0 to ${part.vertices - 1}`
+        }
+        disabled={!valid || !standard}
+        onClick={() => part && valid && onMark(part.id, vertex)}
+      >
+        Set
+      </button>
+      <IconButton icon="close" label={`Clear ${label}`} disabled={!mark} onClick={onUnmark} />
+    </div>
+  );
+}
+
+function NodeChip({
+  node,
+  names,
+  selected,
+  onSelectNode,
+}: {
+  node: NodeId;
+  names: ReadonlyMap<NodeId, string>;
+  selected: NodeId | undefined;
+  onSelectNode?: (node: NodeId) => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-catchlight-body-mark-node=""
+      data-selected={node === selected ? "" : undefined}
+      title={node}
+      disabled={!onSelectNode}
+      onClick={() => onSelectNode?.(node)}
+    >
+      {names.get(node) ?? node}
+    </button>
   );
 }
 

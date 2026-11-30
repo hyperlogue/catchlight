@@ -3802,6 +3802,96 @@
     min-height: 22px;
     padding: 2px 6px 2px 2px;
   }
+  .catchlight :is([data-catchlight-zones], [data-catchlight-landmarks]) {
+    margin-top: 10px;
+    padding: 0 10px;
+  }
+  .catchlight :is([data-catchlight-zones], [data-catchlight-landmarks]) > header > h3 {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--cl-text-dim);
+  }
+  .catchlight :is([data-catchlight-zones], [data-catchlight-landmarks]) > [data-catchlight-hint] {
+    margin: 4px 2px 6px;
+    font-size: 11px;
+  }
+  .catchlight [data-catchlight-body-mark] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    min-height: 30px;
+    padding: 0 4px 0 8px;
+    border-radius: 6px;
+  }
+  .catchlight [data-catchlight-body-mark]:hover {
+    background: #ffffff05;
+  }
+  .catchlight [data-catchlight-body-mark-name] {
+    flex: 0 0 76px;
+    font-size: 12px;
+  }
+  .catchlight [data-catchlight-body-mark]:not([data-marked]) [data-catchlight-body-mark-name] {
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-body-mark-nodes] {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-body-mark-node] {
+    max-width: 160px;
+    min-height: 22px;
+    padding: 1px 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    border-radius: 11px;
+  }
+  .catchlight [data-catchlight-body-mark-node][data-selected] {
+    background: var(--cl-accent-soft);
+    border-color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-body-mark-node]:disabled {
+    cursor: default;
+  }
+  .catchlight [data-catchlight-body-mark-unmarked] {
+    font-size: 11px;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-body-mark] > button:not([data-catchlight-icon-button]) {
+    flex: none;
+    font-size: 11px;
+    min-height: 24px;
+    padding: 2px 8px;
+  }
+  .catchlight [data-catchlight-body-mark] > [data-catchlight-icon-button] {
+    width: 22px;
+    height: 22px;
+    min-height: 22px;
+    flex: 0 0 22px;
+    background: transparent;
+  }
+  .catchlight [data-catchlight-body-mark] > [data-catchlight-icon-button] svg {
+    width: 12px;
+    height: 12px;
+  }
+  .catchlight [data-catchlight-landmark-vertex] {
+    align-self: center;
+    font-size: 11px;
+    color: var(--cl-text-dim);
+  }
+  .catchlight [data-catchlight-body-mark] > [data-catchlight-landmark-vertex-input] {
+    flex: 0 0 64px;
+    width: 64px;
+    min-height: 24px;
+    padding: 2px 6px;
+    font-size: 11px;
+  }
   .catchlight [data-catchlight-expression-groups] {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
