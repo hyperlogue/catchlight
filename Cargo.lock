@@ -1848,7 +1848,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "catchlight-bevy",
  "catchlight-core",
@@ -1860,7 +1860,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-bevy"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bevy",
  "bytemuck",
@@ -1877,7 +1877,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "catchlight-core",
@@ -1904,7 +1904,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-editor"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "catchlight-editor-cli",
@@ -1939,7 +1939,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-editor-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "catchlight-editor-protocol",
@@ -1952,7 +1952,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-editor-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "catchlight-core",
  "image",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-editor-protocol"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "catchlight-core",
  "serde",
@@ -1975,7 +1975,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-editor-server"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "catchlight-core",
  "catchlight-editor-core",
@@ -2004,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-editor-wasm"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "catchlight-core",
  "catchlight-editor-core",
@@ -2030,7 +2030,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-extension-animations"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "catchlight-core",
  "catchlight-extension-expressions",
@@ -2044,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-extension-expressions"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "catchlight-core",
  "catchlight-extension-humanoid",
@@ -2055,7 +2055,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-extension-humanoid"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "catchlight-core",
  "serde",
@@ -2065,7 +2065,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-frame-share"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ash",
  "catchlight-frame-share",
@@ -2081,7 +2081,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-importer"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2102,7 +2102,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-obs"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "catchlight-frame-share",
  "libc",
@@ -2110,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-rig"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "catchlight-core",
@@ -2128,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-stage"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-channel",
  "catchlight-core",
@@ -2152,7 +2152,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-tracking"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "catchlight-extension-humanoid",
  "glam",
@@ -2165,7 +2165,7 @@ dependencies = [
 
 [[package]]
 name = "catchlight-wgpu"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bytemuck",
  "catchlight-core",
@@ -10399,7 +10399,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "visual-tests"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "catchlight-core",
@@ -12079,7 +12079,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "catchlight-core",

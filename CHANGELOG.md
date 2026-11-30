@@ -1,5 +1,88 @@
 # Changelog
 
+## [0.5.0] - 2026-11-30
+
+This release turns See-through character layers into rigged models, adds live
+lip sync and lets authors mark what a camera should frame. Spine nodes are
+gone: `.clm` is now format 6, and format 5 files are migrated as they are
+read. It includes breaking changes for Rust, npm and editor protocol users
+(see Removed below).
+
+### New
+
+- **Auto-rigging.** Turn the layers
+  [See-through](https://github.com/shitagaki-lab/see-through) makes from a
+  character drawing into a rigged model that blinks, turns, leans and talks.
+  Use "Import from layers" in the editor, `catchlight-editor rig`, or the
+  new `catchlight-rig` crate. Mouth shapes and closed eyes can optionally be
+  drawn with an OpenAI image model, using your own API key. Complex
+  characters may have visible flaws.
+- **Live lip sync.** `startLipSync` in `@catchlight/core` moves a model's
+  mouth from a microphone, stream, or audio or video element, and can delay
+  an element's sound to match the mouth. In Rust, use `LipSync` in
+  `catchlight-extension-expressions`. Choose a small trained network (the
+  default) or rules based on vowel formants.
+- **Zones and landmarks.** Mark the head and full body as zones, and pin the
+  chest and waist as landmarks, so an app can frame a character in any
+  pose. Set them in the Controls panel or with `catchlight-editor humanoid`.
+  You can also define your own, such as `mystudio.tail`.
+- **`catchlight-cli migrate`.** Rewrites an older `.clm` file in the current
+  format. Reading format 5 removes each spine node, keeps its children in
+  place, drops its bindings and warns about what changed.
+- **Animation lead-outs.** `AnimationPlayer::release` ends a loop by playing
+  its lead-out once and holding the last frame.
+- **Bevy cameras.** Puppets now respect each camera's viewport and
+  `RenderLayers`.
+
+### Fixed
+
+- **Private local editor.** `catchlight-editor` opens the browser with a
+  launch code that works only once and expires after a minute. The editor
+  only reads and writes models in one directory, refuses paths that lead
+  outside it, and refuses a socket directory other users can write to.
+- **Editor panics.** If an edit panics, only its session closes, with a
+  clear error.
+- **Stricter input.** The editor refuses unknown request fields, manifest
+  keys and node kinds. The `.clm` reader refuses non-finite meshes and
+  colours, repeated sections, ids over 512 bytes and node trees deeper than
+  256 levels. A puppet ignores a param value that isn't finite.
+- **Safer mesh generation.** Dense requests are refused quickly instead of
+  running for minutes. A mesh holds at most 65,536 vertices per part, and
+  its spacing and margin are limited. The margin no longer stretches grid
+  meshes.
+- **Faster editing and playback.** Dragging mesh points, refitting meshes,
+  recording poses, deforming welded parts and playing animations all do
+  less work per step.
+- **Remembered sessions.** `catchlight-editor` commands no longer use a
+  session number remembered from a different editor.
+- **Launcher exit codes.** Stopping `catchlight-editor` with a signal now
+  returns that signal's exit code.
+
+### Removed
+
+- **Spine nodes.** The node kind, its editor panel and fitting commands, and
+  the React `SpinePanel` are gone. Use mesh groups driven by motion
+  responses instead. Older versions of Catchlight can't open format 6
+  files.
+- **`--store`.** It's now `--root` in `catchlight-editor` and
+  `catchlight-editor-server`. Without `--root`, models are limited to the
+  directory of the model you open, or the current directory.
+- **Open HTTP addresses by default.** `catchlight-editor-server` needs
+  `--allow-remote` to listen on an address other machines can reach.
+- **Old model loading API.** In `catchlight-core`, loading returns
+  `LoadError`, `ReadOptions` replaces the separate fragment and budget
+  readers, model errors hold typed ids, and `ModelNode` properties are
+  reached through `properties`. Custom extensions can't register keys that
+  start with `catchlight.`.
+- **Old GPU setup API.** In `catchlight-wgpu`, `GpuContext` replaces the
+  separate setup functions, `SurfaceContext::acquire` returns `Acquired`,
+  and a `RenderTarget` takes its size from its view. The mask path is set
+  with `StencilMode`; `CATCHLIGHT_DISABLE_STENCIL` has no effect.
+- **Old editor protocol and replica calls.** The protocol's Rust types have
+  changed. In the wasm replica, `needs()` replaces `texturesNeeded` and
+  `extensionsNeeded`, and `scratchTransform` takes optional fields.
+- **Rust before 1.98.** The crates now declare Rust 1.98 as their minimum.
+
 ## [0.4.0] - 2026-11-26
 
 This release fixes animation timing and makes the file reader, the importer
@@ -205,6 +288,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.5.0]: https://github.com/hyperlogue/catchlight/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/hyperlogue/catchlight/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/hyperlogue/catchlight/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/hyperlogue/catchlight/releases/tag/v0.2.2
