@@ -2,23 +2,29 @@
 
 pub mod clm;
 mod error;
+pub mod expressions;
+mod eyesheet;
 mod facepaint;
 pub mod figure;
 mod fringe;
 pub mod garmentshadow;
 pub mod grid;
+pub mod image_edit;
 mod lashsplit;
 pub mod layers;
 mod lidcrease;
+mod mouthsheet;
 pub mod ops;
 pub mod paint;
+mod pipeline;
 mod psd;
 mod repair;
 pub mod restholes;
 pub mod rig;
-mod see_through;
+pub mod see_through;
 pub mod tags;
 
 pub use error::{Result, RigError};
+pub use pipeline::{ExpressionArt, build_model};
 pub use repair::repair;
 pub use see_through::{Export, SeeThrough};

@@ -1,0 +1,564 @@
+use std::f64::consts::FRAC_PI_2;
+
+use glam::{DVec2, dvec2};
+
+use super::expr::{self, Hole};
+use super::expression_guides::{MouthGuide, MouthName, MouthShape};
+use super::frame::{Anchors, Roll};
+use super::layers::{Layer, Rect, SOLID, Stack};
+use crate::error::{Result, RigError};
+use crate::grid::{Grid, Rgba8};
+use crate::layers::Place;
+use crate::ops::math::{interp, linspace, lstsq, median, quantile, smoothstep};
+use crate::ops::mesh::KdTree;
+use crate::ops::sample::{self, Cubic};
+
+pub const CONTACT: &str = "mouth-contact-stroke";
+pub const TONGUE_FRONT: &str = "mouth-tongue-front";
+pub const DENSITY: f64 = 5.0;
+const OPEN_REACH: f64 = 0.33;
+const FAINT: f32 = 0.02;
+const MOST_TEXELS: f64 = 67_108_864.0;
+
+pub fn texels(roll: &Roll, bounds: &Rect, density: f64) -> Result<(Place, Grid<DVec2>)> {
+    let canvas = roll.box_to_canvas(bounds);
+    let extent = dvec2(canvas.w(), canvas.h());
+    let size = (extent * density).ceil();
+    let count = size.x * size.y;
+    if !size.cmpge(DVec2::ONE).all() || count.is_nan() || count > MOST_TEXELS {
+        let message = format!("cannot paint a feature {} by {} texels", size.x, size.y);
+        return Err(RigError::Rig(message));
+    }
+    let corner = dvec2(canvas.x0, canvas.y0);
+    let points = Grid::from_fn(size.y as usize, size.x as usize, |y, x| {
+        roll.to_aligned(corner + (dvec2(x as f64, y as f64) + 0.5) * extent / size)
+    });
+    Ok(([corner.x, corner.y, extent.x, extent.y], points))
+}
+
+fn bytes(paint: &Grid<[f64; 4]>) -> Rgba8 {
+    paint.map(|pixel| pixel.map(|v| (v.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8))
+}
+
+#[must_use]
+pub fn is_mouth(layer: &Layer) -> bool {
+    layer.tag == "mouth" || layer.tag.starts_with("mouth-")
+}
+
+fn painted(layer: &Layer) -> bool {
+    layer.alpha.data().iter().any(|&alpha| alpha > FAINT)
+}
+
+pub fn tongue_front(
+    stack: Stack,
+    roll: &Roll,
+    hole: &Hole,
+    bounds: Option<(f64, f64)>,
+) -> Result<Stack> {
+    let shown = |layer: &&Layer| layer.opacity > 0.0 && painted(layer);
+    let Some(source) = stack.get("mouth-tongue").filter(shown) else {
+        return Ok(stack);
+    };
+    let (span, centre) = (hole.span(), hole.centre());
+    let (top, bottom) = bounds.unwrap_or_else(|| {
+        let (top, bottom, _) = hole.edges(centre);
+        (top, bottom)
+    });
+    let (width, height) = (span * 0.62, (bottom - top) * 1.05);
+    let root = bottom - height / 2.0;
+    let frame = Rect::new(
+        centre - width * 0.53,
+        root - height * 0.03,
+        centre + width * 0.53,
+        root + height * 1.03,
+    );
+    let (place, points) = texels(roll, &frame, DENSITY)?;
+    let sampler = Sampler::new(source, true);
+    let bump = |u: f64, at: f64, width: f64| ((u - at) / width).powi(2);
+    let paint = points.map(|p| {
+        let u = (p.x - centre) / (width / 2.0);
+        let v = (p.y - root) / height;
+        let oval = 1.0 - u * u - bump(v, 0.42, 0.58);
+        let distance = (oval * (width / 2.0).min(height * 0.58) / 2.0).min(v * height);
+        let x = centre + u.clamp(-1.0, 1.0) * span * 0.25;
+        let (top, bottom, _) = hole.edges(x);
+        let y = top + (0.55 + 0.4 * v.clamp(0.0, 1.0)) * (bottom - top);
+        let [r, g, b, _] = sampler.at(roll.to_canvas(dvec2(x, y)));
+        let crease = 0.12
+            * (-bump(u, 0.0, 0.055)).exp()
+            * smoothstep(v / 0.15)
+            * (1.0 - smoothstep((v - 0.78) / 0.12));
+        let lit = (0.7 + 0.3 * smoothstep(v / 0.35)) * (1.0 - crease);
+        let shine = 0.18 * (-bump(u, -0.18, 0.22) - bump(v, 0.84, 0.055)).exp()
+            + 0.1 * (-bump(u, 0.2, 0.08) - bump(v, 0.82, 0.035)).exp();
+        let shone = |own: f64, light: f64| own * lit * (1.0 - shine) + light * shine;
+        let alpha = (0.5 + distance * DENSITY).clamp(0.0, 1.0) * smoothstep(v / 0.12);
+        [shone(r, 1.0), shone(g, 0.88), shone(b, 0.82), alpha]
+    });
+    let front = Layer {
+        opacity: source.opacity,
+        blend: source.blend,
+        ..Layer::new(TONGUE_FRONT, place, bytes(&paint))
+    };
+    let mut out = stack.layers;
+    out.retain(|layer| layer.tag != TONGUE_FRONT);
+    let position = |out: &[Layer], tag: &str| out.iter().position(|layer| layer.tag == tag);
+    let after = if let Some(upper) = position(&out, "mouth-upper")
+        && position(&out, "mouth-lower").is_some()
+    {
+        let upper = out.remove(upper);
+        let lower = position(&out, "mouth-lower");
+        out.insert(lower.map_or(0, |lower| lower + 1), upper);
+        lower
+    } else {
+        out.iter().rposition(|l| l.tag.starts_with("mouth"))
+    };
+    out.insert(after.map_or(0, |after| after + 1), front);
+    Ok(Stack::new(stack.world, out))
+}
+
+struct Sampler<'a> {
+    layer: &'a Layer,
+    planes: [Cubic; 4],
+}
+
+impl<'a> Sampler<'a> {
+    fn new(layer: &'a Layer, solid: bool) -> Self {
+        let mut image = layer.image.map(|p| p.map(|v| f64::from(v) / 255.0));
+        let clear = image.map(|pixel| pixel[3] <= 0.5);
+        if solid && clear.data().contains(&false) {
+            let (_, nearest) = sample::nearest(&clear);
+            image = nearest.map(|&at| image[at]);
+        }
+        let plane = |c: usize| {
+            let share = |p: &[f64; 4]| if c == 3 { p[3] } else { p[c] * p[3] };
+            Cubic::new(&image.map(share))
+        };
+        Self {
+            layer,
+            planes: [0, 1, 2, 3].map(plane),
+        }
+    }
+
+    fn at(&self, p: DVec2) -> [f64; 4] {
+        let at = self.layer.to_texel(p) - 0.5;
+        let [r, g, b, alpha] = self.planes.each_ref().map(|plane| plane.at(at.y, at.x));
+        let own = |v: f64| (v / alpha.max(1e-6)).clamp(0.0, 1.0);
+        [own(r), own(g), own(b), alpha.clamp(0.0, 1.0)]
+    }
+}
+
+fn ink(layer: &Layer) -> [f64; 3] {
+    let solid = layer.image.data().iter().filter(|pixel| pixel[3] > 128);
+    let colours: Vec<[f64; 3]> = solid
+        .map(|&[r, g, b, _]| [r, g, b].map(|v| f64::from(v) / 255.0))
+        .collect();
+    if colours.is_empty() {
+        return [109.0, 50.0, 43.0].map(|v| v / 255.0);
+    }
+    let light = |[r, g, b]: &[f64; 3]| (r + g + b) / 3.0;
+    let dark = quantile(&colours.iter().map(light).collect::<Vec<_>>(), 0.02);
+    let darkest: Vec<&[f64; 3]> = colours.iter().filter(|c| light(c) <= dark).collect();
+    [0, 1, 2].map(|c| median(&darkest.iter().map(|colour| colour[c]).collect::<Vec<_>>()))
+}
+
+fn highest(hole: &Hole) -> f64 {
+    hole.top().iter().copied().fold(f64::INFINITY, f64::min)
+}
+
+fn lowest(hole: &Hole) -> f64 {
+    let bottom = hole.bottom().iter().copied();
+    bottom.fold(f64::NEG_INFINITY, f64::max)
+}
+
+fn line(hole: &Hole, x: f64) -> f64 {
+    let [a, b] = hole.seam;
+    interp(x, &[hole.x0, hole.x1], &[a.y, b.y])
+}
+
+const fn middle(hole: &Hole) -> DVec2 {
+    dvec2(hole.centre(), f64::midpoint(hole.seam[0].y, hole.seam[1].y))
+}
+
+fn nose_y(anchors: &Anchors) -> f64 {
+    anchors.nose.map_or(anchors.eye_y, |nose| nose.y1)
+}
+
+fn scale_for_face(hole: &Hole, anchors: &Anchors, least: f64) -> f64 {
+    let eyes: Vec<f64> = anchors.eyes.values().map(|eye| eye.opening.w()).collect();
+    let face = anchors.face.w();
+    let target = if eyes.is_empty() {
+        0.18 * face
+    } else {
+        (0.7 * median(&eyes)).max(0.16 * face).min(0.22 * face)
+    };
+    let cy = middle(hole).y;
+    let above = 0.8 * (cy - nose_y(anchors)).max(0.0) / (cy - highest(hole)).max(1e-6);
+    let below = 0.8 * (anchors.chin_y - cy).max(0.0) / (lowest(hole) - cy).max(1e-6);
+    let most = (target / hole.span()).min(2.4).min(above).min(below);
+    most.max(1.2).max(least)
+}
+
+fn reach(anchors: &Anchors) -> f64 {
+    OPEN_REACH * (anchors.chin_y - nose_y(anchors)).max(0.0)
+}
+
+fn within_reach(hole: Hole, reach: f64) -> Hole {
+    if hole.height() <= reach {
+        return hole;
+    }
+    let k = reach / hole.height();
+    let flat = |edge: &[f64]| {
+        let points = hole.xs().iter().zip(edge);
+        let y = |(&x, y): (&f64, &f64)| line(&hole, x) + (y - line(&hole, x)) * k;
+        points.map(y).collect()
+    };
+    let (top, bottom) = (flat(hole.top()), flat(hole.bottom()));
+    Hole::new(hole.xs().to_vec(), top, bottom, hole.seam)
+}
+
+#[must_use]
+pub fn guides_within_reach(guide: &MouthGuide, hole: &Hole) -> MouthGuide {
+    let mut out = guide.clone();
+    let Some(reach) = hole.reach else {
+        return out;
+    };
+    for name in MouthName::ALL {
+        let shape = &mut out[name];
+        let gaps = shape.lower.iter().zip(&shape.upper).map(|(b, a)| b - a);
+        let k = reach / (hole.span() * gaps.fold(1e-9, f64::max));
+        if !name.is_closed() && k < 1.0 {
+            shape.width *= k;
+            for value in shape.upper.iter_mut().chain(&mut shape.lower) {
+                *value *= k;
+            }
+        }
+    }
+    out
+}
+
+fn contour(hole: &Hole, scale: f64) -> Hole {
+    let basis = |u: f64| {
+        let arch = (1.0 - u * u).max(0.0).sqrt();
+        [arch, arch * u, arch * u * u]
+    };
+    let mut rows = Vec::with_capacity(hole.xs().len());
+    let mut lips = Vec::with_capacity(hole.xs().len());
+    for ((&x, top), bottom) in hole.xs().iter().zip(hole.top()).zip(hole.bottom()) {
+        rows.push(basis((2.0 * x - hole.x0 - hole.x1) / hole.span()));
+        lips.push([line(hole, x) - top, bottom - line(hole, x)]);
+    }
+    let fit = lstsq(&rows, &lips);
+    let at = linspace(-1.0, 1.0, 4097);
+    let fitted = |&u: &f64| {
+        let row = basis(u);
+        [0, 1].map(|lip| row.iter().zip(&fit).map(|(b, f)| b * f[lip]).sum::<f64>())
+    };
+    let lips: Vec<[f64; 2]> = at.iter().map(fitted).collect();
+    let tallest = lips.iter().map(|[up, down]| up + down).fold(1e-6, f64::max);
+    let gain = hole.height() / tallest;
+    let cy = middle(hole).y;
+    let ends = hole.seam.map(|end| end.y);
+    let seam = |u: f64| cy + (interp(u, &[-1.0, 1.0], &ends) - cy) * scale;
+    let x = |u: &f64| hole.centre() + u * hole.span() * scale / 2.0;
+    let edge = |lip: usize, side: f64| {
+        let points = at.iter().zip(&lips);
+        let y = |(&u, lips): (&f64, &[f64; 2])| seam(u) + side * (lips[lip] * gain).max(0.0);
+        points.map(y).collect()
+    };
+    let (top, bottom) = (edge(0, -scale), edge(1, scale));
+    let ends = [-1.0, 1.0].map(|u| dvec2(x(&u), seam(u)));
+    Hole::new(at.iter().map(x).collect(), top, bottom, ends)
+}
+
+fn scaled(hole: &Hole, scale: f64) -> Hole {
+    let centre = middle(hole);
+    let grown = |values: &[f64], centre: f64| {
+        let values = values.iter().map(|v| centre + (v - centre) * scale);
+        values.collect()
+    };
+    Hole::new(
+        grown(hole.xs(), centre.x),
+        grown(hole.top(), centre.y),
+        grown(hole.bottom(), centre.y),
+        hole.seam.map(|end| centre + (end - centre) * scale),
+    )
+}
+
+pub fn prepare(
+    stack: &Stack,
+    anchors: &Anchors,
+    open_shape: Option<&MouthShape>,
+) -> Result<(Stack, Option<Hole>)> {
+    let roll = anchors.roll;
+    let (lips, cavity) = (stack.get("mouth"), stack.get("mouth-cavity"));
+    let found = anchors.mouth.and_then(|bounds| {
+        if let Some(hole) = expr::mouth_hole(lips, cavity, &roll, &bounds) {
+            let scale = scale_for_face(&hole, anchors, 0.0);
+            return Some((contour(&hole, scale), hole, scale));
+        }
+        let shape = open_shape?;
+        let hole = expr::sheet_hole(lips, &roll, &bounds, shape)?;
+        let scale = scale_for_face(&hole, anchors, 1.0 / shape.width);
+        Some((scaled(&hole, scale), hole, scale))
+    });
+    let Some((full, measured, scale)) = found else {
+        return Ok((stack.clone(), None));
+    };
+    let height = full.height();
+    let reach = reach(anchors);
+    let mut hole = if open_shape.is_none() {
+        within_reach(full, reach)
+    } else {
+        full
+    };
+    hole.reach = Some(reach);
+    let sheet = Sheet::new(roll, &hole, &measured, scale, height)?;
+
+    let split = stack.get("mouth-upper").is_some() && stack.get("mouth-lower").is_some();
+    let paint = |layer: &Layer| {
+        if !is_mouth(layer) {
+            return layer.clone();
+        }
+        let image = sheet.paint(layer);
+        let hidden = layer.tag == "mouth" && split;
+        let mut masks = layer.masks.clone();
+        if let Some(cavity) = cavity
+            && matches!(&*layer.tag, "mouth-teeth" | "mouth-tongue")
+            && !masks.contains(&cavity.name)
+        {
+            masks.push(cavity.name.clone());
+        }
+        Layer {
+            place: sheet.place,
+            alpha: image.alpha_unit(),
+            image,
+            opacity: if hidden { 0.0 } else { layer.opacity },
+            masks,
+            ..layer.clone()
+        }
+    };
+    let mut out: Vec<Layer> = stack.layers.iter().map(paint).collect();
+    if let Some(ring) = stack.get("mouth-upper").or(lips) {
+        let [r, g, b] = ink(ring);
+        let stroke = sheet.texels.map(|t| [r, g, b, t.contact]);
+        let stroke = Layer::new(CONTACT, sheet.place, bytes(&stroke));
+        out.insert(out.iter().position(is_mouth).unwrap_or(0), stroke);
+    }
+    let out = tongue_front(Stack::new(stack.world, out), &roll, &hole, None)?;
+    Ok((out, Some(hole)))
+}
+
+struct Texel {
+    p: DVec2,
+    u: f64,
+    v: f64,
+    top: f64,
+    distance: f64,
+    cavity: f64,
+    upper: f64,
+    lower: f64,
+    contact: f64,
+    source: DVec2,
+}
+
+struct Sheet {
+    roll: Roll,
+    place: Place,
+    texel: f64,
+    texels: Grid<Texel>,
+    centre: f64,
+    width: f64,
+    height: f64,
+    tongue_y: f64,
+}
+
+impl Sheet {
+    fn new(roll: Roll, hole: &Hole, measured: &Hole, scale: f64, height: f64) -> Result<Self> {
+        let (centre, width) = (hole.centre(), hole.span());
+        let margin = (height * 0.6).max(1.0);
+        let bounds = Rect::new(hole.x0, highest(hole), hole.x1, lowest(hole));
+        let (place, points) = texels(&roll, &bounds.pad(0.0, margin), DENSITY / 0.75)?;
+        let texel = place[2] / points.w() as f64;
+        let cover = |distance: f64| coverage(distance, texel);
+        let (tops, bottoms): (Vec<DVec2>, Vec<DVec2>) = linspace(-FRAC_PI_2, FRAC_PI_2, 2049)
+            .into_iter()
+            .map(|angle| {
+                let x = centre + width / 2.0 * angle.sin();
+                let (top, bottom, _) = hole.edges(x);
+                (dvec2(x, top), dvec2(x, bottom))
+            })
+            .unzip();
+        let (tops, bottoms) = (KdTree::new(&tops), KdTree::new(&bottoms));
+        let ink = (height * 0.022).max(0.28);
+        let shade = |&p: &DVec2| {
+            let (top, bottom, seam) = hole.edges(p.x);
+            let u = (p.x - centre) / (width / 2.0);
+            let (to_top, to_bottom) = (tops.nearest(p).0, bottoms.nearest(p).0);
+            let distance = to_top.min(to_bottom);
+            let inside = p.y >= top && p.y <= bottom && u.abs() <= 1.0;
+            let taper = (1.0 - u * u).clamp(0.0, 1.0).sqrt();
+            let stroke = 1.5 * ink * (1.0 - u * u).max(0.0).powf(0.35);
+            let contact = cover(stroke - (p.y - seam).abs());
+            let v = ((p.y - top) / (bottom - top).max(1e-6)).clamp(0.0, 1.0);
+            let x = measured.centre() + (p.x - centre) / scale;
+            let (mut from, mut to, _) = measured.edges(x);
+            if x > measured.x0 && x < measured.x1 {
+                from -= measured.inset;
+                to += measured.inset;
+            }
+            let y = if p.y < top {
+                from + (p.y - top) / scale
+            } else if p.y > bottom {
+                to + (p.y - bottom) / scale
+            } else {
+                from + v * (to - from)
+            };
+            Texel {
+                p,
+                u,
+                v,
+                top,
+                distance,
+                cavity: cover(if inside { distance } else { -distance }),
+                upper: cover(ink / 2.0 * (0.35 + 0.75 * taper) - to_top),
+                lower: cover(ink * 0.3 * (0.35 + 0.65 * taper) - to_bottom),
+                contact: if u.abs() < 1.0 { contact } else { 0.0 },
+                source: roll.to_canvas(dvec2(x, y)),
+            }
+        };
+        let sunk = (1.0 - hole.height() / height) * 0.4 * height;
+        Ok(Self {
+            roll,
+            place,
+            texel,
+            texels: points.map(shade),
+            centre,
+            width,
+            height,
+            tongue_y: interp(centre, hole.xs(), hole.bottom()) + 0.1 * height + sunk,
+        })
+    }
+
+    fn teeth(&self, t: &Texel) -> [f64; 4] {
+        let cover = |distance| coverage(distance, self.texel);
+        let depth = self.height * 0.16 * (1.0 - (t.u / 0.96).powi(8)).max(0.0).sqrt();
+        let below = t.p.y - t.top;
+        let alpha = cover(0.96 * self.width / 2.0 - (t.p.x - self.centre).abs())
+            * cover(t.top + depth - t.p.y)
+            * cover(below + self.height * 0.25);
+        let light = (below / (self.height * 0.025).max(self.texel)).clamp(0.0, 1.0);
+        let dim = 1.0 - 0.22 * smoothstep((t.u.abs() - 0.45) / 0.55);
+        let tone = |dark: f64, more: f64| (dark + light * more) * dim / 255.0;
+        [
+            tone(221.0, 31.0),
+            tone(210.0, 39.0),
+            tone(204.0, 38.0),
+            alpha,
+        ]
+    }
+
+    fn tongue(&self, layer: &Layer, region: &Rect) -> Grid<[f64; 4]> {
+        let region = self.roll.box_to_aligned(region);
+        let source = Sampler::new(layer, true);
+        self.texels.map(|t| {
+            let (dx, dy) = (t.p.x - self.centre, t.p.y - self.tongue_y);
+            let x = region.cx() + dx / (0.72 * self.width) * region.w();
+            let y = region.cy() + dy / self.height * region.h();
+            let distance =
+                1.0 - (dx / (0.36 * self.width)).powi(2) - (dy / (0.5 * self.height)).powi(2);
+            let alpha = coverage(distance * self.width.min(self.height) / 4.0, self.texel);
+            recessed(t, source.at(self.roll.to_canvas(dvec2(x, y))), alpha)
+        })
+    }
+
+    fn lips(&self, layer: &Layer, line: fn(&Texel) -> f64) -> Grid<[f64; 4]> {
+        let source = Sampler::new(layer, false);
+        let [red, green, blue] = ink(layer);
+        self.texels.map(|t| {
+            let [r, g, b, alpha] = source.at(t.source);
+            let skin = alpha
+                * (1.0 - t.cavity)
+                * smoothstep(((r + g + b) / 3.0 - 0.25) / 0.35)
+                * smoothstep((t.distance / self.height - 0.08) / 0.04)
+                * (-(t.distance / (self.height * 0.15)).powi(2)).exp();
+            let line = line(t);
+            let skin = skin * (1.0 - line);
+            let alpha = line + skin;
+            let mix = |ink: f64, own: f64| (line * ink + own * skin) / alpha.max(1e-6);
+            [mix(red, r), mix(green, g), mix(blue, b), alpha]
+        })
+    }
+
+    fn paint(&self, layer: &Layer) -> Rgba8 {
+        let region = || layer.bbox(SOLID).filter(|_| layer.tag == "mouth-tongue");
+        let mut paint = match &*layer.tag {
+            "mouth-teeth" => self.texels.map(|t| self.teeth(t)),
+            "mouth-cavity" => {
+                let source = Sampler::new(layer, true);
+                let texels = &self.texels;
+                texels.map(|t| recessed(t, source.at(t.source), t.cavity))
+            }
+            "mouth" => self.lips(layer, |t| t.upper.max(t.lower)),
+            "mouth-upper" => self.lips(layer, |t| t.upper),
+            "mouth-lower" => self.lips(layer, |t| t.lower),
+            "mouth-rim" => self.lips(layer, |_| 0.0),
+            _ => region().map_or_else(
+                || {
+                    let source = Sampler::new(layer, false);
+                    self.texels.map(|t| source.at(t.source))
+                },
+                |region| self.tongue(layer, &region),
+            ),
+        };
+        if !painted(layer) {
+            paint = paint.map(|&[r, g, b, _]| [r, g, b, 0.0]);
+        }
+        bytes(&paint)
+    }
+}
+
+fn coverage(distance: f64, texel: f64) -> f64 {
+    (distance / texel + 0.5).clamp(0.0, 1.0)
+}
+
+fn recessed(t: &Texel, [r, g, b, _]: [f64; 4], alpha: f64) -> [f64; 4] {
+    let side = 0.35 * smoothstep((t.u.abs() - 0.35) / 0.65);
+    let recess = 1.0 - side - 0.2 * (1.0 - smoothstep(t.v / 0.4));
+    [r * recess, g * recess, b * recess, alpha]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::expression_guides::{MouthName, tests as guides};
+    use super::super::frame::{measure, tests::portrait};
+    use super::*;
+
+    #[test]
+    fn texels_cover_their_bounds_and_refuse_impossible_sizes() {
+        let roll = measure(&portrait()).unwrap().roll;
+        let (place, points) = texels(&roll, &Rect::new(1.0, 2.0, 5.0, 4.0), 5.0).unwrap();
+        assert_eq!((place, points.shape()), ([1.0, 2.0, 4.0, 2.0], (10, 20)));
+        assert!(points[(0, 0)].distance(dvec2(1.1, 2.1)) < 1e-9);
+        for x1 in [1.0, 1e9, f64::INFINITY, f64::NAN] {
+            assert!(texels(&roll, &Rect::new(1.0, 2.0, x1, 4.0), 5.0).is_err());
+        }
+    }
+
+    #[test]
+    fn a_drawn_line_becomes_a_mouth_only_when_a_guide_can_open_it() {
+        let stack = portrait();
+        let anchors = measure(&stack).unwrap();
+        assert!(prepare(&stack, &anchors, None).unwrap().1.is_none());
+        let guide = guides::guide();
+        let (_, hole) = prepare(&stack, &anchors, Some(&guide[MouthName::Open])).unwrap();
+        assert!(hole.unwrap().span() > 10.0);
+    }
+
+    #[test]
+    fn a_guide_is_left_alone_when_nothing_limits_the_mouth() {
+        let (guide, mut hole) = (guides::guide(), guides::hole());
+        hole.reach = None;
+        assert_eq!(guides_within_reach(&guide, &hole), guide);
+    }
+}

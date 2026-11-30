@@ -1,0 +1,1414 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::PI;
+use std::rc::Rc;
+
+use catchlight_core::MaskMode;
+use catchlight_core::formats::clm::ClmFile;
+use glam::{DVec2, dvec2};
+
+use super::body::{Body, Lean, Role};
+use super::expr::{self, Closure, Profile, mouth_expression_strength};
+use super::expression_guides::{Contour, ExpressionGuides};
+use super::fields::{self, Feature, Tuning};
+use super::frame::{self, Anchors, Roll, SIDES};
+use super::gaze_rotation::{self, Gaze};
+use super::layers::{
+    FACE_LINE, FACE_OUT, FEATURES, HEADBACK, Layer, REST_BLUSH, Rect, SOLID, Stack, rest_blush,
+};
+use super::mouth::{self, Mouth};
+use super::mouth_art::is_mouth;
+use super::parts::{COVER, Detail, band_mesh, cut_mesh, mesh, split_at_row};
+use super::pitch::CONTROL as BODY_PITCH;
+use super::sheet::Blend;
+use super::tree::{Axis, Deform, Fade, Group, Model, Node, Param, Part, Sensor, flatten};
+use super::{compact, expression_art, eyelid, legs, motion_response, mouth_draw, sheet, strand};
+use crate::clm::{self, NodeKind};
+use crate::error::{Result, RigError};
+use crate::grid::Mask;
+use crate::ops::math::{arange, interp, linspace, median, smoothstep};
+
+const HEIGHT_M: f64 = 1.7;
+
+const HEAD_YAW: Param = Param::new("head_yaw", -30.0, 30.0, 0.0);
+const HEAD_PITCH: Param = Param::new("head_pitch", -30.0, 30.0, 0.0);
+const HEAD_ROLL: Param = Param::new("head_roll", -30.0, 30.0, 0.0);
+const BODY_MOVE_X: Param = Param::new("body_move_x", -10.0, 10.0, 0.0);
+const BODY_ROLL: Param = Param::new("body_roll", -10.0, 10.0, 0.0);
+const BODY_YAW: Param = Param::new("body_yaw", -7.5, 7.5, 0.0);
+const BODY_MOVE_Y: Param = Param::new("body_move_y", 0.0, 1.0, 0.0);
+const FACE_BLUSH: Param = Param::new("face_blush", 0.0, 1.0, REST_BLUSH);
+
+const TURN_KEYS: [f64; 5] = [-30.0, -15.0, 0.0, 15.0, 30.0];
+const ROLL_KEYS: [f64; 3] = [-30.0, 0.0, 30.0];
+const MOVE_KEYS: [f64; 3] = [-10.0, 0.0, 10.0];
+const UNIT: [f64; 2] = [0.0, 1.0];
+const ENDS: [f64; 3] = [-1.0, 0.0, 1.0];
+const JAW_DROP: f64 = 0.15;
+const LIFT_SENSOR: f64 = 0.15;
+const LIFT_SENSOR_LENGTH: f64 = 100.0;
+const STRAND_CELLS: f64 = 3.0;
+
+const FACE_TAGS: [&str; 3] = ["face", "face-shadow", "head"];
+const FRONT_HAIR_TAGS: [&str; 2] = ["front hair", "hair-shadow"];
+const BACK_HAIR_TAGS: [&str; 1] = ["back hair"];
+const HEAD_TAGS: [&str; 3] = ["headwear", "hair", "side hair"];
+const FEATURE_TAGS: [&str; 8] = [
+    "irides", "eye-", "eyewhite", "eyelash", "eyelid", "eyebrow", "mouth", "nose",
+];
+
+fn long(side: &str) -> &'static str {
+    if side == "l" { "left" } else { "right" }
+}
+
+fn param(id: String, min: f64, max: f64, default: f64) -> Param {
+    Param {
+        id: id.into(),
+        min,
+        max,
+        default,
+    }
+}
+
+fn cheek_raise(side: &str) -> Param {
+    param(format!("cheek_raise_{}", long(side)), 0.0, 1.0, 0.0)
+}
+
+fn halves(param: &Param) -> Axis {
+    let Param { min, max, .. } = *param;
+    Axis::new(param, [min, min / 2.0, 0.0, max / 2.0, max])
+}
+
+fn blush_fade<'a>(layer: &Layer) -> Fade<'a> {
+    let rest = REST_BLUSH;
+    let at_rest = rest_blush(&layer.tag, &layer.image);
+    let through_rest = [Axis::new(&FACE_BLUSH, [0.0, rest, 1.0])];
+    if at_rest == 0.0 {
+        Fade::new(through_rest, move |v| {
+            ((v[0] - rest) / (1.0 - rest)).max(0.0)
+        })
+    } else if at_rest == rest {
+        Fade::new([Axis::new(&FACE_BLUSH, UNIT)], |v| v[0])
+    } else {
+        Fade::new(through_rest, move |v| (v[0] / rest).min(1.0))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Rig {
+    pub stack: Stack,
+    pub anchors: Anchors,
+    pub body: Body,
+    mouth: Option<Mouth>,
+    closed_eyes: BTreeMap<&'static str, Contour>,
+    tuning: Tuning,
+    figure: Rect,
+    hair_unit: f64,
+}
+
+impl Rig {
+    pub fn new(stack: &Stack, guides: Option<&ExpressionGuides>) -> Result<Self> {
+        let anchors = frame::measure(stack)?;
+        let guide = guides.and_then(|guides| guides.mouth.as_ref());
+        let eyes = guides.and_then(|guides| guides.closed_eyes.as_ref());
+        if let Some(guides) = guides {
+            guides.check()?;
+        }
+        let (stack, outline) = mouth_draw::draw(stack, &anchors, guide)?;
+        let refused = |message: &str| Err(RigError::Expression(message.to_owned()));
+        if guide.is_some() && outline.is_none() {
+            return refused("mouth guidance requires a measured mouth aperture");
+        }
+        if eyes.is_some() && anchors.eyes.len() < 2 {
+            return refused("closed-eye guidance requires both eye apertures");
+        }
+        let stack = with_eye_art(legs::separate(&stack), &anchors, guides)?;
+        let tuning = fields::single_image_tuning(&anchors);
+        let shown = stack.layers.iter().filter(|layer| layer.opacity > 0.0);
+        let figure = Rect::union_all(shown.map(|layer| layer.bbox(SOLID)))
+            .ok_or_else(|| RigError::Rig("the rig needs a visible layer".to_owned()))?;
+        let roll = anchors.roll;
+        Ok(Self {
+            hair_unit: strand::length_unit(anchors.face.h(), figure.h()),
+            body: Body::measure(&anchors, &stack, &tuning),
+            mouth: outline.map(|hole| Mouth::new(roll, hole, guide.cloned())),
+            closed_eyes: eyes
+                .into_iter()
+                .flatten()
+                .map(|(&side, eye)| (side, eye.samples))
+                .collect(),
+            stack,
+            anchors,
+            tuning,
+            figure,
+        })
+    }
+
+    #[must_use]
+    pub const fn mouth_hole(&self) -> Option<&expr::Hole> {
+        match &self.mouth {
+            Some(mouth) => Some(&mouth.hole),
+            None => None,
+        }
+    }
+
+    fn jaw(&self, p: DVec2) -> f64 {
+        let a = &self.anchors;
+        let down = smoothstep((p.y - a.mouth_y) / (a.chin_y - a.mouth_y).max(1e-6));
+        down * (-((p.x - a.cx) / (0.9 * a.rx)).powi(2)).exp()
+    }
+
+    fn cheek_lift(&self, p: DVec2, sign: f64) -> DVec2 {
+        let a = &self.anchors;
+        let cheek = dvec2(a.cx + sign * 0.6 * a.rx, a.mouth_y - 0.1 * a.rx);
+        let d = (p - cheek) / (0.4 * a.rx);
+        (-d.length_squared()).exp() * dvec2(sign * 0.015 * a.rx, -0.025 * a.rx)
+    }
+
+    fn chin(&self) -> DVec2 {
+        let a = &self.anchors;
+        a.roll.to_canvas(dvec2(a.cx, a.chin_y))
+    }
+
+    fn neck_join(&self, chin_y: f64) -> f64 {
+        let stack = &self.stack;
+        let found = stack.get("neck").and_then(|neck| neck.bbox(SOLID));
+        let (Some(neck), Some(top)) = (found, stack.get("topwear")) else {
+            return self.anchors.shoulder_y;
+        };
+        if neck.y1 <= chin_y {
+            return self.anchors.shoulder_y;
+        }
+        let columns = linspace(-0.2, 0.2, 9);
+        let rows = arange(chin_y.floor(), neck.y1, 1.0);
+        let covered = |y: &f64| {
+            let hits = columns
+                .iter()
+                .filter(|&&x| top.sample(dvec2(neck.cx() + x * neck.w(), y + 0.5)) >= SOLID);
+            2 * hits.count() >= columns.len()
+        };
+        let covered: Vec<bool> = rows.iter().map(covered).collect();
+        let run = (0.05 * neck.h()).round_ties_even().max(3.0) as usize;
+        let start = covered.windows(run).position(|run| !run.contains(&false));
+        start.map_or(neck.y1, |start| rows[start])
+    }
+
+    fn neck_jaw(&self, chin_y: f64) -> f64 {
+        let stack = &self.stack;
+        let found = stack.get("neck").and_then(|neck| neck.bbox(SOLID));
+        let (Some(neck), Some(face)) = (found, stack.get("face")) else {
+            return chin_y;
+        };
+        if neck.y0 >= chin_y {
+            return chin_y;
+        }
+        let rows = arange(neck.y0.floor(), chin_y.ceil(), 1.0);
+        let meets = [neck.x0 + 0.15 * neck.w(), neck.x1 - 0.15 * neck.w()].map(|x| {
+            let covered = |y: &&f64| face.sample(dvec2(x, **y + 0.5)) >= SOLID;
+            rows.iter().rfind(covered).map_or(chin_y, |y| y + 0.5)
+        });
+        f64::midpoint(meets[0], meets[1]).min(chin_y)
+    }
+
+    fn neck_roll<'a>(&self) -> Deform<'a> {
+        let pivot = self.chin();
+        let (jaw, join) = (self.neck_jaw(pivot.y), self.neck_join(pivot.y));
+        let degrees = self.tuning.roll_degrees;
+        Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
+            fields::neck_lean(p, pivot, jaw, join, v[0] / 30.0 * degrees)
+        })
+    }
+}
+
+fn with_eye_art(
+    stack: Stack,
+    anchors: &Anchors,
+    guides: Option<&ExpressionGuides>,
+) -> Result<Stack> {
+    match guides.and_then(|guides| guides.closed_eyes.as_ref()) {
+        Some(closed) => expression_art::eyes(stack, anchors, closed),
+        None => Ok(stack),
+    }
+}
+
+const LIDS: [(&str, f64, f64, bool); 5] = [
+    ("eye-aperture", 0.0, 1.0, false),
+    ("eyelash", 0.88, 1.0, false),
+    ("eyelash-shadow", 0.88, 1.0, true),
+    ("eyelash-bottom", 1.0, 0.6, true),
+    ("eyelid-crease", 1.0, 0.35, true),
+];
+const CLOSED_ART: [(&str, &str); 2] = [
+    ("eyelash", "eyelash-closed"),
+    ("eyelid-crease", "eyelid-fold-closed"),
+];
+const BLEND_KEYS: [f64; 6] = [0.0, 0.1, 0.175, 0.2, 0.35, 1.0];
+
+struct Lids<'a> {
+    roll: Roll,
+    opening: Rect,
+    step: f64,
+    closure: Closure,
+    stack: &'a Stack,
+    side: &'static str,
+    open: Param,
+}
+
+impl<'a> Lids<'a> {
+    fn get(&self, kind: &str) -> Option<&'a Layer> {
+        self.stack.get(&format!("{kind}-{}", self.side))
+    }
+
+    fn axis(&self, keys: &[f64]) -> [Axis; 1] {
+        [Axis::new(&self.open, keys)]
+    }
+
+    fn profile(&self, layer: &Layer) -> Option<Profile> {
+        let most = layer.alpha.data().iter().copied().fold(0.0, f32::max);
+        let threshold = (f64::from(most) / 2.0).min(0.2);
+        if threshold <= 0.01 {
+            return None;
+        }
+        let bounds = self.roll.box_to_aligned(&layer.bbox(threshold.min(0.05))?);
+        expr::profile(layer, &self.roll, &bounds, self.step, threshold)
+    }
+
+    fn core(&self, stroke: &Profile) -> f64 {
+        let inset = 0.2 * self.opening.w();
+        let inner = self.opening.x0 + inset..self.opening.x1 - inset;
+        let edges = stroke.top.iter().zip(&stroke.bottom);
+        let widths = || edges.clone().map(|(top, bottom)| bottom - top);
+        let middle = widths().zip(&stroke.xs);
+        let middle: Vec<f64> = middle
+            .filter(|(_, x)| **x > inner.start && **x < inner.end)
+            .map(|(width, _)| width)
+            .collect();
+        let width = if middle.is_empty() {
+            median(&widths().collect::<Vec<_>>())
+        } else {
+            median(&middle)
+        };
+        (width / 2.0).max(self.step)
+    }
+
+    fn band(
+        &self,
+        part: &mut Part<'_>,
+        columns: usize,
+        rows: [usize; 3],
+        edges: impl Fn(f64) -> (f64, f64),
+    ) {
+        let bounds = part.bounds(&self.roll);
+        let xs = linspace(bounds.x0, bounds.x1, columns + 1);
+        part.mesh = band_mesh(part.layer, &self.roll, &bounds, &xs, edges, rows);
+    }
+
+    fn stroke(&self, part: &mut Part<'_>, stroke: &Profile) {
+        let core = self.core(stroke);
+        self.band(part, 128, [2, 1, 2], |x| {
+            let centre = stroke.centre_at(x);
+            (centre - core, centre + core)
+        });
+    }
+
+    fn closing(
+        &self,
+        drawn: Option<Profile>,
+        target: Option<Profile>,
+        lash: bool,
+        squash: f64,
+        share: f64,
+    ) -> Deform<'a> {
+        let (Some(from), Some(to)) = (&drawn, target) else {
+            let closure = self.closure.clone();
+            return Deform::aligned(self.roll, self.axis(&UNIT), move |points, v| {
+                let closed = expr::blink(points, &closure, drawn.as_ref(), squash, share);
+                let pairs = points.iter().zip(closed);
+                pairs
+                    .map(|(p, shut)| p + (shut - p) * (1.0 - v[0]))
+                    .collect()
+            });
+        };
+        let (from, core) = (from.clone(), self.core(from));
+        let axis = if lash {
+            self.axis(&[0.0, 0.05, 0.1, 0.2, 0.35, 1.0])
+        } else {
+            self.axis(&UNIT)
+        };
+        aligned(self.roll, axis, move |p, v| {
+            let (old, new) = (from.centre_at(p.x), to.centre_at(p.x));
+            let (scale, squeeze) = if lash {
+                (v[0].max(0.2), 0.25 + 0.75 * smoothstep(v[0] / 0.35))
+            } else {
+                (1.0, 1.0)
+            };
+            let offset = expr::lash_offset(p.y - old, core, scale) * squeeze;
+            dvec2(p.x, old * v[0] + new * (1.0 - v[0]) + offset)
+        })
+    }
+
+    fn opening(&self, target: Option<Profile>, centre: Profile, lash: bool) -> Deform<'a> {
+        let core = self.core(&centre);
+        let axis = if lash {
+            self.axis(&[0.0, 0.05, 0.1, 0.35, 1.0])
+        } else {
+            self.axis(&UNIT)
+        };
+        aligned(self.roll, axis, move |p, v| {
+            let middle = centre.centre_at(p.x);
+            let mut y = p.y;
+            if lash {
+                let squeeze = 1.0 - 0.65 * smoothstep(v[0] / 0.1);
+                let scale = 1.0 - 0.65 * (v[0] / 0.35).min(1.0);
+                y = middle + expr::lash_offset(p.y - middle, core, scale) * squeeze;
+            }
+            let shift = target.as_ref().map(|target| target.centre_at(p.x) - middle);
+            dvec2(p.x, y + shift.unwrap_or(0.0) * v[0])
+        })
+    }
+}
+
+fn aligned<'a>(
+    roll: Roll,
+    axes: impl Into<Vec<Axis>>,
+    field: impl Fn(DVec2, &[f64]) -> DVec2 + 'a,
+) -> Deform<'a> {
+    Deform::aligned(roll, axes, move |points, values| {
+        points.iter().map(|&p| field(p, values)).collect()
+    })
+}
+
+struct Lift {
+    run: f64,
+    height: f64,
+    slope: f64,
+}
+
+struct Builder<'a> {
+    rig: &'a Rig,
+    a: &'a Anchors,
+    tuning: &'a Tuning,
+    stack: &'a Stack,
+    claimed: BTreeSet<&'a str>,
+}
+
+impl<'a> Builder<'a> {
+    fn part(&mut self, layer: &'a Layer, detail: Detail) -> Part<'a> {
+        self.claimed.insert(&layer.name);
+        if layer.tag == "hair-shadow" {
+            return Part::new(layer, cut_mesh(layer));
+        }
+        let head = FACE_TAGS.contains(&&*layer.tag) || layer.tag == HEADBACK;
+        let hub = head.then(|| self.a.roll.to_canvas(dvec2(self.a.cx, self.a.eye_y)));
+        Part::new(layer, mesh(layer, detail, hub))
+    }
+
+    fn take_where(&mut self, detail: Detail, wanted: impl Fn(&Layer) -> bool) -> Vec<Part<'a>> {
+        let mut out = Vec::new();
+        for layer in &self.stack.layers {
+            if !self.claimed.contains(&*layer.name) && wanted(layer) {
+                out.push(self.part(layer, detail));
+            }
+        }
+        out
+    }
+
+    fn take(&mut self, detail: Detail, tags: &[&str]) -> Vec<Part<'a>> {
+        self.take_where(detail, |layer| tags.contains(&layer.motion_tag()))
+    }
+
+    fn take_side(&mut self, detail: Detail, kinds: &[&str], side: &str) -> Vec<Part<'a>> {
+        let tags: Vec<String> = kinds.iter().map(|kind| format!("{kind}-{side}")).collect();
+        self.take_where(detail, |layer| tags.iter().any(|t| t == layer.motion_tag()))
+    }
+
+    fn aligned(
+        &self,
+        axes: impl Into<Vec<Axis>>,
+        field: impl Fn(DVec2, &[f64]) -> DVec2 + 'a,
+    ) -> Deform<'a> {
+        aligned(self.a.roll, axes, field)
+    }
+
+    fn turned(
+        &self,
+        field: impl Fn(&'a Anchors, DVec2, f64, f64, &'a Tuning) -> DVec2 + 'a,
+    ) -> Deform<'a> {
+        let (a, tuning) = (self.a, self.tuning);
+        let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
+        self.aligned(axes, move |p, v| {
+            p + field(a, p, v[0] / 30.0, v[1] / 30.0, tuning)
+        })
+    }
+
+    fn feature_group(
+        &self,
+        kind: Feature,
+        name: impl Into<String>,
+        cells: (usize, usize),
+        children: Vec<Node<'a>>,
+    ) -> Group<'a> {
+        let turned = self.turned(move |a, p, yaw, pitch, tuning| {
+            fields::feature(a, kind, p, yaw, pitch, tuning)
+        });
+        Group::new(name, [turned], cells, children)
+    }
+
+    fn eye(&mut self, side: &'static str, skin: &mut [Node<'a>]) -> Result<Option<Group<'a>>> {
+        let Some(eye) = self.a.eyes.get(side) else {
+            return Ok(self.eye_without_opening(side));
+        };
+        let opening = eye.opening;
+        let closure = Closure::of(eye);
+        let lids = Lids {
+            roll: self.a.roll,
+            opening,
+            step: (opening.w() / 90.0).max(0.2),
+            closure: match self.rig.closed_eyes.get(side) {
+                Some(samples) => closure.with_curve(samples, opening.h()),
+                None => closure,
+            },
+            stack: self.stack,
+            side,
+            open: param(format!("eye_{}_open", long(side)), 0.0, 1.0, 1.0),
+        };
+        let mut members = self.lids(&lids)?;
+        members.extend(self.take_side(
+            Detail::Feature,
+            &["eyewhite", "eye-close", "eyelid-top", "eyelid-bottom"],
+            side,
+        ));
+        let closure = lids.closure.clone();
+        let axes = [cheek_raise(side), lids.open.clone()].map(|param| Axis::new(&param, UNIT));
+        let cheek = self.aligned(axes, move |p, v| {
+            let below = (p.y - closure.y(p.x)) / (opening.h() * 0.5).max(1e-6);
+            let raised = smoothstep(below) * opening.h() * 0.22 * v[0] * v[1];
+            dvec2(p.x, p.y - raised)
+        });
+        for part in &mut members {
+            part.deforms.push(cheek.clone());
+        }
+
+        let iris = eye.iris.map(|iris| {
+            let irises = self.irises(&lids, &mut members, skin);
+            let region = iris.pad(0.14, 0.0);
+            let turned = self.turned(move |a, p, yaw, _, tuning| {
+                let far = (region.cx() - a.cx) * yaw > 0.0;
+                fields::iris(&region, p, far, yaw, tuning)
+            });
+            let name = format!("Iris {}", side.to_uppercase());
+            Group::new(name, [turned], (3, 3), nodes(irises))
+        });
+        members.sort_by_key(|part| part.layer.rank);
+        let mut children = nodes(members);
+        children.extend(iris.map(Node::from));
+        let name = format!("Eye {}", side.to_uppercase());
+        Ok(Some(self.feature_group(
+            Feature::Eye,
+            name,
+            (4, 3),
+            children,
+        )))
+    }
+
+    fn lids(&mut self, lids: &Lids<'a>) -> Result<Vec<Part<'a>>> {
+        let side = lids.side;
+        let old = || Fade::new(lids.axis(&BLEND_KEYS), |v| smoothstep(v[0] / 0.175));
+        let new = || {
+            Fade::new(lids.axis(&BLEND_KEYS), |v| {
+                smoothstep((0.35 - v[0]) / 0.175)
+            })
+        };
+        let mut members = Vec::new();
+        for (kind, squash, share, fades) in LIDS {
+            let lash = kind == "eyelash";
+            let closed = CLOSED_ART.iter().find(|(open, _)| *open == kind);
+            let closed = closed.and_then(|(_, closed)| lids.get(closed));
+            for mut part in self.take_side(Detail::Feature, &[kind], side) {
+                let drawn = lids.profile(part.layer);
+                if let Some(drawn) = &drawn {
+                    if kind == "eye-aperture" {
+                        lids.band(&mut part, 128, [1, 3, 1], |x| {
+                            (drawn.top_at(x), drawn.bottom_at(x))
+                        });
+                    } else if lash && closed.is_some() {
+                        lids.stroke(&mut part, drawn);
+                    }
+                }
+                let target = closed.and_then(|layer| lids.profile(layer));
+                part.deforms
+                    .push(lids.closing(drawn, target, lash, squash, share));
+                if closed.is_some() {
+                    part.fades.push(old());
+                } else if fades {
+                    let axis = lids.axis(&[0.0, 0.15, 0.3, 0.45, 0.6, 1.0]);
+                    part.fades
+                        .push(Fade::new(axis, |v| smoothstep((v[0] - 0.15) / 0.45)));
+                }
+                members.push(part);
+            }
+        }
+        for (kind, closed) in CLOSED_ART {
+            let Some(layer) = lids.get(closed) else {
+                continue;
+            };
+            let lash = kind == "eyelash";
+            let target = lids.get(kind).and_then(|old| lids.profile(old));
+            let blank = || RigError::Expression("the closed-eye artwork is blank".to_owned());
+            let centre = lids.profile(layer).ok_or_else(blank)?;
+            for mut part in self.take_side(Detail::Feature, &[closed], side) {
+                if lash {
+                    lids.stroke(&mut part, &centre);
+                }
+                let opening = lids.opening(target.clone(), centre.clone(), lash);
+                part.deforms.push(opening);
+                part.fades.push(new());
+                members.push(part);
+            }
+        }
+        let aperture = lids.get("eye-aperture");
+        if let Some((xs, bottom)) = aperture.and_then(|layer| eyelid::lower_edge(layer, &lids.roll))
+        {
+            let edge = Rc::new(move |x| interp(x, &xs, &bottom));
+            let unit = lids.opening.w() / 50.0;
+            for mut part in self.take_side(Detail::Feature, &["eyelid-edge"], side) {
+                lids.band(&mut part, 256, [1, 3, 1], |x| {
+                    (edge(x) - unit, edge(x) + unit)
+                });
+                let (edge, closure) = (Rc::clone(&edge), lids.closure.clone());
+                part.deforms
+                    .push(self.aligned(lids.axis(&UNIT), move |p, v| {
+                        let shut = closure.y(p.x) - edge(p.x);
+                        dvec2(p.x, p.y + shut * (1.0 - v[0]))
+                    }));
+                let axis = lids.axis(&[0.0, 0.03, 0.06, 1.0]);
+                part.fades
+                    .push(Fade::new(axis, |v| smoothstep(v[0] / 0.06)));
+                members.push(part);
+            }
+        }
+        Ok(members)
+    }
+
+    fn irises(
+        &mut self,
+        lids: &Lids<'a>,
+        members: &mut [Part<'a>],
+        skin: &mut [Node<'a>],
+    ) -> Vec<Part<'a>> {
+        let side = lids.side;
+        let travel = dvec2(lids.opening.w() * 0.15, lids.opening.h() * 0.1);
+        let drivers =
+            ["x", "y"].map(|axis| param(format!("eye_{}_gaze_{axis}", long(side)), -1.0, 1.0, 0.0));
+        let mut irises = self.take_side(Detail::Feature, &["irides", "eye-gloss"], side);
+        let aperture = lids.get("eye-aperture");
+        let gaze = aperture.and_then(|layer| Gaze::fit(layer, &irises, &lids.roll, travel));
+        let Some(gaze) = gaze else {
+            let axes = drivers.each_ref().map(|driver| Axis::new(driver, ENDS));
+            for part in &mut irises {
+                let travel = travel * gaze_rotation::share(part);
+                part.deforms.push(self.aligned(axes.clone(), move |p, v| {
+                    p + dvec2(v[0] * travel.x, -v[1] * travel.y)
+                }));
+            }
+            return irises;
+        };
+        let nearby = |part: &&mut Part<'_>| {
+            let tag = &*part.layer.tag;
+            let own = tag.strip_suffix(side).is_some_and(|t| t.ends_with('-'));
+            FACE_TAGS.contains(&tag) || tag == FACE_OUT || own
+        };
+        let skin = skin.iter_mut().filter_map(|node| match node {
+            Node::Part(part) => Some(part),
+            Node::Group(_) | Node::Sensor(_) => None,
+        });
+        for part in members.iter_mut().chain(skin.filter(nearby)) {
+            gaze.bind_lid(part, &drivers, &lids.open);
+        }
+        for part in &mut irises {
+            gaze.bind_iris(part, &drivers);
+        }
+        irises
+    }
+
+    fn eye_without_opening(&mut self, side: &str) -> Option<Group<'a>> {
+        let members = self.take_where(Detail::Feature, |layer| {
+            let kinds = ["irides-", "eye-", "eyelash", "eyelid-"];
+            let own = layer.tag.strip_suffix(side);
+            own.is_some_and(|t| t.ends_with('-')) && kinds.iter().any(|k| layer.tag.starts_with(k))
+        });
+        if members.is_empty() {
+            return None;
+        }
+        tracing::warn!("eye {side} has no eyewhite: it follows the head but cannot blink or look");
+        let name = format!("Eye {}", side.to_uppercase());
+        Some(self.feature_group(Feature::Eye, name, (4, 3), nodes(members)))
+    }
+
+    fn brow(&mut self, side: &str) -> Option<Group<'a>> {
+        let bounds = *self.a.brows.get(side)?;
+        let height = |name: &str| {
+            let id = format!("eyebrow_{}_{name}", long(side));
+            [Axis::new(&param(id, -1.0, 1.0, 0.0), ENDS)]
+        };
+        let lift = bounds.h() * 0.3;
+        let eye = self.a.eyes.get(side);
+        let eye = eye.map_or(0.0, |eye| eye.opening.h() * 0.18);
+        let inner = (bounds.h() * 0.65).max(eye);
+        let right = bounds.cx() > self.a.cx;
+        let mut members = self.take_side(Detail::Feature, &["eyebrow"], side);
+        for part in &mut members {
+            part.deforms.extend([
+                self.aligned(height("height"), move |p, v| dvec2(p.x, p.y - v[0] * lift)),
+                self.aligned(height("inner_height"), move |p, v| {
+                    let along = (p.x - bounds.x0) / bounds.w().max(1e-6);
+                    let weight = smoothstep(if right { 1.0 - along } else { along });
+                    dvec2(p.x, p.y - v[0] * inner * weight)
+                }),
+            ]);
+        }
+        let name = format!("Brow {}", side.to_uppercase());
+        Some(self.feature_group(Feature::Brow, name, (3, 3), nodes(members)))
+    }
+
+    fn mouth(&mut self) -> Option<Group<'a>> {
+        self.a.mouth?;
+        let members = self.take_where(Detail::Feature, is_mouth);
+        let children = match &self.rig.mouth {
+            Some(mouth) => vec![mouth.rig(members).into()],
+            None => nodes(members),
+        };
+        Some(self.feature_group(Feature::Mouth, "Mouth", (4, 3), children))
+    }
+
+    fn features(&mut self, skin: &mut [Node<'a>]) -> Result<Vec<Group<'a>>> {
+        let mut out = Vec::new();
+        for side in ["r", "l"] {
+            out.extend(self.eye(side, skin)?);
+        }
+        for side in ["r", "l"] {
+            out.extend(self.brow(side));
+        }
+        out.extend(self.mouth());
+        if self.a.nose.is_some() {
+            let nose = nodes(self.take(Detail::Feature, &["nose"]));
+            out.push(self.feature_group(Feature::Nose, "Nose", (3, 4), nose));
+        }
+        let glasses = nodes(self.take(Detail::Feature, &["eyewear"]));
+        if !glasses.is_empty() {
+            out.push(self.feature_group(Feature::Eye, "Eyewear", (6, 3), glasses));
+        }
+        let faint = self.take_where(Detail::Feature, |layer| {
+            FEATURE_TAGS.iter().any(|tag| layer.tag.starts_with(tag))
+        });
+        for part in faint {
+            let kinds = [
+                ("eyebrow", Feature::Brow),
+                ("mouth", Feature::Mouth),
+                ("nose", Feature::Nose),
+            ];
+            let kind = kinds.iter().find(|k| part.layer.tag.starts_with(k.0));
+            let kind = kind.map_or(Feature::Eye, |k| k.1);
+            let name = format!("Faint {}", part.layer.name);
+            out.push(self.feature_group(kind, name, (3, 3), vec![part.into()]));
+        }
+        Ok(out)
+    }
+
+    fn ears(&mut self) -> Vec<Group<'a>> {
+        let mut out = Vec::new();
+        for side in self.a.ears.keys() {
+            let members = self.take_side(Detail::Skin, &["ears", "earwear"], side);
+            let name = format!("Ear {}", side.to_uppercase());
+            let turned = self.turned(fields::ear);
+            out.push(Group::new(name, [turned], (3, 3), nodes(members)));
+        }
+        out
+    }
+
+    fn face(&mut self) -> Group<'a> {
+        let blushes = ["blush-l", "blush-r", "blush-deep-l", "blush-deep-r"];
+        let mut blush = self.take(Detail::Skin, &blushes);
+        for part in &mut blush {
+            part.fades.push(blush_fade(part.layer));
+        }
+        let mut lines = self.take_where(Detail::Skin, |layer| layer.tag.starts_with(FACE_LINE));
+        for part in &mut lines {
+            let sign = if part.layer.tag.ends_with('r') {
+                -1.0
+            } else {
+                1.0
+            };
+            let axis = [Axis::new(&HEAD_YAW, TURN_KEYS)];
+            part.fades.push(Fade::new(axis, move |v| {
+                (1.0 + sign * v[0] / 15.0).clamp(0.0, 1.0)
+            }));
+        }
+        let mut members = self.take(Detail::Skin, &FACE_TAGS);
+        members.append(&mut lines);
+        members.append(&mut blush);
+        members.extend(self.take(Detail::Skin, &[FACE_OUT]));
+        let carried = self.on_skin();
+        for part in &mut members {
+            part.deforms.extend(carried.iter().cloned());
+        }
+        let turned = self.turned(fields::skin);
+        Group::new("Face", [turned], (24, 24), nodes(members))
+    }
+
+    fn on_skin(&self) -> Vec<Deform<'a>> {
+        let rig = self.rig;
+        let mut out = Vec::new();
+        if let Some(mouth) = &rig.mouth {
+            let drop = JAW_DROP * mouth.hole.height();
+            out.push(self.aligned([Axis::new(&mouth::OPEN, UNIT)], move |p, v| {
+                dvec2(p.x, p.y + v[0] * drop * rig.jaw(p))
+            }));
+            let axes = [
+                Axis::new(&mouth::FORM, ENDS),
+                Axis::new(&mouth::OPEN, [0.0, 0.5, 1.0]),
+            ];
+            out.push(self.aligned(axes, move |p, v| {
+                let lift = rig.cheek_lift(p, -1.0) + rig.cheek_lift(p, 1.0);
+                p + v[0].max(0.0) * mouth_expression_strength(v[1]) * lift
+            }));
+        }
+        for &side in self.a.eyes.keys() {
+            let sign = if side == "l" { 1.0 } else { -1.0 };
+            let axis = [Axis::new(&cheek_raise(side), UNIT)];
+            out.push(self.aligned(axis, move |p, v| {
+                let a = &rig.anchors;
+                let own = smoothstep(sign * (p.x - a.cx) / (0.3 * a.rx));
+                p + v[0] * own * rig.cheek_lift(p, sign)
+            }));
+        }
+        out
+    }
+
+    fn hair(&mut self, front: bool) -> Option<Group<'a>> {
+        let (name, tags, cells) = if front {
+            ("Front Hair", &FRONT_HAIR_TAGS[..], (32, 36))
+        } else {
+            ("Back Hair", &BACK_HAIR_TAGS[..], (24, 36))
+        };
+        let members = self.take(Detail::Hair, tags);
+        let layers = members.iter().map(|part| part.layer);
+        let hanging: Vec<&Layer> = layers.filter(|l| !l.tag.contains("shadow")).collect();
+        if hanging.is_empty() {
+            return None;
+        }
+        let follow = self
+            .turned(move |a, p, yaw, pitch, tuning| fields::hair(a, p, yaw, pitch, front, tuning));
+        let (sensor, lift) = self.lift(front);
+        let mut children = nodes(members);
+        if let Some(strands) = self.strands(name, front, &hanging) {
+            let cells = (cells.0.max(strands.cells.0), cells.1.max(strands.cells.1));
+            let name = format!("{name} Strands");
+            children = vec![Group::new(name, strands.turns, cells, children).into()];
+            children.extend(strands.sensors.into_iter().map(Node::from));
+        }
+        children.push(sensor.into());
+        let name = format!("{name} Follow");
+        Some(Group::new(name, [follow, lift], cells, children))
+    }
+
+    fn strands(&self, name: &str, front: bool, hanging: &[&Layer]) -> Option<Strands<'a>> {
+        let a = self.a;
+        let roll = a.roll;
+        let top = a.face.y0 - LIFT_SENSOR * a.rx;
+        let step = 0.5 * a.rx;
+        let paint: Vec<DVec2> = coverage(hanging)
+            .into_iter()
+            .map(|p| roll.to_aligned(p))
+            .collect();
+        let strands = sheet::layout(&paint, top, step, a.chin_y, self.rig.hair_unit, front);
+        let bounds = Rect::union_all(hanging.iter().map(|layer| layer.bbox(SOLID)))?;
+        if strands.is_empty() {
+            return None;
+        }
+        let blend = Rc::new(Blend::new(&paint, &strands, step));
+        let shares = blend.weights(&paint);
+        let key = name.to_lowercase().replace(' ', "_");
+        let (mut sensors, mut turns) = (Vec::new(), Vec::new());
+        for (k, strand) in strands.iter().enumerate() {
+            let mut bends = Vec::new();
+            for (j, limit) in strand::limits(strand.links(), front, sheet::LIMIT)
+                .into_iter()
+                .enumerate()
+            {
+                let limit = limit / 180.0;
+                let reach = sheet::reach(&paint, &shares, &strands, k, j);
+                let id = format!("{key}_strand_{}_bend_{}", k + 1, j + 1);
+                let bend = param(id, -limit, limit, 0.0);
+                let (share, own) = (Rc::clone(&blend), strand.clone());
+                let axis = [Axis::new(&bend, sheet::keys(limit, reach))];
+                turns.push(Deform::aligned(roll, axis, move |points, v| {
+                    let weights = share.weights(points);
+                    let turn = |(i, &p): (usize, &DVec2)| {
+                        p + weights[(i, k)] * sheet::turn(p, &own, j, PI * v[0])
+                    };
+                    points.iter().enumerate().map(turn).collect()
+                }));
+                turns.push(self.depth_bend(&strand.joints, j, &bend, &blend, k));
+                bends.push(bend);
+            }
+            sensors.push(Sensor {
+                name: format!("{name} Strand {}", k + 1),
+                joints: strand.joints.iter().map(|&p| roll.to_canvas(p)).collect(),
+                bends,
+                layer: layer_name(front),
+                reach: 0.0,
+                lift: false,
+            });
+        }
+        let gaps = strands.windows(2).map(|pair| pair[1].x - pair[0].x);
+        let gap = gaps.reduce(f64::min).unwrap_or_else(|| bounds.w());
+        let links = strands.iter().flat_map(|strand| strand.joints.windows(2));
+        let shortest = links.map(|pair| pair[1].y - pair[0].y);
+        let link = shortest.fold(f64::INFINITY, f64::min).max(step / 2.0);
+        let count = |length: f64, unit: f64| (STRAND_CELLS * length / unit).ceil() as usize;
+        Some(Strands {
+            sensors,
+            turns,
+            cells: (count(bounds.w(), gap), count(bounds.h(), link)),
+        })
+    }
+
+    fn depth_bend(
+        &self,
+        joints: &[DVec2],
+        link: usize,
+        bend: &Param,
+        blend: &Rc<Blend>,
+        strand: usize,
+    ) -> Deform<'a> {
+        let depth = motion_response::depth_param(bend, joints.len() - 1);
+        let mut arc = vec![0.0];
+        for pair in joints.windows(2) {
+            arc.push(arc[arc.len() - 1] + pair[0].distance(pair[1]));
+        }
+        let length = joints[link].distance(joints[link + 1]);
+        let direction = (joints[link + 1] - joints[link]) / length;
+        let (start, end) = (arc[link], arc[arc.len() - 1]);
+        let centre = dvec2(self.a.cx, self.a.eye_y);
+        let distance = (5.0 * self.a.rx).max(2.0 * end);
+        let rows: Vec<f64> = joints.iter().map(|p| p.y).collect();
+        let axis = [Axis::new(&depth, [depth.min, 0.0, depth.max])];
+        let blend = Rc::clone(blend);
+        Deform::aligned(self.a.roll, axis, move |points, v| {
+            let (sin, cos) = (PI * v[0]).sin_cos();
+            let weights = blend.weights(points);
+            let project = |(i, &p): (usize, &DVec2)| {
+                let arm = (interp(p.y, &rows, &arc) - start).clamp(0.0, end - start);
+                let arm = arm * smoothstep(arm / (0.5 * length));
+                let z = arm * sin;
+                let shorten = arm * (cos - 1.0) * direction;
+                let shift = shorten + (p + shorten - centre) * (z / (distance - z));
+                p + weights[(i, strand)] * shift
+            };
+            points.iter().enumerate().map(project).collect()
+        })
+    }
+
+    fn lift(&self, front: bool) -> (Sensor, Deform<'a>) {
+        let (rx, top) = (self.a.rx, self.a.face.y0 - LIFT_SENSOR * self.a.rx);
+        let root = self.a.roll.to_canvas(dvec2(self.a.cx, top));
+        let layer = layer_name(front);
+        let limit = strand::LIFT_LIMIT;
+        let param = param(format!("{layer}_hair_lift"), -limit, limit, 0.0);
+        let (name, shape) = if front {
+            let (run, height, slope) = (1.36, 0.094, 0.018);
+            ("Front Hair Lift", Lift { run, height, slope })
+        } else {
+            let (run, height, slope) = (1.56, 0.0, 0.016);
+            ("Back Hair Lift", Lift { run, height, slope })
+        };
+        let deform = self.aligned([Axis::new(&param, [-limit, 0.0, limit])], move |p, v| {
+            let (d, run) = (p.y - top, shape.run * rx);
+            let amount = shape.height * rx * smoothstep(d / run) + shape.slope * (d - run).max(0.0);
+            dvec2(p.x, p.y - amount * v[0] / limit)
+        });
+        let sensor = Sensor {
+            name: name.to_owned(),
+            joints: vec![root, root + dvec2(LIFT_SENSOR_LENGTH, 0.0)],
+            bends: vec![param],
+            layer,
+            reach: 1.0,
+            lift: true,
+        };
+        (sensor, deform)
+    }
+
+    fn headback(&mut self) -> Option<Group<'a>> {
+        let part = self.part(self.stack.get(HEADBACK)?, Detail::Skin);
+        let turned = self.turned(fields::face);
+        Some(Group::new(
+            "Head Side",
+            [turned],
+            (24, 24),
+            vec![part.into()],
+        ))
+    }
+
+    fn head(&mut self) -> Result<Group<'a>> {
+        let mut children: Vec<Node<'a>> = Vec::new();
+        children.extend(self.headback().map(Node::from));
+        children.extend(self.hair(false).map(Node::from));
+        let mut face = self.face();
+        let features = self.features(&mut face.children)?;
+        children.push(face.into());
+        children.extend(self.ears().into_iter().map(Node::from));
+        children.extend(features.into_iter().map(Node::from));
+        children.extend(self.hair(true).map(Node::from));
+        let worn = nodes(self.take(Detail::Hair, &HEAD_TAGS));
+        if !worn.is_empty() {
+            let turned = self
+                .turned(|a, p, yaw, pitch, tuning| fields::hair(a, p, yaw, pitch, true, tuning));
+            children.push(Group::new("Head Hair", [turned], (8, 10), worn).into());
+        }
+        let placed = self.turned(fields::head_placement);
+        let head = Group::new("Head", [placed], (4, 5), children);
+
+        let (a, tuning, pivot) = (self.a, self.tuning, self.rig.chin());
+        let reach = (a.chin_y - a.mouth_y) * 6.0;
+        let hold = tuning.hair_roll_hold / 100.0;
+        let tilted = Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
+            let degrees = v[0] / 30.0 * tuning.roll_degrees;
+            fields::head_roll(p, pivot, pivot.y, reach, degrees, hold)
+        });
+        Ok(Group::new(
+            "Head Roll",
+            [tilted],
+            (6, 10),
+            vec![head.into()],
+        ))
+    }
+
+    fn body(mut self) -> Result<Group<'a>> {
+        let head = self.head()?;
+        let mut rest = self.take_where(Detail::Body, |_| true);
+        swing_legs(&mut rest);
+        let neck_roll = self.rig.neck_roll();
+        let motion = &self.rig.body;
+        let mut torso = Vec::new();
+        let mut arms: BTreeMap<&str, Vec<Node<'a>>> = BTreeMap::new();
+        for mut part in rest {
+            if part.layer.tag == "neck" {
+                part.deforms.push(neck_roll.clone());
+            }
+            let side = part.layer.motion_tag().strip_prefix("handwear-");
+            match side.filter(|side| motion.arms.contains_key(side)) {
+                Some(side) => arms.entry(side).or_default().push(part.into()),
+                None => torso.push(part.into()),
+            }
+        }
+        let mut groups = vec![
+            self.carried("Torso", Role::Torso, torso),
+            self.carried("Head Carriage", Role::Head, vec![head.into()]),
+        ];
+        for (side, name) in [("l", "Left Arm"), ("r", "Right Arm")] {
+            let arm = motion.arms.get(side).zip(arms.remove(side));
+            groups.push(arm.and_then(|(arm, parts)| self.carried(name, Role::Arm(arm), parts)));
+        }
+        let moved = Deform::each([Axis::new(&BODY_MOVE_X, MOVE_KEYS)], |p, v| {
+            p + motion.translation(v[0] / 10.0)
+        });
+        let groups = groups.into_iter().flatten().map(Node::from);
+        Ok(Group::new("Body", [moved], (2, 2), groups.collect()))
+    }
+
+    fn carried(
+        &self,
+        name: &str,
+        role: Role<'a>,
+        mut children: Vec<Node<'a>>,
+    ) -> Option<Group<'a>> {
+        if children.is_empty() {
+            return None;
+        }
+        let (motion, tuning) = (&self.rig.body, self.tuning);
+        let (cells, rows, rib) = match role {
+            Role::Head => ((2, 2), Vec::new(), vec![motion.rib_y()]),
+            Role::Torso | Role::Arm(_) => {
+                let rows = motion.guide_rows().to_vec();
+                ((16, 36), rows.clone(), rows)
+            }
+        };
+        let waist = self.a.waist_y;
+        let mut below = false;
+        for child in &mut children {
+            below |= split_at_waist(child, waist);
+        }
+        let mut breathing_rows = rib;
+        breathing_rows.extend(below.then_some(waist));
+        let axes = [halves(&BODY_YAW), Axis::new(&BODY_MOVE_Y, UNIT)];
+        let turned = Deform::new(axes, move |points, v| {
+            let yaw = v[0] / 30.0 * tuning.body_turn_degrees;
+            motion.breathing(&motion.turn(points, yaw, role), v[1], role)
+        });
+        let turned = Group {
+            guide_rows: breathing_rows,
+            ..Group::new(format!("{name} Yaw Breath"), [turned], cells, children)
+        };
+        let axes = [
+            Axis::new(&BODY_ROLL, [-10.0, -5.0, 0.0, 5.0, 10.0]),
+            halves(&BODY_PITCH),
+        ];
+        let leaned = Deform::new(axes, move |points, v| {
+            let roll = v[0] / 10.0 * tuning.body_roll_degrees;
+            let [rolled, pitched] = [(roll, 0.0), (0.0, v[1])].map(|(roll, pitch)| Lean {
+                yaw: 0.0,
+                pitch,
+                roll,
+            });
+            motion.posed(&motion.posed(points, rolled, role), pitched, role)
+        });
+        let leaned = Group {
+            guide_rows: rows.clone(),
+            ..Group::new(
+                format!("{name} Roll Pitch"),
+                [leaned],
+                cells,
+                vec![turned.into()],
+            )
+        };
+        if role != Role::Torso {
+            return Some(leaned);
+        }
+        let planted = Deform::each([Axis::new(&BODY_MOVE_X, MOVE_KEYS)], |p, v| {
+            motion.ground_correction(p, v[0] / 10.0)
+        });
+        Some(Group {
+            guide_rows: rows,
+            ..Group::new("Planted Feet", [planted], cells, vec![leaned.into()])
+        })
+    }
+}
+
+struct Strands<'a> {
+    sensors: Vec<Sensor>,
+    turns: Vec<Deform<'a>>,
+    cells: (usize, usize),
+}
+
+const fn layer_name(front: bool) -> &'static str {
+    if front { "front" } else { "back" }
+}
+
+fn nodes(parts: Vec<Part<'_>>) -> Vec<Node<'_>> {
+    parts.into_iter().map(Node::from).collect()
+}
+
+fn split_at_waist(node: &mut Node<'_>, waist: f64) -> bool {
+    match node {
+        Node::Sensor(_) => false,
+        Node::Part(part) => {
+            let shown = Some(part.layer).filter(|layer| layer.opacity != 0.0);
+            let bounds = shown.and_then(|layer| layer.bbox(COVER));
+            let below = bounds.is_some_and(|bounds| bounds.y1 > waist);
+            if below {
+                part.mesh = split_at_row(&part.mesh, waist);
+            }
+            below
+        }
+        Node::Group(group) => {
+            let mut below = false;
+            for child in &mut group.children {
+                below |= split_at_waist(child, waist);
+            }
+            group.guide_rows.extend(below.then_some(waist));
+            below
+        }
+    }
+}
+
+fn swing_legs(rest: &mut [Part<'_>]) {
+    let mut boxes: BTreeMap<&str, Option<Rect>> = BTreeMap::new();
+    for part in rest.iter() {
+        let tag = &*part.layer.tag;
+        let kinds = ["legwear", "footwear", "trouser-"];
+        if tag == part.layer.motion_tag() && kinds.iter().any(|kind| tag.starts_with(kind)) {
+            boxes.insert(tag, part.layer.bbox(SOLID));
+        }
+    }
+    let union = |feet: bool| {
+        let boxes = boxes.iter();
+        let chosen = boxes.filter(|(tag, _)| tag.starts_with("footwear") == feet);
+        Rect::union_all(chosen.map(|(_, bounds)| *bounds))
+    };
+    let Some(legs) = union(false) else {
+        return;
+    };
+    let ankle_x = union(true).map_or_else(|| legs.cx(), |feet| feet.cx());
+    for side in SIDES {
+        let own = |kind: &str| boxes.get(&*format!("{kind}-{side}"));
+        let trouser = own("trouser");
+        let root = trouser.copied().flatten();
+        let root = root.or_else(|| *own("legwear")?).unwrap_or(legs);
+        let swing = move |p: DVec2, v: &[f64]| {
+            let reach = (p.y - root.y0).max(0.0);
+            let free = smoothstep(reach / (0.2 * root.h()).max(1.0));
+            dvec2(v[0] * 0.075 * reach * free, 0.0)
+        };
+        let shared = move |p: DVec2, v: &[f64]| {
+            let height = ((p.y - legs.y0) / legs.h().max(1.0)).clamp(0.0, 1.0);
+            let centre = legs.cx() + (ankle_x - legs.cx()) * height;
+            let left = smoothstep(0.5 + (p.x - centre) / (0.14 * legs.w()).max(1.0));
+            let share = if side == "l" { left } else { 1.0 - left };
+            p + swing(p, v) * share
+        };
+        let id = format!("leg_{}_swing", long(side));
+        let axis = [Axis::new(&param(id, -1.0, 1.0, 0.0), ENDS)];
+        for part in rest.iter_mut() {
+            let tag = part.layer.motion_tag();
+            let kind = tag.strip_suffix(side).and_then(|tag| tag.strip_suffix('-'));
+            if matches!(kind, Some("trouser" | "legwear" | "footwear")) {
+                let swung = Deform::each(axis.clone(), move |p, v| p + swing(p, v));
+                part.deforms.push(swung);
+            } else if matches!(tag, "legwear" | "footwear")
+                || (matches!(tag, "bottomwear" | "bottomwear-shadow") && trouser.is_none())
+            {
+                part.deforms.push(Deform::each(axis.clone(), shared));
+            }
+        }
+    }
+}
+
+fn coverage(layers: &[&Layer]) -> Vec<DVec2> {
+    let grids = layers.iter().map(|layer| strand::outline_alpha(layer));
+    let grids: Vec<_> = grids
+        .map(|(alpha, origin)| {
+            let end = origin + dvec2(alpha.w() as f64, alpha.h() as f64);
+            (alpha, Rect::new(origin.x, origin.y, end.x, end.y))
+        })
+        .collect();
+    let Some(frame) = Rect::union_all(grids.iter().map(|(_, bounds)| Some(*bounds))) else {
+        return Vec::new();
+    };
+    let mut covered = Mask::new(frame.h() as usize, frame.w() as usize, false);
+    for (alpha, bounds) in &grids {
+        let top = (bounds.y0 - frame.y0) as usize;
+        let left = (bounds.x0 - frame.x0) as usize;
+        for (y, x, &alpha) in alpha.cells() {
+            covered[(top + y, left + x)] |= alpha >= 0.5;
+        }
+    }
+    let corner = dvec2(frame.x0, frame.y0);
+    let points = covered.points().into_iter();
+    points
+        .map(|(y, x)| dvec2(x as f64, y as f64) + 0.5 + corner)
+        .collect()
+}
+
+fn masks(model: &mut Model, stack: &Stack) -> Result<()> {
+    let mut index: BTreeMap<&str, usize> = BTreeMap::new();
+    let names: Vec<String> = model.nodes.iter().map(|node| node.name.clone()).collect();
+    for (i, name) in names.iter().enumerate() {
+        if matches!(model.nodes[i].kind, NodeKind::Part(_)) {
+            index.insert(name, i);
+        }
+    }
+    for layer in &stack.layers {
+        let mut sources: Vec<&str> = layer.masks.iter().map(String::as_str).collect();
+        if sources.is_empty()
+            && let Some((kind, side)) = layer.tag.rsplit_once('-')
+            && matches!(kind, "irides" | "eye-gloss")
+            && SIDES.contains(&side)
+        {
+            let opening = ["eye-aperture", "eyewhite"]
+                .iter()
+                .find_map(|kind| stack.get(&format!("{kind}-{side}")));
+            sources.extend(opening.map(|opening| &*opening.name));
+        }
+        let mut found = Vec::with_capacity(sources.len() + 1);
+        for source in sources {
+            match index.get(source) {
+                Some(&i) if source != layer.name => found.push((i, MaskMode::Mask)),
+                _ => {
+                    let name = &layer.name;
+                    let message = format!("invalid mask source for {name}: {source}");
+                    return Err(RigError::Rig(message));
+                }
+            }
+        }
+        if let Some(&outside) = index.get(FACE_OUT)
+            && FEATURES
+                .iter()
+                .any(|feature| layer.tag.starts_with(feature))
+            && layer.opacity > 0.0
+        {
+            found.push((outside, MaskMode::DodgeMask));
+        }
+        let node = index.get(&*layer.name).map(|&i| &mut model.nodes[i].kind);
+        let Some(NodeKind::Part(part)) = node else {
+            let message = format!("{} has no place in the rig", layer.name);
+            return Err(RigError::Rig(message));
+        };
+        part.masks = found;
+    }
+    Ok(())
+}
+
+pub fn document(rig: &Rig) -> Result<ClmFile> {
+    let stack = &rig.stack;
+    let builder = Builder {
+        rig,
+        a: &rig.anchors,
+        tuning: &rig.tuning,
+        stack,
+        claimed: BTreeSet::new(),
+    };
+    let mut model = flatten(&builder.body()?, stack)?;
+    if model.sensors.iter().any(|(_, sensor)| !sensor.lift) {
+        model.params.push(motion_response::ROOT_Z);
+    }
+    masks(&mut model, stack)?;
+    let textures = stack.layers.iter().map(|layer| compact::png(&layer.image));
+    let mut textures = textures.collect::<Result<Vec<_>>>()?;
+    if let Some(fit) = &rig.body.pitch_fit {
+        fit.shade(&mut model, stack, &mut textures)?;
+    }
+    let mut doc = model.structure()?;
+    motion_response::install(&mut doc, &model, stack, rig.figure.h() / HEIGHT_M)?;
+    clm::file(doc, textures)
+}
+
+#[cfg(test)]
+mod tests {
+    use catchlight_core::formats::clm::ClmNodeKind;
+    use catchlight_core::{Model as Loaded, NodeId, ParamId, Puppet};
+
+    use super::*;
+    use crate::grid::{Grid, Rgba8};
+    use crate::layers::Place;
+    use crate::rig::expression_guides::ClosedEye;
+    use crate::rig::frame::tests::portrait;
+
+    fn ellipse(name: &str, place: Place, colour: [u8; 3]) -> Layer {
+        let (h, w) = (place[3] as usize, place[2] as usize);
+        let image = Grid::from_fn(h, w, |y, x| {
+            let u = (x as f64 + 0.5) / w as f64 * 2.0 - 1.0;
+            let v = (y as f64 + 0.5) / h as f64 * 2.0 - 1.0;
+            let [r, g, b] = colour;
+            [r, g, b, if u * u + v * v < 1.0 { 255 } else { 0 }]
+        });
+        Layer::new(name, place, image)
+    }
+
+    fn solid(name: &str, place: Place) -> Layer {
+        let image = Rgba8::new(place[3] as usize, place[2] as usize, [60, 50, 50, 255]);
+        Layer::new(name, place, image)
+    }
+
+    fn character() -> Stack {
+        let mut layers = portrait().layers;
+        layers.retain(|layer| layer.tag != "mouth");
+        layers.extend([
+            ellipse("mouth-cavity", [138.0, 124.0, 24.0, 12.0], [70, 20, 20]),
+            ellipse("mouth", [136.0, 122.0, 28.0, 16.0], [90, 30, 30]),
+            ellipse("eye-aperture-r", [112.0, 90.0, 24.0, 12.0], [255; 3]),
+            ellipse("eye-aperture-l", [164.0, 90.0, 24.0, 12.0], [255; 3]),
+            solid("eyelash-r", [110.0, 88.0, 28.0, 3.0]),
+            solid("eyelash-l", [162.0, 88.0, 28.0, 3.0]),
+            solid("eyebrow-r", [112.0, 78.0, 24.0, 3.0]),
+            solid("eyebrow-l", [164.0, 78.0, 24.0, 3.0]),
+            solid("front hair", [95.0, 25.0, 110.0, 45.0]),
+            solid("neck", [138.0, 150.0, 24.0, 40.0]),
+            solid("legwear", [110.0, 320.0, 80.0, 70.0]),
+        ]);
+        Stack::new(portrait().world, layers)
+    }
+
+    fn lash_height(model: &Loaded, puppet: &mut Puppet, open: f32) -> f32 {
+        puppet.set_param_value(&ParamId::new("eye_right_open").unwrap(), open);
+        puppet.tick(model, 1.0 / 60.0);
+        let lash = puppet.node_idx(&NodeId::new("eyelash-r").unwrap()).unwrap();
+        let offsets = puppet.combined_deform(lash).unwrap();
+        offsets.iter().map(|offset| offset.y).sum::<f32>() / offsets.len() as f32
+    }
+
+    #[test]
+    fn a_drawn_character_becomes_a_model_that_loads_and_blinks() {
+        let rig = Rig::new(&character(), None).unwrap();
+        assert!(rig.mouth_hole().is_some());
+        let file = document(&rig).unwrap();
+        for layer in &rig.stack.layers {
+            assert!(file.doc.nodes.iter().any(|node| node.name == layer.name));
+        }
+        let responses = file.doc.nodes.iter();
+        let responses = responses.filter(|n| matches!(n.kind, ClmNodeKind::MotionResponse(_)));
+        assert!(responses.count() > 2);
+
+        for side in SIDES {
+            let iris = NodeId::new(format!("irides-{side}")).unwrap();
+            let node = file.doc.nodes.iter().find(|n| n.id == iris).unwrap();
+            let ClmNodeKind::Part(part) = &node.kind else {
+                unreachable!()
+            };
+            let masks: Vec<_> = part.masks.iter().map(|mask| mask.source.as_str()).collect();
+            assert_eq!(masks, [format!("eye-aperture-{side}")]);
+        }
+
+        let model = Loaded::from_clm_bytes(&file.encode().unwrap()).unwrap();
+        let mut puppet = Puppet::new(&model);
+        puppet.set_motion_responses_enabled(false);
+        assert!(lash_height(&model, &mut puppet, 1.0).abs() < 1e-3);
+        assert!(lash_height(&model, &mut puppet, 0.0) < -5.0);
+        for id in ["head_yaw", "body_roll", "mouth_open", "leg_left_swing"] {
+            assert!(
+                puppet.param_limits(&ParamId::new(id).unwrap()).is_some(),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_characters_still_load() {
+        for missing in [
+            &["eye", "irides"][..],
+            &["hair", "mouth"],
+            &["wear", "neck"],
+        ] {
+            let mut layers = character().layers;
+            layers.retain(|layer| !missing.iter().any(|part| layer.tag.contains(part)));
+            let rig = Rig::new(&Stack::new(character().world, layers), None).unwrap();
+            let file = document(&rig).unwrap();
+            Loaded::from_clm_bytes(&file.encode().unwrap()).unwrap();
+        }
+        assert!(Rig::new(&Stack::new(dvec2(64.0, 64.0), Vec::new()), None).is_err());
+    }
+
+    #[test]
+    fn a_mask_must_name_another_layer_in_the_model() {
+        for (source, fine) in [("face", true), ("missing", false), ("nose", false)] {
+            let mut stack = portrait();
+            let nose = stack.position("nose").unwrap();
+            stack.layers[nose].masks = vec![source.to_owned()];
+            let parts = stack
+                .layers
+                .iter()
+                .map(|layer| Part::new(layer, cut_mesh(layer)));
+            let body = Group::new("Body", [], (1, 1), nodes(parts.collect()));
+            let mut model = flatten(&body, &stack).unwrap();
+            assert_eq!(masks(&mut model, &stack).is_ok(), fine, "{source}");
+        }
+    }
+
+    #[test]
+    fn closed_eye_guidance_needs_two_measured_eyes() {
+        let mut stack = character();
+        stack.layers.retain(|layer| !layer.tag.ends_with("-l"));
+        let eye = ClosedEye {
+            samples: [0.0; 33],
+            lash_image: Rgba8::new(1, 1, [0; 4]),
+            fold_image: None,
+            corners: [DVec2::ZERO, DVec2::X],
+            reference_height: 1.0,
+        };
+        let guides = ExpressionGuides {
+            mouth: None,
+            closed_eyes: Some(SIDES.into_iter().map(|side| (side, eye.clone())).collect()),
+        };
+        let error = Rig::new(&stack, Some(&guides)).unwrap_err().to_string();
+        assert!(error.contains("both eye apertures"), "{error}");
+    }
+}

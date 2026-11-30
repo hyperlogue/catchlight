@@ -34,6 +34,12 @@ pub fn smoothstep_f32(t: f32) -> f32 {
 }
 
 #[must_use]
+pub fn round_to(value: f64, digits: i32) -> f64 {
+    let scale = 10.0_f64.powi(digits);
+    (value * scale).round_ties_even() / scale
+}
+
+#[must_use]
 pub fn linspace(start: f64, stop: f64, count: usize) -> Vec<f64> {
     let step = (stop - start) / count.saturating_sub(1).max(1) as f64;
     (0..count)
@@ -872,5 +878,18 @@ mod tests {
         assert_eq!(centres, [[0.5], [50.], [100.]]);
         let (centres, labels) = kmeans2(&[[4.], [4.]], 3);
         assert_eq!((centres, labels), (vec![[4.]; 3], vec![0, 0]));
+    }
+
+    #[test]
+    fn rounding_to_digits_sends_ties_to_even() {
+        for ((value, digits), wanted) in [
+            ((0.123_456_5, 6), 0.123_456),
+            ((-1.5, 0), -2.0),
+            ((2.5, 0), 2.0),
+            ((2.675, 2), 2.68),
+            ((12.345_678_9, 6), 12.345_679),
+        ] {
+            assert_eq!(round_to(value, digits).to_string(), wanted.to_string());
+        }
     }
 }

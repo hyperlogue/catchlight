@@ -1,8 +1,9 @@
 use crate::error::Result;
 use crate::grid::{Grid, Rgb8, Rgba8};
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use image::{DynamicImage, ExtendedColorType, ImageEncoder};
+use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageReader};
 use std::f64::consts::PI;
+use std::io::Cursor;
 
 const WEIGHT_BITS: u32 = 22;
 
@@ -332,6 +333,13 @@ pub fn alpha_composite(page: &mut Rgba8, image: &Rgba8, (y0, x0): (usize, usize)
     }
 }
 
+#[must_use]
+pub fn on_white(image: &Rgba8) -> Rgb8 {
+    let mut page = Rgba8::new(image.h(), image.w(), [255; 4]);
+    alpha_composite(&mut page, image, (0, 0));
+    page.rgb8()
+}
+
 pub fn fill_convex_polygon<T: Copy>(canvas: &mut Grid<T>, points: &[(i32, i32)], value: T) {
     let (Some(top), Some(bottom)) = (
         points.iter().map(|p| p.1).min(),
@@ -396,6 +404,23 @@ pub fn encode_small_png(image: &Rgba8) -> Result<Vec<u8>> {
     encode(image, |out| {
         PngEncoder::new_with_quality(out, CompressionType::Best, FilterType::Adaptive)
     })
+}
+
+pub fn encode_rgb_png(image: &Rgb8) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    PngEncoder::new(&mut out).write_image(
+        image.data().as_flattened(),
+        image.w() as u32,
+        image.h() as u32,
+        ExtendedColorType::Rgb8,
+    )?;
+    Ok(out)
+}
+
+pub fn shape(data: &[u8]) -> Result<(usize, usize)> {
+    let reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
+    let (w, h) = reader.into_dimensions()?;
+    Ok((h as usize, w as usize))
 }
 
 fn decode(data: &[u8]) -> Result<DynamicImage> {
@@ -529,5 +554,27 @@ mod tests {
         assert_eq!(decode_rgba(&png).unwrap(), image);
         assert_eq!(decode_rgb(&png).unwrap(), image.rgb8());
         assert!(decode_rgba(b"not an image").is_err());
+    }
+
+    #[test]
+    fn laying_on_white_matches_compositing() {
+        let image = rows(&[[
+            [200, 0, 100, 255],
+            [200, 0, 100, 0],
+            [200, 0, 100, 128],
+            [10, 250, 60, 1],
+        ]]);
+        let wanted = [[200, 0, 100], [255; 3], [227, 127, 177], [254, 255, 254]];
+        assert_eq!(on_white(&image).data(), wanted);
+    }
+
+    #[test]
+    fn rgb_png_round_trips_and_its_shape_is_read_from_the_header() {
+        let image = Grid::from_fn(2, 3, |y, x| [y as u8, x as u8, 9]);
+        let png = encode_rgb_png(&image).unwrap();
+        assert_eq!(png[25], 2);
+        assert_eq!(decode_rgb(&png).unwrap(), image);
+        assert_eq!(shape(&png[..60.min(png.len())]).unwrap(), (2, 3));
+        assert!(shape(b"not an image").is_err());
     }
 }

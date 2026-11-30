@@ -8,6 +8,7 @@ use catchlight_core::formats::clm::{
 use catchlight_core::{InterpolateMode, ModelError, NodeId, ParamId};
 use glam::{DVec2, dvec2};
 
+use super::frame::Roll;
 use super::layers::{Layer, Rect, Stack};
 use super::parts::{PartMesh, guided_lattice, lattice};
 use super::{compact, meshing, sampling};
@@ -93,6 +94,18 @@ impl<'a> Deform<'a> {
         })
     }
 
+    pub fn aligned(
+        roll: Roll,
+        axes: impl Into<Vec<Axis>>,
+        field: impl Fn(&[DVec2], &[f64]) -> Vec<DVec2> + 'a,
+    ) -> Self {
+        Self::new(axes, move |points, values| {
+            let aligned: Vec<DVec2> = points.iter().map(|&p| roll.to_aligned(p)).collect();
+            let posed = field(&aligned, values).into_iter();
+            posed.map(|p| roll.to_canvas(p)).collect()
+        })
+    }
+
     fn offsets(&self, points: &[DVec2]) -> impl Iterator<Item = Vec<DVec2>> {
         combos(&self.axes).into_iter().map(move |values| {
             let posed = (self.field)(points, &values);
@@ -171,6 +184,12 @@ impl<'a> Part<'a> {
             fades: Vec::new(),
             draw_rank: None,
         }
+    }
+
+    #[must_use]
+    pub fn bounds(&self, roll: &Roll) -> Rect {
+        let verts = self.mesh.verts.iter();
+        Rect::of(&verts.map(|&p| roll.to_aligned(p)).collect::<Vec<_>>())
     }
 }
 
@@ -538,7 +557,7 @@ impl Model {
     }
 }
 
-fn param_id(param: &Param) -> Result<ParamId> {
+pub fn param_id(param: &Param) -> Result<ParamId> {
     Ok(ParamId::new(&param.id).map_err(ModelError::from)?)
 }
 

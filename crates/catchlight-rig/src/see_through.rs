@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::error::{Result, RigError};
-use crate::grid::{Rgb8, Rgba8, Window};
+use crate::grid::{Rgba8, Window};
 use crate::layers::{Layers, Part, Region};
 use crate::ops::label::label;
 use crate::ops::{pil, sample};
@@ -14,6 +14,13 @@ use crate::tags;
 
 const PAIRED: [&str; 6] = [
     "eyewhite", "eyebrow", "eyelash", "irides", "ears", "handwear",
+];
+
+const EXTRAS: [(&str, &str); 4] = [
+    ("src_img.png", "drawing"),
+    ("head.png", "head"),
+    ("mouth-sheet.png", "mouth_sheet"),
+    ("closed-eyes.png", "closed_eyes"),
 ];
 
 #[derive(Debug, Clone)]
@@ -125,7 +132,7 @@ impl SeeThrough {
             if drawing.shape() != (height, width) {
                 return Err(source("src_img.png: size differs from the layer canvas"));
             }
-            layers.source = Some(on_white(&drawing));
+            layers.source = Some(pil::on_white(&drawing));
             layers.mattes = layers
                 .parts
                 .iter()
@@ -139,6 +146,79 @@ impl SeeThrough {
         }
         Ok(layers)
     }
+}
+
+pub fn attachments(names: &[String]) -> Result<Vec<(String, usize)>> {
+    let split = |name: &str| -> (String, String) {
+        let name = name.replace('\\', "/");
+        match name.rsplit_once('/') {
+            Some((folder, file)) => (folder.to_owned(), file.to_owned()),
+            None => (String::new(), name),
+        }
+    };
+    let files: Vec<(String, String)> = names.iter().map(|name| split(name)).collect();
+    let psds: Vec<usize> = (0..files.len())
+        .filter(|&index| {
+            let file = files[index].1.to_lowercase();
+            file.ends_with(".psd") && !file.ends_with("_depth.psd")
+        })
+        .collect();
+    let optimized = |folder: &str| folder == "optimized" || folder.ends_with("/optimized");
+    let info = (0..files.len())
+        .filter(|&index| files[index].1 == "info.json")
+        .max_by_key(|&index| optimized(&files[index].0));
+    let nested = info.filter(|&index| optimized(&files[index].0));
+    let mut out = Vec::new();
+    let beside = match (
+        nested.or_else(|| info.filter(|_| psds.is_empty())),
+        psds.as_slice(),
+    ) {
+        (Some(info), _) => {
+            let folder = &files[info].0;
+            let beside = if optimized(folder) {
+                split(folder).0
+            } else {
+                folder.clone()
+            };
+            out.push(("info".to_owned(), info));
+            for (index, (at, file)) in files.iter().enumerate() {
+                let Some(layer) = file.strip_suffix(".png") else {
+                    continue;
+                };
+                let loose = *folder == beside && EXTRAS.iter().any(|(name, _)| name == file);
+                if at == folder && !loose && !layer.ends_with("_depth") {
+                    out.push((format!("texture:{layer}"), index));
+                }
+            }
+            beside
+        }
+        (None, &[psd]) => {
+            out.push(("psd".to_owned(), psd));
+            let (folder, file) = &files[psd];
+            let stem = &file[..file.len() - ".psd".len()];
+            let named = if folder.is_empty() {
+                stem.to_owned()
+            } else {
+                format!("{folder}/{stem}")
+            };
+            if files.iter().any(|(at, _)| *at == named) {
+                named
+            } else {
+                folder.clone()
+            }
+        }
+        (None, []) => return Err(source("expected a colour PSD or a folder with info.json")),
+        (None, _) => return Err(source("expected one colour PSD")),
+    };
+    for (file, attachment) in EXTRAS {
+        if let Some(index) = files
+            .iter()
+            .position(|(at, name)| *at == beside && name == file)
+        {
+            out.push((attachment.to_owned(), index));
+        }
+    }
+    Ok(out)
 }
 
 fn locate(path: &Path) -> Result<PathBuf> {
@@ -317,8 +397,96 @@ fn sides(tag: String, pixels: Rgba8, left: f64, axis: f64) -> Vec<(String, Rgba8
         .collect()
 }
 
-fn on_white(drawing: &Rgba8) -> Rgb8 {
-    let mut page = Rgba8::new(drawing.h(), drawing.w(), [255; 4]);
-    pil::alpha_composite(&mut page, drawing, (0, 0));
-    page.rgb8()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(names: &[&str]) -> Vec<(String, String)> {
+        let names: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+        attachments(&names)
+            .unwrap()
+            .into_iter()
+            .map(|(attachment, index)| (attachment, names[index].clone()))
+            .collect()
+    }
+
+    fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+        expected
+            .iter()
+            .map(|&(a, b)| (a.to_owned(), b.to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_psd_takes_the_pictures_beside_it() {
+        assert_eq!(
+            named(&["girl_depth.psd", "head.png", "girl.PSD", "notes.txt"]),
+            pairs(&[("psd", "girl.PSD"), ("head", "head.png")])
+        );
+        assert_eq!(
+            named(&["out/girl.psd", "out/girl/src_img.png", "out/src_img.png"]),
+            pairs(&[("psd", "out/girl.psd"), ("drawing", "out/girl/src_img.png")])
+        );
+    }
+
+    #[test]
+    fn a_folder_takes_its_layers() {
+        assert_eq!(
+            named(&[
+                "girl/info.json",
+                "girl/face.png",
+                "girl/head.png",
+                "girl/mouth-sheet.png",
+                "girl/optimized/info.json",
+                "girl/optimized/face.png",
+                "girl/optimized/face_depth.png",
+                "girl/optimized/head.png",
+            ]),
+            pairs(&[
+                ("info", "girl/optimized/info.json"),
+                ("texture:face", "girl/optimized/face.png"),
+                ("texture:head", "girl/optimized/head.png"),
+                ("head", "girl/head.png"),
+                ("mouth_sheet", "girl/mouth-sheet.png"),
+            ])
+        );
+        assert_eq!(
+            named(&["info.json", "face.png", "head.png"]),
+            pairs(&[
+                ("info", "info.json"),
+                ("texture:face", "face.png"),
+                ("head", "head.png")
+            ])
+        );
+    }
+
+    #[test]
+    fn unclear_picks_are_refused() {
+        let pick =
+            |names: &[&str]| attachments(&names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>());
+        assert!(pick(&["face.png"]).is_err());
+        assert!(pick(&["a.psd", "b.psd"]).is_err());
+    }
+
+    #[test]
+    fn broken_exports_are_errors() {
+        let load = |export| {
+            SeeThrough {
+                export,
+                drawing: None,
+                head: None,
+            }
+            .layers()
+        };
+        assert!(load(Export::Psd(Vec::new())).is_err());
+        assert!(load(Export::Psd(b"8BPS\0\x01".to_vec())).is_err());
+        let info = |text: &str| Export::Optimized {
+            info: text.as_bytes().to_vec(),
+            images: BTreeMap::new(),
+        };
+        assert!(load(info("{}")).is_err());
+        assert!(load(info(r#"{"parts": {}, "frame_size": [0, 8]}"#)).is_err());
+        assert!(load(info(r#"{"parts": {"../face": {}}, "frame_size": [8, 8]}"#)).is_err());
+        assert!(load(info(r#"{"parts": {"face": {}}, "frame_size": [8, 8]}"#)).is_err());
+    }
 }

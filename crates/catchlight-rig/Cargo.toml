@@ -9,6 +9,9 @@ keywords.workspace = true
 categories.workspace = true
 description = "Builds a rigged catchlight model from See-through layers"
 
+[features]
+gpt = ["dep:base64", "dep:ureq"]
+
 [dependencies]
 catchlight-core.workspace = true
 catchlight-extension-expressions.workspace = true
@@ -20,6 +23,10 @@ serde_json.workspace = true
 spade = "2.15.1"
 thiserror.workspace = true
 tracing.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+base64 = { workspace = true, optional = true }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"], optional = true }
 
 [lints]
 workspace = true
