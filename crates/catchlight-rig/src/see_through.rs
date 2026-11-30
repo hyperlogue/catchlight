@@ -5,13 +5,15 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::error::{Result, RigError};
-use crate::grid::{Rgba8, Window};
+use crate::grid::{Rgb, Rgba8, Window};
 use crate::layers::{Layers, Part, Region};
+use crate::ops::filter::gaussian;
 use crate::ops::label::label;
 use crate::ops::{pil, sample};
 use crate::psd::{self, MAX_PIXELS, MAX_SIDE};
 use crate::tags;
 
+const TUCK_BLUR: f64 = 0.0015;
 const PAIRED: [&str; 6] = [
     "eyewhite", "eyebrow", "eyelash", "irides", "ears", "handwear",
 ];
@@ -119,10 +121,12 @@ impl SeeThrough {
             }
             Export::Optimized { info, images } => optimized(info, images)?,
         };
+        let mut parts = parts(width, raw)?;
+        let garments = raise_front_hair(&mut parts);
         let mut layers = Layers {
             width,
             height,
-            parts: parts(width, raw)?,
+            parts,
             source: None,
             mattes: BTreeMap::new(),
             head: None,
@@ -133,6 +137,7 @@ impl SeeThrough {
                 return Err(source("src_img.png: size differs from the layer canvas"));
             }
             layers.source = Some(pil::on_white(&drawing));
+            tuck_hair(&mut layers, &garments);
             layers.mattes = layers
                 .parts
                 .iter()
@@ -332,21 +337,63 @@ fn parts(width: usize, raw: Vec<Raw>) -> Result<Vec<Part>> {
     if parts.iter().all(|part| part.name != "face") {
         return Err(source("the V3 export needs a visible face layer"));
     }
-    raise_front_hair(&mut parts);
     Ok(parts)
 }
 
 /// See-through sometimes measures the fringe as farther away than the face.
-fn raise_front_hair(parts: &mut [Part]) {
+/// Returns the garments the hair was moved over.
+fn raise_front_hair(parts: &mut [Part]) -> Vec<String> {
     let at = |name: &str| parts.iter().position(|part| part.name == name);
     let (Some(hair), Some(face)) = (at("front hair"), at("face")) else {
-        return;
+        return Vec::new();
     };
     let Some(top) = parts.iter().rposition(|part| on_face(&part.name)) else {
+        return Vec::new();
+    };
+    if hair > face {
+        return Vec::new();
+    }
+    parts[hair..=top].rotate_left(1);
+    parts[hair..top]
+        .iter()
+        .filter(|part| region(&part.name) == Region::Body)
+        .map(|part| part.name.clone())
+        .collect()
+}
+
+/// Hides the raised hair where the drawing shows the garment instead.
+fn tuck_hair(layers: &mut Layers, garments: &[String]) {
+    let (Some(source), Some(hair)) = (&layers.source, layers.get("front hair")) else {
         return;
     };
-    if hair < face {
-        parts[hair..=top].rotate_left(1);
+    if garments.is_empty() {
+        return;
+    }
+    let drawn = source.map(|p| p.map(|v| f32::from(v) / 255.0));
+    let passed = layers.parts.iter().filter(|p| garments.contains(&p.name));
+    let (garment, cover) = layers.composite(passed, [1.0; 3]);
+    let colour = layers.canvas_rgb(hair);
+    let alpha = layers.canvas_alpha(&["front hair"]);
+    let both = alpha.zip(&cover, |&a, &c| f32::from(u8::from(a > 0.5 && c > 0.5)));
+    let off = |paint: &Rgb| {
+        drawn.zip(paint, |drawn, paint| {
+            (0..3).map(|c| (drawn[c] - paint[c]).abs()).sum::<f32>()
+        })
+    };
+    let mut closer = off(&colour).zip(&off(&garment), |hair, garment| hair - garment);
+    closer.zip_apply(&both, |closer, &both| *closer *= both);
+    let sigma = TUCK_BLUR * layers.height as f64;
+    let near = gaussian(&both, sigma);
+    let hidden = gaussian(&closer, sigma)
+        .zip(&near, |&closer, &near| closer > 0.0 && near > 1e-3)
+        .zip(&cover, |&hidden, &cover| hidden && cover > 0.5);
+    let keep = gaussian(&hidden.to_gray(), 1.0).zip(&cover, |hidden, cover| 1.0 - hidden * cover);
+    let keep = hair.sample_canvas(&keep);
+    if let Some(hair) = layers.get_mut("front hair") {
+        hair.image.zip_apply(&keep, |pixel, keep| {
+            let alpha = f32::from(pixel[3]) * keep;
+            pixel[3] = alpha.round_ties_even().clamp(0.0, 255.0) as u8;
+        });
     }
 }
 
@@ -512,6 +559,36 @@ mod tests {
             let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
             assert_eq!(names, expected);
         }
+    }
+
+    #[test]
+    fn raised_hair_is_hidden_only_where_the_drawing_shows_the_garment() {
+        let part = |name: &str, colour: [u8; 4]| {
+            Part::new(name, [0.0, 0.0, 60.0, 40.0], Rgba8::new(40, 60, colour))
+        };
+        let (hair, coat) = ([200, 120, 40, 255], [30, 30, 80, 255]);
+        let mut parts = vec![
+            part("front hair", hair),
+            part("topwear", coat),
+            part("face", [0; 4]),
+        ];
+        let garments = raise_front_hair(&mut parts);
+        assert_eq!(garments, ["topwear"]);
+        let drawing = crate::grid::Rgb8::from_fn(40, 60, |_, x| {
+            let [r, g, b, _] = if x < 30 { hair } else { coat };
+            [r, g, b]
+        });
+        let mut layers = Layers {
+            width: 60,
+            height: 40,
+            parts,
+            source: Some(drawing),
+            mattes: BTreeMap::new(),
+            head: None,
+        };
+        tuck_hair(&mut layers, &garments);
+        let image = &layers.get("front hair").unwrap().image;
+        assert_eq!((image[(20, 10)][3], image[(20, 50)][3]), (255, 0));
     }
 
     #[test]
