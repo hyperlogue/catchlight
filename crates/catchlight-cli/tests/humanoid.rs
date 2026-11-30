@@ -245,3 +245,70 @@ fn unreadable_humanoid_data_is_refused_rather_than_overwritten() {
         "cannot be read by this build",
     );
 }
+
+#[test]
+fn zones_and_landmarks_are_marked_listed_refused_and_unmarked() {
+    let path = grid("humanoid-zones");
+    let original = common::read(&path);
+    let model = loaded(&path);
+    let part = model
+        .nodes_in_order()
+        .into_iter()
+        .find(|id| model.slots(id).is_some())
+        .unwrap()
+        .to_string();
+
+    let (marked, _) = ok(&["mark-zone", "head", &part], &path);
+    assert_eq!(
+        marked,
+        json!({"zone": "head", "nodes": [part], "replaced": null})
+    );
+    let (pinned, _) = ok(&["mark-landmark", "chest", &part, "--vertex", "0"], &path);
+    let slot = json!({"part": part, "slot": "landmark-chest", "vertex": 0});
+    assert_eq!(
+        pinned,
+        json!({"landmark": "chest", "slot": slot, "replaced": null})
+    );
+    let (listing, _) = ok(&["list"], &path);
+    assert_eq!(listing["zones"], json!([{"zone": "head", "nodes": [part]}]));
+    assert_eq!(
+        listing["landmarks"],
+        json!([{"landmark": "chest", "slot": slot}])
+    );
+    let (pinned, _) = ok(
+        &["mark-landmark", "waist", &part, "--slot", "landmark-chest"],
+        &path,
+    );
+    assert_eq!(pinned["slot"], slot);
+
+    refused(
+        &["mark-zone", "haed", &part],
+        &path,
+        "did you mean \"head\"",
+    );
+    refused(
+        &["mark-zone", "head", "no-such-node"],
+        &path,
+        "no-such-node",
+    );
+    refused(
+        &["mark-landmark", "chest", &part, "--vertex", "99999"],
+        &path,
+        "99999",
+    );
+    refused(
+        &["mark-landmark", "chest", &part, "--slot", "nope"],
+        &path,
+        "nope",
+    );
+
+    ok(&["unmark-landmark", "waist"], &path);
+    let (removed, _) = ok(&["unmark-landmark", "chest"], &path);
+    assert_eq!(removed, json!({"landmark": "chest", "slot": slot}));
+    let (removed, _) = ok(&["unmark-zone", "head"], &path);
+    assert_eq!(removed, json!({"zone": "head", "nodes": [part]}));
+    let left = loaded(&path);
+    assert!(!left.extensions().contains_key(Humanoid::KEY));
+    // The landmark's slot stays on its part, so the file is not the original.
+    assert_ne!(common::read(&path), original);
+}

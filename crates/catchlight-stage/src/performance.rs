@@ -4,13 +4,12 @@
 use catchlight_core::geometry::GeometryError;
 use catchlight_core::{Model, Puppet};
 use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
-use catchlight_extension_humanoid::BodyRegions;
 use catchlight_wgpu::{
     Framing, PrepareOptions, RenderCache, RenderContext, RenderList, RendererError, WgpuRenderer,
     create_orthographic_camera_at,
 };
 
-use crate::shot::Shot;
+use crate::shot::{Shot, Subjects};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PerformanceError {
@@ -28,7 +27,7 @@ pub struct Performance {
     context: RenderContext,
     cache: RenderCache,
     list: RenderList,
-    regions: BodyRegions,
+    subjects: Subjects,
     framing: Framing,
 }
 
@@ -55,8 +54,8 @@ impl Performance {
         let cache = RenderCache::prepare(&mut context.renderer, &model, PrepareOptions::default())?;
         let mut puppet = Puppet::new(&model);
         puppet.tick(&model, 0.0);
-        let regions = BodyRegions::of(&model)?;
-        let framing = Shot::default().framing(&regions, width as f32 / height.max(1) as f32);
+        let subjects = Subjects::at_rest(&model)?;
+        let framing = Shot::default().framing(&subjects, width as f32 / height.max(1) as f32);
         let player = model
             .extension::<Animations>()
             .map(AnimationPlayer::from_animations)
@@ -68,7 +67,7 @@ impl Performance {
             context,
             cache,
             list: RenderList::default(),
-            regions,
+            subjects,
             framing,
         })
     }
@@ -89,14 +88,14 @@ impl Performance {
 
     /// Where the model's body lies at rest, for a shot to frame.
     #[must_use]
-    pub const fn regions(&self) -> &BodyRegions {
-        &self.regions
+    pub const fn subjects(&self) -> &Subjects {
+        &self.subjects
     }
 
     /// Frames `shot` at the performance's size.
     pub fn frame(&mut self, shot: &Shot) {
         let (width, height) = self.size();
-        self.framing = shot.framing(&self.regions, width as f32 / height.max(1) as f32);
+        self.framing = shot.framing(&self.subjects, width as f32 / height.max(1) as f32);
     }
 
     #[must_use]

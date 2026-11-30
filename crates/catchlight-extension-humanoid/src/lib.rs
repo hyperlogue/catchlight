@@ -1,8 +1,10 @@
 //! The official `catchlight.humanoid` extension: the standard humanoid
 //! controls, and the mappings that link each one to a model's param, so one
-//! source of face and body tracking can pose any model that maps them.
-//! [`BodyRegions`] finds where the head, upper body and full body lie, for
-//! a camera to frame them.
+//! source of face and body tracking can pose any model that maps them; and
+//! the author's description of the body for a camera to frame it: its
+//! **zones**, stretches such as the head marked as lists of nodes, and its
+//! **landmarks**, points such as the chest pinned to vertex slots. [`Body`]
+//! measures both in any pose.
 //!
 //! ```no_run
 //! # use catchlight_core::{Model, Puppet};
@@ -19,19 +21,19 @@
 
 mod arkit;
 pub mod authoring;
+mod body;
 mod controls;
-mod regions;
 
 pub use arkit::{ARKIT_BLEND_SHAPES, controls_from_arkit};
+pub use body::{Body, Landmark, Zone};
 pub use controls::{CONTROLS, Control, ControlValues, clamp_control, control};
-pub use regions::{BodyRegion, BodyRegions};
 
 use std::collections::BTreeMap;
 
 use catchlight_core::extension::{
-    DecodeError, Extension, IdRef, Payload, RawExtension, RefTable, Warning,
+    DecodeError, Extension, IdRef, MigrationError, Payload, RawExtension, RefTable, Warning,
 };
-use catchlight_core::{Model, ParamId, Puppet};
+use catchlight_core::{Model, NodeId, ParamId, Puppet, SlotId};
 
 /// The warning codes [`Humanoid`] raises from its check.
 pub mod codes {
@@ -39,6 +41,9 @@ pub mod codes {
     pub const NONSTANDARD_CONTROL: &str = "catchlight.humanoid/nonstandard-control";
     pub const DRIVEN_PARAM: &str = "catchlight.humanoid/driven-param";
     pub const NON_FINITE_STOP: &str = "catchlight.humanoid/non-finite-stop";
+    pub const NONSTANDARD_ZONE: &str = "catchlight.humanoid/nonstandard-zone";
+    pub const NONSTANDARD_LANDMARK: &str = "catchlight.humanoid/nonstandard-landmark";
+    pub const UNFILLED_LANDMARK: &str = "catchlight.humanoid/unfilled-landmark";
 }
 
 /// Links one control to one param: `stops` are the param values the control's
@@ -67,12 +72,16 @@ fn value_at([low, mid, high]: [f32; 3], control: f32) -> f32 {
     }
 }
 
-/// A model's control mappings, at most one per control. Control names are
-/// plain strings, so a control from a newer standard survives a round trip.
+/// A model's control mappings, at most one per control; its marked
+/// zones, each a list of nodes; and its landmarks, each a vertex slot.
+/// Names are plain strings, so ones from a newer standard survive a round
+/// trip.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Humanoid {
     refs: RefTable,
     controls: BTreeMap<String, stored::Mapping>,
+    zones: BTreeMap<String, Vec<u32>>,
+    landmarks: BTreeMap<String, u32>,
 }
 
 mod stored {
@@ -84,6 +93,12 @@ mod stored {
     #[serde(deny_unknown_fields)]
     pub struct Humanoid {
         pub(crate) controls: BTreeMap<String, Mapping>,
+        /// Zone name to indices into the reference table, each a node.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pub(crate) zones: BTreeMap<String, Vec<u32>>,
+        /// Landmark name to an index into the reference table, a slot.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        pub(crate) landmarks: BTreeMap<String, u32>,
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -104,14 +119,115 @@ mod stored {
 }
 
 impl Humanoid {
+    /// How many controls are mapped.
     #[must_use]
     pub fn len(&self) -> usize {
         self.controls.len()
     }
 
+    /// Whether nothing is mapped or marked.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.controls.is_empty()
+        self.controls.is_empty() && self.zones.is_empty() && self.landmarks.is_empty()
+    }
+
+    /// The nodes marked as `name`, without any removed and not yet
+    /// reconciled. `None` when it is not marked.
+    #[must_use]
+    pub fn zone(&self, name: &str) -> Option<Vec<NodeId>> {
+        let nodes = self.zones.get(name)?;
+        Some(self.resolve_nodes(nodes))
+    }
+
+    /// Every marked zone by name, in name order.
+    pub fn zones(&self) -> impl Iterator<Item = (&str, Vec<NodeId>)> {
+        self.zones
+            .iter()
+            .map(|(name, nodes)| (name.as_str(), self.resolve_nodes(nodes)))
+    }
+
+    /// The part and slot landmark `name` is pinned to; `None` when it is
+    /// not marked or its slot is removed.
+    #[must_use]
+    pub fn landmark(&self, name: &str) -> Option<(NodeId, SlotId)> {
+        let (part, slot) = self.refs.slot(*self.landmarks.get(name)?)?;
+        Some((part.clone(), slot.clone()))
+    }
+
+    /// Every landmark by name, in name order, with its slot while it has one.
+    pub fn landmarks(&self) -> impl Iterator<Item = (&str, Option<(NodeId, SlotId)>)> {
+        self.landmarks.iter().map(|(name, &index)| {
+            let slot = self
+                .refs
+                .slot(index)
+                .map(|(part, slot)| (part.clone(), slot.clone()));
+            (name.as_str(), slot)
+        })
+    }
+
+    /// Pins landmark `name` to `slot` on `part`, replacing and returning
+    /// what it was. A name outside the standard list is kept; check
+    /// reports it.
+    pub fn set_landmark(
+        &mut self,
+        name: impl Into<String>,
+        part: NodeId,
+        slot: SlotId,
+    ) -> Option<(NodeId, SlotId)> {
+        let index = self.refs.intern(IdRef::Slot(part, slot));
+        let previous = self.landmarks.insert(name.into(), index);
+        let out = previous
+            .and_then(|i| self.refs.slot(i))
+            .map(|(p, s)| (p.clone(), s.clone()));
+        self.compact();
+        out
+    }
+
+    pub fn remove_landmark(&mut self, name: &str) -> Option<Option<(NodeId, SlotId)>> {
+        let removed = self.landmarks.remove(name)?;
+        let out = self.refs.slot(removed).map(|(p, s)| (p.clone(), s.clone()));
+        self.compact();
+        Some(out)
+    }
+
+    /// Marks `nodes` as zone `name`, replacing and returning what it was.
+    /// An empty list removes it. A name outside the standard list is kept;
+    /// check reports it.
+    pub fn set_zone(
+        &mut self,
+        name: impl Into<String>,
+        nodes: impl IntoIterator<Item = NodeId>,
+    ) -> Option<Vec<NodeId>> {
+        let mut indices: Vec<u32> = Vec::new();
+        for node in nodes {
+            let index = self.refs.intern(IdRef::Node(node));
+            if !indices.contains(&index) {
+                indices.push(index);
+            }
+        }
+        let name = name.into();
+        let previous = if indices.is_empty() {
+            self.zones.remove(&name)
+        } else {
+            self.zones.insert(name, indices)
+        };
+        let out = previous.map(|nodes| self.resolve_nodes(&nodes));
+        self.compact();
+        out
+    }
+
+    pub fn remove_zone(&mut self, name: &str) -> Option<Vec<NodeId>> {
+        let removed = self.zones.remove(name)?;
+        let out = self.resolve_nodes(&removed);
+        self.compact();
+        Some(out)
+    }
+
+    fn resolve_nodes(&self, nodes: &[u32]) -> Vec<NodeId> {
+        nodes
+            .iter()
+            .filter_map(|&index| self.refs.node(index).cloned())
+            .collect()
     }
 
     /// `None` also while the mapped param is removed and not yet reconciled.
@@ -188,10 +304,16 @@ impl Humanoid {
         })
     }
 
-    /// Keeps exactly the references some mapping uses, in first-use order.
+    /// Keeps exactly the references some mapping, zone or landmark uses,
+    /// in first-use order.
     fn compact(&mut self) {
-        self.refs
-            .compact(self.controls.values_mut().map(|m| &mut m.param));
+        self.refs.compact(
+            self.controls
+                .values_mut()
+                .map(|m| &mut m.param)
+                .chain(self.zones.values_mut().flatten())
+                .chain(self.landmarks.values_mut()),
+        );
     }
 }
 
@@ -200,7 +322,16 @@ impl catchlight_core::extension::Official for Humanoid {}
 
 impl Extension for Humanoid {
     const KEY: &'static str = "catchlight.humanoid";
-    const VERSION: u32 = 1;
+    /// Version 2 adds zones and landmarks.
+    const VERSION: u32 = 2;
+
+    fn migrate(from: u32, raw: RawExtension) -> Result<RawExtension, MigrationError> {
+        match from {
+            // Version 1 has neither, which version 2 reads as none.
+            1 => Ok(raw),
+            _ => Err(MigrationError::Unknown(from)),
+        }
+    }
 
     fn decode(raw: RawExtension) -> Result<Self, DecodeError> {
         let Payload::Json(value) = raw.payload else {
@@ -216,15 +347,33 @@ impl Extension for Humanoid {
                 )));
             }
         }
+        for (name, nodes) in &stored.zones {
+            if let Some(index) = nodes.iter().find(|&&index| !refs.names_node(index)) {
+                return Err(DecodeError::new(format!(
+                    "zone {name:?} names reference {index}, which is not a node"
+                )));
+            }
+        }
+        for (name, &index) in &stored.landmarks {
+            if !refs.names_slot(index) {
+                return Err(DecodeError::new(format!(
+                    "landmark {name:?} names reference {index}, which is not a vertex slot"
+                )));
+            }
+        }
         Ok(Self {
             refs,
             controls: stored.controls,
+            zones: stored.zones,
+            landmarks: stored.landmarks,
         })
     }
 
     fn encode(&self) -> RawExtension {
         let stored = stored::Humanoid {
             controls: self.controls.clone(),
+            zones: self.zones.clone(),
+            landmarks: self.landmarks.clone(),
         };
         RawExtension {
             version: Self::VERSION,
@@ -278,6 +427,36 @@ impl Extension for Humanoid {
                 );
             }
         }
+        for name in self.zones.keys() {
+            if Zone::named(name).is_none() {
+                out.push(Warning::new(
+                    codes::NONSTANDARD_ZONE,
+                    format!("{name:?} is not a standard humanoid zone"),
+                ));
+            }
+        }
+        for (name, &index) in &self.landmarks {
+            if Landmark::named(name).is_none() {
+                out.push(Warning::new(
+                    codes::NONSTANDARD_LANDMARK,
+                    format!("{name:?} is not a standard humanoid landmark"),
+                ));
+            }
+            if let (Some((part, slot)), Some(r)) = (self.refs.slot(index), self.refs.get(index))
+                && model.slot(part, slot).is_some_and(|s| s.vertex().is_none())
+            {
+                out.push(
+                    Warning::new(
+                        codes::UNFILLED_LANDMARK,
+                        format!(
+                            "landmark {name:?} is pinned to {r}, which no vertex fills, \
+                             so it is nowhere until the slot is filled again"
+                        ),
+                    )
+                    .with_subjects(vec![r.clone()]),
+                );
+            }
+        }
         for (index, r) in self.refs.iter().enumerate() {
             let IdRef::Param(_) = r else { continue };
             let names: Vec<&str> = self
@@ -306,6 +485,12 @@ impl Extension for Humanoid {
         let refs = &self.refs;
         self.controls
             .retain(|_, m| refs.get(m.param).is_some_and(|r| !r.is_removed()));
+        for nodes in self.zones.values_mut() {
+            nodes.retain(|&index| refs.get(index).is_some_and(|r| !r.is_removed()));
+        }
+        self.zones.retain(|_, nodes| !nodes.is_empty());
+        self.landmarks
+            .retain(|_, index| refs.get(*index).is_some_and(|r| !r.is_removed()));
         self.compact();
     }
 }

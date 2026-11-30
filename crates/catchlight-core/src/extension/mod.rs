@@ -251,6 +251,44 @@ impl RefTable {
         )
     }
 
+    /// The node `index` names, or `None` once that node is removed.
+    #[must_use]
+    pub fn node(&self, index: u32) -> Option<&NodeId> {
+        match self.get(index)? {
+            IdRef::Node(node) => Some(node),
+            _ => None,
+        }
+    }
+
+    /// Whether `index` names a node, live or removed: what a decoder holds a
+    /// node index to.
+    #[must_use]
+    pub fn names_node(&self, index: u32) -> bool {
+        matches!(
+            self.get(index),
+            Some(IdRef::Node(_) | IdRef::Removed(RemovedRef::Node(_)))
+        )
+    }
+
+    /// The vertex slot `index` names, or `None` once it is removed.
+    #[must_use]
+    pub fn slot(&self, index: u32) -> Option<(&NodeId, &SlotId)> {
+        match self.get(index)? {
+            IdRef::Slot(part, slot) => Some((part, slot)),
+            _ => None,
+        }
+    }
+
+    /// Whether `index` names a vertex slot, live or removed: what a decoder
+    /// holds a slot index to.
+    #[must_use]
+    pub fn names_slot(&self, index: u32) -> bool {
+        matches!(
+            self.get(index),
+            Some(IdRef::Slot(..) | IdRef::Removed(RemovedRef::Slot(..)))
+        )
+    }
+
     /// `r`'s index, appending it if the table does not hold it yet.
     pub fn intern(&mut self, r: IdRef) -> u32 {
         let at = self.0.iter().position(|x| *x == r).unwrap_or_else(|| {

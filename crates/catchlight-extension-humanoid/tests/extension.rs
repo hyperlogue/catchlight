@@ -91,7 +91,7 @@ fn mappings_round_trip_exactly_through_a_file_as_a_json_payload() {
     let Some(ExtensionValue::Maintained(raw)) = model.extensions().get(Humanoid::KEY) else {
         panic!("not maintained");
     };
-    assert_eq!(raw.version, 1);
+    assert_eq!(raw.version, Humanoid::VERSION);
     assert_eq!(
         raw.refs,
         [IdRef::Param(pid("jaw")), IdRef::Param(pid("smile"))],

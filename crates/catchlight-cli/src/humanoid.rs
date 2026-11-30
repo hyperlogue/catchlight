@@ -5,7 +5,7 @@ use std::path::Path;
 
 use catchlight_core::extension::{Extension, Warning};
 use catchlight_core::formats::clm::ClmFile;
-use catchlight_core::{Model, ParamId};
+use catchlight_core::{Model, NodeId, ParamId, SlotId};
 use catchlight_extension_humanoid::authoring::{self, AuthoringError, ControlNames};
 use catchlight_extension_humanoid::{CONTROLS, Humanoid};
 use serde::Serialize;
@@ -46,9 +46,50 @@ impl std::fmt::Display for WarningLine {
     }
 }
 
+/// A marked zone: the nodes whose parts it covers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ZoneMark {
+    pub zone: String,
+    pub nodes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ZoneMarked {
+    pub zone: String,
+    pub nodes: Vec<String>,
+    /// The nodes it covered before.
+    pub replaced: Option<Vec<String>>,
+}
+
+/// A vertex slot on a part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SlotRef {
+    pub part: String,
+    pub slot: String,
+    /// The vertex filling the slot; `None` once a re-mesh emptied it.
+    pub vertex: Option<u32>,
+}
+
+/// A landmark and the slot it is pinned to; `None` once that slot is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LandmarkMark {
+    pub landmark: String,
+    pub slot: Option<SlotRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LandmarkMarked {
+    pub landmark: String,
+    pub slot: SlotRef,
+    /// The slot it was pinned to before.
+    pub replaced: Option<SlotRef>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Listing {
     pub mappings: Vec<Mapping>,
+    pub zones: Vec<ZoneMark>,
+    pub landmarks: Vec<LandmarkMark>,
     /// Standard controls with no mapping, in the standard order.
     pub unmapped: Vec<&'static str>,
     pub warnings: Vec<WarningLine>,
@@ -98,8 +139,25 @@ pub fn list(path: &Path) -> Result<Listing, Error> {
         .filter(|c| humanoid.mapping(c.name).is_none())
         .map(|c| c.name)
         .collect();
+    let (model, _) = file::load(&clm, path)?;
+    let zones = humanoid
+        .zones()
+        .map(|(name, nodes)| ZoneMark {
+            zone: name.to_string(),
+            nodes: ids(&nodes),
+        })
+        .collect();
+    let landmarks = humanoid
+        .landmarks()
+        .map(|(name, slot)| LandmarkMark {
+            landmark: name.to_string(),
+            slot: slot.map(|(part, slot)| slot_ref(&model, part, slot)),
+        })
+        .collect();
     Ok(Listing {
         mappings,
+        zones,
+        landmarks,
         unmapped,
         warnings: warning_lines(extension::warnings(&clm, path, Humanoid::KEY)?),
     })
@@ -159,6 +217,145 @@ pub fn unmap(path: &Path, control_name: &str) -> Result<Edited<Mapping>, Error> 
     })
 }
 
+fn ids(nodes: &[NodeId]) -> Vec<String> {
+    nodes.iter().map(ToString::to_string).collect()
+}
+
+fn slot_ref(model: &Model, part: NodeId, slot: SlotId) -> SlotRef {
+    let vertex = model
+        .slot(&part, &slot)
+        .and_then(catchlight_core::Slot::vertex);
+    SlotRef {
+        part: part.to_string(),
+        slot: slot.to_string(),
+        vertex,
+    }
+}
+
+fn parse_node(id: &str) -> Result<NodeId, Error> {
+    NodeId::new(id).map_err(|source| Error::BadId {
+        value: id.to_string(),
+        source,
+    })
+}
+
+/// Marks `zone` as the parts at or under `nodes`, replacing what it was.
+pub fn mark_zone(path: &Path, zone: &str, nodes: &[String]) -> Result<Edited<ZoneMarked>, Error> {
+    let standard = authoring::standard_zone(zone).map_err(|e| authoring_error(e, path))?;
+    let nodes = nodes
+        .iter()
+        .map(|id| parse_node(id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut clm = file::read(path)?;
+    let (mut model, _) = file::load(&clm, path)?;
+    let replaced =
+        authoring::mark_zone(&mut model, standard, &nodes).map_err(|e| authoring_error(e, path))?;
+    let warnings = save(&mut clm, path, &model)?;
+    Ok(Edited {
+        result: ZoneMarked {
+            zone: zone.to_string(),
+            nodes: ids(&nodes),
+            replaced: replaced.as_deref().map(ids),
+        },
+        warnings,
+    })
+}
+
+/// Removing the last mapping or mark drops the extension from the file.
+pub fn unmark_zone(path: &Path, zone: &str) -> Result<Edited<ZoneMark>, Error> {
+    let mut clm = file::read(path)?;
+    let (mut model, _) = file::load(&clm, path)?;
+    let removed = authoring::unmark_zone(&mut model, zone).map_err(|e| authoring_error(e, path))?;
+    let warnings = save(&mut clm, path, &model)?;
+    Ok(Edited {
+        result: ZoneMark {
+            zone: zone.to_string(),
+            nodes: ids(&removed),
+        },
+        warnings,
+    })
+}
+
+/// Where a landmark goes: an existing slot, or a vertex to fill the part's
+/// `landmark-<name>` slot with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pin {
+    Slot(String),
+    Vertex(u32),
+}
+
+/// Pins `landmark` on `part`, replacing what it was pinned to.
+pub fn mark_landmark(
+    path: &Path,
+    landmark: &str,
+    part: &str,
+    pin: &Pin,
+) -> Result<Edited<LandmarkMarked>, Error> {
+    let standard = authoring::standard_landmark(landmark).map_err(|e| authoring_error(e, path))?;
+    let part = parse_node(part)?;
+    let mut clm = file::read(path)?;
+    let (mut model, _) = file::load(&clm, path)?;
+    let replaced = match pin {
+        Pin::Slot(slot) => {
+            let slot = SlotId::new(slot).map_err(|source| Error::BadId {
+                value: slot.clone(),
+                source,
+            })?;
+            authoring::mark_landmark(&mut model, standard, &part, &slot)
+        }
+        Pin::Vertex(vertex) => authoring::mark_landmark_at(&mut model, standard, &part, *vertex),
+    }
+    .map_err(|e| authoring_error(e, path))?;
+    if let Pin::Vertex(_) = pin {
+        // The part's slot was added or filled: write that node, and only it.
+        let structure = model.to_clm_structure().map_err(|source| Error::Encode {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let edited = structure.nodes.into_iter().find(|n| n.id == part);
+        if let (Some(edited), Some(slot)) =
+            (edited, clm.doc.nodes.iter_mut().find(|n| n.id == part))
+        {
+            *slot = edited;
+        }
+    }
+    let warnings = save(&mut clm, path, &model)?;
+    let (part, slot) = model
+        .extension::<Humanoid>()
+        .ok()
+        .and_then(|h| h.landmark(standard.name()))
+        .ok_or_else(|| Error::BadValue {
+            field: "a landmark".into(),
+            expected: "a slot after marking".into(),
+            value: landmark.to_string(),
+        })?;
+    Ok(Edited {
+        result: LandmarkMarked {
+            landmark: landmark.to_string(),
+            slot: slot_ref(&model, part, slot),
+            replaced: replaced.map(|(p, s)| slot_ref(&model, p, s)),
+        },
+        warnings,
+    })
+}
+
+/// Removes a landmark; its slot stays on the part. Removing the last
+/// mapping or mark drops the extension from the file.
+pub fn unmark_landmark(path: &Path, landmark: &str) -> Result<Edited<LandmarkMark>, Error> {
+    let mut clm = file::read(path)?;
+    let (mut model, _) = file::load(&clm, path)?;
+    let removed =
+        authoring::unmark_landmark(&mut model, landmark).map_err(|e| authoring_error(e, path))?;
+    let warnings = save(&mut clm, path, &model)?;
+    Ok(Edited {
+        result: LandmarkMark {
+            landmark: landmark.to_string(),
+            slot: removed.map(|(p, s)| slot_ref(&model, p, s)),
+        },
+        warnings,
+    })
+}
+
 fn save(clm: &mut ClmFile, path: &Path, model: &Model) -> Result<Vec<WarningLine>, Error> {
     extension::store::<Humanoid>(clm, model)?;
     let bytes = file::encode(clm, path)?;
@@ -204,8 +401,57 @@ pub(crate) fn authoring_error(error: AuthoringError, path: &Path) -> Error {
             path: path.to_path_buf(),
             control,
         },
+        AuthoringError::NonstandardZone { name, nearest } => Error::BadValue {
+            field: "the zone".into(),
+            expected: standard_names("head, full_body", nearest),
+            value: name,
+        },
+        AuthoringError::NonstandardLandmark { name, nearest } => Error::BadValue {
+            field: "the landmark".into(),
+            expected: standard_names("chest, waist", nearest),
+            value: name,
+        },
+        AuthoringError::EmptyZone(zone) => Error::BadValue {
+            field: format!("the nodes of zone {zone}"),
+            expected: "at least one node".into(),
+            value: String::new(),
+        },
+        AuthoringError::NoNode(id) => Error::NoSuchId {
+            path: path.to_path_buf(),
+            kind: "node",
+            id: id.to_string(),
+        },
+        AuthoringError::NotAPart(id) => Error::BadValue {
+            field: "the landmark's part".into(),
+            expected: "a part, which has vertices".into(),
+            value: id.to_string(),
+        },
+        AuthoringError::NoSlot { part, slot } => Error::NoSuchId {
+            path: path.to_path_buf(),
+            kind: "vertex slot",
+            id: format!("{part}/{slot}"),
+        },
+        AuthoringError::NoVertex { part, vertex } => Error::BadValue {
+            field: "--vertex".into(),
+            expected: format!("a vertex index of part {part}"),
+            value: vertex.to_string(),
+        },
+        AuthoringError::NotMarked(what) => Error::BadValue {
+            field: "the mark".into(),
+            expected: "something marked".into(),
+            value: what,
+        },
         AuthoringError::Unreadable(e) => extension::unreadable::<Humanoid>(e, path),
     }
+}
+
+fn standard_names(names: &str, nearest: Option<&str>) -> String {
+    format!(
+        "one of {names}{}",
+        nearest
+            .map(|n| format!(" (did you mean {n:?}?)"))
+            .unwrap_or_default()
+    )
 }
 
 /// `low,mid,high`, each finite.

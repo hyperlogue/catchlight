@@ -1,11 +1,12 @@
-//! Checked edits a tool makes on a person's behalf. [`Humanoid::set`] and
-//! [`Humanoid::remove`] take anything; these refuse a request that names a
-//! param the model lacks or a control outside the standard list.
+//! Checked edits a tool makes on a person's behalf. [`Humanoid::set`],
+//! [`Humanoid::set_zone`], [`Humanoid::set_landmark`] and their removals
+//! take anything; these refuse a request that names a param, node, part,
+//! slot or vertex the model lacks, or a name outside the standard lists.
 
 use catchlight_core::extension::ExtensionError;
-use catchlight_core::{Model, ParamId};
+use catchlight_core::{Model, NodeId, ParamId, SlotId};
 
-use crate::{CONTROLS, Control, ControlMapping, Humanoid, control};
+use crate::{CONTROLS, Control, ControlMapping, Humanoid, Landmark, Zone, control};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum AuthoringError {
@@ -25,6 +26,34 @@ pub enum AuthoringError {
     NonFiniteStop { control: String, stops: [f32; 3] },
     #[error("no control {0:?} is mapped")]
     NotMapped(String),
+    #[error(
+        "{name:?} is not a standard humanoid zone{}",
+        .nearest.map(|n| format!(" (did you mean {n:?}?)")).unwrap_or_default()
+    )]
+    NonstandardZone {
+        name: String,
+        nearest: Option<&'static str>,
+    },
+    #[error(
+        "{name:?} is not a standard humanoid landmark{}",
+        .nearest.map(|n| format!(" (did you mean {n:?}?)")).unwrap_or_default()
+    )]
+    NonstandardLandmark {
+        name: String,
+        nearest: Option<&'static str>,
+    },
+    #[error("the model has no node {0:?}")]
+    NoNode(NodeId),
+    #[error("node {0:?} is not a part")]
+    NotAPart(NodeId),
+    #[error("part {part:?} has no vertex slot {slot:?}")]
+    NoSlot { part: NodeId, slot: SlotId },
+    #[error("part {part:?} has no vertex {vertex}")]
+    NoVertex { part: NodeId, vertex: u32 },
+    #[error("zone {0:?} needs at least one node")]
+    EmptyZone(String),
+    #[error("{0} is not marked")]
+    NotMarked(String),
     /// The data under the key cannot be decoded as this build's type, so it
     /// is kept rather than overwritten.
     #[error("the humanoid data cannot be edited: {0}")]
@@ -140,7 +169,7 @@ pub fn map(
 }
 
 /// Removes `control_name`'s mapping and returns it. Removing the last
-/// mapping removes the extension from the model.
+/// mapping or mark removes the extension from the model.
 pub fn unmap(model: &mut Model, control_name: &str) -> Result<ControlMapping, AuthoringError> {
     let not_mapped = || AuthoringError::NotMapped(control_name.to_string());
     let humanoid = match model.extension_mut::<Humanoid>() {
@@ -150,6 +179,152 @@ pub fn unmap(model: &mut Model, control_name: &str) -> Result<ControlMapping, Au
     };
     // A first write reconciles, so every mapping left resolves.
     let removed = humanoid.remove(control_name).ok_or_else(not_mapped)?;
+    if humanoid.is_empty() {
+        model.remove_extension::<Humanoid>();
+    }
+    Ok(removed)
+}
+
+/// The standard zone named `name`.
+pub fn standard_zone(name: &str) -> Result<Zone, AuthoringError> {
+    Zone::named(name).ok_or_else(|| AuthoringError::NonstandardZone {
+        name: name.to_string(),
+        nearest: nearest(name, Zone::ALL.iter().map(|z| z.name())),
+    })
+}
+
+/// The standard landmark named `name`.
+pub fn standard_landmark(name: &str) -> Result<Landmark, AuthoringError> {
+    Landmark::named(name).ok_or_else(|| AuthoringError::NonstandardLandmark {
+        name: name.to_string(),
+        nearest: nearest(name, Landmark::ALL.iter().map(|l| l.name())),
+    })
+}
+
+/// Marks `nodes` as `zone`, replacing what it was, and returns what it
+/// replaced. A node may be a part or any node above parts; the zone
+/// covers every part at or under it.
+pub fn mark_zone(
+    model: &mut Model,
+    zone: Zone,
+    nodes: &[NodeId],
+) -> Result<Option<Vec<NodeId>>, AuthoringError> {
+    if nodes.is_empty() {
+        return Err(AuthoringError::EmptyZone(zone.name().to_string()));
+    }
+    if let Some(missing) = nodes.iter().find(|id| model.node(id).is_none()) {
+        return Err(AuthoringError::NoNode(missing.clone()));
+    }
+    let humanoid = model
+        .extension_or_default::<Humanoid>()
+        .map_err(AuthoringError::Unreadable)?;
+    Ok(humanoid.set_zone(zone.name(), nodes.iter().cloned()))
+}
+
+/// Removes zone `name`'s marking and returns its nodes. Removing the
+/// last mapping or mark removes the extension from the model.
+pub fn unmark_zone(model: &mut Model, name: &str) -> Result<Vec<NodeId>, AuthoringError> {
+    let removed = edit_existing(model, |h| h.remove_zone(name), || format!("zone {name:?}"))?;
+    Ok(removed)
+}
+
+/// Pins `landmark` to the existing `slot` on `part`, replacing what it was
+/// pinned to, and returns that.
+pub fn mark_landmark(
+    model: &mut Model,
+    landmark: Landmark,
+    part: &NodeId,
+    slot: &SlotId,
+) -> Result<Option<(NodeId, SlotId)>, AuthoringError> {
+    check_part(model, part)?;
+    if model.slot(part, slot).is_none() {
+        return Err(AuthoringError::NoSlot {
+            part: part.clone(),
+            slot: slot.clone(),
+        });
+    }
+    let humanoid = model
+        .extension_or_default::<Humanoid>()
+        .map_err(AuthoringError::Unreadable)?;
+    Ok(humanoid.set_landmark(landmark.name(), part.clone(), slot.clone()))
+}
+
+/// The slot [`mark_landmark_at`] keeps for `landmark` on a part:
+/// `landmark-<name>`. Every standard name makes a valid Id.
+#[must_use]
+pub fn landmark_slot(landmark: Landmark) -> Option<SlotId> {
+    SlotId::new(format!("landmark-{}", landmark.name())).ok()
+}
+
+/// Pins `landmark` to `vertex` of `part`: fills the part's
+/// [`landmark_slot`], adding it if the part lacks it, then marks it. A slot
+/// an earlier mark added on another part is left in place.
+pub fn mark_landmark_at(
+    model: &mut Model,
+    landmark: Landmark,
+    part: &NodeId,
+    vertex: u32,
+) -> Result<Option<(NodeId, SlotId)>, AuthoringError> {
+    let vertices = check_part(model, part)?;
+    if vertex as usize >= vertices {
+        return Err(AuthoringError::NoVertex {
+            part: part.clone(),
+            vertex,
+        });
+    }
+    let slot = landmark_slot(landmark).ok_or_else(|| AuthoringError::NonstandardLandmark {
+        name: landmark.name().to_string(),
+        nearest: None,
+    })?;
+    if model.slot(part, &slot).is_none() {
+        model
+            .slot_add(part, slot.clone())
+            .map_err(|_| AuthoringError::NotAPart(part.clone()))?;
+    }
+    model
+        .slot_fill(part, &slot, vertex)
+        .map_err(|_| AuthoringError::NoVertex {
+            part: part.clone(),
+            vertex,
+        })?;
+    mark_landmark(model, landmark, part, &slot)
+}
+
+/// Removes landmark `name` and returns the slot it was pinned to, if that
+/// slot still exists. The slot itself stays on its part.
+pub fn unmark_landmark(
+    model: &mut Model,
+    name: &str,
+) -> Result<Option<(NodeId, SlotId)>, AuthoringError> {
+    edit_existing(
+        model,
+        |h| h.remove_landmark(name),
+        || format!("landmark {name:?}"),
+    )
+}
+
+/// The vertex count of `part`, or why it cannot carry a landmark.
+fn check_part(model: &Model, part: &NodeId) -> Result<usize, AuthoringError> {
+    match model.node(part).map(|n| &n.kind) {
+        None => Err(AuthoringError::NoNode(part.clone())),
+        Some(catchlight_core::ModelNodeKind::Part(p)) => Ok(p.mesh().vertex_count()),
+        Some(_) => Err(AuthoringError::NotAPart(part.clone())),
+    }
+}
+
+/// Runs a removal on existing humanoid data, removing the extension when
+/// nothing is left.
+fn edit_existing<T>(
+    model: &mut Model,
+    remove: impl FnOnce(&mut Humanoid) -> Option<T>,
+    what: impl Fn() -> String,
+) -> Result<T, AuthoringError> {
+    let humanoid = match model.extension_mut::<Humanoid>() {
+        Ok(humanoid) => humanoid,
+        Err(ExtensionError::Missing) => return Err(AuthoringError::NotMarked(what())),
+        Err(e) => return Err(AuthoringError::Unreadable(e)),
+    };
+    let removed = remove(humanoid).ok_or_else(|| AuthoringError::NotMarked(what()))?;
     if humanoid.is_empty() {
         model.remove_extension::<Humanoid>();
     }

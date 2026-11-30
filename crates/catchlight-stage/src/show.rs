@@ -9,12 +9,11 @@ use std::time::{Duration, Instant};
 
 use catchlight_core::{ModelFormat, load_model};
 use catchlight_extension_animations::LiveInputs;
-use catchlight_extension_humanoid::BodyRegions;
 
 use crate::obs::{Gpu, Obs, ObsStatus};
 use crate::performance::Performance;
 use crate::preview::Preview;
-use crate::shot::Shot;
+use crate::shot::{Shot, Subjects};
 
 /// Frames drawn each second.
 pub const RATE: u32 = 60;
@@ -39,7 +38,7 @@ enum Command {
 pub enum Report {
     /// With where the model's body lies, so the window can offer only the
     /// shots it can frame.
-    Opened(PathBuf, BodyRegions),
+    Opened(PathBuf, Subjects),
     Failed(String),
     Frame(PreviewFrame),
     /// [`Show::obs_status`] changed.
@@ -281,12 +280,12 @@ impl Stage {
         match opened {
             Ok(mut performance) => {
                 performance.frame(&self.shot);
-                let regions = *performance.regions();
+                let subjects = *performance.subjects();
                 let (device, queue) = performance.gpu();
                 let preview = Preview::new(device, queue, 1, 1);
                 self.running = Some((performance, preview));
                 self.fit_preview();
-                self.report(Report::Opened(path.to_owned(), regions));
+                self.report(Report::Opened(path.to_owned(), subjects));
             }
             Err(error) => self.report(Report::Failed(format!("{}: {error}", path.display()))),
         }

@@ -30,10 +30,17 @@ impl From<expressions::AuthoringError> for EditorError {
 pub const fn humanoid_code(e: &humanoid::AuthoringError) -> ErrorCode {
     use humanoid::AuthoringError as E;
     match e {
-        E::EmptyControlName | E::NonFiniteStop { .. } => ErrorCode::BadRequest,
+        E::EmptyControlName
+        | E::NonFiniteStop { .. }
+        | E::NonstandardZone { .. }
+        | E::NonstandardLandmark { .. }
+        | E::NoVertex { .. }
+        | E::NotAPart(_)
+        | E::EmptyZone(_) => ErrorCode::BadRequest,
         E::NonstandardControl { .. } => ErrorCode::NonstandardControl,
         E::NoParam(_) => ErrorCode::NoParam,
-        E::NotMapped(_) => ErrorCode::Edit,
+        E::NoNode(_) | E::NoSlot { .. } => ErrorCode::NoNode,
+        E::NotMapped(_) | E::NotMarked(_) => ErrorCode::Edit,
         E::Unreadable(_) => ErrorCode::ExtensionUnread,
     }
 }

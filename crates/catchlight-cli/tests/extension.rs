@@ -387,7 +387,7 @@ fn get_prints_the_humanoid_mappings_in_their_envelope() {
     assert_eq!(
         json,
         serde_json::json!({
-            "version": 1,
+            "version": 2,
             "refs": [{"param": param.as_str()}],
             "payload": {"controls": {"mouth_open": {"param": 0, "stops": [0.0, 0.25, 1.0]}}},
         })

@@ -2,10 +2,9 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use catchlight_extension_humanoid::{BodyRegion, BodyRegions};
 use catchlight_stage::camera::{Camera, CameraChoice, cameras};
 use catchlight_stage::phone::{Phone, PhoneApp};
-use catchlight_stage::shot::{RESOLUTIONS, Resolution, Shot};
+use catchlight_stage::shot::{RESOLUTIONS, Resolution, Shot, Subject, Subjects};
 use catchlight_stage::show::{PreviewFrame, Report, Show};
 use catchlight_stage::tracking::{Status, Tracking};
 use glam::Vec2;
@@ -47,7 +46,7 @@ struct StageWindow {
     output: Resolution,
     shot: Shot,
     /// Where the open model's body lies; `None` until one opens.
-    regions: Option<BodyRegions>,
+    subjects: Option<Subjects>,
     /// The frame's height as the window shows it, in logical pixels.
     shown_height: f32,
     /// Where the pointer was when the preview last moved under a drag.
@@ -101,7 +100,7 @@ impl StageWindow {
             room: (0, 0),
             output,
             shot: Shot::default(),
-            regions: None,
+            subjects: None,
             shown_height: 1.0,
             dragged_from: None,
             cameras: cameras(),
@@ -116,10 +115,10 @@ impl StageWindow {
 
     fn hear(&mut self, report: Report) {
         match report {
-            Report::Opened(path, regions) => {
+            Report::Opened(path, subjects) => {
                 self.model = Some(path);
-                self.regions = Some(regions);
-                if !self.frames(self.shot.region) {
+                self.subjects = Some(subjects);
+                if !self.frames(self.shot.subject) {
                     self.set_shot(Shot::default());
                 }
                 self.problem = None;
@@ -170,11 +169,11 @@ impl StageWindow {
         self.show.set_output(output.width, output.height);
     }
 
-    /// Whether the open model shows where `region` lies. Before a model
-    /// opens, every region is offered.
-    fn frames(&self, region: BodyRegion) -> bool {
-        self.regions
-            .is_none_or(|regions| regions.get(region).is_some())
+    /// Whether the open model shows where `subject` lies. Before a model
+    /// opens, every subject is offered.
+    fn frames(&self, subject: Subject) -> bool {
+        self.subjects
+            .is_none_or(|subjects| subjects.get(subject).is_some())
     }
 
     fn drag(&mut self, to: Point<Pixels>) {
@@ -186,11 +185,12 @@ impl StageWindow {
     }
 }
 
-const fn region_name(region: BodyRegion) -> &'static str {
-    match region {
-        BodyRegion::Head => "Head",
-        BodyRegion::UpperBody => "Upper body",
-        BodyRegion::FullBody => "Full body",
+const fn subject_name(subject: Subject) -> &'static str {
+    match subject {
+        Subject::Head => "Head",
+        Subject::Bust => "Bust",
+        Subject::WaistUp => "Waist up",
+        Subject::FullBody => "Full body",
     }
 }
 
@@ -356,15 +356,15 @@ impl Render for StageWindow {
                     .child(Label::new("Camera"))
                     .child(
                         h_flex().gap_2().flex_wrap().children(
-                            BodyRegion::ALL
+                            Subject::ALL
                                 .into_iter()
                                 .filter(|r| self.frames(*r))
-                                .map(|region| {
-                                    Button::new(region_name(region))
-                                        .label(region_name(region))
-                                        .selected(self.shot.region == region)
+                                .map(|subject| {
+                                    Button::new(subject_name(subject))
+                                        .label(subject_name(subject))
+                                        .selected(self.shot.subject == subject)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_shot(Shot::of(region));
+                                            this.set_shot(Shot::of(subject));
                                             cx.notify();
                                         }))
                                 }),
@@ -389,7 +389,7 @@ impl Render for StageWindow {
                                 Button::new("reset-shot")
                                     .label("Reset")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_shot(Shot::of(this.shot.region));
+                                        this.set_shot(Shot::of(this.shot.subject));
                                         cx.notify();
                                     })),
                             ),

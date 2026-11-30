@@ -229,7 +229,8 @@ enum ExtensionCmd {
     },
 }
 
-/// The control mappings of `catchlight.humanoid`. Each edit prints its
+/// The control mappings, zones and landmarks of `catchlight.humanoid`.
+/// Each edit prints its
 /// result as JSON, then the extension's warnings for the edited model on
 /// stderr; warnings never fail the command.
 #[derive(Subcommand)]
@@ -237,8 +238,8 @@ enum HumanoidCmd {
     /// Print the standard controls as JSON: name, and whether one-sided
     /// (0..1 rather than -1..1).
     Controls,
-    /// Print the model's mappings, the standard controls it leaves unmapped,
-    /// and the extension's warnings for the model, as JSON.
+    /// Print the model's mappings, zones and landmarks, the standard
+    /// controls it leaves unmapped, and the extension's warnings for the model, as JSON.
     List {
         /// The .clm to read.
         file: PathBuf,
@@ -260,12 +261,58 @@ enum HumanoidCmd {
         #[arg(long)]
         nonstandard: bool,
     },
-    /// Remove one control's mapping. Removing the last drops the extension.
+    /// Remove one control's mapping. Removing the last mapping or mark drops
+    /// the extension.
     Unmap {
         /// The .clm to edit, in place.
         file: PathBuf,
         /// The control name.
         control: String,
+    },
+    /// Mark a zone, for a camera to frame, as every part at or under the
+    /// given nodes, replacing what it was. Unmarked, the head is unknown and
+    /// the full body is every part.
+    MarkZone {
+        /// The .clm to edit, in place.
+        file: PathBuf,
+        /// The zone: `head` or `full_body`.
+        zone: String,
+        /// Node ids: parts, or any nodes above parts.
+        #[arg(required = true)]
+        nodes: Vec<String>,
+    },
+    /// Remove a zone mark. Removing the last mapping or mark drops the
+    /// extension.
+    UnmarkZone {
+        /// The .clm to edit, in place.
+        file: PathBuf,
+        /// The zone name.
+        zone: String,
+    },
+    /// Pin a landmark to a vertex of a part, so it moves with the vertex:
+    /// with --vertex, the part's `landmark-<name>` slot is added if needed
+    /// and filled; with --slot, an existing slot is used.
+    MarkLandmark {
+        /// The .clm to edit, in place.
+        file: PathBuf,
+        /// The landmark: `chest` or `waist`.
+        landmark: String,
+        /// The part id.
+        part: String,
+        /// A vertex index of the part.
+        #[arg(long, conflicts_with = "slot", required_unless_present = "slot")]
+        vertex: Option<u32>,
+        /// An existing vertex slot id on the part.
+        #[arg(long)]
+        slot: Option<String>,
+    },
+    /// Remove a landmark; its slot stays on the part. Removing the last
+    /// mapping or mark drops the extension.
+    UnmarkLandmark {
+        /// The .clm to edit, in place.
+        file: PathBuf,
+        /// The landmark name.
+        landmark: String,
     },
 }
 
@@ -459,6 +506,38 @@ fn run_humanoid(cmd: HumanoidCmd, stdout: &mut dyn Write) -> Result<(), Error> {
         }
         HumanoidCmd::Unmap { file, control } => {
             print_edit(stdout, humanoid::unmap(&file, &control)?)
+        }
+        HumanoidCmd::MarkZone { file, zone, nodes } => {
+            print_edit(stdout, humanoid::mark_zone(&file, &zone, &nodes)?)
+        }
+        HumanoidCmd::UnmarkZone { file, zone } => {
+            print_edit(stdout, humanoid::unmark_zone(&file, &zone)?)
+        }
+        HumanoidCmd::MarkLandmark {
+            file,
+            landmark,
+            part,
+            vertex,
+            slot,
+        } => {
+            let pin = match (vertex, slot) {
+                (Some(vertex), _) => humanoid::Pin::Vertex(vertex),
+                (None, Some(slot)) => humanoid::Pin::Slot(slot),
+                (None, None) => {
+                    return Err(Error::BadValue {
+                        field: "mark-landmark".into(),
+                        expected: "--vertex or --slot".into(),
+                        value: String::new(),
+                    });
+                }
+            };
+            print_edit(
+                stdout,
+                humanoid::mark_landmark(&file, &landmark, &part, &pin)?,
+            )
+        }
+        HumanoidCmd::UnmarkLandmark { file, landmark } => {
+            print_edit(stdout, humanoid::unmark_landmark(&file, &landmark)?)
         }
     }
 }

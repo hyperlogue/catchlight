@@ -4,11 +4,11 @@ use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
 use catchlight_core::{Model, ModelFormat, NodeId, Puppet, load_model};
 use catchlight_extension_animations::LiveInputs;
 use catchlight_extension_expressions::{EMOTIONS, Expressions, Group, LIP_SYNC_VISEMES, Target};
-use catchlight_extension_humanoid::{BodyRegion, Humanoid, control};
+use catchlight_extension_humanoid::{Humanoid, control};
 use catchlight_stage::obs::Gpu;
 use catchlight_stage::performance::Performance;
 use catchlight_stage::preview::Preview;
-use catchlight_stage::shot::Shot;
+use catchlight_stage::shot::{Shot, Subject};
 use catchlight_wgpu::Framing;
 use glam::Vec2;
 
@@ -51,7 +51,7 @@ fn a_head_shot_fills_a_resized_frame_with_lans_face() {
     let mut performance = Performance::new(lan(), &gpu.device, &gpu.queue, 256, 144).unwrap();
     let full = performance.framing();
     performance.resize(144, 256);
-    performance.frame(&Shot::of(BodyRegion::Head));
+    performance.frame(&Shot::of(Subject::Head));
     let head = performance.framing();
     assert!(head.height < full.height / 2.0, "{head:?} against {full:?}");
 
@@ -265,7 +265,7 @@ fn every_control_lan_maps_moves_her_where_it_acts() {
             }
             assert!(!changed.is_empty(), "{name} at {end} draws her at rest");
             moved_at_all = true;
-            let all_within = |region: Bounds2| changed.iter().all(|&p| inside(region, p));
+            let all_within = |subject: Bounds2| changed.iter().all(|&p| inside(subject, p));
             if name.starts_with("leg_") {
                 let below_waist = Bounds2 {
                     min: Vec2::splat(f32::NEG_INFINITY),
