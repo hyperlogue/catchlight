@@ -677,7 +677,47 @@ pub enum Command {
         session: SessionId,
         control: String,
     },
-    /// The control mappings, and the standard controls.
+    /// Mark a standard zone as the parts at or under `nodes`, replacing
+    /// what it was. A name outside the standard zones is
+    /// [`ErrorCode::BadRequest`].
+    #[serde(rename = "humanoid_mark_zone")]
+    #[command(Edit)]
+    HumanoidMarkZone {
+        session: SessionId,
+        zone: String,
+        nodes: Vec<NodeId>,
+    },
+    /// Remove a zone marking; removing the last mapping or mark
+    /// removes the extension.
+    #[serde(rename = "humanoid_unmark_zone")]
+    #[command(Edit)]
+    HumanoidUnmarkZone {
+        session: SessionId,
+        zone: String,
+    },
+    /// Pin a standard landmark to `vertex` of `part`, replacing what it was
+    /// pinned to. The part's `landmark-<name>` slot is added if missing and
+    /// filled with the vertex. A name outside the standard landmarks, a
+    /// node that is not a part, or a vertex the part lacks is
+    /// [`ErrorCode::BadRequest`].
+    #[serde(rename = "humanoid_mark_landmark")]
+    #[command(Edit)]
+    HumanoidMarkLandmark {
+        session: SessionId,
+        landmark: String,
+        part: NodeId,
+        vertex: u32,
+    },
+    /// Remove a landmark; its slot stays on the part. Removing the last
+    /// mapping or mark removes the extension.
+    #[serde(rename = "humanoid_unmark_landmark")]
+    #[command(Edit)]
+    HumanoidUnmarkLandmark {
+        session: SessionId,
+        landmark: String,
+    },
+    /// The control mappings, marked zones and landmarks, and the standard
+    /// controls, zones and landmarks.
     #[serde(rename = "humanoid_get")]
     #[command(ReplicaQuery)]
     HumanoidGet {
@@ -1049,6 +1089,10 @@ impl Command {
             | Self::ExtensionWarnings { session }
             | Self::HumanoidMap { session, .. }
             | Self::HumanoidUnmap { session, .. }
+            | Self::HumanoidMarkZone { session, .. }
+            | Self::HumanoidUnmarkZone { session, .. }
+            | Self::HumanoidMarkLandmark { session, .. }
+            | Self::HumanoidUnmarkLandmark { session, .. }
             | Self::HumanoidGet { session }
             | Self::ExpressionSet { session, .. }
             | Self::ExpressionDelete { session, .. }

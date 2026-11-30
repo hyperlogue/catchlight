@@ -2,8 +2,8 @@
 //! crates' checked authoring functions, and reads of the model alone that a
 //! replica answers too.
 
-use catchlight_core::Model;
 use catchlight_core::extension::ExtensionError;
+use catchlight_core::{Model, Slot};
 use catchlight_editor_protocol::*;
 use catchlight_extension_animations::{Animations, LaneTarget};
 use catchlight_extension_expressions::authoring as expressions;
@@ -11,7 +11,7 @@ use catchlight_extension_expressions::{
     EMOTIONS, Expression, Expressions, Group, Setting, Target, VISEMES,
 };
 use catchlight_extension_humanoid::authoring as humanoid;
-use catchlight_extension_humanoid::{CONTROLS, ControlMapping, Humanoid};
+use catchlight_extension_humanoid::{CONTROLS, ControlMapping, Humanoid, Landmark, Zone};
 
 use crate::EditorError;
 
@@ -134,6 +134,83 @@ pub fn humanoid_unmap(model: &mut Model, control: &str) -> Result<ResponseBody, 
     })
 }
 
+fn zone_info(zone: &str, nodes: Vec<NodeId>) -> ZoneInfo {
+    ZoneInfo {
+        zone: zone.to_string(),
+        nodes,
+    }
+}
+
+fn landmark_info(model: &Model, landmark: &str, slot: Option<(NodeId, SlotId)>) -> LandmarkInfo {
+    LandmarkInfo {
+        landmark: landmark.to_string(),
+        slot: slot.map(|(part, slot)| LandmarkSlotInfo {
+            vertex: model.slot(&part, &slot).and_then(Slot::vertex),
+            part,
+            slot,
+        }),
+    }
+}
+
+pub fn humanoid_mark_zone(
+    model: &mut Model,
+    zone: &str,
+    nodes: &[NodeId],
+) -> Result<ResponseBody, EditorError> {
+    let standard = humanoid::standard_zone(zone)?;
+    let replaced = humanoid::mark_zone(model, standard, nodes)?;
+    let marked = model
+        .extension::<Humanoid>()
+        .ok()
+        .and_then(|h| h.zone(zone))
+        .unwrap_or_else(|| nodes.to_vec());
+    Ok(ResponseBody::HumanoidZoneMarked {
+        marked: zone_info(zone, marked),
+        replaced: replaced.map(|nodes| zone_info(zone, nodes)),
+    })
+}
+
+pub fn humanoid_unmark_zone(model: &mut Model, zone: &str) -> Result<ResponseBody, EditorError> {
+    let removed = humanoid::unmark_zone(model, zone)?;
+    Ok(ResponseBody::HumanoidZoneUnmarked {
+        unmarked: zone_info(zone, removed),
+    })
+}
+
+pub fn humanoid_mark_landmark(
+    model: &mut Model,
+    landmark: &str,
+    part: &NodeId,
+    vertex: u32,
+) -> Result<ResponseBody, EditorError> {
+    let standard = humanoid::standard_landmark(landmark)?;
+    // Read before the edit: re-pinning on the same part refills the slot.
+    let before = model
+        .extension::<Humanoid>()
+        .ok()
+        .and_then(|h| h.landmark(landmark))
+        .map(|slot| landmark_info(model, landmark, Some(slot)));
+    let replaced = humanoid::mark_landmark_at(model, standard, part, vertex)?;
+    let marked = model
+        .extension::<Humanoid>()
+        .ok()
+        .and_then(|h| h.landmark(landmark));
+    Ok(ResponseBody::HumanoidLandmarkMarked {
+        marked: landmark_info(model, landmark, marked),
+        replaced: replaced.and(before),
+    })
+}
+
+pub fn humanoid_unmark_landmark(
+    model: &mut Model,
+    landmark: &str,
+) -> Result<ResponseBody, EditorError> {
+    let removed = humanoid::unmark_landmark(model, landmark)?;
+    Ok(ResponseBody::HumanoidLandmarkUnmarked {
+        unmarked: landmark_info(model, landmark, removed),
+    })
+}
+
 pub fn expression_set(
     model: &mut Model,
     which: ExpressionGroup,
@@ -202,15 +279,34 @@ fn read<T: catchlight_core::extension::Extension>(
 }
 
 pub fn humanoid_get(model: &Model) -> Result<ResponseBody, EditorError> {
-    let mappings = read::<Humanoid>(model)?
+    let humanoid = read::<Humanoid>(model)?;
+    let mappings = humanoid
         .map(|h| {
             h.mappings()
                 .map(|(control, m)| mapping_info(control, m))
                 .collect()
         })
         .unwrap_or_default();
+    let zones = humanoid
+        .map(|h| {
+            h.zones()
+                .map(|(name, nodes)| zone_info(name, nodes))
+                .collect()
+        })
+        .unwrap_or_default();
+    let landmarks = humanoid
+        .map(|h| {
+            h.landmarks()
+                .map(|(name, slot)| landmark_info(model, name, slot))
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(ResponseBody::Humanoid {
         mappings,
+        zones,
+        standard_zones: Zone::ALL.iter().map(|z| z.name().to_string()).collect(),
+        landmarks,
+        standard_landmarks: Landmark::ALL.iter().map(|l| l.name().to_string()).collect(),
         controls: CONTROLS
             .iter()
             .map(|c| StandardControlInfo {

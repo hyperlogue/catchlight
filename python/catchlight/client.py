@@ -37,6 +37,8 @@ from .protocol_gen import (
     ExtensionWarnings,
     ClipInfo,
     ClipList,
+    ZoneInfo,
+    LandmarkInfo,
     ControlMappingInfo,
     ExpressionDelete,
     ExpressionGroup,
@@ -46,7 +48,11 @@ from .protocol_gen import (
     ExpressionSetting,
     HumanoidGet,
     HumanoidMap,
+    HumanoidMarkZone,
+    HumanoidMarkLandmark,
     HumanoidUnmap,
+    HumanoidUnmarkZone,
+    HumanoidUnmarkLandmark,
     VisemeAddStandard,
     ResponseBodyClips,
     ResponseBodyExpression,
@@ -55,6 +61,10 @@ from .protocol_gen import (
     ResponseBodyExtensionWarnings,
     ResponseBodyHumanoid,
     ResponseBodyHumanoidMapped,
+    ResponseBodyHumanoidZoneMarked,
+    ResponseBodyHumanoidZoneUnmarked,
+    ResponseBodyHumanoidLandmarkMarked,
+    ResponseBodyHumanoidLandmarkUnmarked,
     ResponseBodyHumanoidUnmapped,
     ResponseBodyVisemesAdded,
     ExtensionSetBytes,
@@ -553,7 +563,8 @@ class Client:
     # -- official extensions
 
     def humanoid(self, session: SessionId) -> ResponseBodyHumanoid:
-        """The control mappings, and every standard control."""
+        """The control mappings, marked zones and landmarks, and every
+        standard control, zone and landmark."""
         return self._expect(HumanoidGet(session=session), ResponseBodyHumanoid)
 
     def humanoid_map(
@@ -586,6 +597,45 @@ class Client:
             HumanoidUnmap(session=session, control=control), ResponseBodyHumanoidUnmapped
         )
         return body.mapping
+
+    def humanoid_mark_zone(
+        self, session: SessionId, zone: str, nodes: list[NodeId]
+    ) -> ResponseBodyHumanoidZoneMarked:
+        """Marks a standard zone (`head` or `full_body`) as every part at or
+        under `nodes`, replacing what it was."""
+        return self._expect(
+            HumanoidMarkZone(session=session, zone=zone, nodes=nodes),
+            ResponseBodyHumanoidZoneMarked,
+        )
+
+    def humanoid_unmark_zone(self, session: SessionId, zone: str) -> ZoneInfo:
+        """Returns the removed marking; the last mapping or mark takes the
+        extension."""
+        body = self._expect(
+            HumanoidUnmarkZone(session=session, zone=zone),
+            ResponseBodyHumanoidZoneUnmarked,
+        )
+        return body.unmarked
+
+    def humanoid_mark_landmark(
+        self, session: SessionId, landmark: str, part: NodeId, vertex: int
+    ) -> ResponseBodyHumanoidLandmarkMarked:
+        """Pins a standard landmark (`chest` or `waist`) to `vertex` of
+        `part`, filling the part's `landmark-<name>` slot, and replacing what
+        it was pinned to."""
+        return self._expect(
+            HumanoidMarkLandmark(session=session, landmark=landmark, part=part, vertex=vertex),
+            ResponseBodyHumanoidLandmarkMarked,
+        )
+
+    def humanoid_unmark_landmark(self, session: SessionId, landmark: str) -> LandmarkInfo:
+        """Returns the removed landmark; its slot stays on the part, and the
+        last mapping or mark takes the extension."""
+        body = self._expect(
+            HumanoidUnmarkLandmark(session=session, landmark=landmark),
+            ResponseBodyHumanoidLandmarkUnmarked,
+        )
+        return body.unmarked
 
     def clips(self, session: SessionId) -> list[ClipInfo]:
         """The model's clips with what each lane drives, in the model's order."""

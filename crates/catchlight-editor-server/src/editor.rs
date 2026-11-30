@@ -813,6 +813,29 @@ impl Editor {
                 .edit_session_captured(session, |s| {
                     official::humanoid_unmap(&mut s.model, &control)
                 }),
+            Command::HumanoidMarkZone {
+                session,
+                zone,
+                nodes,
+            } => self.edit_session_captured(session, |s| {
+                official::humanoid_mark_zone(&mut s.model, &zone, &nodes)
+            }),
+            Command::HumanoidUnmarkZone { session, zone } => self
+                .edit_session_captured(session, |s| {
+                    official::humanoid_unmark_zone(&mut s.model, &zone)
+                }),
+            Command::HumanoidMarkLandmark {
+                session,
+                landmark,
+                part,
+                vertex,
+            } => self.edit_session_captured(session, |s| {
+                official::humanoid_mark_landmark(&mut s.model, &landmark, &part, vertex)
+            }),
+            Command::HumanoidUnmarkLandmark { session, landmark } => self
+                .edit_session_captured(session, |s| {
+                    official::humanoid_unmark_landmark(&mut s.model, &landmark)
+                }),
             Command::ExpressionSet {
                 session,
                 group,

@@ -160,6 +160,12 @@ impl Fixture {
                 vertex: 2,
             },
         });
+        fixture.step(Command::HumanoidMarkLandmark {
+            session,
+            landmark: "waist".into(),
+            part: skirt.clone(),
+            vertex: 1,
+        });
         fixture.step(Command::WeldSet {
             session,
             edit: WeldSetArgs {
@@ -174,6 +180,11 @@ impl Fixture {
                     })
                     .collect(),
             },
+        });
+        fixture.step(Command::HumanoidMarkZone {
+            session,
+            zone: "full_body".into(),
+            nodes: vec![group.clone()],
         });
 
         Self {
@@ -430,6 +441,17 @@ fn a_replica_answers_every_model_only_read_exactly_as_the_editor_does() {
     match ok(f.agree(Command::Welds { session })) {
         ResponseBody::Welds { welds } => assert_eq!(welds.len(), 1),
         other => panic!("expected Welds, got {other:?}"),
+    }
+    match ok(f.agree(Command::HumanoidGet { session })) {
+        ResponseBody::Humanoid {
+            zones, landmarks, ..
+        } => {
+            assert_eq!(zones.len(), 1);
+            assert_eq!(zones[0].nodes, std::slice::from_ref(&f.group));
+            assert_eq!(landmarks.len(), 1);
+            assert_eq!(landmarks[0].slot.as_ref().and_then(|s| s.vertex), Some(1));
+        }
+        other => panic!("expected Humanoid, got {other:?}"),
     }
 
     match ok(f.agree(Command::NodeInfo {

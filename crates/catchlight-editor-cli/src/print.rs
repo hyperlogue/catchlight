@@ -38,6 +38,10 @@ pub fn print_body(body: &ResponseBody) {
         | ResponseBody::Versions { .. }
         | ResponseBody::HumanoidMapped { .. }
         | ResponseBody::HumanoidUnmapped { .. }
+        | ResponseBody::HumanoidZoneMarked { .. }
+        | ResponseBody::HumanoidZoneUnmarked { .. }
+        | ResponseBody::HumanoidLandmarkMarked { .. }
+        | ResponseBody::HumanoidLandmarkUnmarked { .. }
         | ResponseBody::Humanoid { .. }
         | ResponseBody::Expression { .. }
         | ResponseBody::ExpressionDeleted { .. }

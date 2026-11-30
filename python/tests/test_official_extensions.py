@@ -6,6 +6,7 @@ import pytest
 
 from catchlight import Client, ErrorCode, LaunchedServer, ProtocolError
 from catchlight.protocol_gen import (
+    ZoneInfo,
     ClipInfo,
     ControlMappingInfo,
     ExpressionGroup,
@@ -49,6 +50,39 @@ def test_mapping_a_control_reads_back_and_unmapping_takes_it_away(either: Client
 
     assert either.humanoid_unmap(session, "mouth_open") == mapped.mapping
     assert either.humanoid(session).mappings == []
+
+
+def test_marking_a_zone_reads_back_and_unmarking_takes_it_away(either: Client) -> None:
+    session, _ = rig(either)
+    listed = either.humanoid(session)
+    assert listed.zones == []
+    assert listed.standard_zones == ["head", "full_body"]
+
+    marked = either.humanoid_mark_zone(session, "full_body", ["root"])
+    assert marked.marked == ZoneInfo(zone="full_body", nodes=["root"])
+    assert marked.replaced is None
+    assert either.humanoid(session).zones == [marked.marked]
+
+    with pytest.raises(ProtocolError) as raised:
+        either.humanoid_mark_zone(session, "head", ["ghost"])
+    assert raised.value.code is ErrorCode.NO_NODE
+
+    assert either.humanoid_unmark_zone(session, "full_body") == marked.marked
+    assert either.humanoid(session).zones == []
+
+
+def test_a_landmark_goes_on_a_part_and_unmarking_needs_a_mark(either: Client) -> None:
+    session, _ = rig(either)
+    listed = either.humanoid(session)
+    assert listed.landmarks == []
+    assert listed.standard_landmarks == ["chest", "waist"]
+
+    with pytest.raises(ProtocolError) as raised:
+        either.humanoid_mark_landmark(session, "chest", "root", 0)
+    assert raised.value.code is ErrorCode.BAD_REQUEST
+    with pytest.raises(ProtocolError) as raised:
+        either.humanoid_unmark_landmark(session, "chest")
+    assert raised.value.code is ErrorCode.EDIT
 
 
 def test_a_nonstandard_control_is_refused_unless_allowed(either: Client) -> None:

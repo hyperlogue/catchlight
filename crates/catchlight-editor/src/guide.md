@@ -72,15 +72,20 @@ Operation names follow the commands. A shape the editor does not accept is
 refused before anything changes, with the reason. `request -` sends any
 protocol command as JSON on stdin when no typed command fits.
 
-A model can map the standard humanoid controls onto its params and carry
-named expressions and visemes. Each of these edits is one undo step, prints
-its result as JSON and then the extension's warnings:
+A model can map the standard humanoid controls onto its params, mark its
+zones by node and its landmarks by vertex, and carry named expressions
+and visemes. Each of these edits is one undo step, prints its result as
+JSON and then the extension's warnings:
 
 ```sh
 catchlight-editor humanoid controls             # the standard controls
 catchlight-editor humanoid map mouth_open <param> [--stops 0,0.2,1]
-catchlight-editor humanoid list                 # mappings, unmapped controls, warnings
+catchlight-editor humanoid list                 # mappings, zones, landmarks, unmapped controls, warnings
 catchlight-editor humanoid unmap mouth_open
+catchlight-editor humanoid mark-zone head <node>...   # head or full_body
+catchlight-editor humanoid unmark-zone head
+catchlight-editor humanoid mark-landmark chest <part> --vertex 12   # chest or waist
+catchlight-editor humanoid unmark-landmark chest
 catchlight-editor expression set happy --control mouth_smile=0.8 --param <param>=0.3
 catchlight-editor expression list
 catchlight-editor viseme add-standard           # then tune with `viseme set`

@@ -248,6 +248,38 @@ fn the_typed_commands_print_what_the_file_cli_prints() {
         json!({"control": "head_yaw", "param": "jaw", "stops": [1.0, 0.0, -1.0]})
     );
 
+    let marked: Value =
+        serde_json::from_str(&s.ok(&["humanoid", "mark-zone", "full_body", "root"])).unwrap();
+    assert_eq!(
+        marked,
+        json!({"zone": "full_body", "nodes": ["root"], "replaced": null})
+    );
+    let listed: Value = serde_json::from_str(&s.ok(&["humanoid", "list"])).unwrap();
+    assert_eq!(
+        listed["zones"],
+        json!([{"zone": "full_body", "nodes": ["root"]}])
+    );
+    assert_eq!(listed["landmarks"], json!([]));
+    let why = s.refused(&["humanoid", "mark-zone", "torso", "root"]);
+    assert!(why.contains("bad_request"), "{why}");
+    let unmarked: Value =
+        serde_json::from_str(&s.ok(&["humanoid", "unmark-zone", "full_body"])).unwrap();
+    assert_eq!(unmarked, json!({"zone": "full_body", "nodes": ["root"]}));
+    let why = s.refused(&[
+        "humanoid",
+        "mark-landmark",
+        "chest",
+        "root",
+        "--vertex",
+        "0",
+    ]);
+    assert!(
+        why.contains("bad_request") && why.contains("not a part"),
+        "{why}"
+    );
+    let why = s.refused(&["humanoid", "unmark-landmark", "chest"]);
+    assert!(why.contains("not marked"), "{why}");
+
     let set: Value = serde_json::from_str(&s.ok(&[
         "expression",
         "set",

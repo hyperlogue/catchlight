@@ -9,12 +9,16 @@
 //! is answered from the model alone.
 
 use catchlight_core::extension::Extension;
-use catchlight_core::formats::clm::{self, ClmExtension, ClmPayload};
-use catchlight_core::{ExtensionKey, InterpolateMode, Model, ModelParam, Name};
+use catchlight_core::formats::clm::{self, ClmExtension, ClmIndices, ClmMesh, ClmPayload};
+use catchlight_core::{
+    ExtensionKey, InterpolateMode, Model, ModelNode, ModelNodeKind, ModelParam, ModelPart, Name,
+    NodeId, SlotId,
+};
 use catchlight_editor_protocol::{
     ClipInfo, Command, ControlMappingInfo, ErrorCode, ExpressionGroup, ExpressionInfo,
-    ExpressionSetting, ExtensionRef, ExtensionSet, ExtensionWarningInfo, LaneInfo, LaneTargetInfo,
-    ParamId, Reply, Request, ResponseBody, ReviewAuthor, SessionId, SessionSource,
+    ExpressionSetting, ExtensionRef, ExtensionSet, ExtensionWarningInfo, LandmarkInfo,
+    LandmarkSlotInfo, LaneInfo, LaneTargetInfo, ParamId, Reply, Request, ResponseBody,
+    ReviewAuthor, SessionId, SessionSource, ZoneInfo,
 };
 use catchlight_editor_server::{Attachments, Editor, replica_query};
 use catchlight_extension_animations::{Animations, Clip, Keyframe, Lane, LaneTarget};
@@ -148,7 +152,9 @@ impl Fixture {
         match self.ok(Command::HumanoidGet {
             session: self.session,
         }) {
-            ResponseBody::Humanoid { mappings, controls } => (mappings, controls.len()),
+            ResponseBody::Humanoid {
+                mappings, controls, ..
+            } => (mappings, controls.len()),
             other => panic!("{other:?}"),
         }
     }
@@ -287,6 +293,287 @@ fn humanoid_unmap_removes_the_extension_with_the_last_mapping() {
     assert!(!f.model().extensions().contains_key(Humanoid::KEY));
     f.undo();
     assert!(f.model().extensions().contains_key(Humanoid::KEY));
+}
+
+/// [`rig`] with groups `top` and `face` under the root, and a four-vertex
+/// part `torso` under `top`.
+fn figure() -> Model {
+    let mut model = rig();
+    let root = model.root().unwrap().clone();
+    for id in ["top", "face"] {
+        model
+            .add_node_with_id(nid(id), &root, ModelNode::new(id, ModelNodeKind::Group))
+            .unwrap();
+    }
+    let mesh = ClmMesh {
+        verts: vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0],
+        uvs: vec![],
+        indices: ClmIndices::U16(vec![0, 1, 2, 0, 2, 3]),
+        origin: [0.0, 0.0],
+    };
+    model
+        .add_node_with_id(
+            nid("torso"),
+            &nid("top"),
+            ModelNode::new("torso", ModelNodeKind::Part(ModelPart::new(mesh))),
+        )
+        .unwrap();
+    model
+}
+
+fn nid(s: &str) -> NodeId {
+    NodeId::new(s).unwrap()
+}
+
+fn zone(name: &str, nodes: &[&str]) -> ZoneInfo {
+    ZoneInfo {
+        zone: name.into(),
+        nodes: nodes.iter().map(|n| nid(n)).collect(),
+    }
+}
+
+impl Fixture {
+    fn mark(&self, zone: &str, nodes: &[&str]) -> Command {
+        Command::HumanoidMarkZone {
+            session: self.session,
+            zone: zone.into(),
+            nodes: nodes.iter().map(|n| nid(n)).collect(),
+        }
+    }
+
+    fn unmark(&self, zone: &str) -> Command {
+        Command::HumanoidUnmarkZone {
+            session: self.session,
+            zone: zone.into(),
+        }
+    }
+
+    fn zones(&mut self) -> Vec<ZoneInfo> {
+        match self.ok(Command::HumanoidGet {
+            session: self.session,
+        }) {
+            ResponseBody::Humanoid { zones, .. } => zones,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn pin(&self, landmark: &str, part: &str, vertex: u32) -> Command {
+        Command::HumanoidMarkLandmark {
+            session: self.session,
+            landmark: landmark.into(),
+            part: nid(part),
+            vertex,
+        }
+    }
+
+    fn unpin(&self, landmark: &str) -> Command {
+        Command::HumanoidUnmarkLandmark {
+            session: self.session,
+            landmark: landmark.into(),
+        }
+    }
+
+    fn landmarks(&mut self) -> Vec<LandmarkInfo> {
+        match self.ok(Command::HumanoidGet {
+            session: self.session,
+        }) {
+            ResponseBody::Humanoid { landmarks, .. } => landmarks,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn humanoid_get_lists_the_standard_zones_and_landmarks_and_no_marks_on_a_new_model() {
+    let mut f = Fixture::new();
+    match f.ok(Command::HumanoidGet { session: f.session }) {
+        ResponseBody::Humanoid {
+            zones,
+            standard_zones,
+            landmarks,
+            standard_landmarks,
+            ..
+        } => {
+            assert_eq!(zones, []);
+            assert_eq!(standard_zones, ["head", "full_body"]);
+            assert_eq!(landmarks, []);
+            assert_eq!(standard_landmarks, ["chest", "waist"]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn humanoid_mark_zone_replaces_in_one_undo_step() {
+    let mut f = Fixture::with(&figure());
+    let before = f.rev();
+    match f.ok(f.mark("head", &["face"])) {
+        ResponseBody::HumanoidZoneMarked { marked, replaced } => {
+            assert_eq!(marked, zone("head", &["face"]));
+            assert_eq!(replaced, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.rev(), before + 1);
+    f.ok(f.mark("head", &["face"]));
+    assert_eq!(
+        f.rev(),
+        before + 1,
+        "the same marking again changes nothing"
+    );
+
+    match f.ok(f.mark("head", &["face", "top", "face"])) {
+        ResponseBody::HumanoidZoneMarked { marked, replaced } => {
+            assert_eq!(marked, zone("head", &["face", "top"]), "kept once each");
+            assert_eq!(replaced, Some(zone("head", &["face"])));
+        }
+        other => panic!("{other:?}"),
+    }
+    f.ok(f.mark("full_body", &["top"]));
+    assert_eq!(
+        f.zones(),
+        [zone("full_body", &["top"]), zone("head", &["face", "top"])],
+        "in name order"
+    );
+    f.undo();
+    f.undo();
+    assert_eq!(f.zones(), [zone("head", &["face"])]);
+}
+
+#[test]
+fn humanoid_mark_zone_refuses_what_the_extension_refuses() {
+    let mut f = Fixture::with(&figure());
+    let before = f.rev();
+    assert_eq!(f.code(f.mark("hed", &["face"])), ErrorCode::BadRequest);
+    match f.send(f.mark("hed", &["face"])) {
+        Reply::Err { message, .. } => assert!(message.contains("head"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.code(f.mark("head", &[])), ErrorCode::BadRequest);
+    assert_eq!(f.code(f.mark("head", &["tail"])), ErrorCode::NoNode);
+    assert_eq!(f.rev(), before);
+    assert!(f.model().extensions().is_empty());
+}
+
+#[test]
+fn humanoid_unmark_zone_removes_the_extension_with_the_last_mark() {
+    let mut f = Fixture::with(&figure());
+    assert_eq!(f.code(f.unmark("head")), ErrorCode::Edit);
+    f.ok(f.mark("head", &["face"]));
+    f.ok(f.map("head_yaw", "turn"));
+    match f.ok(f.unmark("head")) {
+        ResponseBody::HumanoidZoneUnmarked { unmarked } => {
+            assert_eq!(unmarked, zone("head", &["face"]));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        f.model().extensions().contains_key(Humanoid::KEY),
+        "a mapping remains"
+    );
+    f.undo();
+    assert_eq!(f.zones(), [zone("head", &["face"])]);
+
+    f.ok(Command::HumanoidUnmap {
+        session: f.session,
+        control: "head_yaw".into(),
+    });
+    f.ok(f.unmark("head"));
+    assert!(!f.model().extensions().contains_key(Humanoid::KEY));
+}
+
+fn pinned(landmark: &str, part: &str, vertex: Option<u32>) -> LandmarkInfo {
+    LandmarkInfo {
+        landmark: landmark.into(),
+        slot: Some(LandmarkSlotInfo {
+            part: nid(part),
+            slot: SlotId::new(format!("landmark-{landmark}")).unwrap(),
+            vertex,
+        }),
+    }
+}
+
+#[test]
+fn humanoid_mark_landmark_fills_the_landmark_slot_in_one_undo_step() {
+    let mut f = Fixture::with(&figure());
+    let before = f.rev();
+    match f.ok(f.pin("chest", "torso", 2)) {
+        ResponseBody::HumanoidLandmarkMarked { marked, replaced } => {
+            assert_eq!(marked, pinned("chest", "torso", Some(2)));
+            assert_eq!(replaced, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.rev(), before + 1, "slot and mark are one step");
+    f.ok(f.pin("chest", "torso", 2));
+    assert_eq!(f.rev(), before + 1, "the same pin again changes nothing");
+
+    match f.ok(f.pin("chest", "torso", 3)) {
+        ResponseBody::HumanoidLandmarkMarked { marked, replaced } => {
+            assert_eq!(marked, pinned("chest", "torso", Some(3)));
+            assert_eq!(
+                replaced,
+                Some(pinned("chest", "torso", Some(2))),
+                "as it was before the slot was refilled"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    f.ok(f.pin("waist", "torso", 0));
+    assert_eq!(
+        f.landmarks(),
+        [
+            pinned("chest", "torso", Some(3)),
+            pinned("waist", "torso", Some(0))
+        ],
+        "in name order"
+    );
+    f.undo();
+    f.undo();
+    assert_eq!(f.landmarks(), [pinned("chest", "torso", Some(2))]);
+    f.undo();
+    assert_eq!(f.landmarks(), []);
+    let slot = SlotId::new("landmark-chest").unwrap();
+    assert!(
+        f.model().slot(&nid("torso"), &slot).is_none(),
+        "the slot is undone too"
+    );
+}
+
+#[test]
+fn humanoid_mark_landmark_refuses_what_the_extension_refuses() {
+    let mut f = Fixture::with(&figure());
+    let before = f.rev();
+    match f.send(f.pin("chst", "torso", 0)) {
+        Reply::Err { code, message, .. } => {
+            assert_eq!(code, ErrorCode::BadRequest);
+            assert!(message.contains("chest"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.code(f.pin("chest", "top", 0)), ErrorCode::BadRequest);
+    assert_eq!(f.code(f.pin("chest", "torso", 4)), ErrorCode::BadRequest);
+    assert_eq!(f.code(f.pin("chest", "tail", 0)), ErrorCode::NoNode);
+    assert_eq!(f.rev(), before);
+    assert!(f.model().extensions().is_empty());
+}
+
+#[test]
+fn humanoid_unmark_landmark_keeps_the_slot_and_removes_the_extension_with_the_last_mark() {
+    let mut f = Fixture::with(&figure());
+    assert_eq!(f.code(f.unpin("chest")), ErrorCode::Edit);
+    f.ok(f.pin("chest", "torso", 1));
+    match f.ok(f.unpin("chest")) {
+        ResponseBody::HumanoidLandmarkUnmarked { unmarked } => {
+            assert_eq!(unmarked, pinned("chest", "torso", Some(1)));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!f.model().extensions().contains_key(Humanoid::KEY));
+    let slot = SlotId::new("landmark-chest").unwrap();
+    assert!(f.model().slot(&nid("torso"), &slot).is_some());
+    f.undo();
+    assert_eq!(f.landmarks(), [pinned("chest", "torso", Some(1))]);
 }
 
 #[test]
@@ -490,7 +777,7 @@ fn extension_warnings_are_structured_with_their_subjects() {
 
 #[test]
 fn official_data_this_editor_cannot_read_is_neither_shown_nor_edited() {
-    let mut file = clm::decode(&rig().to_clm_bytes().unwrap()).unwrap();
+    let mut file = clm::decode(&figure().to_clm_bytes().unwrap()).unwrap();
     for key in [Humanoid::KEY, Expressions::KEY, Animations::KEY] {
         file.doc.extensions.insert(
             ExtensionKey::new(key).unwrap(),
@@ -509,6 +796,8 @@ fn official_data_this_editor_cannot_read_is_neither_shown_nor_edited() {
         Command::ExpressionList { session },
         Command::ClipList { session },
         f.map("head_yaw", "turn"),
+        f.mark("head", &["face"]),
+        f.unmark("head"),
         f.set(
             ExpressionGroup::Viseme,
             "aa",
@@ -556,6 +845,8 @@ fn a_read_only_session_refuses_every_typed_edit() {
             session: opened,
             control: "head_yaw".into(),
         },
+        f.mark("head", &["face"]),
+        f.unmark("head"),
         f.set(
             ExpressionGroup::Expression,
             "sad",

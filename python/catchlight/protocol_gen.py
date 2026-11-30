@@ -1488,8 +1488,93 @@ class HumanoidUnmap:
 
 
 @dataclass(frozen=True, kw_only=True)
+class HumanoidMarkZone:
+    """Mark a standard zone as the parts at or under `nodes`, replacing
+    what it was. A name outside the standard zones is
+    [`ErrorCode::BadRequest`].
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "humanoid_mark_zone"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.EDIT
+
+    session: SessionId
+    zone: str
+    nodes: list[NodeId]
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class HumanoidUnmarkZone:
+    """Remove a zone marking; removing the last mapping or mark
+    removes the extension.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "humanoid_unmark_zone"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.EDIT
+
+    session: SessionId
+    zone: str
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class HumanoidMarkLandmark:
+    """Pin a standard landmark to `vertex` of `part`, replacing what it was
+    pinned to. The part's `landmark-<name>` slot is added if missing and
+    filled with the vertex. A name outside the standard landmarks, a
+    node that is not a part, or a vertex the part lacks is
+    [`ErrorCode::BadRequest`].
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "humanoid_mark_landmark"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.EDIT
+
+    session: SessionId
+    landmark: str
+    part: NodeId
+    vertex: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class HumanoidUnmarkLandmark:
+    """Remove a landmark; its slot stays on the part. Removing the last
+    mapping or mark removes the extension.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "humanoid_unmark_landmark"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.EDIT
+
+    session: SessionId
+    landmark: str
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class HumanoidGet:
-    """The control mappings, and the standard controls."""
+    """The control mappings, marked zones and landmarks, and the standard
+    controls, zones and landmarks.
+    """
 
     TAG_FIELD: ClassVar[str] = "cmd"
     TAG: ClassVar[str] = "humanoid_get"
@@ -2038,6 +2123,10 @@ Command = (
     | ExtensionWarnings
     | HumanoidMap
     | HumanoidUnmap
+    | HumanoidMarkZone
+    | HumanoidUnmarkZone
+    | HumanoidMarkLandmark
+    | HumanoidUnmarkLandmark
     | HumanoidGet
     | ExpressionSet
     | ExpressionDelete
@@ -2134,6 +2223,10 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "extension_warnings": ExtensionWarnings,
     "humanoid_map": HumanoidMap,
     "humanoid_unmap": HumanoidUnmap,
+    "humanoid_mark_zone": HumanoidMarkZone,
+    "humanoid_unmark_zone": HumanoidUnmarkZone,
+    "humanoid_mark_landmark": HumanoidMarkLandmark,
+    "humanoid_unmark_landmark": HumanoidUnmarkLandmark,
     "humanoid_get": HumanoidGet,
     "expression_set": ExpressionSet,
     "expression_delete": ExpressionDelete,
@@ -2243,6 +2336,10 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "extension_warnings": CommandKind.REPLICA_QUERY,
     "humanoid_map": CommandKind.EDIT,
     "humanoid_unmap": CommandKind.EDIT,
+    "humanoid_mark_zone": CommandKind.EDIT,
+    "humanoid_unmark_zone": CommandKind.EDIT,
+    "humanoid_mark_landmark": CommandKind.EDIT,
+    "humanoid_unmark_landmark": CommandKind.EDIT,
     "humanoid_get": CommandKind.REPLICA_QUERY,
     "expression_set": CommandKind.EDIT,
     "expression_delete": CommandKind.EDIT,
@@ -2385,6 +2482,10 @@ EditCommand = (
     | ExtensionDelete
     | HumanoidMap
     | HumanoidUnmap
+    | HumanoidMarkZone
+    | HumanoidUnmarkZone
+    | HumanoidMarkLandmark
+    | HumanoidUnmarkLandmark
     | ExpressionSet
     | ExpressionDelete
     | VisemeAddStandard
@@ -3937,6 +4038,37 @@ class StandardControlInfo:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ZoneInfo:
+    """A marked zone of `catchlight.humanoid`: it covers every part at or
+    under its nodes.
+    """
+
+    zone: str
+    nodes: list[NodeId]
+
+
+@dataclass(frozen=True, kw_only=True)
+class LandmarkInfo:
+    """A landmark of `catchlight.humanoid`; `slot` is absent once the slot it
+    was pinned to is removed.
+    """
+
+    landmark: str
+    slot: LandmarkSlotInfo | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class LandmarkSlotInfo:
+    """The vertex slot a landmark is pinned to; `vertex` absent means the slot
+    is unfilled.
+    """
+
+    part: NodeId
+    slot: SlotId
+    vertex: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class ClipInfo:
     """One clip of `catchlight.animations`: an optional lead-in played once, then
     the loop region up to an optional lead-out, repeated.
@@ -4623,6 +4755,62 @@ class ResponseBodyHumanoidUnmapped:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ResponseBodyHumanoidZoneMarked:
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "humanoid_zone_marked"
+
+    marked: ZoneInfo
+    # The marking this one replaced.
+    replaced: ZoneInfo | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyHumanoidZoneUnmarked:
+    """The marking a [`Command::HumanoidUnmarkZone`] removed."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "humanoid_zone_unmarked"
+
+    unmarked: ZoneInfo
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyHumanoidLandmarkMarked:
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "humanoid_landmark_marked"
+
+    marked: LandmarkInfo
+    # The pin this one replaced, as it was before the edit.
+    replaced: LandmarkInfo | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyHumanoidLandmarkUnmarked:
+    """The landmark a [`Command::HumanoidUnmarkLandmark`] removed."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "humanoid_landmark_unmarked"
+
+    unmarked: LandmarkInfo
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ResponseBodyHumanoid:
     TAG_FIELD: ClassVar[str] = "result"
     TAG: ClassVar[str] = "humanoid"
@@ -4631,6 +4819,14 @@ class ResponseBodyHumanoid:
     mappings: list[ControlMappingInfo]
     # Every standard control, in the standard's order.
     controls: list[StandardControlInfo]
+    # The marked zones, in name order.
+    zones: list[ZoneInfo]
+    # Every standard zone name, in the standard's order.
+    standard_zones: list[str]
+    # The marked landmarks, in name order.
+    landmarks: list[LandmarkInfo]
+    # Every standard landmark name, in the standard's order.
+    standard_landmarks: list[str]
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -4888,6 +5084,10 @@ ResponseBody = (
     | ResponseBodyExtensionWarnings
     | ResponseBodyHumanoidMapped
     | ResponseBodyHumanoidUnmapped
+    | ResponseBodyHumanoidZoneMarked
+    | ResponseBodyHumanoidZoneUnmarked
+    | ResponseBodyHumanoidLandmarkMarked
+    | ResponseBodyHumanoidLandmarkUnmarked
     | ResponseBodyHumanoid
     | ResponseBodyExpression
     | ResponseBodyExpressionDeleted
@@ -4939,6 +5139,10 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "extension_warnings": ResponseBodyExtensionWarnings,
     "humanoid_mapped": ResponseBodyHumanoidMapped,
     "humanoid_unmapped": ResponseBodyHumanoidUnmapped,
+    "humanoid_zone_marked": ResponseBodyHumanoidZoneMarked,
+    "humanoid_zone_unmarked": ResponseBodyHumanoidZoneUnmarked,
+    "humanoid_landmark_marked": ResponseBodyHumanoidLandmarkMarked,
+    "humanoid_landmark_unmarked": ResponseBodyHumanoidLandmarkUnmarked,
     "humanoid": ResponseBodyHumanoid,
     "expression": ResponseBodyExpression,
     "expression_deleted": ResponseBodyExpressionDeleted,
@@ -5363,6 +5567,10 @@ __all__ = [
     "ExtensionWarnings",
     "HumanoidMap",
     "HumanoidUnmap",
+    "HumanoidMarkZone",
+    "HumanoidUnmarkZone",
+    "HumanoidMarkLandmark",
+    "HumanoidUnmarkLandmark",
     "HumanoidGet",
     "ExpressionSet",
     "ExpressionDelete",
@@ -5528,6 +5736,9 @@ __all__ = [
     "ExpressionInfo",
     "ControlMappingInfo",
     "StandardControlInfo",
+    "ZoneInfo",
+    "LandmarkInfo",
+    "LandmarkSlotInfo",
     "ClipInfo",
     "LaneInfo",
     "LaneTargetInfoParam",
@@ -5577,6 +5788,10 @@ __all__ = [
     "ResponseBodyExtensionWarnings",
     "ResponseBodyHumanoidMapped",
     "ResponseBodyHumanoidUnmapped",
+    "ResponseBodyHumanoidZoneMarked",
+    "ResponseBodyHumanoidZoneUnmarked",
+    "ResponseBodyHumanoidLandmarkMarked",
+    "ResponseBodyHumanoidLandmarkUnmarked",
     "ResponseBodyHumanoid",
     "ResponseBodyExpression",
     "ResponseBodyExpressionDeleted",

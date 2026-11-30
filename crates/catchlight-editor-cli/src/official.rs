@@ -16,8 +16,8 @@ const ANIMATIONS: &str = "catchlight.animations";
 pub enum HumanoidCmd {
     /// Print the standard controls, and whether each is one-sided, as JSON.
     Controls,
-    /// Print the control mappings, the standard controls left unmapped, and
-    /// the extension's warnings, as JSON.
+    /// Print the control mappings, zones and landmarks, the standard
+    /// controls left unmapped, and the extension's warnings, as JSON.
     List,
     /// Map a control onto a param, replacing its mapping.
     Map {
@@ -37,6 +37,33 @@ pub enum HumanoidCmd {
     },
     /// Remove one control's mapping. Removing the last drops the extension.
     Unmap { control: String },
+    /// Mark a zone, for a camera to frame, as every part at or under the
+    /// given nodes, replacing what it was. Unmarked, the head is unknown and
+    /// the full body is every part.
+    MarkZone {
+        /// The zone: `head` or `full_body`.
+        zone: String,
+        /// Node ids: parts, or any nodes above parts.
+        #[arg(required = true)]
+        nodes: Vec<NodeId>,
+    },
+    /// Remove a zone mark. Removing the last mapping or mark drops the
+    /// extension.
+    UnmarkZone { zone: String },
+    /// Pin a landmark to a vertex of a part, so it moves with the vertex.
+    /// The part's `landmark-<name>` slot is added if needed and filled.
+    MarkLandmark {
+        /// The landmark: `chest` or `waist`.
+        landmark: String,
+        /// The part id.
+        part: NodeId,
+        /// A vertex index of the part.
+        #[arg(long)]
+        vertex: u32,
+    },
+    /// Remove a landmark; its slot stays on the part. Removing the last
+    /// mapping or mark drops the extension.
+    UnmarkLandmark { landmark: String },
 }
 
 #[derive(clap::Args)]
@@ -132,6 +159,8 @@ struct WarningLine<'a> {
 #[derive(serde::Serialize)]
 struct HumanoidListing<'a> {
     mappings: &'a [ControlMappingInfo],
+    zones: &'a [ZoneInfo],
+    landmarks: &'a [LandmarkInfo],
     unmapped: Vec<&'a str>,
     warnings: Vec<WarningLine<'a>>,
 }
@@ -142,6 +171,20 @@ struct Mapped<'a> {
     param: &'a ParamId,
     stops: &'a [f32; 3],
     replaced: &'a Option<ControlMappingInfo>,
+}
+
+#[derive(serde::Serialize)]
+struct ZoneMarked<'a> {
+    zone: &'a str,
+    nodes: &'a [NodeId],
+    replaced: Option<&'a [NodeId]>,
+}
+
+#[derive(serde::Serialize)]
+struct LandmarkMarked<'a> {
+    landmark: &'a str,
+    slot: Option<&'a LandmarkSlotInfo>,
+    replaced: Option<&'a LandmarkSlotInfo>,
 }
 
 #[derive(serde::Serialize)]
@@ -174,8 +217,16 @@ pub fn humanoid(cli: &Cli, action: &HumanoidCmd, stream: &mut transport::Transpo
         HumanoidCmd::List => Plan::Read(
             Command::HumanoidGet { session },
             |body, warnings| match body {
-                ResponseBody::Humanoid { mappings, controls } => Some(pretty(&HumanoidListing {
+                ResponseBody::Humanoid {
                     mappings,
+                    controls,
+                    zones,
+                    landmarks,
+                    ..
+                } => Some(pretty(&HumanoidListing {
+                    mappings,
+                    zones,
+                    landmarks,
                     unmapped: controls
                         .iter()
                         .filter(|c| !mappings.iter().any(|m| m.control == c.name))
@@ -206,6 +257,41 @@ pub fn humanoid(cli: &Cli, action: &HumanoidCmd, stream: &mut transport::Transpo
             Command::HumanoidUnmap {
                 session,
                 control: control.clone(),
+            },
+            HUMANOID,
+        ),
+        HumanoidCmd::MarkZone { zone, nodes } => Plan::Edit(
+            Command::HumanoidMarkZone {
+                session,
+                zone: zone.clone(),
+                nodes: nodes.clone(),
+            },
+            HUMANOID,
+        ),
+        HumanoidCmd::UnmarkZone { zone } => Plan::Edit(
+            Command::HumanoidUnmarkZone {
+                session,
+                zone: zone.clone(),
+            },
+            HUMANOID,
+        ),
+        HumanoidCmd::MarkLandmark {
+            landmark,
+            part,
+            vertex,
+        } => Plan::Edit(
+            Command::HumanoidMarkLandmark {
+                session,
+                landmark: landmark.clone(),
+                part: part.clone(),
+                vertex: *vertex,
+            },
+            HUMANOID,
+        ),
+        HumanoidCmd::UnmarkLandmark { landmark } => Plan::Edit(
+            Command::HumanoidUnmarkLandmark {
+                session,
+                landmark: landmark.clone(),
             },
             HUMANOID,
         ),
@@ -445,6 +531,18 @@ fn edit_json(body: &ResponseBody) -> String {
             replaced,
         }),
         ResponseBody::HumanoidUnmapped { mapping } => pretty(mapping),
+        ResponseBody::HumanoidZoneMarked { marked, replaced } => pretty(&ZoneMarked {
+            zone: &marked.zone,
+            nodes: &marked.nodes,
+            replaced: replaced.as_ref().map(|r| r.nodes.as_slice()),
+        }),
+        ResponseBody::HumanoidZoneUnmarked { unmarked } => pretty(unmarked),
+        ResponseBody::HumanoidLandmarkMarked { marked, replaced } => pretty(&LandmarkMarked {
+            landmark: &marked.landmark,
+            slot: marked.slot.as_ref(),
+            replaced: replaced.as_ref().and_then(|r| r.slot.as_ref()),
+        }),
+        ResponseBody::HumanoidLandmarkUnmarked { unmarked } => pretty(unmarked),
         ResponseBody::Expression {
             group,
             expression,

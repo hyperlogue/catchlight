@@ -505,6 +505,29 @@ export type Command =
     control: string,
   }
   | {
+    "cmd": "humanoid_mark_zone",
+    session: SessionId,
+    zone: string,
+    nodes: Array<NodeId>,
+  }
+  | {
+    "cmd": "humanoid_unmark_zone",
+    session: SessionId,
+    zone: string,
+  }
+  | {
+    "cmd": "humanoid_mark_landmark",
+    session: SessionId,
+    landmark: string,
+    part: NodeId,
+    vertex: number,
+  }
+  | {
+    "cmd": "humanoid_unmark_landmark",
+    session: SessionId,
+    landmark: string,
+  }
+  | {
     "cmd": "humanoid_get",
     session: SessionId,
   }
@@ -1605,6 +1628,34 @@ export type StandardControlInfo = {
 };
 
 /**
+ * A marked zone of `catchlight.humanoid`: it covers every part at or
+ * under its nodes.
+ */
+export type ZoneInfo = {
+  zone: string,
+  nodes: Array<NodeId>,
+};
+
+/**
+ * A landmark of `catchlight.humanoid`; `slot` is absent once the slot it
+ * was pinned to is removed.
+ */
+export type LandmarkInfo = {
+  landmark: string,
+  slot: LandmarkSlotInfo | null,
+};
+
+/**
+ * The vertex slot a landmark is pinned to; `vertex` absent means the slot
+ * is unfilled.
+ */
+export type LandmarkSlotInfo = {
+  part: NodeId,
+  slot: SlotId,
+  vertex: number | null,
+};
+
+/**
  * One clip of `catchlight.animations`: an optional lead-in played once, then
  * the loop region up to an optional lead-out, repeated.
  */
@@ -1916,6 +1967,30 @@ export type ResponseBody =
     mapping: ControlMappingInfo,
   }
   | {
+    "result": "humanoid_zone_marked",
+    marked: ZoneInfo,
+    /**
+     * The marking this one replaced.
+     */
+    replaced: ZoneInfo | null,
+  }
+  | {
+    "result": "humanoid_zone_unmarked",
+    unmarked: ZoneInfo,
+  }
+  | {
+    "result": "humanoid_landmark_marked",
+    marked: LandmarkInfo,
+    /**
+     * The pin this one replaced, as it was before the edit.
+     */
+    replaced: LandmarkInfo | null,
+  }
+  | {
+    "result": "humanoid_landmark_unmarked",
+    unmarked: LandmarkInfo,
+  }
+  | {
     "result": "humanoid",
     /**
      * In control name order.
@@ -1925,6 +2000,22 @@ export type ResponseBody =
      * Every standard control, in the standard's order.
      */
     controls: Array<StandardControlInfo>,
+    /**
+     * The marked zones, in name order.
+     */
+    zones: Array<ZoneInfo>,
+    /**
+     * Every standard zone name, in the standard's order.
+     */
+    standard_zones: Array<string>,
+    /**
+     * The marked landmarks, in name order.
+     */
+    landmarks: Array<LandmarkInfo>,
+    /**
+     * Every standard landmark name, in the standard's order.
+     */
+    standard_landmarks: Array<string>,
   }
   | {
     "result": "expression",
@@ -2300,6 +2391,10 @@ export type EditCommandTag =
   | "extension_delete"
   | "humanoid_map"
   | "humanoid_unmap"
+  | "humanoid_mark_zone"
+  | "humanoid_unmark_zone"
+  | "humanoid_mark_landmark"
+  | "humanoid_unmark_landmark"
   | "expression_set"
   | "expression_delete"
   | "viseme_add_standard"

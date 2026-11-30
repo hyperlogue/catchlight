@@ -396,6 +396,44 @@ describe("reads", () => {
     expect(backend.sent).toHaveLength(0);
   });
 
+  test("marked zones and landmarks read back from the replica with the standard names", async () => {
+    const { backend, replica, session } = open();
+    const marked = { zone: "head", nodes: ["root/group-1"] };
+    backend.replies.set("humanoid_mark_zone", {
+      body: { result: "humanoid_zone_marked", marked, replaced: null },
+      rev: 2,
+    });
+    const sending = session.send({ cmd: "humanoid_mark_zone", zone: "head", nodes: ["root/group-1"] });
+    const doc = emptyDoc("marked");
+    doc.zones = [marked];
+    replica.applyStructure(structureBytes(doc), 2);
+    expect(await sending).toEqual({ result: "humanoid_zone_marked", marked, replaced: null });
+    expect(backend.sent.at(-1)).toEqual({
+      cmd: "humanoid_mark_zone",
+      session: 1,
+      zone: "head",
+      nodes: ["root/group-1"],
+    });
+
+    const chest = { landmark: "chest", slot: { part: "root/part-1", slot: "landmark-chest", vertex: 3 } };
+    backend.replies.set("humanoid_mark_landmark", {
+      body: { result: "humanoid_landmark_marked", marked: chest, replaced: null },
+      rev: 3,
+    });
+    const pinning = session.send({ cmd: "humanoid_mark_landmark", landmark: "chest", part: "root/part-1", vertex: 3 });
+    doc.landmarks = [chest];
+    replica.applyStructure(structureBytes(doc), 3);
+    expect(await pinning).toEqual({ result: "humanoid_landmark_marked", marked: chest, replaced: null });
+
+    expect(session.query({ cmd: "humanoid_get" })).toMatchObject({
+      result: "humanoid",
+      zones: [marked],
+      standard_zones: ["head", "full_body"],
+      landmarks: [chest],
+      standard_landmarks: ["chest", "waist"],
+    });
+  });
+
   test("an err reply throws a ProtocolError carrying its code", async () => {
     const { backend, session } = open();
     backend.changed(1, 1);

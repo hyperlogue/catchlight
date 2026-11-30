@@ -154,6 +154,36 @@ pub struct ControlMappingInfo {
     pub stops: [f32; 3],
 }
 
+/// A marked zone of `catchlight.humanoid`: it covers every part at or
+/// under its nodes.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ZoneInfo {
+    pub zone: String,
+    pub nodes: Vec<NodeId>,
+}
+
+/// A landmark of `catchlight.humanoid`; `slot` is absent once the slot it
+/// was pinned to is removed.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LandmarkInfo {
+    pub landmark: String,
+    #[serde(default)]
+    pub slot: Option<LandmarkSlotInfo>,
+}
+
+/// The vertex slot a landmark is pinned to; `vertex` absent means the slot
+/// is unfilled.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LandmarkSlotInfo {
+    pub part: NodeId,
+    pub slot: SlotId,
+    #[serde(default)]
+    pub vertex: Option<u32>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct StandardControlInfo {

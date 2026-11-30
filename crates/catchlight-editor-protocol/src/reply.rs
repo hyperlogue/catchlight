@@ -325,11 +325,37 @@ pub enum ResponseBody {
     HumanoidUnmapped {
         mapping: ControlMappingInfo,
     },
+    HumanoidZoneMarked {
+        marked: ZoneInfo,
+        /// The marking this one replaced.
+        replaced: Option<ZoneInfo>,
+    },
+    /// The marking a [`Command::HumanoidUnmarkZone`] removed.
+    HumanoidZoneUnmarked {
+        unmarked: ZoneInfo,
+    },
+    HumanoidLandmarkMarked {
+        marked: LandmarkInfo,
+        /// The pin this one replaced, as it was before the edit.
+        replaced: Option<LandmarkInfo>,
+    },
+    /// The landmark a [`Command::HumanoidUnmarkLandmark`] removed.
+    HumanoidLandmarkUnmarked {
+        unmarked: LandmarkInfo,
+    },
     Humanoid {
         /// In control name order.
         mappings: Vec<ControlMappingInfo>,
         /// Every standard control, in the standard's order.
         controls: Vec<StandardControlInfo>,
+        /// The marked zones, in name order.
+        zones: Vec<ZoneInfo>,
+        /// Every standard zone name, in the standard's order.
+        standard_zones: Vec<String>,
+        /// The marked landmarks, in name order.
+        landmarks: Vec<LandmarkInfo>,
+        /// Every standard landmark name, in the standard's order.
+        standard_landmarks: Vec<String>,
     },
     /// What a [`Command::ExpressionSet`] stored.
     Expression {

@@ -10,7 +10,9 @@ import type {
   ExtensionInfo,
   ExtensionRef,
   ExtensionWarningInfo,
+  LandmarkInfo,
   StandardControlInfo,
+  ZoneInfo,
   Command,
   Event,
   Interpolate,
@@ -69,6 +71,12 @@ export interface FakeDoc {
   extensions: FakeExtension[];
   /** `catchlight.humanoid`'s mappings, in control name order. */
   humanoid: ControlMappingInfo[];
+  /** `catchlight.humanoid`'s marked zones, in name order. */
+  zones: ZoneInfo[];
+  /** `catchlight.humanoid`'s landmarks, in name order. */
+  landmarks: LandmarkInfo[];
+  /** Vertex count per part, which `node_info` reports and landmark marking checks; a missing part has none. */
+  vertices: Record<string, number>;
   /** `catchlight.expressions`' two groups, in author order. */
   expressions: ExpressionInfo[];
   visemes: ExpressionInfo[];
@@ -86,6 +94,8 @@ export const FAKE_CONTROLS: StandardControlInfo[] = [
   { name: "mouth_smile", one_sided: false },
   { name: "mouth_open", one_sided: true },
 ];
+export const FAKE_ZONES = ["head", "full_body"];
+export const FAKE_LANDMARKS = ["chest", "waist"];
 export const FAKE_EMOTIONS = ["happy", "angry", "sad", "relaxed", "surprised"];
 export const FAKE_VISEMES = ["aa", "ee", "oh"];
 
@@ -141,6 +151,9 @@ export function emptyDoc(title: string): FakeDoc {
     bindings: [],
     extensions: [],
     humanoid: [],
+    zones: [],
+    landmarks: [],
+    vertices: {},
     expressions: [],
     visemes: [],
     extensionWarnings: [],
@@ -404,6 +417,58 @@ export class FakeEditor implements WasmEditor {
         if (!mapping) return this.#err(id, "edit", `no control ${JSON.stringify(request.control)} is mapped`);
         doc.humanoid = doc.humanoid.filter((m) => m !== mapping);
         return this.#changed(id, request.session, doc, { result: "humanoid_unmapped", mapping });
+      }
+      case "humanoid_mark_zone": {
+        const doc = this.docs.get(request.session);
+        if (!doc) return this.#noSession(id, request.session);
+        if (!FAKE_ZONES.includes(request.zone))
+          return this.#err(id, "bad_request", `${JSON.stringify(request.zone)} is not a standard humanoid zone`);
+        if (request.nodes.length === 0)
+          return this.#err(id, "bad_request", `zone ${JSON.stringify(request.zone)} needs at least one node`);
+        const missing = request.nodes.find((n) => !holds(doc.root, n));
+        if (missing) return this.#err(id, "no_node", `no node ${missing}`);
+        const marked = { zone: request.zone, nodes: [...new Set(request.nodes)] };
+        const replaced = doc.zones.find((z) => z.zone === request.zone) ?? null;
+        doc.zones = [...doc.zones.filter((z) => z.zone !== request.zone), marked].sort((a, b) =>
+          a.zone < b.zone ? -1 : a.zone > b.zone ? 1 : 0,
+        );
+        return this.#changed(id, request.session, doc, { result: "humanoid_zone_marked", marked, replaced });
+      }
+      case "humanoid_unmark_zone": {
+        const doc = this.docs.get(request.session);
+        if (!doc) return this.#noSession(id, request.session);
+        const unmarked = doc.zones.find((z) => z.zone === request.zone);
+        if (!unmarked) return this.#err(id, "edit", `zone ${JSON.stringify(request.zone)} is not marked`);
+        doc.zones = doc.zones.filter((z) => z !== unmarked);
+        return this.#changed(id, request.session, doc, { result: "humanoid_zone_unmarked", unmarked });
+      }
+      case "humanoid_mark_landmark": {
+        const doc = this.docs.get(request.session);
+        if (!doc) return this.#noSession(id, request.session);
+        if (!FAKE_LANDMARKS.includes(request.landmark))
+          return this.#err(id, "bad_request", `${JSON.stringify(request.landmark)} is not a standard humanoid landmark`);
+        const part = findNode(doc.root, request.part);
+        if (!part) return this.#err(id, "no_node", `no node ${request.part}`);
+        if (part.kind !== "part") return this.#err(id, "bad_request", `node ${request.part} is not a part`);
+        if (request.vertex >= (doc.vertices[request.part] ?? 0))
+          return this.#err(id, "bad_request", `part ${request.part} has no vertex ${request.vertex}`);
+        const marked: LandmarkInfo = {
+          landmark: request.landmark,
+          slot: { part: request.part, slot: `landmark-${request.landmark}`, vertex: request.vertex },
+        };
+        const replaced = doc.landmarks.find((l) => l.landmark === request.landmark) ?? null;
+        doc.landmarks = [...doc.landmarks.filter((l) => l.landmark !== request.landmark), marked].sort((a, b) =>
+          a.landmark < b.landmark ? -1 : a.landmark > b.landmark ? 1 : 0,
+        );
+        return this.#changed(id, request.session, doc, { result: "humanoid_landmark_marked", marked, replaced });
+      }
+      case "humanoid_unmark_landmark": {
+        const doc = this.docs.get(request.session);
+        if (!doc) return this.#noSession(id, request.session);
+        const unmarked = doc.landmarks.find((l) => l.landmark === request.landmark);
+        if (!unmarked) return this.#err(id, "edit", `landmark ${JSON.stringify(request.landmark)} is not marked`);
+        doc.landmarks = doc.landmarks.filter((l) => l !== unmarked);
+        return this.#changed(id, request.session, doc, { result: "humanoid_landmark_unmarked", unmarked });
       }
       case "expression_set": {
         const doc = this.docs.get(request.session);
@@ -895,8 +960,8 @@ function officialKey(cmd: string): string | undefined {
 const READ_ONLY_REFUSES = new Set([
   "node_add", "node_set", "node_delete", "param_add", "param_set", "param_delete", "texture_add",
   "edit_apply", "session_save", "binding_add", "review_thread_add", "review_comment_add", "version_save",
-  "extension_set", "extension_delete", "humanoid_map", "humanoid_unmap", "expression_set",
-  "expression_delete", "viseme_add_standard",
+  "extension_set", "extension_delete", "humanoid_map", "humanoid_unmap", "humanoid_mark_zone",
+  "humanoid_unmark_zone", "humanoid_mark_landmark", "humanoid_unmark_landmark", "expression_set", "expression_delete", "viseme_add_standard",
 ]);
 
 /** Reports a small limit so the clamp is testable. */
@@ -1078,7 +1143,15 @@ export class FakeReplica implements WasmReplica {
           reply: "ok",
           id,
           rev: this.#rev,
-          body: { result: "humanoid", mappings: doc.humanoid, controls: FAKE_CONTROLS },
+          body: {
+            result: "humanoid",
+            mappings: doc.humanoid,
+            controls: FAKE_CONTROLS,
+            zones: doc.zones,
+            standard_zones: FAKE_ZONES,
+            landmarks: doc.landmarks,
+            standard_landmarks: FAKE_LANDMARKS,
+          },
         });
       case "expression_list":
         return JSON.stringify({
@@ -1379,7 +1452,7 @@ function nodeInfo(
         ? { texture: doc.albedo[tree.id] }
         : {}),
       ...(tree.kind === "part" || tree.kind === "mesh_group"
-        ? { vertex_count: 0, triangle_count: 0 }
+        ? { vertex_count: doc.vertices[tree.id] ?? 0, triangle_count: 0 }
         : {}),
       ...(tree.kind === "composite" ? { propagate_meshgroup: false } : {}),
       ...(tree.kind === "mesh_group" ? { mg_translate_children: true } : {}),
@@ -1393,7 +1466,16 @@ function nodeInfo(
 }
 
 function holds(tree: TreeNode, node: string): boolean {
-  return tree.id === node || tree.children.some((child) => holds(child, node));
+  return findNode(tree, node) !== undefined;
+}
+
+function findNode(tree: TreeNode, node: string): TreeNode | undefined {
+  if (tree.id === node) return tree;
+  for (const child of tree.children) {
+    const found = findNode(child, node);
+    if (found) return found;
+  }
+  return undefined;
 }
 
 function addresses(

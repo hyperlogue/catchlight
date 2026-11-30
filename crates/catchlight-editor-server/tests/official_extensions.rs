@@ -101,6 +101,11 @@ fn a_session_checks_its_humanoid_and_expressions_as_the_extensions_do() {
             stops: [-1.0, 0.0, 1.0],
         },
     );
+    let root = model.root().unwrap().clone();
+    model
+        .extension_or_default::<Humanoid>()
+        .unwrap()
+        .set_zone("torso", [root]);
     *model.extension_or_default::<Expressions>().unwrap() =
         Expressions::from_expressions([Expression::new(
             "wag",
@@ -111,6 +116,10 @@ fn a_session_checks_its_humanoid_and_expressions_as_the_extensions_do() {
         (
             Humanoid::KEY,
             catchlight_extension_humanoid::codes::NONSTANDARD_CONTROL,
+        ),
+        (
+            Humanoid::KEY,
+            catchlight_extension_humanoid::codes::NONSTANDARD_ZONE,
         ),
         (
             Expressions::KEY,
