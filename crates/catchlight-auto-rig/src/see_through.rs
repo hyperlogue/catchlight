@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -67,6 +67,7 @@ fn source(message: impl Into<String>) -> RigError {
 impl SeeThrough {
     pub fn read(path: &Path) -> Result<Self> {
         let path = locate(path)?;
+        let mut layers = BTreeSet::new();
         let (export, beside) = if path.is_dir() {
             let info = fs::read(path.join("info.json"))?;
             let mut images = BTreeMap::new();
@@ -75,14 +76,22 @@ impl SeeThrough {
                     .map_err(|error| source(format!("{name}.png: {error}")))?;
                 images.insert(name, bytes);
             }
-            let beside = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            let beside = match path.parent() {
+                Some(parent) if path.ends_with("optimized") => parent.to_path_buf(),
+                _ => {
+                    layers.extend(images.keys().map(|name| format!("{name}.png")));
+                    path
+                }
+            };
             (Export::Optimized { info, images }, beside)
         } else {
             (Export::Psd(fs::read(&path)?), path.with_extension(""))
         };
         let optional = |name: &str| {
             let file = beside.join(name);
-            file.is_file().then(|| fs::read(file)).transpose()
+            (!layers.contains(name) && file.is_file())
+                .then(|| fs::read(file))
+                .transpose()
         };
         Ok(Self {
             export,
@@ -134,7 +143,10 @@ impl SeeThrough {
         if let Some(bytes) = &self.drawing {
             let drawing = pil::decode_rgba(bytes)?;
             if drawing.shape() != (height, width) {
-                return Err(source("src_img.png: size differs from the layer canvas"));
+                let (h, w) = drawing.shape();
+                return Err(source(format!(
+                    "the original drawing is {w}x{h}, but the layers are {width}x{height}"
+                )));
             }
             layers.source = Some(pil::on_white(&drawing));
             tuck_hair(&mut layers, &garments);
@@ -528,6 +540,35 @@ mod tests {
                 ("head", "head.png")
             ])
         );
+    }
+
+    #[test]
+    fn a_folder_is_read_with_its_own_pictures() {
+        let root = std::env::temp_dir().join(format!("catchlight-layers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let info = r#"{"parts": {"face": {}, "head": {}}, "frame_size": [8, 8]}"#;
+        for folder in ["flat", "nested/optimized"] {
+            let folder = root.join(folder);
+            fs::create_dir_all(&folder).unwrap();
+            for (name, text) in [("info.json", info), ("face.png", ""), ("head.png", "")] {
+                fs::write(folder.join(name), text).unwrap();
+            }
+        }
+        for folder in ["", "flat", "nested"] {
+            fs::write(root.join(folder).join("src_img.png"), folder).unwrap();
+        }
+        fs::write(root.join("nested/head.png"), "cut-out").unwrap();
+
+        let pictures = |folder: &str| {
+            let read = SeeThrough::read(&root.join(folder)).unwrap();
+            let text = |bytes: Option<Vec<u8>>| bytes.map(|b| String::from_utf8(b).unwrap());
+            (text(read.drawing), text(read.head))
+        };
+        let nested = (Some("nested".to_owned()), Some("cut-out".to_owned()));
+        assert_eq!(pictures("flat"), (Some("flat".to_owned()), None));
+        assert_eq!(pictures("nested"), nested);
+        assert_eq!(pictures("nested/optimized"), nested);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
