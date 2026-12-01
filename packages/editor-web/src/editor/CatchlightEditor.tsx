@@ -61,8 +61,8 @@ import {
   useVersionView,
   VersionBanner,
   VersionSelect,
-} from "../parts/index.js";
-import type { IconName, Reviewer, SaveOutcome, VersionsState, VersionView } from "../parts/index.js";
+} from "../lib/index.js";
+import type { IconName, Reviewer, SaveOutcome, VersionsState, VersionView } from "../lib/index.js";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Stage, Environment } from "./stage.js";

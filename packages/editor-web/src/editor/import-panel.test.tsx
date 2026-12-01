@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Editor, InTabBackend, MemoryStorage } from "@catchlight/editor-core";
 import { fakeWasm } from "@catchlight/editor-core/fakes";
 import type { FakeEditor } from "@catchlight/editor-core/fakes";
-import { EditorProvider, useLayerImport } from "../parts/index.js";
+import { EditorProvider, useLayerImport } from "../lib/index.js";
 import { act, useState } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";

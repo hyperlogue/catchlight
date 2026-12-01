@@ -1,6 +1,6 @@
 import type { ExpressionArtKind, RigOptions } from "@catchlight/editor-core";
-import { Icon, Modal, useEditor } from "../parts/index.js";
-import type { ArtSource, LayerImport } from "../parts/index.js";
+import { Icon, Modal, useEditor } from "../lib/index.js";
+import type { ArtSource, LayerImport } from "../lib/index.js";
 import { useEffect, useId, useRef, useState } from "react";
 
 const STEPS: ReadonlyArray<[keyof RigOptions, string, string]> = [

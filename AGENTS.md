@@ -13,9 +13,9 @@ a tier-1 runtime target; browser rendering supports WebGPU and WebGL2.
 - Logic a native editor would also need belongs in Rust. `packages/player/`
   loads and plays models and never depends on anything that edits, in
   JavaScript or Rust. `packages/editor-core/` adds the editor's web-platform
-  glue on top of it. In `packages/editor-web/src/`, `parts/` exposes hooks and
+  glue on top of it. In `packages/editor-web/src/`, `lib/` exposes hooks and
   unstyled parts, and `editor/` assembles them with the default theme under
-  `@layer catchlight`. `parts/` never imports `editor/`.
+  `@layer catchlight`. `lib/` never imports `editor/`.
 - `.clm` is the only model load format. External-format import adapters belong
   in `catchlight-importer`, which depends on core, never the reverse.
 - `catchlight-cli` operates on model files and never depends on the editor

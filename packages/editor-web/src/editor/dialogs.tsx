@@ -8,8 +8,8 @@ import {
   kindLabels,
   useSelection,
   useEditing,
-} from "../parts/index.js";
-import type { IconName } from "../parts/index.js";
+} from "../lib/index.js";
+import type { IconName } from "../lib/index.js";
 import { useEffect, useId, useRef, useState } from "react";
 
 export interface PaletteAction {

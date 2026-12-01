@@ -3,7 +3,7 @@ import "./test/setup.js";
 
 import { describe, expect, test } from "bun:test";
 import { Editor, InTabBackend, MemoryStorage } from "@catchlight/editor-core";
-import { Icon } from "../parts/index.js";
+import { Icon } from "../lib/index.js";
 import { fakeWasm } from "@catchlight/editor-core/fakes";
 import type {
   FakeEditor,

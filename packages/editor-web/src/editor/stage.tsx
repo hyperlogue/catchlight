@@ -7,8 +7,8 @@ import {
   useCanvasSelection,
   useEditor,
   useSelection,
-} from "../parts/index.js";
-import type { ViewportCamera } from "../parts/index.js";
+} from "../lib/index.js";
+import type { ViewportCamera } from "../lib/index.js";
 import { useCallback, useEffect, useState } from "react";
 import type { RefObject } from "react";
 

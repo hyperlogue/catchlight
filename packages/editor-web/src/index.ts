@@ -11,4 +11,4 @@ export type { CatchlightEditorProps } from "./editor/CatchlightEditor.js";
 /** Hosts must `import "@catchlight/editor-web/theme.css"`; `CatchlightEditor` is unstyled without it. */
 export const themeStylesheet = "@catchlight/editor-web/theme.css";
 
-export * from "./parts/index.js";
+export * from "./lib/index.js";
