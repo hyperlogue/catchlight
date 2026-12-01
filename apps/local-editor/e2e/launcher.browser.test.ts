@@ -70,6 +70,18 @@ test.skipIf(!browserExe || !existsSync(exe))(
       await page.goto(`${url}/#code=${code}`);
       await page.getByRole("button", { name: "Open a model", exact: true }).waitFor();
       expect(new URL(page.url()).hash).toBe("");
+      const logos = page.locator("img");
+      await logos.first().waitFor();
+      const widths = await logos.evaluateAll((images) =>
+        Promise.all(
+          images.map(async (image) => {
+            await (image as HTMLImageElement).decode().catch(() => {});
+            return (image as HTMLImageElement).naturalWidth;
+          }),
+        ),
+      );
+      expect(widths.length).toBeGreaterThan(0);
+      expect(widths).not.toContain(0);
       const spent = await fetch(`${url}/token`, { method: "POST", body: JSON.stringify({ code }) });
       expect(spent.status).toBe(401);
       // A reload connects with the token the page kept.
