@@ -20,7 +20,7 @@ image.workspace = true
 ciborium.workspace = true
 # The Python generator parses Rust source because `ts-rs` output loses the
 # `u32`/`f32` distinction.
-syn = { version = "2.0", features = ["full", "extra-traits"] }
+syn = { version = "3.0", features = ["full", "extra-traits"] }
 # Reads `cargo metadata` for the target directory.
 serde_json.workspace = true
 

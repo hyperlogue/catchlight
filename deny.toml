@@ -14,10 +14,6 @@ all-features = true
 # fails the check. Add an entry only with the RUSTSEC id and a reason.
 yanked = "deny"
 ignore = [
-    # quick-xml DoS pair, fixed only in 0.41 -- a major bump wayland-scanner
-    # has not taken. It parses build-time protocol XML; no untrusted input.
-    { id = "RUSTSEC-2026-0194", reason = "quick-xml <0.41 via wayland-scanner; no untrusted XML" },
-    { id = "RUSTSEC-2026-0195", reason = "quick-xml <0.41 via wayland-scanner; no untrusted XML" },
     # ttf-parser unmaintained, no patched version exists. Via winit's
     # sctk-adwaita -> ab_glyph -> owned_ttf_parser, for Wayland window
     # decoration titles only.
