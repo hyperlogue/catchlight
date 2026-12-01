@@ -14,8 +14,10 @@ read. It includes breaking changes for Rust, npm and editor protocol users
   [See-through](https://github.com/shitagaki-lab/see-through) makes from a
   character drawing into a rigged model that blinks, turns, leans and talks.
   Use "Import from layers" in the editor, `catchlight-editor rig`, or the
-  new `catchlight-auto-rig` crate. Mouth shapes and closed eyes can
-  optionally be drawn with an OpenAI image model, using your own API key.
+  new `catchlight-auto-rig` crate. The editor
+  draws mouth shapes and closed eyes with an OpenAI image model by default,
+  using your own API key. You can turn either off or use your own pictures.
+  On the command line, add `--gpt` to draw them.
   Complex characters may have visible flaws.
 - **Live lip sync.** `startLipSync` in `@catchlight/core` moves a model's
   mouth from a microphone, stream, or audio or video element, and can delay

@@ -122,6 +122,13 @@ describe("the assembled editor", () => {
     Object.defineProperty(input, "files", { value: [psd], configurable: true });
     await run(() => void input.dispatchEvent(new Event("change", { bubbles: true })));
     await run(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    for (const label of ["Mouth shapes", "Closed eyes"]) {
+      const select = view.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+      await run(() => {
+        select.value = "none";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }
     await run(() => button(view, "[data-catchlight-import] button[data-primary]").click());
     await run(() => button(view, '[aria-label="Close dialog"]').click());
     await run(() =>

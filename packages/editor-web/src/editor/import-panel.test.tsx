@@ -111,6 +111,11 @@ async function choose(label: string, value: string): Promise<void> {
   });
 }
 
+async function turnOffDrawing(): Promise<void> {
+  await choose("Mouth shapes", "none");
+  await choose("Closed eyes", "none");
+}
+
 async function saveKey(): Promise<void> {
   const input = container.querySelector<HTMLInputElement>('input[type="password"]')!;
   input.value = "test-key";
@@ -123,10 +128,55 @@ async function saveKey(): Promise<void> {
 const psd = () => new File([new Uint8Array([1])], "Akari.psd");
 
 describe("importing from layers", () => {
-  test("rigs the chosen layers with the chosen steps and no paid drawing", async () => {
+  test("draws both pictures by default, once a key is saved", async () => {
+    const { wasm, calls } = await panel(() =>
+      Response.json({ data: [{ b64_json: btoa("a picture") }] }),
+    );
+    const request = { picture: new Uint8Array([1]), prompt: "draw", size: "1024x1024" };
+    wasm.expressionArtRequests = () => ({ mouth_sheet: request, closed_eyes: request });
+    await pick(named("Choose PSD…"), psd());
+    expect(labelled<HTMLSelectElement>("Mouth shapes").value).toBe("draw");
+    expect(labelled<HTMLSelectElement>("Closed eyes").value).toBe("draw");
+    expect(named("Import").disabled).toBe(true);
+    expect(container.textContent).toContain("or turn drawing off");
+    await saveKey();
+    expect(container.textContent).toContain("Draws 2 pictures first. OpenAI charges for each.");
+    expect(calls()).toBe(0);
+
+    await click(named("Import"));
+    expect(calls()).toBe(2);
+    const picture = new TextEncoder().encode("a picture");
+    expect(wasm.attached.at(-1)).toEqual({
+      psd: new Uint8Array([1]),
+      mouth_sheet: picture,
+      closed_eyes: picture,
+    });
+  });
+
+  test("a picture that cannot be drawn can be turned off without paying again", async () => {
+    const { wasm, calls } = await panel(() =>
+      Response.json({ data: [{ b64_json: btoa("a sheet") }] }),
+    );
+    await pick(named("Choose PSD…"), psd());
+    await saveKey();
+    await click(named("Import"));
+    expect(container.textContent).toContain("no pair of open eyes");
+    expect(wasm.requests).toEqual([]);
+
+    await choose("Closed eyes", "none");
+    await click(named("Import"));
+    expect(calls()).toBe(1);
+    expect(wasm.attached.at(-1)).toEqual({
+      psd: new Uint8Array([1]),
+      mouth_sheet: new TextEncoder().encode("a sheet"),
+    });
+  });
+
+  test("rigs the chosen layers with the chosen steps and no drawing when it is off", async () => {
     const { wasm, calls } = await panel(() => Response.json({}));
     expect(named("Import").disabled).toBe(true);
     await pick(named("Choose PSD…"), psd());
+    await turnOffDrawing();
     const steps = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
     expect([...steps].map((step) => step.checked)).toEqual([true, true, true, true]);
     await click(steps[3]!);
@@ -146,7 +196,7 @@ describe("importing from layers", () => {
       Response.json({ data: [{ b64_json: btoa("a sheet") }] }),
     );
     await pick(named("Choose PSD…"), psd());
-    await choose("Mouth shapes", "draw");
+    await choose("Closed eyes", "none");
     expect(named("Import").disabled).toBe(true);
     expect(container.textContent).toContain("Save an OpenAI API key to draw");
     await saveKey();
@@ -177,7 +227,7 @@ describe("importing from layers", () => {
         : Response.json({ error: { message: "no drawing" } }, { status }),
     );
     await pick(named("Choose PSD…"), psd());
-    await choose("Mouth shapes", "draw");
+    await choose("Closed eyes", "none");
     await saveKey();
     await click(named("Import"));
     expect(container.textContent).toContain("no drawing (status 400)");
@@ -193,6 +243,7 @@ describe("importing from layers", () => {
   test("a picked picture is sent as it is", async () => {
     const { wasm, calls } = await panel(() => Response.json({}));
     await pick(named("Choose PSD…"), psd());
+    await choose("Mouth shapes", "none");
     await choose("Closed eyes", "file");
     await click(named("Import"));
     expect(container.textContent).toContain("picture is missing");
@@ -219,13 +270,35 @@ describe("importing from layers", () => {
     expect(labelled<HTMLSelectElement>("Mouth shapes").value).toBe("file");
     mouthSheet = undefined;
     await pick(named("Choose another PSD…"), psd());
-    expect(labelled<HTMLSelectElement>("Mouth shapes").value).toBe("none");
+    expect(labelled<HTMLSelectElement>("Mouth shapes").value).toBe("draw");
+    await turnOffDrawing();
     await click(named("Import"));
     expect(wasm.attached.at(-1)).toEqual({ psd: new Uint8Array([1]) });
   });
 
+  test("pictures beside other layers do not undo turning drawing off", async () => {
+    const { editor, wasm, calls } = await panel(() => Response.json({}));
+    await saveKey();
+    await turnOffDrawing();
+    const readLayers = editor.readLayers.bind(editor);
+    let mouthSheet: Uint8Array | undefined = new Uint8Array([9]);
+    editor.readLayers = async (files) => ({
+      ...(await readLayers(files)),
+      ...(mouthSheet && { mouthSheet }),
+    });
+    await pick(named("Choose PSD…"), psd());
+    expect(labelled<HTMLSelectElement>("Mouth shapes").value).toBe("file");
+    mouthSheet = undefined;
+    await pick(named("Choose another PSD…"), psd());
+    expect(labelled<HTMLSelectElement>("Mouth shapes").value).toBe("none");
+    await click(named("Import"));
+    expect(wasm.attached.at(-1)).toEqual({ psd: new Uint8Array([1]) });
+    expect(calls()).toBe(0);
+  });
+
   test("a picture chosen before the first layers is kept", async () => {
     const { wasm } = await panel(() => Response.json({}));
+    await choose("Mouth shapes", "none");
     await choose("Closed eyes", "file");
     await pick(labelled("Choose the closed eyes image"), new File([new Uint8Array([7])], "e.png"));
     await pick(named("Choose PSD…"), psd());
@@ -239,7 +312,7 @@ describe("importing from layers", () => {
   test("nothing is drawn while other layers are read", async () => {
     const { editor, calls } = await panel(() => Response.json({}));
     await pick(named("Choose PSD…"), psd());
-    await choose("Mouth shapes", "draw");
+    await choose("Closed eyes", "none");
     await saveKey();
     expect(named("Draw now").disabled).toBe(false);
     const readLayers = editor.readLayers.bind(editor);

@@ -51,7 +51,7 @@ export interface LayerImport {
 }
 
 const ART: readonly ExpressionArtKind[] = ["mouth_sheet", "closed_eyes"];
-const NO_ART: ArtChoice = { source: "none", drawing: false };
+const DEFAULT_ART: ArtChoice = { source: "draw", drawing: false };
 
 export function useLayerImport(): LayerImport {
   const editor = useEditor();
@@ -63,8 +63,8 @@ export function useLayerImport(): LayerImport {
     tune_hair: true,
   });
   const [art, setArt] = useState<Record<ExpressionArtKind, ArtChoice>>({
-    mouth_sheet: NO_ART,
-    closed_eyes: NO_ART,
+    mouth_sheet: DEFAULT_ART,
+    closed_eyes: DEFAULT_ART,
   });
   const [imageModel, setImageModel] = useState<ImageModel>();
   const [reads, setReads] = useState(0);
@@ -73,6 +73,8 @@ export function useLayerImport(): LayerImport {
   const [error, setError] = useState<string>();
   /** Counts changes of artwork, so a picture drawn from older artwork is dropped. */
   const artwork = useRef(0);
+  /** Art last turned off by hand. Pictures found beside layers do not turn paid drawing back on. */
+  const optedOut = useRef(new Set<ExpressionArtKind>());
   const lastModelChange = useRef<Promise<unknown>>(Promise.resolve());
 
   const change = (kind: ExpressionArtKind, to: Partial<ArtChoice>) =>
@@ -107,7 +109,8 @@ export function useLayerImport(): LayerImport {
   useEffect(() => {
     artwork.current += 1;
     setLayers(undefined);
-    setArt({ mouth_sheet: NO_ART, closed_eyes: NO_ART });
+    optedOut.current.clear();
+    setArt({ mouth_sheet: DEFAULT_ART, closed_eyes: DEFAULT_ART });
     setImageModel(undefined);
     setError(undefined);
   }, [editor]);
@@ -149,7 +152,9 @@ export function useLayerImport(): LayerImport {
         const picked = beside[kind];
         if (picked) change(kind, { source: "file", picked });
         else if (layers) {
-          if (art[kind].source === "file") change(kind, { source: "none" });
+          if (art[kind].source === "file") {
+            change(kind, { source: optedOut.current.has(kind) ? "none" : "draw" });
+          }
           change(kind, { picked: undefined });
         }
       }
@@ -165,7 +170,11 @@ export function useLayerImport(): LayerImport {
       forgetDrawn();
     },
     setOption: (name, on) => setOptions((all) => ({ ...all, [name]: on })),
-    setArtSource: (kind, source) => change(kind, { source, error: undefined }),
+    setArtSource: (kind, source) => {
+      if (source === "none") optedOut.current.add(kind);
+      else optedOut.current.delete(kind);
+      change(kind, { source, error: undefined });
+    },
     chooseArt: async (kind, file) => {
       const picked = await read(() => bytesOf(file));
       if (picked) change(kind, { picked, error: undefined });
