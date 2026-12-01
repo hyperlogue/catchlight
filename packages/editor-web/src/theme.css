@@ -2148,11 +2148,6 @@
     color: var(--cl-accent);
     font-weight: 400;
   }
-  .catchlight [data-catchlight-welcome] > p:not([data-catchlight-eyebrow]) {
-    color: var(--cl-text-dim);
-    font-size: 13px;
-    line-height: 1.8;
-  }
   .catchlight [data-catchlight-welcome] > div {
     display: flex;
     gap: 8px;

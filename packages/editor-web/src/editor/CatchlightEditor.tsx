@@ -1339,10 +1339,6 @@ function Workspace({
                 <br />
                 <em>brought to life.</em>
               </h1>
-              <p>
-                Rig 2D artwork into live models for games, stories, and
-                interactive worlds.
-              </p>
               <div>
                 <button type="button" data-primary="" onClick={newModel}>
                   <Icon name="plus" />
