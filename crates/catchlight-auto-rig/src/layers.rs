@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8, Rgba8};
+use crate::grid::{Gray, Grid, Mask, Rgb, Rgb8, Rgba8, Window};
 use crate::ops::color::{linear, srgb};
 use crate::ops::filter::Edge;
 use crate::ops::{pil, sample};
@@ -141,13 +141,72 @@ impl Part {
     }
 }
 
+/// A canvas-sized alpha that stores only the window outside which it is zero.
+#[derive(Debug, Clone)]
+pub struct Cover {
+    window: Window,
+    alpha: Gray,
+}
+
+impl Cover {
+    #[must_use]
+    pub fn new(canvas: &Gray) -> Self {
+        let window = canvas.bounds_where(|&alpha| alpha != 0.0);
+        let window = window.unwrap_or(Window {
+            y0: 0,
+            y1: 0,
+            x0: 0,
+            x1: 0,
+        });
+        Self {
+            window,
+            alpha: canvas.crop(window),
+        }
+    }
+
+    #[must_use]
+    pub fn faded(mut self, opacity: f32) -> Self {
+        for alpha in self.alpha.data_mut() {
+            *alpha *= opacity;
+        }
+        self
+    }
+
+    pub fn cells(&self) -> impl Iterator<Item = ((usize, usize), f32)> {
+        let Window { y0, x0, .. } = self.window;
+        let cells = self.alpha.cells();
+        cells.map(move |(y, x, &alpha)| ((y0 + y, x0 + x), alpha))
+    }
+
+    #[must_use]
+    pub fn crop(&self, window: Window) -> Gray {
+        let mut out = Gray::new(window.h(), window.w(), 0.0);
+        let held = self.window;
+        let (x0, x1) = (window.x0.max(held.x0), window.x1.min(held.x1));
+        if x0 < x1 {
+            for y in window.y0.max(held.y0)..window.y1.min(held.y1) {
+                out.row_mut(y - window.y0)[x0 - window.x0..x1 - window.x0]
+                    .copy_from_slice(&self.alpha.row(y - held.y0)[x0 - held.x0..x1 - held.x0]);
+            }
+        }
+        out
+    }
+
+    #[must_use]
+    pub fn on_canvas(&self, (h, w): (usize, usize)) -> Gray {
+        let mut out = Gray::new(h, w, 0.0);
+        out.paste(self.window.y0, self.window.x0, &self.alpha);
+        out
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Layers {
     pub width: usize,
     pub height: usize,
     pub parts: Vec<Part>,
     pub source: Option<Rgb8>,
-    pub mattes: BTreeMap<String, Gray>,
+    pub mattes: BTreeMap<String, Cover>,
     pub head: Option<Rgba8>,
 }
 
@@ -365,4 +424,36 @@ fn canvas_index(origin: i64, offset: usize, size: usize) -> Option<usize> {
     usize::try_from(origin + offset as i64)
         .ok()
         .filter(|&index| index < size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cover_is_its_canvas() {
+        let window = |y0, y1, x0, x1| Window { y0, y1, x0, x1 };
+        let filled = Grid::from_fn(9, 12, |y, x| {
+            let inside = (2..6).contains(&y) && (3..8).contains(&x) && (y, x) != (3, 4);
+            if inside { (y * 12 + x) as f32 } else { 0.0 }
+        });
+        for canvas in [filled, Gray::new(9, 12, 0.0)] {
+            let cover = Cover::new(&canvas);
+            assert_eq!(cover.on_canvas(canvas.shape()), canvas);
+            assert!(cover.cells().all(|(at, alpha)| canvas[at] == alpha));
+            assert!(cover.cells().count() <= 20);
+            for window in [
+                window(0, 9, 0, 12),
+                window(3, 5, 4, 6),
+                window(0, 4, 5, 12),
+                window(4, 9, 0, 5),
+                window(7, 9, 9, 12),
+                window(0, 1, 0, 2),
+            ] {
+                assert_eq!(cover.crop(window), canvas.crop(window), "{window:?}");
+            }
+        }
+        let faded = Cover::new(&Gray::new(1, 1, 0.5)).faded(0.5);
+        assert_eq!(faded.on_canvas((1, 1)).data(), [0.25]);
+    }
 }

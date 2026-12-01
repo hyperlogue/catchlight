@@ -1,5 +1,5 @@
 use crate::grid::{Gray, Grid, Mask, Rgb};
-use crate::layers::{Layers, Part};
+use crate::layers::{Cover, Layers, Part};
 use crate::ops::color::{srgb_to_lab, srgb_to_lab_grid};
 use crate::ops::filter::{blur, gaussian};
 use crate::ops::label::touching;
@@ -77,33 +77,35 @@ pub fn garment_project(layers: &mut Layers) {
     if layers.source.is_none() || garments.is_empty() {
         return;
     }
-    let alphas = par::map(&layers.parts, |part| layers.own_canvas_alpha(part));
+    let shape = (layers.height, layers.width);
+    let covers = par::map(&layers.parts, |part| {
+        Cover::new(&layers.own_canvas_alpha(part))
+    });
     let mut owner: Grid<Option<usize>> = Grid::new(layers.height, layers.width, None);
-    for (index, alpha) in alphas.iter().enumerate() {
-        owner.zip_apply(alpha, |owner, &alpha| {
+    for (index, cover) in covers.iter().enumerate() {
+        for (at, alpha) in cover.cells() {
             if alpha >= OWNERSHIP_ALPHA {
-                *owner = Some(index);
+                owner[at] = Some(index);
             }
-        });
+        }
     }
     let mut front_strict = Gray::new(layers.height, layers.width, 0.0);
     let mut front_blurred = front_strict.clone();
-    for (index, mut alpha) in alphas.into_iter().enumerate().rev() {
-        let fronts = front_strict.data_mut().iter_mut().zip(front_blurred.data());
-        for ((owner, &alpha), (strict, &blurred)) in
-            owner.data_mut().iter_mut().zip(alpha.data()).zip(fronts)
-        {
-            if *owner == Some(index) && (*strict > FRONT_STRICT_EPS || blurred > OCCLUSION_EPS) {
-                *owner = None;
+    for (index, cover) in covers.into_iter().enumerate().rev() {
+        for (at, alpha) in cover.cells() {
+            let (strict, blurred) = (&mut front_strict[at], front_blurred[at]);
+            if owner[at] == Some(index) && (*strict > FRONT_STRICT_EPS || blurred > OCCLUSION_EPS) {
+                owner[at] = None;
             }
             *strict = strict.max(alpha);
         }
+        let mut alpha = cover.on_canvas(shape);
         if let Some(matte) = layers.mattes.get(&layers.parts[index].name) {
-            alpha.zip_apply(matte, |alpha, &matte| {
+            for (at, matte) in matte.cells() {
                 if matte > MATTE_OCCLUSION_THRESH {
-                    *alpha = 1.0;
+                    alpha[at] = 1.0;
                 }
-            });
+            }
         }
         raise_blurred(&mut front_blurred, &alpha);
     }

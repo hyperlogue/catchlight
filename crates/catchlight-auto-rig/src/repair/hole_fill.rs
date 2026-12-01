@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::grid::{Gray, Grid, Mask, Rgb, Window};
-use crate::layers::{Blend, Layers, Part, Region};
+use crate::layers::{Blend, Cover, Layers, Part, Region};
 use crate::ops::color::delta_e;
 use crate::ops::filter::{Edge, gaussian, median_1d};
 use crate::ops::label::label;
@@ -21,12 +21,11 @@ pub fn hole_fill(layers: &mut Layers) {
     let Some(source) = &layers.source else {
         return;
     };
-    let alphas = par::map(&layers.parts, |part| {
-        let opacity = part.opacity as f32;
-        layers.own_canvas_alpha(part).map(|&alpha| alpha * opacity)
+    let covers = par::map(&layers.parts, |part| {
+        Cover::new(&layers.own_canvas_alpha(part)).faded(part.opacity as f32)
     });
     let shape = (layers.height, layers.width);
-    let cover = highest(&alphas, shape);
+    let cover = highest(&covers, shape);
     let holes = restholes::find(&restholes::drawn(source, shape), &cover, 1.0);
     if holes.is_empty() {
         return;
@@ -45,16 +44,16 @@ pub fn hole_fill(layers: &mut Layers) {
         .map(|(index, _)| index)
         .collect();
     for hole in &holes {
-        if !open_throat(layers, hole, &src, &alphas, &hosts) {
-            fill(layers, hole, &src, &alphas, &hosts);
+        if !open_throat(layers, hole, &src, &covers, &hosts) {
+            fill(layers, hole, &src, &covers, &hosts);
         }
     }
 }
 
-fn highest(alphas: &[Gray], (h, w): (usize, usize)) -> Gray {
+fn highest(covers: &[Cover], (h, w): (usize, usize)) -> Gray {
     let mut out = Gray::new(h, w, 0.0);
-    for alpha in alphas {
-        out.zip_apply(alpha, |out, &alpha| *out = out.max(alpha));
+    for (at, alpha) in covers.iter().flat_map(Cover::cells) {
+        out[at] = out[at].max(alpha);
     }
     out
 }
@@ -65,15 +64,16 @@ struct Rim {
     paint: Rgb,
 }
 
-fn fill(layers: &mut Layers, hole: &Hole, src: &Rgb, alphas: &[Gray], hosts: &[usize]) {
+fn fill(layers: &mut Layers, hole: &Hole, src: &Rgb, covers: &[Cover], hosts: &[usize]) {
     let src = &src.crop(hole.window);
-    let alphas: Vec<Gray> = alphas.iter().map(|alpha| alpha.crop(hole.window)).collect();
     let band = restholes::ring(&hole.mask, 3);
     let least = (HOST_SHARE * band.count() as f64).max(REPS as f64);
     let rims: Vec<Rim> = hosts
         .iter()
         .filter_map(|&host| {
-            let mask = band.zip(&alphas[host], |&band, &alpha| band && alpha > 0.5);
+            let mask = band.zip(&covers[host].crop(hole.window), |&band, &alpha| {
+                band && alpha > 0.5
+            });
             (mask.count() as f64 >= least).then(|| Rim {
                 host,
                 mask,
@@ -114,7 +114,11 @@ fn fill(layers: &mut Layers, hole: &Hole, src: &Rgb, alphas: &[Gray], hosts: &[u
     };
     let Rim { host, mask, paint } = &rims[lowest];
     let keep = owners.map(|owner| owner.is_some_and(|owner| owner <= lowest));
-    let front = highest(&alphas[host + 1..], hole.mask.shape());
+    let mut front = hole.mask.map(|_| 0.0_f32);
+    for cover in &covers[host + 1..] {
+        let alpha = cover.crop(hole.window);
+        front.zip_apply(&alpha, |front, &alpha| *front = front.max(alpha));
+    }
     let under =
         dilate(&hole.mask, &disk(UNDER_PX), 1).zip(&front, |&near, &front| near && front > 0.5);
     let weight = feather(&dilate(&hole.mask, &disk(1), 1).or(&under));
@@ -142,7 +146,7 @@ fn open_throat(
     layers: &mut Layers,
     hole: &Hole,
     src: &Rgb,
-    alphas: &[Gray],
+    covers: &[Cover],
     hosts: &[usize],
 ) -> bool {
     let (Some(neck_index), Some(shirt_index)) =
@@ -171,8 +175,8 @@ fn open_throat(
     hole_mask.paste(hole.window.y0, hole.window.x0, &hole.mask);
     let hole_mask = hole_mask.crop(window);
     let drawing = src.crop(window);
-    let cloth = alphas[shirt_index].crop(window).map(|&alpha| alpha >= 0.5);
-    let skin_alpha = alphas[neck_index].crop(window);
+    let cloth = covers[shirt_index].crop(window).map(|&alpha| alpha >= 0.5);
+    let skin_alpha = covers[neck_index].crop(window);
     let labels = label(&cloth.not(), false);
     let shared = labels.counts(&hole_mask);
     if shared.iter().all(|&count| count == 0) {
@@ -203,10 +207,9 @@ fn open_throat(
         let below = ((y as f64 - throat.anchor as f64) / radius).clamp(0.0, 1.0);
         (1.0 - near[(y, x)] / radius).clamp(0.0, 1.0) * below
     });
-    let blocked = alphas[shirt_index + 1..].iter().any(|alpha| {
-        let covered = |(y, x, &zone): (usize, usize, &f64)| {
-            zone > 0.0 && alpha[(window.y0 + y, window.x0 + x)] > 0.1
-        };
+    let blocked = covers[shirt_index + 1..].iter().any(|cover| {
+        let alpha = cover.crop(window);
+        let covered = |(y, x, &zone): (usize, usize, &f64)| zone > 0.0 && alpha[(y, x)] > 0.1;
         zone.cells().any(covered)
     });
     let mut aperture = layers.blank_mask();

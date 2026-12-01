@@ -189,6 +189,30 @@ impl<T> Grid<T> {
             .enumerate()
             .map(move |(i, value)| (i / w, i % w, value))
     }
+
+    #[must_use]
+    pub fn bounds_where(&self, keep: impl Fn(&T) -> bool) -> Option<Window> {
+        let mut found: Option<Window> = None;
+        for (y, x, value) in self.cells() {
+            if keep(value) {
+                found = Some(found.map_or(
+                    Window {
+                        y0: y,
+                        y1: y + 1,
+                        x0: x,
+                        x1: x + 1,
+                    },
+                    |b| Window {
+                        y0: b.y0.min(y),
+                        y1: b.y1.max(y + 1),
+                        x0: b.x0.min(x),
+                        x1: b.x1.max(x + 1),
+                    },
+                ));
+            }
+        }
+        found
+    }
 }
 
 impl<T: Clone> Grid<T> {
@@ -321,26 +345,7 @@ impl Mask {
 
     #[must_use]
     pub fn bounds(&self) -> Option<Window> {
-        let mut found: Option<Window> = None;
-        for (y, x, &set) in self.cells() {
-            if set {
-                found = Some(found.map_or(
-                    Window {
-                        y0: y,
-                        y1: y + 1,
-                        x0: x,
-                        x1: x + 1,
-                    },
-                    |b| Window {
-                        y0: b.y0.min(y),
-                        y1: b.y1.max(y + 1),
-                        x0: b.x0.min(x),
-                        x1: b.x1.max(x + 1),
-                    },
-                ));
-            }
-        }
-        found
+        self.bounds_where(|&set| set)
     }
 
     #[must_use]

@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::error::{Result, RigError};
 use crate::grid::{Rgb, Rgba8, Window};
-use crate::layers::{Layers, Part, Region};
+use crate::layers::{Cover, Layers, Part, Region};
 use crate::ops::filter::gaussian;
 use crate::ops::label::label;
 use crate::ops::{pil, sample};
@@ -153,7 +153,10 @@ impl SeeThrough {
             layers.mattes = layers
                 .parts
                 .iter()
-                .map(|part| (part.name.clone(), layers.canvas_alpha(&[&part.name])))
+                .map(|part| {
+                    let matte = Cover::new(&layers.canvas_alpha(&[&part.name]));
+                    (part.name.clone(), matte)
+                })
                 .collect();
             if let Some(bytes) = &self.head {
                 layers.head = Some(pil::decode_rgba(bytes)?)
