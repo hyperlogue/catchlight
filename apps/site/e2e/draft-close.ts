@@ -102,7 +102,7 @@ export async function drawerKeyboard(page: Page, step: Step, shots: string, tag:
     assert(await first.evaluate((button) => button === document.activeElement));
 
     await page.keyboard.press("Control+k");
-    const commands = page.getByRole("dialog", { name: "Find your next move", exact: true });
+    const commands = page.getByRole("dialog", { name: "Command palette", exact: true });
     await commands.waitFor();
     await commands.getByRole("combobox", { name: "Search commands and nodes", exact: true }).focus();
     await page.keyboard.press("Tab");

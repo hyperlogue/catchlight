@@ -45,7 +45,7 @@ test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empt
     await current.locator("[data-catchlight-session-close]").click();
     await page.getByRole("button", { name: "Create a model", exact: true }).waitFor();
     expect(await page.getByRole("button", { name: "Open a model", exact: true }).isVisible()).toBe(true);
-    await page.getByRole("button", { name: "Explore the starter character" }).click();
+    await page.getByRole("button", { name: "Open starter model" }).click();
     await current.waitFor();
     expect(await current.textContent()).toContain("Lan");
     expect(models).toHaveLength(2);

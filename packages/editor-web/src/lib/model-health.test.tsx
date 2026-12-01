@@ -27,7 +27,7 @@ describe("model health", () => {
     );
 
     expect(container.querySelector("[data-catchlight-health]")).toBeNull();
-    expect(container.querySelector("[data-catchlight-hint]")?.textContent).toBe("2 things to check");
+    expect(container.querySelector("[data-catchlight-hint]")?.textContent).toBe("2 warnings");
     expect([...container.querySelectorAll("[data-catchlight-warning]")].map((w) => w.textContent)).toEqual([
       "Removed spine \"Hair\" (hair).",
       "Removed spine \"Tail\" (tail).",
@@ -46,7 +46,7 @@ describe("model health", () => {
       </EditorProvider>,
     );
 
-    expect(container.querySelector("[data-catchlight-hint]")?.textContent).toBe("5 things to check");
+    expect(container.querySelector("[data-catchlight-hint]")?.textContent).toBe("5 warnings");
     expect([...container.querySelectorAll("[data-catchlight-warning]")].map((w) => w.textContent)).toEqual(HUNDRED_SPINES);
     await unmount();
   });
@@ -76,7 +76,7 @@ describe("model health", () => {
         <ModelHealth session={session} />
       </EditorProvider>,
     );
-    expect(container.querySelector("[data-catchlight-health]")?.textContent).toContain("Ready to create");
+    expect(container.querySelector("[data-catchlight-health]")?.textContent).toContain("Validation passed");
     await unmount();
   });
 });

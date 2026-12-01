@@ -54,7 +54,7 @@ export function CommandPalette({
       `${a.name} ${a.detail}`.toLowerCase().includes(query.toLowerCase()),
   );
   return (
-    <Modal title="Find your next move" onClose={onClose}>
+    <Modal title="Command palette" onClose={onClose}>
       <div data-catchlight-palette="">
         <label data-catchlight-search="">
           <Icon name="search" />
@@ -139,7 +139,7 @@ export function CommandPalette({
 }
 export function Shortcuts({ onClose }: { onClose: () => void }) {
   return (
-    <Modal title="A faster way to create" onClose={onClose}>
+    <Modal title="Keyboard shortcuts" onClose={onClose}>
       <p data-catchlight-hint="">
         Use Ctrl on Windows and Linux, or ⌘ on macOS.
       </p>

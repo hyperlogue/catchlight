@@ -480,8 +480,8 @@ export function RecordingKeys() {
     { primary, secondary, session } = edit;
   if (!session || !primary)
     return (
-      <EmptyState icon="key" title="Create a param to start recording">
-        Params connect your artwork to movement. Add one in the Params tab.
+      <EmptyState icon="key" title="No params">
+        Create a param in the Params tab before recording keypoints.
       </EmptyState>
     );
   const compact = edit.xPositions.length * edit.yPositions.length > MAX_SHELF_CELLS;

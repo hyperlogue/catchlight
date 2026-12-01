@@ -14,8 +14,8 @@ export function PropertiesPanel({ session, onError }: { session: Session; onErro
   const info = useNodeInfo(session, node);
   if (!info)
     return (
-      <EmptyState title="Make a selection">
-        Click artwork on the canvas or choose a node in the tree to see its properties.
+      <EmptyState title="No node selected">
+        Select a node on the canvas or in the tree to inspect its properties.
       </EmptyState>
     );
   return (
@@ -110,8 +110,8 @@ export function AssetsPanel({ session }: { session: Session }) {
     <>
       <SearchField label="Search textures" placeholder="Find artwork…" value={search} onValueChange={setSearch} />
       {!textures.length ? (
-        <EmptyState icon="part" title="Your artwork lives here">
-          Import PNG or TGA images to start building your character.
+        <EmptyState icon="part" title="No textures">
+          Import PNG or TGA images to add part textures.
         </EmptyState>
       ) : !showing.length ? (
         <EmptyState icon="search" title="No matching artwork">

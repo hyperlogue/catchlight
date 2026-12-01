@@ -150,8 +150,8 @@ export function MeshPanel({ session, info, onError }: AuthoringPanelProps) {
 
 export function RiggingEmpty() {
   return (
-    <EmptyState icon="response" title="Bring the drawing to life">
-      Select a motion response to tune its movement.
+    <EmptyState icon="response" title="No motion response selected">
+      Select a motion response node to edit its parameters.
     </EmptyState>
   );
 }

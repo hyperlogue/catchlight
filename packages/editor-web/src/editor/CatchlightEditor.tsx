@@ -1004,7 +1004,7 @@ function Workspace({
               : info?.dirty
                 ? "Unsaved changes"
                 : "All changes saved"
-            : "Your next creation"}
+            : "No model open"}
         </span>
         <button
           type="button"
@@ -1122,8 +1122,8 @@ function Workspace({
                   onError={onError}
                 />
               ) : (
-                <EmptyState icon="group" title="A place for every part">
-                  Your model’s structure will appear here.
+                <EmptyState icon="group" title="No model open">
+                  Open or create a model to inspect its node tree.
                 </EmptyState>
               )}
             </div>
@@ -1333,16 +1333,15 @@ function Workspace({
                   height="56"
                 />
               </span>
-              <p data-catchlight-eyebrow="">A LITTLE ART. A LOT OF LIFE.</p>
+              <p data-catchlight-eyebrow="">REAL-TIME 2.5D CHARACTER ENGINE</p>
               <h1>
-                Make something
+                Your characters,
                 <br />
-                <em>move you.</em>
+                <em>brought to life.</em>
               </h1>
               <p>
-                A home for your next character.
-                <br />
-                Build, shape, and bring it to life.
+                Rig 2D artwork into live models for games, stories, and
+                interactive worlds.
               </p>
               <div>
                 <button type="button" data-primary="" onClick={newModel}>
@@ -1364,7 +1363,7 @@ function Workspace({
                   data-catchlight-text-button=""
                   onClick={() => void onOpenStarter().then(onOpened, onError)}
                 >
-                  Explore the starter character{" "}
+                  Open starter model{" "}
                   <Icon name="arrow" width="14" height="14" />
                 </button>
               )}
@@ -1376,7 +1375,7 @@ function Workspace({
           {dragOver && (
             <div data-catchlight-drop-hint="">
               <Icon name="upload" width="30" height="30" />
-              <strong>Drop to bring it in</strong>
+              <strong>Drop files to open or import</strong>
               <span>Model files, See-through layers or PNG / TGA artwork</span>
             </div>
           )}
@@ -1542,7 +1541,7 @@ function Workspace({
                 )
               ) : (
                 <p data-catchlight-empty="">
-                  Open a model to explore its controls.
+                  Open a model to edit params, bindings, and controls.
                 </p>
               )}
             </div>
@@ -1634,9 +1633,8 @@ function Workspace({
               </>
             )
           ) : (
-            <EmptyState title="Room for possibility">
-              Everything you need to shape your character, right here when you
-              need it.
+            <EmptyState title="No model open">
+              Node properties and model diagnostics appear here.
             </EmptyState>
           )}
         </div>

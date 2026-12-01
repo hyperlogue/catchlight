@@ -93,8 +93,8 @@ export function ParamsPanel({
         </section>
       )}
       {!params.length && (
-        <EmptyState icon="settings" title="A little control goes a long way">
-          Create a param, then bind it to a part’s position, rotation, opacity, or mesh.
+        <EmptyState icon="settings" title="No params">
+          Create a param to drive transforms, opacity, tint, or mesh deform bindings.
         </EmptyState>
       )}
       {!!params.length && !showing.length && (
@@ -342,14 +342,14 @@ export function BindingsPanel({
   const showing = params.some((p) => p.id === chosen) ? chosen : (param ?? params[0]?.id);
   if (!node)
     return (
-      <EmptyState icon="link" title="Connect a param to the artwork">
-        Select a node in the canvas or model tree to edit its bindings.
+      <EmptyState icon="link" title="No node selected">
+        Select a node on the canvas or in the tree to edit its bindings.
       </EmptyState>
     );
   if (!params.length)
     return (
-      <EmptyState icon="key" title="Create your first param">
-        Params give your model controls you can pose, animate, and drive with motion responses.
+      <EmptyState icon="key" title="No params">
+        Create a param first to bind node properties or motion responses.
       </EmptyState>
     );
   return (

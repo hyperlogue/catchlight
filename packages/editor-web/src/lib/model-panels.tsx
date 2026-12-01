@@ -385,14 +385,14 @@ export function ModelHealth({ session }: { session: Session }) {
         <div data-catchlight-health="">
           <Icon name="check" />
           <div>
-            <strong>Ready to create</strong>
-            <p>Your model has no validation warnings.</p>
+            <strong>Validation passed</strong>
+            <p>No warnings.</p>
           </div>
         </div>
       ) : (
         <>
           <p data-catchlight-hint="">
-            {warnings.length} {warnings.length === 1 ? "thing" : "things"} to check
+            {warnings.length} {warnings.length === 1 ? "warning" : "warnings"}
           </p>
           {warnings.map((w, i) => (
             <p key={i} data-catchlight-warning="">
