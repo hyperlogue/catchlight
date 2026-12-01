@@ -2,12 +2,14 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use catchlight_auto_rig::image_edit::{DEFAULT_MODEL, GptEditor};
 use catchlight_editor_protocol::{ApiKeySource, ResponseBody};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic;
+use crate::editor::lock;
 
 #[derive(Clone)]
 pub struct ImageModel {
@@ -100,6 +102,8 @@ impl ImageModel {
     }
 
     pub fn change(&self, change: ImageModelChange) -> io::Result<()> {
+        static CHANGING: Mutex<()> = Mutex::new(());
+        let _changing = lock(&CHANGING);
         let mut saved = self.read()?;
         if let Some(model) = change.model {
             saved.image_model = trimmed(&model).filter(|model| model != DEFAULT_MODEL);
@@ -193,6 +197,33 @@ mod tests {
         model.change(removed).unwrap();
         let saved = model.read().unwrap();
         assert_eq!((saved.openai_api_key, saved.image_model), (None, None));
+        clean(&model);
+    }
+
+    #[test]
+    fn changes_made_together_are_all_kept() {
+        let model = model("together");
+        clean(&model);
+        for round in 0..20 {
+            let (name, key) = (format!("model-{round}"), format!("{KEY}-{round}"));
+            let named = ImageModelChange {
+                model: Some(name.clone()),
+                ..ImageModelChange::default()
+            };
+            let keyed = ImageModelChange {
+                key: Some(key.clone()),
+                ..ImageModelChange::default()
+            };
+            std::thread::scope(|scope| {
+                scope.spawn(|| model.change(named).unwrap());
+                scope.spawn(|| model.change(keyed).unwrap());
+            });
+            let saved = model.read().unwrap();
+            assert_eq!(
+                (saved.image_model, saved.openai_api_key),
+                (Some(name), Some(key))
+            );
+        }
         clean(&model);
     }
 

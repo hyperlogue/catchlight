@@ -16,6 +16,8 @@ const SERVICE: &str = "https://api.openai.com/v1";
 const MAX_REPLY: u64 = 1 << 27;
 const MAX_MESSAGE: usize = 500;
 const KEY_PART: usize = 4;
+/// Not secret, and found in ordinary words such as "project".
+const KEY_KINDS: [&str; 4] = ["sk-proj-", "sk-svcacct-", "sk-admin-", "sk-"];
 const CONNECT: Duration = Duration::from_secs(5);
 const WAIT: Duration = Duration::from_secs(600);
 const ACCOUNT: [(&str, &str); 2] = [
@@ -120,7 +122,9 @@ impl GptEditor {
     }
 
     fn quoted_in(&self, message: &str) -> bool {
-        let key = self.key.as_bytes();
+        let mut kinds = KEY_KINDS.iter();
+        let secret = kinds.find_map(|kind| self.key.strip_prefix(kind));
+        let key = secret.unwrap_or(&self.key).as_bytes();
         let part = KEY_PART.min(key.len());
         let mut parts = message.as_bytes().windows(part);
         parts.any(|part| key.windows(part.len()).any(|of_key| of_key == part))
@@ -375,6 +379,18 @@ mod tests {
         );
         let error = editor.edit(&reference(), "draw", (16, 32)).unwrap_err();
         assert!(error.to_string().contains("is not usable"), "{error}");
+    }
+
+    #[test]
+    fn the_kind_of_a_key_hides_no_reason() {
+        for kind in KEY_KINDS {
+            let key = format!("{kind}{KEY}");
+            let editor = GptEditor::from_vars("m".to_owned(), Some(key), |_| None).unwrap();
+            for reason in ["Project proj_abc has no access", "sk-admin-, sk-svcacct-"] {
+                assert!(!editor.quoted_in(reason), "{kind}: {reason}");
+            }
+            assert!(editor.quoted_in(&format!("{kind}***3Jm5")));
+        }
     }
 
     #[test]

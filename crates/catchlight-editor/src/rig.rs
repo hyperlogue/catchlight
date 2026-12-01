@@ -108,13 +108,14 @@ impl Rig {
             mouth_sheet: read(self.mouth_sheet.as_ref())?,
             closed_eyes: read(self.closed_eyes.as_ref())?,
         };
+        let supplied = art.mouth_sheet.is_some() && art.closed_eyes.is_some();
         let editor = match &self.gpt {
-            Some(gpt) => {
+            Some(gpt) if !supplied => {
                 let image_model = ImageModel::for_user()
                     .ok_or_else(|| anyhow!("no per-user directory for settings; set HOME"))?;
                 Some(image_model.editor(gpt.model.as_deref())?)
             }
-            None => None,
+            _ => None,
         };
         let source =
             SeeThrough::read(&self.source).with_context(|| self.source.display().to_string())?;
