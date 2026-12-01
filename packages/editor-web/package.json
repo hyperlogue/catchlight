@@ -21,12 +21,12 @@
   "devDependencies": {
     "@catchlight/editor-core": "workspace:*",
     "@catchlight/player": "workspace:*",
-    "@happy-dom/global-registrator": "^20.0.0",
-    "@types/react": "^19.2.0",
-    "@types/react-dom": "^19.2.0",
-    "happy-dom": "^20.0.0",
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "@happy-dom/global-registrator": "^21.0.4",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "happy-dom": "^21.0.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "description": "React editor for Catchlight: a finished one with a default theme, and the hooks and unstyled parts it is made of",
   "license": "MIT OR Apache-2.0",
