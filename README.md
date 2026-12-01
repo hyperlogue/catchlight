@@ -10,38 +10,97 @@
 Catchlight is a software stack for 2.5D character animation. It simulates
 3D movement through deforming 2D parts.
 
-## Applications and libraries
+## Quick start
 
-| Offering | Audience and purpose | Distribution |
-| --- | --- | --- |
-| **Catchlight Demo** | Choose the in-browser editor or camera-driven face tracking. | The hosted app in `apps/site/`, named `catchlight-demo` in the web workspace. |
-| **Catchlight Editor** | Author locally with a person and an agent sharing editor-host sessions. | `catchlight-editor`: one binary that runs the editor host, serves the editor UI on `127.0.0.1`, opens the browser, and runs agent commands against the same session. Install it below. |
-| **Catchlight libraries** | Embed animation or authoring in another application, or automate an editor. | Rust libraries, the `@catchlight/*` browser packages, and the [Python client](python/README.md). |
-
-Install the local editor from a [release](https://github.com/hyperlogue/catchlight/releases),
-npm or crates.io, then run `catchlight-editor [model.clm]`:
+With Node.js 18 or newer, run the editor:
 
 ```sh
-curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh
-irm https://github.com/hyperlogue/catchlight/releases/latest/download/install.ps1 | iex  # Windows
-npx @catchlight/editor
-cargo install catchlight-editor
+npx @catchlight/editor                 # start the editor
+npx @catchlight/editor character.clm   # or open a model
 ```
 
-An agent drives the open editor with the same binary, for example
-`catchlight-editor node tree`. Give your coding agent the skill:
+It runs on your computer and opens in your browser. Press Ctrl-C to stop it. To
+try it without installing anything, use the
+[browser demo](https://hyperlogue.github.io/catchlight/).
+
+To install the `catchlight-editor` command instead, use one of:
+
+```sh
+npm install -g @catchlight/editor
+cargo install catchlight-editor
+curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh  # macOS and Linux
+irm https://github.com/hyperlogue/catchlight/releases/latest/download/install.ps1 | iex       # Windows
+```
+
+Coding agents can work in the open editor with you. With that command
+installed, an agent can run `catchlight-editor node tree`, for example. Give
+your agent the skill:
 
 ```sh
 npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 ```
 
-On the web, [`@catchlight/player`](packages/player/README.md) is all a page
-needs to load and play a character. To embed the editor,
-[`@catchlight/editor-web`](packages/editor-web/README.md) has the React editor
-with its default theme, and its unstyled parts.
-[`@catchlight/editor-core`](packages/editor-core/README.md) has its sessions,
-backends and WASM module, built on the player. None of them includes the native
-editor server; `@catchlight/editor` is the packaged application.
+## What to use
+
+| To do this | Use |
+| --- | --- |
+| Create or edit characters | `npx @catchlight/editor` |
+| Rig a character from See-through layers | "Import from layers" in the editor, or `catchlight-editor rig` |
+| Play characters on a web page | [`@catchlight/player`](packages/player/README.md) |
+| Put the editor in a React app | [`@catchlight/editor-web`](packages/editor-web/README.md) |
+| Build your own web editor without React | [`@catchlight/editor-core`](packages/editor-core/README.md) |
+| Play characters in a Rust app | [`catchlight`](crates/catchlight/README.md), with the `wgpu` feature to draw them |
+| Play characters in a Bevy game | [`catchlight`](crates/catchlight/README.md) with the `bevy` feature |
+| Rig See-through layers from Rust | [`catchlight-auto-rig`](crates/catchlight-auto-rig/README.md) |
+| Inspect, change or render `.clm` files from scripts | [`catchlight-cli`](crates/catchlight-cli/README.md) |
+| Control an editor server from Python | the [Python client](python/README.md) |
+
+### npm packages
+
+Each library builds on the one before it:
+
+```text
+@catchlight/player  <-  @catchlight/editor-core  <-  @catchlight/editor-web
+```
+
+- **`@catchlight/player`** loads and plays characters, with lip sync and camera
+  framing. It has no editing code.
+- **`@catchlight/editor-core`** adds editor sessions, backends and storage. Its
+  WASM module includes the player's, so load only this one when editing.
+- **`@catchlight/editor-web`** adds the React editor, its default theme, and the
+  hooks and unstyled parts to build your own. Install it with `editor-core`,
+  `player`, `react` and `react-dom`.
+- **`@catchlight/editor`** is the ready-to-run editor, not a library. npm also
+  installs the `@catchlight/editor-<os>-<cpu>` package for your platform; don't
+  install those yourself.
+
+`@catchlight/core` is now `editor-core` for editing, or `player` for playback
+only. `@catchlight/react` and `@catchlight/editor-ui` are now `editor-web`.
+
+### Rust crates
+
+Most Rust apps only need `catchlight`:
+
+```toml
+[dependencies]
+catchlight = { version = "0.5", features = ["wgpu"] }
+```
+
+Leave out `wgpu` to animate models without drawing them. Use `bevy` instead for
+Bevy; it includes `wgpu`.
+
+| Crates | Purpose |
+| --- | --- |
+| `catchlight` | The main crate for apps. It re-exports the core and extension crates, plus `wgpu` and `bevy` when enabled. |
+| `catchlight-core` | Loads, poses and animates models. |
+| `catchlight-extension-animations`, `-expressions`, `-humanoid` | Animation clips; expressions and lip sync; and standard humanoid controls. |
+| `catchlight-wgpu`, `catchlight-bevy` | Drawing with wgpu, and the Bevy plugin. |
+| `catchlight-auto-rig` | Turns See-through layers into a rigged model. |
+| `catchlight-cli` | Command-line tool for `.clm` files. It doesn't need the editor. |
+| `catchlight-editor` | The editor app, the same program that `npx @catchlight/editor` runs. |
+| `catchlight-editor-core`, `-protocol`, `-server`, `-cli` | Editing tools, message types, the editor server and its command-line client, for building your own editor tools. |
+
+## Browser demos
 
 The landing page offers an editor demo (`?demo=editor`) and a face-tracking
 demo (`?demo=face`). Both preload Lan from `tests/models/lan.clm`. Face tracking
@@ -53,18 +112,6 @@ camera. Tracking poses an ephemeral model without saving changes.
 Fetch Git LFS objects before building. The empty-state starter action reopens
 the same model. `CATCHLIGHT_LOCAL_MODEL` can override it for loopback development
 only; production always bundles the repository model.
-
-## Rust runtime
-
-Start with [`catchlight`](crates/catchlight/README.md), the entry point for
-embedding the animation runtime. Its default API re-exports `catchlight-core`.
-Enable `wgpu` for `catchlight::wgpu`, or `bevy` for `catchlight::bevy` and the
-renderer. Editor tools and command-line applications remain separate crates.
-
-```toml
-[dependencies]
-catchlight = "0.5"
-```
 
 ## Acknowledgement
 
