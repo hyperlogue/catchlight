@@ -30,7 +30,7 @@ export function ImportPanel({
   onImport: () => void;
   onClose: () => void;
 }) {
-  const { layers, options, art, busy, rigging, error, refreshImageModel } = layerImport;
+  const { layers, options, art, busy, reading, rigging, error, refreshImageModel } = layerImport;
   const folder = useRef<HTMLInputElement>(null);
   useEffect(() => {
     void refreshImageModel();
@@ -153,6 +153,8 @@ export function ImportPanel({
           <span data-catchlight-hint="" role="status">
             {rigging
               ? "Building the rig. This can take a minute, and the page may pause."
+              : reading
+                ? "Reading files."
               : busy
                 ? "Drawing. Each picture can take a few minutes; you can close this panel."
                 : keyMissing
@@ -166,7 +168,7 @@ export function ImportPanel({
             disabled={!layers || busy || keyMissing}
             onClick={onImport}
           >
-            {rigging ? "Building…" : busy ? "Drawing…" : "Import"}
+            {rigging ? "Building…" : reading ? "Reading…" : busy ? "Drawing…" : "Import"}
           </button>
         </div>
       </div>
@@ -188,10 +190,10 @@ function ArtOption({
   file: string;
 }) {
   const id = useId();
-  const { layers, art, busy, rigging, imageModel } = layerImport;
+  const { layers, art, busy, reading, rigging, imageModel } = layerImport;
   const { source, drawn, picked, drawing, error } = art[kind];
   const picture = source === "draw" ? drawn : source === "file" ? picked : undefined;
-  const ready = layers && !rigging && !drawing && imageModel && imageModel.key !== "missing";
+  const ready = layers && !reading && !rigging && !drawing && imageModel && imageModel.key !== "missing";
   return (
     <div data-catchlight-import-art="" role="group" aria-labelledby={id}>
       <div data-catchlight-import-row="">

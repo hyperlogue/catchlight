@@ -12,7 +12,7 @@ import type {
   RigOptions,
   Session,
 } from "@catchlight/editor-core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useEditor } from "./editor-context.js";
 
@@ -31,8 +31,10 @@ export interface LayerImport {
   readonly options: RigOptions;
   readonly art: Readonly<Record<ExpressionArtKind, ArtChoice>>;
   readonly imageModel: ImageModel | undefined;
-  /** An import is running, or one of its pictures is being drawn. */
+  /** An import is running, or a picture is being drawn or read. */
   readonly busy: boolean;
+  /** Chosen files are being read; `busy` too. */
+  readonly reading: boolean;
   readonly rigging: boolean;
   readonly error: string | undefined;
   chooseLayers(files: readonly File[]): Promise<void>;
@@ -65,14 +67,19 @@ export function useLayerImport(): LayerImport {
     closed_eyes: NO_ART,
   });
   const [imageModel, setImageModel] = useState<ImageModel>();
+  const [reads, setReads] = useState(0);
   const [running, setRunning] = useState(false);
   const [rigging, setRigging] = useState(false);
   const [error, setError] = useState<string>();
+  /** Counts changes of artwork, so a picture drawn from older artwork is dropped. */
+  const artwork = useRef(0);
+  const lastModelChange = useRef<Promise<unknown>>(Promise.resolve());
 
   const change = (kind: ExpressionArtKind, to: Partial<ArtChoice>) =>
     setArt((all) => ({ ...all, [kind]: { ...all[kind], ...to } }));
   const forgetDrawn = () => {
-    for (const kind of ART) change(kind, { drawn: undefined, error: undefined });
+    artwork.current += 1;
+    for (const kind of ART) change(kind, { drawn: undefined, drawing: false, error: undefined });
   };
   const attempt = async <T>(task: () => Promise<T>): Promise<T | undefined> => {
     setError(undefined);
@@ -83,6 +90,14 @@ export function useLayerImport(): LayerImport {
       return undefined;
     }
   };
+  const read = async <T>(task: () => Promise<T>): Promise<T | undefined> => {
+    setReads((count) => count + 1);
+    try {
+      return await attempt(task);
+    } finally {
+      setReads((count) => count - 1);
+    }
+  };
 
   const refreshImageModel = useCallback(
     () =>
@@ -90,6 +105,7 @@ export function useLayerImport(): LayerImport {
     [editor],
   );
   useEffect(() => {
+    artwork.current += 1;
     setLayers(undefined);
     setArt({ mouth_sheet: NO_ART, closed_eyes: NO_ART });
     setImageModel(undefined);
@@ -98,16 +114,18 @@ export function useLayerImport(): LayerImport {
 
   const drawArt = async (kind: ExpressionArtKind): Promise<Uint8Array | undefined> => {
     if (!layers) return undefined;
+    const from = artwork.current;
+    const finish = (to: Partial<ArtChoice>) => {
+      if (from === artwork.current) change(kind, { ...to, drawing: false });
+    };
     change(kind, { drawing: true, error: undefined });
     try {
       const drawn = await editor.drawExpressionArt(kind, layers);
-      change(kind, { drawn });
+      finish({ drawn });
       return drawn;
     } catch (cause) {
-      change(kind, { error: messageOf(cause) });
+      finish({ error: messageOf(cause) });
       return undefined;
-    } finally {
-      change(kind, { drawing: false });
     }
   };
 
@@ -116,38 +134,50 @@ export function useLayerImport(): LayerImport {
     options,
     art,
     imageModel,
-    busy: running || ART.some((kind) => art[kind].drawing),
+    busy: running || reads > 0 || ART.some((kind) => art[kind].drawing),
+    reading: reads > 0,
     rigging,
     error,
     chooseLayers: async (files) => {
-      const found = await attempt(() => editor.readLayers(files));
+      const found = await read(() => editor.readLayers(files));
       if (!found) return;
-      const { mouthSheet, closedEyes, ...artwork } = found;
-      setLayers(artwork);
+      const { mouthSheet, closedEyes, ...chosen } = found;
+      setLayers(chosen);
       forgetDrawn();
-      if (mouthSheet) change("mouth_sheet", { source: "file", picked: mouthSheet });
-      if (closedEyes) change("closed_eyes", { source: "file", picked: closedEyes });
+      const beside = { mouth_sheet: mouthSheet, closed_eyes: closedEyes };
+      for (const kind of ART) {
+        const picked = beside[kind];
+        if (picked) change(kind, { source: "file", picked });
+        else if (layers) {
+          if (art[kind].source === "file") change(kind, { source: "none" });
+          change(kind, { picked: undefined });
+        }
+      }
     },
     choosePicture: async (name, file) => {
-      const bytes = file && (await attempt(() => bytesOf(file)));
+      const bytes = file && (await read(() => bytesOf(file)));
       if (file && !bytes) return;
       setLayers((held) => {
         if (!held) return held;
-        const artwork = held.artwork.filter(([attachment]) => attachment !== name);
-        return { ...held, artwork: bytes ? [...artwork, [name, bytes]] : artwork };
+        const kept = held.artwork.filter(([attachment]) => attachment !== name);
+        return { ...held, artwork: bytes ? [...kept, [name, bytes]] : kept };
       });
       forgetDrawn();
     },
     setOption: (name, on) => setOptions((all) => ({ ...all, [name]: on })),
     setArtSource: (kind, source) => change(kind, { source, error: undefined }),
     chooseArt: async (kind, file) => {
-      const picked = await attempt(() => bytesOf(file));
+      const picked = await read(() => bytesOf(file));
       if (picked) change(kind, { picked, error: undefined });
     },
     drawArt,
     refreshImageModel,
     changeImageModel: async (to) => {
-      const changed = await attempt(() => editor.setImageModel(to));
+      const changing = lastModelChange.current.then(() =>
+        attempt(() => editor.setImageModel(to)),
+      );
+      lastModelChange.current = changing;
+      const changed = await changing;
       if (changed) setImageModel(changed);
       return changed !== undefined;
     },

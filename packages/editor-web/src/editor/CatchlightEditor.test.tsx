@@ -74,6 +74,73 @@ describe("the assembled editor", () => {
     stop();
   });
 
+  test("an import that finishes during a mesh edit leaves the edit open", async () => {
+    const stop = stubObservers();
+    const editor = await fakeEditor();
+    const session = await editor.newSession("akari");
+    await session.send({ cmd: "node_add", parent: "root", kind: "part", name: "body" });
+    let disposed = false;
+    const draft = {
+      view: () =>
+        JSON.stringify({
+          mesh: { verts: [], uvs: [], indices: [] },
+          constraints: [],
+          texture_rect: [0, 0, 1, 1],
+          texture: "art",
+          dirty: true,
+          can_undo: true,
+          can_redo: false,
+        }),
+      dirty: () => true,
+      free: () => void (disposed = true),
+    };
+    session.replica.meshDraft = () => draft as unknown as ReturnType<typeof session.replica.meshDraft>;
+    let finish = () => {};
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    const importLayers = editor.importLayers.bind(editor);
+    editor.importLayers = async (layers, options) => {
+      await held;
+      return importLayers(layers, options);
+    };
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    await settle();
+    await run(() =>
+      view
+        .querySelector<HTMLElement>(
+          '[data-catchlight-node][data-node$="part-1"] [data-catchlight-node-label]',
+        )
+        ?.click(),
+    );
+
+    await run(() => view.querySelector<HTMLElement>('[aria-label="Catchlight home"]')?.click());
+    const command = [...view.querySelectorAll<HTMLElement>('[role="option"]')].find((option) =>
+      option.textContent?.includes("Import from layers"),
+    );
+    await run(() => command?.click());
+    const input = view.querySelector<HTMLInputElement>('[data-catchlight-import] input[accept=".psd"]')!;
+    const psd = new File([new Uint8Array([1])], "Other.psd");
+    Object.defineProperty(input, "files", { value: [psd], configurable: true });
+    await run(() => void input.dispatchEvent(new Event("change", { bubbles: true })));
+    await run(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await run(() => button(view, "[data-catchlight-import] button[data-primary]").click());
+    await run(() => button(view, '[aria-label="Close dialog"]').click());
+    await run(() =>
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true })),
+    );
+    expect(view.querySelector("[data-catchlight-mesh-canvas]")).not.toBeNull();
+
+    finish();
+    await run(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(view.querySelectorAll("[data-catchlight-session]")).toHaveLength(2);
+    expect(view.querySelector("[data-catchlight-mesh-canvas]")).not.toBeNull();
+    expect(disposed).toBe(false);
+    expect(text(view, "[data-catchlight-toast]")).toContain("ready in its own tab");
+
+    await unmount();
+    editor.close();
+    stop();
+  });
+
   test("C opens the review tab aimed at the selection", async () => {
     const stop = stubObservers();
     const editor = await fakeEditor();

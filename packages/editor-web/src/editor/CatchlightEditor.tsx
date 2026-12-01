@@ -599,12 +599,16 @@ function Workspace({
   const openModel = () => editing.guard(() => file.current?.click());
   const layerImport = useLayerImport();
   const importLayers = () => editing.guard(() => setDialog("layers"));
+  const latestEditing = useRef(editing);
+  latestEditing.current = editing;
   const startImport = () =>
     editing.guard(() => {
       void layerImport.start().then((imported) => {
         if (!imported) return;
         setDialog((open) => (open === "layers" ? undefined : open));
-        onOpened(imported);
+        const { mesh, busy } = latestEditing.current;
+        if (mesh?.dirty || busy) onNotice("The import is ready in its own tab.");
+        else onOpened(imported);
       });
     });
   const newModel = () => editing.guard(onNew);

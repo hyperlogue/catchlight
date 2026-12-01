@@ -206,4 +206,55 @@ describe("importing from layers", () => {
     });
     expect(calls()).toBe(0);
   });
+
+  test("other layers do not keep the pictures of the last ones", async () => {
+    const { editor, wasm } = await panel(() => Response.json({}));
+    const readLayers = editor.readLayers.bind(editor);
+    let mouthSheet: Uint8Array | undefined = new Uint8Array([9]);
+    editor.readLayers = async (files) => ({
+      ...(await readLayers(files)),
+      ...(mouthSheet && { mouthSheet }),
+    });
+    await pick(named("Choose PSD…"), psd());
+    expect(labelled<HTMLSelectElement>("Mouth shapes").value).toBe("file");
+    mouthSheet = undefined;
+    await pick(named("Choose another PSD…"), psd());
+    expect(labelled<HTMLSelectElement>("Mouth shapes").value).toBe("none");
+    await click(named("Import"));
+    expect(wasm.attached.at(-1)).toEqual({ psd: new Uint8Array([1]) });
+  });
+
+  test("a picture chosen before the first layers is kept", async () => {
+    const { wasm } = await panel(() => Response.json({}));
+    await choose("Closed eyes", "file");
+    await pick(labelled("Choose the closed eyes image"), new File([new Uint8Array([7])], "e.png"));
+    await pick(named("Choose PSD…"), psd());
+    await click(named("Import"));
+    expect(wasm.attached.at(-1)).toEqual({
+      psd: new Uint8Array([1]),
+      closed_eyes: new Uint8Array([7]),
+    });
+  });
+
+  test("nothing is drawn while other layers are read", async () => {
+    const { editor, calls } = await panel(() => Response.json({}));
+    await pick(named("Choose PSD…"), psd());
+    await choose("Mouth shapes", "draw");
+    await saveKey();
+    expect(named("Draw now").disabled).toBe(false);
+    const readLayers = editor.readLayers.bind(editor);
+    let finish = () => {};
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    editor.readLayers = async (files) => {
+      await held;
+      return readLayers(files);
+    };
+    await pick(named("Choose another PSD…"), psd());
+    expect(named("Draw now").disabled).toBe(true);
+    expect(named("Reading…").disabled).toBe(true);
+    finish();
+    await wait();
+    expect(named("Draw now").disabled).toBe(false);
+    expect(calls()).toBe(0);
+  });
 });
