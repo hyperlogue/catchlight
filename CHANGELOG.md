@@ -15,8 +15,10 @@ protocol changes (see Removed below).
   (PSD or layer folder) into a rigged `.clm` model with blinks, head and
   body turns, hair motion, and speech. Use "Import from layers" in the
   editor, `catchlight-editor rig`, or the new `catchlight-auto-rig` crate.
-  You can optionally supply your own OpenAI API key to draw closed eyes
-  and mouth shapes. Complex characters may still need manual cleanup.
+  By default, the editor draws closed eyes and mouth shapes with OpenAI's
+  paid image API, using your own API key. You can turn either off or use
+  your own pictures. On the command line, add `--gpt` to draw them.
+  Complex characters may still need manual cleanup.
 - **Standalone web player (`@catchlight/player`).** Embed and play `.clm`
   characters on a canvas without shipping the editor, cutting the WASM
   bundle roughly in half. `Player.create` renders with WebGPU or WebGL2
