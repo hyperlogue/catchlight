@@ -5,6 +5,10 @@ import type { WasmPlayer } from "./wasm.js";
 
 export type Unsubscribe = () => void;
 
+/**
+ * Live inputs by name: humanoid controls, and expression and viseme weights.
+ * Never written to the model.
+ */
 export interface LiveInputs {
   controls: Record<string, number>;
   expressions: Record<string, number>;

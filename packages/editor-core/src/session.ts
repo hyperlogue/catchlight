@@ -79,10 +79,6 @@ export interface ScratchTransform {
  */
 export const REVIEW_LISTENING_POLL_MS = 4000;
 
-/**
- * A tab's own live inputs by name: humanoid controls, and expression and
- * viseme weights. Never written to the model or published through presence.
- */
 const NO_REVIEW: Review = { threads: [], agents: [], kept: "stored" };
 
 /** A session's saved versions, oldest first, and how long they are kept. */
