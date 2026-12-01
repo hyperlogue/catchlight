@@ -167,7 +167,10 @@ fn readback(app: &App, target: &Handle<Image>) -> Vec<u8> {
             timeout: None,
         })
         .expect("poll the readback");
-    let pixels = slice.get_mapped_range().to_vec();
+    let pixels = slice
+        .get_mapped_range()
+        .expect("read the mapped buffer")
+        .to_vec();
     buffer.unmap();
     pixels
 }

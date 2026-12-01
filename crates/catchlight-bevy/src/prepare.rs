@@ -276,7 +276,7 @@ pub fn prepare_puppets(
                     }
                     let mut renderer = WgpuRenderer::from_pipelines(
                         device.wgpu_device().clone(),
-                        (**queue.0).clone(),
+                        (**queue).clone(),
                         format_pipelines.clone(),
                     );
                     let Some(cache) =

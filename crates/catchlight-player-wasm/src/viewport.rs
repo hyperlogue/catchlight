@@ -595,6 +595,7 @@ impl Inner {
         // The device the capture below copies with: the frame holds the
         // renderer for as long as it owns the encoder.
         let device = renderer.device.clone();
+        let queue = renderer.queue.clone();
         renderer.update_camera(view_proj);
         let mut done = renderer.frame().render(
             &[&self.list],
@@ -623,7 +624,7 @@ impl Inner {
             Copy::No => None,
         };
         done.submit();
-        frame.present();
+        queue.present(frame);
 
         // The present above put an extra's picture on the tier's canvas. Take
         // it now, in this same task: the main view is about to draw over it,
@@ -807,7 +808,11 @@ impl Capture {
 
     async fn finish(self) -> Result<JsValue, JsValue> {
         map_read(&self.buffer).await?;
-        let padded = self.buffer.slice(..).get_mapped_range();
+        let padded = self
+            .buffer
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| JsValue::from_str(&format!("reading the mapped buffer: {e}")))?;
         let row = self.width as usize * 4;
         let mut rgba = Vec::with_capacity(row * self.height as usize);
         for y in 0..self.height as usize {

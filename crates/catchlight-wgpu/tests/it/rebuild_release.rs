@@ -34,7 +34,7 @@ async fn context() -> RenderContext {
 }
 
 fn camera() -> glam::Mat4 {
-    glam::Mat4::orthographic_rh(-1.0, 1.0, -1.0, 1.0, -1000.0, 1000.0)
+    glam::camera::rh::proj::directx::orthographic(-1.0, 1.0, -1.0, 1.0, -1000.0, 1000.0)
 }
 
 fn quad_at(cx: f32, cy: f32, half: f32) -> ClmMesh {

@@ -58,7 +58,7 @@ pub fn create_orthographic_camera_at(
     center: glam::Vec2,
 ) -> glam::Mat4 {
     let camera_width = camera_height * aspect;
-    glam::Mat4::orthographic_rh(
+    glam::camera::rh::proj::directx::orthographic(
         center.x - camera_width / 2.0,
         center.x + camera_width / 2.0,
         center.y - camera_height / 2.0,
@@ -198,7 +198,7 @@ pub(crate) async fn read_texture_into(
         .await
         .map_err(|_| RendererError::ReadbackAbandoned)??;
 
-    let data = buffer_slice.get_mapped_range();
+    let data = buffer_slice.get_mapped_range()?;
     out.clear();
     out.reserve(layout.unpadded_bytes_per_row * height as usize);
     for row in data.chunks(layout.padded_bytes_per_row as usize) {

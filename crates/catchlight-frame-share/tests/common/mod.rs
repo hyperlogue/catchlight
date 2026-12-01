@@ -51,6 +51,7 @@ pub fn open() -> Result<Opened, String> {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
         force_fallback_adapter: false,
+        apply_limit_buckets: false,
     }))
     .map_err(|error| format!("no adapter: {error}"))?;
     let desc = wgpu::DeviceDescriptor {

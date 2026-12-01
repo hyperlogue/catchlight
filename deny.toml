@@ -45,7 +45,7 @@ allow = [
     "Apache-2.0",
     # arrayref
     "BSD-2-Clause",
-    # tiny-skia, tiny-skia-path, pp-rs
+    # tiny-skia, tiny-skia-path
     "BSD-3-Clause",
     # libloading
     "ISC",
@@ -55,7 +55,7 @@ allow = [
     "Unicode-3.0",
     # encase, encase_derive, encase_derive_impl
     "MIT-0",
-    # hexf-parse
+    # notify, tiny-keccak
     "CC0-1.0",
     # clipboard-win, error-code
     "BSL-1.0",
@@ -93,8 +93,7 @@ crate = "option-ext"
 allow = ["MPL-2.0"]
 
 [bans]
-# warn, not deny: the glam and wgpu duplicates are pinned to bevy's versions on
-# purpose.
+# warn, not deny: the remaining duplicates are pinned by upstream crates.
 multiple-versions = "warn"
 wildcards = "deny"
 # Internal path deps carry an explicit `version` so they are not wildcards;

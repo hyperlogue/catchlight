@@ -43,7 +43,7 @@ impl Plugin for CatchlightPlugin {
         app.add_plugins(SyncComponentPlugin::<CatchlightPuppet>::default());
         // Pipelines are sample_count=1 and MSAA draws silently blank;
         // #[require(Msaa::Off)] cannot replace an already-present Msaa.
-        app.add_observer(|add: On<Add, CatchlightCamera>, mut commands: Commands| {
+        app.add_observer(|add: On<Add<CatchlightCamera>>, mut commands: Commands| {
             commands.entity(add.entity).insert(Msaa::Off);
         });
 

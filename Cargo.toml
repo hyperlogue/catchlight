@@ -58,14 +58,14 @@ smallvec = { version = "1.15", features = ["union"] }
 bytemuck = "1.25.2"
 
 # Math. Pinned to bevy's glam, not the crates.io latest.
-glam = { version = "0.32", features = ["serde", "bytemuck"] }
+glam = { version = "0.33", features = ["serde", "bytemuck"] }
 
 # Rendering. Held at bevy's wgpu: catchlight-bevy hands bevy's render world a
 # Device/Queue built by catchlight-wgpu, so the whole tree must resolve to a
 # single wgpu -- if it splits, the failure is a type mismatch between two
 # identically named `wgpu::Device`s at the plugin boundary. See
 # `crates/catchlight-bevy/src/lib.rs`.
-wgpu = "29"
+wgpu = "30"
 
 # Image processing
 image = { version = "0.25", default-features = false, features = [
@@ -117,7 +117,7 @@ anyhow = "1.0"
 
 # Logging
 tracing = "0.1"
-wgpu-profiler = "0.27"
+wgpu-profiler = "0.28"
 
 # Windowing
 winit = "0.30"

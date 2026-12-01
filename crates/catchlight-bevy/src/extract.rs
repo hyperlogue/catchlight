@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
-use bevy::render::{Extract, sync_world::RenderEntity};
+use bevy::render::{Extract, RenderApp, sync_world::RenderEntity};
 use catchlight_core::{Model, Puppet};
 
 use crate::asset::CatchlightModel;
@@ -23,7 +23,7 @@ pub struct ExtractedPuppet {
     pub(crate) layers: RenderLayers,
 }
 
-impl bevy::render::sync_component::SyncComponent for CatchlightPuppet {
+impl bevy::render::sync_component::SyncComponent<RenderApp> for CatchlightPuppet {
     type Target = ExtractedPuppet;
 }
 

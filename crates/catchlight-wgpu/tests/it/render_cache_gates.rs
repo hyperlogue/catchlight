@@ -30,7 +30,7 @@ async fn context() -> RenderContext {
 }
 
 fn camera() -> glam::Mat4 {
-    glam::Mat4::orthographic_rh(-1.0, 1.0, -1.0, 1.0, -1000.0, 1000.0)
+    glam::camera::rh::proj::directx::orthographic(-1.0, 1.0, -1.0, 1.0, -1000.0, 1000.0)
 }
 
 /// A model edit between frames reaches the GPU with no manual invalidation.

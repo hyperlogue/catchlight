@@ -663,10 +663,18 @@ impl OwnedImage {
             )
         };
         drop(hal);
-        // SAFETY: `hal_texture` is an image of this device matching `desc`;
-        // wgpu treats it as initialized, and the sender writes the whole
-        // image before any receiver is told of it.
-        Ok(unsafe { device.create_texture_from_hal::<Vulkan>(hal_texture, &desc) })
+        // SAFETY: `hal_texture` is an image of this device matching `desc`,
+        // and still in the `UNDEFINED` layout it was created in, which is
+        // what `UNINITIALIZED` declares. wgpu never clears an adopted
+        // texture, and the sender writes the whole image before any receiver
+        // is told of it.
+        Ok(unsafe {
+            device.create_texture_from_hal::<Vulkan>(
+                hal_texture,
+                &desc,
+                wgpu::TextureUses::UNINITIALIZED,
+            )
+        })
     }
 }
 

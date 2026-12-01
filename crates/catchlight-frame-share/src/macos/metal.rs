@@ -148,6 +148,8 @@ impl Exporter {
                     height,
                     depth: 1,
                 },
+                // wgpu owns `raw`, so nothing needs to outlive it.
+                None,
             )
         };
         let desc = wgpu::TextureDescriptor {
@@ -160,12 +162,16 @@ impl Exporter {
             usage: wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         };
-        // SAFETY: `hal_texture` is a texture of this device matching `desc`;
+        // SAFETY: `hal_texture` is a texture of this device matching `desc`,
+        // with no contents to keep, which is what `UNINITIALIZED` declares;
         // the sender writes the whole texture before any receiver is told
         // of it.
         Ok(unsafe {
-            self.device
-                .create_texture_from_hal::<Metal>(hal_texture, &desc)
+            self.device.create_texture_from_hal::<Metal>(
+                hal_texture,
+                &desc,
+                wgpu::TextureUses::UNINITIALIZED,
+            )
         })
     }
 

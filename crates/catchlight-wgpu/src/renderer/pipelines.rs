@@ -340,7 +340,11 @@ impl Pipelines {
             });
 
         // Blit pipelines generate a fullscreen triangle and take `&[]`.
-        let part_vertex_buffers = [Vertex::desc(), InstanceRaw::desc(), DeformAttr::desc()];
+        let part_vertex_buffers = [
+            Some(Vertex::desc()),
+            Some(InstanceRaw::desc()),
+            Some(DeformAttr::desc()),
+        ];
 
         // wgpu requires pipeline and pass depth-stencil formats to match, so
         // unmasked pipelines in the shared stencil pass carry a no-op stencil state.
@@ -857,7 +861,7 @@ fn make_render_pipeline(
     layout: &wgpu::PipelineLayout,
     vertex: &Shader,
     vertex_entry: &str,
-    vertex_buffers: &[wgpu::VertexBufferLayout],
+    vertex_buffers: &[Option<wgpu::VertexBufferLayout>],
     fragment: &Shader,
     fragment_entry: &str,
     format: wgpu::TextureFormat,

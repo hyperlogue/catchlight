@@ -96,7 +96,8 @@ async fn render_model_with(
     let mut renderer = WgpuRenderer::new(device, queue, format);
     let mut scene = common::Scene::new(&mut renderer, model);
 
-    let view_proj = glam::Mat4::orthographic_rh(-1.0, 1.0, 1.0, -1.0, -1000.0, 1000.0);
+    let view_proj =
+        glam::camera::rh::proj::directx::orthographic(-1.0, 1.0, 1.0, -1.0, -1000.0, 1000.0);
     renderer.update_camera(view_proj);
 
     let render_list = scene.frame(&mut renderer, 0.0);
@@ -336,7 +337,7 @@ fn overlay_with_normal_fallback_differs_from_overlay_with_snapshot() {
         let mut renderer = WgpuRenderer::new(device, queue, format);
         let mut cache = RenderCache::prepare(&mut renderer, &model, PrepareOptions::default())
             .expect("prepare the render cache");
-        renderer.update_camera(glam::Mat4::orthographic_rh(
+        renderer.update_camera(glam::camera::rh::proj::directx::orthographic(
             -1.0, 1.0, 1.0, -1.0, -1000.0, 1000.0,
         ));
         let mut puppet = catchlight_core::Puppet::new(&model);

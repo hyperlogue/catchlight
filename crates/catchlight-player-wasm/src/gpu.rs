@@ -158,6 +158,7 @@ async fn request_adapter(
             power_preference: wgpu::PowerPreference::default(),
             compatible_surface,
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
         })
         .await
         .map_err(|e| format!("no adapter ({e})"))

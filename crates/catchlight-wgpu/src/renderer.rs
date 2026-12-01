@@ -116,6 +116,9 @@ pub enum RendererError {
     #[error("mapping the readback buffer: {0}")]
     ReadbackMap(wgpu::BufferAsyncError),
 
+    #[error("reading the mapped readback buffer: {0}")]
+    ReadbackRange(wgpu::MapRangeError),
+
     #[error("the device dropped the readback before it completed")]
     ReadbackAbandoned,
 
@@ -141,6 +144,7 @@ from_wrapped! {
     wgpu::RequestAdapterError => Adapter,
     wgpu::RequestDeviceError => Device,
     wgpu::BufferAsyncError => ReadbackMap,
+    wgpu::MapRangeError => ReadbackRange,
     wgpu::PollError => Poll,
 }
 

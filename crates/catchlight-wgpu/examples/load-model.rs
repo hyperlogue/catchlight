@@ -115,7 +115,7 @@ impl ControlUi {
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
             egui::Panel::right("catchlight-control-panel")
                 .default_size(340.0)
-                .show_inside(ui, |ui| {
+                .show(ui, |ui| {
                     ui.heading("Direct Control");
                     ui.checkbox(motion_responses_enabled, "Motion responses");
                     if ui.button("Reset all to defaults").clicked() {
@@ -157,8 +157,10 @@ impl ControlUi {
         screen_descriptor: &egui_wgpu::ScreenDescriptor,
         full_output: egui::FullOutput,
     ) {
-        for (id, delta) in &full_output.textures_delta.set {
-            self.egui_renderer.update_texture(device, queue, *id, delta);
+        for (id, deltas) in &full_output.textures_delta.set {
+            for delta in deltas {
+                self.egui_renderer.update_texture(device, queue, *id, delta);
+            }
         }
         let primitives = self
             .egui_ctx
@@ -477,7 +479,7 @@ impl ApplicationHandler for App {
                     }
                     done.submit();
 
-                    frame.present();
+                    queue.present(frame);
                     window.request_redraw();
                 }
             }
