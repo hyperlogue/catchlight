@@ -26,6 +26,7 @@ use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
 use crate::grid::Mask;
 use crate::ops::math::{arange, interp, linspace, median, smoothstep};
+use crate::ops::par;
 
 const HEIGHT_M: f64 = 1.7;
 
@@ -1268,8 +1269,8 @@ pub fn document(rig: &Rig) -> Result<ClmFile> {
         model.params.push(motion_response::ROOT_Z);
     }
     masks(&mut model, stack)?;
-    let textures = stack.layers.iter().map(|layer| compact::png(&layer.image));
-    let mut textures = textures.collect::<Result<Vec<_>>>()?;
+    let textures = par::map(&stack.layers, |layer| compact::png(&layer.image));
+    let mut textures = textures.into_iter().collect::<Result<Vec<_>>>()?;
     if let Some(fit) = &rig.body.pitch_fit {
         fit.shade(&mut model, stack, &mut textures)?;
     }

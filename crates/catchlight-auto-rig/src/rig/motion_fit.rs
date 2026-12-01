@@ -6,6 +6,7 @@ use catchlight_core::{
 };
 
 use crate::error::{Result, RigError};
+use crate::ops::par;
 use crate::rigmeasure::{FoldRows, Folds, hair_folds, hair_responses, hair_trace};
 
 pub const CALIBRATION_AMPLITUDE: f64 = 5.0;
@@ -285,8 +286,11 @@ pub fn combined_folds(mut burst: FoldRows, release: &FoldRows) -> FoldRows {
 }
 
 pub fn all_folds(model: &Model, parts: &BTreeSet<NodeId>) -> Result<FoldRows> {
-    let burst = hair_folds(model, parts, false)?;
-    Ok(combined_folds(burst, &hair_folds(model, parts, true)?))
+    let (burst, release) = par::join(
+        || hair_folds(model, parts, false),
+        || hair_folds(model, parts, true),
+    );
+    Ok(combined_folds(burst?, &release?))
 }
 
 pub fn fit_envelope(

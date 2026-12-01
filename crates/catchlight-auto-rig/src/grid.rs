@@ -43,7 +43,7 @@ impl Window {
     }
 }
 
-pub trait Real: Copy + PartialOrd + Default {
+pub trait Real: Copy + PartialOrd + Default + Send + Sync {
     fn to_f64(self) -> f64;
     fn from_f64(value: f64) -> Self;
 }

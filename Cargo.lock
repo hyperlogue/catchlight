@@ -1868,6 +1868,7 @@ dependencies = [
  "flate2",
  "glam",
  "image",
+ "rayon",
  "serde",
  "serde_json",
  "spade",

@@ -1,6 +1,7 @@
 use std::f64::consts::TAU;
 
 use crate::grid::{Gray, Grid, Mask, Real, Rgb, Window};
+use crate::ops::par;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
@@ -37,13 +38,15 @@ impl Edge {
     }
 }
 
-pub fn per_channel<T: Copy, const N: usize>(
+pub fn per_channel<T: Copy + Send + Sync, const N: usize>(
     grid: &Grid<[T; N]>,
-    filter: impl Fn(&Grid<T>) -> Grid<T>,
+    filter: impl Fn(&Grid<T>) -> Grid<T> + Sync,
 ) -> Grid<[T; N]> {
     let mut out = grid.clone();
-    for c in 0..N {
-        out.zip_apply(&filter(&grid.map(|p| p[c])), |p, &v| p[c] = v);
+    let channels: [usize; N] = std::array::from_fn(|c| c);
+    let filtered = par::map(&channels, |&c| filter(&grid.map(|p| p[c])));
+    for (c, channel) in filtered.iter().enumerate() {
+        out.zip_apply(channel, |p, &v| p[c] = v);
     }
     out
 }

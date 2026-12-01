@@ -5,6 +5,7 @@ use crate::ops::filter::{blur, gaussian};
 use crate::ops::label::touching;
 use crate::ops::math::median_rgb;
 use crate::ops::morph::fill_holes;
+use crate::ops::par;
 use crate::ops::sample::distance;
 use crate::tags;
 
@@ -76,11 +77,7 @@ pub fn garment_project(layers: &mut Layers) {
     if layers.source.is_none() || garments.is_empty() {
         return;
     }
-    let alphas: Vec<Gray> = layers
-        .parts
-        .iter()
-        .map(|part| layers.own_canvas_alpha(part))
-        .collect();
+    let alphas = par::map(&layers.parts, |part| layers.own_canvas_alpha(part));
     let mut owner: Grid<Option<usize>> = Grid::new(layers.height, layers.width, None);
     for (index, alpha) in alphas.iter().enumerate() {
         owner.zip_apply(alpha, |owner, &alpha| {

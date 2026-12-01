@@ -313,15 +313,13 @@ impl Layers {
             let alpha = self.own_canvas_alpha(part);
             let colour = self.canvas_rgb(part);
             let opacity = part.opacity as f32;
-            for (((pixel, seen), &alpha), &rgb) in out
-                .data_mut()
-                .iter_mut()
-                .zip(cover.data_mut())
-                .zip(alpha.data())
-                .zip(colour.data())
-            {
-                let a = alpha * opacity;
-                *seen = seen.max(a);
+            self.over_canvas(part.place, canvas_size(part.place), |at, _| {
+                let a = alpha[at] * opacity;
+                if a == 0.0 {
+                    return;
+                }
+                cover[at] = cover[at].max(a);
+                let (rgb, pixel) = (colour[at], &mut out[at]);
                 for c in 0..3 {
                     let under = pixel[c];
                     pixel[c] = match part.blend {
@@ -334,7 +332,7 @@ impl Layers {
                         Blend::Normal => rgb[c] * a + under * (1.0 - a),
                     };
                 }
-            }
+            });
         }
         (out, cover)
     }
