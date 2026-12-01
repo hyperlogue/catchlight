@@ -1,4 +1,4 @@
-use crate::grid::{Gray, Mask, Rgb8};
+use crate::grid::{Gray, Mask, Rgb8, Window};
 use crate::ops::label::label;
 use crate::ops::morph::{cross, dilate, disk, erode, open, propagate};
 use crate::ops::pil::{self, Filter};
@@ -8,9 +8,13 @@ const PAGE_LEVELS: f32 = 12.0;
 const INSET_PX: f64 = 5.0;
 const OPEN_PX: f64 = 2.0;
 const CLEAR: f32 = 0.25;
+/// Farther than filling a hole reaches past it, in texels.
+const MARGIN: usize = 12;
 
 #[derive(Debug, Clone)]
 pub struct Hole {
+    pub window: Window,
+    /// Only the part of the canvas in `window`.
     pub mask: Mask,
     pub area: f64,
     pub centre: (f64, f64),
@@ -33,18 +37,21 @@ pub fn find(drawn: &Mask, alpha: &Gray, px_per_canvas: f64) -> Vec<Hole> {
     let inner = erode(drawn, &disk(texels(INSET_PX)), 1);
     let seed = open(&open_.and(&inner), &disk(texels(OPEN_PX).max(1)), 1);
     let labels = label(&propagate(&seed, &open_, &cross()), false);
-    let mut holes: Vec<Hole> = (1..=labels.count)
-        .map(|found| {
-            let mask = labels.mask(found);
+    let mut holes: Vec<Hole> = (1..)
+        .zip(labels.windows())
+        .map(|(found, bounds)| {
+            let window = bounds.grown(MARGIN, drawn.shape());
+            let mask: Mask = labels.map.crop(window).map(|&label| label == found);
             let points = mask.points();
             let count = points.len() as f64;
             let mean = |total: usize| (total as f64 / count + 0.5) / px_per_canvas;
             Hole {
                 area: count / px_per_canvas.powi(2),
                 centre: (
-                    mean(points.iter().map(|at| at.1).sum()),
-                    mean(points.iter().map(|at| at.0).sum()),
+                    mean(points.iter().map(|at| window.x0 + at.1).sum()),
+                    mean(points.iter().map(|at| window.y0 + at.0).sum()),
                 ),
+                window,
                 mask,
             }
         })

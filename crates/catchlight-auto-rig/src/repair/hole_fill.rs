@@ -1,13 +1,14 @@
 use std::ops::Range;
 
 use crate::grid::{Gray, Grid, Mask, Rgb, Window};
-use crate::layers::{Blend, Layers, Region};
+use crate::layers::{Blend, Layers, Part, Region};
 use crate::ops::color::delta_e;
 use crate::ops::filter::{Edge, gaussian, median_1d};
 use crate::ops::label::label;
 use crate::ops::math::{argmax, argmin, interp, kmeans2, median, median_rgb};
 use crate::ops::morph::{dilate, disk, erode};
-use crate::ops::sample::distance;
+use crate::ops::par;
+use crate::ops::sample::{at, at_rgb, distance};
 use crate::paint::nc_fill;
 use crate::restholes::{self, Hole};
 
@@ -20,14 +21,10 @@ pub fn hole_fill(layers: &mut Layers) {
     let Some(source) = &layers.source else {
         return;
     };
-    let alphas: Vec<Gray> = layers
-        .parts
-        .iter()
-        .map(|part| {
-            let opacity = part.opacity as f32;
-            layers.own_canvas_alpha(part).map(|&alpha| alpha * opacity)
-        })
-        .collect();
+    let alphas = par::map(&layers.parts, |part| {
+        let opacity = part.opacity as f32;
+        layers.own_canvas_alpha(part).map(|&alpha| alpha * opacity)
+    });
     let shape = (layers.height, layers.width);
     let cover = highest(&alphas, shape);
     let holes = restholes::find(&restholes::drawn(source, shape), &cover, 1.0);
@@ -69,6 +66,8 @@ struct Rim {
 }
 
 fn fill(layers: &mut Layers, hole: &Hole, src: &Rgb, alphas: &[Gray], hosts: &[usize]) {
+    let src = &src.crop(hole.window);
+    let alphas: Vec<Gray> = alphas.iter().map(|alpha| alpha.crop(hole.window)).collect();
     let band = restholes::ring(&hole.mask, 3);
     let least = (HOST_SHARE * band.count() as f64).max(REPS as f64);
     let rims: Vec<Rim> = hosts
@@ -80,6 +79,7 @@ fn fill(layers: &mut Layers, hole: &Hole, src: &Rgb, alphas: &[Gray], hosts: &[u
                 mask,
                 paint: layers
                     .canvas_rgb(&layers.parts[host])
+                    .crop(hole.window)
                     .map(|pixel| pixel.map(|v| v * 255.0)),
             })
         })
@@ -125,13 +125,15 @@ fn fill(layers: &mut Layers, hole: &Hole, src: &Rgb, alphas: &[Gray], hosts: &[u
             paint[(y, x)]
         }
     });
-    apply(layers, *host, &weight, &colour, &keep.or(mask));
+    let part = &mut layers.parts[*host];
+    apply(part, hole.window, &weight, &colour, &keep.or(mask));
     for above in lowest + 1..rims.len() {
         if counts[above] > 0 {
             let strokes = owners.map(|&owner| owner == Some(above));
             let mut weight = feather(&strokes);
             weight.fill_where(&hole.mask.not(), 0.0);
-            apply(layers, rims[above].host, &weight, src, &strokes);
+            let part = &mut layers.parts[rims[above].host];
+            apply(part, hole.window, &weight, src, &strokes);
         }
     }
 }
@@ -165,7 +167,9 @@ fn open_throat(
         x0: nx.max(0.0) as usize,
         x1: edge(nx + nw, src.w()),
     };
-    let hole_mask = hole.mask.crop(window);
+    let mut hole_mask = layers.blank_mask();
+    hole_mask.paste(hole.window.y0, hole.window.x0, &hole.mask);
+    let hole_mask = hole_mask.crop(window);
     let drawing = src.crop(window);
     let cloth = alphas[shirt_index].crop(window).map(|&alpha| alpha >= 0.5);
     let skin_alpha = alphas[neck_index].crop(window);
@@ -234,7 +238,14 @@ fn open_throat(
             0.0
         }
     });
-    apply(layers, neck_index, &on_canvas(&backed), src, &known);
+    let canvas = Window {
+        y0: 0,
+        y1: src.h(),
+        x0: 0,
+        x1: src.w(),
+    };
+    let neck = &mut layers.parts[neck_index];
+    apply(neck, canvas, &on_canvas(&backed), src, &known);
     let shirt = &layers.parts[shirt_index];
     let blend = shirt.sample_canvas(&on_canvas(&zone.map(|&zone| zone as f32)));
     let bare = shirt.sample_canvas(&feather(&aperture));
@@ -401,7 +412,8 @@ fn feather(mask: &Mask) -> Gray {
     gaussian(&mask.to_gray(), 0.6).map(|v| v.clamp(0.0, 1.0))
 }
 
-fn apply(layers: &mut Layers, index: usize, weight: &Gray, colour: &Rgb, known: &Mask) {
+/// Paints under `part`'s own paint. `weight`, `colour` and `known` cover `tile`.
+fn apply(part: &mut Part, tile: Window, weight: &Gray, colour: &Rgb, known: &Mask) {
     let Some(reach) = weight.map(|&weight| weight > 0.0).bounds() else {
         return;
     };
@@ -413,23 +425,69 @@ fn apply(layers: &mut Layers, index: usize, weight: &Gray, colour: &Rgb, known: 
             near[(y, x)] = spread[(y, x)];
         }
     }
-    let mut field = colour.map(|_| [0.0; 3]);
-    field.paste(window.y0, window.x0, &near);
-    let part = &mut layers.parts[index];
-    part.widen([reach.x0, reach.y0, reach.w(), reach.h()].map(|v| v as f64));
-    let weight = part.sample_canvas(weight);
-    let paint = part.sample_canvas_rgb(&field);
-    for (y, x, &weight) in weight.cells() {
-        let pixel = &mut part.image[(y, x)];
-        let under = f32::from(pixel[3]) / 255.0;
-        let added = weight * (1.0 - under);
-        let alpha = under + added;
-        if alpha > 0.0 {
+    let place = [tile.x0 + reach.x0, tile.y0 + reach.y0, reach.w(), reach.h()];
+    part.widen(place.map(|v| v as f64));
+    let inside = |at: f64, size: usize, start: usize, end: usize| {
+        let at = at.clamp(0.0, (size - 1) as f64);
+        (start as f64 - 1.0..end as f64).contains(&at)
+    };
+    let (h, w) = weight.shape();
+    for row in 0..part.image.h() {
+        let y = part.texel_y(row) - 0.5 - tile.y0 as f64;
+        if !inside(y, h, reach.y0, reach.y1) {
+            continue;
+        }
+        for column in 0..part.image.w() {
+            let x = part.texel_x(column) - 0.5 - tile.x0 as f64;
+            if !inside(x, w, reach.x0, reach.x1) {
+                continue;
+            }
+            let weight = at(weight, y, x, Edge::Nearest) as f32;
+            let under = f32::from(part.image[(row, column)][3]) / 255.0;
+            let added = weight * (1.0 - under);
+            if added <= 0.0 {
+                continue;
+            }
+            let (y, x) = (y - window.y0 as f64, x - window.x0 as f64);
+            let paint = at_rgb(&near, y, x, Edge::Nearest).map(|v| v as f32);
+            let alpha = under + added;
+            let pixel = &mut part.image[(row, column)];
             for c in 0..3 {
-                let mixed = f32::from(pixel[c]) * under + paint[(y, x)][c] * added;
+                let mixed = f32::from(pixel[c]) * under + paint[c] * added;
                 pixel[c] = (mixed / alpha.max(1e-6)).clamp(0.0, 255.0) as u8;
             }
+            pixel[3] = (alpha * 255.0).round_ties_even().clamp(0.0, 255.0) as u8;
         }
-        pixel[3] = (alpha * 255.0).round_ties_even().clamp(0.0, 255.0) as u8;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texels_that_get_no_paint_are_unchanged() {
+        let image = Grid::from_fn(200, 200, |y, x| [x as u8, y as u8, 77, y as u8]);
+        let place = [0.0, 0.0, 200.0, 200.0];
+        let fill = |tile: Window| {
+            let mut part = Part::new("topwear", place, image.clone());
+            let hole = Grid::from_fn(tile.h(), tile.w(), |y, x| {
+                (40..44).contains(&(tile.y0 + y)) && (60..64).contains(&(tile.x0 + x))
+            });
+            let colour = Grid::from_fn(tile.h(), tile.w(), |y, x| {
+                [(tile.y0 + y) as f32, (tile.x0 + x) as f32, 90.0]
+            });
+            apply(&mut part, tile, &feather(&hole), &colour, &hole);
+            part.image
+        };
+        let window = |y0, y1, x0, x1| Window { y0, y1, x0, x1 };
+        let filled = fill(window(0, 200, 0, 200));
+        assert!(filled[(41, 61)][3] > 250);
+        for (y, x, pixel) in filled.cells() {
+            if !(36..48).contains(&y) || !(56..68).contains(&x) {
+                assert_eq!(*pixel, image[(y, x)], "({y}, {x})");
+            }
+        }
+        assert_eq!(fill(window(28, 56, 48, 76)), filled);
     }
 }
