@@ -99,9 +99,10 @@ impl GpuContext {
         }
     }
 
-    /// Renders in sRGB: shaders work in linear space, so a non-sRGB target
-    /// would skip the gamma encode on present. Every canvas of a host goes
-    /// through one context; a device per canvas could not share textures.
+    /// Renders through an sRGB view: shaders work in linear space, so a
+    /// non-sRGB target would skip the gamma encode on present. Every canvas
+    /// of a host goes through one context; a device per canvas could not
+    /// share textures.
     pub fn configure_surface(
         &self,
         surface: wgpu::Surface<'static>,
@@ -114,24 +115,19 @@ impl GpuContext {
         else {
             return Err(RendererError::SurfaceUnsupported);
         };
-        // WebGPU canvases advertise only non-sRGB formats. Frames render into
-        // an sRGB staging texture that is copied, already encoded, onto the
-        // canvas: iOS Safari drops every write through an sRGB view of a
-        // canvas texture, clears included.
-        let (surface_format, render_format, usage) =
+        // WebGPU canvases advertise only non-sRGB formats, so render through
+        // an sRGB view of the native format.
+        let (surface_format, render_format, view_formats) =
             if let Some(&fmt) = caps.formats.iter().find(|f| f.is_srgb()) {
-                (fmt, fmt, wgpu::TextureUsages::RENDER_ATTACHMENT)
+                (fmt, fmt, Vec::<wgpu::TextureFormat>::new())
             } else {
                 let base = *caps
                     .formats
                     .iter()
                     .find(|f| f.add_srgb_suffix() != **f)
                     .unwrap_or(&first_format);
-                (
-                    base,
-                    base.add_srgb_suffix(),
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
-                )
+                let srgb = base.add_srgb_suffix();
+                (base, srgb, vec![srgb])
             };
 
         // The frame clear writes alpha 1.0, so Opaque lets the compositor skip
@@ -144,27 +140,24 @@ impl GpuContext {
             .unwrap_or(first_alpha);
 
         let config = wgpu::SurfaceConfiguration {
-            usage,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: width.max(1),
             height: height.max(1),
             present_mode: wgpu::PresentMode::Fifo,
             alpha_mode,
-            view_formats: Vec::new(),
+            view_formats,
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&self.device, &config);
 
-        let mut context = SurfaceContext {
+        Ok(SurfaceContext {
             surface,
             config,
             surface_format,
             render_format,
-            staging: None,
-        };
-        context.restage(&self.device);
-        Ok(context)
+        })
     }
 }
 
@@ -174,9 +167,6 @@ pub struct SurfaceContext {
     pub config: wgpu::SurfaceConfiguration,
     pub surface_format: wgpu::TextureFormat,
     pub render_format: wgpu::TextureFormat,
-    /// Where frames render when `render_format` is not `surface_format`;
-    /// [`Self::finish`] copies it onto the frame.
-    staging: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl SurfaceContext {
@@ -184,46 +174,6 @@ impl SurfaceContext {
         self.config.width = width.max(1);
         self.config.height = height.max(1);
         self.surface.configure(device, &self.config);
-        self.restage(device);
-    }
-
-    fn restage(&mut self, device: &wgpu::Device) {
-        if self.render_format == self.surface_format {
-            return;
-        }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("catchlight surface staging"),
-            size: wgpu::Extent3d {
-                width: self.config.width,
-                height: self.config.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.render_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.staging = Some((texture, view));
-    }
-
-    /// Records what puts the rendered picture on `frame`; before `frame` is
-    /// read or presented, in the encoder that rendered it.
-    pub fn finish(&self, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::SurfaceTexture) {
-        let Some((staging, _)) = &self.staging else {
-            return;
-        };
-        encoder.copy_texture_to_texture(
-            staging.as_image_copy(),
-            frame.texture.as_image_copy(),
-            wgpu::Extent3d {
-                width: self.config.width.min(frame.texture.width()),
-                height: self.config.height.min(frame.texture.height()),
-                depth_or_array_layers: 1,
-            },
-        );
     }
 
     pub fn reconfigure(&self, device: &wgpu::Device) {
@@ -234,10 +184,10 @@ impl SurfaceContext {
         use wgpu::CurrentSurfaceTexture as Current;
         match self.surface.get_current_texture() {
             Current::Success(frame) | Current::Suboptimal(frame) => {
-                let view = match &self.staging {
-                    Some((_, view)) => view.clone(),
-                    None => frame.texture.create_view(&wgpu::TextureViewDescriptor::default()),
-                };
+                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(self.render_format),
+                    ..Default::default()
+                });
                 Acquired::Frame { frame, view }
             }
             Current::Timeout | Current::Occluded | Current::Validation => Acquired::Skip,
@@ -249,8 +199,7 @@ impl SurfaceContext {
 /// What [`SurfaceContext::acquire`] found.
 #[derive(Debug)]
 pub enum Acquired {
-    /// Draw through `view` (in `render_format`), record
-    /// [`SurfaceContext::finish`], then present `frame`.
+    /// Draw through `view` (in `render_format`), then present `frame`.
     Frame {
         frame: wgpu::SurfaceTexture,
         view: wgpu::TextureView,
