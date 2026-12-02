@@ -25,10 +25,6 @@ pollster.workspace = true
 catchlight-extension-animations.workspace = true
 image.workspace = true
 winit.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-ciborium.workspace = true
-serde_bytes.workspace = true
 egui = { version = "0.37.0", features = ["default_fonts"] }
 egui-winit = "0.37.0"
 egui-wgpu = "0.37.0"

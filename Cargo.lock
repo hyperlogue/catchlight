@@ -1933,16 +1933,13 @@ name = "catchlight-bevy"
 version = "0.5.0"
 dependencies = [
  "bevy",
- "bytemuck",
  "catchlight-core",
  "catchlight-extension-animations",
  "catchlight-extension-humanoid",
  "catchlight-wgpu",
- "glam",
  "thiserror 2.0.21",
  "tracing",
  "wgpu",
- "wgpu-profiler",
 ]
 
 [[package]]
@@ -2238,7 +2235,6 @@ dependencies = [
  "bytemuck",
  "catchlight-core",
  "catchlight-extension-animations",
- "ciborium",
  "egui",
  "egui-wgpu",
  "egui-winit",
@@ -2246,9 +2242,6 @@ dependencies = [
  "glam",
  "image",
  "pollster 1.0.3",
- "serde",
- "serde_bytes",
- "serde_json",
  "smallvec",
  "thiserror 2.0.21",
  "tracing",

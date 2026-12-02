@@ -13,7 +13,6 @@ description = "Bevy integration for catchlight: components, systems, and a rende
 catchlight-core.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-wgpu.workspace = true
-glam.workspace = true
 wgpu.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
@@ -23,7 +22,6 @@ bevy = { version = "0.20", default-features = false, features = [
   "bevy_core_pipeline",
   "bevy_render",
 ] }
-bytemuck = { workspace = true, features = ["derive"] }
 
 # The bevy_puppets example opens a window and uses bevy_log's diagnostics.
 # Listing the features here gives the example what it needs without growing
@@ -36,7 +34,6 @@ bevy = { version = "0.20", default-features = false, features = [
   "x11",
 ] }
 catchlight-extension-humanoid.workspace = true
-wgpu-profiler.workspace = true
 
 [lints]
 workspace = true
