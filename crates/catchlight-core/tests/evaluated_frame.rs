@@ -591,6 +591,55 @@ fn two_params_deforming_one_node() -> FixtureFile {
     file(nodes, params, Vec::new())
 }
 
+#[test]
+fn a_zero_interpolation_result_drops_the_previous_offsets() {
+    use catchlight_core::{BindingKey, BindingTarget};
+
+    let mut rig = Fixture::load(two_params_deforming_one_node());
+    let body = rig.nodes[1];
+    let key = |slot: usize| {
+        BindingKey::new(
+            rig.file.slots[slot].ids[0].clone(),
+            nid(1),
+            BindingTarget::Deform,
+        )
+    };
+    let (a, b) = (key(0), key(1));
+    for (cell, last_y) in [(0, -4.0), (1, 4.0)] {
+        let mut offsets = vec![0.0; 8];
+        offsets[7] = last_y;
+        rig.model
+            .set_deform_vertices(&a, [cell, 0], offsets)
+            .unwrap();
+        rig.model
+            .set_deform_vertices(&b, [cell, 0], vec![0.0; 8])
+            .unwrap();
+    }
+
+    for (a, b, expected) in [
+        (0.0, 0.0, -4.0),
+        (0.5, 0.0, 0.0),
+        (0.5, 1.0, 0.0),
+        (0.5 + f32::EPSILON, 1.0, 8.0 * f32::EPSILON),
+        (1.0, 1.0, 4.0),
+        (1.0, 0.0, 4.0),
+    ] {
+        rig.pose(&[(a, 0.0), (b, 0.0)]);
+        rig.tick();
+        let NodeKind::Part(part) = &rig.puppet.get(body).unwrap().kind else {
+            unreachable!()
+        };
+        assert_eq!(part.deform_stack.combined()[3].y, expected);
+        assert_eq!(part.deform_stack.is_active(), expected != 0.0);
+    }
+
+    rig.model
+        .set_deform_vertices(&a, [1, 0], vec![0.0; 8])
+        .unwrap();
+    rig.tick();
+    assert_eq!(rig.puppet.combined_deform(body).unwrap()[3].y, 0.0);
+}
+
 fn mesh_group_fixture(translate_children: bool) -> FixtureFile {
     let nodes = vec![
         node(None, "Root", ClmNodeKind::Group),

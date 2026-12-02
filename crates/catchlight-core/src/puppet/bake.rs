@@ -28,6 +28,8 @@ pub(super) struct BakedParam {
 
 #[derive(Clone)]
 pub(super) struct BakedBinding {
+    /// Stays stable when the motion-response sampler retains a subset of bindings.
+    pub(super) index: u32,
     pub(super) key_positions: Vec<Vec<f32>>,
     pub(super) node: NodeIdx,
     pub(super) target: BindingTarget,
@@ -39,21 +41,7 @@ pub(super) struct BakedBinding {
     pub(super) mode: InterpolateMode,
     /// Shared with [`Model::binding_dense`]'s memo.
     pub(super) grid: Arc<DenseGrid>,
-    /// Unique per binding.
-    pub(super) source: crate::deform::DeformSource,
-    /// Per-cell: whether the cell holds the target's identity value.
-    pub(super) cell_zero: Vec<bool>,
-}
-
-impl BakedBinding {
-    pub(super) fn cell_zero_at(&self, x: usize, y: usize) -> bool {
-        if self.width == 0 || self.height == 0 {
-            return false;
-        }
-        let cx = x.min(self.width - 1);
-        let cy = y.min(self.height - 1);
-        self.cell_zero[cy * self.width + cx]
-    }
+    pub(super) deform_vertices: usize,
 }
 
 #[derive(Clone)]
@@ -199,7 +187,7 @@ fn bake(model: &Model) -> Baked {
 
     let mut bindings: Vec<BakedBinding> = Vec::new();
     for b in model.bindings() {
-        let index = bindings.len();
+        let index = bindings.len() as u32;
         if let Some(baked) = bake_binding(model, b.key(), index, &node_of_id, &slot_of_param) {
             bindings.push(baked);
         }
@@ -226,7 +214,7 @@ fn model_masks(node: &crate::model::ModelNode) -> &[crate::model::ModelMask] {
 fn bake_binding(
     model: &Model,
     key: &BindingKey,
-    index: usize,
+    index: u32,
     node_of_id: &HashMap<NodeId, NodeIdx>,
     slot_of_param: &HashMap<ParamId, u32>,
 ) -> Option<BakedBinding> {
@@ -239,18 +227,18 @@ fn bake_binding(
     let (width, height) = model.binding_grid(key).ok()?;
     let (width, height) = (width as usize, height as usize);
     let grid = model.binding_dense(key)?.clone();
-    let identity = match key.target {
-        BindingTarget::Deform => 0.0,
-        BindingTarget::Scalar(t) => t.identity(),
-    };
-    let cell_zero = match &*grid {
-        DenseGrid::Scalar(cells) => cells.iter().map(|v| *v == identity).collect(),
-        DenseGrid::Deform(cells) => cells
-            .iter()
-            .map(|cell| cell.iter().all(|v| *v == 0.0))
-            .collect(),
+    let deform_vertices = match &*grid {
+        DenseGrid::Deform(cells) => {
+            let vertices = model.node_mesh(&key.node)?.verts.len() / 2;
+            if !cells.iter().any(|cell| cell.len() / 2 >= vertices) {
+                return None;
+            }
+            vertices
+        }
+        DenseGrid::Scalar(_) => 0,
     };
     Some(BakedBinding {
+        index,
         key_positions: model.binding(key)?.key_positions().to_vec(),
         node,
         target: key.target,
@@ -259,9 +247,8 @@ fn bake_binding(
         width,
         height,
         mode: model.binding(key)?.interpolate_mode(),
-        source: super::fold::deform_source(index),
         grid,
-        cell_zero,
+        deform_vertices,
     })
 }
 

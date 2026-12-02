@@ -4,47 +4,16 @@ use glam::Vec2;
 
 use crate::components::NodeKind;
 use crate::deform::DeformSource;
-use crate::interpolate::{GridPoint, InterpolateMode, Stencil, bicubic, bilinear};
+use crate::interpolate::{GridPoint, Stencil, bicubic, bilinear};
 use crate::model::{BindingTarget, DenseGrid, ScalarTarget};
 
 use super::bake::BakedBinding;
 use super::{Located, Puppet};
 
-fn interpolated_cell_zero(b: &BakedBinding, point: &GridPoint) -> bool {
-    let ((x0, x1), (y0, y1), (fx, fy)) = (point.x, point.y, point.f);
-    match b.mode {
-        InterpolateMode::Nearest => {
-            let (cx, cy) = point.nearest_cell();
-            b.cell_zero_at(cx, cy)
-        }
-        InterpolateMode::Stepped => {
-            let (cx, cy) = point.stepped_cell(b.width, b.height);
-            b.cell_zero_at(cx, cy)
-        }
-        InterpolateMode::Linear => {
-            if fx < 1.0 && fy < 1.0 && !b.cell_zero_at(x0, y0) {
-                return false;
-            }
-            if fx > 0.0 && fy < 1.0 && !b.cell_zero_at(x1, y0) {
-                return false;
-            }
-            if fx < 1.0 && fy > 0.0 && !b.cell_zero_at(x0, y1) {
-                return false;
-            }
-            if fx > 0.0 && fy > 0.0 && !b.cell_zero_at(x1, y1) {
-                return false;
-            }
-            true
-        }
-        // Cubic reads the bracket's neighbours through the tangents, so only the
-        // whole 4x4 neighbourhood being identity proves a no-op.
-        InterpolateMode::Cubic => {
-            let cx = [x0.saturating_sub(1), x0, x1, x1 + 1];
-            let cy = [y0.saturating_sub(1), y0, y1, y1 + 1];
-            !cy.iter()
-                .any(|&r| cx.iter().any(|&c| !b.cell_zero_at(c, r)))
-        }
-    }
+#[derive(Clone, Copy)]
+pub(super) struct CachedDeform {
+    inputs: Vec2,
+    has_offsets: bool,
 }
 
 impl Puppet {
@@ -63,16 +32,15 @@ impl Puppet {
             b.width,
             b.height,
         );
-        if interpolated_cell_zero(b, &point) {
-            return;
-        }
         match (&*b.grid, b.target) {
             (DenseGrid::Scalar(dense), BindingTarget::Scalar(target)) => {
                 if dense.len() < b.width * b.height {
                     return;
                 }
                 let value = Stencil::new(b.mode, b.width, b.height, &point, dense).sample();
-                self.write_scalar(b, target, value);
+                if value != target.identity() {
+                    self.write_scalar(b, target, value);
+                }
             }
             (DenseGrid::Deform(dense), BindingTarget::Deform) => {
                 if dense.len() < b.width * b.height {
@@ -160,38 +128,61 @@ impl Puppet {
             NodeKind::MeshGroup(mg) => &mut mg.deform_stack,
             _ => return,
         };
-        let vert_len = stack.vert_count();
-        if dense.iter().map(Vec::len).max().unwrap_or(0) < vert_len * 2 {
+        let source = DeformSource::Param(b.index);
+        let cached = &mut self.deform_samples[b.index as usize];
+        if let Some(sample) = cached
+            && sample.inputs == memo_key
+        {
+            if sample.has_offsets {
+                stack.reactivate(source);
+            }
             return;
         }
-        let Some(out) = stack.param_buf_mut(b.source, memo_key) else {
-            return;
-        };
-        let comp = |cell: &Vec<f32>, i: usize| {
-            Vec2::new(
-                cell.get(2 * i).copied().unwrap_or(0.0),
-                cell.get(2 * i + 1).copied().unwrap_or(0.0),
-            )
-        };
-        let out = out.iter_mut().enumerate().take(vert_len);
-        match Stencil::new(b.mode, b.width, b.height, point, dense) {
-            Stencil::One(cell) => {
-                for (i, o) in out {
-                    *o = comp(cell, i);
-                }
+        let offsets = &mut self.deform_scratch[..b.deform_vertices];
+        let stencil = Stencil::new(b.mode, b.width, b.height, point, dense);
+        sample_deform(stencil, offsets);
+        let has_offsets = offsets.iter().any(|offset| *offset != Vec2::ZERO);
+        if has_offsets {
+            stack.write_source(source, offsets);
+        }
+        *cached = Some(CachedDeform {
+            inputs: memo_key,
+            has_offsets,
+        });
+    }
+}
+
+fn sample_deform(stencil: Stencil<&Vec<f32>>, offsets: &mut [Vec2]) {
+    let comp = |cell: &Vec<f32>, i: usize| {
+        Vec2::new(
+            cell.get(2 * i).copied().unwrap_or(0.0),
+            cell.get(2 * i + 1).copied().unwrap_or(0.0),
+        )
+    };
+    match stencil {
+        Stencil::One(cell) => {
+            for (i, o) in offsets.iter_mut().enumerate() {
+                *o = comp(cell, i);
             }
-            Stencil::Linear(cells, f) => {
-                for (i, o) in out {
+        }
+        Stencil::Linear(cells, f) => {
+            let out: &mut [f32] = bytemuck::cast_slice_mut(offsets);
+            if let [Some(a), Some(b), Some(c), Some(d)] = cells.map(|cell| cell.get(..out.len())) {
+                for (i, value) in out.iter_mut().enumerate() {
+                    *value = bilinear([a[i], b[i], c[i], d[i]], f);
+                }
+            } else {
+                for (i, o) in offsets.iter_mut().enumerate() {
                     *o = bilinear(cells.map(|c| comp(c, i)), f);
                 }
             }
-            Stencil::Cubic(cells, f) => {
-                for (i, o) in out {
-                    *o = bicubic(
-                        std::array::from_fn(|k| std::array::from_fn(|j| comp(cells[k][j], i))),
-                        f,
-                    );
-                }
+        }
+        Stencil::Cubic(cells, f) => {
+            for (i, o) in offsets.iter_mut().enumerate() {
+                *o = bicubic(
+                    std::array::from_fn(|k| std::array::from_fn(|j| comp(cells[k][j], i))),
+                    f,
+                );
             }
         }
     }
@@ -214,9 +205,4 @@ fn write_colour(
         ScalarTarget::ScreenTintB => screen_tint.z += value,
         _ => {}
     }
-}
-
-/// One per binding, so two bindings on one node never share a buffer.
-pub(super) const fn deform_source(index: usize) -> DeformSource {
-    DeformSource::Param(index as u32)
 }

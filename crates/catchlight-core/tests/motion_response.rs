@@ -241,6 +241,45 @@ fn slot_model() -> (Model, catchlight_core::SlotId) {
 }
 
 #[test]
+fn a_cloned_response_sampler_reuses_the_observed_parts_own_deform() {
+    let (mut model, _) = slot_model();
+    let root = model.root().unwrap().clone();
+    let mesh = model.node_mesh(&nid("art")).unwrap().clone();
+    model
+        .add_node_with_id(
+            nid("unused"),
+            &root,
+            ModelNode::new(
+                "Unused",
+                ModelNodeKind::Part(catchlight_core::ModelPart::new(mesh)),
+            ),
+        )
+        .unwrap();
+    for (part, offset) in [("unused", 0.0), ("art", 4.0)] {
+        let key = BindingKey::new(pid("roll"), nid(part), BindingTarget::Deform);
+        model
+            .add_binding_with_positions(&key, vec![vec![0.0, 1.0]])
+            .unwrap();
+        model
+            .set_deform_vertices(&key, [1, 0], vec![offset; 6])
+            .unwrap();
+    }
+    let mut puppet = Puppet::new(&model);
+    puppet.set_param_value(&pid("roll"), 1.0);
+    puppet.tick(&model, 0.0);
+    let mut fork = puppet.clone();
+    fork.tick(&model, 0.0);
+    let position = |p: &Puppet| {
+        p.response_inputs(&nid("upper")).unwrap()[0]
+            .position
+            .unwrap()
+    };
+    let [x, y] = position(&puppet);
+    assert!((x - 34.).abs() < 1e-5 && (y - 44.).abs() < 1e-5);
+    assert_eq!(position(&fork), position(&puppet));
+}
+
+#[test]
 fn arbitrary_projection_reads_this_poses_slot_and_rebinding_resets_the_branch() {
     let (mut m, slot) = slot_model();
     let corrective = BindingKey::new(pid("bend"), nid("art"), BindingTarget::Deform);
