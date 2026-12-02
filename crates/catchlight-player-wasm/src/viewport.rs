@@ -611,6 +611,7 @@ impl Inner {
                 .blit
                 .draw(done.encoder(), &view, &extra.bind, rendered.0, rendered.1);
         }
+        surface.finish(done.encoder(), &frame);
         // Recorded into the same encoder as the pass above, so what is read
         // back is this frame and not the one before it.
         let capture = match copy {
