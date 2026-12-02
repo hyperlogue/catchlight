@@ -172,9 +172,9 @@ async fn request_device(
         .await
         .map_err(|e| format!("adapter gave no device ({e})"))?;
     match context.device.as_webgpu() {
-        // wgpu's handler panics on a `GPUInternalError`, which is how Safari
-        // reports a shader its Metal compiler rejects, so the browser's own
-        // event is logged instead.
+        // wgpu sets `onuncapturederror`, which iOS Safari never calls; only
+        // listeners hear the event there. wgpu's handler also panics on a
+        // `GPUInternalError`.
         Some(device) => log_uncaptured_errors(device),
         // Without a handler wgpu-core (the WebGL2 tier) panics on any
         // validation error, and a panic in wasm leaves every `RefCell`
