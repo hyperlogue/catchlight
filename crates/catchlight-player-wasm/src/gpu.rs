@@ -171,13 +171,20 @@ async fn request_device(
     let context = GpuContext::from_adapter(instance, adapter)
         .await
         .map_err(|e| format!("adapter gave no device ({e})"))?;
-    // Without a handler wgpu-core (the WebGL2 tier) panics on any validation
-    // error, and a panic in wasm leaves every `RefCell` borrowed until reload.
-    context
-        .device
-        .on_uncaptured_error(Arc::new(|error: wgpu::Error| {
-            web_sys::console::error_1(&JsValue::from_str(&error.to_string()));
-        }));
+    match context.device.as_webgpu() {
+        // wgpu's handler panics on a `GPUInternalError`, which is how Safari
+        // reports a shader its Metal compiler rejects, so the browser's own
+        // event is logged instead.
+        Some(device) => log_uncaptured_errors(device),
+        // Without a handler wgpu-core (the WebGL2 tier) panics on any
+        // validation error, and a panic in wasm leaves every `RefCell`
+        // borrowed until reload.
+        None => context
+            .device
+            .on_uncaptured_error(Arc::new(|error: wgpu::Error| {
+                web_sys::console::error_1(&JsValue::from_str(&error.to_string()));
+            })),
+    }
     // A lost device raises no error: every call after it silently does nothing.
     context.device.set_device_lost_callback(|reason, message| {
         if reason == wgpu::DeviceLostReason::Destroyed {
@@ -188,4 +195,41 @@ async fn request_device(
         )));
     });
     Ok(context)
+}
+
+/// Logs every error the device raises outside an error scope, of any class,
+/// with the class named: a pipeline that fails to build only invalidates the
+/// frames that use it, so this is the one place the cause appears. Each
+/// message is logged once by its first line, which names the failure; the
+/// lines after it vary: a broken pipeline repeats its error every frame.
+fn log_uncaptured_errors(device: &wgpu::webgpu::GpuDevice) {
+    let mut logged = std::collections::HashSet::new();
+    let log = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+        let error = js_sys::Reflect::get(&event, &"error".into()).unwrap_or(event);
+        let class = js_sys::Reflect::get(&error, &"constructor".into())
+            .and_then(|c| js_sys::Reflect::get(&c, &"name".into()))
+            .ok()
+            .and_then(|n| n.as_string())
+            .unwrap_or_else(|| "GPUError".to_string());
+        let message = js_sys::Reflect::get(&error, &"message".into())
+            .ok()
+            .and_then(|m| m.as_string())
+            .unwrap_or_default();
+        if logged.len() >= 64
+            || !logged.insert(format!(
+                "{class}: {}",
+                message.lines().next().unwrap_or_default()
+            ))
+        {
+            return;
+        }
+        web_sys::console::error_1(&JsValue::from_str(&format!(
+            "catchlight: WebGPU {class}: {message}"
+        )));
+    });
+    let target: &web_sys::EventTarget = device.unchecked_ref();
+    // The device lives for the tab, so the listener does too.
+    let _ =
+        target.add_event_listener_with_callback("uncapturederror", log.as_ref().unchecked_ref());
+    log.forget();
 }
