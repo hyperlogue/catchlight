@@ -36,20 +36,47 @@ const REACH = 8192;
 /**
  * A media element can be given to Web Audio only once, and from then on it
  * sounds only through that graph. Each keeps its node, wired to its own
- * context's speakers, for good.
+ * context's speakers, for good: directly, or through one shared delay while
+ * any lip sync on it delays the sound. Lip syncs on one element overlap when
+ * the next starts before the last stops.
  */
-const elements = new WeakMap<HTMLMediaElement, { context: AudioContext; node: AudioNode }>();
+interface ElementTap {
+  context: AudioContext;
+  node: AudioNode;
+  delay?: DelayNode | undefined;
+  delaying: number;
+}
 
-function tapElement(element: HTMLMediaElement): { context: AudioContext; node: AudioNode } {
+const elements = new WeakMap<HTMLMediaElement, ElementTap>();
+
+function tapElement(element: HTMLMediaElement): ElementTap {
   let tap = elements.get(element);
   if (!tap) {
     const context = new AudioContext();
     const node = context.createMediaElementSource(element);
     node.connect(context.destination);
-    tap = { context, node };
+    tap = { context, node, delaying: 0 };
     elements.set(element, tap);
   }
   return tap;
+}
+
+/** Routes the element's sound through a delay of `seconds`; answers how to undo it. */
+function delayElement(tap: ElementTap, seconds: number): () => void {
+  if (!tap.delay) {
+    tap.delay = tap.context.createDelay(1);
+    tap.delay.delayTime.value = seconds;
+    tap.node.disconnect(tap.context.destination);
+    tap.node.connect(tap.delay).connect(tap.context.destination);
+  }
+  tap.delaying++;
+  return () => {
+    if (--tap.delaying > 0 || !tap.delay) return;
+    tap.node.disconnect(tap.delay);
+    tap.delay.disconnect();
+    tap.delay = undefined;
+    tap.node.connect(tap.context.destination);
+  };
 }
 
 /**
@@ -114,13 +141,15 @@ export async function startLipSync(
 ): Promise<LipSync> {
   let context: AudioContext;
   let tap: AudioNode;
+  let element: ElementTap | undefined;
   let opened: MediaStream | undefined;
   const fromElement = source !== undefined && isElement(source);
   if (delaySound && !fromElement) {
     throw new Error("delaySound needs an <audio> or <video> element");
   }
   if (fromElement) {
-    ({ context, node: tap } = tapElement(source));
+    element = tapElement(source);
+    ({ context, node: tap } = element);
   } else {
     if (!source) allowRecording();
     const stream =
@@ -134,13 +163,10 @@ export async function startLipSync(
   if (fromElement) hearThroughSilentMode();
   const unlock = unlockOnGesture(context);
 
-  let delay: DelayNode | undefined;
-  if (delaySound) {
-    delay = context.createDelay(1);
-    delay.delayTime.value = playback.voiceLatency(context.sampleRate);
-    tap.disconnect(context.destination);
-    tap.connect(delay).connect(context.destination);
-  }
+  const undelay =
+    delaySound && element
+      ? delayElement(element, playback.voiceLatency(context.sampleRate))
+      : undefined;
 
   const analyser = context.createAnalyser();
   analyser.fftSize = REACH;
@@ -157,11 +183,7 @@ export async function startLipSync(
     unlock();
     cancelAnimationFrame(frame);
     tap.disconnect(analyser);
-    if (delay) {
-      tap.disconnect(delay);
-      delay.disconnect();
-      tap.connect(context.destination);
-    }
+    undelay?.();
     for (const track of opened?.getTracks() ?? []) track.stop();
     // An element's context outlives this lip sync; a stream's is its own.
     if (!fromElement) void context.close().catch(() => undefined);

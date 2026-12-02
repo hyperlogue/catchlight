@@ -10,9 +10,10 @@ class FakeNode {
     this.to.add(node);
     return node;
   }
+  /** Throws like the browser does for a node it is not connected to. */
   disconnect(node?: FakeNode): void {
-    if (node) this.to.delete(node);
-    else this.to.clear();
+    if (node && !this.to.delete(node)) throw new Error("the given destination is not connected");
+    if (!node) this.to.clear();
   }
 }
 
@@ -246,6 +247,22 @@ describe("lip sync", () => {
     sync.stop();
     expect(tap.to).toEqual(new Set([context.destination]));
     expect(delay.to.size).toBe(0);
+  });
+
+  test("delayed lip syncs that overlap on one element share its delay", async () => {
+    const { playback } = open();
+    const element = new FakeElement() as unknown as HTMLMediaElement;
+    const first = await startLipSync(playback, element, { delaySound: true });
+    const second = await startLipSync(playback, element, { delaySound: true });
+    const context = only(FakeContext.made);
+    const tap = only(context.sources);
+    const delay = only(context.delays);
+
+    first.stop();
+    expect(tap.to.has(delay)).toBe(true);
+    expect(tap.to.has(context.destination)).toBe(false);
+    second.stop();
+    expect(tap.to).toEqual(new Set([context.destination]));
   });
 
   test("only an element's sound can be delayed", async () => {
