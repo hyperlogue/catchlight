@@ -2,8 +2,9 @@
 // `Rgba8UnormSrgb` sampler decodes to premultiplied linear and output is
 // premultiplied for `(One, 1-SrcAlpha)` blending.
 
-// Above 0.5 where the sampler cannot clamp to a transparent border.
-override UV_DISCARD: f32;
+// `const UV_DISCARD: bool`, prepended by the renderer: true where the sampler
+// cannot clamp to a transparent border. Not an `override`: iOS Safari fails to
+// compile the vertex stage when one without a default is given a value.
 
 struct Camera {
     view_proj: mat4x4<f32>,
@@ -82,7 +83,7 @@ fn shade_part(tex_color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
 // where a triangle's UVs reach an opaque texture edge. Scales the sample by
 // the in-bounds fraction of the 1-texel bilinear footprint per axis.
 fn border_emulate(tex_color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
-    if (UV_DISCARD <= 0.5) {
+    if (!UV_DISCARD) {
         return tex_color;
     }
     let tex_size = vec2<f32>(textureDimensions(t_diffuse));
@@ -94,7 +95,7 @@ fn border_emulate(tex_color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    if (UV_DISCARD > 0.5 &&
+    if (UV_DISCARD &&
         (in.uv.x < 0.0 || in.uv.x > 1.0 || in.uv.y < 0.0 || in.uv.y > 1.0)) {
         discard;
     }
@@ -150,7 +151,7 @@ fn fs_masked_sampled(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    if (UV_DISCARD > 0.5 &&
+    if (UV_DISCARD &&
         (in.uv.x < 0.0 || in.uv.x > 1.0 || in.uv.y < 0.0 || in.uv.y > 1.0)) {
         discard;
     }

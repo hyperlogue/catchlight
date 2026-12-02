@@ -273,13 +273,12 @@ impl Pipelines {
         let has_clamp_to_border = device
             .features()
             .contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
-        let uv_discard = [("UV_DISCARD", if has_clamp_to_border { 0.0 } else { 1.0 })];
-        let shader = Shader::new(
-            device,
-            "Basic Shader",
-            include_str!("../shaders/basic.wgsl"),
-            &uv_discard,
+        let basic_source = format!(
+            "const UV_DISCARD: bool = {};\n{}",
+            !has_clamp_to_border,
+            include_str!("../shaders/basic.wgsl")
         );
+        let shader = Shader::new(device, "Basic Shader", &basic_source);
 
         let camera_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -373,12 +372,7 @@ impl Pipelines {
             )
         });
 
-        let blit_shader = Shader::new(
-            device,
-            "Blit Shader",
-            include_str!("../shaders/blit.wgsl"),
-            &[],
-        );
+        let blit_shader = Shader::new(device, "Blit Shader", include_str!("../shaders/blit.wgsl"));
 
         let blit_bind_group_layout = sampled_texture_layout(device, "blit_bind_group_layout");
 
@@ -441,7 +435,6 @@ impl Pipelines {
             device,
             "Blit (dst-in-shader) Shader",
             include_str!("../shaders/blit_dst_in_shader.wgsl"),
-            &[],
         );
 
         let blit_dst_in_shader_pipelines = ShaderBlend::ALL.map(|blend| {
@@ -554,7 +547,6 @@ impl Pipelines {
                 device,
                 "Stencil Fill Shader",
                 include_str!("../shaders/stencil_fill.wgsl"),
-                &[],
             );
             let stencil_fill_layout =
                 device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -822,31 +814,17 @@ impl Pipelines {
 }
 
 /// A shader module and the override values its pipelines compile with.
-struct Shader<'a> {
+struct Shader {
     module: wgpu::ShaderModule,
-    constants: &'a [(&'a str, f64)],
 }
 
-impl<'a> Shader<'a> {
-    fn new(
-        device: &wgpu::Device,
-        label: &str,
-        source: &str,
-        constants: &'a [(&'a str, f64)],
-    ) -> Self {
+impl Shader {
+    fn new(device: &wgpu::Device, label: &str, source: &str) -> Self {
         Self {
             module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             }),
-            constants,
-        }
-    }
-
-    fn options(&self) -> wgpu::PipelineCompilationOptions<'_> {
-        wgpu::PipelineCompilationOptions {
-            constants: self.constants,
-            ..Default::default()
         }
     }
 }
@@ -876,7 +854,7 @@ fn make_render_pipeline(
             module: &vertex.module,
             entry_point: Some(vertex_entry),
             buffers: vertex_buffers,
-            compilation_options: vertex.options(),
+            compilation_options: Default::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module: &fragment.module,
@@ -886,7 +864,7 @@ fn make_render_pipeline(
                 blend: Some(blend),
                 write_mask,
             })],
-            compilation_options: fragment.options(),
+            compilation_options: Default::default(),
         }),
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
