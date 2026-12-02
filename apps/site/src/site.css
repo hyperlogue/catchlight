@@ -130,6 +130,7 @@ body { color: #e8eef2; font: 15px/1.6 system-ui, sans-serif; }
 .face-controls .choice { width: auto; min-height: 34px; padding: 4px 12px; border: 1px solid #364550; border-radius: 6px; background: #12171b; color: #e8eef2; font: 500 14px system-ui; cursor: pointer; display: inline-flex; align-items: center; }
 .face-controls .choice:hover { background: #23313d; border-color: #72bffb; }
 .face-controls .choice[aria-pressed="true"], .face-controls .choice[data-active] { background: #72bffb; border-color: #72bffb; color: #12171b; }
+.face-controls label.choice { position: relative; }
 .choice input[type="file"] { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }
 .choice:focus-within { outline: 3px solid #9bd3fd; outline-offset: 3px; }
 .choice-about { margin: 6px 0 0; font-size: 13px; }
@@ -143,7 +144,8 @@ body { color: #e8eef2; font: 15px/1.6 system-ui, sans-serif; }
   .lipsync-demo { grid-template-columns: 1fr; }
   .demo-cards { grid-template-columns: 1fr; }
   .demo-brand { margin-bottom: 40px; }
-  .face-demo { overflow: auto; grid-template-columns: 1fr; grid-template-rows: 55dvh auto; }
-  .face-controls { overflow: visible; border-left: 0; border-top: 1px solid #364550; }
+  /* The character stays in view; only the controls beneath it scroll. */
+  .face-demo { grid-template-columns: 1fr; grid-template-rows: 50dvh minmax(0, 1fr); }
+  .face-controls { overscroll-behavior: contain; border-left: 0; border-top: 1px solid #364550; }
   .face-controls video { max-width: 320px; display: block; }
 }
