@@ -3,7 +3,7 @@
  * hooks. Parts ship no class names or stylesheets; state is in `data-*`.
  */
 
-export { EditorProvider, useEditor } from "./editor-context.js";
+export { EditorProvider, useEditor, useGpuTier } from "./editor-context.js";
 export type { EditorProviderProps } from "./editor-context.js";
 
 export {

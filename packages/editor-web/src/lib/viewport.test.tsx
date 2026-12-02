@@ -6,9 +6,10 @@ import type { Camera } from "@catchlight/editor-core";
 import { fakeWasm } from "@catchlight/editor-core/fakes";
 import type { FakeEditor } from "@catchlight/editor-core/fakes";
 import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
 import type { ReactNode } from "react";
 
-import { DEFAULT_CAMERA, EditorProvider, Viewport, useViewportCamera } from "./index.js";
+import { DEFAULT_CAMERA, EditorProvider, Viewport, useGpuTier, useViewportCamera } from "./index.js";
 import type { ViewportCamera, ViewportPointerEvent } from "./index.js";
 import {
   fakeReplica,
@@ -29,6 +30,32 @@ beforeEach(() => {
 afterEach(() => restore());
 
 describe("attaching", () => {
+  // Outside `act`, as in a browser: the canvas ref attaches in the commit and
+  // passive effects subscribe a task later, after the device has resolved.
+  test("the GPU tier shows when the device arrives before the page subscribes", async () => {
+    const { editor } = await harness();
+    const session = await editor.newSession();
+    const Tier = () => <output>{useGpuTier() ?? "pending"}</output>;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      root.render(
+        <EditorProvider editor={editor}>
+          <Viewport.Root session={session} />
+          <Tier />
+        </EditorProvider>,
+      );
+      for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(container.querySelector("output")?.textContent).toBe("webgpu");
+      root.unmount();
+    } finally {
+      globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+      container.remove();
+    }
+  });
+
   test("StrictMode's double mount leaves exactly one live viewport", async () => {
     const { editor, viewports } = await harness();
     const session = await editor.newSession();

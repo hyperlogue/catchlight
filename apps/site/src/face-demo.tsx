@@ -1,9 +1,9 @@
 /** Face and pose tracking mapped onto the bundled Lan rig; poses the replica only. */
 import type { Camera, Session } from "@catchlight/editor-core";
-import { useEditor, Viewport } from "@catchlight/editor-web";
+import { useEditor, useGpuTier, Viewport } from "@catchlight/editor-web";
 import type { FaceLandmarker, PoseLandmarker, PoseLandmarkerResult } from "@mediapipe/tasks-vision";
 import { useEffect, useRef, useState } from "react";
-import { StatsForNerds, TierBadge, trackingStats, useGpuTier } from "./face-stats.js";
+import { StatsForNerds, TierBadge, trackingStats } from "./face-stats.js";
 
 const FACE_CAMERA: Camera = { center: [-3, 770], height: 520 };
 
@@ -58,7 +58,7 @@ export function torsoTargets(result: PoseLandmarkerResult): Map<string, number> 
 
 export function FaceDemo({ session }: { session: Session }) {
   const editor = useEditor();
-  const tier = useGpuTier(editor);
+  const tier = useGpuTier();
   const video = useRef<HTMLVideoElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const [stats] = useState(trackingStats);

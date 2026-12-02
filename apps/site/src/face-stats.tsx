@@ -22,12 +22,6 @@ export function trackingStats(): TrackingStats {
 
 const TIER_LABEL: Record<string, string> = { webgpu: "WebGPU", webgl2: "WebGL2" };
 
-export function useGpuTier(editor: Editor): string | undefined {
-  const [tier, setTier] = useState(editor.gpuTier());
-  useEffect(() => editor.onGpuChanged(() => setTier(editor.gpuTier())), [editor]);
-  return tier;
-}
-
 export function TierBadge({ tier }: { tier: string | undefined }) {
   return <span className="tier-badge" data-tier={tier ?? "pending"} title="Graphics backend">
     {tier ? TIER_LABEL[tier] ?? tier : "Starting graphics…"}

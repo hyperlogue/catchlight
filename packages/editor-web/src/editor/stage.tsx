@@ -6,6 +6,7 @@ import {
   SelectionOverlay,
   useCanvasSelection,
   useEditor,
+  useGpuTier,
   useSelection,
 } from "../lib/index.js";
 import type { ViewportCamera } from "../lib/index.js";
@@ -92,11 +93,7 @@ export function Stage({
 }
 export function Environment() {
   const editor = useEditor();
-  const [tier, setTier] = useState(editor.gpuTier());
-  useEffect(
-    () => editor.onGpuChanged(() => setTier(editor.gpuTier())),
-    [editor],
-  );
+  const tier = useGpuTier();
   return (
     <span data-catchlight-environment="">
       <i />

@@ -1,9 +1,9 @@
 /** Lip sync on the bundled Lan rig through `startLipSync`; drives the replica only. */
 import { startLipSync } from "@catchlight/editor-core";
 import type { Camera, LipSync, Session, ShapeReader } from "@catchlight/editor-core";
-import { useEditor, Viewport } from "@catchlight/editor-web";
+import { useGpuTier, Viewport } from "@catchlight/editor-web";
 import { useEffect, useRef, useState } from "react";
-import { TierBadge, useGpuTier } from "./face-stats.js";
+import { TierBadge } from "./face-stats.js";
 import en from "./voices/en.m4a?url";
 import ja from "./voices/ja.m4a?url";
 import zh from "./voices/zh.m4a?url";
@@ -32,8 +32,7 @@ const SHAPES = [
 type Listening = "audio" | "microphone" | "off";
 
 export function LipSyncDemo({ session }: { session: Session }) {
-  const editor = useEditor();
-  const tier = useGpuTier(editor);
+  const tier = useGpuTier();
   const audio = useRef<HTMLAudioElement>(null);
   const [sample, setSample] = useState<string>("en");
   const [file, setFile] = useState<{ name: string; url: string }>();
