@@ -52,6 +52,52 @@ function tapElement(element: HTMLMediaElement): { context: AudioContext; node: A
   return tap;
 }
 
+/**
+ * Events that grant user activation, which `resume` needs; on iOS Safari
+ * `pointerdown` does not. A refused attempt keeps listening: the context may
+ * be resumed only by a later gesture.
+ */
+const GESTURES = ["pointerup", "touchend", "click", "keydown"] as const;
+
+/** Resumes `context` on gestures until it runs; answers a function that stops listening. */
+function unlockOnGesture(context: AudioContext): () => void {
+  if (context.state !== "suspended") return () => undefined;
+  const resume = (): void => {
+    void context.resume().then(
+      () => {
+        if (context.state === "running") stop();
+      },
+      () => undefined,
+    );
+  };
+  const stop = (): void => {
+    for (const gesture of GESTURES) removeEventListener(gesture, resume, true);
+  };
+  for (const gesture of GESTURES) addEventListener(gesture, resume, true);
+  resume();
+  return stop;
+}
+
+/**
+ * iOS mutes Web Audio under the ringer's silent switch unless the session is
+ * for playback, and an element routed through Web Audio is muted with it. A
+ * microphone needs the default session, so only an element's path sets it.
+ */
+function hearThroughSilentMode(): void {
+  const session = audioSession();
+  if (session?.type === "auto") session.type = "playback";
+}
+
+/** Undoes [`hearThroughSilentMode`]: a playback session cannot record. */
+function allowRecording(): void {
+  const session = audioSession();
+  if (session?.type === "playback") session.type = "auto";
+}
+
+function audioSession(): { type: string } | undefined {
+  return (globalThis.navigator as { audioSession?: { type: string } } | undefined)?.audioSession;
+}
+
 function isElement(source: VoiceSource): source is HTMLMediaElement {
   return typeof HTMLMediaElement !== "undefined" && source instanceof HTMLMediaElement;
 }
@@ -76,6 +122,7 @@ export async function startLipSync(
   if (fromElement) {
     ({ context, node: tap } = tapElement(source));
   } else {
+    if (!source) allowRecording();
     const stream =
       source ??
       (opened = await navigator.mediaDevices.getUserMedia({
@@ -84,13 +131,8 @@ export async function startLipSync(
     context = new AudioContext();
     tap = context.createMediaStreamSource(stream);
   }
-  if (context.state === "suspended") {
-    // Browsers hold audio until the page has had a gesture.
-    const resume = () => void context.resume().catch(() => undefined);
-    resume();
-    addEventListener("pointerdown", resume, { once: true });
-    addEventListener("keydown", resume, { once: true });
-  }
+  if (fromElement) hearThroughSilentMode();
+  const unlock = unlockOnGesture(context);
 
   let delay: DelayNode | undefined;
   if (delaySound) {
@@ -112,6 +154,7 @@ export async function startLipSync(
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    unlock();
     cancelAnimationFrame(frame);
     tap.disconnect(analyser);
     if (delay) {

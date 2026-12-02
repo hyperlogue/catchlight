@@ -263,8 +263,37 @@ describe("lip sync", () => {
     const context = only(FakeContext.made);
     expect(context.state).toBe("suspended");
     FakeContext.gesture = true;
-    dispatchEvent(new Event("pointerdown"));
+    dispatchEvent(new Event("pointerup"));
     expect(context.state).toBe("running");
+  });
+
+  test("a gesture that cannot start audio leaves the next one to try", async () => {
+    const { playback } = open();
+    FakeContext.gesture = false;
+    await startLipSync(playback, stream());
+    const context = only(FakeContext.made);
+    dispatchEvent(new Event("touchend"));
+    await Promise.resolve();
+    expect(context.state).toBe("suspended");
+    FakeContext.gesture = true;
+    dispatchEvent(new Event("click"));
+    expect(context.state).toBe("running");
+  });
+
+  test("an element plays through the silent switch, and the microphone can still record", async () => {
+    const session = { type: "auto" };
+    const navigator = globalThis.navigator as unknown as { audioSession?: unknown };
+    const had = navigator.audioSession;
+    navigator.audioSession = session;
+    try {
+      const { playback } = open();
+      (await startLipSync(playback, new FakeElement() as unknown as HTMLMediaElement)).stop();
+      expect(session.type).toBe("playback");
+      await startLipSync(playback);
+      expect(session.type).toBe("auto");
+    } finally {
+      navigator.audioSession = had;
+    }
   });
 
   test("a closed puppet stops it on the next frame", async () => {
