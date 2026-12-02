@@ -119,8 +119,7 @@ anyhow = "1.0"
 tracing = "0.1"
 wgpu-profiler = "0.28"
 
-# Windowing
-winit = "0.30"
+# Blocking on wgpu futures
 pollster = "1"
 
 # There is no unsafe outside the standalone crates that exist to hold it:

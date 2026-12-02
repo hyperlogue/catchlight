@@ -24,10 +24,6 @@ pollster.workspace = true
 [dev-dependencies]
 catchlight-extension-animations.workspace = true
 image.workspace = true
-winit.workspace = true
-egui = { version = "0.37.0", features = ["default_fonts"] }
-egui-winit = "0.37.0"
-egui-wgpu = "0.37.0"
 
 [lints]
 workspace = true
