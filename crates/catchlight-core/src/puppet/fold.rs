@@ -10,12 +10,6 @@ use crate::model::{BindingTarget, DenseGrid, ScalarTarget};
 use super::bake::BakedBinding;
 use super::{Located, Puppet};
 
-#[derive(Clone, Copy)]
-pub(super) struct CachedDeform {
-    inputs: Vec2,
-    has_offsets: bool,
-}
-
 impl Puppet {
     pub(super) fn fold_binding(&mut self, b: &BakedBinding) {
         if b.width == 0 || b.height == 0 {
@@ -129,26 +123,14 @@ impl Puppet {
             _ => return,
         };
         let source = DeformSource::Param(b.index);
-        let cached = &mut self.deform_samples[b.index as usize];
-        if let Some(sample) = cached
-            && sample.inputs == memo_key
-        {
-            if sample.has_offsets {
-                stack.reactivate(source);
-            }
+        if stack.reuse_param(source, memo_key) {
             return;
         }
+        debug_assert_eq!(b.deform_vertices, stack.vert_count());
         let offsets = &mut self.deform_scratch[..b.deform_vertices];
         let stencil = Stencil::new(b.mode, b.width, b.height, point, dense);
         sample_deform(stencil, offsets);
-        let has_offsets = offsets.iter().any(|offset| *offset != Vec2::ZERO);
-        if has_offsets {
-            stack.write_source(source, offsets);
-        }
-        *cached = Some(CachedDeform {
-            inputs: memo_key,
-            has_offsets,
-        });
+        stack.write_param(source, memo_key, offsets);
     }
 }
 

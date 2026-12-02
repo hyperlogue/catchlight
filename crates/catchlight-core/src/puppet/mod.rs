@@ -26,7 +26,6 @@ use crate::model::{Model, Pose};
 use crate::node::NodeTree;
 
 use bake::{Baked, BakedBinding, BakedParam};
-use fold::CachedDeform;
 
 /// `weight` is authority, at or above zero: 0 asserts nothing, 1 fully
 /// specifies the value, larger weights only matter relative to other claims.
@@ -134,7 +133,6 @@ pub struct Puppet {
     last_tick_folded_param_generation: Option<u64>,
 
     bindings: Arc<Vec<BakedBinding>>,
-    deform_samples: Vec<Option<CachedDeform>>,
     deform_scratch: Vec<Vec2>,
     mesh_group_inputs: Arc<Vec<bool>>,
     mesh_groups_dirty: bool,
@@ -191,7 +189,6 @@ impl Puppet {
             param_generation: 0,
             last_tick_folded_param_generation: None,
             bindings: Arc::default(),
-            deform_samples: Vec::new(),
             deform_scratch: Vec::new(),
             mesh_group_inputs: Arc::default(),
             mesh_groups_dirty: true,
@@ -283,7 +280,6 @@ impl Puppet {
         self.located = vec![Located::REST; params.len()];
         self.params = params;
         self.slot_of_param = slot_of_param;
-        self.deform_samples = vec![None; bindings.len()];
         let max_vertices = bindings
             .iter()
             .map(|b| b.deform_vertices)

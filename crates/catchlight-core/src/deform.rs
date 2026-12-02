@@ -135,34 +135,55 @@ impl DeformStack {
         &mut slot.offsets
     }
 
-    /// Value-memoized `source_buf_mut`. Param folds are a pure function of the
-    /// value, so a bit-equal `val` re-marks the slot active without dirtying and
-    /// returns `None` so the caller skips its fold.
-    pub fn param_buf_mut(&mut self, source: DeformSource, val: Vec2) -> Option<&mut [Vec2]> {
-        let vert_count = self.vert_count;
-        let pos = self.sources.iter().position(|s| s.source == source);
-        let Some(idx) = pos else {
-            self.dirty = true;
-            self.sources.push(SourceSlot {
-                source,
-                offsets: vec![Vec2::ZERO; vert_count],
-                active: true,
-                last_val: Some(val),
-            });
-            let last = self.sources.len() - 1;
-            return Some(&mut self.sources[last].offsets);
+    /// Reactivates `source` when its last [`Self::write_param`] was keyed on
+    /// `key`, returning `true` so the caller skips sampling. A memoized zero
+    /// sample stays inactive.
+    pub(crate) fn reuse_param(&mut self, source: DeformSource, key: Vec2) -> bool {
+        match self.sources.iter_mut().find(|s| s.source == source) {
+            Some(slot) if slot.last_val == Some(key) => {
+                slot.active = !slot.offsets.is_empty();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Stores a param fold's sample, memoized on `key`. An all-zero sample
+    /// keeps only the key and leaves the source inactive. `false` when
+    /// `offsets` is not one per vertex, and nothing is stored.
+    pub(crate) fn write_param(
+        &mut self,
+        source: DeformSource,
+        key: Vec2,
+        offsets: &[Vec2],
+    ) -> bool {
+        if offsets.len() != self.vert_count {
+            return false;
+        }
+        let zero = offsets.iter().all(|offset| *offset == Vec2::ZERO);
+        let idx = match self.sources.iter().position(|s| s.source == source) {
+            Some(i) => i,
+            None => {
+                self.sources.push(SourceSlot {
+                    source,
+                    offsets: Vec::new(),
+                    active: false,
+                    last_val: None,
+                });
+                self.sources.len() - 1
+            }
         };
         let slot = &mut self.sources[idx];
-        slot.active = true;
-        if slot.last_val == Some(val) && slot.offsets.len() == vert_count {
-            return None;
+        slot.last_val = Some(key);
+        slot.active = !zero;
+        if zero {
+            slot.offsets.clear();
+        } else if slot.offsets.as_slice() != offsets {
+            slot.offsets.clear();
+            slot.offsets.extend_from_slice(offsets);
+            self.dirty = true;
         }
-        slot.last_val = Some(val);
-        if slot.offsets.len() != vert_count {
-            slot.offsets.resize(vert_count, Vec2::ZERO);
-        }
-        self.dirty = true;
-        Some(&mut slot.offsets)
+        true
     }
 
     pub fn set(&mut self, source: DeformSource, deform: Vec<Vec2>) -> Result<(), DeformShapeError> {
@@ -504,16 +525,15 @@ mod tests {
     fn unchanged_param_value_keeps_combined_and_generation() {
         let mut s = DeformStack::new(2);
         let v = Vec2::new(0.3, 0.7);
-        s.param_buf_mut(DeformSource::Param(1), v)
-            .expect("first write")
-            .fill(Vec2::new(1.0, 2.0));
+        assert!(!s.reuse_param(DeformSource::Param(1), v));
+        assert!(s.write_param(DeformSource::Param(1), v, &[Vec2::new(1.0, 2.0); 2]));
         s.combine();
         let gen1 = s.generation();
         assert_ne!(gen1, 0);
 
         s.reset();
         assert!(
-            s.param_buf_mut(DeformSource::Param(1), v).is_none(),
+            s.reuse_param(DeformSource::Param(1), v),
             "same value must memo-hit"
         );
         s.combine();
@@ -521,21 +541,55 @@ mod tests {
         assert_eq!(s.combined()[0], Vec2::new(1.0, 2.0));
 
         s.reset();
-        s.param_buf_mut(DeformSource::Param(1), Vec2::new(0.4, 0.7))
-            .expect("changed value must return the buffer")
-            .fill(Vec2::new(3.0, 0.0));
+        let moved = Vec2::new(0.4, 0.7);
+        assert!(!s.reuse_param(DeformSource::Param(1), moved));
+        s.write_param(DeformSource::Param(1), moved, &[Vec2::new(3.0, 0.0); 2]);
         s.combine();
         assert_ne!(s.generation(), gen1);
         assert_eq!(s.combined()[0], Vec2::new(3.0, 0.0));
     }
 
     #[test]
+    fn a_memoized_zero_sample_stays_inactive() {
+        let mut s = DeformStack::new(1);
+        let (v, zero_at) = (Vec2::new(0.5, 0.5), Vec2::new(0.0, 0.0));
+        s.write_param(DeformSource::Param(1), v, &[Vec2::new(1.0, 0.0)]);
+        s.combine();
+
+        s.reset();
+        s.write_param(DeformSource::Param(1), zero_at, &[Vec2::ZERO]);
+        s.combine();
+        assert!(!s.is_active());
+        assert_eq!(s.combined()[0], Vec2::ZERO);
+
+        s.reset();
+        assert!(s.reuse_param(DeformSource::Param(1), zero_at));
+        assert!(!s.is_active());
+
+        s.reset();
+        assert!(
+            !s.reuse_param(DeformSource::Param(1), v),
+            "zero sample replaced the memo"
+        );
+        s.write_param(DeformSource::Param(1), v, &[Vec2::new(1.0, 0.0)]);
+        s.combine();
+        assert_eq!(s.combined()[0], Vec2::new(1.0, 0.0));
+    }
+
+    #[test]
+    fn write_param_refuses_a_vertex_count_mismatch_without_memoizing() {
+        let mut s = DeformStack::new(2);
+        let v = Vec2::new(0.5, 0.5);
+        assert!(!s.write_param(DeformSource::Param(1), v, &[Vec2::ONE]));
+        assert!(!s.reuse_param(DeformSource::Param(1), v));
+        assert!(!s.is_active());
+    }
+
+    #[test]
     fn active_set_change_recombines_without_writes() {
         let mut s = DeformStack::new(1);
         let v = Vec2::new(0.5, 0.5);
-        s.param_buf_mut(DeformSource::Param(1), v)
-            .expect("first write")
-            .fill(Vec2::new(1.0, 0.0));
+        s.write_param(DeformSource::Param(1), v, &[Vec2::new(1.0, 0.0)]);
         s.set(DeformSource::Test, vec![Vec2::new(0.0, 1.0)])
             .unwrap();
         s.combine();
@@ -543,7 +597,7 @@ mod tests {
         let gen1 = s.generation();
 
         s.reset();
-        assert!(s.param_buf_mut(DeformSource::Param(1), v).is_none());
+        assert!(s.reuse_param(DeformSource::Param(1), v));
         s.combine();
         assert_ne!(s.generation(), gen1);
         assert_eq!(s.combined()[0], Vec2::new(1.0, 0.0));
@@ -553,7 +607,7 @@ mod tests {
         assert_eq!(s.combined()[0], Vec2::ZERO);
 
         s.reset();
-        assert!(s.param_buf_mut(DeformSource::Param(1), v).is_none());
+        assert!(s.reuse_param(DeformSource::Param(1), v));
         s.combine();
         assert_eq!(s.combined()[0], Vec2::new(1.0, 0.0));
     }
@@ -562,9 +616,7 @@ mod tests {
     fn source_buf_mut_invalidates_param_memo() {
         let mut s = DeformStack::new(1);
         let v = Vec2::new(0.5, 0.5);
-        s.param_buf_mut(DeformSource::Param(1), v)
-            .expect("first write")
-            .fill(Vec2::new(1.0, 0.0));
+        s.write_param(DeformSource::Param(1), v, &[Vec2::new(1.0, 0.0)]);
         s.combine();
 
         s.reset();
@@ -574,7 +626,7 @@ mod tests {
 
         s.reset();
         assert!(
-            s.param_buf_mut(DeformSource::Param(1), v).is_some(),
+            !s.reuse_param(DeformSource::Param(1), v),
             "unkeyed write must drop the memo"
         );
     }
