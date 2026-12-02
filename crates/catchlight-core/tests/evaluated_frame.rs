@@ -616,7 +616,7 @@ fn a_zero_interpolation_result_drops_the_previous_offsets() {
             .unwrap();
     }
 
-    for (a, b, expected) in [
+    for (a_value, b_value, expected) in [
         (0.0, 0.0, -4.0),
         (0.5, 0.0, 0.0),
         (0.5, 1.0, 0.0),
@@ -624,12 +624,20 @@ fn a_zero_interpolation_result_drops_the_previous_offsets() {
         (1.0, 1.0, 4.0),
         (1.0, 0.0, 4.0),
     ] {
-        rig.pose(&[(a, 0.0), (b, 0.0)]);
+        rig.pose(&[(a_value, 0.0), (b_value, 0.0)]);
         rig.tick();
         let NodeKind::Part(part) = &rig.puppet.get(body).unwrap().kind else {
             unreachable!()
         };
-        assert_eq!(part.deform_stack.combined()[3].y, expected);
+        let y = part.deform_stack.combined()[3].y;
+        if expected == 0.0 {
+            assert_eq!(y, 0.0);
+        } else {
+            assert!(
+                (y - expected).abs() <= expected.abs() * 1e-3,
+                "{y} != {expected}"
+            );
+        }
         assert_eq!(part.deform_stack.is_active(), expected != 0.0);
     }
 

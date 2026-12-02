@@ -245,6 +245,9 @@ fn a_cloned_response_sampler_reuses_the_observed_parts_own_deform() {
     let (mut model, _) = slot_model();
     let root = model.root().unwrap().clone();
     let mesh = model.node_mesh(&nid("art")).unwrap().clone();
+    // The slot observes vertex 1.
+    let rest = [mesh.verts[2], mesh.verts[3]];
+    let offset = 4.0;
     model
         .add_node_with_id(
             nid("unused"),
@@ -255,7 +258,7 @@ fn a_cloned_response_sampler_reuses_the_observed_parts_own_deform() {
             ),
         )
         .unwrap();
-    for (part, offset) in [("unused", 0.0), ("art", 4.0)] {
+    for (part, offset) in [("unused", 0.0), ("art", offset)] {
         let key = BindingKey::new(pid("roll"), nid(part), BindingTarget::Deform);
         model
             .add_binding_with_positions(&key, vec![vec![0.0, 1.0]])
@@ -275,7 +278,7 @@ fn a_cloned_response_sampler_reuses_the_observed_parts_own_deform() {
             .unwrap()
     };
     let [x, y] = position(&puppet);
-    assert!((x - 34.).abs() < 1e-5 && (y - 44.).abs() < 1e-5);
+    assert!((x - (rest[0] + offset)).abs() < 1e-5 && (y - (rest[1] + offset)).abs() < 1e-5);
     assert_eq!(position(&fork), position(&puppet));
 }
 
