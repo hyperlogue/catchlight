@@ -236,9 +236,7 @@ impl SurfaceContext {
             Current::Success(frame) | Current::Suboptimal(frame) => {
                 let view = match &self.staging {
                     Some((_, view)) => view.clone(),
-                    None => frame
-                        .texture
-                        .create_view(&wgpu::TextureViewDescriptor::default()),
+                    None => frame.texture.create_view(&wgpu::TextureViewDescriptor::default()),
                 };
                 Acquired::Frame { frame, view }
             }
