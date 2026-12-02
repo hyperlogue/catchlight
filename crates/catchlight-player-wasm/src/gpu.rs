@@ -178,5 +178,14 @@ async fn request_device(
         .on_uncaptured_error(Arc::new(|error: wgpu::Error| {
             web_sys::console::error_1(&JsValue::from_str(&error.to_string()));
         }));
+    // A lost device raises no error: every call after it silently does nothing.
+    context.device.set_device_lost_callback(|reason, message| {
+        if reason == wgpu::DeviceLostReason::Destroyed {
+            return;
+        }
+        web_sys::console::error_1(&JsValue::from_str(&format!(
+            "catchlight: the GPU device was lost ({reason:?}): {message}"
+        )));
+    });
     Ok(context)
 }
