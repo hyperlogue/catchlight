@@ -84,7 +84,8 @@ function mount(editor: Editor, mode: Mode, session: Session | void): void {
   createRoot(host).render(
     <StrictMode>
       <div className="demo-shell">
-        <nav className="demo-nav"><a href={import.meta.env.BASE_URL}>← All demos</a><span>{TITLES[mode]}</span></nav>
+        <nav className="demo-nav"><a href={import.meta.env.BASE_URL}>← All demos</a><span>{TITLES[mode]}</span>
+          {mode !== "editor" && <a className="repo-link" href="https://github.com/hyperlogue/catchlight">GitHub ↗</a>}</nav>
         {mode !== "editor" ? (session ? <EditorProvider editor={editor}>
           {mode === "face" ? <FaceDemo session={session} /> : <LipSyncDemo session={session} />}
         </EditorProvider> : null) :
