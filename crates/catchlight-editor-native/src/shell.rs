@@ -96,6 +96,7 @@ pub struct Shell {
     pub(crate) layout: Layout,
     pub(crate) panels: Panels,
     pub(crate) versions: Entity<crate::versions::Menu>,
+    pub(crate) import: Entity<crate::import::Dialog>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -113,7 +114,7 @@ impl std::fmt::Debug for Shell {
 impl Shell {
     pub fn new(
         bench: Entity<Bench>,
-        model: Option<PathBuf>,
+        files: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -169,6 +170,7 @@ impl Shell {
         .detach();
         window.focus(&focus, cx);
         let versions = cx.new(|cx| crate::versions::Menu::new(bench.clone(), window, cx));
+        let import = cx.new(|cx| crate::import::Dialog::new(bench.clone(), window, cx));
         let mut shell = Self {
             bench,
             render,
@@ -183,11 +185,21 @@ impl Shell {
             layout: Layout::default(),
             panels: Panels::default(),
             versions,
+            import,
             _tasks: tasks,
             _subscriptions: subscriptions,
         };
-        if let Some(path) = model {
-            shell.act(cx, |workbench| workbench.open_file(&path).ok());
+        // Each model opens in its tab; the rest go together, as one drop
+        // after them.
+        let (models, rest): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|path| {
+            catchlight_editor_workbench::panels::import::opens_model(std::slice::from_ref(path))
+                .is_some()
+        });
+        for model in models {
+            shell.dropped(vec![model], cx);
+        }
+        if !rest.is_empty() {
+            shell.dropped(rest, cx);
         }
         shell.bench_changed(cx);
         shell
@@ -539,6 +551,19 @@ impl Shell {
         let text = format!("The file dialog could not open: {error}");
         self.act(cx, |workbench| {
             workbench.notify(NoticeLevel::Error, None, text);
+        });
+    }
+
+    /// Files dropped on the window, or named on the command line: a model
+    /// opens, layers open the import, artwork joins the active model.
+    pub(crate) fn dropped(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.act(cx, |workbench| {
+            if let Ok(catchlight_editor_workbench::panels::import::Dropped::Artwork(paths)) =
+                workbench.drop_files(paths)
+                && let Some(session) = workbench.active()
+            {
+                drop(workbench.import_artwork(session, paths));
+            }
         });
     }
 

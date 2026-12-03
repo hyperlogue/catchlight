@@ -9,8 +9,9 @@ use catchlight_editor_workbench::workspace::{DockTab, LeftTab, TabButton, Worksp
 use catchlight_editor_workbench::{Cursor, Replica, Workbench};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, Context, Div, ExternalPaths, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px,
 };
 use catchlight_ui::{
     Button, ButtonVariant, CountBadge, Dock, DocumentTab, DocumentTabs, Edge, EmptyState, Icon,
@@ -175,12 +176,16 @@ impl Render for Shell {
             .bg(TOKENS.crust)
             .text_color(TOKENS.text)
             .text_size(TOKENS.font_size)
+            .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
+                this.dropped(dropped.paths().to_vec(), cx);
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up));
         menus::on_actions(editor, cx)
             .child(toolbar)
             .child(div().flex_1().min_h_0().child(body))
             .child(status)
+            .child(self.import.clone())
             .children(self.prompt_dialog(cx))
             .children(self.toast(cx))
     }

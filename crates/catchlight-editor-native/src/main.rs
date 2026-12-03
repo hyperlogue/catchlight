@@ -2,8 +2,11 @@
 //! by its own render thread, and the panels around them.
 //!
 //! ```text
-//! catchlight-editor-native [model.clm]
+//! catchlight-editor-native [model.clm | layers…]
 //! ```
+//!
+//! Files named on the command line go where a drop of them would: a model
+//! opens, See-through layers open the import.
 //!
 //! Logs warnings to stderr; `RUST_LOG=catchlight_editor_native=debug` adds
 //! the render thread's timings.
@@ -13,6 +16,7 @@ mod chrome;
 mod composed;
 mod controls;
 mod export;
+mod import;
 mod input;
 mod menus;
 mod panels;
@@ -39,7 +43,7 @@ fn main() {
                 .from_env_lossy(),
         )
         .init();
-    let model = std::env::args_os().nth(1).map(PathBuf::from);
+    let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     catchlight_ui::run(move |cx| {
         menus::bind_keys(cx);
         let bench = match Bench::open(cx) {
@@ -51,7 +55,7 @@ fn main() {
             }
         };
         let opened = catchlight_ui::open_window("Catchlight Editor", cx, |window, cx| {
-            Shell::new(bench, model, window, cx)
+            Shell::new(bench, files, window, cx)
         });
         if let Err(error) = opened {
             tracing::error!("{error}");

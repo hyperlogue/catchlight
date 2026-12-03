@@ -12,12 +12,12 @@ pub fn icon(name: &str) -> Option<Icon> {
     Icon::ALL.into_iter().find(|icon| icon.name() == name)
 }
 
-/// Whether this window can run the action yet. Layer import, artwork
-/// import and the command palette come with their own views.
+/// Whether this window can run the action yet. Artwork import and the
+/// command palette come with their own views.
 pub const fn offered(action: WindowAction) -> bool {
     !matches!(
         action,
-        WindowAction::ImportLayers | WindowAction::ImportArtwork | WindowAction::CommandPalette
+        WindowAction::ImportArtwork | WindowAction::CommandPalette
     )
 }
 
