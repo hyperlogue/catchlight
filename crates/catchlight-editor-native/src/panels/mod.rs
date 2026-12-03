@@ -146,6 +146,7 @@ hosted! {
     EditingBar => editing_bar,
     MeshTools => mesh_tools,
     MeshInspector => mesh_inspector,
+    RecordInspector => record_inspector,
 }
 
 /// Every panel view made so far, by slot and tab.
