@@ -19,6 +19,7 @@ pub(crate) use artwork::textures_of;
 pub use artwork::{ArtworkRow, ArtworkView};
 pub(crate) use import::{add_texture, artwork_encoding, refuse_non_artwork};
 
+use crate::modes::Mode;
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -82,6 +83,7 @@ struct ShownKey {
     rev: u64,
     generation: u64,
     selection: Option<NodeId>,
+    mode: Mode,
 }
 
 impl State {
@@ -115,6 +117,8 @@ pub struct StructureView {
     pub empty: Option<Empty>,
     pub can_duplicate: bool,
     pub can_delete: bool,
+    /// Mesh mode holds the panel: it shows but takes nothing.
+    pub inert: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,6 +291,7 @@ impl Replica {
             rev: self.rev(),
             generation: state.generation,
             selection: self.selection().cloned(),
+            mode: self.mode(),
         };
         if let Some((shown, view)) = &*state.shown.borrow()
             && *shown == key
@@ -305,6 +310,7 @@ impl Replica {
             rows: Vec::new(),
             empty: None,
             can_duplicate: false,
+            inert: self.mode() == Mode::Mesh,
             can_delete: false,
         };
         let Some(tree) = tree_of(self) else {
@@ -362,6 +368,7 @@ impl Replica {
             }
         }
         let movable = selection.is_some_and(|node| sibling_index(root, node).is_some());
+        let movable = movable && self.mode() == Mode::Arrange;
         view.can_duplicate = movable;
         view.can_delete = movable;
         view
@@ -464,6 +471,32 @@ pub(crate) fn attached(workbench: &Workbench, session: SessionId) -> Result<&Rep
     })
 }
 
+/// Why the panels take no edits while a mesh is being edited; the web
+/// editor holds them the same way (`CatchlightEditor.tsx`).
+pub const MESH_HOLDS: &str =
+    "Pose held while editing topology. Apply or cancel your mesh to return.";
+
+/// The replica for `session`, refused while it edits a mesh.
+pub(crate) fn editable(workbench: &Workbench, session: SessionId) -> Result<&Replica, Refusal> {
+    let replica = attached(workbench, session)?;
+    if replica.mode() == Mode::Mesh {
+        return Err(Refusal::new(ErrorCode::BadRequest, MESH_HOLDS));
+    }
+    Ok(replica)
+}
+
+/// Delete and duplicate take arrange mode (`useWorkspaceActions`).
+fn arranging(workbench: &Workbench, session: SessionId) -> Result<&Replica, Refusal> {
+    let replica = editable(workbench, session)?;
+    if replica.mode() != Mode::Arrange {
+        return Err(Refusal::new(
+            ErrorCode::BadRequest,
+            "Nodes are deleted and duplicated in arrange mode.",
+        ));
+    }
+    Ok(replica)
+}
+
 impl Workbench {
     /// The visibility toggle.
     pub fn set_node_enabled(
@@ -472,7 +505,7 @@ impl Workbench {
         node: NodeId,
         enabled: bool,
     ) -> Result<(), Refusal> {
-        attached(self, session)?;
+        editable(self, session)?;
         let patch = NodePatch {
             enabled: Some(enabled),
             ..NodePatch::default()
@@ -492,7 +525,7 @@ impl Workbench {
         node: NodeId,
         text: &str,
     ) -> Result<(), Refusal> {
-        let replica = attached(self, session)?;
+        let replica = editable(self, session)?;
         let current = tree_of(replica).and_then(|tree| {
             root_of(&tree)
                 .and_then(|root| find(root, &node))
@@ -526,7 +559,7 @@ impl Workbench {
         target: &NodeId,
         at: DropAt,
     ) -> Result<(), Refusal> {
-        let replica = attached(self, session)?;
+        let replica = editable(self, session)?;
         let Some(Landing { parent, index }) = replica.drop_landing(&dragged, target, at) else {
             return Ok(());
         };
@@ -550,7 +583,7 @@ impl Workbench {
     /// Adds a node of `kind` from the add menu under the selection, or under
     /// the root, and selects it.
     pub fn add_node(&mut self, session: SessionId, kind: NodeKindArg) -> Result<NodeId, Refusal> {
-        let replica = attached(self, session)?;
+        let replica = editable(self, session)?;
         let parent = replica
             .add_parent()
             .ok_or_else(|| Refusal::new(ErrorCode::Fragment, "the model has no root"))?;
@@ -574,7 +607,7 @@ impl Workbench {
     /// Copies the selected node's subtree as its next sibling and selects
     /// the copy. Nothing happens with the root or nothing selected.
     pub fn duplicate_selected(&mut self, session: SessionId) -> Result<(), Refusal> {
-        let replica = attached(self, session)?;
+        let replica = arranging(self, session)?;
         let Some(node) = movable_selection(replica) else {
             return Ok(());
         };
@@ -587,7 +620,7 @@ impl Workbench {
 
     /// Deletes the selected node and its subtree, and selects nothing.
     pub fn delete_selected(&mut self, session: SessionId) -> Result<(), Refusal> {
-        let replica = attached(self, session)?;
+        let replica = arranging(self, session)?;
         let Some(node) = movable_selection(replica) else {
             return Ok(());
         };

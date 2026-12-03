@@ -7,7 +7,7 @@ use catchlight_editor_protocol::{
 
 use super::NumberRule;
 use super::node_info;
-use crate::panels::structure::attached;
+use crate::panels::structure::editable;
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -81,7 +81,7 @@ impl Replica {
 
 impl Workbench {
     pub fn add_slot(&mut self, session: SessionId, node: NodeId) -> Result<(), Refusal> {
-        attached(self, session)?;
+        editable(self, session)?;
         self.send(Command::SlotAdd {
             session,
             node,
@@ -98,7 +98,7 @@ impl Workbench {
         slot: SlotId,
         text: &str,
     ) -> Result<(), Refusal> {
-        let replica = attached(self, session)?;
+        let replica = editable(self, session)?;
         let vertices = node_info(replica, &node)
             .and_then(|info| info.vertex_count)
             .unwrap_or(0);
@@ -130,7 +130,7 @@ impl Workbench {
         slot: SlotId,
         vertex: u32,
     ) -> Result<(), Refusal> {
-        attached(self, session)?;
+        editable(self, session)?;
         self.send(Command::SlotFill {
             session,
             edit: SlotFillArgs { node, slot, vertex },
@@ -144,7 +144,7 @@ impl Workbench {
         node: NodeId,
         slot: SlotId,
     ) -> Result<(), Refusal> {
-        attached(self, session)?;
+        editable(self, session)?;
         self.send(Command::SlotClear {
             session,
             edit: SlotClearArgs { node, slot },
@@ -158,7 +158,7 @@ impl Workbench {
         node: NodeId,
         slot: SlotId,
     ) -> Result<(), Refusal> {
-        attached(self, session)?;
+        editable(self, session)?;
         self.send(Command::SlotDelete {
             session,
             edit: SlotDeleteArgs { node, slot },

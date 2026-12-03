@@ -13,10 +13,10 @@ use catchlight_editor_protocol::{
     BindingCellValue, BindingParams, BindingTarget, Command, ErrorCode, Interpolate, NodeId,
     ParamId, ResponseBody, ScalarTarget, SessionId,
 };
-use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::bindings::{
     BindingKey, BindingView, BindingsPanel, BindingsView, DeformField,
 };
+use catchlight_editor_workbench::{Mode, Workbench};
 
 use common::{Bench, add_group, gated, root};
 
@@ -517,4 +517,28 @@ fn a_mesh_deform_is_authored_at_a_key() {
     wb.commit_cell(session, &view.key, [0, 0], "1").unwrap();
     assert_eq!(rev(wb, session), before, "a deform cell takes no number");
     assert_eq!(view.label, "Mesh deform");
+}
+
+#[test]
+fn mesh_mode_holds_the_bindings() {
+    let (mut bench, session) = bench();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Arm.png");
+    std::fs::write(&file, SOLID_PNG).unwrap();
+    bench.workbench.import_artwork(session, vec![file]).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    let angle = param(wb, session, "Angle", -1.0, 1.0);
+    wb.add_binding(session).unwrap();
+    let tx = binding(wb, session, BindingTarget::Tx).key;
+    assert!(!panel(wb, session).inert);
+
+    wb.set_mode(session, Mode::Mesh).unwrap();
+    assert!(panel(wb, session).inert);
+    let rev = rev(wb, session);
+    assert!(wb.commit_cell(session, &tx, [0, 0], "5").is_err());
+    assert!(wb.add_binding(session).is_err());
+    assert!(wb.set_deform_key(session).is_err());
+    assert!(!wb.replica_mut(session).unwrap().click_key(&tx, &angle, 1));
+    assert_eq!(wb.replica(session).unwrap().rev(), rev);
 }

@@ -11,8 +11,9 @@ use catchlight_editor_protocol::{Command, NodeId, ParamId, ParamInfo, ResponseBo
 pub use keys::KeyMarker;
 pub use sweep::{SWEEP_FRAME, SWEEP_RADIAN};
 
+use crate::modes::Mode;
 use crate::panels::properties::{NumberRule, shown};
-use crate::panels::structure::{Empty, attached, find, root_of, tree_of};
+use crate::panels::structure::{Empty, MESH_HOLDS, editable, find, root_of, tree_of};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -121,6 +122,10 @@ pub struct ParamsView {
     pub sweep: SweepButton,
     /// Shown only while some param is driven.
     pub motion: Option<MotionToggle>,
+    /// Mesh mode holds the panel: it shows but takes nothing.
+    pub inert: bool,
+    /// Said in place of the params while mesh mode holds the pose.
+    pub held: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -214,6 +219,12 @@ impl Replica {
         param.driven_by.is_some() && self.motion_responses_running()
     }
 
+    /// A person cannot pose the param now: a running motion response
+    /// holds it, or mesh mode holds the whole pose.
+    fn pose_frozen(&self, param: &ParamInfo) -> bool {
+        self.mode() == Mode::Mesh || self.param_held(param)
+    }
+
     /// Where the param is posed now: its default until something poses it.
     #[must_use]
     pub fn param_now(&self, param: &ParamInfo) -> f32 {
@@ -301,7 +312,10 @@ impl Replica {
         let playing = state.sweep.is_some();
         // An editing mode holds motion without the person pausing it.
         let hold = !paused && !running;
+        let mesh = self.mode() == Mode::Mesh;
         ParamsView {
+            inert: mesh,
+            held: mesh.then_some(MESH_HOLDS),
             search: state.search.clone(),
             posed: posed
                 .iter()
@@ -325,7 +339,7 @@ impl Replica {
             }),
             settings,
             sweep: SweepButton {
-                enabled: selected.is_some() && !held,
+                enabled: selected.is_some() && !held && self.mode() == Mode::Arrange,
                 playing,
                 label: if playing { "Stop sweep" } else { "Play sweep" },
                 title: held
@@ -366,7 +380,7 @@ impl Replica {
         let Some(info) = param_of(self, param) else {
             return false;
         };
-        if self.param_held(&info) || !value.is_finite() {
+        if self.pose_frozen(&info) || !value.is_finite() {
             return false;
         }
         self.set_param(param, value.clamp(info.min, info.max))
@@ -378,7 +392,7 @@ impl Replica {
         let Some(info) = param_of(self, param) else {
             return false;
         };
-        if self.param_held(&info) {
+        if self.pose_frozen(&info) {
             return false;
         }
         let rule = NumberRule::between(info.min, info.max);
@@ -393,7 +407,7 @@ impl Replica {
         let Some(info) = param_of(self, param) else {
             return false;
         };
-        !self.param_held(&info) && self.set_param(param, info.default)
+        !self.pose_frozen(&info) && self.set_param(param, info.default)
     }
 
     /// Pauses this tab's motion responses, or lets them run; never an edit.
@@ -453,7 +467,7 @@ impl Workbench {
     /// Creates the param the form describes, selects it and closes the
     /// form. Refused, with the form's own message, while it is not valid.
     pub fn create_param(&mut self, session: SessionId) -> Result<ParamId, Refusal> {
-        let replica = attached(self, session)?;
+        let replica = editable(self, session)?;
         let Some(form) = replica.panels.params.new_param.clone() else {
             return Err(Refusal::new(
                 catchlight_editor_protocol::ErrorCode::BadRequest,
@@ -494,7 +508,7 @@ impl Workbench {
         param: ParamId,
         text: &str,
     ) -> Result<(), Refusal> {
-        let Some(info) = param_of(attached(self, session)?, &param) else {
+        let Some(info) = param_of(editable(self, session)?, &param) else {
             return Ok(());
         };
         let name = text.trim();
@@ -522,7 +536,7 @@ impl Workbench {
         bound: ParamBound,
         text: &str,
     ) -> Result<(), Refusal> {
-        let Some(info) = param_of(attached(self, session)?, &param) else {
+        let Some(info) = param_of(editable(self, session)?, &param) else {
             return Ok(());
         };
         let current = match bound {
@@ -547,7 +561,7 @@ impl Workbench {
 
     /// Deletes a param and every binding it drives, closing its settings.
     pub fn delete_param(&mut self, session: SessionId, param: ParamId) -> Result<(), Refusal> {
-        attached(self, session)?;
+        editable(self, session)?;
         self.send(Command::ParamDelete { session, param })?;
         if let Some(replica) = self.replica_mut(session) {
             replica.close_param_settings();
@@ -561,7 +575,7 @@ impl Workbench {
         session: SessionId,
         param: &ParamId,
     ) -> Result<(), Refusal> {
-        let driver = param_of(attached(self, session)?, param).and_then(|p| p.driven_by);
+        let driver = param_of(editable(self, session)?, param).and_then(|p| p.driven_by);
         match driver {
             Some(node) => self.select(session, Some(node)),
             None => Ok(()),

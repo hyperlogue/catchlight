@@ -9,7 +9,8 @@ use catchlight_editor_protocol::{
 };
 use catchlight_editor_view::TextureImage;
 
-use super::{Empty, attached, flatten, root_of, tree_of};
+use super::{Empty, editable, flatten, root_of, tree_of};
+use crate::modes::Mode;
 use crate::panels::properties::node_info;
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
@@ -29,6 +30,8 @@ pub struct ArtworkView {
     pub search: String,
     pub rows: Vec<ArtworkRow>,
     pub empty: Option<Empty>,
+    /// Mesh mode holds the panel: it shows but takes nothing.
+    pub inert: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +73,7 @@ impl Replica {
             search,
             rows: Vec::new(),
             empty: None,
+            inert: self.mode() == Mode::Mesh,
         };
         if textures.is_empty() {
             view.empty = Some(NO_TEXTURES);
@@ -254,7 +258,7 @@ impl Workbench {
         session: SessionId,
         texture: &TexId,
     ) -> Result<(), Refusal> {
-        let view = attached(self, session)?.artwork_panel();
+        let view = editable(self, session)?.artwork_panel();
         let selection = self.replica(session).and_then(|r| r.selection().cloned());
         let owner = view
             .rows

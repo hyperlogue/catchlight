@@ -18,9 +18,18 @@ use catchlight_editor_protocol::{
 use catchlight_editor_workbench::panels::params::{
     NewParamField, ParamBound, ParamsView, SWEEP_FRAME, SWEEP_RADIAN,
 };
-use catchlight_editor_workbench::{Clock, Workbench};
+use catchlight_editor_workbench::{Clock, Mode, Workbench};
 
 use common::{Bench, gated, root};
+
+/// A 4 × 4 opaque red PNG.
+const SOLID_PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x08, 0x06, 0x00, 0x00, 0x00, 0xa9, 0xf1, 0x9e,
+    0x7e, 0x00, 0x00, 0x00, 0x12, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+    0x1f, 0x19, 0x33, 0x90, 0x2e, 0x00, 0x00, 0x3c, 0x40, 0x1f, 0xe1, 0xe0, 0x81, 0x77, 0xb4, 0x00,
+    0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
 
 fn bench() -> (Bench, SessionId) {
     let (host, storage) = gated();
@@ -398,4 +407,44 @@ fn a_param_a_running_response_holds_is_never_swept() {
         !view(&bench.workbench, session).sweep.playing,
         "motion took it back"
     );
+}
+
+#[test]
+fn mesh_mode_holds_the_pose_and_only_arrange_sweeps() {
+    let (mut bench, session) = bench();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Arm.png");
+    std::fs::write(&file, SOLID_PNG).unwrap();
+    bench.workbench.import_artwork(session, vec![file]).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    let head = param(wb, session, "Head", -1.0, 1.0);
+    let replica = wb.replica_mut(session).unwrap();
+    replica.select_param(Some(head.clone()));
+    replica.toggle_sweep();
+    assert!(view(wb, session).sweep.playing);
+
+    wb.set_mode(session, Mode::Record).unwrap();
+    bench.clock.advance(SWEEP_FRAME);
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    assert!(!view(wb, session).sweep.playing, "leaving arrange stops it");
+    assert!(!view(wb, session).sweep.enabled);
+    wb.replica_mut(session).unwrap().toggle_sweep();
+    assert!(!view(wb, session).sweep.playing);
+
+    wb.set_mode(session, Mode::Arrange).unwrap();
+    wb.set_mode(session, Mode::Mesh).unwrap();
+    let shown = view(wb, session);
+    assert!(shown.inert);
+    assert_eq!(
+        shown.held,
+        Some("Pose held while editing topology. Apply or cancel your mesh to return.")
+    );
+    let replica = wb.replica_mut(session).unwrap();
+    assert!(!replica.slide_param(&head, 0.5));
+    assert!(!replica.commit_param_value(&head, "0.5"));
+    wb.replica_mut(session).unwrap().open_new_param();
+    wb.replica_mut(session).unwrap().set_new_param_name("Blink");
+    assert!(wb.create_param(session).is_err());
 }

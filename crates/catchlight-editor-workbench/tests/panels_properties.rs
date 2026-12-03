@@ -15,10 +15,10 @@ use std::path::PathBuf;
 use catchlight_editor_protocol::{
     BlendMode, Command, MaskMode, NodeId, NodeKindArg, ParamId, ResponseBody, SessionId,
 };
-use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::properties::{
     Control, FlagField, NodeProperties, NumberField, PropertiesView, ResponseNumber, SourceKey,
 };
+use catchlight_editor_workbench::{Generate, Mode, Workbench};
 
 use common::{Bench, gated, granted, root};
 
@@ -391,7 +391,7 @@ fn a_mask_mode_change_rewrites_every_mask_in_one_edit() {
 }
 
 #[test]
-fn slots_add_fill_clear_and_delete_and_the_emptied_warning() {
+fn slots_add_fill_clear_and_delete() {
     let (mut bench, session) = bench();
     let node = part(&mut bench, session, "Arm");
     let wb = &mut bench.workbench;
@@ -430,22 +430,60 @@ fn slots_add_fill_clear_and_delete_and_the_emptied_warning() {
     wb.clear_slot(session, node.clone(), first.slot.clone())
         .unwrap();
     assert_eq!(shown(wb, session).slots.unwrap().rows[0].vertex, None);
-    wb.delete_slot(session, node.clone(), first.slot).unwrap();
+    wb.delete_slot(session, node, first.slot).unwrap();
     let rows = shown(wb, session).slots.unwrap().rows;
     assert_eq!(rows.len(), 1);
 
-    let replica = wb.replica_mut(session).unwrap();
-    replica.slots_emptied(node, vec![rows[0].slot.clone()]);
-    let warning = shown(wb, session).emptied_warning.unwrap();
-    assert_eq!(
-        warning,
-        format!(
-            "Mesh applied. Reassign slots: {}. Open the Slots section below.",
-            rows[0].slot
-        )
-    );
-    wb.replica_mut(session).unwrap().clear_emptied_slots();
     assert!(shown(wb, session).emptied_warning.is_none());
+}
+
+#[test]
+fn a_mesh_apply_that_empties_slots_asks_for_them_until_another_mode() {
+    let (mut bench, session) = bench();
+    let node = part(&mut bench, session, "Arm");
+    let wb = &mut bench.workbench;
+    wb.add_slot(session, node.clone()).unwrap();
+    let slot = shown(wb, session).slots.unwrap().rows[0].slot.clone();
+    wb.fill_slot(session, node, slot.clone(), 8).unwrap();
+
+    wb.set_mode(session, Mode::Mesh).unwrap();
+    bench
+        .workbench
+        .generate_mesh(session, Generate::Grid { cols: 3, rows: 3 })
+        .unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    wb.apply_mesh(session).unwrap();
+    assert_eq!(wb.replica(session).unwrap().mode(), Mode::Arrange);
+    assert_eq!(
+        shown(wb, session).emptied_warning.unwrap(),
+        format!("Mesh applied. Reassign slots: {slot}. Open the Slots section below.")
+    );
+    assert_eq!(shown(wb, session).slots.unwrap().rows[0].vertex, None);
+
+    wb.set_mode(session, Mode::Mesh).unwrap();
+    wb.set_mode(session, Mode::Arrange).unwrap();
+    assert!(
+        shown(wb, session).emptied_warning.is_none(),
+        "entering mesh mode clears it"
+    );
+}
+
+#[test]
+fn mesh_mode_holds_the_properties() {
+    let (mut bench, session) = bench();
+    let node = part(&mut bench, session, "Arm");
+    let wb = &mut bench.workbench;
+    assert!(!shown(wb, session).inert);
+    wb.set_mode(session, Mode::Mesh).unwrap();
+    assert!(shown(wb, session).inert);
+    let before = wb.replica(session).unwrap().rev();
+    let refusal = wb
+        .commit_node_number(session, node.clone(), NumberField::Opacity, "0.5")
+        .unwrap_err();
+    assert!(refusal.message.contains("Apply or cancel your mesh"));
+    assert!(wb.add_slot(session, node).is_err());
+    assert_eq!(wb.replica(session).unwrap().rev(), before);
 }
 
 fn new_param(wb: &mut Workbench, session: SessionId, name: &str, default: f32) -> ParamId {

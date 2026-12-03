@@ -17,7 +17,7 @@ use catchlight_editor_protocol::{
 };
 use catchlight_editor_workbench::NoticeLevel;
 use catchlight_editor_workbench::panels::structure::{Disclosure, DropAt, Landing};
-use catchlight_editor_workbench::{Clock, Workbench};
+use catchlight_editor_workbench::{Clock, Mode, Workbench};
 
 use common::{Bench, add_group, gated, root};
 
@@ -525,4 +525,29 @@ fn a_thumbnail_decodes_once_on_a_job_and_redraws_when_it_lands() {
     );
     bench.workbench.pump();
     assert!(bench.workbench.jobs().is_empty());
+}
+
+#[test]
+fn mesh_mode_holds_the_tree_and_only_arrange_deletes_or_duplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut bench, session) = bench();
+    let file = write(dir.path(), "Arm.png", SOLID_PNG);
+    bench.workbench.import_artwork(session, vec![file]).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    let view = wb.replica(session).unwrap().structure_panel();
+    assert!(!view.inert && view.can_delete && view.can_duplicate);
+
+    wb.set_mode(session, Mode::Record).unwrap();
+    let view = wb.replica(session).unwrap().structure_panel();
+    assert!(!view.inert && !view.can_delete && !view.can_duplicate);
+    assert!(wb.delete_selected(session).is_err());
+
+    wb.set_mode(session, Mode::Mesh).unwrap();
+    let replica = wb.replica(session).unwrap();
+    assert!(replica.structure_panel().inert && replica.artwork_panel().inert);
+    let rev = replica.rev();
+    assert!(wb.add_node(session, NodeKindArg::Group).is_err());
+    assert!(wb.duplicate_selected(session).is_err());
+    assert_eq!(wb.replica(session).unwrap().rev(), rev);
 }

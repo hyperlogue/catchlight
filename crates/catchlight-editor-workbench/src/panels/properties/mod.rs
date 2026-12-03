@@ -23,9 +23,10 @@ pub use response::{
 pub use slots::{SLOTS_HINT, SlotRow, SlotsView};
 
 use crate::jobs::JobId;
+use crate::modes::Mode;
 use crate::notices::NoticeLevel;
 use crate::panels::structure::{
-    Empty, add_texture, artwork_encoding, attached, kind_label, refuse_non_artwork, textures_of,
+    Empty, add_texture, artwork_encoding, editable, kind_label, refuse_non_artwork, textures_of,
 };
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
@@ -44,9 +45,6 @@ pub struct State {
     /// The node `mask_source` was chosen on; another node starts afresh.
     node: Option<NodeId>,
     mask_source: Option<NodeId>,
-    /// The slots the last mesh apply emptied, until the next mesh edit
-    /// starts.
-    emptied: Option<(NodeId, Vec<SlotId>)>,
 }
 
 impl State {
@@ -81,6 +79,8 @@ pub struct NodeProperties {
     pub slots: Option<SlotsView>,
     /// Read only, closed by default: "Node ID", and "Parent" unless root.
     pub identity: Vec<(&'static str, String)>,
+    /// Mesh mode holds the panel: it shows but takes nothing.
+    pub inert: bool,
 }
 
 /// A run of inspector rows, with a heading when it has one.
@@ -180,6 +180,18 @@ fn blend_label(mode: BlendMode) -> String {
     let mut chars = words.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// The warning a mesh apply that emptied slots leaves, until another mode
+/// is entered.
+fn emptied_warning(slots: &[SlotId]) -> Option<String> {
+    (!slots.is_empty()).then(|| {
+        let names: Vec<&str> = slots.iter().map(SlotId::as_str).collect();
+        format!(
+            "Mesh applied. Reassign slots: {}. Open the Slots section below.",
+            names.join(", ")
+        )
     })
 }
 
@@ -477,15 +489,7 @@ impl Replica {
             name: info.name.clone(),
             kind: info.kind,
             kind_label: kind_label(info.kind),
-            emptied_warning: state.emptied.as_ref().and_then(|(_, slots)| {
-                (!slots.is_empty()).then(|| {
-                    let names: Vec<&str> = slots.iter().map(SlotId::as_str).collect();
-                    format!(
-                        "Mesh applied. Reassign slots: {}. Open the Slots section below.",
-                        names.join(", ")
-                    )
-                })
-            }),
+            emptied_warning: emptied_warning(self.emptied_slots()),
             inspector: inspector(&info, &textures),
             replace_artwork: part,
             masks: self.masks_view(&info, state.mask_source(&info.id)),
@@ -493,27 +497,14 @@ impl Replica {
             motion_response: self.response_view(&info),
             slots: part.then(|| self.slots_view(&info)),
             identity,
+            inert: self.mode() == Mode::Mesh,
         }))
-    }
-
-    /// A mesh apply emptied `slots` on `node`: the panel asks for them to be
-    /// assigned again until [`Self::clear_emptied_slots`].
-    pub fn slots_emptied(&mut self, node: NodeId, slots: Vec<SlotId>) {
-        self.panels.properties.emptied = Some((node, slots));
-        self.changed();
-    }
-
-    /// A new mesh edit starts, so the last apply's warning goes.
-    pub fn clear_emptied_slots(&mut self) {
-        if self.panels.properties.emptied.take().is_some() {
-            self.changed();
-        }
     }
 }
 
 impl Workbench {
     fn properties_node_info(&self, session: SessionId, node: &NodeId) -> Result<NodeInfo, Refusal> {
-        node_info(attached(self, session)?, node).ok_or_else(|| {
+        node_info(editable(self, session)?, node).ok_or_else(|| {
             Refusal::new(
                 catchlight_editor_protocol::ErrorCode::NoNode,
                 format!("the model has no node {node}"),
@@ -651,7 +642,7 @@ impl Workbench {
         node: NodeId,
         file: PathBuf,
     ) -> Result<JobId, Refusal> {
-        attached(self, session)?;
+        editable(self, session)?;
         refuse_non_artwork(self, session, std::slice::from_ref(&file))?;
         debug_assert!(artwork_encoding(&file).is_some());
         let label = format!(

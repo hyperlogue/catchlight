@@ -9,7 +9,7 @@ use catchlight_editor_protocol::{
 };
 use catchlight_editor_server::{Attachments, Editor};
 
-use super::attached;
+use super::editable;
 use crate::jobs::JobId;
 use crate::notices::NoticeLevel;
 use crate::workbench::{Refusal, Workbench};
@@ -154,7 +154,7 @@ impl Workbench {
         session: SessionId,
         files: Vec<PathBuf>,
     ) -> Result<JobId, Refusal> {
-        let replica = attached(self, session)?;
+        let replica = editable(self, session)?;
         let root = replica
             .model()
             .root()

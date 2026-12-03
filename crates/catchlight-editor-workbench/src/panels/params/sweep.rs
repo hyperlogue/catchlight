@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use catchlight_editor_protocol::ParamId;
 
 use super::param_of;
+use crate::modes::Mode;
 use crate::replica::Replica;
 
 /// How long the sweep takes to move one radian along its sine: a full
@@ -36,7 +37,7 @@ impl Replica {
         let Some(param) = self.selected_param().and_then(|id| param_of(self, id)) else {
             return;
         };
-        if self.param_held(&param) {
+        if self.param_held(&param) || self.mode() != Mode::Arrange {
             return;
         }
         let now = self.now();
@@ -63,15 +64,18 @@ impl Replica {
     }
 
     /// Poses the swept param if a step is due. The sweep stops when its
-    /// param is no longer selected, is gone, or a motion response takes it.
+    /// param is no longer selected, is gone, a motion response takes it, or
+    /// another mode than arrange holds the pose.
     pub(crate) fn advance_sweep(&mut self) {
         let Some(sweep) = &self.panels.params.sweep else {
             return;
         };
         let param = param_of(self, &sweep.param);
-        let keep = param
-            .as_ref()
-            .filter(|param| self.selected_param() == Some(&param.id) && !self.param_held(param));
+        let keep = param.as_ref().filter(|param| {
+            self.selected_param() == Some(&param.id)
+                && !self.param_held(param)
+                && self.mode() == Mode::Arrange
+        });
         let Some(param) = keep.cloned() else {
             self.stop_sweep();
             return;

@@ -15,6 +15,7 @@ use crate::notices::NoticeLevel;
 use crate::panels::params::keys::value_at_key;
 use crate::panels::params::params_of;
 use crate::panels::properties::{NumberRule, shown};
+use crate::panels::structure::editable;
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -238,6 +239,7 @@ impl Workbench {
         binding: &BindingKey,
         cell: [u32; 2],
     ) -> Result<(), Refusal> {
+        editable(self, session)?;
         let Some(replica) = self.replica_mut(session) else {
             return Ok(());
         };
@@ -301,6 +303,7 @@ impl Workbench {
         cell: [u32; 2],
         text: &str,
     ) -> Result<(), Refusal> {
+        editable(self, session)?;
         let Some(replica) = self.replica(session) else {
             return Ok(());
         };
@@ -357,6 +360,7 @@ impl Workbench {
     /// Authors the identity value in the selected cell: 1 for scale and
     /// opacity, no offset for a deform, 0 otherwise.
     pub fn reset_cell(&mut self, session: SessionId) -> Result<(), Refusal> {
+        editable(self, session)?;
         let Some((node, info, cell)) = self.selected_binding_cell(session) else {
             return Ok(());
         };
@@ -378,6 +382,7 @@ impl Workbench {
 
     /// Un-authors the selected cell, so the model derives it again.
     pub fn unset_cell(&mut self, session: SessionId) -> Result<(), Refusal> {
+        editable(self, session)?;
         let Some((node, info, cell)) = self.selected_binding_cell(session) else {
             return Ok(());
         };
@@ -404,6 +409,7 @@ impl Workbench {
         session: SessionId,
         binding: &BindingKey,
     ) -> Result<(), Refusal> {
+        editable(self, session)?;
         let Some(replica) = self.replica(session) else {
             return Ok(());
         };
