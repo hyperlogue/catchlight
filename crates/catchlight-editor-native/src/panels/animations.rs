@@ -8,11 +8,9 @@ use catchlight_ui::gpui::{
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
     Window, div, px,
 };
-use catchlight_ui::{Icon, IconButton, TOKENS, column, row, tooltip};
+use catchlight_ui::{Icon, IconButton, Label, TOKENS, alpha, column, row, tooltip};
 
-use super::official::{
-    alpha, empty_state, extension_warnings, hover_tint, id, small, unread, warning_mark,
-};
+use super::official::{empty_state, extension_warnings, id, unread, warning_mark};
 use crate::bench::Bench;
 
 pub struct View {
@@ -23,7 +21,6 @@ pub struct View {
     ///
     /// [`Workbench::changes`]: catchlight_editor_workbench::Workbench::changes
     seen: Option<((u64, Option<String>), AnimationsView)>,
-    warnings_open: Option<bool>,
     _observing: Subscription,
 }
 
@@ -41,7 +38,6 @@ impl View {
             bench,
             session,
             seen: None,
-            warnings_open: None,
         }
     }
 
@@ -68,7 +64,7 @@ impl View {
             if clip.playing { Icon::Stop } else { Icon::Play },
             clip.action.clone(),
         )
-        .compact(true)
+        .round(true)
         .selected(clip.playing)
         .on_click(cx.listener(move |this, _, _, cx| {
             let session = this.session;
@@ -81,11 +77,11 @@ impl View {
             Some(at) => row()
                 .flex_none()
                 .gap(px(8.0))
-                .child(small(at.text.clone(), t.accent))
-                .child(small(at.frame_text.clone(), t.text_dim)),
+                .child(Label::new(at.text.clone()).small(true).color(t.accent))
+                .child(Label::new(at.frame_text.clone()).small(true).color(t.text_dim)),
             None => row()
                 .flex_none()
-                .child(small(clip.length_text.clone(), t.text_secondary)),
+                .child(Label::new(clip.length_text.clone()).small(true).color(t.text_secondary)),
         };
         let mut frame = row()
             .id(id(format!("clip {}", clip.name)))
@@ -100,7 +96,7 @@ impl View {
         frame = if clip.playing {
             frame.bg(t.accent_soft)
         } else {
-            frame.hover(|style| style.bg(hover_tint()))
+            frame.hover(|style| style.bg(TOKENS.row_hover))
         };
         if !clip.warnings.is_empty() {
             frame = frame.border_color(alpha(t.warn, 0.35));
@@ -123,12 +119,13 @@ impl View {
             )
             .children(warning_mark(format!("clip {} warned", clip.name), &clip.warnings))
             .child(
-                small(clip.lanes.clone(), t.text_dim)
+                div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_ellipsis(),
+                    .text_ellipsis()
+                    .child(Label::new(clip.lanes.clone()).small(true).color(t.text_dim)),
             )
             .child(time)
             .into_any_element()
@@ -144,15 +141,7 @@ impl Render for View {
             AnimationsView::Unread(why) => return unread(&why).into_any_element(),
             AnimationsView::Read(data) => data,
         };
-        let warnings = extension_warnings(
-            "animations",
-            &data.warnings,
-            self.warnings_open,
-            cx.listener(|this, open: &bool, _, cx| {
-                this.warnings_open = Some(*open);
-                cx.notify();
-            }),
-        );
+        let warnings = extension_warnings("animations", &data.warnings);
         let clips: Vec<AnyElement> = data
             .clips
             .iter()
@@ -160,7 +149,7 @@ impl Render for View {
             .collect();
         column()
             .pb(px(10.0))
-            .children(warnings)
+            .child(warnings)
             .children(data.empty.as_ref().map(empty_state))
             .child(column().gap(px(1.0)).px(px(8.0)).children(clips))
             .into_any_element()

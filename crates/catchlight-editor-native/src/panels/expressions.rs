@@ -13,17 +13,14 @@ use catchlight_editor_workbench::{Replica, Workbench};
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px, relative,
+    Styled as _, Subscription, Window, div, px,
 };
 use catchlight_ui::{
-    Button, ButtonVariant, Icon, IconButton, Modal, NumberField, Select, Slider, TOKENS,
-    TextField, TextFieldState, column, row, tooltip,
+    Button, ButtonVariant, Chip, Field, Icon, IconButton, Label, Modal, NumberField, Select,
+    Slider, TOKENS, TextField, TextFieldState, alpha, auto_columns, column, row, tooltip,
 };
 
-use super::official::{
-    Columns, alpha, extension_warnings, hover_tint, id, small, small_hint, subheading, unread,
-    warning_mark,
-};
+use super::official::{extension_warnings, id, unread, warning_mark};
 use crate::bench::Bench;
 
 const CONTROL: &str = "control";
@@ -34,10 +31,8 @@ pub struct View {
     session: SessionId,
     /// The panel's data as of [`Workbench::changes`].
     seen: Option<(u64, ExpressionsView)>,
-    warnings_open: Option<bool>,
     /// The name being typed in the name step, for the group it names.
     naming: Option<(ExpressionGroup, TextFieldState)>,
-    columns: Columns,
     _observing: Subscription,
 }
 
@@ -53,9 +48,7 @@ impl View {
             bench,
             session,
             seen: None,
-            warnings_open: None,
             naming: None,
-            columns: Columns::default(),
         }
     }
 
@@ -129,7 +122,7 @@ impl View {
         frame = if member.live.is_some() {
             frame.bg(t.accent_soft)
         } else {
-            frame.hover(|style| style.bg(hover_tint()))
+            frame.hover(|style| style.bg(TOKENS.row_hover))
         };
         if !member.warnings.is_empty() {
             frame = frame.border_color(alpha(t.warn, 0.35));
@@ -143,13 +136,14 @@ impl View {
                     .flex_none()
                     .w(px(30.0))
                     .text_right()
-                    .child(small(member.weight_text.clone(), t.text_secondary)),
+                    .child(Label::new(member.weight_text.clone()).small(true).color(t.text_secondary)),
             )
             .child(
-                small(member.settings_text.clone(), t.text_dim)
+                div()
                     .flex_none()
                     .w(px(62.0))
-                    .whitespace_nowrap(),
+                    .whitespace_nowrap()
+                    .child(Label::new(member.settings_text.clone()).small(true).color(t.text_dim)),
             )
             .child(
                 IconButton::new(
@@ -200,7 +194,12 @@ impl View {
                         .pl(px(8.0))
                         .pr(px(4.0))
                         .child(member_name(&format!("lip sync {name}"), name))
-                        .child(small(*text, t.warn).flex_1().min_w_0())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Label::new(*text).small(true).color(t.warn)),
+                        )
                         .child(
                             Button::new(id(format!("lip sync {name} add")), ADD_MISSING).on_click(
                                 cx.listener(move |this, _, _, cx| {
@@ -230,18 +229,12 @@ impl View {
                     .gap(px(5.0))
                     .min_h(px(24.0))
                     .px(px(4.0))
+                    .child(Label::heading(LIP_SYNC_HEADING).uppercase(false).color(t.accent))
                     .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.accent)
-                            .child(LIP_SYNC_HEADING),
-                    )
-                    .child(
-                        div()
-                            .id("lip-sync-help")
-                            .tooltip(tooltip(data.lip_sync_help))
-                            .child(Icon::Help.sized(px(13.0)).text_color(t.text_dim)),
+                        Icon::Help
+                            .with_tooltip("lip-sync-help", data.lip_sync_help)
+                            .size(px(13.0))
+                            .color(t.text_dim),
                     ),
             )
             .children(entries)
@@ -275,17 +268,26 @@ impl View {
                 let picked = name.clone();
                 let field = field.clone();
                 let chosen = typed.trim() == name.as_str();
-                name_choice(name, chosen).on_click(move |_, window, cx| {
-                    field.set_value(picked.clone(), window, cx);
-                })
+                Chip::new(id(format!("name choice {name}")), name.clone())
+                    .outlined(true)
+                    .selected(chosen)
+                    .on_click(move |_, window, cx| {
+                        field.set_value(picked.clone(), window, cx);
+                    })
             });
-            body = body
-                .child(field_label(STANDARD_NAMES))
-                .child(row().flex_wrap().gap(px(4.0)).mb(px(12.0)).children(chips));
+            body = body.child(
+                div().mb(px(12.0)).child(
+                    Field::new(
+                        STANDARD_NAMES,
+                        row().flex_wrap().gap(px(4.0)).children(chips),
+                    )
+                    .stacked(true),
+                ),
+            );
         }
-        body = body
-            .child(field_label(NAME_LABEL))
-            .child(
+        body = body.child(
+            Field::new(
+                NAME_LABEL,
                 div()
                     .id("expression-name")
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -295,7 +297,9 @@ impl View {
                     }))
                     .child(TextField::new(&field).invalid(problem)),
             )
-            .child(small_hint(naming.hint).text_size(px(12.0)));
+            .hint(naming.hint)
+            .stacked(true),
+        );
         Modal::new("expression-naming", naming.title.clone())
             .on_close(cx.listener(|this, _, _, cx| {
                 this.on_replica(cx, Replica::cancel_naming);
@@ -323,12 +327,16 @@ impl View {
         };
         let mut kinds = Select::new(id(format!("setting {key} kind")))
             .selected(Some(kind.into()));
-        if draft.control_enabled {
-            kinds = kinds.option(CONTROL, SettingKind::Control.label());
-        }
-        if draft.param_enabled {
-            kinds = kinds.option(PARAM, SettingKind::Param.label());
-        }
+        kinds = if draft.control_enabled {
+            kinds.option(CONTROL, SettingKind::Control.label())
+        } else {
+            kinds.disabled_option(CONTROL, SettingKind::Control.label())
+        };
+        kinds = if draft.param_enabled {
+            kinds.option(PARAM, SettingKind::Param.label())
+        } else {
+            kinds.disabled_option(PARAM, SettingKind::Param.label())
+        };
         let kinds = kinds.on_change(cx.listener(move |this, value: &SharedString, _, cx| {
             let kind = if value.as_ref() == CONTROL {
                 SettingKind::Control
@@ -427,7 +435,7 @@ impl View {
             .child(
                 column()
                     .gap(px(6.0))
-                    .child(small_hint(draft.hint).text_size(px(12.0)).mb(px(6.0)))
+                    .child(div().mb(px(6.0)).child(Label::hint(draft.hint)))
                     .children(rows)
                     .child(
                         div().mt(px(2.0)).child(
@@ -446,7 +454,7 @@ impl View {
                         draft
                             .empty_hint
                             .clone()
-                            .map(|hint| small_hint(hint).text_size(px(12.0))),
+                            .map(Label::hint),
                     ),
             )
             .footer(
@@ -484,49 +492,13 @@ fn member_name(key: &str, name: &str) -> impl IntoElement {
         .child(name.to_owned())
 }
 
-/// A field's label above it, as the web's `data-catchlight-form-label`.
-/// Composed here: the library has no field label.
-fn field_label(text: &'static str) -> Div {
-    div()
-        .text_size(px(12.0))
-        .text_color(TOKENS.text_secondary)
-        .child(text)
-}
-
-/// A standard name offered in the name step, as the web's name choices.
-/// Composed here: the library has no outlined pill choice.
-fn name_choice(name: &str, chosen: bool) -> catchlight_ui::gpui::Stateful<Div> {
-    let t = &TOKENS;
-    let pill = div()
-        .id(id(format!("name choice {name}")))
-        .h(px(24.0))
-        .px(px(9.0))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .border_1()
-        .cursor_pointer()
-        .text_size(px(12.0))
-        .line_height(relative(1.0))
-        .child(name.to_owned());
-    if chosen {
-        pill.border_color(t.accent)
-            .bg(t.accent_soft)
-            .text_color(t.text)
-    } else {
-        pill.border_color(t.border_strong)
-            .text_color(t.text_secondary)
-            .hover(|style| style.bg(TOKENS.surface_raised))
-    }
-}
-
 /// A group's header: its heading, then its buttons at the right.
 fn group_header(title: &'static str, buttons: impl IntoIterator<Item = Button>) -> Div {
     row()
         .gap(px(6.0))
         .min_h(px(30.0))
-        .child(subheading(title).flex_1())
-        .children(buttons)
+        .child(div().flex_1().child(Label::heading(title).uppercase(false)))
+        .children(buttons.into_iter().map(|button| button.compact(true)))
 }
 
 impl Render for View {
@@ -538,15 +510,7 @@ impl Render for View {
             ExpressionsView::Unread(why) => return unread(&why).into_any_element(),
             ExpressionsView::Read(data) => data,
         };
-        let warnings = extension_warnings(
-            "expressions",
-            &data.warnings,
-            self.warnings_open,
-            cx.listener(|this, open: &bool, _, cx| {
-                this.warnings_open = Some(*open);
-                cx.notify();
-            }),
-        );
+        let warnings = extension_warnings("expressions", &data.warnings);
 
         let expressions = column()
             .min_w_0()
@@ -563,7 +527,7 @@ impl Render for View {
             .children(data.expressions.iter().map(|m| self.member(m, cx)))
             .children(
                 data.expressions_hint
-                    .map(|hint| small_hint(hint).mt(px(4.0)).mb(px(8.0)).mx(px(2.0))),
+                    .map(|hint| div().mt(px(4.0)).mb(px(8.0)).mx(px(2.0)).child(Label::hint(hint).small(true))),
             );
 
         let visemes = column()
@@ -591,25 +555,20 @@ impl Render for View {
             .children(
                 data.report
                     .clone()
-                    .map(|report| small_hint(report).mb(px(6.0)).mx(px(2.0))),
+                    .map(|report| div().mb(px(6.0)).mx(px(2.0)).child(Label::hint(report).small(true))),
             )
             .child(self.lip_sync(&data, cx))
             .children(data.visemes.iter().map(|m| self.member(m, cx)))
             .children(
                 data.visemes_hint
-                    .map(|hint| small_hint(hint).mt(px(4.0)).mb(px(8.0)).mx(px(2.0))),
+                    .map(|hint| div().mt(px(4.0)).mb(px(8.0)).mx(px(2.0)).child(Label::hint(hint).small(true))),
             );
 
-        let groups = self
-            .columns
-            .grid(
-                cx.entity().downgrade(),
-                px(300.0),
-                px(18.0),
-                [expressions.into_any_element(), visemes.into_any_element()],
-            )
-            .gap_x(px(18.0))
-            .gap_y(px(4.0));
+        let groups = auto_columns("expression-groups", px(300.0))
+            .gap(px(18.0))
+            .row_gap(px(4.0))
+            .child(expressions)
+            .child(visemes);
 
         let naming = match &data.naming {
             Some(naming) => Some(self.naming_modal(naming, window, cx)),
@@ -622,7 +581,7 @@ impl Render for View {
 
         column()
             .pb(px(10.0))
-            .children(warnings)
+            .child(warnings)
             .child(div().px(px(10.0)).child(groups))
             .children(naming)
             .children(draft)

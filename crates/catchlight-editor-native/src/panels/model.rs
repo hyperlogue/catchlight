@@ -13,14 +13,15 @@ use catchlight_editor_workbench::panels::model::{
 use catchlight_editor_workbench::{Replica, Workbench};
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use catchlight_ui::{
-    Button, ButtonVariant, Card, Disclosure, Icon, IconButton, Label, Modal, NumberField, Select,
-    TOKENS, TextArea, TextAreaState, TextField, TextFieldState, column, row,
+    Button, ButtonVariant, Card, Disclosure, Field, Icon, IconButton, Label, Modal, NumberField,
+    Select, TOKENS, TextArea, TextAreaState, TextField, TextFieldState, WarningBox, alpha, column,
+    row,
 };
 
-use super::official::{alpha, empty_state, id, small, warning_box};
+use super::official::{empty_state, id};
 use crate::bench::Bench;
 
 /// The value `Select` gives "Not paired".
@@ -106,9 +107,9 @@ impl View {
 
     fn weld(&self, weld: &WeldRow, cx: &mut Context<Self>) -> AnyElement {
         let key = format!("weld {} {}", weld.a, weld.b);
-        let pairs: Vec<Div> = weld.pairs.iter().map(|pair| {
+        let pairs: Vec<Field> = weld.pairs.iter().map(|pair| {
             let (a, b, slot) = (weld.a.clone(), weld.b.clone(), pair.a.clone());
-            field(
+            Field::new(
                 pair.label.clone(),
                 NumberField::new(
                     id(format!("{key} {} weight", pair.a)),
@@ -219,7 +220,7 @@ impl View {
                         replica.connect_pair(slot, to).ok();
                     });
                 }));
-            field(choice.slot.to_string(), select)
+            Field::new(choice.slot.to_string(), select)
         });
         Modal::new("connect-parts", CONNECT_TITLE)
             .on_close(cx.listener(|this, _, _, cx| {
@@ -228,10 +229,14 @@ impl View {
             .child(
                 column()
                     .child(div().mb(px(8.0)).child(Label::hint(connect.hint)))
-                    .child(field(FIRST_PART, first))
-                    .child(field(SECOND_PART, second))
+                    .child(Field::new(FIRST_PART, first))
+                    .child(Field::new(SECOND_PART, second))
                     .children(pairs)
-                    .children(connect.warning.map(|w| warning_box(w).mt(px(8.0)))),
+                    .children(
+                        connect
+                            .warning
+                            .map(|w| div().mt(px(8.0)).child(WarningBox::new(w))),
+                    ),
             )
             .footer(
                 Button::new("connect-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
@@ -297,7 +302,7 @@ impl View {
                             .text_color(t.text)
                             .child(ext.key.clone()),
                     )
-                    .child(small(ext.description.clone(), t.text_dim)),
+                    .child(Label::new(ext.description.clone()).small(true).color(t.text_dim)),
             )
             .children(open)
             .children(delete)
@@ -319,8 +324,10 @@ impl View {
         let t = &TOKENS;
         let mut body = column()
             .gap(px(6.0))
-            .child(label(KEY_LABEL))
-            .child(TextField::new(&self.key).disabled(!editor.key_editable));
+            .child(
+                Field::new(KEY_LABEL, TextField::new(&self.key).disabled(!editor.key_editable))
+                    .stacked(true),
+            );
         if let Some(maintained) = &editor.maintained {
             let refs: Vec<AnyElement> = if maintained.refs.is_empty() {
                 vec![Label::hint(NO_REFERENCES).into_any_element()]
@@ -343,9 +350,24 @@ impl View {
                 );
         }
         body = body
-            .child(label(editor.value_label).mt(px(6.0)))
-            .child(TextArea::new(&self.value).disabled(editor.read_only))
-            .children(editor.problem.clone().map(|p| warning_box(p).mt(px(6.0))));
+            .child(
+                div().mt(px(6.0)).child(
+                    Field::new(
+                        editor.value_label,
+                        TextArea::new(&self.value)
+                            .mono(true)
+                            .rows(10, 10)
+                            .read_only(editor.read_only),
+                    )
+                    .stacked(true),
+                ),
+            )
+            .children(
+                editor
+                    .problem
+                    .clone()
+                    .map(|p| div().mt(px(6.0)).child(WarningBox::new(p))),
+            );
         let mut modal = Modal::new("extension-editor", EXTENSION_TITLE)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.on_replica(cx, Replica::close_extension);
@@ -376,32 +398,6 @@ impl View {
     }
 }
 
-/// A labelled field: the label at the web's 70 px, the control after it.
-/// Composed here: the library has no labelled field row.
-fn field(text: impl Into<SharedString>, control: impl IntoElement) -> Div {
-    row()
-        .gap(px(8.0))
-        .min_h(TOKENS.control_height)
-        .my(px(2.0))
-        .child(
-            div()
-                .flex_none()
-                .w(px(70.0))
-                .text_size(px(12.0))
-                .text_color(TOKENS.text_secondary)
-                .child(text.into()),
-        )
-        .child(div().flex_1().min_w_0().child(control))
-}
-
-/// A form label above its field.
-fn label(text: &'static str) -> Div {
-    div()
-        .text_size(px(12.0))
-        .text_color(TOKENS.text_secondary)
-        .child(text)
-}
-
 fn health(health: &Health) -> Div {
     let t = &TOKENS;
     let stat = |count: usize, what: &'static str| {
@@ -414,7 +410,7 @@ fn health(health: &Health) -> Div {
                         .text_color(t.accent)
                         .child(count.to_string()),
                 )
-                .child(small(what, t.text_dim)),
+                .child(Label::new(what).small(true).color(t.text_dim)),
         )
     };
     let stats = row()
@@ -446,23 +442,18 @@ fn health(health: &Health) -> Div {
                             .text_color(t.text)
                             .child(catchlight_editor_workbench::panels::model::HEALTH_PASSED),
                     )
-                    .child(small(
-                        catchlight_editor_workbench::panels::model::HEALTH_PASSED_TEXT,
-                        t.text_secondary,
-                    )),
+                    .child(
+                        Label::new(catchlight_editor_workbench::panels::model::HEALTH_PASSED_TEXT)
+                            .small(true)
+                            .color(t.text_secondary),
+                    ),
             ),
         Some(summary) => column()
             .gap(px(8.0))
             .mx(px(16.0))
             .mb(px(16.0))
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .line_height(relative(1.55))
-                    .text_color(t.text_dim)
-                    .child(summary.clone()),
-            )
-            .children(health.warnings.iter().map(|w| warning_box(w.clone()))),
+            .child(Label::hint(summary.clone()))
+            .children(health.warnings.iter().map(|w| WarningBox::new(w.clone()))),
     };
     column().child(stats).child(checked)
 }

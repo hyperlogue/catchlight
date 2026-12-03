@@ -18,14 +18,11 @@ use catchlight_ui::gpui::{
     Subscription, Window, div, px,
 };
 use catchlight_ui::{
-    Button, Checkbox, Icon, IconButton, Label, NumberField, Select, Slider, TOKENS, TextField,
-    TextFieldState, column, number_group, row, tooltip,
+    Button, Checkbox, Chip, Icon, IconButton, Label, NumberField, Select, Slider, TOKENS,
+    TextField, TextFieldState, alpha, auto_columns, column, number_group, row, tooltip,
 };
 
-use super::official::{
-    Columns, alpha, empty_state, extension_warnings, hover_tint, id, small, small_hint,
-    subheading, unread, warning_mark,
-};
+use super::official::{empty_state, extension_warnings, id, unread, warning_mark};
 use crate::bench::Bench;
 
 /// The value `Select` gives the "Unmapped" choice.
@@ -36,7 +33,6 @@ pub struct View {
     session: SessionId,
     /// The panel's data as of [`Workbench::changes`].
     seen: Option<(u64, ControlsView)>,
-    warnings_open: Option<bool>,
     zone_key: TextFieldState,
     landmark_key: TextFieldState,
     /// Why the last key typed was not added, while the field still holds it.
@@ -44,7 +40,6 @@ pub struct View {
     landmark_problem: Option<(AddKeyProblem, SharedString)>,
     /// The vertex index typed beside each landmark.
     vertices: HashMap<String, TextFieldState>,
-    columns: Columns,
     _observing: Subscription,
 }
 
@@ -60,13 +55,11 @@ impl View {
             bench,
             session,
             seen: None,
-            warnings_open: None,
             zone_key: TextFieldState::new(ZONE_KEY_EXAMPLE, window, cx),
             landmark_key: TextFieldState::new(LANDMARK_KEY_EXAMPLE, window, cx),
             zone_problem: None,
             landmark_problem: None,
             vertices: HashMap::new(),
-            columns: Columns::default(),
         }
     }
 
@@ -136,6 +129,7 @@ impl View {
                     .map_or(UNMAPPED_VALUE, |m| m.param.as_str())
                     .to_owned(),
             )))
+            .compact(true)
             .option(UNMAPPED_VALUE, UNMAPPED);
         if let Some(mapping) = card.mapping.as_ref().filter(|m| m.removed) {
             select = select.option(mapping.param.as_str().to_owned(), mapping.label.clone());
@@ -197,7 +191,7 @@ impl View {
                     .flex_none()
                     .w(px(34.0))
                     .text_right()
-                    .child(small(card.live_text.clone(), t.text_secondary)),
+                    .child(Label::new(card.live_text.clone()).small(true).color(t.text_secondary)),
             )
             .child(
                 IconButton::new(
@@ -249,7 +243,7 @@ impl View {
         frame = if card.live.is_some() {
             frame.bg(t.accent_soft)
         } else {
-            frame.hover(|style| style.bg(hover_tint()))
+            frame.hover(|style| style.bg(TOKENS.row_hover))
         };
         if !card.warnings.is_empty() {
             frame = frame.border_color(alpha(t.warn, 0.35));
@@ -257,28 +251,12 @@ impl View {
         frame.child(body).into_any_element()
     }
 
-    /// A node named on a row, which selects it. Composed here: the web's
-    /// node chip is a pill button, which `ToggleChip` is not.
+    /// A node named on a row, which selects it.
     fn chip(&self, key: &str, chip: &NodeChip, cx: &mut Context<Self>) -> AnyElement {
-        let t = &TOKENS;
         let node = chip.node.clone();
-        let mut pill = div()
-            .id(id(format!("{key} chip")))
-            .flex_none()
-            .max_w(px(160.0))
-            .h(px(22.0))
-            .px(px(8.0))
-            .flex()
-            .items_center()
-            .rounded(px(11.0))
-            .border_1()
-            .cursor_pointer()
-            .text_size(px(11.0))
-            .text_color(t.text)
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .tooltip(tooltip(chip.node.to_string()))
+        Chip::new(id(format!("{key} chip")), chip.name.clone())
+            .selected(chip.selected)
+            .tooltip(chip.node.to_string())
             .on_click(cx.listener(move |this, _, _, cx| {
                 let session = this.session;
                 let node = node.clone();
@@ -286,15 +264,7 @@ impl View {
                     workbench.select(session, Some(node)).ok();
                 });
             }))
-            .child(chip.name.clone());
-        pill = if chip.selected {
-            pill.bg(t.accent_soft).border_color(t.accent)
-        } else {
-            pill.bg(t.surface)
-                .border_color(alpha(t.surface, 0.0))
-                .hover(|style| style.bg(TOKENS.surface_raised))
-        };
-        pill.into_any_element()
+            .into_any_element()
     }
 
     fn zone(&self, zone: &ZoneRow, cx: &mut Context<Self>) -> AnyElement {
@@ -306,7 +276,9 @@ impl View {
                 .collect()
         } else {
             vec![
-                small(zone.unmarked_text, TOKENS.text_dim)
+                Label::new(zone.unmarked_text)
+                    .small(true)
+                    .color(TOKENS.text_dim)
                     .into_any_element(),
             ]
         };
@@ -327,6 +299,7 @@ impl View {
         )
         .child(
             Button::new(id(format!("zone {key} use")), USE_SELECTION)
+                .compact(true)
                 .disabled(!zone.can_use_selection)
                 .tooltip(zone.use_selection_hint.clone())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -339,6 +312,7 @@ impl View {
         )
         .child(
             Button::new(id(format!("zone {key} add")), ADD_TO_ZONE)
+                .compact(true)
                 .disabled(!zone.can_add)
                 .tooltip(zone.add_hint.clone())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -392,9 +366,9 @@ impl View {
                     div()
                         .id(id(format!("landmark {key} vertex")))
                         .tooltip(tooltip(slot.clone()))
-                        .child(small(landmark.pin.text(), TOKENS.text_dim)),
+                        .child(Label::new(landmark.pin.text()).small(true).color(TOKENS.text_dim)),
                 ),
-            _ => pin.child(small(landmark.pin.text(), TOKENS.text_dim)),
+            _ => pin.child(Label::new(landmark.pin.text()).small(true).color(TOKENS.text_dim)),
         };
         let (set, cleared) = (key.clone(), key.clone());
         let on_set = cx.listener(move |this, _, _, cx| {
@@ -416,10 +390,11 @@ impl View {
             div()
                 .flex_none()
                 .w(px(64.0))
-                .child(TextField::new(&field).disabled(part.is_none())),
+                .child(TextField::new(&field).compact(true).disabled(part.is_none())),
         )
         .child(
             Button::new(id(format!("landmark {key} set")), SET_LANDMARK)
+                .compact(true)
                 .disabled(vertex.is_none())
                 .tooltip(hint)
                 .on_click(on_set),
@@ -470,14 +445,23 @@ impl View {
                             this.add_key(kind, window, cx);
                         }
                     }))
-                    .child(TextField::new(field).invalid(problem)),
+                    .child(TextField::new(field).compact(true).invalid(problem)),
             )
             .child(
-                Button::new(id(format!("{what} add key")), kind.add_label()).on_click(
+                Button::new(id(format!("{what} add key")), kind.add_label()).compact(true).on_click(
                     cx.listener(move |this, _, window, cx| this.add_key(kind, window, cx)),
                 ),
             )
     }
+}
+
+/// A section's hint under its heading.
+fn hint(text: &'static str) -> Div {
+    div()
+        .mt(px(4.0))
+        .mb(px(6.0))
+        .mx(px(2.0))
+        .child(Label::hint(text).small(true))
 }
 
 /// A zone's or landmark's row: its name, then what the caller adds.
@@ -500,7 +484,7 @@ fn mark_row(key: &str, label: &str, marked: bool, standard: bool) -> catchlight_
         .pl(px(8.0))
         .pr(px(4.0))
         .rounded(t.radius)
-        .hover(|style| style.bg(hover_tint()))
+        .hover(|style| style.bg(TOKENS.row_hover))
         .child(name)
 }
 
@@ -529,37 +513,29 @@ impl Render for View {
                         this.on_replica(cx, |replica| replica.set_controls_mapped_only(on));
                     })),
             )
-            .child(small(data.count.clone(), t.text_dim));
+            .child(Label::new(data.count.clone()).small(true).color(t.text_dim));
 
-        let warnings = extension_warnings(
-            "controls",
-            &data.warnings,
-            self.warnings_open,
-            cx.listener(|this, open: &bool, _, cx| {
-                this.warnings_open = Some(*open);
-                cx.notify();
-            }),
-        );
+        let warnings = extension_warnings("controls", &data.warnings);
 
         let mut cells: Vec<AnyElement> = Vec::new();
         for (index, group) in data.groups.iter().enumerate() {
             cells.push(
-                subheading(group.title)
+                div()
                     .col_span_full()
                     .mt(px(if index == 0 { 0.0 } else { 8.0 }))
                     .mb(px(2.0))
                     .mx(px(2.0))
+                    .child(Label::heading(group.title).uppercase(false))
                     .into_any_element(),
             );
             for card in &group.cards {
                 cells.push(self.card(card, &data, cx));
             }
         }
-        let grid = self
-            .columns
-            .grid(cx.entity().downgrade(), px(250.0), px(10.0), cells)
-            .gap_x(px(10.0))
-            .gap_y(px(2.0));
+        let grid = auto_columns("control-cards", px(250.0))
+            .gap(px(10.0))
+            .row_gap(px(2.0))
+            .children(cells);
 
         let zones: Vec<AnyElement> = data.zones.iter().map(|z| self.zone(z, cx)).collect();
         let part = data.landmark_part.clone();
@@ -574,15 +550,15 @@ impl Render for View {
         column()
             .pb(px(10.0))
             .child(tools)
-            .children(warnings)
+            .child(warnings)
             .child(div().px(px(8.0)).child(grid))
             .children(data.empty.as_ref().map(empty_state))
             .child(
                 column()
                     .mt(px(10.0))
                     .px(px(10.0))
-                    .child(subheading(ZONES_HEADING))
-                    .child(small_hint(ZONES_HINT).mt(px(4.0)).mb(px(6.0)).mx(px(2.0)))
+                    .child(Label::heading(ZONES_HEADING).uppercase(false))
+                    .child(hint(ZONES_HINT))
                     .children(zones)
                     .child(self.add_key_row(MarkKind::Zone, cx)),
             )
@@ -590,13 +566,8 @@ impl Render for View {
                 column()
                     .mt(px(10.0))
                     .px(px(10.0))
-                    .child(subheading(LANDMARKS_HEADING))
-                    .child(
-                        small_hint(LANDMARKS_HINT)
-                            .mt(px(4.0))
-                            .mb(px(6.0))
-                            .mx(px(2.0)),
-                    )
+                    .child(Label::heading(LANDMARKS_HEADING).uppercase(false))
+                    .child(hint(LANDMARKS_HINT))
                     .children(landmarks)
                     .child(self.add_key_row(MarkKind::Landmark, cx)),
             )
