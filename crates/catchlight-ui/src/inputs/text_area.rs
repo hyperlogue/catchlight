@@ -60,6 +60,20 @@ impl TextAreaState {
         input.update(cx, |input, cx| input.set_value(value, window, cx));
     }
 
+    /// Replaces what shows while it is empty.
+    pub fn set_placeholder(
+        &self,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let placeholder = placeholder.into();
+        let input = self.0.read(cx).input.clone();
+        input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+        });
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         let input = self.0.read(cx).input.clone();
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -80,7 +94,9 @@ impl Area {
             && let Some(handler) = self.on_submit.clone()
         {
             let value = self.input.read(cx).value();
-            handler(&value, window, cx);
+            // Once this area is no longer being updated, so the handler may
+            // read or set the state that called it.
+            window.defer(cx, move |window, cx| handler(&value, window, cx));
         }
         cx.notify();
     }

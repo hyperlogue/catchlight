@@ -127,6 +127,20 @@ impl TextFieldState {
         });
     }
 
+    /// Replaces what shows while it is empty.
+    pub fn set_placeholder(
+        &self,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let placeholder = placeholder.into();
+        let input = self.input(cx);
+        input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+        });
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         let input = self.0.read(cx).input.clone();
         input.update(cx, |state, cx| state.focus(window, cx));

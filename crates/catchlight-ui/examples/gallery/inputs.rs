@@ -173,8 +173,17 @@ impl Gallery {
                 ),
             )
             .child(TextArea::new(&s.comment).on_submit(cx.listener(
-                |this, value: &SharedString, _, cx| {
-                    this.heard(format!("comment submitted: {} characters", value.len()), cx);
+                |this, value: &SharedString, window, cx| {
+                    // The handler may read and set the area that called it.
+                    let read = this.inputs.comment.value(cx).len();
+                    this.inputs.comment.set_value("", window, cx);
+                    this.inputs
+                        .comment
+                        .set_placeholder("Add another comment…", window, cx);
+                    this.heard(
+                        format!("comment submitted: {} characters, read {read}", value.len()),
+                        cx,
+                    );
                 },
             )));
 
