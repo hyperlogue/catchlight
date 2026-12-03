@@ -47,6 +47,11 @@ pub struct Session {
     pub(crate) versions: versions::Versions,
     /// Set on a read-only session showing a saved version.
     pub(crate) viewing: Option<VersionViewing>,
+    /// Held by a save, model or version, from before it reads the model
+    /// until its outcome is recorded, while its bytes are written with this
+    /// session unlocked. Saves of one session queue here; edits never take
+    /// it. Take it before the session's lock, never while holding it.
+    pub(crate) saving: Arc<Mutex<()>>,
 }
 
 impl Session {
@@ -68,6 +73,7 @@ impl Session {
             review_keeping: review::ReviewKeeping::default(),
             versions: versions::Versions::default(),
             viewing: None,
+            saving: Arc::default(),
         }
     }
 
@@ -299,6 +305,11 @@ impl Editor {
                 Err(EditorError::SessionPoisoned(id))
             }
         }
+    }
+
+    /// The session's save queue; see [`Session::saving`].
+    pub(crate) fn save_queue(&self, id: SessionId) -> Result<Arc<Mutex<()>>, EditorError> {
+        self.with_session(id, |s| Ok(s.saving.clone()))
     }
 
     pub(crate) fn with_session<R>(

@@ -17,6 +17,7 @@ use catchlight_editor_protocol::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::editor::lock;
 use crate::kept_store::KeptStore;
 use crate::lifecycle::sha256;
 use crate::session::Captured;
@@ -216,6 +217,53 @@ fn check_record(record: &Record) -> Result<(), String> {
     Ok(())
 }
 
+/// A version prepared under the session lock, kept only once its
+/// [`Unwritten`] has been written.
+pub struct NewVersion {
+    record: Record,
+    /// Chunks none of the session's versions holds yet.
+    fresh: HashMap<String, Arc<[u8]>>,
+}
+
+pub enum Prepared {
+    New(NewVersion),
+    /// A keyed save repeated.
+    Repeat(VersionInfo),
+}
+
+/// Files a store lacks under one model key, in the order they must land.
+pub struct Unwritten {
+    key: String,
+    chunks: Vec<(String, Arc<[u8]>)>,
+    /// Names and documents, oldest first.
+    records: Vec<(String, Vec<u8>)>,
+}
+
+/// Each chunk before any record, so a record is written after every chunk it
+/// names.
+fn write(store: &dyn KeptStore, unwritten: &Unwritten) -> io::Result<()> {
+    let key = unwritten.key.as_str();
+    for (hash, bytes) in &unwritten.chunks {
+        store.write(key, &chunk_name(hash), bytes)?;
+    }
+    for (name, document) in &unwritten.records {
+        // Two sessions on one model must not both number a version n.
+        if let Some(there) = store.read(key, name)?
+            && there != *document
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} was saved meanwhile by another session on this model; reopen it",
+                    store.place(key, name)
+                ),
+            ));
+        }
+        store.write(key, name, document)?;
+    }
+    Ok(())
+}
+
 impl Versions {
     /// The versions `key` was left with. Versions that cannot be read never
     /// block opening their model.
@@ -298,22 +346,16 @@ impl Versions {
             .ok_or(EditorError::NoVersion(version))
     }
 
-    /// The version saved, and whether this saved it rather than repeat a
-    /// keyed save. A store that refuses leaves the versions as they were.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the inputs are independent, with no type that groups them"
-    )]
-    pub(crate) fn save(
-        &mut self,
-        store: &dyn KeptStore,
-        key: Option<&str>,
+    /// A version of `bytes`, not yet among these, or the one a keyed save
+    /// already made.
+    pub(crate) fn prepare(
+        &self,
         limits: VersionLimits,
         draft: Draft,
         bytes: &[u8],
         rev: u64,
         time: u64,
-    ) -> Result<(VersionInfo, bool), EditorError> {
+    ) -> Result<Prepared, EditorError> {
         let label = line("label", draft.label, MAX_LABEL_BYTES)?;
         let summary = line("summary", draft.summary, MAX_SUMMARY_BYTES)?;
         let author = crate::review::author_of(draft.author)?;
@@ -333,7 +375,7 @@ impl Versions {
             });
             if let Some(found) = found {
                 if found.keyed.as_ref().is_some_and(|k| k.digest == digest) {
-                    return Ok((found.info.clone(), false));
+                    return Ok(Prepared::Repeat(found.info.clone()));
                 }
                 return Err(EditorError::KeyConflict(retry.clone()));
             }
@@ -348,11 +390,11 @@ impl Versions {
         }
         let pieces = chunking::split(bytes);
         let mut chunks = Vec::with_capacity(pieces.len());
-        let mut fresh: HashMap<String, &[u8]> = HashMap::new();
+        let mut fresh: HashMap<String, Arc<[u8]>> = HashMap::new();
         for piece in &pieces {
             let hash = sha256(piece);
-            if !self.sizes.contains_key(&hash) {
-                fresh.insert(hash.clone(), piece);
+            if !self.sizes.contains_key(&hash) && !fresh.contains_key(&hash) {
+                fresh.insert(hash.clone(), Arc::from(*piece));
             }
             chunks.push((hash, piece.len() as u32));
         }
@@ -365,9 +407,8 @@ impl Versions {
                 requested: total,
             });
         }
-        let version = count;
         let info = VersionInfo {
-            version,
+            version: count,
             label,
             summary,
             author,
@@ -376,65 +417,94 @@ impl Versions {
             byte_length: bytes.len() as u64,
             sha256: sha256(bytes),
         };
-        for (hash, piece) in fresh {
-            self.sizes.insert(hash.clone(), piece.len() as u32);
-            self.held.insert(hash, Arc::from(piece));
-        }
-        self.records.push(Record {
-            format: RECORD_FORMAT,
-            info: info.clone(),
-            chunks,
-            keyed: retry.map(|key| Keyed { key, digest }),
-        });
-        if let Err(e) = self.persist(store, key) {
-            // Its chunks stay held: harmless, and a later save may share them.
-            self.records.pop();
-            return Err(e.into());
-        }
-        Ok((info, true))
+        Ok(Prepared::New(NewVersion {
+            record: Record {
+                format: RECORD_FORMAT,
+                info,
+                chunks,
+                keyed: retry.map(|key| Keyed { key, digest }),
+            },
+            fresh,
+        }))
     }
 
-    /// Writes what the store does not hold yet under `key`: each chunk
-    /// before the first record that names it, and each record once.
-    pub(crate) fn persist(&mut self, store: &dyn KeptStore, key: Option<&str>) -> io::Result<()> {
-        let Some(key) = key else { return Ok(()) };
+    /// What the store lacks under `key` of these versions and of `adding`,
+    /// to be written with the session unlocked and then
+    /// [`commit`](Self::commit)ted. `None` when nothing is to be written.
+    pub(crate) fn unwritten(
+        &self,
+        store: &dyn KeptStore,
+        key: Option<&str>,
+        adding: Option<&NewVersion>,
+    ) -> io::Result<Option<Unwritten>> {
+        let Some(key) = key else { return Ok(None) };
         if !store.keeps() || self.unreadable.is_some() {
-            return Ok(());
+            return Ok(None);
         }
-        while self.written < self.records.len() {
-            let record = &self.records[self.written];
+        let records: Vec<&Record> = self.records[self.written..]
+            .iter()
+            .chain(adding.map(|a| &a.record))
+            .collect();
+        if records.is_empty() {
+            return Ok(None);
+        }
+        let mut unwritten = Unwritten {
+            key: key.to_owned(),
+            chunks: Vec::new(),
+            records: Vec::with_capacity(records.len()),
+        };
+        let mut queued = HashSet::new();
+        for record in records {
             for (hash, _) in &record.chunks {
-                if self.stored.contains(hash) {
+                if self.stored.contains(hash) || !queued.insert(hash.clone()) {
                     continue;
                 }
-                let bytes = self.held.get(hash).ok_or_else(|| {
-                    bad(format!(
-                        "a piece of version {} is lost",
-                        record.info.version
-                    ))
-                })?;
-                store.write(key, &chunk_name(hash), bytes)?;
-                self.stored.insert(hash.clone());
+                let bytes = self
+                    .held
+                    .get(hash)
+                    .or_else(|| adding.and_then(|a| a.fresh.get(hash)))
+                    .ok_or_else(|| {
+                        bad(format!(
+                            "a piece of version {} is lost",
+                            record.info.version
+                        ))
+                    })?;
+                unwritten.chunks.push((hash.clone(), bytes.clone()));
             }
-            let name = record_name(record.info.version);
             let document = serde_json::to_vec(record).map_err(bad)?;
-            // Two sessions on one model must not both number a version n.
-            if let Some(there) = store.read(key, &name)?
-                && there != document
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!(
-                        "{} was saved meanwhile by another session on this model; reopen it",
-                        store.place(key, &name)
-                    ),
-                ));
-            }
-            store.write(key, &name, &document)?;
-            self.written += 1;
+            unwritten
+                .records
+                .push((record_name(record.info.version), document));
         }
-        let stored = &self.stored;
-        self.held.retain(|hash, _| !stored.contains(hash));
+        Ok(Some(unwritten))
+    }
+
+    /// Takes in `adding` and what [`write`] stored. A failed write commits
+    /// nothing: its chunks are named by their content and its records are
+    /// checked against what is there, so the next write repeats it safely.
+    pub(crate) fn commit(&mut self, adding: Option<NewVersion>, written: Option<Unwritten>) {
+        if let Some(NewVersion { record, fresh }) = adding {
+            for (hash, piece) in fresh {
+                self.sizes.insert(hash.clone(), piece.len() as u32);
+                self.held.insert(hash, piece);
+            }
+            self.records.push(record);
+        }
+        if let Some(written) = written {
+            self.stored
+                .extend(written.chunks.into_iter().map(|(hash, _)| hash));
+            self.written = self.records.len();
+            let stored = &self.stored;
+            self.held.retain(|hash, _| !stored.contains(hash));
+        }
+    }
+
+    /// Writes what the store does not hold yet under `key`.
+    pub(crate) fn persist(&mut self, store: &dyn KeptStore, key: Option<&str>) -> io::Result<()> {
+        if let Some(unwritten) = self.unwritten(store, key, None)? {
+            write(store, &unwritten)?;
+            self.commit(None, Some(unwritten));
+        }
         Ok(())
     }
 
@@ -542,31 +612,49 @@ impl Editor {
                 key,
             } => {
                 let time = (self.clock)();
+                let draft = Draft {
+                    label,
+                    summary,
+                    author,
+                    key,
+                };
+                let queue = self.save_queue(session)?;
+                let _saving = lock(&queue);
                 let captured = self.with_session_captured(session, |s| {
                     s.writable()?;
                     let bytes = s.model.to_clm_bytes()?;
-                    let rev = s.rev;
-                    let draft = Draft {
-                        label,
-                        summary,
-                        author,
-                        key,
-                    };
-                    let file = s.file.clone();
-                    s.versions.save(
-                        &*self.kept_store,
-                        file.as_deref(),
-                        self.version_limits,
-                        draft,
-                        &bytes,
-                        rev,
-                        time,
-                    )
+                    match s
+                        .versions
+                        .prepare(self.version_limits, draft, &bytes, s.rev, time)?
+                    {
+                        Prepared::Repeat(info) => Ok(Err(info)),
+                        Prepared::New(adding) => {
+                            let unwritten = s.versions.unwritten(
+                                &*self.kept_store,
+                                s.file.as_deref(),
+                                Some(&adding),
+                            )?;
+                            Ok(Ok((adding, unwritten)))
+                        }
+                    }
                 })?;
-                let (version, saved) = captured.value;
-                if saved {
-                    self.notify(Event::VersionsChanged { session });
-                }
+                let version = match captured.value {
+                    Err(repeated) => repeated,
+                    Ok((adding, unwritten)) => {
+                        if let Some(unwritten) = &unwritten {
+                            write(&*self.kept_store, unwritten)?;
+                        }
+                        let version = adding.record.info.clone();
+                        // A session closed meanwhile has no versions left to
+                        // record this in; the store holds it all the same.
+                        let _ = self.with_session(session, |s| {
+                            s.versions.commit(Some(adding), unwritten);
+                            Ok(())
+                        });
+                        self.notify(Event::VersionsChanged { session });
+                        version
+                    }
+                };
                 Ok(Captured {
                     value: ResponseBody::Version { version },
                     rev: captured.rev,

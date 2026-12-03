@@ -373,20 +373,25 @@ impl Editor {
         session: SessionId,
         path: Option<String>,
     ) -> Result<Captured<ResponseBody>, EditorError> {
-        let handle = self.session(session)?;
-        let (key, rev, moved, review, versions) = {
-            let mut s = self.enter(session, &handle)?;
+        let queue = self.save_queue(session)?;
+        let _saving = lock(&queue);
+        let (key, rev, bytes) = self.with_session(session, |s| {
             s.writable()?;
             let key = match path {
                 Some(p) => p,
                 None => s.file.clone().ok_or(EditorError::NoSavePath)?,
             };
-            let bytes = s.model.to_clm_bytes()?;
-            // Save publication includes its persistent write; failure
-            // leaves session metadata untouched.
-            self.storage.write(&key, &bytes)?;
+            Ok((key, s.rev, s.model.to_clm_bytes()?))
+        })?;
+        // Save publication includes its persistent write; failure leaves
+        // session metadata untouched.
+        self.storage.write(&key, &bytes)?;
+        drop(bytes);
+        let recorded = self.with_session(session, |s| {
             let from = s.file.replace(key.clone());
-            s.saved_rev = s.rev;
+            // Not `s.rev`: an edit that landed during the write is not on
+            // disk, so it leaves the session dirty.
+            s.saved_rev = rev;
             // The model is saved whatever becomes of its review: the
             // review is written second and its failure is reported
             // against a save that has fully taken effect.
@@ -406,10 +411,14 @@ impl Editor {
             } else {
                 s.versions.persist(&*self.kept_store, Some(&key))
             };
-            (key, s.rev, moved, kept, versions)
+            Ok((s.rev, moved, kept, versions))
+        });
+        let Ok((now, moved, review, versions)) = recorded else {
+            // Closed during the write; its bytes landed all the same.
+            return Ok(Captured::at(ResponseBody::Saved { path: key }, rev));
         };
         // A save moves no revision but flips `dirty`.
-        self.notify_model_changed(session, rev);
+        self.notify_model_changed(session, now);
         if moved {
             // What the review and versions say of how long they are
             // kept changed.
