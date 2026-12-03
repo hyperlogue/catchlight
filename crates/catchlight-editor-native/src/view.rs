@@ -219,19 +219,8 @@ impl Shell {
             cx.listener(move |this, _, window, cx| this.run(new_model.action, window, cx)),
         );
         let mut status = row().flex_none().gap(px(6.0));
-        if let Some(trigger) = &toolbar.versions {
-            // The versions menu comes with the versions view.
-            let label = [trigger.badge.as_deref(), trigger.label.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" ");
-            status = status.child(
-                Button::new("versions", label)
-                    .icon(Icon::History)
-                    .tooltip(trigger.title)
-                    .disabled(true),
-            );
+        if toolbar.versions.is_some() {
+            status = status.child(self.versions.clone());
         }
         if let Some(review) = &toolbar.review {
             status = status.child(self.review_status(review, cx));
@@ -404,9 +393,19 @@ impl Shell {
             window,
             cx,
         );
-        panel_frame()
-            .child(tabs)
-            .child(ScrollArea::new("right-scroll").flex_1().child(view))
+        let mut body = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(ScrollArea::new("right-scroll").size_full().child(view));
+        if shown.workspace.side_inert {
+            // A saved version on show holds the panel: it shows, and takes
+            // nothing.
+            body = body
+                .opacity(0.5)
+                .child(div().id("right-held").absolute().inset_0().occlude());
+        }
+        panel_frame().child(tabs).child(body)
     }
 
     fn center(&mut self, seen: &Seen, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

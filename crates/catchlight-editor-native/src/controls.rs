@@ -13,22 +13,23 @@ pub fn icon(name: &str) -> Option<Icon> {
 }
 
 /// Whether this window can run the action yet. Layer import, artwork
-/// import, saving a version and the command palette come with their own
-/// views.
+/// import and the command palette come with their own views.
 pub const fn offered(action: WindowAction) -> bool {
     !matches!(
         action,
-        WindowAction::ImportLayers
-            | WindowAction::ImportArtwork
-            | WindowAction::SaveVersion
-            | WindowAction::CommandPalette
+        WindowAction::ImportLayers | WindowAction::ImportArtwork | WindowAction::CommandPalette
     )
 }
 
 impl Shell {
     /// Does what a control asks: the workbench runs it, or hands back
     /// what needs this window first.
-    pub(crate) fn run(&mut self, action: WindowAction, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run(
+        &mut self,
+        action: WindowAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !offered(action) {
             return;
         }
@@ -38,6 +39,10 @@ impl Shell {
         match action {
             WindowAction::OpenModel => self.open_model(cx),
             WindowAction::SaveAs => self.save_as(cx),
+            WindowAction::SaveVersion => {
+                self.versions
+                    .update(cx, |versions, cx| versions.ask_save(window, cx));
+            }
             _ => {}
         }
     }

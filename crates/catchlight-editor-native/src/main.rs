@@ -10,6 +10,7 @@
 
 mod bench;
 mod chrome;
+mod composed;
 mod controls;
 mod export;
 mod input;
@@ -20,6 +21,7 @@ mod render;
 mod schedule;
 mod shell;
 mod timings;
+mod versions;
 mod view;
 mod wake;
 

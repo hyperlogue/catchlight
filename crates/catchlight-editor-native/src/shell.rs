@@ -11,9 +11,9 @@ use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::{Button, NoticeLevel, PointerEvent, Replica, Workbench};
 use catchlight_ui::TOKENS;
 use catchlight_ui::gpui::{
-    App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, ScrollEvent, SharedString,
-    Subscription, Task, Window, px,
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, ScrollEvent,
+    SharedString, Subscription, Task, Window, px,
 };
 use catchlight_ui::viewport::Viewport;
 
@@ -95,6 +95,7 @@ pub struct Shell {
     pub(crate) focus: FocusHandle,
     pub(crate) layout: Layout,
     pub(crate) panels: Panels,
+    pub(crate) versions: Entity<crate::versions::Menu>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -163,6 +164,7 @@ impl Shell {
         })
         .detach();
         window.focus(&focus, cx);
+        let versions = cx.new(|cx| crate::versions::Menu::new(bench.clone(), window, cx));
         let mut shell = Self {
             bench,
             render,
@@ -176,6 +178,7 @@ impl Shell {
             focus,
             layout: Layout::default(),
             panels: Panels::default(),
+            versions,
             _tasks: tasks,
             _subscriptions: subscriptions,
         };
