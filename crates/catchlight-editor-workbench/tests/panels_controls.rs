@@ -453,3 +453,21 @@ fn an_unreadable_humanoid_is_kept_and_said_so() {
     );
     assert!(!unread.why.is_empty());
 }
+
+#[test]
+fn two_controls_on_one_param_are_warned_about_on_both_cards() {
+    let (mut bench, session) = empty();
+    let wb = &mut bench.workbench;
+    let param = add_param(wb, session);
+    wb.choose_control_param(session, "head_yaw", Some(param.clone()))
+        .unwrap();
+    wb.choose_control_param(session, "head_pitch", Some(param))
+        .unwrap();
+    let controls = read(wb, session);
+    assert_eq!(controls.warnings.messages.len(), 1);
+    assert_eq!(controls.warnings.summary, "1 warning");
+    let yaw = card(&controls, "head_yaw");
+    assert_eq!(yaw.warnings, controls.warnings.messages);
+    assert_eq!(card(&controls, "head_pitch").warnings, yaw.warnings);
+    assert!(card(&controls, "head_roll").warnings.is_empty());
+}

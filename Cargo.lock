@@ -2073,6 +2073,7 @@ dependencies = [
  "catchlight-editor-protocol",
  "catchlight-editor-server",
  "catchlight-editor-view",
+ "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
  "catchlight-player",
