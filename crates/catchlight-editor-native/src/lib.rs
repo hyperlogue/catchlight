@@ -235,9 +235,18 @@ impl Started {
                     shell.update(cx, |shell, cx| shell.begin_check(check, cx));
                 }
                 (Ok(_), None) => return,
-                (Err(error), _) => {
+                (Err(error), None) => {
                     eprintln!("{NAME}: the window did not open: {error}");
                     cx.quit();
+                    return;
+                }
+                // Quitting from here never reaches the quit handlers.
+                (Err(error), Some(model)) => {
+                    eprintln!(
+                        "{NAME}: check failed on {}: the window did not open: {error}",
+                        model.display()
+                    );
+                    check::finish(scratch.as_deref(), 1);
                 }
             }
             // Registered after the window's own, so the render thread has
