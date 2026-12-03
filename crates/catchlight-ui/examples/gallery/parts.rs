@@ -356,7 +356,7 @@ impl Gallery {
         let both = ScrollArea::new("scroll-both")
             .axis(ScrollAxis::Both)
             .w(px(260.0))
-            .h(px(150.0))
+            .max_h(px(150.0))
             .child(
                 column()
                     .flex_none()

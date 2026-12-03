@@ -95,8 +95,12 @@ impl RenderOnce for ScrollArea {
                 .flex()
                 .flex_col()
                 .child(
+                    // As tall as its content, shrunk to the area's height or
+                    // greatest height, which a percentage would not follow.
                     div()
-                        .size_full()
+                        .w_full()
+                        .flex_shrink(1.0)
+                        .min_h_0()
                         .self_start()
                         .overflow_scrollbar()
                         .id(scroll)
