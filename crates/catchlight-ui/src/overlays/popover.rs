@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui_kit::{
     AnyElement, App, DismissEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseDownEvent, ParentElement, RenderOnce, Styled as _, Window, div, px,
+    KeyDownEvent, MouseDownEvent, ParentElement, Pixels, RenderOnce, Styled as _, Window, div, px,
 };
 
 use super::dialog::Held;
@@ -24,8 +24,17 @@ pub struct Popover {
     open: bool,
     trigger: Option<AnyElement>,
     content: Vec<AnyElement>,
+    width: Width,
     initial_focus: Option<FocusHandle>,
     on_dismiss: Option<ValueHandler<DismissEvent>>,
+}
+
+/// How wide a popover's panel is.
+#[derive(Debug, Clone, Copy)]
+enum Width {
+    Fixed(Pixels),
+    /// As wide as its content, up to this.
+    Fit(Pixels),
 }
 
 impl Popover {
@@ -35,6 +44,7 @@ impl Popover {
             open,
             trigger: None,
             content: Vec::new(),
+            width: Width::Fixed(px(300.0)),
             initial_focus: None,
             on_dismiss: None,
         }
@@ -43,6 +53,18 @@ impl Popover {
     /// What it opens from; the popover opens below it.
     pub fn trigger(mut self, trigger: impl IntoElement) -> Self {
         self.trigger = Some(trigger.into_any_element());
+        self
+    }
+
+    /// The panel's width, 300 px as the web's version picker until set.
+    pub const fn width(mut self, width: Pixels) -> Self {
+        self.width = Width::Fixed(width);
+        self
+    }
+
+    /// Sizes the panel to its content, no wider than `max`.
+    pub const fn fit_content(mut self, max: Pixels) -> Self {
+        self.width = Width::Fit(max);
         self
     }
 
@@ -73,6 +95,7 @@ impl std::fmt::Debug for Popover {
         f.debug_struct("Popover")
             .field("id", &self.id)
             .field("open", &self.open)
+            .field("width", &self.width)
             .finish_non_exhaustive()
     }
 }
@@ -110,9 +133,14 @@ impl RenderOnce for Popover {
         let focus = held.read(cx).focus();
         let dismiss = self.on_dismiss.unwrap_or_else(|| Rc::new(|_, _, _| {}));
         let escaped = dismiss.clone();
-        let content = panel()
-            .id("popover")
-            .w(px(300.0))
+        // The web keeps it 8 px inside the window on either side.
+        let room = window.viewport_size().width - px(16.0);
+        let mut content = panel().id("popover");
+        content = match self.width {
+            Width::Fixed(width) => content.w(width.min(room)),
+            Width::Fit(max) => content.max_w(max.min(room)),
+        };
+        let content = content
             .track_focus(&focus)
             .occlude()
             .on_mouse_down_out(move |event: &MouseDownEvent, window, cx| {

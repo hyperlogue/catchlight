@@ -14,6 +14,7 @@ use crate::{Gallery, section_panel};
 pub struct Overlays {
     dialog: Option<bool>,
     popover: bool,
+    narrow: bool,
     notice: Option<SharedString>,
     error: Option<SharedString>,
     name: TextFieldState,
@@ -30,6 +31,7 @@ impl Overlays {
         Self {
             dialog: None,
             popover: false,
+            narrow: false,
             notice: None,
             error: None,
             name,
@@ -119,7 +121,36 @@ impl Gallery {
                         })),
                 ),
             ))
-            .child(section_panel("Popover", row().child(popover)))
+            .child(section_panel(
+                "Popovers: 300 px, and fitted to their content",
+                row().gap(px(8.0)).child(popover).child(
+                    Popover::new("narrow-popover", s.narrow)
+                        .fit_content(px(240.0))
+                        .trigger(
+                            Button::new("open-narrow", "Sort")
+                                .selected(s.narrow)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.overlays.narrow = !this.overlays.narrow;
+                                    cx.notify();
+                                })),
+                        )
+                        .on_dismiss(cx.listener(|this, _, _, cx| {
+                            this.overlays.narrow = false;
+                            this.heard("narrow popover dismissed", cx);
+                        }))
+                        .child(
+                            column()
+                                .p(px(8.0))
+                                .gap(px(4.0))
+                                .child(Label::new("By name"))
+                                .child(Label::new("By date"))
+                                .child(Label::hint(
+                                    "A longer line wraps once the popover reaches its \
+                                     widest, 240 px here.",
+                                )),
+                        ),
+                ),
+            ))
             .child(section_panel(
                 "Toasts",
                 row()
