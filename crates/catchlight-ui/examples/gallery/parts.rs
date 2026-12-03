@@ -6,7 +6,8 @@ use catchlight_ui::gpui::{
     px,
 };
 use catchlight_ui::{
-    Button, NumberField, Segment, Segmented, Select, TextField, TextFieldState, column, row,
+    Button, Label, NumberField, Segment, Segmented, Select, TOKENS, TextField, TextFieldState,
+    column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -94,9 +95,32 @@ impl Gallery {
             .gap(px(10.0))
             .child(self.sized_row(false, cx))
             .child(self.sized_row(true, cx));
+        let labels = column()
+            .gap(px(8.0))
+            .child(Label::heading("Inspector heading"))
+            .child(Label::heading("Group heading, in its own case").uppercase(false))
+            .child(Label::hint("A hint at its 12 px"))
+            .child(Label::hint("A hint at the small 11 px").small(true))
+            .child(
+                Label::new("Small text in the accent")
+                    .small(true)
+                    .color(TOKENS.accent),
+            )
+            .child(Label::mono("node/arm.left"))
+            .child(
+                Label::mono("node/arm.left at 13 px, in the body colour")
+                    .small(false)
+                    .color(TOKENS.text),
+            );
         column()
             .gap(px(16.0))
-            .child(section_panel("Regular and compact", sizes))
+            .child(
+                row()
+                    .items_start()
+                    .gap(px(16.0))
+                    .child(section_panel("Regular and compact", sizes))
+                    .child(section_panel("Label sizes, colours and case", labels)),
+            )
             .into_any_element()
     }
 }
