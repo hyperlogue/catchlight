@@ -1972,6 +1972,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "catchlight-editor-frame"
+version = "0.5.0"
+dependencies = [
+ "bytemuck",
+ "catchlight-core",
+ "catchlight-editor-protocol",
+ "catchlight-editor-server",
+ "catchlight-editor-workbench",
+ "catchlight-extension-animations",
+ "catchlight-wgpu",
+ "image",
+ "pollster 1.0.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "wgpu",
+]
+
+[[package]]
 name = "catchlight-editor-protocol"
 version = "0.5.0"
 dependencies = [

@@ -41,7 +41,22 @@ const WORKBENCH: &str = "catchlight-editor-workbench";
 
 /// The native Editor's behaviour is tested by plain `cargo test`, so no UI
 /// toolkit or browser binding lies under it.
-const NEVER_IN_THE_WORKBENCH: [&str; 7] = [
+const NEVER_IN_THE_WORKBENCH: [&str; 8] = [
+    "catchlight-editor-frame",
+    "catchlight-ui",
+    "gpui-kit",
+    "gpui-fast",
+    "gpui-pre",
+    "gpui-component",
+    "catchlight-editor-wasm",
+    "catchlight-player-wasm",
+];
+
+const FRAME: &str = "catchlight-editor-frame";
+
+/// The native Editor's renderer draws into a texture it is handed; the
+/// window and the toolkit that present it stay above it.
+const NEVER_IN_THE_FRAME: [&str; 7] = [
     "catchlight-ui",
     "gpui-kit",
     "gpui-fast",
@@ -78,6 +93,11 @@ fn the_editor_view_never_depends_on_the_host_a_browser_or_a_renderer() {
 #[test]
 fn the_editor_workbench_never_depends_on_a_ui_toolkit_or_a_browser() {
     never_depends(WORKBENCH, &NEVER_IN_THE_WORKBENCH);
+}
+
+#[test]
+fn the_editor_frame_never_depends_on_a_ui_toolkit_or_a_browser() {
+    never_depends(FRAME, &NEVER_IN_THE_FRAME);
 }
 
 fn never_depends(from: &str, forbidden: &[&str]) {

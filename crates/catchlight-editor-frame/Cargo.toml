@@ -1,0 +1,29 @@
+[package]
+name = "catchlight-editor-frame"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Draws a native Editor scene, the posed model with its background and overlays, into a wgpu texture"
+publish = false
+
+[dependencies]
+catchlight-core.workspace = true
+catchlight-editor-workbench = { path = "../catchlight-editor-workbench" }
+catchlight-wgpu.workspace = true
+bytemuck = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+tracing.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+catchlight-editor-protocol.workspace = true
+catchlight-editor-server.workspace = true
+catchlight-extension-animations.workspace = true
+image.workspace = true
+pollster.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
