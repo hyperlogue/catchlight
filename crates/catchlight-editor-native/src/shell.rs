@@ -155,6 +155,10 @@ impl Shell {
                     this.cancel_gesture(cx);
                 }
             }),
+            // A focused field that goes away (a panel swapped, a mode left,
+            // a prompt closed) leaves nothing focused, and gpui then sends
+            // keys to no element's handlers: the root takes them back.
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
         ];
         // The process exits as soon as quit handlers return, which would cut
         // the render thread off while it lets go of the GPU.
