@@ -11,14 +11,16 @@ mod common;
 
 use std::path::Path;
 
-use catchlight_core::Vec2;
+use catchlight_core::{NodeId, Vec2};
 use catchlight_editor_protocol::{
     Camera, Command, MeshSetArgs, NodeKindArg, Request, ResponseBody, SessionId, TextureEncoding,
 };
 use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::panels::Question;
 use catchlight_editor_workbench::panels::export::{EXPORTED, preview_name};
-use catchlight_editor_workbench::{Answer, Guarded, Mode, PromptKind, Workbench};
+use catchlight_editor_workbench::{
+    Answer, Backdrop, Content, Guarded, Mode, PromptKind, Workbench,
+};
 
 use common::{Bench, body, gated, granted, root};
 
@@ -235,4 +237,62 @@ fn preview_names_drop_the_model_extension() {
     assert_eq!(preview_name("Hero.CLM"), "Hero.png");
     assert_eq!(preview_name("untitled"), "untitled.png");
     assert_eq!(preview_name(".clm"), "model.png");
+}
+
+/// Asks for a frame, as the save dialog's answer would.
+fn want(wb: &mut Workbench, session: SessionId) {
+    wb.export_preview(session).unwrap();
+    let (id, _) = location(wb);
+    wb.answer(id, Answer::Location("/nowhere/out.png".into()))
+        .unwrap();
+}
+
+#[test]
+fn the_exported_frame_is_the_posed_model_on_the_canvas_in_every_mode() {
+    let (mut bench, session, _dir) = lan();
+    let wb = &mut bench.workbench;
+    let arrange = Camera {
+        center: [3.0, 4.0],
+        height: 900.0,
+    };
+    wb.replica_mut(session).unwrap().set_camera(arrange);
+
+    want(wb, session);
+    let request = wb.export_frame(session).unwrap();
+    assert_eq!(request.look.backdrop, Backdrop::Canvas);
+    assert_eq!(request.look.content, Content::Model);
+    assert!(request.look.camera.is_none(), "the scene's own camera");
+
+    // Exporting leaves a clean mesh draft first, but mesh mode can come back
+    // before the app renders: it shows the part's artwork, and the export
+    // still shows the model, through the camera arrange mode left.
+    wb.select(session, Some(NodeId::new("face").unwrap()))
+        .unwrap();
+    wb.set_mode(session, Mode::Mesh).unwrap();
+    assert_eq!(
+        wb.replica(session).unwrap().scene().lock().content(),
+        Content::Nothing
+    );
+    let request = wb.export_frame(session).unwrap();
+    assert_eq!(request.look.backdrop, Backdrop::Canvas);
+    assert_eq!(request.look.content, Content::Model);
+    let camera = request.look.camera.unwrap();
+    assert_eq!(
+        (camera.center, camera.height),
+        (arrange.center, arrange.height)
+    );
+    wb.cancel_export(session);
+    wb.set_mode(session, Mode::Arrange).unwrap();
+
+    // A version on show is drawn through its own camera.
+    wb.save_version(session, "").unwrap();
+    bench.settle();
+    bench.workbench.open_version(session, 1).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    want(wb, session);
+    let request = wb.export_frame(session).unwrap();
+    assert_eq!(request.look.backdrop, Backdrop::Canvas);
+    assert_eq!(request.look.content, Content::Model);
+    assert!(request.look.camera.is_none());
 }

@@ -1,6 +1,7 @@
 //! Plain data a renderer in another crate draws over or instead of the model.
 
 use catchlight_core::{TexId, Vec2};
+use catchlight_editor_protocol::Camera;
 
 /// sRGB, straight alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,6 +75,24 @@ pub enum Background {
     Dots,
     /// A checkerboard, behind artwork in mesh mode.
     Checker,
+}
+
+/// What a picture of a scene shows in place of what its viewport shows, as
+/// an exported preview does.
+#[derive(Debug, Clone, Copy)]
+pub struct Look {
+    pub backdrop: Backdrop,
+    pub content: Content,
+    /// `None` keeps the scene's camera.
+    pub camera: Option<Camera>,
+}
+
+/// What a picture is drawn over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Backdrop {
+    /// [`OverlayStyle::canvas`], opaque.
+    #[default]
+    Canvas,
 }
 
 /// What the renderer draws under the primitives.

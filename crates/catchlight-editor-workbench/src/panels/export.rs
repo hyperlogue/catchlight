@@ -15,6 +15,7 @@ use super::official::no_session;
 use crate::jobs::JobId;
 use crate::modes::Guarded;
 use crate::notices::NoticeLevel;
+use crate::overlay::{Backdrop, Content, Look};
 use crate::scene::SceneHandle;
 use crate::workbench::{Refusal, Workbench};
 
@@ -52,14 +53,18 @@ pub struct ExportView {
     pub name: String,
 }
 
-/// A frame the app is asked to render: the scene as the viewport shows it,
-/// without the overlay, at the viewport's size in physical pixels.
+/// A frame the app is asked to render: the scene's posed model on the
+/// canvas colour, without the overlay or the grid, at the viewport's size in
+/// physical pixels. The web's export is the player's frame, which mesh mode
+/// leaves showing the model through arrange mode's camera.
 #[derive(Debug, Clone)]
 pub struct FrameRequest {
     pub session: SessionId,
     /// The live model's scene, or the saved version's on show.
     pub scene: SceneHandle,
     pub size: [u32; 2],
+    /// Drawn in place of what the viewport shows.
+    pub look: Look,
 }
 
 /// The preview's file name: the model's title without `.clm`, as `.png`.
@@ -141,10 +146,20 @@ impl Workbench {
             .viewing(session)
             .map_or_else(|| replica.scene(), |viewing| viewing.replica().scene());
         let size = replica.scene().lock().viewport();
+        // Mesh mode moved the live scene's camera onto the part.
+        let camera = match self.viewing(session) {
+            Some(_) => None,
+            None => replica.mesh().map(|mesh| mesh.stash.camera),
+        };
         Some(FrameRequest {
             session,
             scene: shown.clone(),
             size,
+            look: Look {
+                backdrop: Backdrop::Canvas,
+                content: Content::Model,
+                camera,
+            },
         })
     }
 

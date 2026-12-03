@@ -43,7 +43,9 @@ pub use modes::{
     record, workspace,
 };
 pub use notices::{Notice, NoticeId, NoticeLevel};
-pub use overlay::{Background, Color, Content, OverlayStyle, Primitive, Stroke, overlay};
+pub use overlay::{
+    Backdrop, Background, Color, Content, Look, OverlayStyle, Primitive, Stroke, overlay,
+};
 pub use presence::POSE_INTERVAL;
 pub use prompts::{Answer, AnswerError, Prompt, PromptId, PromptKind};
 pub use replica::Replica;

@@ -4,4 +4,4 @@ mod layout;
 mod primitives;
 
 pub use layout::overlay;
-pub use primitives::{Background, Color, Content, OverlayStyle, Primitive, Stroke};
+pub use primitives::{Backdrop, Background, Color, Content, Look, OverlayStyle, Primitive, Stroke};
