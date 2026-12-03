@@ -160,7 +160,7 @@ impl MenuState {
 }
 
 /// The web's menu summary: secondary text, 12 px, the surface when hovered
-/// or open.
+/// or open, and the focus ring when the keyboard focused it.
 pub fn trigger(id: ElementId, open: bool) -> Stateful<Div> {
     let t = &TOKENS;
     let trigger = div()
@@ -176,7 +176,14 @@ pub fn trigger(id: ElementId, open: bool) -> Stateful<Div> {
         .rounded(px(5.0))
         .text_size(px(12.0))
         .text_color(t.text_secondary)
-        .hover(|style| style.bg(TOKENS.surface));
+        .hover(|style| style.bg(TOKENS.surface))
+        // The ring's shadow fills what it surrounds, so it needs the surface
+        // under it.
+        .focus_visible(|style| {
+            style
+                .bg(TOKENS.surface)
+                .shadow(crate::inputs::ring(TOKENS.accent))
+        });
     if open { trigger.bg(t.surface) } else { trigger }
 }
 
@@ -222,7 +229,6 @@ impl RenderOnce for DropdownMenu {
         };
         let mut menu = trigger(self.id.clone(), open)
             .track_focus(&button)
-            .focus_visible(|style| style.shadow(crate::inputs::ring(TOKENS.accent)))
             .child(measured.probe());
         menu = match self.icon {
             Some(icon) => menu.child(icon.sized(px(18.0)).text_color(t.text_secondary)),
