@@ -1644,7 +1644,6 @@
     border-radius: 6px;
     overflow-wrap: anywhere;
     border: 0;
-    border-left: 3px solid var(--cl-warn);
     background: color-mix(in srgb, var(--cl-warn) 10%, var(--cl-mantle));
     padding: 8px 10px;
   }
@@ -2718,7 +2717,6 @@
   }
   .catchlight [data-recording] > [data-catchlight-record-target] {
     background: var(--cl-record-soft);
-    box-shadow: inset 3px 0 var(--cl-record);
   }
   .catchlight [data-catchlight-record-target] > small {
     display: block;

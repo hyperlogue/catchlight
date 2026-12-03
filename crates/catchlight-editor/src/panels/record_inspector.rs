@@ -306,10 +306,7 @@ fn target(card: &TargetCard, recording: bool) -> Div {
         .rounded(px(8.0))
         .bg(t.surface);
     if recording {
-        frame = frame
-            .bg(t.record_soft)
-            .border_l(px(3.0))
-            .border_color(t.record);
+        frame = frame.bg(t.record_soft);
     }
     let line = |text: String| {
         div()

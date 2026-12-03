@@ -130,8 +130,6 @@ impl RenderOnce for Label {
                 .py(px(8.0))
                 .px(px(10.0))
                 .rounded(t.radius)
-                .border_l(px(3.0))
-                .border_color(t.warn)
                 .bg(mix(t.warn, 0.1, t.mantle))
                 .text_size(px(12.0))
                 .line_height(relative(1.7))
