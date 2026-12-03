@@ -138,8 +138,10 @@ export class Player extends Playback {
    * anywhere on an opaque background.
    *
    * Cheap enough to call per pointer move: it reads a reduced mask of the
-   * frame, which the first call starts and later frames refresh. An answer
-   * therefore trails the picture by a frame or two, and the first is 0.
+   * frame. Nothing is kept until the first call, which therefore answers 0;
+   * call it once after creating the player to have answers from then on. An
+   * answer trails a moving picture by a frame or two, or by up to half a
+   * second when nothing has asked for a while.
    */
   alphaAt(x: number, y: number, radius = 0): number {
     return this.#closed ? 0 : this.#viewport.alphaAt(x, y, radius);

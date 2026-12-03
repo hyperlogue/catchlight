@@ -590,17 +590,26 @@ struct Inner {
     /// Frames drawn, and the last of them that was transparent.
     drawn: u64,
     alpha_serial: u64,
-    /// Frames left to refresh the mask on: `alpha_at` tops it up, so an
-    /// unwatched viewport pays nothing.
+    /// Whether `alpha_at` has ever been asked: until then no mask is kept, so
+    /// an unwatched viewport pays nothing.
+    watched: bool,
+    /// Drawn frames left to refresh the mask on every one of; `alpha_at` tops
+    /// it up.
     sampling: u32,
+    /// Drawn frames since the mask was refreshed while nobody was asking.
+    unsampled: u32,
     mask: Option<Mask>,
     coverage: Rc<RefCell<Coverage>>,
     /// A refresh of the mask is on its way back from the GPU.
     pending: Rc<Cell<bool>>,
 }
 
-/// Drawn frames the mask keeps following after the last `alpha_at`.
+/// Drawn frames the mask keeps following closely after the last `alpha_at`.
 const SAMPLED_FRAMES: u32 = 120;
+
+/// After that, the mask is refreshed once in this many drawn frames, so the
+/// next `alpha_at` starts from a recent picture rather than an old one.
+const IDLE_INTERVAL: u32 = 30;
 
 struct Offscreen {
     texture: wgpu::Texture,
@@ -786,6 +795,14 @@ impl Inner {
     /// Renders one frame if anything is stale. Returns whether it drew.
     fn frame(&mut self, now_ms: f64) -> Result<bool, String> {
         if !self.dirty {
+            // The picture has come to rest: bring the mask up to it, so a
+            // still character is answered exactly however long it waits.
+            if self.watched && self.coverage.borrow().serial != self.drawn {
+                if self.pending.get() {
+                    self.settle();
+                }
+                self.sample();
+            }
             return Ok(false);
         }
         // Cleared before the work, not after: a command that lands while this
@@ -834,6 +851,11 @@ impl Inner {
             if self.sampling > 0 {
                 self.sampling -= 1;
                 self.sample();
+            } else if self.watched {
+                self.unsampled += 1;
+                if self.unsampled >= IDLE_INTERVAL {
+                    self.sample();
+                }
             }
         }
         Ok(drawn)
@@ -853,6 +875,8 @@ impl Inner {
             return;
         }
         self.coverage.borrow_mut().clear();
+        // The first transparent frame is one to take the mask from.
+        self.unsampled = IDLE_INTERVAL;
         // WebGPU only. A WebGL2 canvas always composites by its alpha, which
         // an opaque clear leaves at one.
         let opaque_alpha = self.opaque_alpha;
@@ -927,6 +951,7 @@ impl Inner {
         );
         self.queue.submit(std::iter::once(encoder.finish()));
 
+        self.unsampled = 0;
         self.pending.set(true);
         let pending = self.pending.clone();
         let coverage = self.coverage.clone();
@@ -970,6 +995,7 @@ impl Inner {
                 0
             };
         }
+        self.watched = true;
         self.sampling = SAMPLED_FRAMES;
         if self.pending.get() {
             self.settle();
@@ -1528,7 +1554,9 @@ impl Viewport {
                 generation: 0,
                 drawn: 0,
                 alpha_serial: 0,
+                watched: false,
                 sampling: 0,
+                unsampled: 0,
                 mask: None,
                 coverage: Rc::new(RefCell::new(Coverage::default())),
                 pending: Rc::new(Cell::new(false)),
@@ -1627,9 +1655,10 @@ impl Viewport {
     /// top-left. Zero outside the canvas and before the first frame; 255
     /// anywhere on an opaque background.
     ///
-    /// Read from a reduced mask of the frame that the first call starts and
-    /// later frames refresh, so an answer trails the picture by a frame or
-    /// two, and the first is zero.
+    /// Read from a reduced mask of the frame, which the first call starts:
+    /// that call answers zero, and none after it does for want of a mask. An
+    /// answer trails a moving picture by a frame or two, or by up to half a
+    /// second when nothing has asked for a while.
     #[wasm_bindgen(js_name = alphaAt)]
     #[must_use]
     pub fn alpha_at(&self, x: f32, y: f32, radius_x: f32, radius_y: f32) -> u8 {
