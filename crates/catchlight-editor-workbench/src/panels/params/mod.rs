@@ -6,13 +6,16 @@
 pub mod keys;
 mod sweep;
 
-use catchlight_editor_protocol::{Command, NodeId, ParamId, ParamInfo, ResponseBody, SessionId};
+use catchlight_editor_protocol::{
+    Command, NodeId, ParamId, ParamInfo, ResponseBody, ReviewTarget, SessionId,
+};
 
 pub use keys::KeyMarker;
 pub use sweep::{SWEEP_FRAME, SWEEP_RADIAN};
 
 use crate::modes::Mode;
 use crate::panels::properties::{NumberRule, shown};
+use crate::panels::review::{CommentButton, ReviewBadge, ReviewMarks};
 use crate::panels::structure::{Empty, MESH_HOLDS, editable, find, root_of, tree_of};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
@@ -148,6 +151,9 @@ pub struct ParamCard {
     pub reset_label: &'static str,
     /// The number field's limits.
     pub rule: NumberRule,
+    /// The open review threads about the param.
+    pub review: Option<ReviewBadge>,
+    pub comment: CommentButton,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -236,8 +242,12 @@ impl Replica {
         param: &ParamInfo,
         running: bool,
         names: &dyn Fn(&NodeId) -> String,
+        marks: &ReviewMarks,
     ) -> ParamCard {
         let value = self.param_now(param);
+        let target = ReviewTarget::Param {
+            param: param.id.clone(),
+        };
         ParamCard {
             param: param.id.clone(),
             name: param.name.clone(),
@@ -259,11 +269,14 @@ impl Replica {
                 "Reset"
             },
             rule: NumberRule::between(param.min, param.max),
+            review: marks.badge(&target, &param.name),
+            comment: ReviewMarks::comment(target, &param.name),
         }
     }
 
     pub fn params_panel(&self) -> ParamsView {
         let state = &self.panels.params;
+        let marks = self.review_marks();
         let params = params_of(self);
         let tree = tree_of(self);
         let root = tree.as_deref().and_then(root_of);
@@ -296,7 +309,7 @@ impl Replica {
             .map(|param| {
                 let positions = keys::pose_positions(param);
                 ParamSettings {
-                    card: self.param_card(param, running, &names),
+                    card: self.param_card(param, running, &names, &marks),
                     default: param.default,
                     delete_title: format!(
                         "Delete {} and its {} binding(s)",
@@ -319,7 +332,7 @@ impl Replica {
             search: state.search.clone(),
             posed: posed
                 .iter()
-                .map(|p| self.param_card(p, running, &names))
+                .map(|p| self.param_card(p, running, &names, &marks))
                 .collect(),
             driven_hint: (!driven.is_empty()).then_some(if running {
                 DRIVEN_RUNNING
@@ -328,7 +341,7 @@ impl Replica {
             }),
             driven: driven
                 .iter()
-                .map(|p| self.param_card(p, running, &names))
+                .map(|p| self.param_card(p, running, &names, &marks))
                 .collect(),
             empty,
             new_param: state.new_param.as_ref().map(|form| NewParamView {

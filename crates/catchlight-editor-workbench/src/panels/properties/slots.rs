@@ -1,12 +1,13 @@
 //! A part's vertex slots (`SlotsPanel` in `model-panels.tsx`).
 
 use catchlight_editor_protocol::{
-    Command, NodeId, NodeInfo, ResponseBody, SessionId, SlotClearArgs, SlotDeleteArgs,
-    SlotFillArgs, SlotId, SlotInfo,
+    Command, NodeId, NodeInfo, ResponseBody, ReviewTarget, SessionId, SlotClearArgs,
+    SlotDeleteArgs, SlotFillArgs, SlotId, SlotInfo,
 };
 
 use super::NumberRule;
 use super::node_info;
+use crate::panels::review::{CommentButton, ReviewBadge, ReviewMarks};
 use crate::panels::structure::arranging_base;
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
@@ -33,6 +34,9 @@ pub struct SlotRow {
     /// An unfilled slot offers "Fill", enabled while the part has
     /// vertices; a filled one offers "Clear".
     pub can_fill: Option<bool>,
+    /// The open review threads about the slot.
+    pub review: Option<ReviewBadge>,
+    pub comment: CommentButton,
 }
 
 /// `slot_list` at the replica's revision.
@@ -61,14 +65,24 @@ const fn vertex_rule(vertices: u32) -> NumberRule {
 impl Replica {
     pub(super) fn slots_view(&self, info: &NodeInfo) -> SlotsView {
         let vertices = info.vertex_count.unwrap_or(0);
+        let marks = self.review_marks();
         let rows = slots_of(self, &info.id)
             .into_iter()
-            .map(|slot| SlotRow {
-                shown: slot.vertex.unwrap_or(0),
-                can_fill: slot.vertex.is_none().then_some(vertices > 0),
-                vertex: slot.vertex,
-                rule: vertex_rule(vertices),
-                slot: slot.id,
+            .map(|slot| {
+                let target = ReviewTarget::Slot {
+                    node: info.id.clone(),
+                    slot: slot.id.clone(),
+                };
+                let label = slot.id.to_string();
+                SlotRow {
+                    shown: slot.vertex.unwrap_or(0),
+                    can_fill: slot.vertex.is_none().then_some(vertices > 0),
+                    vertex: slot.vertex,
+                    rule: vertex_rule(vertices),
+                    review: marks.badge(&target, &label),
+                    comment: ReviewMarks::comment(target, &label),
+                    slot: slot.id,
+                }
             })
             .collect();
         SlotsView {

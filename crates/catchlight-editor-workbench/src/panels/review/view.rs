@@ -71,17 +71,20 @@ fn agent_names(agents: &[ReviewAgent]) -> String {
         .join(", ")
 }
 
-struct Counts {
+/// What the review holds for the agent and from it, on open threads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
     /// Human comments on open threads still held back from the agent.
-    unsent: usize,
+    pub unsent: usize,
     /// Open threads sent and not yet taken by an agent.
-    waiting: usize,
+    pub waiting: usize,
     /// Open threads whose last word is the agent's.
-    replied: usize,
+    pub replied: usize,
 }
 
 impl Counts {
-    fn of(review: &Review) -> Self {
+    #[must_use]
+    pub fn of(review: &Review) -> Self {
         let open = || {
             review
                 .threads
@@ -380,11 +383,32 @@ impl ReviewMarks {
         })
     }
 
-    /// The label of the button that starts a comment on a row; choosing it
-    /// calls [`Workbench::compose`] with the row's target.
+    /// The button that starts a comment on a row.
     #[must_use]
-    pub fn comment_label(label: &str) -> String {
-        format!("Comment on {label}")
+    pub fn comment(target: ReviewTarget, label: &str) -> CommentButton {
+        CommentButton {
+            target,
+            label: format!("Comment on {label}"),
+        }
+    }
+}
+
+/// Starts a comment on a row's target: choosing it calls
+/// [`Workbench::compose`] with `target`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentButton {
+    pub target: ReviewTarget,
+    pub label: String,
+}
+
+impl Replica {
+    /// The review as the rows of this replica's panels mark it, from the
+    /// review the workbench last read.
+    #[must_use]
+    pub fn review_marks(&self) -> ReviewMarks {
+        ReviewMarks {
+            review: self.review(),
+        }
     }
 }
 

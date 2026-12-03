@@ -10,11 +10,14 @@
 mod common;
 
 use catchlight_editor_protocol::{
-    Command, MeshSetArgs, NodeId, NodeKindArg, Request, ResponseBody, SessionId, TextureEncoding,
+    Command, MeshSetArgs, NodeId, NodeKindArg, Request, ResponseBody, ReviewAuthor, ReviewTarget,
+    SessionId, TextureEncoding,
 };
 use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::panels::properties::PropertiesView;
+use catchlight_editor_workbench::panels::review::Reviewer;
 use catchlight_editor_workbench::panels::structure::{MESH_HOLDS, RECORD_REPLACES};
+use catchlight_editor_workbench::panels::versions::VIEWING_HOLDS;
 use catchlight_editor_workbench::workspace::{DockPanel, DockTab, SidePanel, SideTab, Workspace};
 use catchlight_editor_workbench::{Mode, Workbench};
 
@@ -227,4 +230,140 @@ fn the_panels_gates_agree_with_each_mode() {
             .as_str(),
         "Renamed"
     );
+}
+
+fn review_tab(workspace: &Workspace) -> (usize, bool) {
+    let tab = workspace
+        .side_tabs
+        .iter()
+        .find(|t| t.tab == SideTab::Review)
+        .unwrap();
+    (tab.count, tab.attention)
+}
+
+#[test]
+fn review_marks_its_tab_and_the_rows_it_is_about() {
+    let (mut bench, session, panel) = rig();
+    let wb = &mut bench.workbench;
+    wb.set_reviewer(Some(Reviewer {
+        id: "u1".into(),
+        name: "Ana".into(),
+    }));
+    assert_eq!(review_tab(&workspace(wb, session)), (0, false));
+    let replica = wb.replica(session).unwrap();
+    let card = replica.params_panel().posed[0].clone();
+    assert!(card.review.is_none());
+    assert_eq!(card.comment.label, format!("Comment on {}", card.name));
+    assert_eq!(
+        card.comment.target,
+        ReviewTarget::Param {
+            param: card.param.clone()
+        }
+    );
+    match replica.properties_panel() {
+        PropertiesView::Node(node) => assert_eq!(node.comment.label, "Comment on Panel"),
+        PropertiesView::Empty(_) => panic!("a node is selected"),
+    }
+
+    let target = ReviewTarget::Node {
+        node: panel.clone(),
+    };
+    wb.compose(session, Some(target)).unwrap();
+    let thread = wb.submit_comment(session, "Too dark").unwrap();
+    assert_eq!(
+        review_tab(&workspace(wb, session)),
+        (1, false),
+        "one to send"
+    );
+    let tree = wb.replica(session).unwrap().structure_panel();
+    let row = tree.rows.iter().find(|r| r.node == panel).unwrap();
+    let badge = row.review.as_ref().unwrap();
+    assert_eq!(badge.count, 1);
+    assert_eq!(badge.label, "1 open thread on Panel");
+    assert!(tree.rows.iter().filter(|r| r.review.is_some()).count() == 1);
+
+    wb.send_review(session).unwrap();
+    assert_eq!(review_tab(&workspace(wb, session)), (0, false));
+    body(bench.agent(Command::ReviewCommentAdd {
+        session,
+        thread,
+        author: ReviewAuthor::Agent {
+            id: "agent-1".into(),
+            name: "Fixer".into(),
+        },
+        body: "Lighter now".into(),
+        images: Vec::new(),
+        key: None,
+        version: None,
+    }));
+    bench.workbench.pump();
+    let wb = &bench.workbench;
+    assert_eq!(
+        review_tab(&workspace(wb, session)),
+        (1, true),
+        "a reply to read"
+    );
+    let tree = wb.replica(session).unwrap().structure_panel();
+    let row = tree.rows.iter().find(|r| r.node == panel).unwrap();
+    assert!(row.review.as_ref().unwrap().attention);
+}
+
+#[test]
+fn viewing_a_version_holds_every_edit_but_review() {
+    let (mut bench, session, panel) = rig();
+    bench.workbench.save_version(session, "first").unwrap();
+    bench.settle();
+    let live = workspace(&bench.workbench, session);
+    assert!(!live.viewing && !live.side_inert && live.history);
+    assert!(live.versions && live.save_version && live.modes);
+
+    bench.workbench.open_version(session, 1).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    let viewing = workspace(wb, session);
+    assert!(viewing.viewing && viewing.structure_inert && viewing.side_inert);
+    assert!(
+        viewing.versions,
+        "the trigger goes back or to another version"
+    );
+    assert!(!viewing.history && !viewing.save_version && !viewing.modes);
+    assert!(wb.versions_view(session, 0).unwrap().banner.is_some());
+    let shown = wb.shown(session).unwrap();
+    assert!(shown.read_only() && shown.session() != session);
+    assert!(
+        !shown.workspace().versions,
+        "a version has no versions of its own"
+    );
+    assert!(shown.structure_panel().inert);
+    match wb.replica(session).unwrap().properties_panel() {
+        PropertiesView::Node(node) => assert!(node.inert),
+        PropertiesView::Empty(_) => panic!("a node is selected"),
+    }
+    assert!(wb.replica(session).unwrap().structure_panel().inert);
+
+    let held = |refused: catchlight_editor_workbench::Refusal| {
+        assert_eq!(refused.message, VIEWING_HOLDS);
+    };
+    held(
+        wb.commit_node_name(session, panel.clone(), "Renamed")
+            .unwrap_err(),
+    );
+    held(wb.add_binding(session).unwrap_err());
+    held(wb.set_mode(session, Mode::Mesh).unwrap_err());
+    held(wb.set_mode(session, Mode::Record).unwrap_err());
+    held(wb.undo(session).unwrap_err());
+    held(wb.redo(session).unwrap_err());
+    held(wb.save_version(session, "second").unwrap_err());
+    assert!(!wb.versions_view(session, 0).unwrap().save.enabled);
+
+    wb.replica_mut(session)
+        .unwrap()
+        .choose_side_tab(SideTab::Review);
+    let review = workspace(wb, session);
+    assert!(review.viewing && !review.side_inert, "review stays live");
+
+    wb.back_to_current(session).unwrap();
+    let back = workspace(wb, session);
+    assert!(!back.viewing && back.history && back.modes && back.save_version);
+    wb.commit_node_name(session, panel, "Renamed").unwrap();
 }

@@ -55,6 +55,11 @@ pub struct TabButton<T> {
     pub label: &'static str,
     pub enabled: bool,
     pub active: bool,
+    /// The count after the label; 0 shows none. Review counts the agent's
+    /// replies to read and the comments to send.
+    pub count: usize,
+    /// Something waits to be read: an agent's reply, on the review tab.
+    pub attention: bool,
 }
 
 /// What the right-hand panel shows.
@@ -108,6 +113,21 @@ pub struct Workspace {
     /// The motion toggle shows motion held by the mode, not offered to
     /// resume.
     pub motion_held: bool,
+    /// A saved version is on show: the viewport and every panel show
+    /// [`Workbench::shown`](crate::Workbench::shown), read-only, under the
+    /// versions banner. Posing it is offered; editing is not.
+    pub viewing: bool,
+    /// The side panel shows but takes nothing: a version is on show, and
+    /// review, which stays with the live model, is not the tab.
+    pub side_inert: bool,
+    /// Undo, redo and saving the model; not while a version is on show.
+    pub history: bool,
+    /// The versions trigger; a version on show has none of its own.
+    pub versions: bool,
+    /// Saving a version; not while one is on show.
+    pub save_version: bool,
+    /// Switching to mesh or record mode; not while a version is on show.
+    pub modes: bool,
 }
 
 impl Replica {
@@ -121,11 +141,19 @@ impl Replica {
             SideTab::Model if !arrange => SideTab::Properties,
             side => side,
         };
+        let viewing = self.viewing_version();
+        let review = crate::panels::review::Counts::of(&self.review());
         let side_tab = |tab, label, enabled| TabButton {
             tab,
             label,
             enabled,
             active: side_active == tab,
+            count: if tab == SideTab::Review {
+                review.replied + review.unsent
+            } else {
+                0
+            },
+            attention: tab == SideTab::Review && review.replied > 0,
         };
         let side = match (chosen.side, mode) {
             (SideTab::Review, _) => SidePanel::Review,
@@ -139,6 +167,8 @@ impl Replica {
             label,
             enabled: true,
             active: chosen.dock == tab,
+            count: 0,
+            attention: false,
         };
         let mut dock_tabs = vec![
             dock_tab(DockTab::Params, "Params"),
@@ -169,7 +199,7 @@ impl Replica {
         };
         Workspace {
             mode,
-            structure_inert: mode == Mode::Mesh,
+            structure_inert: mode == Mode::Mesh || viewing,
             editing_bar: !arrange,
             mesh_tools: mode == Mode::Mesh,
             canvas_chrome: mode != Mode::Mesh,
@@ -184,6 +214,12 @@ impl Replica {
             dock,
             reset_pose: mode != Mode::Mesh,
             motion_held: !arrange,
+            viewing,
+            side_inert: viewing && side != SidePanel::Review,
+            history: !viewing,
+            versions: !self.read_only(),
+            save_version: !viewing,
+            modes: !viewing,
         }
     }
 

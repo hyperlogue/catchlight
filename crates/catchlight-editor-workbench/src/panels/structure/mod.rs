@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use catchlight_editor_protocol::{
     Command, EditOp, ErrorCode, NodeId, NodeKind, NodeKindArg, NodePatch, NodeReorderArgs,
-    NodeReparentArgs, ResponseBody, SessionId, TexId, TreeNode,
+    NodeReparentArgs, ResponseBody, ReviewTarget, SessionId, TexId, TreeNode,
 };
 
 pub(crate) use artwork::textures_of;
@@ -20,6 +20,7 @@ pub use artwork::{ArtworkRow, ArtworkView};
 pub(crate) use import::{add_texture, artwork_encoding, refuse_non_artwork};
 
 use crate::modes::Mode;
+use crate::panels::review::ReviewBadge;
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -84,6 +85,8 @@ struct ShownKey {
     generation: u64,
     selection: Option<NodeId>,
     mode: Mode,
+    viewing: bool,
+    review: u64,
 }
 
 impl State {
@@ -117,7 +120,8 @@ pub struct StructureView {
     pub empty: Option<Empty>,
     pub can_duplicate: bool,
     pub can_delete: bool,
-    /// Mesh mode holds the panel: it shows but takes nothing.
+    /// Mesh mode holds the panel, as does a saved version on show: it
+    /// shows but takes nothing.
     pub inert: bool,
 }
 
@@ -138,6 +142,8 @@ pub struct TreeRow {
     pub root: bool,
     /// Whether the row shows a rename field instead of its label.
     pub renaming: bool,
+    /// The open review threads about the node or its slots.
+    pub review: Option<ReviewBadge>,
 }
 
 /// A row's expand toggle.
@@ -292,6 +298,8 @@ impl Replica {
             generation: state.generation,
             selection: self.selection().cloned(),
             mode: self.mode(),
+            viewing: self.viewing_version(),
+            review: self.review_reads(),
         };
         if let Some((shown, view)) = &*state.shown.borrow()
             && *shown == key
@@ -310,9 +318,10 @@ impl Replica {
             rows: Vec::new(),
             empty: None,
             can_duplicate: false,
-            inert: self.mode() == Mode::Mesh,
+            inert: self.mode() == Mode::Mesh || self.viewing_version() || self.read_only(),
             can_delete: false,
         };
+        let marks = self.review_marks();
         let Some(tree) = tree_of(self) else {
             return view;
         };
@@ -362,6 +371,12 @@ impl Replica {
                 selected: selection == Some(&node.id),
                 root: depth == 0,
                 renaming: state.renaming.as_ref() == Some(&node.id),
+                review: marks.badge(
+                    &ReviewTarget::Node {
+                        node: node.id.clone(),
+                    },
+                    &node.name,
+                ),
             });
             if disclosure == Disclosure::Expanded {
                 stack.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
@@ -481,6 +496,12 @@ pub(crate) fn editable(workbench: &Workbench, session: SessionId) -> Result<&Rep
     let replica = attached(workbench, session)?;
     if replica.mode() == Mode::Mesh {
         return Err(Refusal::new(ErrorCode::BadRequest, MESH_HOLDS));
+    }
+    if replica.viewing_version() {
+        return Err(Refusal::new(
+            ErrorCode::ReadOnly,
+            crate::panels::versions::VIEWING_HOLDS,
+        ));
     }
     Ok(replica)
 }

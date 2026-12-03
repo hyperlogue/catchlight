@@ -14,6 +14,7 @@ pub mod workspace;
 
 use catchlight_editor_protocol::{ErrorCode, SessionId, SlotId};
 
+use crate::panels::versions::VIEWING_HOLDS;
 use crate::{NoticeLevel, Refusal, Replica, Workbench};
 
 pub use guard::Guarded;
@@ -165,6 +166,9 @@ impl Workbench {
         replica.cancel_gesture();
         if replica.mode() == mode {
             return Ok(());
+        }
+        if mode != Mode::Arrange && replica.viewing_version() {
+            return Err(Refusal::new(ErrorCode::ReadOnly, VIEWING_HOLDS));
         }
         if !self.guard(Guarded::Mode { session, mode })? {
             return Ok(());

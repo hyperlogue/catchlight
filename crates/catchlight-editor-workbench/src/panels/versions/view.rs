@@ -217,7 +217,7 @@ impl Workbench {
                 aria: "Version label",
                 label_max: LABEL_MAX,
                 submit: "Save",
-                enabled: !state.busy(),
+                enabled: !state.busy() && state.viewing.is_none(),
             },
             kept: kept_text(list.kept).map(|text| KeptNote {
                 kept: list.kept,

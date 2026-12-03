@@ -9,7 +9,7 @@ mod draft;
 pub mod markup;
 mod view;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,9 +34,10 @@ pub use draft::{
     Attachment, Draft, IMAGE_EXTENSIONS, MAX_COMMENT_IMAGES, NOT_AN_IMAGE, sniff, too_many,
 };
 pub use view::{
-    AgentLine, AgentPhase, AttachmentStrip, AttachmentView, CommentRow, ComposerView, ImageCell,
-    KeptNote, NewComment, ReplyView, ReviewBadge, ReviewMarks, ReviewPanel, ReviewStatus,
-    SendButton, TargetChoice, TargetLabel, ThreadCard, ThreadTab, VersionChip,
+    AgentLine, AgentPhase, AttachmentStrip, AttachmentView, CommentButton, CommentRow,
+    ComposerView, Counts, ImageCell, KeptNote, NewComment, ReplyView, ReviewBadge, ReviewMarks,
+    ReviewPanel, ReviewStatus, SendButton, TargetChoice, TargetLabel, ThreadCard, ThreadTab,
+    VersionChip,
 };
 
 /// While an agent listens the review is read again this often, so it is
@@ -76,8 +77,10 @@ pub enum ImageState {
 /// The review panel's working state on a replica.
 #[derive(Debug)]
 pub struct State {
-    /// The host's review as last read, emptied when it changes.
+    /// The host's review as last read, read again when it changes.
     read: RefCell<Option<Read>>,
+    /// Counts the reads, so a view built from the review knows it moved.
+    reads: Cell<u64>,
     pub(crate) tab: ThreadStatus,
     pub(crate) focused: Option<ThreadId>,
     /// What the new comment is aimed at, and its images; `None` while the
@@ -93,6 +96,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             read: RefCell::default(),
+            reads: Cell::new(0),
             tab: ThreadStatus::Open,
             focused: None,
             composing: None,
@@ -213,10 +217,13 @@ impl Workbench {
         }
     }
 
+    /// Reads the review again, so the replica holds it for the views that
+    /// cannot reach the host: the workspace and the rows' marks.
     pub(crate) fn review_changed(&mut self, session: SessionId) {
         if let Some(replica) = self.replica_mut(session) {
             replica.panels.review.read.get_mut().take();
         }
+        self.review_of(session);
     }
 
     /// When a review read while an agent listened is due to be read again.
@@ -239,17 +246,24 @@ impl Workbench {
     /// Forgets reviews due to be read again, so the next view reads them.
     pub(crate) fn poll_review(&mut self) {
         let now = self.clock.now();
-        let mut due = false;
-        for tab in self.tabs().to_vec() {
-            if let Some(replica) = self.replica_mut(tab.session) {
-                let read = replica.panels.review.read.get_mut();
-                if read.as_ref().is_some_and(|read| !read.fresh(now)) {
-                    *read = None;
-                    due = true;
-                }
+        let mut due = Vec::new();
+        for tab in self.tabs() {
+            if let Some(replica) = self.replica(tab.session)
+                && replica
+                    .panels
+                    .review
+                    .read
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|read| !read.fresh(now))
+            {
+                due.push(tab.session);
             }
         }
-        if due {
+        for session in &due {
+            self.review_changed(*session);
+        }
+        if !due.is_empty() {
             self.changes.bump();
         }
     }
@@ -288,6 +302,7 @@ impl Workbench {
             review: review.clone(),
             at: now,
         });
+        state.reads.set(state.reads.get() + 1);
         review
     }
 
@@ -729,6 +744,22 @@ impl Workbench {
 }
 
 impl Replica {
+    /// The review as last read; empty until the workbench has read it.
+    pub(crate) fn review(&self) -> Arc<Review> {
+        self.panels
+            .review
+            .read
+            .borrow()
+            .as_ref()
+            .map(|read| read.review.clone())
+            .unwrap_or_default()
+    }
+
+    /// Moves whenever the review is read again.
+    pub(crate) const fn review_reads(&self) -> u64 {
+        self.panels.review.reads.get()
+    }
+
     /// Takes an image off a comment being written.
     pub fn remove_attachment(&mut self, at: DraftAt, index: usize) -> bool {
         let state = &mut self.panels_mut().review;

@@ -11,8 +11,8 @@ use std::f32::consts::PI;
 use std::path::PathBuf;
 
 use catchlight_editor_protocol::{
-    BlendMode, Command, NodeId, NodeInfo, NodeKind, NodePatch, ResponseBody, SessionId, SlotId,
-    TexId,
+    BlendMode, Command, NodeId, NodeInfo, NodeKind, NodePatch, ResponseBody, ReviewTarget,
+    SessionId, SlotId, TexId,
 };
 
 pub use masks::{MASK_MODES, MaskRow, MasksView, NO_MASKS_HINT};
@@ -25,6 +25,7 @@ pub use slots::{SLOTS_HINT, SlotRow, SlotsView};
 use crate::jobs::JobId;
 use crate::modes::Mode;
 use crate::notices::NoticeLevel;
+use crate::panels::review::{CommentButton, ReviewMarks};
 use crate::panels::structure::{
     Empty, add_texture, arranging_base, artwork_encoding, kind_label, refuse_non_artwork,
     textures_of,
@@ -81,8 +82,10 @@ pub struct NodeProperties {
     /// Read only, closed by default: "Node ID", and "Parent" unless root.
     pub identity: Vec<(&'static str, String)>,
     /// Mesh mode holds the panel and record mode replaces it: it takes
-    /// nothing outside arrange mode.
+    /// nothing outside arrange mode, nor while a saved version is on show.
     pub inert: bool,
+    /// Starts a review comment on the node, from the panel's header.
+    pub comment: CommentButton,
 }
 
 /// A run of inspector rows, with a heading when it has one.
@@ -499,7 +502,13 @@ impl Replica {
             motion_response: self.response_view(&info),
             slots: part.then(|| self.slots_view(&info)),
             identity,
-            inert: self.mode() != Mode::Arrange,
+            inert: self.mode() != Mode::Arrange || self.viewing_version() || self.read_only(),
+            comment: ReviewMarks::comment(
+                ReviewTarget::Node {
+                    node: info.id.clone(),
+                },
+                &info.name,
+            ),
         }))
     }
 }

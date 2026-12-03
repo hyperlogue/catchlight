@@ -30,6 +30,11 @@ pub use view::{
 /// The longest label the save field takes, from the web's `maxLength`.
 pub const LABEL_MAX: usize = 80;
 
+/// Why nothing edits the model while a saved version is on show: the
+/// viewport and the panels show the version, read-only.
+pub const VIEWING_HOLDS: &str =
+    "A saved version is on show. Go back to the current model to edit it.";
+
 /// The request id of commands this panel sends itself.
 const REQUEST: u64 = 0;
 
@@ -84,7 +89,52 @@ fn label_of(text: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+impl Replica {
+    /// A saved version is on show in place of this replica.
+    #[must_use]
+    pub const fn viewing_version(&self) -> bool {
+        self.panels.versions.viewing.is_some()
+    }
+}
+
 impl Workbench {
+    /// What the viewport and the panels show for the tab: the saved version
+    /// on show, else the live replica. Edits name the live session; the
+    /// workspace says what the version holds back.
+    #[must_use]
+    pub fn shown(&self, session: SessionId) -> Option<&Replica> {
+        let replica = self.replica(session)?;
+        Some(
+            replica
+                .panels
+                .versions
+                .viewing
+                .as_ref()
+                .map_or(replica, |viewing| &*viewing.replica),
+        )
+    }
+
+    /// [`Self::shown`] for posing.
+    pub fn shown_mut(&mut self, session: SessionId) -> Option<&mut Replica> {
+        let replica = self.replica_mut(session)?;
+        if replica.panels.versions.viewing.is_some() {
+            return replica
+                .panels
+                .versions
+                .viewing
+                .as_mut()
+                .map(|viewing| &mut *viewing.replica);
+        }
+        Some(replica)
+    }
+
+    pub(crate) fn not_viewing(&self, session: SessionId) -> Result<(), Refusal> {
+        if self.replica(session).is_some_and(Replica::viewing_version) {
+            return Err(Refusal::new(ErrorCode::ReadOnly, VIEWING_HOLDS));
+        }
+        Ok(())
+    }
+
     pub(crate) fn versions_changed(&mut self, session: SessionId) {
         if let Some(replica) = self.replica_mut(session) {
             replica.panels.versions.list.get_mut().take();
@@ -143,6 +193,7 @@ impl Workbench {
     /// the reviewer. `label` is cut to [`LABEL_MAX`] characters; a blank
     /// label is none.
     pub fn save_version(&mut self, session: SessionId, label: &str) -> Result<JobId, Refusal> {
+        self.not_viewing(session)?;
         let author = self.author();
         let title = self.tab(session)?.title.clone();
         self.versions_state(session)?.saving += 1;
@@ -185,6 +236,7 @@ impl Workbench {
             let text = format!("Version {version} is not among this model's versions.");
             return Err(self.refuse(session, &text));
         }
+
         let state = self.versions_state(session)?;
         state.asked += 1;
         let asked = state.asked;

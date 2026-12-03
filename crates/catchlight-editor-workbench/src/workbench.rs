@@ -377,6 +377,7 @@ impl Workbench {
             replica.adopt(presence);
         }
         self.replicas.insert(session, replica);
+        self.review_changed(session);
         if let Some(tab) = self.tabs.iter().find(|tab| tab.session == session)
             && !tab.warnings.is_empty()
             && self.warned.insert(session)
@@ -587,6 +588,7 @@ impl Workbench {
     /// mode it steps the draft's own history instead, and the session's is
     /// untouched.
     pub fn undo(&mut self, session: SessionId) -> Result<(), Refusal> {
+        self.not_viewing(session)?;
         if let Some(replica) = self.replicas.get_mut(&session)
             && replica.mesh().is_some()
         {
@@ -599,6 +601,7 @@ impl Workbench {
     }
 
     pub fn redo(&mut self, session: SessionId) -> Result<(), Refusal> {
+        self.not_viewing(session)?;
         if let Some(replica) = self.replicas.get_mut(&session)
             && replica.mesh().is_some()
         {
