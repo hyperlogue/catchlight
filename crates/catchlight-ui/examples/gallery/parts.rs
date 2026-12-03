@@ -372,6 +372,33 @@ impl Gallery {
             .child(strip)
             .child(Label::hint("Both ways").small(true))
             .child(both);
+        let pair = |icon: Icon, color| {
+            row()
+                .gap(px(6.0))
+                .child(icon.sized(px(16.0)).text_color(color))
+                .child(icon.filled(px(16.0)).text_color(color))
+        };
+        let filled = column()
+            .gap(px(10.0))
+            .child(
+                row()
+                    .gap(px(8.0))
+                    .child(Icon::Key.sized(px(13.0)).text_color(TOKENS.text_dim))
+                    .child(Label::new("Key unset").small(true)),
+            )
+            .child(
+                row()
+                    .gap(px(8.0))
+                    .child(Icon::Key.filled(px(13.0)).text_color(TOKENS.record_marker))
+                    .child(Label::new("Key authored").small(true)),
+            )
+            .child(
+                row()
+                    .gap(px(14.0))
+                    .child(pair(Icon::Eye, TOKENS.text))
+                    .child(pair(Icon::Comment, TOKENS.accent))
+                    .child(pair(Icon::Stop, TOKENS.record)),
+            );
         let key_row = |label: &'static str, keys: KeySequence| {
             row()
                 .justify_between()
@@ -413,6 +440,7 @@ impl Gallery {
                     .gap(px(16.0))
                     .child(section_panel("Chips", chips))
                     .child(section_panel("Icons with tooltips", marks))
+                    .child(section_panel("Outlined and filled icons", filled))
                     .child(section_panel("Round play buttons", clips))
                     .child(section_panel("Warnings and notices", callouts))
                     .child(section_panel("Keys", keys))

@@ -125,6 +125,23 @@ impl Icon {
             .text_color(TOKENS.text)
     }
 
+    /// The icon at `size` with its shapes filled as well as stroked in the
+    /// text colour, as the web's `fill: currentColor` on an authored key's
+    /// diamond. Open strokes, as a check mark's, fill along their chord.
+    #[must_use]
+    pub fn filled(self, size: Pixels) -> Svg {
+        // The icons stroke `currentColor` and turn fill off on the root;
+        // gpui paints an SVG's coverage in the text colour, so any fill
+        // colour on the root fills every shape.
+        let source =
+            String::from_utf8_lossy(self.svg()).replacen(r#"fill="none""#, r##"fill="#000""##, 1);
+        svg()
+            .data(source.as_bytes())
+            .size(size)
+            .flex_none()
+            .text_color(TOKENS.text)
+    }
+
     /// The icon alone, not a button, showing `text` on hover, as a warning
     /// mark on a row. It is 14 px in the secondary text colour until
     /// [`TippedIcon::size`] and [`TippedIcon::color`] change them.
@@ -290,6 +307,21 @@ impl RenderOnce for Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_icon_turns_fill_off_on_its_root() {
+        for icon in Icon::ALL {
+            let svg = String::from_utf8_lossy(icon.svg()).into_owned();
+            let root = svg
+                .split_once("<svg")
+                .map(|(_, rest)| rest.split_once('>').unwrap_or_default().0);
+            assert!(
+                root.is_some_and(|root| root.contains(r#"fill="none""#)),
+                "{} cannot be filled",
+                icon.name()
+            );
+        }
+    }
 
     #[test]
     fn every_web_icon_has_a_native_copy() {
