@@ -18,7 +18,7 @@ use catchlight_ui::gpui::{
 };
 use catchlight_ui::{
     Button, ButtonVariant, CountBadge, Icon, IconButton, Image, ImageData, Label, StatusDot,
-    TOKENS, TextField, TextFieldState, Toggle, column, open_window, row, run, tooltip,
+    TOKENS, TextField, TextFieldState, Toggle, column, is_typing, open_window, row, run, tooltip,
 };
 
 /// The surfaces controls sit on, darkest first.
@@ -406,7 +406,7 @@ fn swatch(name: &'static str, color: Rgba) -> impl IntoElement {
 }
 
 impl Render for Gallery {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match SECTIONS[self.section] {
             "Basics" => self.basics(cx),
             "Buttons" => self.buttons(cx),
@@ -466,8 +466,14 @@ impl Render for Gallery {
                     .border_t_1()
                     .border_color(TOKENS.border)
                     .child(Label::hint(format!(
-                        "{} clicks and changes heard; last: {}",
-                        self.heard, self.last
+                        "{} clicks and changes heard; last: {}; {}",
+                        self.heard,
+                        self.last,
+                        if is_typing(window, cx) {
+                            "typing"
+                        } else {
+                            "not typing"
+                        }
                     ))),
             )
             .children(open)

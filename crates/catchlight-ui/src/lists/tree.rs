@@ -522,6 +522,7 @@ fn row(shared: &Rc<Shared>, index: usize, window: &mut Window, cx: &mut App) -> 
                 .bg(t.well)
                 .border_1()
                 .border_color(t.accent)
+                .key_context(crate::inputs::TEXT_ENTRY)
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         cx.stop_propagation();

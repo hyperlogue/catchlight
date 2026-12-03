@@ -22,7 +22,7 @@ pub use basics::{
 };
 pub use inputs::{
     Checkbox, NumberField, SearchField, Select, Slider, TextArea, TextAreaState, TextField,
-    TextFieldState, Toggle, ToggleChip, number_group,
+    TextFieldState, Toggle, ToggleChip, is_typing, number_group,
 };
 pub use layout::{
     Dock, DocumentTab, DocumentTabs, Edge, ScrollArea, Segment, Segmented, Split, Tab, TabStrip,

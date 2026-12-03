@@ -225,6 +225,7 @@ impl RenderOnce for NumberField {
             .border_color(alpha(t.surface, 0.0))
             .bg(t.surface)
             .hover(|style| style.bg(t.surface_raised))
+            .key_context(super::TEXT_ENTRY)
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     escaped.update(cx, |draft, cx| draft.revert(window, cx));

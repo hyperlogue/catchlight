@@ -5,8 +5,9 @@ use std::rc::Rc;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, Subscription, Window, div, px, relative,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, Styled as _, Subscription, Window, div, px,
+    relative,
 };
 
 use super::field::{ring, watch};
@@ -138,6 +139,7 @@ impl RenderOnce for TextArea {
         let input = self.state.0.read(cx).input.clone();
         let focused = input.read(cx).focus_handle(cx).is_focused(window) && !self.disabled;
         let mut frame = div()
+            .key_context(super::TEXT_ENTRY)
             .w_full()
             .min_w_0()
             .py(px(3.0))

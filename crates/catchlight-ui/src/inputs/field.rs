@@ -292,6 +292,7 @@ impl RenderOnce for TextField {
         let focused = self.state.is_focused(window, cx);
         let field = self.state.0.clone();
         let mut frame = frame(focused && !self.disabled, self.invalid.is_some())
+            .key_context(super::TEXT_ENTRY)
             .w_full()
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if commits && event.keystroke.key == "escape" {
@@ -402,6 +403,7 @@ impl RenderOnce for SearchField {
             .border_1()
             .border_color(if focused { t.accent } else { t.border })
             .bg(t.well)
+            .key_context(super::TEXT_ENTRY)
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && !escaped.value(cx).is_empty() {
                     clear(&escaped, window, cx);
