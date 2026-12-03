@@ -11,6 +11,7 @@ use gpui_kit::{
 use super::dialog::Held;
 use super::popup::{Measured, panel, popup};
 use crate::common::{ValueHandler, into_element};
+use crate::inputs::OVERLAY;
 
 into_element!(Popover);
 
@@ -142,6 +143,7 @@ impl RenderOnce for Popover {
         };
         let content = content
             .track_focus(&focus)
+            .key_context(OVERLAY)
             .occlude()
             .on_mouse_down_out(move |event: &MouseDownEvent, window, cx| {
                 if !bounds.contains(&event.position) {

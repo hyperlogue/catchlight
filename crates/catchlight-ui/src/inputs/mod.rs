@@ -19,3 +19,4 @@ pub use slider::Slider;
 pub use text_area::{TextArea, TextAreaState};
 pub use typing::TEXT_ENTRY;
 pub use typing::is_typing;
+pub use typing::{OVERLAY, in_overlay};

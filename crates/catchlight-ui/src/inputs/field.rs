@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 
 use super::draft::{Commit, commit_text};
+use super::in_overlay;
 use crate::basics::{Icon, IconButton};
 use crate::common::{DISABLED_FIELD_OPACITY, Density, ValueHandler, alpha, into_element};
 use crate::theme::TOKENS;
@@ -250,8 +251,8 @@ pub(super) fn blur_if_focused<M: 'static>(
 
 /// A single-line text input showing a [`TextFieldState`]. Given a commit
 /// handler, its text is a draft: Enter or leaving it commits a changed,
-/// non-blank text, trimmed; Escape reverts an edit, and with none passes
-/// on to the dialog or popover around it.
+/// non-blank text, trimmed. Escape reverts an edit; it closes a dialog or
+/// popover around the field too, and with no edit passes on.
 #[must_use]
 pub struct TextField {
     state: TextFieldState,
@@ -354,11 +355,13 @@ impl RenderOnce for TextField {
         .key_context(super::TEXT_ENTRY)
         .w_full()
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            // Escape reverts an edit; with nothing to revert it passes on,
-            // so the dialog or popover around the field closes.
+            // Escape reverts an edit and stops there. In a dialog or
+            // popover it also cancels that, as the web's, and with nothing
+            // to revert it passes on, to clear a selection or a drag.
             if commits
                 && event.keystroke.key == "escape"
                 && field.update(cx, |field, cx| field.revert(window, cx))
+                && !in_overlay(window)
             {
                 cx.stop_propagation();
             }

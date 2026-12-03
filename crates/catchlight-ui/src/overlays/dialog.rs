@@ -13,6 +13,7 @@ use gpui_kit::{
 use super::popup::{DIALOG_PRIORITY, shadow};
 use crate::basics::{Icon, IconButton};
 use crate::common::{ValueHandler, into_element};
+use crate::inputs::OVERLAY;
 use crate::layout::ScrollArea;
 use crate::theme::TOKENS;
 
@@ -231,6 +232,7 @@ impl RenderOnce for Modal {
             .shadow(shadow())
             .overflow_hidden()
             .track_focus(&focus)
+            .key_context(OVERLAY)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {

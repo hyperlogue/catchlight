@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use super::draft::{Commit, NumberRules, commit_number, format_number, parse_number, stepped};
 use super::field::{bare_input, blur_if_focused, ring};
+use super::in_overlay;
 use crate::common::{DISABLED_FIELD_OPACITY, Density, ValueHandler, alpha, into_element};
 use crate::layout::row;
 use crate::theme::TOKENS;
@@ -338,10 +339,12 @@ impl RenderOnce for NumberField {
                 let shift = event.keystroke.modifiers.shift;
                 let steps = if shift { 10.0 } else { 1.0 };
                 match event.keystroke.key.as_str() {
-                    // With nothing to revert, Escape passes on to the
-                    // dialog or popover around the field.
+                    // As a text field's: in a dialog or popover, or with
+                    // nothing to revert, Escape passes on.
                     "escape" => {
-                        if !keyed.update(cx, |draft, cx| draft.revert(window, cx)) {
+                        if !keyed.update(cx, |draft, cx| draft.revert(window, cx))
+                            || in_overlay(window)
+                        {
                             return;
                         }
                     }

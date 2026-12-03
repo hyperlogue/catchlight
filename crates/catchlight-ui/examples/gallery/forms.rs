@@ -2,8 +2,8 @@
 //! as the editor's panels and dialogs use them.
 
 use catchlight_ui::gpui::{
-    AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
-    px,
+    AnyElement, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    SharedString, Styled as _, Window, div, px,
 };
 use catchlight_ui::{
     Chip, Field, Label, NumberField, Select, TextArea, TextAreaState, TextField, TextFieldState,
@@ -18,6 +18,8 @@ pub struct Forms {
     /// Plain, monospace, read-only and disabled.
     areas: [TextAreaState; 4],
     key: TextFieldState,
+    /// A committing field in a panel that hears Escape, outside any overlay.
+    part: TextFieldState,
     weld: Option<SharedString>,
     param: SharedString,
     scale: f64,
@@ -36,6 +38,11 @@ impl Forms {
         Self {
             shape: Some("eye".into()),
             key: TextFieldState::new("catchlight.example", window, cx),
+            part: {
+                let part = TextFieldState::new("Name", window, cx);
+                part.set_value("arm.left", window, cx);
+                part
+            },
             weld: None,
             param: "param_01".into(),
             scale: 1.0,
@@ -148,6 +155,28 @@ impl Gallery {
                 div()
                     .mt(px(12.0))
                     .child(Field::new("Key", TextField::new(&s.key)).stacked(true)),
+            )
+            .child(
+                // Escape reverts an edit and stops; with none it reaches
+                // the panel, as it would to clear a selection.
+                div()
+                    .mt(px(12.0))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.heard("Escape reached the panel".to_owned(), cx);
+                        }
+                    }))
+                    .child(
+                        Field::new(
+                            "Part name",
+                            TextField::new(&s.part).on_commit(cx.listener(
+                                |this, value: &SharedString, _, cx| {
+                                    this.heard(format!("part renamed {value}"), cx);
+                                },
+                            )),
+                        )
+                        .stacked(true),
+                    ),
             );
         let lists = column()
             .w(px(300.0))

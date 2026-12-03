@@ -22,6 +22,19 @@ pub fn is_typing(window: &Window, cx: &App) -> bool {
         && typing_in(&window.context_stack())
 }
 
+/// The key context a dialog or popover carries, so a field inside one
+/// lets Escape through to close it.
+pub const OVERLAY: &str = "CatchlightOverlay";
+
+/// Whether the focus is inside a dialog or popover, as a key handler sees
+/// it.
+pub fn in_overlay(window: &Window) -> bool {
+    window
+        .context_stack()
+        .iter()
+        .any(|context| context.contains(OVERLAY))
+}
+
 fn typing_in(stack: &[KeyContext]) -> bool {
     stack.iter().any(|context| context.contains(TEXT_ENTRY))
 }
