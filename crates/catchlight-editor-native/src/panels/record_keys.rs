@@ -13,7 +13,7 @@ use catchlight_ui::gpui::{
     Subscription, Window, div, px, relative,
 };
 use catchlight_ui::{
-    Button, Icon, Label, NumberField, ScrollArea, Slider, TOKENS, alpha, column, row, tooltip,
+    Button, Icon, Label, NumberField, ScrollArea, ScrollAxis, Slider, TOKENS, alpha, column, row, tooltip,
 };
 
 use super::official::{empty_state, id};
@@ -188,7 +188,13 @@ impl View {
         } else {
             frame.hover(|style| style.bg(t.surface_raised))
         };
-        let diamond = Icon::Key.sized(px(13.0)).text_color(mark).flex_none();
+        let diamond = if key.authored {
+            Icon::Key.filled(px(13.0))
+        } else {
+            Icon::Key.sized(px(13.0))
+        }
+        .text_color(mark)
+        .flex_none();
         if matrix {
             return frame
                 .flex_1()
@@ -257,20 +263,18 @@ impl View {
                     .child(div().child(Label::new(matrix.x_label.clone()).small(true).color(t.text_secondary))),
             )
             .child(
-                // Composed here: `ScrollArea` scrolls only vertically, and
-                // a wide matrix scrolls both ways, as the web's.
-                ScrollArea::new("record matrix").max_h(px(210.0)).child(
-                    div().id("record matrix columns").flex().overflow_x_scroll().child(
+                ScrollArea::new("record matrix")
+                    .axis(ScrollAxis::Both)
+                    .max_h(px(210.0))
+                    .child(
                         column()
-                            .flex_grow(1.0)
-                            .flex_shrink_0()
+                            .min_w(relative(1.0))
                             .gap(px(6.0))
                             .px(px(2.0))
                             .pb(px(3.0))
                             .child(header)
                             .children(rows),
                     ),
-                ),
             )
             .into_any_element()
     }

@@ -11,7 +11,8 @@ use catchlight_ui::gpui::{
     SharedString, Styled as _, Subscription, Window, div, px, relative,
 };
 use catchlight_ui::{
-    Button, Disclosure, Field, Icon, Label, NumberField, Select, TOKENS, WarningBox, column,
+    Button, Disclosure, Field, Icon, Label, NumberField, Select, SelectionHeading, TOKENS,
+    WarningBox, column,
     number_group, row,
 };
 
@@ -176,13 +177,13 @@ impl Render for View {
         let selection = self.selection(&inspector, cx);
         let generate = self.generate(&inspector.generate, cx);
         column()
-            .child(heading(
-                icon(inspector.icon).unwrap_or(Icon::Mesh),
-                t.accent,
-                t.accent_soft,
-                &inspector.heading,
-                inspector.subtitle,
-            ))
+            .child(
+                SelectionHeading::new(
+                    icon(inspector.icon).unwrap_or(Icon::Mesh),
+                    inspector.heading.clone(),
+                )
+                .subtitle(inspector.subtitle),
+            )
             .child(
                 column()
                     .px(px(16.0))
@@ -298,41 +299,4 @@ fn small_text(text: &'static str, color: Rgba) -> Div {
     div()
         .line_height(relative(1.7))
         .child(Label::new(text).small(true).color(color))
-}
-
-/// The inspector's heading: the icon on its tinted square, the name and
-/// what the panel edits. Composed here: the library has no selection
-/// heading.
-pub fn heading(icon: Icon, color: Rgba, tint: Rgba, name: &str, subtitle: &'static str) -> Div {
-    let t = &TOKENS;
-    row()
-        .gap(px(10.0))
-        .pt(px(14.0))
-        .px(px(14.0))
-        .pb(px(12.0))
-        .child(
-            div()
-                .flex_none()
-                .size(px(32.0))
-                .rounded(px(8.0))
-                .bg(tint)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon.sized(px(16.0)).text_color(color)),
-        )
-        .child(
-            column()
-                .flex_1()
-                .min_w_0()
-                .gap(px(1.0))
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_height(relative(1.3))
-                        .child(SharedString::from(name.to_owned())),
-                )
-                .child(div().child(Label::new(subtitle).small(true).color(t.text_secondary))),
-        )
 }

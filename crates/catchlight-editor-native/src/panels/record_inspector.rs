@@ -13,10 +13,10 @@ use catchlight_ui::gpui::{
     Styled as _, Subscription, Window, div, px, relative,
 };
 use catchlight_ui::{
-    Button, Disclosure, Field, Icon, Label, NumberField, Select, TOKENS, column, number_group, row,
+    Button, Disclosure, Field, Icon, Label, Notice, NumberField, Select, SelectionHeading, TOKENS, column,
+    number_group, row,
 };
 
-use super::mesh_inspector::heading;
 use super::official::{empty_state, id};
 use crate::bench::Bench;
 use crate::controls::icon;
@@ -134,13 +134,11 @@ impl View {
             InspectorBody::NoFields(hint) => div().mx(px(16.0)).child(Label::hint(*hint)),
         };
         column()
-            .child(heading(
-                icon(inspector.icon).unwrap_or(Icon::Key),
-                t.record_marker,
-                t.accent_soft,
-                &inspector.node,
-                inspector.subtitle,
-            ))
+            .child(
+                SelectionHeading::new(icon(inspector.icon).unwrap_or(Icon::Key), inspector.node.clone())
+                    .subtitle(inspector.subtitle)
+                    .icon_color(t.record_marker),
+            )
             .child(row().px(px(16.0)).pb(px(16.0)).gap(px(5.0)).children(tools))
             .child(labelled(inspector.param_label, params))
             .children(inspector.paired_with.as_ref().map(pair_note))
@@ -356,33 +354,22 @@ fn target(card: &TargetCard, recording: bool) -> Div {
                 .gap(px(6.0))
                 .pt(px(10.0))
                 .mt(px(10.0))
-                .child(Icon::Key.sized(px(12.0)).text_color(if card.authored {
-                    t.record_marker
+                .child(if card.authored {
+                    Icon::Key.filled(px(12.0)).text_color(t.record_marker)
                 } else {
-                    t.text_secondary
-                }))
+                    Icon::Key.sized(px(12.0)).text_color(t.text_secondary)
+                })
                 .child(div().child(Label::new(card.state.clone()).small(true).color(t.text_secondary))),
         )
 }
 
 /// "Paired with" and the other param, emphasised as the web does.
-/// Composed here: the library's `Notice` has one plain text.
 fn pair_note(note: &PairNote) -> Div {
-    let t = &TOKENS;
-    row()
-        .mx(px(16.0))
-        .mb(px(12.0))
-        .gap(px(7.0))
-        .text_size(t.font_size_small)
-        .child(Icon::Link.sized(px(13.0)).text_color(t.text_dim))
-        .child(div().text_color(t.text_dim).child(note.lead))
-        .child(
-            div()
-                .min_w_0()
-                .text_color(t.text_secondary)
-                .font_weight(FontWeight::MEDIUM)
-                .child(note.name.clone()),
-        )
+    div().mx(px(16.0)).mb(px(12.0)).child(
+        Notice::new(note.lead)
+            .emphasis(note.name.clone())
+            .icon(Icon::Link),
+    )
 }
 
 /// A labelled control with the inspector's margins.

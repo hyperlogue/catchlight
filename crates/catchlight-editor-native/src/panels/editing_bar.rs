@@ -4,13 +4,13 @@
 use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::mesh::MeshBar;
-use catchlight_editor_workbench::record::{EditingBar, RecordButton};
+use catchlight_editor_workbench::record::EditingBar;
 use catchlight_ui::gpui::{
-    App, ClickEvent, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Rgba, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Context, Div, Entity, FontWeight, IntoElement, ParentElement as _, Render, Rgba, SharedString,
+    Styled as _, Subscription,
     Window, div, px, relative,
 };
-use catchlight_ui::{Button, ButtonVariant, Icon, Label, TOKENS, alpha, row};
+use catchlight_ui::{Button, ButtonVariant, Icon, Label, RecordButton, TOKENS, alpha, row};
 
 use crate::bench::Bench;
 use crate::controls::icon;
@@ -124,12 +124,14 @@ impl View {
                 recording.then_some(t.record_text),
             ))
             .child(state(bar.state))
-            .child(record_button(
-                &bar.button,
-                cx.listener(move |this, _, _, cx| {
-                    this.act(cx, |wb| wb.toggle_record(session)).ok();
-                }),
-            ))
+            .child(
+                RecordButton::new("record button", bar.button.label)
+                    .recording(recording)
+                    .disabled(!bar.button.enabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |wb| wb.toggle_record(session)).ok();
+                    })),
+            )
     }
 }
 
@@ -195,42 +197,4 @@ fn title(
 
 fn state(text: &'static str) -> Div {
     div().child(Label::new(text).small(true).color(TOKENS.text_dim)).flex_none().whitespace_nowrap()
-}
-
-/// The web's record button: solid record red with a dot, square while
-/// recording. Composed here: the library's buttons have no record colour.
-fn record_button(
-    button: &RecordButton,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let t = &TOKENS;
-    let frame = row()
-        .id("record button")
-        .flex_none()
-        .justify_center()
-        .gap(px(7.0))
-        .min_w(px(136.0))
-        .min_h(px(30.0))
-        .px(px(12.0))
-        .rounded(t.radius)
-        .bg(t.record)
-        .text_color(t.on_accent)
-        .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(
-            div()
-                .size(px(9.0))
-                .flex_none()
-                .bg(t.on_accent)
-                .rounded(if button.recording { px(1.0) } else { px(4.5) }),
-        )
-        .child(button.label);
-    if button.enabled {
-        frame
-            .cursor_pointer()
-            .hover(|style| style.bg(TOKENS.record_hover))
-            .on_click(on_click)
-    } else {
-        frame.opacity(0.45)
-    }
 }
