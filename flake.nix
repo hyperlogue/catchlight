@@ -112,11 +112,6 @@
             version = releaseVersion;
             cargoExtraArgs = "-p catchlight-editor";
             buildInputs = editorLibs;
-            # The linker leaves no run path; wgpu and gpui also `dlopen`
-            # the Vulkan loader and Wayland, so the run path names them all.
-            postFixup = ''
-              patchelf --add-rpath ${lib.makeLibraryPath editorLibs} $out/bin/catchlight-editor
-            '';
           };
         # The importer needs neither the editor's dependency build nor GPU libs.
         importerArgs = {
@@ -140,6 +135,11 @@
             catchlight-editor = craneLib.buildPackage (editorArgs
               // {
                 cargoArtifacts = craneLib.buildDepsOnly editorArgs;
+                # The linker leaves no run path; wgpu and gpui also `dlopen`
+                # the Vulkan loader and Wayland, so the run path names them all.
+                postFixup = ''
+                  patchelf --add-rpath ${lib.makeLibraryPath editorLibs} $out/bin/catchlight-editor
+                '';
               });
           };
 
