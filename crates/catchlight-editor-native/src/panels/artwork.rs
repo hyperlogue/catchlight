@@ -154,11 +154,15 @@ impl Render for View {
                     acts.shown(cx, |replica| replica.set_artwork_search(text));
                 }
             });
-        let mut panel = column()
+        let panel = column()
             .w_full()
             .child(div().m(px(14.0)).child(search));
+        let import = div()
+            .mx(px(12.0))
+            .mb(px(12.0))
+            .child(self.acts.import_artwork("artwork-import", cx));
         if let Some(empty) = &view.empty {
-            return panel.child(empty_state(empty));
+            return panel.child(empty_state(empty)).child(import);
         }
         let rows = view.rows.iter().enumerate().map(|(index, row)| {
             let thumbnail: AnyElement = match self.thumbnails.get(&row.texture) {
@@ -219,7 +223,8 @@ impl Render for View {
             }
             item
         });
-        panel = panel.child(column().px(px(12.0)).pb(px(12.0)).children(rows));
         panel
+            .child(column().px(px(12.0)).pb(px(12.0)).children(rows))
+            .child(import)
     }
 }

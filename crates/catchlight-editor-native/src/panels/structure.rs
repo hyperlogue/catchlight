@@ -353,11 +353,15 @@ impl Render for View {
         let (duplicate, delete) = (self.acts.clone(), self.acts.clone());
         let footer = row()
             .flex_none()
-            .justify_end()
             .gap(px(4.0))
             .p(px(8.0))
             .border_t_1()
             .border_color(t.divider)
+            .child(
+                div()
+                    .flex_1()
+                    .child(self.acts.import_artwork("tree-import-artwork", cx)),
+            )
             .child(
                 IconButton::new("duplicate-node", Icon::Duplicate, words::DUPLICATE_NODE)
                     .disabled(inert || !view.can_duplicate)

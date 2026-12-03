@@ -55,7 +55,7 @@ macro_rules! window_actions {
             }
         }
 
-        fn boxed(action: WindowAction) -> Box<dyn Action> {
+        pub fn boxed(action: WindowAction) -> Box<dyn Action> {
             match action {
                 $(WindowAction::$($action)+ => Box::new($gpui),)*
             }

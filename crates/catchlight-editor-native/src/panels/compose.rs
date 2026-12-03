@@ -16,7 +16,7 @@ use catchlight_ui::gpui::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
     relative,
 };
-use catchlight_ui::{CountBadge, Field, Icon, IconButton, TOKENS, alpha, row, tooltip};
+use catchlight_ui::{Button, CountBadge, Field, Icon, IconButton, TOKENS, alpha, row, tooltip};
 
 use crate::bench::Bench;
 
@@ -64,6 +64,24 @@ impl Acts {
             .workbench()
             .shown(self.session)
             .map(read)
+    }
+
+    /// The workbench's "Import artwork" button. It sends the File menu's
+    /// action up to the window, which opens the dialog.
+    pub fn import_artwork(&self, id: &'static str, cx: &App) -> Button {
+        let import = self.bench.read(cx).workbench().artwork_import();
+        let action = import.control.action;
+        let mut button = Button::new(id, import.control.label)
+            .full_width(true)
+            .disabled(!import.control.enabled)
+            .on_click(move |_, window, cx| window.dispatch_action(crate::menus::boxed(action), cx));
+        if let Some(icon) = crate::controls::icon(import.control.icon) {
+            button = button.icon(icon);
+        }
+        if let Some(title) = import.title {
+            button = button.tooltip(title);
+        }
+        button
     }
 
     /// Starts a comment on `target`, in the review.
