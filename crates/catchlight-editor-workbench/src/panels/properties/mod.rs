@@ -28,7 +28,8 @@ use crate::notices::NoticeLevel;
 use crate::panels::official::EmptyState;
 use crate::panels::review::{CommentButton, ReviewMarks};
 use crate::panels::structure::{
-    add_texture, arranging_base, artwork_encoding, kind_label, refuse_non_artwork, textures_of,
+    add_texture, arranging_base, artwork_encoding, kind_icon, kind_label, refuse_non_artwork,
+    textures_of,
 };
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
@@ -72,6 +73,8 @@ pub struct NodeProperties {
     pub name: String,
     pub kind: NodeKind,
     pub kind_label: &'static str,
+    /// The kind's icon name.
+    pub icon: &'static str,
     /// Shown above everything after a mesh apply emptied slots.
     pub emptied_warning: Option<String>,
     pub inspector: Vec<Section>,
@@ -101,6 +104,16 @@ pub struct Section {
 pub struct Row {
     pub label: &'static str,
     pub control: Control,
+}
+
+impl Row {
+    /// A row of three axes or channels puts its inputs under the label,
+    /// across the row (theme.css, an inspector row with a z or b axis).
+    #[must_use]
+    pub fn wide(&self) -> bool {
+        matches!(&self.control, Control::Numbers(inputs)
+            if inputs.iter().any(|input| matches!(input.axis, "z" | "b")))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -164,6 +177,8 @@ pub enum FlagField {
 /// A node's mesh in numbers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeshSummary {
+    /// "12 vertices", on the section's header.
+    pub badge: String,
     pub vertices: u32,
     pub triangles: u32,
     /// For a part, whether "Edit mesh on artwork" applies: it needs art.
@@ -452,6 +467,7 @@ fn mesh_summary(info: &NodeInfo) -> Option<MeshSummary> {
     let vertices = info.vertex_count?;
     let part = info.kind == NodeKind::Part;
     Some(MeshSummary {
+        badge: format!("{vertices} vertices"),
         vertices,
         triangles: info.triangle_count.unwrap_or(0),
         edit_on_artwork: part.then_some(info.texture.is_some()),
@@ -479,6 +495,7 @@ impl Replica {
             name: info.name.clone(),
             kind: info.kind,
             kind_label: kind_label(info.kind),
+            icon: kind_icon(info.kind),
             emptied_warning: emptied_warning(self.emptied_slots()),
             inspector: inspector(&info, &textures),
             replace_artwork: part,

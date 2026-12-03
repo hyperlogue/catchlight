@@ -417,6 +417,7 @@ impl Replica {
 }
 
 /// An icon name for a node kind, from the web's `kindIcons`.
+#[must_use]
 pub const fn kind_icon(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Group => "group",

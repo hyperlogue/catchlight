@@ -136,8 +136,12 @@ pub struct ParamCard {
     pub param: ParamId,
     pub name: String,
     pub selected: bool,
-    /// The motion response driving it, by Id and name, to jump to.
-    pub driver: Option<(NodeId, String)>,
+    /// The motion response driving it, to jump to.
+    pub driver: Option<Driver>,
+    /// "Edit Head turn", the settings button's label.
+    pub settings_label: String,
+    /// "Head turn value", the number field's label.
+    pub value_label: String,
     pub value: f32,
     pub shown: String,
     pub min: f32,
@@ -154,6 +158,15 @@ pub struct ParamCard {
     /// The open review threads about the param.
     pub review: Option<ReviewBadge>,
     pub comment: CommentButton,
+}
+
+/// The motion response a driven param's card names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Driver {
+    pub node: NodeId,
+    pub name: String,
+    /// "Select the motion response “Hair spring”".
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -259,10 +272,16 @@ impl Replica {
             param: param.id.clone(),
             name: param.name.clone(),
             selected: self.selected_param() == Some(&param.id),
-            driver: param
-                .driven_by
-                .as_ref()
-                .map(|node| (node.clone(), names(node))),
+            driver: param.driven_by.as_ref().map(|node| {
+                let name = names(node);
+                Driver {
+                    node: node.clone(),
+                    title: format!("Select the motion response “{name}”"),
+                    name,
+                }
+            }),
+            settings_label: format!("Edit {}", param.name),
+            value_label: format!("{} value", param.name),
             value,
             shown: shown(value),
             min: param.min,

@@ -38,6 +38,8 @@ pub struct MaskRow {
     /// The source part's name, or its Id when the tree lacks it.
     pub source_name: String,
     pub mode: MaskMode,
+    /// "Remove mask 1".
+    pub remove_label: String,
 }
 
 impl Replica {
@@ -68,6 +70,7 @@ impl Replica {
                     .find(|(id, _)| id == &mask.source)
                     .map_or_else(|| mask.source.to_string(), |(_, name)| name.clone()),
                 mode: mask.mode,
+                remove_label: format!("Remove mask {}", index + 1),
             })
             .collect::<Vec<_>>();
         let chosen = chosen

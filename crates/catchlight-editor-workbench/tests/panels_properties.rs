@@ -132,7 +132,15 @@ fn the_inspector_shows_what_each_kind_carries() {
     assert_eq!(labels(&view).len(), 3);
     assert!(view.masks.is_none() && view.mesh.is_none() && view.slots.is_none());
     assert!(!view.replace_artwork);
-    assert_eq!(view.kind_label, "Group");
+    assert_eq!((view.kind_label, view.icon), ("Group", "group"));
+    let wide: Vec<&str> = view
+        .inspector
+        .iter()
+        .flat_map(|s| &s.rows)
+        .filter(|row| row.wide())
+        .map(|row| row.label)
+        .collect();
+    assert_eq!(wide, ["Position", "Rotation"], "three axes span the row");
     assert_eq!(
         view.identity,
         [("Node ID", group.to_string()), ("Parent", root.to_string())]
@@ -200,6 +208,7 @@ fn the_inspector_shows_what_each_kind_carries() {
     let view = shown(&bench.workbench, session);
     let mesh = view.mesh.unwrap();
     assert_eq!((mesh.vertices, mesh.triangles), (9, 8));
+    assert_eq!(mesh.badge, "9 vertices");
     assert_eq!((mesh.edit_on_artwork, mesh.hint), (Some(true), None));
     let texture = view
         .inspector
@@ -385,6 +394,7 @@ fn a_mask_mode_change_rewrites_every_mask_in_one_edit() {
     let rows = shown(wb, session).masks.unwrap().rows;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].source, b);
+    assert_eq!(rows[0].remove_label, "Remove mask 1");
 }
 
 #[test]
@@ -398,6 +408,15 @@ fn slots_add_fill_clear_and_delete() {
     assert_eq!(slots.rows.len(), 2);
     assert!(!slots.open_by_default);
     let first = slots.rows[0].clone();
+    let name = first.slot.to_string();
+    assert_eq!(
+        [&first.vertex_label, &first.clear_label, &first.delete_label],
+        [
+            &format!("{name} vertex"),
+            &format!("Clear {name}"),
+            &format!("Delete {name}")
+        ]
+    );
     assert_eq!(
         (first.vertex, first.shown, first.can_fill),
         (None, 0, Some(true))
@@ -539,6 +558,9 @@ fn the_motion_response_editor() {
     let view = shown(wb, session).motion_response.unwrap();
     assert_eq!(view.inputs[0].source, SourceKey::Param(angle.clone()));
     assert_eq!(view.inputs[0].gain, 1.0);
+    assert_eq!(view.inputs[0].gain_label, "Input 1 gain");
+    let chosen = view.inputs[0].chosen.unwrap();
+    assert_eq!(view.choices[chosen].key, view.inputs[0].source);
     assert_eq!(view.output, Some(sway.clone()));
     assert_eq!(
         view.outputs

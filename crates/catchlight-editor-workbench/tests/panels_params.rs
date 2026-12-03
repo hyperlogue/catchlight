@@ -115,8 +115,14 @@ fn params_fall_in_two_groups_and_a_search_filters_both() {
     assert_eq!(names(&shown.driven), ["Hair sway"]);
     assert_eq!(
         shown.driven[0].driver,
-        Some((spring.clone(), "Hair spring".to_owned()))
+        Some(params::Driver {
+            node: spring.clone(),
+            name: "Hair spring".to_owned(),
+            title: "Select the motion response “Hair spring”".to_owned(),
+        })
     );
+    assert_eq!(shown.posed[0].settings_label, "Edit Head turn");
+    assert_eq!(shown.posed[0].value_label, "Head turn value");
     assert!(shown.driven[0].held, "motion runs, so it holds the param");
     assert_eq!(
         shown.driven_hint,

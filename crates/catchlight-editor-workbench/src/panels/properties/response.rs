@@ -70,6 +70,10 @@ pub struct ResponseView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResponseInputView {
     pub source: SourceKey,
+    /// The source's place in [`ResponseView::choices`].
+    pub chosen: Option<usize>,
+    /// "Input 1 gain".
+    pub gain_label: String,
     pub gain: f32,
     /// A slot source's projection angle, in degrees, and reference length.
     pub slot: Option<(f32, f32)>,
@@ -178,7 +182,12 @@ impl Replica {
             inputs: response
                 .inputs
                 .iter()
-                .map(|input| ResponseInputView {
+                .zip(1..)
+                .map(|(input, number)| ResponseInputView {
+                    chosen: choices
+                        .iter()
+                        .position(|choice| choice.key == SourceKey::of(&input.source)),
+                    gain_label: format!("Input {number} gain"),
                     source: SourceKey::of(&input.source),
                     gain: input.gain,
                     slot: match input.source {

@@ -234,8 +234,11 @@ pub struct AddBinding {
 pub struct BindingView {
     pub key: BindingKey,
     pub label: &'static str,
-    /// The second param's name, for a two-param grid.
-    pub second_name: Option<String>,
+    /// "× Blink", after the label of a two-param grid.
+    pub second_label: Option<String>,
+    /// "Delete the tx binding", by the target's wire name as the web says
+    /// it.
+    pub delete_title: String,
     pub interpolate: Interpolate,
     /// One strip per driving param.
     pub axes: Vec<KeyStrip>,
@@ -364,10 +367,13 @@ impl Replica {
         let named = |id: &ParamId| params.iter().find(|p| &p.id == id);
         BindingView {
             label: target_label(binding.target),
-            second_name: binding
-                .param_y
-                .as_ref()
-                .map(|y| named(y).map_or_else(|| y.to_string(), |p| p.name.clone())),
+            second_label: binding.param_y.as_ref().map(|y| {
+                format!(
+                    "× {}",
+                    named(y).map_or_else(|| y.to_string(), |p| p.name.clone())
+                )
+            }),
+            delete_title: format!("Delete the {} binding", binding.target.wire_name()),
             interpolate: binding.interpolate,
             axes: std::iter::once(&binding.param)
                 .chain(binding.param_y.as_ref())

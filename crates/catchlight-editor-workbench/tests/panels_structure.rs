@@ -186,6 +186,9 @@ fn every_drop_rule() {
     );
     assert_eq!(replica.drop_landing(&tail, &root, DropAt::Before), None);
     assert_eq!(replica.drop_landing(&tail, &root, DropAt::After), None);
+    assert!(replica.can_drop_node(&tail, &root, DropAt::Into));
+    assert!(!replica.can_drop_node(&tail, &root, DropAt::After));
+    assert!(!replica.can_drop_node(&body, &eye, DropAt::Before));
     // Outer quarters beside, the middle half into.
     assert_eq!(
         replica.drop_placement(&tail, &head, 0.2),
@@ -270,12 +273,33 @@ fn rename_and_visibility() {
     wb.rename_node(session, body.clone(), " Torso ").unwrap();
     let row = wb.replica(session).unwrap().structure_panel().rows[1].clone();
     assert_eq!(row.name, "Torso");
-    assert_eq!(row.visibility_hint, "Hide node");
+    assert_eq!(
+        (
+            row.visibility_hint,
+            row.visibility_icon,
+            row.visibility_pinned
+        ),
+        ("Hide node", "eye", false)
+    );
+    assert_eq!((row.icon, row.fixed), ("group", false));
+    let top = wb.replica(session).unwrap().structure_panel().rows[0].clone();
+    assert!(top.fixed, "the root is neither dragged nor renamed");
 
-    wb.set_node_enabled(session, body, false).unwrap();
+    wb.set_node_enabled(session, body.clone(), false).unwrap();
     let row = wb.replica(session).unwrap().structure_panel().rows[1].clone();
     assert!(!row.enabled);
-    assert_eq!(row.visibility_hint, "Show node");
+    assert_eq!(
+        (
+            row.visibility_hint,
+            row.visibility_icon,
+            row.visibility_pinned
+        ),
+        ("Show node", "hidden", true)
+    );
+    wb.set_node_enabled(session, body.clone(), true).unwrap();
+    wb.select(session, Some(body)).unwrap();
+    let row = wb.replica(session).unwrap().structure_panel().rows[1].clone();
+    assert!(row.visibility_pinned, "the selected row shows its toggle");
 }
 
 #[test]
@@ -544,6 +568,10 @@ fn mesh_mode_holds_the_tree_and_only_arrange_deletes_or_duplicates() {
     wb.set_mode(session, Mode::Mesh).unwrap();
     let replica = wb.replica(session).unwrap();
     assert!(replica.structure_panel().inert && replica.artwork_panel().inert);
+    assert!(replica.structure_panel().rows.iter().all(|row| row.fixed));
+    let root = replica.structure_panel().rows[0].node.clone();
+    let arm = replica.structure_panel().rows[1].node.clone();
+    assert!(!replica.can_drop_node(&arm, &root, DropAt::Into));
     let rev = replica.rev();
     assert!(wb.add_node(session, NodeKindArg::Group).is_err());
     assert!(wb.duplicate_selected(session).is_err());

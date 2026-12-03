@@ -21,6 +21,7 @@ pub(crate) use import::{add_texture, artwork_encoding, refuse_non_artwork};
 
 use crate::modes::Mode;
 use crate::panels::review::ReviewBadge;
+pub use crate::panels::review::view::kind_icon;
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -41,13 +42,29 @@ pub const fn kind_label(kind: NodeKind) -> &'static str {
     }
 }
 
+/// One kind on the add menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddKind {
+    pub kind: NodeKindArg,
+    pub label: &'static str,
+    pub icon: &'static str,
+}
+
+const fn add_kind(kind: NodeKindArg, as_node: NodeKind) -> AddKind {
+    AddKind {
+        kind,
+        label: kind_label(as_node),
+        icon: kind_icon(as_node),
+    }
+}
+
 /// The add menu, in its order (`CatchlightEditor.tsx`).
-pub const ADD_KINDS: [(NodeKindArg, &str); 5] = [
-    (NodeKindArg::Group, "Group"),
-    (NodeKindArg::Part, "Part"),
-    (NodeKindArg::Composite, "Composite"),
-    (NodeKindArg::MeshGroup, "Mesh group"),
-    (NodeKindArg::MotionResponse, "Motion response"),
+pub const ADD_KINDS: [AddKind; 5] = [
+    add_kind(NodeKindArg::Group, NodeKind::Group),
+    add_kind(NodeKindArg::Part, NodeKind::Part),
+    add_kind(NodeKindArg::Composite, NodeKind::Composite),
+    add_kind(NodeKindArg::MeshGroup, NodeKind::MeshGroup),
+    add_kind(NodeKindArg::MotionResponse, NodeKind::MotionResponse),
 ];
 
 /// The structure panel's working state on a replica.
@@ -121,15 +138,26 @@ pub struct TreeRow {
     pub name: String,
     pub kind: NodeKind,
     pub kind_label: &'static str,
+    /// The kind's icon name.
+    pub icon: &'static str,
     /// The root is 0.
     pub depth: usize,
     pub enabled: bool,
     /// The visibility toggle's tooltip.
     pub visibility_hint: &'static str,
+    /// "eye", or "hidden" for a disabled node.
+    pub visibility_icon: &'static str,
+    /// The toggle shows without a hover: on a hidden node, and on the
+    /// selected row, which holds the focus (theme.css
+    /// `[data-catchlight-visibility]`).
+    pub visibility_pinned: bool,
     pub disclosure: Disclosure,
     pub selected: bool,
     /// The root cannot be dragged, dropped beside, renamed away or deleted.
     pub root: bool,
+    /// The row is neither dragged nor renamed: the root, or any row while
+    /// the panel is inert.
+    pub fixed: bool,
     /// Whether the row shows a rename field instead of its label.
     pub renaming: bool,
     /// The open review threads about the node or its slots.
@@ -308,7 +336,7 @@ impl Replica {
             rows: Vec::new(),
             empty: None,
             can_duplicate: false,
-            inert: self.mode() == Mode::Mesh || self.viewing_version() || self.read_only(),
+            inert: self.structure_inert(),
             can_delete: false,
         };
         let marks = self.review_marks();
@@ -350,6 +378,7 @@ impl Replica {
                 name: node.name.clone(),
                 kind: node.kind,
                 kind_label: kind_label(node.kind),
+                icon: kind_icon(node.kind),
                 depth,
                 enabled: node.enabled,
                 visibility_hint: if node.enabled {
@@ -357,9 +386,12 @@ impl Replica {
                 } else {
                     "Show node"
                 },
+                visibility_icon: if node.enabled { "eye" } else { "hidden" },
+                visibility_pinned: !node.enabled || selection == Some(&node.id),
                 disclosure,
                 selected: selection == Some(&node.id),
                 root: depth == 0,
+                fixed: depth == 0 || view.inert,
                 renaming: state.renaming.as_ref() == Some(&node.id),
                 review: marks.badge(
                     &ReviewTarget::Node {
@@ -449,6 +481,19 @@ impl Replica {
     pub fn drop_landing(&self, dragged: &NodeId, target: &NodeId, at: DropAt) -> Option<Landing> {
         let tree = tree_of(self)?;
         landing(root_of(&tree)?, dragged, target, at)
+    }
+
+    /// Whether the tree takes a drag over a row there now, as
+    /// [`Workbench::drop_node`] would.
+    #[must_use]
+    pub fn can_drop_node(&self, dragged: &NodeId, target: &NodeId, at: DropAt) -> bool {
+        !self.structure_inert() && self.drop_landing(dragged, target, at).is_some()
+    }
+
+    /// Mesh mode, a saved version on show or a read-only model holds the
+    /// tree.
+    fn structure_inert(&self) -> bool {
+        self.mode() == Mode::Mesh || self.viewing_version() || self.read_only()
     }
 
     /// Where the add menu adds: under the selection, or under the root when

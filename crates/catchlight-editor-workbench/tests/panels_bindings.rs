@@ -169,7 +169,8 @@ fn bindings_are_added_interpolated_inverted_and_deleted() {
     replica.set_binding_second(Some(blink.clone()));
     wb.add_binding(session).unwrap();
     let tx = binding(wb, session, BindingTarget::Tx);
-    assert_eq!(tx.second_name.as_deref(), Some("Blink"));
+    assert_eq!(tx.second_label.as_deref(), Some("× Blink"));
+    assert_eq!(tx.delete_title, "Delete the tx binding");
     assert_eq!(tx.axes.len(), 2);
     assert!(tx.rows.len() > 1);
     wb.replica_mut(session).unwrap().choose_binding_param(blink);

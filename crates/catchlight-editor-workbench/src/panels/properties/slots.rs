@@ -25,6 +25,12 @@ pub struct SlotsView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotRow {
     pub slot: SlotId,
+    /// "neck vertex", the vertex field's label.
+    pub vertex_label: String,
+    /// "Clear neck".
+    pub clear_label: String,
+    /// "Delete neck".
+    pub delete_label: String,
     /// `None` while unfilled.
     pub vertex: Option<u32>,
     /// What the vertex field shows: the vertex, or 0 while unfilled.
@@ -75,6 +81,9 @@ impl Replica {
                 };
                 let label = slot.id.to_string();
                 SlotRow {
+                    vertex_label: format!("{label} vertex"),
+                    clear_label: format!("Clear {label}"),
+                    delete_label: format!("Delete {label}"),
                     shown: slot.vertex.unwrap_or(0),
                     can_fill: slot.vertex.is_none().then_some(vertices > 0),
                     vertex: slot.vertex,
