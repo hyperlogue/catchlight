@@ -33,6 +33,7 @@ pub use layout::{
 };
 pub use lists::{
     Card, Disclosure, DropZone, EmptyState, ListRow, Tree, TreeEvent, TreeRow, TreeState,
+    VirtualGrid, VirtualList, VirtualScroll,
 };
 pub use menus::{
     DropdownItem, DropdownMenu, Keys, Menu, MenuBar, MenuItem, Modifiers, Quit, format_keys,

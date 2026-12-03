@@ -13,6 +13,8 @@ mod lists;
 mod menus;
 mod overlays;
 mod parts;
+mod scale;
+mod timing;
 
 use catchlight_ui::gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement, Render,
@@ -31,9 +33,9 @@ const SURFACES: [(&str, Rgba); 3] = [
     ("mantle", TOKENS.mantle),
 ];
 
-const SECTIONS: [&str; 11] = [
+const SECTIONS: [&str; 12] = [
     "Basics", "Buttons", "Text", "Inputs", "Layout", "Menus", "Overlays", "Lists", "Parts",
-    "Forms", "Tokens",
+    "Forms", "Scale", "Tokens",
 ];
 
 struct Gallery {
@@ -44,6 +46,8 @@ struct Gallery {
     inputs: inputs::Inputs,
     parts: parts::Parts,
     forms: forms::Forms,
+    scale: scale::Scale,
+    timing: timing::Timing,
     layout: layout::Layout,
     lists: lists::Lists,
     scrolled_kind: Option<SharedString>,
@@ -88,6 +92,8 @@ impl Gallery {
             inputs: inputs::Inputs::new(window, cx),
             parts: parts::Parts::new(window, cx),
             forms: forms::Forms::new(window, cx),
+            scale: scale::Scale::new(),
+            timing: timing::Timing::from_env(),
             layout: layout::Layout::new(),
             lists: lists::Lists::new(cx),
             scrolled_kind: None,
@@ -428,6 +434,7 @@ fn swatch(name: &'static str, color: Rgba) -> impl IntoElement {
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.timing.start();
         let content = match SECTIONS[self.section] {
             "Basics" => self.basics(cx),
             "Buttons" => self.buttons(cx),
@@ -439,6 +446,7 @@ impl Render for Gallery {
             "Lists" => self.lists(cx),
             "Parts" => self.parts(cx),
             "Forms" => self.forms(cx),
+            "Scale" => self.scale(cx),
             _ => self.tokens(),
         };
         let side = column()
@@ -500,6 +508,7 @@ impl Render for Gallery {
                     ))),
             )
             .children(open)
+            .child(self.timing.end())
     }
 }
 

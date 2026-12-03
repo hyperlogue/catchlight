@@ -9,6 +9,7 @@ mod tabs;
 
 use gpui_kit::{Div, Styled as _, div};
 
+pub use columns::fitting;
 pub use columns::{AutoColumns, auto_columns};
 pub use dock::Dock;
 pub use scroll::{ScrollArea, ScrollAxis};

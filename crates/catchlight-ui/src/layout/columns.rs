@@ -75,7 +75,7 @@ impl ParentElement for AutoColumns {
     clippy::cast_sign_loss,
     reason = "the float is clamped to the range before the cast"
 )]
-fn fitting(width: Pixels, min: Pixels, gap: Pixels) -> u16 {
+pub fn fitting(width: Pixels, min: Pixels, gap: Pixels) -> u16 {
     let fit = ((width + gap) / (min.max(px(1.0)) + gap)).floor();
     fit.clamp(1.0, f32::from(u16::MAX)) as u16
 }
