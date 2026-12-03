@@ -582,14 +582,21 @@ impl Shell {
         self.act(cx, |workbench| take_files(workbench, paths));
     }
 
-    /// Asks for artwork, then takes it as dropped files.
+    /// Asks for artwork and adds it to the active model. gpui's dialog
+    /// takes no file types, so the workbench refuses any other file with a
+    /// notice.
     pub(crate) fn import_artwork(&self, cx: &mut Context<Self>) {
+        let dialog = self.bench.read(cx).workbench().artwork_import().dialog;
         crate::files::pick(
             &self.bench,
             crate::files::Want::Files,
-            "Import artwork",
+            dialog,
             cx,
-            take_files,
+            |workbench, paths| {
+                if let Some(session) = workbench.active() {
+                    drop(workbench.import_artwork(session, paths));
+                }
+            },
         );
     }
 
