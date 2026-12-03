@@ -124,6 +124,8 @@ pub struct Workbench {
     pub(crate) reviewer: Option<crate::panels::review::Reviewer>,
     /// Layer import, which makes a session rather than working in one.
     pub(crate) importer: crate::panels::import::Importer,
+    /// The command palette is open.
+    pub(crate) palette: bool,
     next_request: u64,
 }
 
@@ -164,6 +166,7 @@ impl Workbench {
             active: None,
             jobs: Jobs::default(),
             prompts: Prompts::default(),
+            palette: false,
             notices: Notices::default(),
             warned: HashSet::new(),
             resumed: None,

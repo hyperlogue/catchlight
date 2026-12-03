@@ -20,10 +20,11 @@ impl Workbench {
         })
     }
 
-    /// Refuses while a prompt waits, ending any viewport gesture on the
-    /// session without an edit, as a modal dialog taking the pointer does.
+    /// Refuses while a prompt waits or the command palette is open, ending
+    /// any viewport gesture on the session without an edit, as a modal
+    /// dialog taking the pointer does.
     pub(crate) fn no_prompt(&mut self, session: Option<SessionId>) -> Result<(), Refusal> {
-        if self.prompts().next().is_none() {
+        if self.prompts().next().is_none() && !self.palette {
             return Ok(());
         }
         if let Some(replica) = session.and_then(|s| self.replica_mut(s)) {

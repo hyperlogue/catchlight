@@ -7,7 +7,7 @@
 
 mod draft;
 pub mod markup;
-mod view;
+pub(crate) mod view;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

@@ -13,7 +13,8 @@ pub fn icon(name: &str) -> Option<Icon> {
 }
 
 /// Whether this window can run the action yet. Layer import, artwork
-/// import, export and saving a version come with their own views.
+/// import, export, saving a version and the command palette come with
+/// their own views.
 pub const fn offered(action: WindowAction) -> bool {
     !matches!(
         action,
@@ -21,6 +22,7 @@ pub const fn offered(action: WindowAction) -> bool {
             | WindowAction::ImportArtwork
             | WindowAction::ExportPreview
             | WindowAction::SaveVersion
+            | WindowAction::CommandPalette
     )
 }
 

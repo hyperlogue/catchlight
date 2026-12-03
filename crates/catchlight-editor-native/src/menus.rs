@@ -38,6 +38,10 @@ catchlight_ui::actions!(
         SaveVersion,
         Comment,
         ShowShortcuts,
+        SendReview,
+        BackToCurrent,
+        RestoreVersion,
+        CommandPalette,
     ]
 );
 
@@ -95,6 +99,10 @@ window_actions! {
     [SaveVersion] => SaveVersion,
     [Comment] => Comment,
     [ShowShortcuts] => ShowShortcuts,
+    [SendReview] => SendReview,
+    [BackToCurrent] => BackToCurrent,
+    [RestoreVersion] => RestoreVersion,
+    [CommandPalette] => CommandPalette,
 }
 
 /// Binds the workbench's command shortcuts, with `secondary` read as the

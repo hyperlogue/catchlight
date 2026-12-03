@@ -25,6 +25,7 @@ mod jobs;
 mod modes;
 mod notices;
 mod overlay;
+pub mod palette;
 pub mod panels;
 mod presence;
 mod prompts;

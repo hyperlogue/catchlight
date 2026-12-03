@@ -117,12 +117,20 @@ pub enum WindowAction {
     Comment,
     /// The keyboard shortcuts, as a prompt.
     ShowShortcuts,
+    /// Sends the review's unsent comments to the agent.
+    SendReview,
+    /// Stops showing a saved version.
+    BackToCurrent,
+    /// Restores the saved version on show.
+    RestoreVersion,
+    /// Opens the command palette ([`Workbench::palette`]).
+    CommandPalette,
 }
 
 /// Every action's shortcut, fixed for the life of the program. Command
 /// shortcuts are the window's key bindings; plain keys reach
 /// [`Workbench::key_down`], which uses them by mode and gesture.
-pub const SHORTCUTS: [(WindowAction, Shortcut); 20] = [
+pub const SHORTCUTS: [(WindowAction, Shortcut); 21] = [
     (WindowAction::OpenModel, Shortcut::command("O")),
     (WindowAction::Save, Shortcut::command("S")),
     (WindowAction::SaveAs, Shortcut::command("S").shift()),
@@ -143,6 +151,7 @@ pub const SHORTCUTS: [(WindowAction, Shortcut); 20] = [
     (WindowAction::ZoomOut, Shortcut::key("-")),
     (WindowAction::Comment, Shortcut::key("C")),
     (WindowAction::ShowShortcuts, Shortcut::key("?")),
+    (WindowAction::CommandPalette, Shortcut::command("K")),
 ];
 
 /// The action's shortcut in [`SHORTCUTS`].
@@ -157,47 +166,73 @@ pub fn shortcut(action: WindowAction) -> Option<Shortcut> {
 /// One line of the shortcuts prompt: what, and the keys that do it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelpRow {
+    /// The heading the row sits under; rows come grouped, in order.
+    pub group: &'static str,
     pub label: &'static str,
-    /// Each printed with [`Shortcut::text`], joined by " / ".
+    /// Alternatives, each printed with [`Shortcut::text`].
     pub keys: Vec<Shortcut>,
+    /// Said after the keys, as "+ drag".
+    pub then: Option<&'static str>,
 }
 
-/// The web's shortcuts dialog, in its order (dialogs.tsx `Shortcuts`).
+/// The web's shortcuts dialog (dialogs.tsx `Shortcuts`), its rows under
+/// headings of their own. The web's F2 rename has no counterpart here.
 fn help_rows() -> Vec<HelpRow> {
-    let of = |action| shortcut(action).into_iter().collect::<Vec<_>>();
-    let text = |keys| vec![Shortcut::key(keys)];
-    let row = |label, keys| HelpRow { label, keys };
+    let row = |group, label, actions: &[WindowAction]| HelpRow {
+        group,
+        label,
+        keys: actions.iter().copied().filter_map(shortcut).collect(),
+        then: None,
+    };
+    let keys = |group, label, keys: &[&'static str]| HelpRow {
+        group,
+        label,
+        keys: keys.iter().map(|key| Shortcut::key(key)).collect(),
+        then: None,
+    };
+    let (tools, modes, review, files, edits) = ("Tools", "Modes", "Review", "Files", "Editing");
     vec![
-        row("Select and move", of(WindowAction::SelectTool)),
-        row("Hand tool", of(WindowAction::HandTool)),
-        row("Pan temporarily", text("Space + drag")),
-        row("Fit the model", of(WindowAction::Fit)),
-        row("Focus mode", of(WindowAction::FocusMode)),
+        row(tools, "Select and move", &[WindowAction::SelectTool]),
+        row(tools, "Hand tool", &[WindowAction::HandTool]),
+        HelpRow {
+            then: Some("+ drag"),
+            ..keys(tools, "Pan temporarily", &["Space"])
+        },
+        row(tools, "Fit the model", &[WindowAction::Fit]),
+        row(tools, "Focus mode", &[WindowAction::FocusMode]),
+        row(tools, "Grid overlay", &[WindowAction::ToggleGrid]),
         row(
+            tools,
+            "Find a command or node",
+            &[WindowAction::CommandPalette],
+        ),
+        row(
+            modes,
             "Edit mesh on artwork",
-            of(WindowAction::SetMode(Mode::Mesh)),
+            &[WindowAction::SetMode(Mode::Mesh)],
         ),
         row(
+            modes,
             "Open / toggle recording",
-            of(WindowAction::SetMode(Mode::Record)),
+            &[WindowAction::SetMode(Mode::Record)],
         ),
-        row("Grid overlay", of(WindowAction::ToggleGrid)),
-        row("Comment for your agent", of(WindowAction::Comment)),
-        row("Save model", of(WindowAction::Save)),
-        row("Save version", of(WindowAction::SaveVersion)),
-        row("Open model", of(WindowAction::OpenModel)),
+        row(review, "Comment for your agent", &[WindowAction::Comment]),
+        row(files, "Save model", &[WindowAction::Save]),
+        row(files, "Save version", &[WindowAction::SaveVersion]),
+        row(files, "Open model", &[WindowAction::OpenModel]),
         row(
+            edits,
             "Undo / redo",
-            [WindowAction::Undo, WindowAction::Redo]
-                .into_iter()
-                .filter_map(shortcut)
-                .collect(),
+            &[WindowAction::Undo, WindowAction::Redo],
         ),
-        row("Duplicate selection", of(WindowAction::Duplicate)),
-        row("Delete selection", of(WindowAction::Delete)),
-        row("Nudge selection on canvas", text("↑ ↓ ← →")),
-        row("Larger nudge", text("Shift + arrow")),
-        row("Cancel / clear selection", text("Escape")),
+        row(edits, "Duplicate selection", &[WindowAction::Duplicate]),
+        row(edits, "Delete selection", &[WindowAction::Delete]),
+        keys(edits, "Nudge selection on canvas", &["↑", "↓", "←", "→"]),
+        HelpRow {
+            keys: vec![Shortcut::key("arrow").shift()],
+            ..keys(edits, "Larger nudge", &[])
+        },
+        keys(edits, "Cancel / clear selection", &["Escape"]),
     ]
 }
 
@@ -482,7 +517,7 @@ impl Workbench {
     }
 
     /// The live tab is open and shows itself, not a saved version.
-    fn live(&self, session: Option<SessionId>) -> bool {
+    pub(crate) fn live(&self, session: Option<SessionId>) -> bool {
         session
             .and_then(|s| self.replica(s))
             .is_some_and(|r| !r.viewing_version())
@@ -917,6 +952,14 @@ impl Workbench {
             }
             WindowAction::ShowShortcuts => {
                 self.ask(session?, Question::Shortcuts);
+                Ok(Ran::Done)
+            }
+            WindowAction::SendReview => self.send_review(session?).map(|()| Ran::Done),
+            WindowAction::BackToCurrent => self.back_to_current(session?).map(|()| Ran::Done),
+            WindowAction::RestoreVersion => self.restore_version(session?).map(|_| Ran::Done),
+            WindowAction::CommandPalette => {
+                self.palette = true;
+                self.changes.bump();
                 Ok(Ran::Done)
             }
         }
