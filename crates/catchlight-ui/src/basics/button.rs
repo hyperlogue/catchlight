@@ -5,9 +5,9 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, div, px, relative,
+    AnyElement, App, BoxShadow, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, point, px, relative, rgb, rgba,
 };
 
 use super::Icon;
@@ -15,7 +15,7 @@ use crate::common::{ClickHandler, DISABLED_OPACITY, Density, alpha, into_element
 use crate::overlays::tooltip;
 use crate::theme::TOKENS;
 
-into_element!(Button, IconButton);
+into_element!(Button, IconButton, RecordButton);
 
 /// The group a button's icon follows the hover of, as the web's
 /// `currentColor` does.
@@ -426,5 +426,109 @@ impl IconButton {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }
         with_tooltip(&self.id, button, Some(self.label), false)
+    }
+}
+
+/// The web's record button: solid record red, white text and a dot that
+/// turns square while recording.
+#[must_use]
+pub struct RecordButton {
+    id: ElementId,
+    label: SharedString,
+    recording: bool,
+    disabled: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl RecordButton {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            recording: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    /// Squares the dot.
+    pub const fn recording(mut self, recording: bool) -> Self {
+        self.recording = recording;
+        self
+    }
+
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl std::fmt::Debug for RecordButton {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordButton")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("recording", &self.recording)
+            .field("disabled", &self.disabled)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RenderOnce for RecordButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = &TOKENS;
+        let white = rgb(0x00ff_ffff);
+        let shade = |color: u32, y: f32, blur: f32, inset: bool| BoxShadow {
+            color: Hsla::from(rgba(color)),
+            offset: point(px(0.0), px(y)),
+            blur_radius: px(blur),
+            spread_radius: px(0.0),
+            inset,
+        };
+        let dot = div()
+            .size(px(9.0))
+            .flex_none()
+            .bg(white)
+            .rounded(if self.recording { px(1.0) } else { px(4.5) });
+        let label = div()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .line_height(relative(1.4))
+            .child(self.label.clone());
+        let painted = ButtonCustomVariant::new(cx)
+            .foreground(white.into())
+            .hover(t.record_hover.into())
+            .active(t.record_hover.into());
+        let mut button = base(self.id, self.label, Density::of(false))
+            .custom(painted)
+            .disabled(self.disabled)
+            .h(px(30.0))
+            .min_w(px(136.0))
+            .px(px(12.0))
+            .justify_center()
+            .bg(t.record)
+            .text_color(white)
+            // The web's `inset 0 1px #ffffff26, 0 2px 3px #0004`.
+            .shadow(vec![
+                shade(0xffff_ff26, 1.0, 0.0, true),
+                shade(0x0000_0044, 2.0, 3.0, false),
+            ])
+            .child(dot)
+            .child(label);
+        if self.disabled {
+            button = button.opacity(DISABLED_OPACITY);
+        }
+        if let Some(handler) = self.on_click {
+            button = button.on_click(move |event, window, cx| handler(event, window, cx));
+        }
+        button
     }
 }

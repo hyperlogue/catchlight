@@ -7,8 +7,8 @@ use catchlight_ui::gpui::{
 };
 use catchlight_ui::{
     Button, Chip, Icon, IconButton, KeySequence, Keycap, Keys, Label, Modifiers, Notice,
-    NumberField, Segment, Segmented, Select, TOKENS, TextField, TextFieldState, WarningBox,
-    auto_columns, column, row,
+    NumberField, RecordButton, Segment, Segmented, Select, TOKENS, TextField, TextFieldState,
+    WarningBox, auto_columns, column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -24,6 +24,7 @@ pub struct Parts {
     angle: f64,
     weight: f64,
     grid_width: SharedString,
+    recording: bool,
 }
 
 impl Parts {
@@ -43,6 +44,7 @@ impl Parts {
             angle: 30.0,
             weight: 0.5,
             grid_width: "narrow".into(),
+            recording: false,
         }
     }
 }
@@ -299,6 +301,32 @@ impl Gallery {
                     .color(TOKENS.warn),
             )
             .child(Icon::Help.with_tooltip("mark-help", "Plays in this tab only"));
+        let recording = self.parts.recording;
+        let record = column()
+            .gap(px(10.0))
+            .child(
+                RecordButton::new(
+                    "record",
+                    if recording {
+                        "Stop recording"
+                    } else {
+                        "Record"
+                    },
+                )
+                .recording(recording)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.parts.recording = !recording;
+                    this.heard(
+                        if recording {
+                            "stop recording"
+                        } else {
+                            "record"
+                        },
+                        cx,
+                    );
+                })),
+            )
+            .child(RecordButton::new("record-held", "Record").disabled(true));
         let key_row = |label: &'static str, keys: KeySequence| {
             row()
                 .justify_between()
@@ -342,7 +370,8 @@ impl Gallery {
                     .child(section_panel("Icons with tooltips", marks))
                     .child(section_panel("Round play buttons", clips))
                     .child(section_panel("Warnings and notices", callouts))
-                    .child(section_panel("Keys", keys)),
+                    .child(section_panel("Keys", keys))
+                    .child(section_panel("Record button", record)),
             )
             .child(
                 row()
