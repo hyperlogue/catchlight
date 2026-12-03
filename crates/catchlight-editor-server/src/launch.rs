@@ -9,6 +9,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Tried first so a bookmark keeps working; any free port when it is taken.
+pub const DEFAULT_PORT: u16 = 7323;
+
 use crate::HttpServer;
 use crate::connection::{Connection, ConnectionFile};
 
@@ -83,8 +86,9 @@ pub struct Served {
 }
 
 impl Served {
-    /// `root` is the editor's [`FileStorage::root`](crate::FileStorage::root).
-    pub fn write(path: &Path, server: &HttpServer, root: &Path) -> io::Result<Self> {
+    /// `root` is the editor's [`FileStorage::root`](crate::FileStorage::root),
+    /// or `None` for a host with no root.
+    pub fn write(path: &Path, server: &HttpServer, root: Option<&Path>) -> io::Result<Self> {
         Ok(Self {
             file: Arc::new(Mutex::new(Some(ConnectionFile::write(path, server, root)?))),
         })
@@ -139,8 +143,6 @@ fn on_termination(stop: impl FnOnce(i32) + Send + 'static) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
     use crate::{Editor, HttpOptions, bind_http};
 
@@ -160,7 +162,7 @@ mod tests {
             token: server.token.clone(),
             pid: 1,
             version: String::new(),
-            root: PathBuf::from("/"),
+            root: None,
         };
         std::thread::spawn(move || server.serve());
         assert!(live(&record));
@@ -182,7 +184,7 @@ mod tests {
             HttpOptions::default(),
         )
         .unwrap();
-        let served = Served::write(&path, &server, Path::new("/")).unwrap();
+        let served = Served::write(&path, &server, None).unwrap();
         drop(lock);
         assert!(path.exists());
         drop(served);

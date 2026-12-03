@@ -33,7 +33,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use catchlight_editor_cli::Discovery;
 use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody};
 use catchlight_editor_server::connection::{Connection, default_connection_path, read_connection};
-use catchlight_editor_server::launch::{LaunchLock, Served, live, post};
+use catchlight_editor_server::launch::{DEFAULT_PORT, LaunchLock, Served, live, post};
 use catchlight_editor_server::{
     Editor, FileStorage, HttpOptions, ImageModel, KeptStore, SidecarKeptStore, UiFiles,
     UserKeptStore, bind_http, user_kept_dir,
@@ -48,8 +48,6 @@ mod ui {
 const NAME: &str = "catchlight-editor";
 /// Shipped in the binary so it always matches the commands it names.
 const GUIDE: &str = include_str!("guide.md");
-/// Tried first so a bookmark keeps working; any free port when it is taken.
-const DEFAULT_PORT: u16 = 7323;
 
 const USAGE: &str = "\
 catchlight-editor: the Catchlight editor in your browser, drivable by local agents
@@ -287,7 +285,7 @@ fn serve(options: Serve) -> Result<ExitCode> {
     };
     let url = format!("http://{}", server.addr);
 
-    let served = Served::write(&connection_path, &server, &root)?;
+    let served = Served::write(&connection_path, &server, Some(&root))?;
     drop(lock);
     let page = page_url(&url, &server.launch_code()?);
     served
@@ -507,14 +505,18 @@ fn launch_code(connection: &Connection) -> Result<String> {
 
 /// The running editor reads nothing outside its root.
 fn reachable(running: &Connection, model: &str) -> Result<()> {
-    let outside = FileStorage::new(&running.root)
+    // One with no root answers for itself when asked to open the model.
+    let Some(root) = &running.root else {
+        return Ok(());
+    };
+    let outside = FileStorage::new(root)
         .and_then(|root| root.resolve(model))
         .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
     if outside {
         bail!(
             "{model} is outside {}, the root of the editor already running; stop that editor, \
              or start an editor in the model's directory",
-            running.root.display()
+            root.display()
         );
     }
     Ok(())
@@ -735,14 +737,22 @@ mod tests {
             token: String::new(),
             pid: 1,
             version: String::new(),
-            root: std::fs::canonicalize(&root).unwrap(),
+            root: Some(std::fs::canonicalize(&root).unwrap()),
         };
         let inside = root.join("a.clm").display().to_string();
         assert!(reachable(&running, &inside).is_ok());
         let outside = dir.join("b.clm").display().to_string();
         let why = reachable(&running, &outside).unwrap_err().to_string();
-        assert!(why.contains(&*running.root.to_string_lossy()), "{why}");
+        assert!(
+            why.contains(&*running.root.as_ref().unwrap().to_string_lossy()),
+            "{why}"
+        );
         assert!(why.contains("stop that editor"), "{why}");
+        let unrooted = Connection {
+            root: None,
+            ..running
+        };
+        assert!(reachable(&unrooted, &outside).is_ok());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -762,7 +772,7 @@ mod tests {
             token: server.token.clone(),
             pid: 1,
             version: String::new(),
-            root: PathBuf::from("/"),
+            root: None,
         };
         let first = server.launch_code().unwrap();
         std::thread::spawn(move || server.serve());

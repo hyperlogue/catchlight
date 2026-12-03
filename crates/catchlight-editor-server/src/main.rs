@@ -176,7 +176,8 @@ mod native {
         eprintln!("catchlight-editor-server: http://{}", server.addr);
         eprintln!("catchlight-editor-server: token: {}", server.token);
         if let Some(path) = &args.connection_file {
-            let file = std::sync::Mutex::new(Some(ConnectionFile::write(path, &server, &root)?));
+            let file =
+                std::sync::Mutex::new(Some(ConnectionFile::write(path, &server, Some(&root))?));
             // `serve` never returns, so the file leaves on a signal or not at all.
             ctrlc::set_handler(move || {
                 if let Ok(mut file) = file.lock() {

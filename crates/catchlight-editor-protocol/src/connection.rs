@@ -21,6 +21,8 @@ pub struct Connection {
     /// The process that wrote the file, so it removes only its own.
     pub pid: u32,
     pub version: String,
-    /// The directory the editor's files are confined to.
-    pub root: PathBuf,
+    /// The directory the editor's files are confined to. An editor with no
+    /// root, which reads only the folders the person handed it, leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<PathBuf>,
 }

@@ -253,7 +253,10 @@ impl GrantedStorage {
                         "{key} is outside the editor's root {} and every folder granted to it",
                         root.display()
                     ),
-                    None => format!("{key} is outside every folder granted to the editor"),
+                    None => format!(
+                        "{key} is outside every folder granted to the editor; to open it, \
+                         drop it on the Editor's window or choose File > Open"
+                    ),
                 },
             ))
         }
