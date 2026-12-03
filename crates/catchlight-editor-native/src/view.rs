@@ -401,11 +401,15 @@ impl Shell {
                 } else {
                     view.into_any_element()
                 };
-                let mut body = div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(ScrollArea::new("left-scroll").size_full().child(view));
+                let view = if slot.scrolls_itself() {
+                    div().size_full().child(view).into_any_element()
+                } else {
+                    ScrollArea::new("left-scroll")
+                        .size_full()
+                        .child(view)
+                        .into_any_element()
+                };
+                let mut body = div().relative().flex_1().min_h_0().child(view);
                 if shown.workspace.structure_inert {
                     // Mesh mode holds the panel: it shows, and takes nothing.
                     body = body
@@ -556,10 +560,18 @@ impl Shell {
         ));
         let body = match (&seen.session, &seen.no_model) {
             (Some(shown), _) => match (Slot::dock(shown.workspace.dock), shown.workspace.dock) {
-                (Some(slot), _) => self
-                    .panels
-                    .view(slot, shown.session, &self.bench, window, cx)
-                    .into_any_element(),
+                (Some(slot), _) => {
+                    let view = self
+                        .panels
+                        .view(slot, shown.session, &self.bench, window, cx);
+                    if slot.scrolls_itself() {
+                        // Out of the dock's scrolling content, which then
+                        // never overflows, and as tall as the dock shows.
+                        div().absolute().inset_0().child(view).into_any_element()
+                    } else {
+                        view.into_any_element()
+                    }
+                }
                 (None, DockPanel::Held(message)) => dock_line(message),
                 (None, _) => div().into_any_element(),
             },

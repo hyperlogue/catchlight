@@ -52,6 +52,13 @@ pub enum Slot {
 }
 
 impl Slot {
+    /// Whether the panel scrolls itself, drawing only what is in view, so
+    /// its place gives it the visible height rather than a scrolling area.
+    #[must_use]
+    pub const fn scrolls_itself(self) -> bool {
+        false
+    }
+
     #[must_use]
     pub const fn left(tab: LeftTab) -> Self {
         match tab {
