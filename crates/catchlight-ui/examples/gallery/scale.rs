@@ -4,12 +4,13 @@
 use std::rc::Rc;
 
 use catchlight_ui::gpui::{
-    AnyElement, App, Context, Edges, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, div, px,
+    AnyElement, App, Context, Edges, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, div, px,
 };
 use catchlight_ui::{
-    Button, GridSection, Icon, Label, NumberField, Segment, Segmented, Select, Slider, TOKENS,
-    VirtualGrid, VirtualList, VirtualScroll, VirtualSections, column, row,
+    Button, ButtonVariant, GridSection, Icon, IconButton, Label, NumberField, Segment, Segmented,
+    Select, Slider, TOKENS, VirtualGrid, VirtualList, VirtualScroll, VirtualSections, column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -55,35 +56,111 @@ fn set_value(gallery: &WeakEntity<Gallery>, index: usize, value: f64, cx: &mut A
         .ok();
 }
 
-/// A param card as the Params dock draws one: its name, a slider and the
-/// value's field.
+/// A param card as the Params dock draws one: the key and name, with its
+/// comment and settings buttons over the name's end on hover, then a
+/// slider and the value's field; the first card is selected and adds its
+/// range line under them.
 fn card(index: usize, value: f64, gallery: &WeakEntity<Gallery>) -> AnyElement {
+    let t = &TOKENS;
     let (slid, typed) = (gallery.clone(), gallery.clone());
-    column()
-        .gap(px(6.0))
-        .p(px(10.0))
-        .rounded(TOKENS.radius)
-        .bg(TOKENS.surface)
-        .child(Label::new(format!("param_{index}")).small(true))
+    let selected = index == 0;
+    let group: SharedString = format!("scale-card-{index}").into();
+    let tools = row()
+        .absolute()
+        .right_0()
+        .gap(px(2.0))
+        .rounded(t.radius)
+        .bg(t.surface_raised)
+        .child(IconButton::new(("card-comment", index), Icon::Comment, "Comment").compact(true))
+        .child(IconButton::new(("card-settings", index), Icon::Settings, "Settings").compact(true))
+        .opacity(0.0)
+        .group_hover(group.clone(), |style| style.opacity(1.0));
+    let head = row()
+        .relative()
+        .flex_grow(2.0)
+        .flex_basis(px(0.0))
+        .min_w_0()
+        .gap(px(2.0))
         .child(
             row()
-                .gap(px(8.0))
+                .flex_1()
+                .min_w_0()
+                .gap(px(6.0))
+                .min_h(px(24.0))
+                .child(Icon::Key.sized(px(13.0)).text_color(t.accent))
                 .child(
-                    div().flex_1().child(
-                        Slider::new(("card-slider", index), value, 0.0, 1.0)
-                            .on_change(move |value, _, cx| set_value(&slid, index, *value, cx)),
-                    ),
-                )
-                .child(
-                    div().w(px(64.0)).child(
-                        NumberField::new(("card-number", index), "Value", value)
-                            .compact(true)
-                            .step(0.05)
-                            .on_commit(move |value, _, cx| set_value(&typed, index, *value, cx)),
-                    ),
+                    div()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(format!("param_{index}")),
                 ),
         )
-        .into_any_element()
+        .child(tools);
+    let values = row()
+        .flex_grow(3.0)
+        .flex_basis(px(0.0))
+        .min_w_0()
+        .gap(px(8.0))
+        .child(
+            div().flex_1().min_w_0().child(
+                Slider::new(("card-slider", index), value, 0.0, 1.0)
+                    .on_change(move |value, _, cx| set_value(&slid, index, *value, cx)),
+            ),
+        )
+        .child(
+            div().flex_none().w(px(54.0)).child(
+                NumberField::new(("card-number", index), "Value", value)
+                    .min(0.0)
+                    .max(1.0)
+                    .on_commit(move |value, _, cx| set_value(&typed, index, *value, cx)),
+            ),
+        );
+    let mut body = column()
+        .w_full()
+        .child(row().gap(px(8.0)).child(head).child(values));
+    if selected {
+        body = body.child(
+            row()
+                .mt(px(-4.0))
+                .child(div().flex_grow(2.0).flex_basis(px(0.0)))
+                .child(
+                    row()
+                        .flex_grow(3.0)
+                        .flex_basis(px(0.0))
+                        .justify_between()
+                        .pl(px(8.0))
+                        .pr(px(62.0))
+                        .text_size(px(10.5))
+                        .text_color(t.text_dim)
+                        .child("0")
+                        .child(
+                            Button::new(("card-reset", index), "Reset")
+                                .variant(ButtonVariant::Text)
+                                .compact(true),
+                        )
+                        .child("1"),
+                ),
+        );
+    }
+    let frame = div()
+        .id(("scale-card", index))
+        .group(group)
+        .min_h(px(30.0))
+        .pl(px(8.0))
+        .pr(px(6.0))
+        .rounded(t.radius)
+        .flex()
+        .items_center()
+        .child(body);
+    if selected {
+        frame.bg(t.accent_soft).into_any_element()
+    } else {
+        frame
+            .hover(|style| style.bg(TOKENS.row_hover))
+            .into_any_element()
+    }
 }
 
 /// The sections case: posed, driven and held items under headings, as the
@@ -298,7 +375,7 @@ impl Gallery {
             "sections" => self.sections_case(cx),
             "grid" => {
                 let values = s.values.clone();
-                let grid = VirtualGrid::new("scale-grid", ITEMS, px(220.0), move |index, _, _| {
+                let grid = VirtualGrid::new("scale-grid", ITEMS, px(260.0), move |index, _, _| {
                     card(index, values[index], &gallery)
                 })
                 .scroll(&s.grid)
@@ -343,7 +420,7 @@ impl Gallery {
                 .gap(px(8.0))
                 .children((0..PLAIN).map(|index| {
                     div()
-                        .w(px(220.0))
+                        .w(px(300.0))
                         .child(card(index, s.values[index], &gallery))
                 }))
                 .into_any_element(),
