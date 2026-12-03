@@ -283,6 +283,8 @@ fn review_marks_its_tab_and_the_rows_it_is_about() {
     assert!(tree.rows.iter().filter(|r| r.review.is_some()).count() == 1);
 
     wb.send_review(session).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
     assert_eq!(review_tab(&workspace(wb, session)), (0, false));
     body(bench.agent(Command::ReviewCommentAdd {
         session,

@@ -29,6 +29,8 @@ pub enum JobKind {
     Export,
     /// Reading images for review comments.
     ReviewImages,
+    /// Sending the review's new comments to the agent.
+    ReviewSend,
     /// The layer import's reading, drawing and rigging.
     LayerImport,
 }

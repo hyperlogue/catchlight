@@ -21,7 +21,7 @@ use catchlight_editor_protocol::{
 };
 use catchlight_editor_workbench::panels::review::markup::{MarkupFrame, MarkupTool};
 use catchlight_editor_workbench::panels::review::{
-    AgentPhase, DraftAt, ImageState, ReviewPanel, Reviewer,
+    AgentPhase, DraftAt, ImageState, ReviewPanel, Reviewer, SENDING,
 };
 use catchlight_editor_workbench::{Clock as _, NoticeLevel, PointerEvent, Workbench};
 
@@ -210,7 +210,8 @@ fn a_thread_goes_from_written_to_resolved() {
     assert!(comment.deletable);
     assert_eq!(shown.send.label, "Send to agent · 1");
     assert!(shown.send.enabled);
-    assert_eq!(wb.review_status(session).send.as_deref(), Some("Send · 1"));
+    let send = wb.review_status(session).send.unwrap();
+    assert_eq!((send.label.as_str(), send.enabled), ("Send · 1", true));
     assert_eq!(
         shown.kept.unwrap().text,
         "Comments last until this editor closes."
@@ -221,7 +222,14 @@ fn a_thread_goes_from_written_to_resolved() {
     wb.restore_thread_pose(session, thread).unwrap();
     assert_eq!(wb.replica(session).unwrap().param_value(&param), Some(0.5));
 
+    // Until the send's job is done, Send waits.
     wb.send_review(session).unwrap();
+    assert!(!panel(wb, session).send.enabled);
+    assert!(!wb.review_status(session).send.unwrap().enabled);
+    assert_eq!(wb.send_review(session).unwrap_err().message, SENDING);
+    bench.settle();
+    let wb = &mut bench.workbench;
+    assert!(wb.jobs().is_empty());
     let shown = panel(wb, session);
     assert_eq!(shown.threads[0].comments[0].delivery, Some("Sent"));
     assert!(!shown.threads[0].comments[0].deletable);

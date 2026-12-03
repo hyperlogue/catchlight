@@ -24,7 +24,7 @@ use catchlight_editor_server::{Attachments, Payload};
 use self::markup::{Bake, Markup, MarkupFrame, MarkupTool, MarkupView};
 use super::official::no_session;
 use crate::host::timed;
-use crate::jobs::JobId;
+use crate::jobs::{JobId, JobKind};
 use crate::notices::NoticeLevel;
 use crate::replica::Replica;
 use crate::tools::PointerEvent;
@@ -48,6 +48,9 @@ pub const LISTENING_POLL: Duration = Duration::from_secs(4);
 /// The request id of commands this panel sends itself; replies are matched
 /// by call, not by id.
 const REQUEST: u64 = 0;
+
+/// Why Send waits: the last send is still on its way.
+pub const SENDING: &str = "The review is still being sent.";
 
 /// The person at this Editor, as the app knows them. Comments and versions
 /// they write carry it; without one, every comment from a person reads as
@@ -584,8 +587,37 @@ impl Workbench {
     }
 
     /// Hands every unsent comment to the agent.
-    pub fn send_review(&mut self, session: SessionId) -> Result<(), Refusal> {
-        self.send(Command::ReviewSubmit { session }).map(drop)
+    /// Sends the new comments to the agent, on a job. Refused while a send
+    /// for the session is still running.
+    pub fn send_review(&mut self, session: SessionId) -> Result<JobId, Refusal> {
+        self.review_state(session)?;
+        if self.review_sending(session) {
+            return Err(Refusal::new(ErrorCode::BadRequest, SENDING));
+        }
+        Ok(self.spawn_job(
+            JobKind::ReviewSend,
+            "Sending the review",
+            Some(session),
+            move |host| {
+                host.handle(Request {
+                    id: REQUEST,
+                    command: Command::ReviewSubmit { session },
+                })
+            },
+            move |workbench, reply| {
+                if let Reply::Err { message, .. } = reply {
+                    workbench.notify(NoticeLevel::Error, Some(session), message);
+                }
+                workbench.review_changed(session);
+            },
+        ))
+    }
+
+    /// A send of the session's review is running.
+    pub(crate) fn review_sending(&self, session: SessionId) -> bool {
+        self.jobs()
+            .iter()
+            .any(|job| job.kind == JobKind::ReviewSend && job.session == Some(session))
     }
 
     /// Focuses a thread and selects what it is about: its node, or its
@@ -644,7 +676,7 @@ impl Workbench {
             return Err(not_found("that comment"));
         }
         Ok(self.spawn_job(
-            crate::JobKind::ReviewImages,
+            JobKind::ReviewImages,
             "Reading images",
             Some(session),
             move |_| {
@@ -701,7 +733,7 @@ impl Workbench {
         }
         state.images.insert(image, ImageState::Loading);
         Some(self.spawn_job(
-            crate::JobKind::ReviewImages,
+            JobKind::ReviewImages,
             "Reading an image",
             Some(session),
             move |host| {

@@ -119,8 +119,9 @@ pub struct ReviewStatus {
     pub title: String,
     /// Open threads with an agent's reply to read, shown as a count.
     pub replied: usize,
-    /// "Send · 3", while there is something to send.
-    pub send: Option<String>,
+    /// "Send · 3", while there is something to send; disabled while a
+    /// send is on its way.
+    pub send: Option<SendButton>,
     /// The count on the review tab: replies to read and comments to send.
     pub tab_count: usize,
     /// An agent's reply waits to be read.
@@ -137,6 +138,9 @@ pub struct AgentLine {
     pub detail: String,
 }
 
+const SEND_TITLE: &str = "Send your comments to the agent";
+
+/// Disabled while a send is on its way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendButton {
     pub label: String,
@@ -557,7 +561,11 @@ impl Workbench {
                 phase.text().to_owned()
             },
             replied: counts.replied,
-            send: (counts.unsent > 0).then(|| format!("Send · {}", counts.unsent)),
+            send: (counts.unsent > 0).then(|| SendButton {
+                label: format!("Send · {}", counts.unsent),
+                enabled: !self.review_sending(session),
+                title: SEND_TITLE,
+            }),
             tab_count: counts.replied + counts.unsent,
             attention: counts.replied > 0,
         }
@@ -617,11 +625,11 @@ impl Workbench {
                 } else {
                     "Send to agent".to_owned()
                 },
-                enabled: counts.unsent > 0,
+                enabled: counts.unsent > 0 && !self.review_sending(session),
                 title: if counts.unsent == 0 {
                     "Nothing new to send"
                 } else {
-                    "Send your comments to the agent"
+                    SEND_TITLE
                 },
             },
             kept: kept_note(&review),
