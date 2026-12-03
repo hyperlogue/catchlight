@@ -1,4 +1,4 @@
-//! What a renderer draws for one document, shared with the render thread.
+//! What a renderer draws for one replica, shared with the render thread.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ const DEFAULT_CAMERA_HEIGHT: f32 = 2000.0;
 /// The model's bounds fill this share of a fitted camera's height.
 const FIT_MARGIN: f32 = 1.1;
 
-/// One document's posed puppet, with what a frame of it needs that the UI
+/// One replica's posed puppet, with what a frame of it needs that the UI
 /// decides.
 #[derive(Debug)]
 pub struct Scene {
@@ -42,7 +42,7 @@ impl Scene {
     }
 
     /// The render thread ticks and reads the puppet through this; the UI
-    /// thread poses it through a [`Document`](crate::Document).
+    /// thread poses it through a [`Replica`](crate::Replica).
     pub const fn view_mut(&mut self) -> &mut EditorView {
         &mut self.view
     }
@@ -97,7 +97,7 @@ fn fitted_camera(view: &EditorView) -> Camera {
 /// One scene, held by the UI thread and a render thread.
 ///
 /// The lock guards the whole scene. The UI thread takes it briefly, through
-/// a [`Document`](crate::Document), to pose, to write scratch or to move the
+/// a [`Replica`](crate::Replica), to pose, to write scratch or to move the
 /// camera, and each such change asks for a frame. The render thread takes
 /// it to tick the puppet and collect what it draws, and should let go before
 /// it waits on the GPU.

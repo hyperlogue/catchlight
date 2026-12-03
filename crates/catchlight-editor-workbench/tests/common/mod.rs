@@ -125,7 +125,7 @@ pub fn body(reply: Reply) -> ResponseBody {
 
 pub fn root(workbench: &Workbench, session: SessionId) -> NodeId {
     workbench
-        .document(session)
+        .replica(session)
         .unwrap()
         .model()
         .root()

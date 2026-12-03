@@ -3,7 +3,7 @@
 //! One [`Workbench`] lives on the UI thread and is driven by method calls.
 //! Three other kinds of thread reach it, each through one narrow door:
 //!
-//! - a render thread shares each document's [`Scene`] through a
+//! - a render thread shares each replica's [`Scene`] through a
 //!   [`SceneHandle`];
 //! - job threads run slow host commands and send their outcome back through
 //!   the inbox;
@@ -18,23 +18,23 @@
 
 mod changes;
 mod clock;
-mod document;
 mod host;
 mod inbox;
 mod jobs;
 mod notices;
 mod presence;
 mod prompts;
+mod replica;
 mod scene;
 mod workbench;
 
 pub use clock::{Clock, SystemClock};
-pub use document::Document;
 pub use host::{Grants, native_host};
 pub use inbox::Waker;
 pub use jobs::{Job, JobId};
 pub use notices::{Notice, NoticeId, NoticeLevel};
 pub use presence::POSE_INTERVAL;
 pub use prompts::{Answer, AnswerError, Prompt, PromptId, PromptKind};
+pub use replica::Replica;
 pub use scene::{Scene, SceneHandle};
 pub use workbench::{Done, Refusal, Tab, Workbench};

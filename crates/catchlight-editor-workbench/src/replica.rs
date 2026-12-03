@@ -1,4 +1,4 @@
-//! The workbench's side of one attached session.
+//! The workbench's replica of one attached session.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,15 +21,17 @@ use crate::workbench::Refusal;
 
 type QueryAnswer = Result<Arc<catchlight_editor_protocol::ResponseBody>, Refusal>;
 
-/// One session as the workbench holds it: a copy of its model at a known
-/// revision, with the session's status as of that revision, the answers to
-/// model queries at that revision, what the person has selected, and the
-/// scene a renderer draws.
+/// The workbench's replica of one session: a copy of its model at a known
+/// revision, fed in process by copying from the host and never edited here,
+/// with the session's status as of that revision, the answers to model
+/// queries at that revision, and the scene a renderer draws. It also carries
+/// the person's working state on that session: the selection and the
+/// selected param, and later the editing mode and tools.
 ///
 /// Posing goes through here into the scene and is never an edit. Edits go
 /// through [`Workbench`](crate::Workbench), which installs what the host
 /// publishes here.
-pub struct Document {
+pub struct Replica {
     session: SessionId,
     /// Its structure copied from the host, its textures shared.
     model: Arc<Model>,
@@ -45,9 +47,9 @@ pub struct Document {
 }
 
 /// The model and the cached answers are left out.
-impl std::fmt::Debug for Document {
+impl std::fmt::Debug for Replica {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Document")
+        f.debug_struct("Replica")
             .field("session", &self.session)
             .field("status", &self.status)
             .field("selection", &self.selection)
@@ -56,7 +58,7 @@ impl std::fmt::Debug for Document {
     }
 }
 
-impl Document {
+impl Replica {
     /// Takes the session's model and status as they are now.
     pub(crate) fn attach(
         host: &Editor,
@@ -174,7 +176,7 @@ impl Document {
         answer
     }
 
-    /// An edit batch against the revision this document holds, for
+    /// An edit batch against the revision this replica holds, for
     /// [`Workbench::send`](crate::Workbench::send).
     pub const fn batch(&self, edits: Vec<EditOp>) -> Command {
         Command::EditApply {

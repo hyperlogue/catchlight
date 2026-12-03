@@ -61,17 +61,17 @@ fn tabs_follow_sessions_another_client_opens_and_closes() {
     assert_eq!(titles[1], (theirs, "theirs".into()));
     assert_eq!(bench.workbench.active(), Some(mine), "still showing mine");
     assert!(
-        bench.workbench.document(theirs).is_none(),
+        bench.workbench.replica(theirs).is_none(),
         "attached when shown"
     );
 
     bench.workbench.switch_to(theirs).unwrap();
-    assert!(bench.workbench.document(theirs).is_some());
+    assert!(bench.workbench.replica(theirs).is_some());
 
     body(bench.agent(Command::SessionClose { session: theirs }));
     bench.workbench.pump();
     assert_eq!(bench.workbench.tabs().len(), 1);
-    assert!(bench.workbench.document(theirs).is_none());
+    assert!(bench.workbench.replica(theirs).is_none());
     assert_eq!(
         bench.workbench.active(),
         Some(mine),
@@ -143,7 +143,7 @@ fn a_pose_is_published_once_per_interval_and_a_selection_at_once() {
     let start = bench.clock.now();
     bench
         .workbench
-        .document_mut(session)
+        .replica_mut(session)
         .unwrap()
         .set_param(&param, 0.25);
     assert_eq!(bench.workbench.next_wake(), Some(start + POSE_INTERVAL));
@@ -153,7 +153,7 @@ fn a_pose_is_published_once_per_interval_and_a_selection_at_once() {
 
     bench
         .workbench
-        .document_mut(session)
+        .replica_mut(session)
         .unwrap()
         .set_param(&param, 0.5);
     assert_eq!(
@@ -213,8 +213,8 @@ fn attaching_adopts_the_presence_another_client_published() {
     }));
 
     bench.workbench.pump();
-    let doc = bench.workbench.document(theirs).unwrap();
-    assert_eq!(doc.param_value(&param), Some(-0.5));
-    assert_eq!(doc.selection(), Some(&node));
+    let replica = bench.workbench.replica(theirs).unwrap();
+    assert_eq!(replica.param_value(&param), Some(-0.5));
+    assert_eq!(replica.selection(), Some(&node));
     assert_eq!(bench.workbench.next_wake(), None, "not published back");
 }

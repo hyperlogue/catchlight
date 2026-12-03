@@ -53,11 +53,11 @@ fn open_edit_save_save_as_and_close() {
 
     let parent = root(wb, session);
     wb.send(add_group(session, parent.clone(), "Head")).unwrap();
-    assert!(wb.document(session).unwrap().dirty());
+    assert!(wb.replica(session).unwrap().dirty());
     assert!(wb.save(session).unwrap().is_some());
     bench.settle();
     let wb = &mut bench.workbench;
-    assert!(!wb.document(session).unwrap().dirty());
+    assert!(!wb.replica(session).unwrap().dirty());
     assert!(!wb.tabs()[0].dirty);
     assert_eq!(nodes_in(&file), 2);
     assert_eq!(last_notice(wb), (NoticeLevel::Info, "Saved lan.clm".into()));
@@ -70,13 +70,13 @@ fn open_edit_save_save_as_and_close() {
     assert_eq!(nodes_in(&copy), 3);
     assert_eq!(nodes_in(&file), 2, "the old file is left as it was");
     assert_eq!(
-        wb.document(session).unwrap().status().file.as_deref(),
+        wb.replica(session).unwrap().status().file.as_deref(),
         copy.to_str()
     );
 
     wb.close(session).unwrap();
     assert!(wb.tabs().is_empty());
-    assert!(wb.document(session).is_none());
+    assert!(wb.replica(session).is_none());
     assert_eq!(wb.active(), None);
 }
 
@@ -190,8 +190,8 @@ fn a_failed_save_is_a_notice_and_leaves_the_session_open_and_dirty() {
     assert_eq!(level, NoticeLevel::Error);
     assert!(text.starts_with("Could not save "), "{text}");
     assert_eq!(wb.tabs().len(), 1, "not closed");
-    assert!(wb.document(session).unwrap().dirty());
-    assert_eq!(wb.document(session).unwrap().status().file, None);
+    assert!(wb.replica(session).unwrap().dirty());
+    assert_eq!(wb.replica(session).unwrap().status().file, None);
 
     let notice = wb.notices().last().unwrap().id;
     wb.dismiss(notice);
@@ -218,8 +218,8 @@ fn an_edit_goes_through_while_a_save_is_writing() {
     storage.wait_for_writer();
 
     wb.send(add_group(session, parent, "Arm")).unwrap();
-    let doc = wb.document(session).unwrap();
-    assert_eq!(doc.rev(), 2, "the edit landed while the save waits");
+    let replica = wb.replica(session).unwrap();
+    assert_eq!(replica.rev(), 2, "the edit landed while the save waits");
     assert_eq!(wb.jobs().len(), 1);
 
     storage.release();
@@ -228,7 +228,7 @@ fn an_edit_goes_through_while_a_save_is_writing() {
     let saved = storage.file(path.to_str().unwrap()).unwrap();
     assert_eq!(Model::from_clm_bytes(&saved).unwrap().node_count(), 2);
     assert!(
-        wb.document(session).unwrap().dirty(),
+        wb.replica(session).unwrap().dirty(),
         "the edit made during the save is not in the file"
     );
     assert_eq!(last_notice(wb).0, NoticeLevel::Info);

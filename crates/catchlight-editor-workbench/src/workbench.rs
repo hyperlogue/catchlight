@@ -13,12 +13,12 @@ use catchlight_editor_server::{Editor, EditorError, Subscription};
 
 use crate::changes::Changes;
 use crate::clock::Clock;
-use crate::document::Document;
 use crate::host::{Grants, grant_file, timed};
 use crate::inbox::{Completion, Inbox, Message, Waker};
 use crate::jobs::{Job, JobId, Jobs};
 use crate::notices::{Notice, NoticeId, NoticeLevel, Notices};
 use crate::prompts::{Answer, AnswerError, Prompt, PromptId, PromptKind, Prompts, Then};
+use crate::replica::Replica;
 
 /// Why the host, or the workbench, refused something.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -38,7 +38,7 @@ impl Refusal {
         }
     }
 
-    fn no_document(session: SessionId) -> Self {
+    fn no_replica(session: SessionId) -> Self {
         Self::new(
             ErrorCode::NoSession,
             format!("session {} is not open in the workbench", session.0),
@@ -110,7 +110,7 @@ pub struct Workbench {
     /// The host's sessions, in the order it lists them, without read-only
     /// version views.
     tabs: Vec<Tab>,
-    documents: HashMap<SessionId, Document>,
+    replicas: HashMap<SessionId, Replica>,
     active: Option<SessionId>,
     jobs: Jobs,
     prompts: Prompts,
@@ -153,7 +153,7 @@ impl Workbench {
             clock,
             changes: Changes::default(),
             tabs: Vec::new(),
-            documents: HashMap::new(),
+            replicas: HashMap::new(),
             active: None,
             jobs: Jobs::default(),
             prompts: Prompts::default(),
@@ -211,9 +211,9 @@ impl Workbench {
     /// When [`Self::pump`] next has timed work: a presence send coming due.
     #[must_use]
     pub fn next_wake(&self) -> Option<Instant> {
-        self.documents
+        self.replicas
             .values()
-            .filter_map(|doc| doc.presence.due())
+            .filter_map(|replica| replica.presence.due())
             .min()
     }
 
@@ -222,10 +222,10 @@ impl Workbench {
             self.refresh_tabs();
         }
         for session in std::mem::take(&mut heard.models) {
-            let Some(doc) = self.documents.get_mut(&session) else {
+            let Some(replica) = self.replicas.get_mut(&session) else {
                 continue;
             };
-            if let Err(refusal) = doc.install(&self.host) {
+            if let Err(refusal) = replica.install(&self.host) {
                 // Closed meanwhile; the session list will say so.
                 tracing::debug!(session = session.0, %refusal, "could not install");
             }
@@ -243,21 +243,21 @@ impl Workbench {
     }
 
     #[must_use]
-    pub fn document(&self, session: SessionId) -> Option<&Document> {
-        self.documents.get(&session)
+    pub fn replica(&self, session: SessionId) -> Option<&Replica> {
+        self.replicas.get(&session)
     }
 
-    pub fn document_mut(&mut self, session: SessionId) -> Option<&mut Document> {
-        self.documents.get_mut(&session)
+    pub fn replica_mut(&mut self, session: SessionId) -> Option<&mut Replica> {
+        self.replicas.get_mut(&session)
     }
 
     #[must_use]
-    pub fn active_document(&self) -> Option<&Document> {
-        self.document(self.active?)
+    pub fn active_replica(&self) -> Option<&Replica> {
+        self.replica(self.active?)
     }
 
-    pub fn active_document_mut(&mut self) -> Option<&mut Document> {
-        self.document_mut(self.active?)
+    pub fn active_replica_mut(&mut self) -> Option<&mut Replica> {
+        self.replica_mut(self.active?)
     }
 
     /// Sends one quick command to the host on this thread and installs what
@@ -326,10 +326,10 @@ impl Workbench {
     }
 
     fn attach(&mut self, session: SessionId) -> Result<(), Refusal> {
-        if self.documents.contains_key(&session) {
+        if self.replicas.contains_key(&session) {
             return Ok(());
         }
-        let mut doc = Document::attach(
+        let mut replica = Replica::attach(
             &self.host,
             session,
             self.clock.clone(),
@@ -342,9 +342,9 @@ impl Workbench {
             ..
         } = self.call(Command::PresenceGet { session })
         {
-            doc.adopt(presence);
+            replica.adopt(presence);
         }
-        self.documents.insert(session, doc);
+        self.replicas.insert(session, replica);
         if let Some(tab) = self.tabs.iter().find(|tab| tab.session == session)
             && !tab.warnings.is_empty()
             && self.warned.insert(session)
@@ -387,7 +387,7 @@ impl Workbench {
         self.changes.bump();
 
         let open: HashSet<SessionId> = self.tabs.iter().map(|tab| tab.session).collect();
-        self.documents.retain(|session, _| open.contains(session));
+        self.replicas.retain(|session, _| open.contains(session));
         self.warned.retain(|session| open.contains(session));
         self.prompts
             .retain_sessions(|session| open.contains(&session));
@@ -529,9 +529,9 @@ impl Workbench {
     pub fn close(&mut self, session: SessionId) -> Result<(), Refusal> {
         let tab = self.tab(session)?;
         let dirty = self
-            .documents
+            .replicas
             .get(&session)
-            .map_or(tab.dirty, Document::dirty);
+            .map_or(tab.dirty, Replica::dirty);
         if dirty {
             let title = tab.title.clone();
             self.prompts
@@ -543,7 +543,7 @@ impl Workbench {
     }
 
     /// Asks the host to undo the session's last edit, at the revision the
-    /// document holds; refused if the session has moved past it.
+    /// replica holds; refused if the session has moved past it.
     pub fn undo(&mut self, session: SessionId) -> Result<(), Refusal> {
         let if_rev = self.held_rev(session)?;
         self.send(Command::Undo { session, if_rev }).map(drop)
@@ -556,9 +556,9 @@ impl Workbench {
 
     /// Selects a node, or nothing, and publishes it at once.
     pub fn select(&mut self, session: SessionId, node: Option<NodeId>) -> Result<(), Refusal> {
-        self.documents
+        self.replicas
             .get_mut(&session)
-            .ok_or_else(|| Refusal::no_document(session))?
+            .ok_or_else(|| Refusal::no_replica(session))?
             .set_selection(node);
         self.publish_due_presence();
         Ok(())
@@ -567,12 +567,12 @@ impl Workbench {
     fn publish_due_presence(&mut self) {
         let now = self.clock.now();
         let mut due = Vec::new();
-        for (&session, doc) in &mut self.documents {
-            if !doc.presence.take_due(now) {
+        for (&session, replica) in &mut self.replicas {
+            if !replica.presence.take_due(now) {
                 continue;
             }
-            let presence = doc.presence_now();
-            if doc.presence.changed(&presence) {
+            let presence = replica.presence_now();
+            if replica.presence.changed(&presence) {
                 due.push((session, presence));
             }
         }
@@ -686,7 +686,7 @@ impl Workbench {
         self.tabs
             .iter()
             .find(|tab| tab.session == session)
-            .ok_or_else(|| Refusal::no_document(session))
+            .ok_or_else(|| Refusal::no_replica(session))
     }
 
     fn title_of(&self, session: SessionId) -> String {
@@ -697,10 +697,10 @@ impl Workbench {
     }
 
     fn held_rev(&self, session: SessionId) -> Result<u64, Refusal> {
-        self.documents
+        self.replicas
             .get(&session)
-            .map(Document::rev)
-            .ok_or_else(|| Refusal::no_document(session))
+            .map(Replica::rev)
+            .ok_or_else(|| Refusal::no_replica(session))
     }
 
     fn grant(&mut self, session: Option<SessionId>, path: &Path) -> Result<String, Refusal> {

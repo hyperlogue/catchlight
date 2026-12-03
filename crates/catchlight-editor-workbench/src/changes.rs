@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Shared by the workbench and its documents so a pose change counts too.
+/// Shared by the workbench and its replicas so a pose change counts too.
 /// Only the UI thread bumps or reads it.
 #[derive(Debug, Default, Clone)]
 pub struct Changes(Arc<AtomicU64>);

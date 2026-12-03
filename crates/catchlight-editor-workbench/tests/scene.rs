@@ -1,4 +1,4 @@
-//! A render thread waits on a document's scene until a frame is wanted.
+//! A render thread waits on a replica's scene until a frame is wanted.
 
 mod common;
 
@@ -14,7 +14,7 @@ fn a_render_thread_wakes_when_the_ui_poses_and_sleeps_otherwise() {
     let mut bench = Bench::over(host, storage);
     let session = bench.workbench.new_session().unwrap();
     let param = add_param(&mut bench.workbench, session);
-    let scene = bench.workbench.document(session).unwrap().scene().clone();
+    let scene = bench.workbench.replica(session).unwrap().scene().clone();
 
     assert!(
         scene.wait_for_frame(Duration::ZERO).is_some(),
@@ -32,14 +32,14 @@ fn a_render_thread_wakes_when_the_ui_poses_and_sleeps_otherwise() {
             frame.camera().height
         }
     });
-    let doc = bench.workbench.document_mut(session).unwrap();
-    doc.set_camera(Camera {
+    let replica = bench.workbench.replica_mut(session).unwrap();
+    replica.set_camera(Camera {
         center: [0.0, 0.0],
         height: 640.0,
     });
     assert_eq!(render.join().unwrap(), 640.0);
 
-    doc.set_param(&param, 0.5);
+    replica.set_param(&param, 0.5);
     let mut frame = scene.wait_for_frame(Duration::ZERO).unwrap();
     frame.set_moving(true);
     drop(frame);
