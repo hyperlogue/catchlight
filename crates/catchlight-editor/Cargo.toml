@@ -34,14 +34,6 @@ anyhow.workspace = true
 serde_json.workspace = true
 rpassword = "7.5.5"
 
-# A signal removes the connection file instead of leaving it stale, and the
-# exit code names the signal.
-[target.'cfg(unix)'.dependencies]
-signal-hook.workspace = true
-
-[target.'cfg(not(unix))'.dependencies]
-ctrlc = { workspace = true, features = ["termination"] }
-
 [dev-dependencies]
 # Notices go to a file instead of a harness, for tests/review_listen.rs.
 catchlight-editor-cli = { workspace = true, features = ["fake-harness"] }

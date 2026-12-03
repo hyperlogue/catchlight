@@ -1940,10 +1940,8 @@ dependencies = [
  "catchlight-editor-cli",
  "catchlight-editor-protocol",
  "catchlight-editor-server",
- "ctrlc",
  "rpassword",
  "serde_json",
- "signal-hook",
 ]
 
 [[package]]
@@ -2041,6 +2039,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "signal-hook",
  "thiserror 2.0.21",
  "tracing",
  "tungstenite",

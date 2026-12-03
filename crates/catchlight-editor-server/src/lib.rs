@@ -14,6 +14,8 @@ mod http;
 #[cfg(not(target_arch = "wasm32"))]
 mod image_model;
 mod kept_store;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod launch;
 mod lifecycle;
 mod limits;
 mod official;

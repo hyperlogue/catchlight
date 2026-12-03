@@ -22,19 +22,18 @@
 //! processes.
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::io::Write;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use catchlight_editor_cli::Discovery;
 use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody};
-use catchlight_editor_server::connection::{
-    Connection, ConnectionFile, default_connection_path, read_connection,
-};
+use catchlight_editor_server::connection::{Connection, default_connection_path, read_connection};
+use catchlight_editor_server::launch::{LaunchLock, Served, live, post};
 use catchlight_editor_server::{
     Editor, FileStorage, HttpOptions, ImageModel, KeptStore, SidecarKeptStore, UiFiles,
     UserKeptStore, bind_http, user_kept_dir,
@@ -201,10 +200,8 @@ fn serve(options: Serve) -> Result<ExitCode> {
     let connection_path = default_connection_path()
         .ok_or_else(|| anyhow!("no per-user directory for the connection file; set HOME"))?;
 
-    // Held from the liveness check until the new record is written, so two
-    // launches at once cannot both start. The OS drops it with the process.
-    let lock = launch_lock(&connection_path)?;
-    if let Some(running) = read_connection(&connection_path).filter(is_live) {
+    let lock = LaunchLock::take(&connection_path)?;
+    if let Some(running) = read_connection(&connection_path).filter(live) {
         drop(lock);
         eprintln!("{NAME}: an editor is already running at {}", running.url);
         let ignored = options.server_flags();
@@ -290,22 +287,12 @@ fn serve(options: Serve) -> Result<ExitCode> {
     };
     let url = format!("http://{}", server.addr);
 
-    let file = Arc::new(Mutex::new(Some(ConnectionFile::write(
-        &connection_path,
-        &server,
-        &root,
-    )?)));
+    let served = Served::write(&connection_path, &server, &root)?;
     drop(lock);
     let page = page_url(&url, &server.launch_code()?);
-    let on_signal = file.clone();
-    // Dropping the file is what removes it; a signal skips destructors.
-    on_termination(move |code| {
-        if let Ok(mut file) = on_signal.lock() {
-            file.take();
-        }
-        std::process::exit(code);
-    })
-    .context("installing the signal handler")?;
+    served
+        .remove_on_termination()
+        .context("installing the signal handler")?;
 
     eprintln!("{NAME}: {url}");
     eprintln!(
@@ -318,38 +305,10 @@ fn serve(options: Serve) -> Result<ExitCode> {
     } else if !ui.is_empty() {
         eprintln!("{NAME}: open {page} in a browser");
     }
-    let served = server.serve();
-    if let Ok(mut file) = file.lock() {
-        file.take();
-    }
-    served.context("serving the editor")?;
+    let result = server.serve();
+    drop(served);
+    result.context("serving the editor")?;
     Ok(ExitCode::SUCCESS)
-}
-
-/// Runs `stop` with the shell's exit code for the first SIGINT, SIGTERM or
-/// SIGHUP: 128 plus the signal's number.
-#[cfg(unix)]
-fn on_termination(stop: impl FnOnce(i32) + Send + 'static) -> std::io::Result<()> {
-    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-    let mut signals = signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP])?;
-    std::thread::spawn(move || {
-        if let Some(signal) = signals.forever().next() {
-            stop(128 + signal);
-        }
-    });
-    Ok(())
-}
-
-/// Windows names no signal, so every way of stopping exits as Ctrl-C does.
-#[cfg(not(unix))]
-fn on_termination(stop: impl FnOnce(i32) + Send + 'static) -> std::io::Result<()> {
-    let mut stop = Some(stop);
-    ctrlc::set_handler(move || {
-        if let Some(stop) = stop.take() {
-            stop(130);
-        }
-    })
-    .map_err(std::io::Error::other)
 }
 
 /// Where reviews and versions are kept, from `--keep` or `CATCHLIGHT_KEEP`.
@@ -534,31 +493,6 @@ fn page_url(url: &str, code: &str) -> String {
     format!("{url}/#code={code}")
 }
 
-fn launch_lock(connection: &Path) -> Result<std::fs::File> {
-    let parent = connection.parent().unwrap_or_else(|| Path::new("."));
-    let mut dir = std::fs::DirBuilder::new();
-    dir.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
-    dir.create(parent)
-        .with_context(|| format!("creating {}", parent.display()))?;
-    let path = connection.with_extension("lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .with_context(|| format!("opening {}", path.display()))?;
-    file.lock()
-        .with_context(|| format!("locking {}", path.display()))?;
-    Ok(file)
-}
-
-/// A port reused by anything else, or a newer editor with another token, fails.
-fn is_live(connection: &Connection) -> bool {
-    post(connection, "/request", r#"{"id":0,"cmd":"session_list"}"#).is_some()
-}
-
 /// A fresh single-use code from the running editor, asked for with its token.
 fn launch_code(connection: &Connection) -> Result<String> {
     let body = post(connection, "/launch", "")
@@ -569,30 +503,6 @@ fn launch_code(connection: &Connection) -> Result<String> {
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| anyhow!("the editor at {} gave no launch code", connection.url))
-}
-
-/// The body of a 200 to one authenticated POST, or `None`.
-fn post(connection: &Connection, path: &str, body: &str) -> Option<Vec<u8>> {
-    let addr = connection
-        .url
-        .strip_prefix("http://")
-        .and_then(|a| a.parse::<SocketAddr>().ok())
-        .filter(|addr| addr.ip().is_loopback())?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\n\
-         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        connection.token,
-        body.len()
-    );
-    let mut response = Vec::new();
-    stream.write_all(request.as_bytes()).ok()?;
-    stream.read_to_end(&mut response).ok()?;
-    let head = response.windows(4).position(|w| w == b"\r\n\r\n")?;
-    response
-        .starts_with(b"HTTP/1.1 200")
-        .then(|| response.split_off(head + 4))
 }
 
 /// The running editor reads nothing outside its root.
@@ -813,32 +723,6 @@ mod tests {
             format!("removed what 0 models kept (0 B) from {}\n", kept.display())
         );
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn a_record_whose_port_answers_with_another_token_is_not_live() {
-        let server = bind_http(
-            Arc::new(Editor::new()),
-            "127.0.0.1:0".parse().unwrap(),
-            HttpOptions {
-                serve_token: false,
-                ..HttpOptions::default()
-            },
-        )
-        .unwrap();
-        let mut record = Connection {
-            url: format!("http://{}", server.addr),
-            token: server.token.clone(),
-            pid: 1,
-            version: String::new(),
-            root: PathBuf::from("/"),
-        };
-        std::thread::spawn(move || server.serve());
-        assert!(is_live(&record));
-        record.token = "someone-else".into();
-        assert!(!is_live(&record));
-        record.url = "http://127.0.0.1:1".into();
-        assert!(!is_live(&record));
     }
 
     #[test]
