@@ -255,24 +255,28 @@ impl RenderOnce for Disclosure {
             .py(px(8.0))
             .px(px(14.0))
             .text_size(px(12.0))
-            .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.text_secondary)
             .track_focus(&focus)
             .focus_visible(|style| style.shadow(crate::inputs::ring(TOKENS.accent)))
             .child(chevron)
-            .child(div().flex_1().min_w_0().child(self.title));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title),
+            );
         if let Some(badge) = self.badge {
             summary = summary.child(
                 div()
-                    .font_family(
-                        gpui_kit::component::ActiveTheme::theme(cx)
-                            .mono_font_family
-                            .clone(),
-                    )
-                    .text_size(px(12.0))
-                    .line_height(relative(1.8))
+                    .flex_none()
+                    .py(px(2.0))
+                    .px(px(7.0))
+                    .rounded(px(4.0))
+                    .bg(t.surface)
+                    .text_size(t.font_size_small)
                     .font_weight(FontWeight::NORMAL)
-                    .text_color(t.text_secondary)
+                    .text_color(t.text_dim)
                     .child(badge),
             );
         }

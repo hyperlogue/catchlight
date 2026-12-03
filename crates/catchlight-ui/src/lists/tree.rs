@@ -436,12 +436,13 @@ fn row(shared: &Rc<Shared>, index: usize, window: &mut Window, cx: &mut App) -> 
     let mut row = div()
         .id(index)
         .relative()
-        .w_full()
         .flex()
+        .flex_1()
+        .min_w_0()
         .items_center()
         .gap(px(5.0))
         .h(t.row_height)
-        .pl(indent + px(2.0))
+        .pl(px(2.0))
         .pr(px(4.0))
         .rounded(px(5.0))
         .border_1()
@@ -469,18 +470,6 @@ fn row(shared: &Rc<Shared>, index: usize, window: &mut Window, cx: &mut App) -> 
         },
         _ => row,
     };
-    // The guides of the levels above, continuous across rows.
-    for level in 0..entry.depth {
-        row = row.child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(INDENT * level as f32 + GUIDE))
-                .w(px(1.0))
-                .bg(t.border),
-        );
-    }
     let toggle = div()
         .flex()
         .flex_none()
@@ -602,36 +591,51 @@ fn row(shared: &Rc<Shared>, index: usize, window: &mut Window, cx: &mut App) -> 
         );
     }
     let (moved, dropped) = (shared.clone(), shared.clone());
-    row.on_drag_move::<Dragged>(move |event, _, cx| {
-        let position = event.event.position;
-        let bounds = event.bounds;
-        if !bounds.contains(&position) {
-            return;
-        }
-        let dragged = event.drag(cx);
-        if dragged.tree != moved.tree {
-            return;
-        }
-        let fraction = (position.y - bounds.top()) / bounds.size.height;
-        let over = moved.drop_at(dragged.row, index, fraction);
-        moved.state.hover_drop(over, cx);
-    })
-    .on_drop::<Dragged>(move |dragged, window, cx| {
-        let over = dropped.state.0.read(cx).over;
-        dropped.state.hover_drop(None, cx);
-        if dragged.tree != dropped.tree {
-            return;
-        }
-        if let Some((target, zone)) = over.filter(|(target, _)| *target == index) {
-            let event = TreeEvent::Drop {
-                dragged: dropped.rows[dragged.row].id.clone(),
-                target: dropped.rows[target].id.clone(),
-                zone,
-            };
-            dropped.emit(&event, window, cx);
-        }
-    })
-    .into_any_element()
+    let row = row
+        .on_drag_move::<Dragged>(move |event, _, cx| {
+            let position = event.event.position;
+            let bounds = event.bounds;
+            if !bounds.contains(&position) {
+                return;
+            }
+            let dragged = event.drag(cx);
+            if dragged.tree != moved.tree {
+                return;
+            }
+            let fraction = (position.y - bounds.top()) / bounds.size.height;
+            let over = moved.drop_at(dragged.row, index, fraction);
+            moved.state.hover_drop(over, cx);
+        })
+        .on_drop::<Dragged>(move |dragged, window, cx| {
+            let over = dropped.state.0.read(cx).over;
+            dropped.state.hover_drop(None, cx);
+            if dragged.tree != dropped.tree {
+                return;
+            }
+            if let Some((target, zone)) = over.filter(|(target, _)| *target == index) {
+                let event = TreeEvent::Drop {
+                    dragged: dropped.rows[dragged.row].id.clone(),
+                    target: dropped.rows[target].id.clone(),
+                    zone,
+                };
+                dropped.emit(&event, window, cx);
+            }
+        });
+    // The row sits at its depth, as the web's nested lists, with the guides
+    // of the levels above it continuous across rows.
+    let mut line = div().relative().flex().w_full().pl(indent).child(row);
+    for level in 0..entry.depth {
+        line = line.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(INDENT * level as f32 + GUIDE))
+                .w(px(1.0))
+                .bg(t.border),
+        );
+    }
+    line.into_any_element()
 }
 
 impl RenderOnce for Tree {
