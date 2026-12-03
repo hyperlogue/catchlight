@@ -31,6 +31,8 @@ use catchlight_ui::{Label, column};
 
 use crate::bench::Bench;
 
+mod official;
+
 /// Where a panel shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Slot {
@@ -135,7 +137,10 @@ macro_rules! hosted {
     };
 }
 
-hosted! {}
+hosted! {
+    Controls => controls,
+}
+
 
 /// Every panel view made so far, by slot and tab.
 #[derive(Default)]
