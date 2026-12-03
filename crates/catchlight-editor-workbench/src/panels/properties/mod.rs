@@ -26,7 +26,8 @@ use crate::jobs::JobId;
 use crate::modes::Mode;
 use crate::notices::NoticeLevel;
 use crate::panels::structure::{
-    Empty, add_texture, artwork_encoding, editable, kind_label, refuse_non_artwork, textures_of,
+    Empty, add_texture, arranging_base, artwork_encoding, kind_label, refuse_non_artwork,
+    textures_of,
 };
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
@@ -79,7 +80,8 @@ pub struct NodeProperties {
     pub slots: Option<SlotsView>,
     /// Read only, closed by default: "Node ID", and "Parent" unless root.
     pub identity: Vec<(&'static str, String)>,
-    /// Mesh mode holds the panel: it shows but takes nothing.
+    /// Mesh mode holds the panel and record mode replaces it: it takes
+    /// nothing outside arrange mode.
     pub inert: bool,
 }
 
@@ -497,14 +499,14 @@ impl Replica {
             motion_response: self.response_view(&info),
             slots: part.then(|| self.slots_view(&info)),
             identity,
-            inert: self.mode() == Mode::Mesh,
+            inert: self.mode() != Mode::Arrange,
         }))
     }
 }
 
 impl Workbench {
     fn properties_node_info(&self, session: SessionId, node: &NodeId) -> Result<NodeInfo, Refusal> {
-        node_info(editable(self, session)?, node).ok_or_else(|| {
+        node_info(arranging_base(self, session)?, node).ok_or_else(|| {
             Refusal::new(
                 catchlight_editor_protocol::ErrorCode::NoNode,
                 format!("the model has no node {node}"),
@@ -642,7 +644,7 @@ impl Workbench {
         node: NodeId,
         file: PathBuf,
     ) -> Result<JobId, Refusal> {
-        editable(self, session)?;
+        arranging_base(self, session)?;
         refuse_non_artwork(self, session, std::slice::from_ref(&file))?;
         debug_assert!(artwork_encoding(&file).is_some());
         let label = format!(

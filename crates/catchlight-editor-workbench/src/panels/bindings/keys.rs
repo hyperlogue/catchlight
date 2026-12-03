@@ -11,7 +11,7 @@ use super::{BindingKey, Grid, KeyDrag, bindings_of};
 use crate::modes::Mode;
 use crate::panels::params::keys::{between, key_near, markers, normalized, value_at_key};
 use crate::panels::params::{KeyMarker, param_of, params_of};
-use crate::panels::structure::editable;
+use crate::panels::structure::arranging_base;
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -79,7 +79,7 @@ impl Replica {
 
     /// A click on a key poses its param there.
     pub fn click_key(&mut self, binding: &BindingKey, axis: &ParamId, index: usize) -> bool {
-        if self.mode() == Mode::Mesh {
+        if self.mode() != Mode::Arrange {
             return false;
         }
         let Some((_, param, positions)) = self.binding_strip_of(binding, axis) else {
@@ -157,7 +157,7 @@ impl Workbench {
     /// revision the drag started at, then poses its param there; a click
     /// poses at the key.
     pub fn end_key_drag(&mut self, session: SessionId) -> Result<(), Refusal> {
-        editable(self, session)?;
+        arranging_base(self, session)?;
         let Some(replica) = self.replica_mut(session) else {
             return Ok(());
         };
@@ -206,7 +206,7 @@ impl Workbench {
         binding: &BindingKey,
         axis: &ParamId,
     ) -> Result<(), Refusal> {
-        editable(self, session)?;
+        arranging_base(self, session)?;
         let Some(replica) = self.replica(session) else {
             return Ok(());
         };
@@ -242,7 +242,7 @@ impl Workbench {
         binding: &BindingKey,
         axis: &ParamId,
     ) -> Result<(), Refusal> {
-        editable(self, session)?;
+        arranging_base(self, session)?;
         let Some(replica) = self.replica(session) else {
             return Ok(());
         };

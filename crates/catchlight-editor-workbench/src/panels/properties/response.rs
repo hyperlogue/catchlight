@@ -9,7 +9,7 @@ use catchlight_editor_protocol::{
 
 use super::{NumberRule, node_info, slots::slots_of};
 use crate::panels::params::params_of;
-use crate::panels::structure::{editable, flatten, root_of, tree_of};
+use crate::panels::structure::{arranging_base, flatten, root_of, tree_of};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -226,7 +226,7 @@ impl Workbench {
         session: SessionId,
         node: &NodeId,
     ) -> Result<(Option<MotionResponse>, Vec<SourceChoice>), Refusal> {
-        let replica = editable(self, session)?;
+        let replica = arranging_base(self, session)?;
         let Some(info) = node_info(replica, node) else {
             return Ok((None, Vec::new()));
         };

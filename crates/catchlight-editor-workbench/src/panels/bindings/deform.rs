@@ -11,7 +11,7 @@ use super::{Grid, bindings_of};
 use crate::modes::Mode;
 use crate::panels::params::param_of;
 use crate::panels::properties::{NumberRule, node_info, shown};
-use crate::panels::structure::editable;
+use crate::panels::structure::arranging_base;
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -126,7 +126,7 @@ impl Replica {
 
     /// Chooses the key a deform is authored at, posing the param there.
     pub fn choose_deform_key(&mut self, index: usize) {
-        if self.mode() == Mode::Mesh {
+        if self.mode() != Mode::Arrange {
             return;
         }
         let Some((node, _)) = self.bindings_node() else {
@@ -168,7 +168,7 @@ impl Workbench {
     /// Writes the deform the form describes at its key, replacing the one
     /// there.
     pub fn set_deform_key(&mut self, session: SessionId) -> Result<(), Refusal> {
-        editable(self, session)?;
+        arranging_base(self, session)?;
         let Some((node, param)) = self.bindings_shown(session)? else {
             return Ok(());
         };

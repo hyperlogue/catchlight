@@ -19,7 +19,7 @@ pub use keys::KeyStrip;
 
 use crate::modes::Mode;
 use crate::panels::params::params_of;
-use crate::panels::structure::{Empty, editable, find, root_of, tree_of};
+use crate::panels::structure::{Empty, arranging_base, find, root_of, tree_of};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -211,7 +211,8 @@ pub struct BindingsPanel {
     pub copying: bool,
     /// For a node with a mesh.
     pub deform: Option<DeformView>,
-    /// Mesh mode holds the panel: it shows but takes nothing.
+    /// Mesh mode holds the panel and record mode replaces it: it takes
+    /// nothing outside arrange mode.
     pub inert: bool,
 }
 
@@ -343,7 +344,7 @@ impl Replica {
             bindings,
             copying: grid.copying.is_some(),
             deform: self.binding_deform_view(&node, &param, &all, grid),
-            inert: self.mode() == Mode::Mesh,
+            inert: self.mode() != Mode::Arrange,
             param: param.id,
             node,
             node_name,
@@ -414,7 +415,7 @@ impl Replica {
 impl Workbench {
     /// The node and driving param the bindings panel shows.
     fn bindings_shown(&self, session: SessionId) -> Result<Option<(NodeId, ParamId)>, Refusal> {
-        let replica = editable(self, session)?;
+        let replica = arranging_base(self, session)?;
         Ok(replica.bindings_node().and_then(|(node, _)| {
             replica
                 .bindings_param(&params_of(replica))
@@ -427,7 +428,7 @@ impl Workbench {
         let Some((node, param)) = self.bindings_shown(session)? else {
             return Ok(());
         };
-        let replica = editable(self, session)?;
+        let replica = arranging_base(self, session)?;
         let fresh = Grid::new(node.clone(), param.clone());
         let grid = replica.bindings_grid(&node, &param).unwrap_or(&fresh);
         let command = Command::BindingAdd {

@@ -485,6 +485,25 @@ pub(crate) fn editable(workbench: &Workbench, session: SessionId) -> Result<&Rep
     Ok(replica)
 }
 
+/// Why the properties and bindings panels take no edits while recording:
+/// record mode shows its own inspector and key shelf in their place
+/// (`CatchlightEditor.tsx`).
+pub const RECORD_REPLACES: &str =
+    "Record mode records keypoints. Return to arrange mode to edit base values and bindings.";
+
+/// The replica for `session`, refused in mesh mode and while record mode
+/// replaces the panel asking.
+pub(crate) fn arranging_base(
+    workbench: &Workbench,
+    session: SessionId,
+) -> Result<&Replica, Refusal> {
+    let replica = editable(workbench, session)?;
+    if replica.mode() == Mode::Record {
+        return Err(Refusal::new(ErrorCode::BadRequest, RECORD_REPLACES));
+    }
+    Ok(replica)
+}
+
 /// Delete and duplicate take arrange mode (`useWorkspaceActions`).
 fn arranging(workbench: &Workbench, session: SessionId) -> Result<&Replica, Refusal> {
     let replica = editable(workbench, session)?;

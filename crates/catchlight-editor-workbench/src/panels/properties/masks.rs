@@ -5,7 +5,7 @@ use catchlight_editor_protocol::{
 };
 
 use super::node_info;
-use crate::panels::structure::{editable, flatten, root_of, tree_of};
+use crate::panels::structure::{arranging_base, flatten, root_of, tree_of};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -95,7 +95,7 @@ impl Replica {
 impl Workbench {
     /// Adds a mask clipping `node` to the chosen source, keeping inside it.
     pub fn add_mask(&mut self, session: SessionId, node: NodeId) -> Result<(), Refusal> {
-        let replica = editable(self, session)?;
+        let replica = arranging_base(self, session)?;
         let Some(source) = replica.panels.properties.mask_source(&node).cloned() else {
             return Ok(());
         };
@@ -119,7 +119,7 @@ impl Workbench {
         node: NodeId,
         index: u32,
     ) -> Result<(), Refusal> {
-        editable(self, session)?;
+        arranging_base(self, session)?;
         self.send(Command::MaskDelete {
             session,
             edit: MaskDeleteArgs { node, index },
@@ -136,7 +136,7 @@ impl Workbench {
         index: u32,
         mode: MaskMode,
     ) -> Result<(), Refusal> {
-        let replica = editable(self, session)?;
+        let replica = arranging_base(self, session)?;
         let Some(info) = node_info(replica, &node) else {
             return Ok(());
         };
