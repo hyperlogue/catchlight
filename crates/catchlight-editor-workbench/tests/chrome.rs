@@ -93,6 +93,26 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
     let file = wb.menus().file;
     assert!(file[0][2].enabled, "importing layers needs no model");
     assert!(!file[0][3].enabled && !file[1][3].enabled);
+    let import = wb.artwork_import();
+    assert_eq!(
+        (
+            import.control.action,
+            import.control.label,
+            import.control.icon,
+            import.control.enabled
+        ),
+        (
+            WindowAction::ImportArtwork,
+            "Import artwork",
+            "upload",
+            false
+        ),
+        "shown with no model, but takes nothing"
+    );
+    assert_eq!(
+        (import.title, import.dialog, import.extensions),
+        (None, "Import artwork", &["png", "tga"][..])
+    );
     let status = wb.status_bar();
     assert_eq!(status.title, "No model open");
     assert_eq!(status.selection, "Nothing selected");
@@ -250,6 +270,10 @@ fn mesh_mode_covers_the_canvas_tools_and_keeps_the_grid_stashed() {
     wb.select(session, Some(panel)).unwrap();
     assert!(!wb.canvas_chrome().hint.unwrap().over_mesh);
     wb.set_mode(session, Mode::Mesh).unwrap();
+    assert!(
+        !wb.artwork_import().control.enabled,
+        "mesh mode holds the tree"
+    );
     let canvas = wb.canvas_chrome();
     assert!(canvas.tools.is_none() && canvas.scene_label.is_none());
     let hint = canvas.hint.unwrap();
@@ -344,6 +368,7 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     let file = wb.menus().file;
     assert_eq!(file[0][3].action, WindowAction::ImportArtwork);
     assert!(file[0][3].enabled && file[1][3].enabled);
+    assert!(wb.artwork_import().control.enabled);
     wb.save_version(session, "").unwrap();
     bench.settle();
     bench.workbench.open_version(session, 1).unwrap();
@@ -368,7 +393,7 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     assert!(toolbar.review.is_some(), "review stays with the live model");
     let menus = wb.menus();
     assert!(
-        !menus.file[0][3].enabled,
+        !menus.file[0][3].enabled && !wb.artwork_import().control.enabled,
         "artwork goes into the live model"
     );
     assert!(menus.file[1][3].enabled, "the preview shows the version");

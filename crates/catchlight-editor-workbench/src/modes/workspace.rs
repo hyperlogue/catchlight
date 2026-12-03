@@ -17,6 +17,13 @@ pub const NO_MODEL_STRUCTURE: EmptyState = EmptyState {
     text: "Open or create a model to inspect its node tree.",
 };
 
+/// The artwork tab with no model open, above its import button.
+pub const NO_MODEL_ARTWORK: EmptyState = EmptyState {
+    icon: "part",
+    title: "No artwork yet",
+    text: "Open a model or create a new one to import your images.",
+};
+
 /// The right-hand panel with no model open; the web draws its default
 /// icon, "select".
 pub const NO_MODEL_SIDE: EmptyState = EmptyState {

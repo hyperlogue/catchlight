@@ -310,6 +310,22 @@ impl Control {
     }
 }
 
+/// The "Import artwork" button under the node tree, beside duplicate and
+/// delete, and again under the artwork list. Both run
+/// [`WindowAction::ImportArtwork`], whose file dialog the window opens with
+/// [`Self::dialog`] and [`Self::extensions`] (the hidden artwork input in
+/// `CatchlightEditor.tsx`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtworkImport {
+    pub control: Control,
+    /// The button's tooltip; the web's buttons have none, their label says
+    /// it all.
+    pub title: Option<&'static str>,
+    /// The title of the file dialog the action opens.
+    pub dialog: &'static str,
+    pub extensions: &'static [&'static str],
+}
+
 /// The File and Edit menus, each a list of groups with a rule between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Menus {
@@ -613,6 +629,25 @@ impl Workbench {
         }
     }
 
+    /// The artwork import buttons for the active session, shown with no
+    /// model open too. They take what the File menu's entry takes: a live
+    /// model outside mesh mode.
+    #[must_use]
+    pub fn artwork_import(&self) -> ArtworkImport {
+        let active = self.active();
+        ArtworkImport {
+            control: Control::new(WindowAction::ImportArtwork, "Import artwork", "upload")
+                .enabled(self.can_import_artwork(active)),
+            title: None,
+            dialog: "Import artwork",
+            extensions: &["png", "tga"],
+        }
+    }
+
+    fn can_import_artwork(&self, session: Option<SessionId>) -> bool {
+        session.is_some_and(|s| editable(self, s).is_ok())
+    }
+
     /// The menu bar for the active session: File and Edit as the web has
     /// them, with its command palette's entries a desktop menu bar carries.
     #[must_use]
@@ -639,7 +674,7 @@ impl Workbench {
                     Control::new(WindowAction::OpenModel, "Open model…", "group"),
                     Control::new(WindowAction::ImportLayers, "Import from layers…", "spark"),
                     Control::new(WindowAction::ImportArtwork, "Import artwork…", "upload")
-                        .enabled(active.is_some_and(|s| editable(self, s).is_ok())),
+                        .enabled(self.can_import_artwork(active)),
                 ],
                 vec![
                     Control::new(WindowAction::Save, "Save", "save").enabled(self.live(active)),
