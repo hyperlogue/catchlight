@@ -474,7 +474,7 @@ impl RenderOnce for DocumentTabs {
             let current = self.current.as_ref() == Some(&tab.value);
             let value = tab.value.clone();
             let title_id = ElementId::Name(format!("{} title {}", self.id, tab.value).into());
-            let focus = tab_stop(&title_id, window, cx);
+            let focus = tab_stop(&title_id, true, window, cx);
             // Another tab's close button is built only while it is hovered.
             let reveal = Reveal::new(
                 ElementId::Name(format!("{} close {}", self.id, tab.value).into()),

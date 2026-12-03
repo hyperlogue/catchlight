@@ -144,7 +144,7 @@ impl RenderOnce for Segmented {
             .iter()
             .map(|segment| {
                 let id = ElementId::NamedChild(Arc::new(self.id.clone()), segment.value.clone());
-                tab_stop(&id, window, cx)
+                tab_stop(&id, !segment.disabled, window, cx)
             })
             .collect();
         let enabled: Rc<[bool]> = self.segments.iter().map(|s| !s.disabled).collect();

@@ -147,7 +147,7 @@ impl RenderOnce for Slider {
         } else {
             t.surface_active
         };
-        let focus = tab_stop(&self.id, window, cx);
+        let focus = tab_stop(&self.id, !held, window, cx);
         let focused = focus.is_focused(window) && !held;
         let mut knob = div()
             .absolute()

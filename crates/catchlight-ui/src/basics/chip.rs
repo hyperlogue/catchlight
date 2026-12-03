@@ -167,7 +167,7 @@ impl RenderOnce for Chip {
             chip = chip.tooltip(tooltip(text));
         }
         if let Some(handler) = self.on_click {
-            let focus = tab_stop(&self.id, window, cx);
+            let focus = tab_stop(&self.id, true, window, cx);
             chip = chip
                 .cursor_pointer()
                 .track_focus(&focus)
@@ -180,7 +180,7 @@ impl RenderOnce for Chip {
         }
         if let Some(handler) = self.on_remove {
             let id = named("remove");
-            let focus = tab_stop(&id, window, cx);
+            let focus = tab_stop(&id, true, window, cx);
             let label = self
                 .remove_label
                 .unwrap_or_else(|| format!("Remove {}", self.label).into());

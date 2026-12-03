@@ -143,7 +143,7 @@ pub fn step(at: Option<usize>, enabled: &[bool], down: bool) -> Option<usize> {
 impl RenderOnce for Select {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
-        let focus = tab_stop(&self.id, window, cx);
+        let focus = tab_stop(&self.id, !self.disabled, window, cx);
         let state: Entity<Open> =
             window.use_keyed_state(self.id.clone(), cx, |_, _| Open::default());
         let current = self

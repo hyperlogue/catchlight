@@ -212,7 +212,7 @@ pub fn set_open(
 impl RenderOnce for DropdownMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
-        let button = tab_stop(&self.id, window, cx);
+        let button = tab_stop(&self.id, !self.disabled, window, cx);
         let state = window.use_keyed_state(
             ElementId::NamedChild(Arc::new(self.id.clone()), "menu".into()),
             cx,

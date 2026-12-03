@@ -237,7 +237,7 @@ impl std::fmt::Debug for Disclosure {
 impl RenderOnce for Disclosure {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
-        let focus = crate::common::tab_stop(&self.id, window, cx);
+        let focus = crate::common::tab_stop(&self.id, true, window, cx);
         let chevron = Icon::Chevron.sized(px(11.0)).text_color(t.text_dim);
         let chevron = if self.open {
             chevron.with_transformation(gpui_kit::Transformation::rotate(gpui_kit::radians(

@@ -213,7 +213,7 @@ impl RenderOnce for WarningList {
         }
         let chosen = window.use_keyed_state(self.id.clone(), cx, |_, _| None::<bool>);
         let open = chosen.read(cx).unwrap_or(self.default_open);
-        let focus = tab_stop(&self.id, window, cx);
+        let focus = tab_stop(&self.id, true, window, cx);
         let chevron = Icon::Chevron.sized(px(12.0)).text_color(t.warn);
         let chevron = if open {
             chevron

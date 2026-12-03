@@ -144,7 +144,7 @@ impl std::fmt::Debug for Checkbox {
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
-        let focus = tab_stop(&self.id, window, cx);
+        let focus = tab_stop(&self.id, !self.disabled, window, cx);
         let asked = !self.checked;
         let mut mark = div()
             .flex()

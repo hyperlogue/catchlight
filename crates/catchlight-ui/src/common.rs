@@ -76,13 +76,14 @@ pub fn mix(a: Rgba, amount: f32, b: Rgba) -> Rgba {
 }
 
 /// A focus handle kept while the element with `id` is shown, in the tab
-/// order.
-pub fn tab_stop(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+/// order while `enabled`: a disabled control is passed over.
+pub fn tab_stop(id: &ElementId, enabled: bool, window: &mut Window, cx: &mut App) -> FocusHandle {
     let key = ElementId::NamedChild(std::sync::Arc::new(id.clone()), "focus".into());
     window
-        .use_keyed_state(key, cx, |_, cx| cx.focus_handle().tab_stop(true))
+        .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
         .read(cx)
         .clone()
+        .tab_stop(enabled)
 }
 
 /// The sizes a control takes at the two densities: the web's 28 px

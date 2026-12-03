@@ -43,7 +43,7 @@ pub fn render(menu_bar: MenuBar, window: &mut Window, cx: &mut App) -> impl Into
             .iter()
             .map(|menu| {
                 let id = ElementId::NamedChild(Arc::new(bar.clone()), menu.name.clone());
-                let button = tab_stop(&id, window, cx);
+                let button = tab_stop(&id, true, window, cx);
                 let state = window.use_keyed_state(
                     ElementId::NamedChild(Arc::new(id.clone()), "menu".into()),
                     cx,

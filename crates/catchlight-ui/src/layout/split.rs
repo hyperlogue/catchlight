@@ -229,7 +229,7 @@ impl RenderOnce for Split {
             }
         };
         let report = Rc::new(report);
-        let focus = tab_stop(&self.id, window, cx);
+        let focus = tab_stop(&self.id, true, window, cx);
         let thickness = self.gap.max(t.gutter);
         let (dragged, keyed, clicked) = (report.clone(), report.clone(), report);
         let id = self.id.clone();
