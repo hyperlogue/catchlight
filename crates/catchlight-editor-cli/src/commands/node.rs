@@ -207,7 +207,9 @@ pub fn route(action: &NodeCmd) -> Route<'_> {
     }
 }
 
+// It drives a fake editor over the Unix socket.
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use catchlight_editor_protocol::{Reply, Request, SessionId};
     use clap::Parser;
@@ -220,7 +222,6 @@ mod tests {
         NodeId::new(value).unwrap()
     }
 
-    #[cfg(unix)]
     #[test]
     fn move_is_one_guarded_batch_after_one_captured_read() {
         use std::io::{BufRead, BufReader, Write};

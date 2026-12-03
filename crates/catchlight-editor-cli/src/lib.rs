@@ -259,6 +259,7 @@ fn build_command(cli: &Cli) -> Result<Command> {
 
 /// The reply to what a composed or plain route sends; `None` for the others.
 #[cfg(test)]
+#[cfg(unix)]
 fn execute(cli: &Cli, transport: &mut transport::Transport) -> Result<Option<Reply>> {
     Ok(match route(&cli.cmd, &ArgMatches::default()) {
         Route::Composed(compose) => Some(composed(cli, compose, transport)?.reply),
@@ -267,11 +268,12 @@ fn execute(cli: &Cli, transport: &mut transport::Transport) -> Result<Option<Rep
     })
 }
 
+// It drives a fake editor over the Unix socket.
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_refused_command_returns_failure_to_the_caller() {
         use std::io::{BufRead, Write};
