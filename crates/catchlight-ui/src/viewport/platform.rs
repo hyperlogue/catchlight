@@ -55,12 +55,29 @@ type Raw = ();
 impl RawTarget {
     #[cfg(target_os = "linux")]
     fn new(attachment: Box<dyn Any>, window: &Window) -> Result<Self, ViewportError> {
-        use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle, RawWindowHandle};
+        use raw_window_handle::HasDisplayHandle as _;
 
         let display = window
             .display_handle()
             .map_err(|error| ViewportError::Platform(error.to_string()))?
             .as_raw();
+        Self::adopt(attachment, display)
+    }
+
+    /// The target for `attachment`, which replaced this target's after the
+    /// window's compositor was rebuilt.
+    #[cfg(target_os = "linux")]
+    pub(super) fn retarget(&self, attachment: Box<dyn Any>) -> Result<Self, ViewportError> {
+        Self::adopt(attachment, self.0.0)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn adopt(
+        attachment: Box<dyn Any>,
+        display: raw_window_handle::RawDisplayHandle,
+    ) -> Result<Self, ViewportError> {
+        use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+
         let window = *attachment
             .downcast::<RawWindowHandle>()
             .map_err(|_| ViewportError::Platform("the attachment has no window handle".into()))?;
@@ -75,6 +92,16 @@ impl RawTarget {
 
     #[cfg(target_os = "macos")]
     fn new(attachment: Box<dyn Any>, _window: &Window) -> Result<Self, ViewportError> {
+        Self::adopt(attachment)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn retarget(&self, attachment: Box<dyn Any>) -> Result<Self, ViewportError> {
+        Self::adopt(attachment)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn adopt(attachment: Box<dyn Any>) -> Result<Self, ViewportError> {
         let view = *attachment
             .downcast::<usize>()
             .map_err(|_| ViewportError::Platform("the attachment has no view".into()))?;
@@ -82,8 +109,8 @@ impl RawTarget {
             .ok_or_else(|| ViewportError::Platform("the attachment's view is null".into()))?;
         // SAFETY: gpui-fast hands out the address of its container `NSView`
         // and holds the view until the native surface is removed, which the
-        // caller's `Placed` does only after this returns. A `&mut Window`
-        // exists only on the main thread, where `from_ns_view` must run.
+        // caller's `Placed` does only after this returns. gpui calls this
+        // only on the main thread, where `from_ns_view` must run.
         #[expect(unsafe_code, reason = "see the SAFETY comment")]
         let layer = unsafe { raw_window_metal::Layer::from_ns_view(view) };
         Ok(Self(layer))
@@ -91,6 +118,16 @@ impl RawTarget {
 
     #[cfg(target_os = "windows")]
     fn new(attachment: Box<dyn Any>, _window: &Window) -> Result<Self, ViewportError> {
+        Self::adopt(attachment)
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn retarget(&self, attachment: Box<dyn Any>) -> Result<Self, ViewportError> {
+        Self::adopt(attachment)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn adopt(attachment: Box<dyn Any>) -> Result<Self, ViewportError> {
         use windows_core::Interface as _;
 
         let unknown = attachment
@@ -106,6 +143,13 @@ impl RawTarget {
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     fn new(_attachment: Box<dyn Any>, _window: &Window) -> Result<Self, ViewportError> {
+        Err(ViewportError::Unsupported(
+            unsupported().unwrap_or_default().into(),
+        ))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    pub(super) fn retarget(&self, _attachment: Box<dyn Any>) -> Result<Self, ViewportError> {
         Err(ViewportError::Unsupported(
             unsupported().unwrap_or_default().into(),
         ))

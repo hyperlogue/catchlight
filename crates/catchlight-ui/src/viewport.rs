@@ -111,11 +111,26 @@ impl Viewport {
             .platform_surface()
             .and_then(gpui_kit::PlatformSurfaceAttachment::platform_handle)
             .map_err(platform_error)?;
-        let raw = platform::attach(handle, window)?;
         let target = ViewportTarget {
             shared: Arc::clone(&placed.shared),
-            raw,
+            raw: Arc::new(Mutex::new(platform::attach(handle, window)?)),
         };
+        // Where gpui rebuilds the window's compositor (DirectComposition
+        // after a lost device), it hands out a new attachment and surfaces
+        // move to it. Elsewhere registering fails, and nothing needs it.
+        let recreated = target.clone();
+        placed
+            .native
+            .platform_surface()
+            .and_then(|surface| {
+                surface.set_compositor_recreated_callback(Rc::new(move |handle| {
+                    if let Err(error) = recreated.retarget(handle) {
+                        eprintln!("catchlight-ui: moving a viewport to its new surface: {error}");
+                    }
+                    Ok(())
+                }))
+            })
+            .ok();
         Ok(Self {
             attached: Rc::new(Attached {
                 placed,
@@ -342,7 +357,8 @@ impl ParentElement for ViewportElement {
 #[derive(Debug, Clone)]
 pub struct ViewportTarget {
     shared: Arc<Shared>,
-    raw: platform::RawTarget,
+    /// Replaced when the window's compositor is rebuilt.
+    raw: Arc<Mutex<platform::RawTarget>>,
 }
 
 impl ViewportTarget {
@@ -353,16 +369,34 @@ impl ViewportTarget {
         instance: &wgpu::Instance,
     ) -> Result<ViewportSurface, ViewportError> {
         let lease = Lease::take(&self.shared)?;
-        let surface = self.raw.create_surface(instance)?;
+        let attachment = self.shared.state().attachment;
+        let surface = self.raw().create_surface(instance)?;
         Ok(ViewportSurface {
             surface,
             instance: instance.clone(),
             target: self.clone(),
             config: None,
             configured: None,
+            attachment,
             lost: false,
             _lease: lease,
         })
+    }
+
+    fn raw(&self) -> platform::RawTarget {
+        self.raw
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Moves the viewport to `handle`, the native surface's new
+    /// `platform_handle`; each surface follows on its next `acquire`.
+    fn retarget(&self, handle: Box<dyn std::any::Any>) -> Result<(), ViewportError> {
+        let raw = self.raw().retarget(handle)?;
+        *self.raw.lock().unwrap_or_else(PoisonError::into_inner) = raw;
+        self.shared.update(|state| state.attachment += 1);
+        Ok(())
     }
 
     /// The viewport's size in device pixels, as its window last laid it out;
@@ -390,6 +424,8 @@ struct State {
     size: (u32, u32),
     /// Counts changes of `size`.
     generation: u64,
+    /// Counts replacements of the native surface.
+    attachment: u64,
     closed: bool,
     /// Surfaces alive on the viewport's platform surface.
     surfaces: usize,
@@ -438,6 +474,8 @@ pub struct ViewportSurface {
     config: Option<wgpu::SurfaceConfiguration>,
     /// The size generation the surface was last configured for.
     configured: Option<u64>,
+    /// The native surface's replacement count `surface` was made for.
+    attachment: u64,
     lost: bool,
     /// Dropped after `surface`, by field order.
     _lease: Lease,
@@ -542,7 +580,10 @@ impl ViewportSurface {
     /// the next one should be drawn even if nothing else changed.
     #[must_use]
     pub fn is_stale(&self) -> bool {
-        self.lost || self.configured != Some(self.target.shared.state().generation)
+        let state = self.target.shared.state();
+        self.lost
+            || self.attachment != state.attachment
+            || self.configured != Some(state.generation)
     }
 
     /// Whether the viewport was dropped. Drop this surface too.
@@ -559,12 +600,13 @@ impl ViewportSurface {
         if state.closed || state.size.0 == 0 || state.size.1 == 0 {
             return None;
         }
-        if self.lost {
-            match self.target.raw.create_surface(&self.instance) {
+        if self.lost || self.attachment != state.attachment {
+            match self.target.raw().create_surface(&self.instance) {
                 Ok(surface) => self.surface = surface,
                 Err(_) => return None,
             }
             self.lost = false;
+            self.attachment = state.attachment;
             self.configured = None;
         }
         let config = self.config.as_mut()?;
