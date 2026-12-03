@@ -197,10 +197,13 @@ impl Draft {
         }
     }
 
-    fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether there was an edit to revert.
+    fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let edited = self.input.read(cx).value() != format_number(self.value);
         self.editing = false;
         self.show_value(window, cx);
         cx.notify();
+        edited
     }
 
     fn show_value(&self, window: &mut Window, cx: &mut App) {
@@ -335,7 +338,13 @@ impl RenderOnce for NumberField {
                 let shift = event.keystroke.modifiers.shift;
                 let steps = if shift { 10.0 } else { 1.0 };
                 match event.keystroke.key.as_str() {
-                    "escape" => keyed.update(cx, |draft, cx| draft.revert(window, cx)),
+                    // With nothing to revert, Escape passes on to the
+                    // dialog or popover around the field.
+                    "escape" => {
+                        if !keyed.update(cx, |draft, cx| draft.revert(window, cx)) {
+                            return;
+                        }
+                    }
                     "up" => keyed.update(cx, |draft, cx| draft.step_by(steps, window, cx)),
                     "down" => keyed.update(cx, |draft, cx| draft.step_by(-steps, window, cx)),
                     _ => return,

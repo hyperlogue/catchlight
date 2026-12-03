@@ -72,14 +72,19 @@ impl Field {
                 }
                 hand_over(handler, value, window, cx);
             }
-            Commit::Revert => self.revert(window, cx),
+            Commit::Revert => {
+                self.revert(window, cx);
+            }
         }
     }
 
-    fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.input.read(cx).value() != self.committed {
+    /// Whether there was an edit to revert.
+    fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let edited = self.input.read(cx).value() != self.committed;
+        if edited {
             self.set_text(self.committed.clone(), window, cx);
         }
+        edited
     }
 
     fn set_text(&self, value: SharedString, window: &mut Window, cx: &mut Context<Self>) {
@@ -245,7 +250,8 @@ pub(super) fn blur_if_focused<M: 'static>(
 
 /// A single-line text input showing a [`TextFieldState`]. Given a commit
 /// handler, its text is a draft: Enter or leaving it commits a changed,
-/// non-blank text, trimmed; Escape reverts it.
+/// non-blank text, trimmed; Escape reverts an edit, and with none passes
+/// on to the dialog or popover around it.
 #[must_use]
 pub struct TextField {
     state: TextFieldState,
@@ -348,8 +354,12 @@ impl RenderOnce for TextField {
         .key_context(super::TEXT_ENTRY)
         .w_full()
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if commits && event.keystroke.key == "escape" {
-                field.update(cx, |field, cx| field.revert(window, cx));
+            // Escape reverts an edit; with nothing to revert it passes on,
+            // so the dialog or popover around the field closes.
+            if commits
+                && event.keystroke.key == "escape"
+                && field.update(cx, |field, cx| field.revert(window, cx))
+            {
                 cx.stop_propagation();
             }
         })
