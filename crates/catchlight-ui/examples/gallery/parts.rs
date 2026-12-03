@@ -6,8 +6,8 @@ use catchlight_ui::gpui::{
     px,
 };
 use catchlight_ui::{
-    Button, Label, NumberField, Segment, Segmented, Select, TOKENS, TextField, TextFieldState,
-    column, row,
+    Button, Chip, Label, NumberField, Segment, Segmented, Select, TOKENS, TextField,
+    TextFieldState, column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -18,6 +18,7 @@ pub struct Parts {
     kinds: [Option<SharedString>; 2],
     values: [f64; 2],
     modes: [SharedString; 2],
+    chosen: Option<SharedString>,
 }
 
 impl Parts {
@@ -32,6 +33,7 @@ impl Parts {
             kinds: [Some("eye".into()), Some("eye".into())],
             values: [0.5, 0.5],
             modes: ["loop".into(), "loop".into()],
+            chosen: Some("arm.left".into()),
         }
     }
 }
@@ -112,8 +114,35 @@ impl Gallery {
                     .small(false)
                     .color(TOKENS.text),
             );
+        let chosen = self.parts.chosen.clone();
+        let chips = row().gap(px(6.0)).children(
+            ["head", "arm.left", "a_much_longer_node_name_than_fits"].map(|node| {
+                let id = SharedString::from(format!("chip-{node}"));
+                let chip = Chip::new(id, node)
+                    .tooltip(format!("node/{node}"))
+                    .selected(chosen.as_deref() == Some(node))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.parts.chosen = Some(node.into());
+                        this.heard(format!("chip {node} chosen"), cx);
+                    }));
+                if node == "head" {
+                    chip
+                } else {
+                    chip.on_remove(Self::report(format!("chip {node} removed"), cx))
+                }
+            }),
+        );
+        let still = row()
+            .gap(px(6.0))
+            .child(Chip::new("chip-still", "Eye Open"))
+            .child(
+                Chip::new("chip-still-remove", "Mouth")
+                    .on_remove(Self::report("chip Mouth removed", cx)),
+            );
+        let chips = column().gap(px(10.0)).child(chips).child(still);
         column()
             .gap(px(16.0))
+            .child(section_panel("Chips", chips))
             .child(
                 row()
                     .items_start()

@@ -18,7 +18,7 @@ pub mod viewport;
 
 pub use app::{open_window, run};
 pub use basics::{
-    Button, ButtonVariant, CountBadge, Icon, IconButton, Image, ImageData, Label, StatusDot,
+    Button, ButtonVariant, Chip, CountBadge, Icon, IconButton, Image, ImageData, Label, StatusDot,
 };
 pub use inputs::{
     Checkbox, NumberField, SearchField, Select, Slider, TextArea, TextAreaState, TextField,
