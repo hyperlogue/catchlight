@@ -1,0 +1,773 @@
+//! What the review panel, its toolbar status and the marks on other panels'
+//! rows show.
+
+use std::sync::Arc;
+
+use catchlight_editor_protocol::{
+    Command, Kept, NodeKind, ResponseBody, Review, ReviewAgent, ReviewAuthor, ReviewDelivery,
+    ReviewTarget, ReviewThread, SessionId, ThreadId, ThreadStatus,
+};
+
+use super::draft::{Attachment, Draft};
+use super::{
+    DraftAt, ImageState, Reviewer, State, agent_spoke_last, is_about, is_unsent, is_viewer,
+};
+use crate::panels::official::{ParamOption, TreeEntry, param_options, plural, tree_entries};
+use crate::replica::Replica;
+use crate::workbench::Workbench;
+
+/// `Absent`: no agent heard from lately. `Away`: some were, and none is
+/// waiting or holding a thread. `Working`, an agent holding an open thread,
+/// wins over `Listening`, an agent waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentPhase {
+    Absent,
+    Away,
+    Listening,
+    Working,
+}
+
+impl AgentPhase {
+    fn of(review: &Review) -> Self {
+        if review
+            .threads
+            .iter()
+            .any(|t| t.status == ThreadStatus::Open && t.holder.is_some())
+        {
+            Self::Working
+        } else if review.agents.iter().any(|a| a.listening) {
+            Self::Listening
+        } else if review.agents.is_empty() {
+            Self::Absent
+        } else {
+            Self::Away
+        }
+    }
+
+    const fn text(self) -> &'static str {
+        match self {
+            Self::Absent => "No agent connected",
+            Self::Away => "Agent away",
+            Self::Listening => "Agent listening",
+            Self::Working => "Agent working",
+        }
+    }
+}
+
+/// Who is attending, in a few words: one agent by name, several by count.
+fn agents_label(agents: &[ReviewAgent]) -> Option<String> {
+    match agents {
+        [] => None,
+        [one] => Some(one.name.clone()),
+        many => Some(format!("{} agents", many.len())),
+    }
+}
+
+fn agent_names(agents: &[ReviewAgent]) -> String {
+    agents
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+struct Counts {
+    /// Human comments on open threads still held back from the agent.
+    unsent: usize,
+    /// Open threads sent and not yet taken by an agent.
+    waiting: usize,
+    /// Open threads whose last word is the agent's.
+    replied: usize,
+}
+
+impl Counts {
+    fn of(review: &Review) -> Self {
+        let open = || {
+            review
+                .threads
+                .iter()
+                .filter(|t| t.status == ThreadStatus::Open)
+        };
+        Self {
+            unsent: open()
+                .map(|t| t.comments.iter().filter(|c| is_unsent(c)).count())
+                .sum(),
+            waiting: open()
+                .filter(|t| {
+                    t.comments
+                        .iter()
+                        .any(|c| c.delivery == ReviewDelivery::Sent)
+                })
+                .count(),
+            replied: open().filter(|t| agent_spoke_last(t)).count(),
+        }
+    }
+}
+
+/// The agent's state and the send action, small enough for a toolbar, and
+/// the count on the panel's tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewStatus {
+    pub phase: AgentPhase,
+    /// "Review" while no agent is around, else who is.
+    pub label: String,
+    /// As in "listening"; empty while no agent is around.
+    pub detail: String,
+    pub title: String,
+    /// Open threads with an agent's reply to read, shown as a count.
+    pub replied: usize,
+    /// "Send · 3", while there is something to send.
+    pub send: Option<String>,
+    /// The count on the review tab: replies to read and comments to send.
+    pub tab_count: usize,
+    /// An agent's reply waits to be read.
+    pub attention: bool,
+}
+
+/// The agent line atop the panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentLine {
+    pub phase: AgentPhase,
+    pub name: String,
+    /// Every agent's name.
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendButton {
+    pub label: String,
+    pub enabled: bool,
+    pub title: &'static str,
+}
+
+/// How long comments last, said only when it is not "with the model".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptNote {
+    pub kept: Kept,
+    pub text: &'static str,
+    /// Why what was kept could not be read.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadTab {
+    pub status: ThreadStatus,
+    pub label: &'static str,
+    pub count: usize,
+    pub active: bool,
+}
+
+/// How a target is named on a thread or a choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetLabel {
+    /// An icon name from the editor's set.
+    pub icon: &'static str,
+    pub kind: &'static str,
+    pub name: String,
+}
+
+/// The button that opens the composer while it is closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewComment {
+    pub target: ReviewTarget,
+    /// "Comment on", before the target's name.
+    pub label: &'static str,
+    pub name: String,
+    pub key: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetChoice {
+    pub target: ReviewTarget,
+    pub icon: &'static str,
+    pub name: String,
+    /// As in "Node: Head".
+    pub title: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentView {
+    pub index: usize,
+    pub image: Attachment,
+    /// "Mark up attachment 1"; the image is the button.
+    pub label: String,
+    pub title: &'static str,
+    pub remove: String,
+}
+
+/// The parts every form that writes a comment shares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentStrip {
+    pub images: Vec<AttachmentView>,
+    /// Picking images and capturing the viewport are enabled.
+    pub can_attach: bool,
+    pub attach_label: &'static str,
+    pub capture_label: &'static str,
+    /// The submit button needs text in the field: there is no image.
+    pub needs_text: bool,
+}
+
+impl AttachmentStrip {
+    fn of(draft: &Draft) -> Self {
+        Self {
+            images: draft
+                .attachments()
+                .iter()
+                .enumerate()
+                .map(|(index, image)| AttachmentView {
+                    index,
+                    image: image.clone(),
+                    label: format!("Mark up attachment {}", index + 1),
+                    title: "Mark up: box, arrow, draw or crop",
+                    remove: format!("Remove attachment {}", index + 1),
+                })
+                .collect(),
+            can_attach: !draft.full(),
+            attach_label: "Attach an image (or paste one)",
+            capture_label: "Attach a capture of the canvas",
+            needs_text: draft.attachments().is_empty(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposerView {
+    pub target: ReviewTarget,
+    /// The targets offered: the composer's own first when it is none of the
+    /// selection's.
+    pub choices: Vec<TargetChoice>,
+    /// The field's label, as in "Comment on Head".
+    pub field: String,
+    pub placeholder: &'static str,
+    pub attachments: AttachmentStrip,
+    pub submit: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyView {
+    pub field: String,
+    pub placeholder: &'static str,
+    pub attachments: AttachmentStrip,
+    pub submit: &'static str,
+}
+
+/// The saved version a comment points at; choosing it opens the version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionChip {
+    pub version: u64,
+    /// "v3".
+    pub label: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageCell {
+    pub image: u64,
+    pub media_type: String,
+    /// [`ImageState::NotLoaded`] until [`Workbench::load_review_image`].
+    pub state: ImageState,
+    /// Shown while unavailable.
+    pub missing: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentRow {
+    pub comment: u64,
+    /// An agent's comment shows a spark before its author.
+    pub agent: bool,
+    /// "You", the author's name, or "Reviewer".
+    pub author: String,
+    /// "Not sent", "Sent" or "Seen", on a person's comment.
+    pub delivery: Option<&'static str>,
+    /// Only a person's comment not yet sent can be deleted.
+    pub deletable: bool,
+    pub body: Option<String>,
+    pub version: Option<VersionChip>,
+    pub images: Vec<ImageCell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadCard {
+    pub thread: ThreadId,
+    pub status: ThreadStatus,
+    pub focused: bool,
+    /// An agent holds it.
+    pub working: bool,
+    /// Open, with the agent's word last.
+    pub attention: bool,
+    /// The model no longer holds what it is about.
+    pub missing: bool,
+    pub target: TargetLabel,
+    /// The target button's title: "Show Head", or that it is gone.
+    pub target_title: String,
+    /// "removed", or the target's kind.
+    pub target_note: &'static str,
+    /// It was opened at a pose that can be restored.
+    pub has_pose: bool,
+    pub comments: Vec<CommentRow>,
+    /// "Claude is working on this…"
+    pub holder: Option<String>,
+    /// The reply form, while open.
+    pub reply: Option<ReplyView>,
+    /// "Resolve" or "Reopen", with its icon.
+    pub resolve: &'static str,
+    pub resolve_icon: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewPanel {
+    pub agent: AgentLine,
+    pub send: SendButton,
+    pub kept: Option<KeptNote>,
+    /// The app's way to bring an agent in is shown: none listens or works.
+    pub connect: bool,
+    pub tabs: [ThreadTab; 2],
+    /// While the composer is closed.
+    pub new_comment: Option<NewComment>,
+    pub composer: Option<ComposerView>,
+    /// The tab's threads, most recently commented first.
+    pub threads: Vec<ThreadCard>,
+    pub empty: Option<&'static str>,
+}
+
+/// How many open threads are about a row's target, and the button that
+/// starts one; other panels show both on their rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewBadge {
+    pub count: usize,
+    /// The newest, which choosing the badge focuses.
+    pub newest: ThreadId,
+    /// An agent's reply waits to be read.
+    pub attention: bool,
+    pub working: bool,
+    /// As in "2 open threads on Head".
+    pub label: String,
+    /// As in "2 open threads".
+    pub title: String,
+}
+
+/// The review as rows of other panels mark it, read once per view.
+#[derive(Debug, Clone)]
+pub struct ReviewMarks {
+    review: Arc<Review>,
+}
+
+impl ReviewMarks {
+    /// `None` while no open thread is about `target`. `label` names the row.
+    #[must_use]
+    pub fn badge(&self, target: &ReviewTarget, label: &str) -> Option<ReviewBadge> {
+        let threads: Vec<&ReviewThread> = self
+            .review
+            .threads
+            .iter()
+            .filter(|t| t.status == ThreadStatus::Open && is_about(t, target))
+            .collect();
+        let newest = threads.last()?;
+        let count = threads.len();
+        let title = format!(
+            "{count} open {}",
+            if count == 1 { "thread" } else { "threads" }
+        );
+        Some(ReviewBadge {
+            count,
+            newest: newest.thread,
+            attention: threads.iter().any(|t| agent_spoke_last(t)),
+            working: threads.iter().any(|t| t.holder.is_some()),
+            label: format!("{title} on {label}"),
+            title,
+        })
+    }
+
+    /// The label of the button that starts a comment on a row; choosing it
+    /// calls [`Workbench::compose`] with the row's target.
+    #[must_use]
+    pub fn comment_label(label: &str) -> String {
+        format!("Comment on {label}")
+    }
+}
+
+/// An icon name for a node kind, from the web's `kindIcons`.
+const fn kind_icon(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Group => "group",
+        NodeKind::Part => "part",
+        NodeKind::Composite => "composite",
+        NodeKind::MeshGroup => "mesh",
+        NodeKind::MotionResponse => "response",
+    }
+}
+
+/// The model's names, read once per view.
+struct Names {
+    tree: Vec<TreeEntry>,
+    params: Vec<ParamOption>,
+}
+
+impl Names {
+    fn of(replica: &Replica) -> Self {
+        Self {
+            tree: tree_entries(replica),
+            params: param_options(replica),
+        }
+    }
+
+    fn label(&self, target: &ReviewTarget) -> TargetLabel {
+        let node = |id| self.tree.iter().find(|e| &e.id == id);
+        match target {
+            ReviewTarget::Model => TargetLabel {
+                icon: "composite",
+                kind: "Model",
+                name: "Whole model".to_owned(),
+            },
+            ReviewTarget::Node { node: id } => {
+                let found = node(id);
+                TargetLabel {
+                    icon: found.map_or("group", |e| kind_icon(e.kind)),
+                    kind: "Node",
+                    name: found.map_or_else(|| id.to_string(), |e| e.name.clone()),
+                }
+            }
+            ReviewTarget::Param { param } => TargetLabel {
+                icon: "settings",
+                kind: "Param",
+                name: self
+                    .params
+                    .iter()
+                    .find(|p| &p.id == param)
+                    .map_or_else(|| param.to_string(), |p| p.name.clone()),
+            },
+            ReviewTarget::Texture { texture } => TargetLabel {
+                icon: "part",
+                kind: "Texture",
+                name: texture.to_string(),
+            },
+            ReviewTarget::Slot { node: id, slot } => TargetLabel {
+                icon: "link",
+                kind: "Vertex slot",
+                name: format!(
+                    "{} · {slot}",
+                    node(id).map_or_else(|| id.to_string(), |e| e.name.clone())
+                ),
+            },
+        }
+    }
+}
+
+fn kept_note(review: &Review) -> Option<KeptNote> {
+    let text = match review.kept {
+        Kept::Unreadable => {
+            "The comments saved with this model could not be read and were left untouched. New \
+             ones last until this editor closes."
+        }
+        Kept::Stored => return None,
+        _ if review.threads.is_empty() => return None,
+        Kept::Unsaved => "Save the model to keep these comments.",
+        Kept::Session => "Comments last until this editor closes.",
+    };
+    Some(KeptNote {
+        kept: review.kept,
+        text,
+        problem: review.kept_problem.clone(),
+    })
+}
+
+fn author_name(author: &ReviewAuthor, reviewer: Option<&Reviewer>) -> String {
+    match author {
+        ReviewAuthor::Agent { name, .. } => name.clone(),
+        ReviewAuthor::Human { name, .. } => {
+            if is_viewer(author, reviewer) {
+                "You".to_owned()
+            } else {
+                name.clone().unwrap_or_else(|| "Reviewer".to_owned())
+            }
+        }
+    }
+}
+
+const fn delivery_text(delivery: ReviewDelivery) -> &'static str {
+    match delivery {
+        ReviewDelivery::Unsent => "Not sent",
+        ReviewDelivery::Sent => "Sent",
+        ReviewDelivery::Delivered => "Seen",
+    }
+}
+
+impl Workbench {
+    /// The review as other panels' rows mark it.
+    #[must_use]
+    pub fn review_marks(&self, session: SessionId) -> ReviewMarks {
+        ReviewMarks {
+            review: self.review_of(session),
+        }
+    }
+
+    /// The review's status for the toolbar and the panel's tab.
+    #[must_use]
+    pub fn review_status(&self, session: SessionId) -> ReviewStatus {
+        let review = self.review_of(session);
+        let phase = AgentPhase::of(&review);
+        let counts = Counts::of(&review);
+        let who = agents_label(&review.agents);
+        let absent = phase == AgentPhase::Absent;
+        ReviewStatus {
+            phase,
+            label: if absent {
+                "Review".to_owned()
+            } else {
+                who.clone().unwrap_or_else(|| "Agent".to_owned())
+            },
+            detail: if absent {
+                String::new()
+            } else {
+                phase.text().trim_start_matches("Agent ").to_owned()
+            },
+            title: if who.is_some() {
+                format!(
+                    "{}: {}",
+                    agent_names(&review.agents),
+                    phase.text().to_lowercase()
+                )
+            } else {
+                phase.text().to_owned()
+            },
+            replied: counts.replied,
+            send: (counts.unsent > 0).then(|| format!("Send · {}", counts.unsent)),
+            tab_count: counts.replied + counts.unsent,
+            attention: counts.replied > 0,
+        }
+    }
+
+    /// What the review panel shows now. Empty for a session not open here.
+    #[must_use]
+    pub fn review_panel(&self, session: SessionId) -> Option<ReviewPanel> {
+        let replica = self.replica(session)?;
+        let review = self.review_of(session);
+        let state = &replica.panels.review;
+        let names = Names::of(replica);
+        let phase = AgentPhase::of(&review);
+        let counts = Counts::of(&review);
+        let selected = replica
+            .selection()
+            .filter(|node| names.tree.iter().any(|e| &e.id == *node))
+            .map_or(ReviewTarget::Model, |node| ReviewTarget::Node {
+                node: node.clone(),
+            });
+        let mut threads: Vec<&ReviewThread> = review
+            .threads
+            .iter()
+            .filter(|t| t.status == state.tab)
+            .collect();
+        threads.sort_by_key(|t| std::cmp::Reverse(t.comments.last().map_or(0, |c| c.comment)));
+        let count = |status| review.threads.iter().filter(|t| t.status == status).count();
+        let tab = |status, label| ThreadTab {
+            status,
+            label,
+            count: count(status),
+            active: state.tab == status,
+        };
+        Some(ReviewPanel {
+            agent: AgentLine {
+                phase,
+                name: agents_label(&review.agents)
+                    .unwrap_or_else(|| "No agent connected".to_owned()),
+                title: agent_names(&review.agents),
+                detail: match phase {
+                    AgentPhase::Absent => "Comments wait here until one joins".to_owned(),
+                    AgentPhase::Working => "Working on your comments".to_owned(),
+                    AgentPhase::Listening if counts.waiting > 0 => {
+                        "Picking up your comments…".to_owned()
+                    }
+                    AgentPhase::Listening => "Listening for comments".to_owned(),
+                    AgentPhase::Away if counts.waiting > 0 => format!(
+                        "{} waiting to be picked up",
+                        plural(counts.waiting, "thread")
+                    ),
+                    AgentPhase::Away => "Not listening right now".to_owned(),
+                },
+            },
+            send: SendButton {
+                label: if counts.unsent > 0 {
+                    format!("Send to agent · {}", counts.unsent)
+                } else {
+                    "Send to agent".to_owned()
+                },
+                enabled: counts.unsent > 0,
+                title: if counts.unsent == 0 {
+                    "Nothing new to send"
+                } else {
+                    "Send your comments to the agent"
+                },
+            },
+            kept: kept_note(&review),
+            connect: matches!(phase, AgentPhase::Absent | AgentPhase::Away),
+            tabs: [
+                tab(ThreadStatus::Open, "Open"),
+                tab(ThreadStatus::Resolved, "Resolved"),
+            ],
+            new_comment: state.composing.is_none().then(|| NewComment {
+                name: names.label(&selected).name,
+                target: selected,
+                label: "Comment on",
+                key: "C",
+            }),
+            composer: state
+                .composing
+                .as_ref()
+                .map(|(target, draft)| composer(replica, &names, target, draft)),
+            empty: (threads.is_empty() && state.composing.is_none()).then_some(
+                if state.tab == ThreadStatus::Open {
+                    "Select anything in the model and leave a comment. Send them together when \
+                     you are ready."
+                } else {
+                    "Resolved threads collect here."
+                },
+            ),
+            threads: threads
+                .into_iter()
+                .map(|t| card(t, &names, state, self.reviewer()))
+                .collect(),
+        })
+    }
+}
+
+/// What the composer offers: the selected node, its texture, the selected
+/// param and the whole model.
+fn offers(replica: &Replica, names: &Names) -> Vec<ReviewTarget> {
+    let session = replica.session();
+    let node = replica
+        .selection()
+        .filter(|node| names.tree.iter().any(|e| &e.id == *node));
+    let mut offers = Vec::new();
+    if let Some(node) = node {
+        offers.push(ReviewTarget::Node { node: node.clone() });
+        if let Ok(body) = replica.query(&Command::NodeInfo {
+            session,
+            node: node.clone(),
+        }) && let ResponseBody::NodeInfo { node } = &*body
+            && let Some(texture) = &node.texture
+        {
+            offers.push(ReviewTarget::Texture {
+                texture: texture.clone(),
+            });
+        }
+    }
+    if let Some(param) = replica.selected_param() {
+        offers.push(ReviewTarget::Param {
+            param: param.clone(),
+        });
+    }
+    offers.push(ReviewTarget::Model);
+    offers
+}
+
+fn composer(
+    replica: &Replica,
+    names: &Names,
+    target: &ReviewTarget,
+    draft: &Draft,
+) -> ComposerView {
+    let mut choices = offers(replica, names);
+    if !choices.contains(target) {
+        choices.insert(0, target.clone());
+    }
+    ComposerView {
+        target: target.clone(),
+        choices: choices
+            .into_iter()
+            .map(|choice| {
+                let label = names.label(&choice);
+                TargetChoice {
+                    active: &choice == target,
+                    title: format!("{}: {}", label.kind, label.name),
+                    icon: label.icon,
+                    name: label.name,
+                    target: choice,
+                }
+            })
+            .collect(),
+        field: format!("Comment on {}", names.label(target).name),
+        placeholder: "What should change?",
+        attachments: AttachmentStrip::of(draft),
+        submit: "Comment",
+    }
+}
+
+fn card(
+    thread: &ReviewThread,
+    names: &Names,
+    state: &State,
+    reviewer: Option<&Reviewer>,
+) -> ThreadCard {
+    let label = names.label(&thread.target);
+    let resolved = thread.status == ThreadStatus::Resolved;
+    ThreadCard {
+        thread: thread.thread,
+        status: thread.status,
+        focused: state.focused == Some(thread.thread),
+        working: thread.holder.is_some(),
+        attention: !resolved && agent_spoke_last(thread),
+        missing: thread.target_missing,
+        target_title: if thread.target_missing {
+            format!("{} is no longer in the model", label.name)
+        } else {
+            format!("Show {}", label.name)
+        },
+        target_note: if thread.target_missing {
+            "removed"
+        } else {
+            label.kind
+        },
+        has_pose: !thread.pose.is_empty(),
+        comments: thread
+            .comments
+            .iter()
+            .map(|comment| {
+                let agent = matches!(comment.author, ReviewAuthor::Agent { .. });
+                CommentRow {
+                    comment: comment.comment,
+                    agent,
+                    author: author_name(&comment.author, reviewer),
+                    delivery: (!agent).then(|| delivery_text(comment.delivery)),
+                    deletable: is_unsent(comment),
+                    body: (!comment.body.is_empty()).then(|| comment.body.clone()),
+                    version: comment.version.map(|version| VersionChip {
+                        version,
+                        label: format!("v{version}"),
+                        title: format!("Open saved version {version}"),
+                    }),
+                    images: comment
+                        .images
+                        .iter()
+                        .map(|image| ImageCell {
+                            image: image.image,
+                            media_type: image.media_type.clone(),
+                            state: state
+                                .images
+                                .get(&image.image)
+                                .cloned()
+                                .unwrap_or(ImageState::NotLoaded),
+                            missing: "Image unavailable",
+                        })
+                        .collect(),
+                }
+            })
+            .collect(),
+        holder: thread
+            .holder
+            .as_ref()
+            .map(|holder| format!("{} is working on this…", holder.name)),
+        reply: state
+            .draft(DraftAt::Reply(thread.thread))
+            .map(|draft| ReplyView {
+                field: format!("Reply on {}", label.name),
+                placeholder: "Reply…",
+                attachments: AttachmentStrip::of(draft),
+                submit: "Reply",
+            }),
+        resolve: if resolved { "Reopen" } else { "Resolve" },
+        resolve_icon: if resolved { "undo" } else { "check" },
+        target: label,
+    }
+}

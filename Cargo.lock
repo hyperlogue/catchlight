@@ -2077,6 +2077,7 @@ dependencies = [
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
  "catchlight-player",
+ "image",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
