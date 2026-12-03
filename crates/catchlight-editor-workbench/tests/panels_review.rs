@@ -188,6 +188,7 @@ fn a_thread_goes_from_written_to_resolved() {
     assert_eq!(composer.choices[0].title, "Node: Head");
     assert_eq!(composer.field, "Comment on Head");
     assert!(composer.attachments.needs_text && composer.attachments.can_attach);
+    assert!(!composer.attachments.can_submit("  ") && composer.attachments.can_submit("ok"));
     assert!(panel(wb, session).new_comment.is_none());
 
     assert!(wb.submit_comment(session, "  ").is_err(), "nothing to say");
@@ -404,6 +405,7 @@ fn a_comment_carries_an_image_marked_up() {
         .unwrap();
     let strip = panel(wb, session).composer.unwrap().attachments;
     assert!(!strip.needs_text);
+    assert!(strip.can_submit(""));
     assert_eq!(strip.images[0].image.size, [600, 300]);
     assert_eq!(strip.images[0].label, "Mark up attachment 1");
 

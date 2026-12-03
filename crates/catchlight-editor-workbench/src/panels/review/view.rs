@@ -244,6 +244,12 @@ impl AttachmentStrip {
             needs_text: draft.attachments().is_empty(),
         }
     }
+
+    /// The submit button is enabled with `text` typed in the field.
+    #[must_use]
+    pub fn can_submit(&self, text: &str) -> bool {
+        !self.needs_text || !text.trim().is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
