@@ -247,10 +247,15 @@ impl Gallery {
                 };
                 icon.sized(px(16.0)).into_any_element()
             })
-            .trailing({
+            // The eye shows on a hovered or focused row, and always on a
+            // hidden one, as the web's; elsewhere only its room is kept.
+            .trailing_on_hover({
                 let entity = cx.entity();
-                move |id, _, _| {
+                move |id, shown, _, _| {
                     let hidden = hidden.contains(id);
+                    if !shown && !hidden {
+                        return div().size(px(22.0)).into_any_element();
+                    }
                     let (icon, label) = if hidden {
                         (Icon::Hidden, "Show node")
                     } else {

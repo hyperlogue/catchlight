@@ -12,7 +12,7 @@ use gpui_kit::{
     Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
-use crate::basics::Icon;
+use crate::basics::{Icon, Reveal};
 use crate::common::{ValueHandler, alpha, into_element};
 use crate::theme::TOKENS;
 
@@ -151,6 +151,9 @@ pub fn next_row(count: usize, from: Option<usize>, down: bool) -> Option<usize> 
 }
 
 type Leading = Rc<dyn Fn(&SharedString, &mut Window, &mut App) -> AnyElement>;
+/// Builds a row's trailing content, told whether the row is hovered or
+/// holds the focus.
+type Trailing = Rc<dyn Fn(&SharedString, bool, &mut Window, &mut App) -> AnyElement>;
 type CanDrop = Rc<dyn Fn(&SharedString, &SharedString, DropZone, &App) -> bool>;
 
 /// What a [`Tree`] keeps between renders: its scroll position, focus, the
@@ -324,7 +327,9 @@ pub struct Tree {
     rows: Vec<TreeRow>,
     selected: Option<SharedString>,
     leading: Option<Leading>,
-    trailing: Option<Leading>,
+    trailing: Option<Trailing>,
+    /// Whether the trailing content is told the row's hover and focus.
+    trailing_on_hover: bool,
     can_drop: Option<CanDrop>,
     on_event: Option<ValueHandler<TreeEvent>>,
 }
@@ -338,6 +343,7 @@ impl Tree {
             selected: None,
             leading: None,
             trailing: None,
+            trailing_on_hover: false,
             can_drop: None,
             on_event: None,
         }
@@ -362,12 +368,26 @@ impl Tree {
         self
     }
 
-    /// What shows after a row's label, as the web's visibility toggle.
+    /// What shows after a row's label.
     pub fn trailing(
         mut self,
         content: impl Fn(&SharedString, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
+        self.trailing = Some(Rc::new(move |id, _, window, cx| content(id, window, cx)));
+        self.trailing_on_hover = false;
+        self
+    }
+
+    /// What shows after a row's label, told whether the row is hovered or
+    /// is the selected row of a focused tree, as the web's visibility
+    /// toggle, which shows only then. Build tools only when told, keeping
+    /// their room, so the rows out of reach cost nothing.
+    pub fn trailing_on_hover(
+        mut self,
+        content: impl Fn(&SharedString, bool, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
         self.trailing = Some(Rc::new(content));
+        self.trailing_on_hover = true;
         self
     }
 
@@ -411,7 +431,9 @@ struct Shared {
     over: Option<(usize, DropZone)>,
     renaming: Option<(SharedString, Entity<InputState>)>,
     leading: Option<Leading>,
-    trailing: Option<Leading>,
+    trailing: Option<Trailing>,
+    /// Whether the trailing content is told the row's hover and focus.
+    trailing_on_hover: bool,
     can_drop: Option<CanDrop>,
     focus: FocusHandle,
 }
@@ -572,11 +594,22 @@ fn row(shared: &Rc<Shared>, index: usize, window: &mut Window, cx: &mut App) -> 
         row = row.child(label);
     }
     if let Some(trailing) = &shared.trailing {
+        let shown = if shared.trailing_on_hover {
+            let reveal = Reveal::new(
+                ElementId::Name(format!("trailing {}", entry.id).into()),
+                window,
+                cx,
+            );
+            row = reveal.host(row);
+            reveal.is_shown(window, cx) || (selected && shared.focus.contains_focused(window, cx))
+        } else {
+            true
+        };
         row = row.child(
             div()
                 .flex()
                 .flex_none()
-                .child(trailing(&entry.id, window, cx)),
+                .child(trailing(&entry.id, shown, window, cx)),
         );
     }
 
@@ -682,6 +715,7 @@ impl RenderOnce for Tree {
             renaming,
             leading: self.leading,
             trailing: self.trailing,
+            trailing_on_hover: self.trailing_on_hover,
             can_drop: self.can_drop,
             focus: focus.clone(),
         });
