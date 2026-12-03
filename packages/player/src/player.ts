@@ -7,9 +7,15 @@ import type { Param } from "./playback.js";
 import { Viewport } from "./viewport.js";
 import type { PlayerModule, WasmGpu, WasmPlayer } from "./wasm.js";
 
+/**
+ * An opaque sRGB colour, each channel 0..1, or `"transparent"` to show the
+ * page wherever the model does not draw.
+ */
+export type Background = readonly [red: number, green: number, blue: number] | "transparent";
+
 export interface PlayerOptions {
-  /** An opaque sRGB colour, each channel 0..1; dark grey when unset. */
-  background?: readonly [red: number, green: number, blue: number];
+  /** Dark grey when unset. */
+  background?: Background;
 }
 
 export class Player extends Playback {
@@ -50,7 +56,7 @@ export class Player extends Playback {
       const device = gpu;
       const view = asError(() => new wasm.Viewport(device, model, canvas));
       const viewport = new Viewport(view, canvas, undefined, device.maxSize());
-      if (background) viewport.setBackground(...background);
+      if (background) setBackground(viewport, background);
       const player = new Player(model, device, viewport);
       viewport.start();
       player.frame();
@@ -121,8 +127,33 @@ export class Player extends Playback {
     this.#look(camera);
   }
 
-  setBackground(red: number, green: number, blue: number): void {
-    if (!this.#closed) this.#viewport.setBackground(red, green, blue);
+  setBackground(background: Background): void {
+    if (!this.#closed) setBackground(this.#viewport, background);
+  }
+
+  /**
+   * The greatest alpha, 0..255, of the last drawn frame within `radius` CSS
+   * pixels of `(x, y)`, measured from the canvas's top-left as `offsetX` and
+   * `offsetY` are. 0 outside the canvas and before the first frame; 255
+   * anywhere on an opaque background.
+   *
+   * Cheap enough to call per pointer move: it reads a reduced mask of the
+   * frame, which the first call starts and later frames refresh. An answer
+   * therefore trails the picture by a frame or two, and the first is 0.
+   */
+  alphaAt(x: number, y: number, radius = 0): number {
+    return this.#closed ? 0 : this.#viewport.alphaAt(x, y, radius);
+  }
+
+  /**
+   * The picture as last drawn, in device pixels with straight alpha. It is
+   * drawn again for this without advancing anything, so it works while
+   * paused. Reading the canvas itself gives a blank image outside the task
+   * that drew it.
+   */
+  capture(): Promise<ImageData> {
+    if (this.#closed) return Promise.reject(new Error("this player is disposed"));
+    return this.#viewport.capture();
   }
 
   /** Stops drawing and time; [`resume`] carries on from the same pose. */
@@ -147,6 +178,11 @@ export class Player extends Playback {
   #look({ center: [x, y], height }: Camera): void {
     this.#viewport.setCamera(x, y, height);
   }
+}
+
+function setBackground(viewport: Viewport, background: Background): void {
+  if (background === "transparent") viewport.setTransparent();
+  else viewport.setBackground(...background);
 }
 
 /** The wasm module throws strings. */

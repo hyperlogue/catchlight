@@ -12,6 +12,11 @@
 //! still moving. Sizes arrive in device pixels from the
 //! page. Frames pass the animation timestamp, not a `dt`, so two viewports on
 //! one scene do not double its tick.
+//!
+//! A transparent viewport renders to a texture first: frames are premultiplied
+//! in linear light, and a page composites canvases premultiplied in sRGB
+//! bytes, so the pass onto the surface converts between the two. That texture
+//! is also what [`Viewport::alpha_at`] samples.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -22,6 +27,7 @@ use catchlight_wgpu::{
 };
 use wasm_bindgen::prelude::*;
 
+use crate::coverage::{self, Coverage};
 use crate::player::SharedScene;
 use crate::{Gpu, Player};
 
@@ -53,7 +59,7 @@ type FrameCallback = Rc<FrameClosure>;
 pub struct GlStage {
     canvas: web_sys::HtmlCanvasElement,
     surface: RefCell<SurfaceContext>,
-    blit: SurfaceBlit,
+    blit: Rc<SurfaceBlit>,
     /// Started viewports in join order; the main one is drawn last regardless.
     members: RefCell<Vec<Member>>,
     /// Whether an extra has drawn into the surface since the main view last had it.
@@ -73,7 +79,7 @@ impl GlStage {
         surface: SurfaceContext,
         device: &wgpu::Device,
     ) -> Self {
-        let blit = SurfaceBlit::new(device, surface.render_format);
+        let blit = Rc::new(SurfaceBlit::new(device, surface.render_format));
         Self {
             canvas,
             surface: RefCell::new(surface),
@@ -92,6 +98,10 @@ impl GlStage {
 
     pub(crate) fn render_format(&self) -> wgpu::TextureFormat {
         self.surface.borrow().render_format
+    }
+
+    pub(crate) fn blit(&self) -> Rc<SurfaceBlit> {
+        self.blit.clone()
     }
 
     /// Also the main canvas's backing store and the ceiling on an extra.
@@ -237,19 +247,32 @@ impl GlStage {
     }
 }
 
-/// The pass that puts an extra viewport's frame into the tier's surface. A
-/// render pass, not a copy: a GL surface advertises only `COLOR_TARGET`.
-struct SurfaceBlit {
+/// The passes that read a rendered frame: onto a surface, as it is or
+/// converted for the page, and down into an alpha mask. Render passes, not
+/// copies: a GL surface advertises only `COLOR_TARGET`.
+pub struct SurfaceBlit {
     pipeline: wgpu::RenderPipeline,
+    /// As `pipeline`, converting to what a page composites.
+    page: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    mask: wgpu::RenderPipeline,
+    mask_layout: wgpu::BindGroupLayout,
 }
 
+/// One byte of alpha per cell would do, but only RGBA is certain to read back
+/// on WebGL2.
+const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
 impl SurfaceBlit {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("catchlight surface blit"),
-            source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{FULLSCREEN_WGSL}{BLIT_WGSL}").into()),
+        });
+        let mask_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("catchlight alpha mask"),
+            source: wgpu::ShaderSource::Wgsl(format!("{FULLSCREEN_WGSL}{MASK_WGSL}").into()),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("catchlight surface blit"),
@@ -277,31 +300,89 @@ impl SurfaceBlit {
             immediate_size: 0,
             bind_group_layouts: &[Some(&layout)],
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("catchlight surface blit"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
+        let fullscreen = |label: &str,
+                          layout: &wgpu::PipelineLayout,
+                          module: &wgpu::ShaderModule,
+                          entry_point: &str,
+                          format: wgpu::TextureFormat| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some(entry_point),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = fullscreen(
+            "catchlight surface blit",
+            &pipeline_layout,
+            &shader,
+            "fs_main",
+            format,
+        );
+        let page = fullscreen(
+            "catchlight page blit",
+            &pipeline_layout,
+            &shader,
+            "fs_page",
+            format,
+        );
+
+        let mask_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("catchlight alpha mask"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
         });
+        let mask_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("catchlight alpha mask"),
+            immediate_size: 0,
+            bind_group_layouts: &[Some(&mask_layout)],
+        });
+        let mask = fullscreen(
+            "catchlight alpha mask",
+            &mask_pipeline_layout,
+            &mask_shader,
+            "fs_mask",
+            MASK_FORMAT,
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("catchlight surface blit"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -310,8 +391,11 @@ impl SurfaceBlit {
         });
         Self {
             pipeline,
+            page,
             layout,
             sampler,
+            mask,
+            mask_layout,
         }
     }
 
@@ -332,15 +416,44 @@ impl SurfaceBlit {
         })
     }
 
+    /// Reduces the alpha of the frame bound in `bind` into `target`.
+    fn draw_mask(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        bind: &wgpu::BindGroup,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("catchlight alpha mask"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.mask);
+        pass.set_bind_group(0, bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     /// `Load`, not a clear: outside the rectangle is the main view's last frame,
-    /// about to be redrawn.
+    /// about to be redrawn. `for_page` converts a transparent frame to what the
+    /// page composites.
     fn draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         bind: &wgpu::BindGroup,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
+        for_page: bool,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("catchlight surface blit"),
@@ -359,13 +472,13 @@ impl SurfaceBlit {
             multiview_mask: None,
         });
         pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(if for_page { &self.page } else { &self.pipeline });
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
 }
 
-const BLIT_WGSL: &str = r#"
+const FULLSCREEN_WGSL: &str = r#"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -380,13 +493,69 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     out.uv = vec2<f32>(x, y);
     return out;
 }
+"#;
 
+const BLIT_WGSL: &str = r#"
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var source_sampler: sampler;
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     return textureSample(source, source_sampler, in.uv);
+}
+
+fn srgb_encode(linear: vec3<f32>) -> vec3<f32> {
+    let low = linear * 12.92;
+    let high = 1.055 * pow(linear, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(high, low, linear <= vec3<f32>(0.0031308));
+}
+
+fn srgb_decode(encoded: vec3<f32>) -> vec3<f32> {
+    let low = encoded / 12.92;
+    let high = pow((encoded + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(high, low, encoded <= vec3<f32>(0.04045));
+}
+
+// The frame is premultiplied in linear light; a page wants sRGB bytes
+// premultiplied as bytes. The target's sRGB view encodes what is returned, so
+// the product is decoded once to land as `srgb_encode(straight) * alpha`.
+@fragment
+fn fs_page(in: VertexOutput) -> @location(0) vec4<f32> {
+    let texel = textureSample(source, source_sampler, in.uv);
+    if texel.a <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let straight = clamp(texel.rgb / texel.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(srgb_decode(srgb_encode(straight) * texel.a), texel.a);
+}
+"#;
+
+const MASK_WGSL: &str = r#"
+struct Cell {
+    // Frame pixels per mask cell, along each axis.
+    size: u32,
+    // `taps` texels `step` apart are read along each axis of a cell.
+    step: u32,
+    taps: u32,
+    _pad: u32,
+}
+
+@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> cell: Cell;
+
+// The greatest alpha in the cell, so a thin stroke is never averaged away.
+@fragment
+fn fs_mask(in: VertexOutput) -> @location(0) vec4<f32> {
+    let limit = vec2<i32>(textureDimensions(source)) - vec2<i32>(1);
+    let base = vec2<i32>(in.position.xy) * i32(cell.size);
+    var alpha = 0.0;
+    for (var j = 0; j < i32(cell.taps); j++) {
+        for (var i = 0; i < i32(cell.taps); i++) {
+            let at = min(base + vec2<i32>(i, j) * i32(cell.step), limit);
+            alpha = max(alpha, textureLoad(source, at, 0).a);
+        }
+    }
+    return vec4<f32>(alpha);
 }
 "#;
 
@@ -405,6 +574,135 @@ struct Inner {
     dirty: bool,
     /// The last frame's timestamp, so a readback redraws without advancing.
     last_ms: f64,
+
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    blit: Rc<SurfaceBlit>,
+    format: wgpu::TextureFormat,
+    /// What the surface was configured with, for leaving transparency.
+    opaque_alpha: wgpu::CompositeAlphaMode,
+    /// Where a transparent frame is rendered when the target is a surface; an
+    /// extra has its own texture either way.
+    offscreen: Option<Offscreen>,
+    /// Counts the textures frames have been rendered to, so a mask knows when
+    /// the one it reads is gone.
+    generation: u64,
+    /// Frames drawn, and the last of them that was transparent.
+    drawn: u64,
+    alpha_serial: u64,
+    /// Frames left to refresh the mask on: `alpha_at` tops it up, so an
+    /// unwatched viewport pays nothing.
+    sampling: u32,
+    mask: Option<Mask>,
+    coverage: Rc<RefCell<Coverage>>,
+    /// A refresh of the mask is on its way back from the GPU.
+    pending: Rc<Cell<bool>>,
+}
+
+/// Drawn frames the mask keeps following after the last `alpha_at`.
+const SAMPLED_FRAMES: u32 = 120;
+
+struct Offscreen {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
+    size: (u32, u32),
+}
+
+/// The GPU half of the alpha mask: its target, and the buffer it is read
+/// back through.
+struct Mask {
+    grid: coverage::Grid,
+    generation: u64,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
+    /// Kept between refreshes on WebGPU only; see [`Mask::buffer`].
+    buffer: Option<wgpu::Buffer>,
+    bytes_per_row: u32,
+}
+
+impl Mask {
+    /// The buffer the next refresh is read back through. WebGL2 gets a new
+    /// one each time: Chromium keeps a copy of a readback buffer from one
+    /// fence to the next, and warns on the console whenever that buffer is
+    /// written again, read or not.
+    fn buffer(&mut self, device: &wgpu::Device, reuse: bool) -> wgpu::Buffer {
+        if let Some(buffer) = self.buffer.as_ref().filter(|_| reuse) {
+            return buffer.clone();
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("catchlight alpha mask"),
+            size: copied_bytes(self.bytes_per_row, self.grid.size),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        if reuse {
+            self.buffer = Some(buffer.clone());
+        }
+        buffer
+    }
+
+    fn new(
+        device: &wgpu::Device,
+        blit: &SurfaceBlit,
+        source: &wgpu::TextureView,
+        frame: (u32, u32),
+        generation: u64,
+    ) -> Self {
+        use wgpu::util::DeviceExt;
+
+        let grid = coverage::Grid::of(frame);
+        let (width, height) = grid.size;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("catchlight alpha mask"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: MASK_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let cell: Vec<u8> = [grid.cell, grid.step, grid.taps, 0]
+            .iter()
+            .flat_map(|value| value.to_ne_bytes())
+            .collect();
+        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("catchlight alpha mask"),
+            contents: &cell,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("catchlight alpha mask"),
+            layout: &blit.mask_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: uniform.as_entire_binding(),
+                },
+            ],
+        });
+        let bytes_per_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        Self {
+            grid,
+            generation,
+            texture,
+            view,
+            bind,
+            buffer: None,
+            bytes_per_row,
+        }
+    }
 }
 
 enum Target {
@@ -445,21 +743,29 @@ impl Extra {
         })
     }
 
-    /// A texture cannot be resized, so a size change rebuilds it and its binding.
-    fn ensure(&mut self, device: &wgpu::Device, size: (u32, u32)) {
+    /// A texture cannot be resized, so a size change rebuilds it and its
+    /// binding. Returns whether it did.
+    fn ensure(&mut self, device: &wgpu::Device, size: (u32, u32)) -> bool {
         if self.rendered == size {
-            return;
+            return false;
         }
         let (texture, view) = colour_target(device, self.stage.render_format(), size);
         self.bind = self.stage.blit.bind(device, &view);
         self.texture = texture;
         self.view = view;
         self.rendered = size;
+        true
     }
 
     /// Copies the rectangle just presented onto this canvas, scaled up when the
     /// cap applied.
     fn take_frame(&self, from: (u32, u32), to: (u32, u32)) -> Result<(), String> {
+        // Replacing, not painting over: a transparent frame must not show the
+        // one before it through itself. Set per frame, because resizing a
+        // canvas resets its context.
+        self.context
+            .set_global_composite_operation("copy")
+            .map_err(|e| format!("this canvas cannot replace its picture ({e:?})"))?;
         self.context
             .draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
                 &self.stage.canvas,
@@ -499,12 +805,8 @@ impl Inner {
 
     /// At the loop's last timestamp, so nothing is advanced.
     fn capture(&mut self) -> Result<Readback, String> {
-        let copy = match &self.target {
-            Target::Own(_) => Copy::Yes,
-            _ => Copy::No,
-        };
         let (width, height) = self.size;
-        match (self.draw(self.last_ms, copy)?, &self.target) {
+        match (self.draw(self.last_ms, Copy::Yes)?, &self.target) {
             (Drawn::Rendered(Some(capture)), _) => Ok(Readback::Mapping(capture)),
             (Drawn::Rendered(None), Target::Main(stage)) => Ok(Readback::Pixels(
                 stage.read_canvas(width, height)?,
@@ -523,6 +825,174 @@ impl Inner {
     }
 
     fn draw(&mut self, now_ms: f64, copy: Copy) -> Result<Drawn, String> {
+        let drawn = self.render(now_ms, copy)?;
+        if matches!(drawn, Drawn::Rendered(_)) {
+            self.drawn += 1;
+            if self.transparent() {
+                self.alpha_serial = self.drawn;
+            }
+            if self.sampling > 0 {
+                self.sampling -= 1;
+                self.sample();
+            }
+        }
+        Ok(drawn)
+    }
+
+    const fn transparent(&self) -> bool {
+        self.background.a < 1.0
+    }
+
+    /// Clears to `colour`; an alpha below one makes the viewport transparent.
+    fn clear_to(&mut self, colour: wgpu::Color) {
+        let was = self.transparent();
+        self.background = colour;
+        self.dirty = true;
+        let transparent = self.transparent();
+        if transparent == was {
+            return;
+        }
+        self.coverage.borrow_mut().clear();
+        // WebGPU only. A WebGL2 canvas always composites by its alpha, which
+        // an opaque clear leaves at one.
+        let opaque_alpha = self.opaque_alpha;
+        if let Target::Own(surface) = &mut self.target {
+            surface.config.alpha_mode = if transparent {
+                wgpu::CompositeAlphaMode::PreMultiplied
+            } else {
+                opaque_alpha
+            };
+            surface.reconfigure(&self.device);
+        }
+    }
+
+    /// Starts a refresh of the alpha mask from the last frame, unless one is
+    /// still on its way or that frame had no alpha to read.
+    fn sample(&mut self) {
+        if self.pending.get() || self.alpha_serial != self.drawn {
+            return;
+        }
+        let (texture, source, frame) = match (&self.target, &self.offscreen) {
+            (Target::Extra(extra), _) => (&extra.texture, &extra.view, extra.rendered),
+            (_, Some(offscreen)) => (&offscreen.texture, &offscreen.view, offscreen.size),
+            _ => return,
+        };
+        if texture.size().width != frame.0 || texture.size().height != frame.1 {
+            return;
+        }
+        if self
+            .mask
+            .as_ref()
+            .is_none_or(|mask| mask.generation != self.generation)
+        {
+            self.mask = Some(Mask::new(
+                &self.device,
+                &self.blit,
+                source,
+                frame,
+                self.generation,
+            ));
+        }
+        let Some(mask) = &mut self.mask else {
+            return;
+        };
+        let buffer = mask.buffer(&self.device, matches!(self.target, Target::Own(_)));
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("catchlight alpha mask"),
+            });
+        self.blit.draw_mask(&mut encoder, &mask.view, &mask.bind);
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &mask.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(mask.bytes_per_row),
+                    rows_per_image: Some(mask.grid.size.1),
+                },
+            },
+            wgpu::Extent3d {
+                width: mask.grid.size.0,
+                height: mask.grid.size.1,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(std::iter::once(encoder.finish()));
+
+        self.pending.set(true);
+        let pending = self.pending.clone();
+        let coverage = self.coverage.clone();
+        let (grid, bytes_per_row, serial) = (mask.grid, mask.bytes_per_row as usize, self.drawn);
+        // The callback keeps its own handle: a resize may replace the mask
+        // while this readback is in flight.
+        buffer
+            .clone()
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                if result.is_ok() {
+                    if let Ok(texels) = buffer.slice(..).get_mapped_range() {
+                        coverage
+                            .borrow_mut()
+                            .store(grid, frame, &texels, bytes_per_row, serial);
+                    }
+                    buffer.unmap();
+                }
+                // Last: the buffer is free for the next refresh only now.
+                pending.set(false);
+            });
+        self.settle();
+    }
+
+    /// Lets WebGL2 hand over a readback whose fence has signalled; WebGPU
+    /// settles its own between tasks and ignores this.
+    fn settle(&self) {
+        drop(self.device.poll(wgpu::PollType::Poll));
+    }
+
+    /// The greatest alpha (0..=255) of the last frame within the ellipse of
+    /// `radius` about `center`, both in this viewport's device pixels.
+    fn alpha_at(&mut self, center: (f32, f32), radius: (f32, f32)) -> u8 {
+        if self.drawn == 0 {
+            return 0;
+        }
+        if !self.transparent() {
+            return if coverage::touches(self.size, center, radius) {
+                u8::MAX
+            } else {
+                0
+            };
+        }
+        self.sampling = SAMPLED_FRAMES;
+        if self.pending.get() {
+            self.settle();
+        }
+        if self.coverage.borrow().serial != self.drawn {
+            self.sample();
+        }
+        let coverage = self.coverage.borrow();
+        // The mask is of the frame as rendered, which a cap or a resize since
+        // may have left another size than the element.
+        let frame = coverage.frame();
+        let scale = (
+            frame.0 as f32 / self.size.0.max(1) as f32,
+            frame.1 as f32 / self.size.1.max(1) as f32,
+        );
+        coverage.greatest(
+            (center.0 * scale.0, center.1 * scale.1),
+            (radius.0 * scale.0, radius.1 * scale.1),
+        )
+    }
+
+    fn render(&mut self, now_ms: f64, copy: Copy) -> Result<Drawn, String> {
+        let transparent = self.transparent();
         let (width, height) = self.size;
         let rendered = match &self.target {
             Target::Extra(extra) => {
@@ -539,17 +1009,30 @@ impl Inner {
         let view_proj =
             create_orthographic_camera_at(self.camera.height, aspect, self.camera.center);
 
-        // Before the long borrow below, because rebuilding the target needs
-        // the device and a `&mut` of its own.
-        if matches!(self.target, Target::Extra(_)) {
-            let device = self
-                .scene
-                .try_borrow()
-                .ok()
-                .and_then(|scene| scene.device().cloned());
-            if let (Some(device), Target::Extra(extra)) = (device, &mut self.target) {
-                extra.ensure(&device, rendered);
+        match &mut self.target {
+            Target::Extra(extra) => {
+                if extra.ensure(&self.device, rendered) {
+                    self.generation += 1;
+                }
             }
+            _ if transparent => {
+                if self
+                    .offscreen
+                    .as_ref()
+                    .is_none_or(|offscreen| offscreen.size != rendered)
+                {
+                    let (texture, view) = colour_target(&self.device, self.format, rendered);
+                    let bind = self.blit.bind(&self.device, &view);
+                    self.offscreen = Some(Offscreen {
+                        texture,
+                        view,
+                        bind,
+                        size: rendered,
+                    });
+                    self.generation += 1;
+                }
+            }
+            _ => self.offscreen = None,
         }
 
         let mut scene = self
@@ -583,8 +1066,9 @@ impl Inner {
                 return Ok(Drawn::NoTexture);
             }
         };
-        let target_view = match &self.target {
-            Target::Extra(extra) => &extra.view,
+        let target_view = match (&self.target, &self.offscreen) {
+            (Target::Extra(extra), _) => &extra.view,
+            (_, Some(offscreen)) => &offscreen.view,
             _ => &view,
         };
 
@@ -603,26 +1087,33 @@ impl Inner {
             &mut self.targets,
             Some(self.background),
         );
-        // The borrowed surface, written in the same submission as the frame
-        // that fills it, so what is presented is this frame and not the last.
-        if let Target::Extra(extra) = &self.target {
-            extra
-                .stage
-                .blit
-                .draw(done.encoder(), &view, &extra.bind, rendered.0, rendered.1);
+        // The surface, written in the same submission as the frame that fills
+        // it, so what is presented is this frame and not the last.
+        match (&self.target, &self.offscreen) {
+            (Target::Extra(extra), _) => {
+                self.blit
+                    .draw(done.encoder(), &view, &extra.bind, rendered, transparent);
+            }
+            (_, Some(offscreen)) => {
+                self.blit
+                    .draw(done.encoder(), &view, &offscreen.bind, rendered, true);
+            }
+            _ => {}
         }
         // Recorded into the same encoder as the pass above, so what is read
-        // back is this frame and not the one before it.
-        let capture = match copy {
-            Copy::Yes => Some(Capture::record(
-                &device,
-                done.encoder(),
-                &frame.texture,
-                width,
-                height,
-            )),
-            Copy::No => None,
+        // back is this frame and not the one before it. A transparent frame is
+        // read before its conversion for the page, which costs it precision;
+        // an opaque one on WebGL2 has only the canvas to read.
+        let source = match (copy, &self.target, &self.offscreen) {
+            (Copy::No, ..) => None,
+            (_, Target::Extra(extra), _) if transparent => Some((&extra.texture, true)),
+            (_, _, Some(offscreen)) => Some((&offscreen.texture, true)),
+            (_, Target::Own(_), None) => Some((&frame.texture, false)),
+            _ => None,
         };
+        let capture = source.map(|(texture, premultiplied)| {
+            Capture::record(&device, done.encoder(), texture, premultiplied)
+        });
         done.submit();
         queue.present(frame);
 
@@ -692,7 +1183,10 @@ fn colour_target(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        // `COPY_SRC` for capturing a transparent frame.
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -749,6 +1243,7 @@ fn frame_object(width: u32, height: u32, rgba: &[u8]) -> Result<JsValue, JsValue
 }
 
 struct Capture {
+    device: wgpu::Device,
     buffer: wgpu::Buffer,
     width: u32,
     height: u32,
@@ -756,20 +1251,23 @@ struct Capture {
     bytes_per_row: u32,
     /// `bgra8unorm` on most GPUs, `rgba8unorm` on llvmpipe.
     swap_rb: bool,
+    /// A transparent frame as rendered: premultiplied in linear light.
+    premultiplied: bool,
 }
 
 impl Capture {
+    /// The whole of `texture`.
     fn record(
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         texture: &wgpu::Texture,
-        width: u32,
-        height: u32,
+        premultiplied: bool,
     ) -> Self {
+        let (width, height) = (texture.size().width, texture.size().height);
         let bytes_per_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("catchlight viewport readback"),
-            size: u64::from(bytes_per_row) * u64::from(height),
+            size: copied_bytes(bytes_per_row, (width, height)),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -795,6 +1293,7 @@ impl Capture {
             },
         );
         Self {
+            device: device.clone(),
             buffer,
             width,
             height,
@@ -803,11 +1302,12 @@ impl Capture {
                 texture.format(),
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
             ),
+            premultiplied,
         }
     }
 
     async fn finish(self) -> Result<JsValue, JsValue> {
-        map_read(&self.buffer).await?;
+        map_read(&self.device, &self.buffer).await?;
         let padded = self
             .buffer
             .slice(..)
@@ -830,29 +1330,61 @@ impl Capture {
         }
         drop(padded);
         self.buffer.unmap();
+        if self.premultiplied {
+            catchlight_core::texture::unpremultiply_linear_from_srgb_inplace(&mut rgba);
+        }
 
         frame_object(self.width, self.height, &rgba)
     }
 }
 
-/// `map_async` as a future via a promise the browser resolves: this crate has
-/// no executor, and nothing polls the device on the web.
-async fn map_read(buffer: &wgpu::Buffer) -> Result<(), JsValue> {
-    let promise = js_sys::Promise::new(&mut |resolve, reject| {
-        buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                // The caller is the browser and a throw here has nowhere to
-                // go, so the settle is dropped rather than unwrapped.
-                let settled = match result {
-                    Ok(()) => resolve.call0(&JsValue::NULL),
-                    Err(e) => reject.call1(
-                        &JsValue::NULL,
-                        &JsValue::from_str(&format!("mapping the readback buffer failed ({e})")),
-                    ),
-                };
-                drop(settled);
+/// The bytes a texture-to-buffer copy of `width` × `height` RGBA texels
+/// writes: the last row carries no padding. A buffer of exactly this size is
+/// wholly written by the copy; a larger one WebGL2 would have to zero first,
+/// which Chromium reports as a discarded readback on every frame.
+fn copied_bytes(bytes_per_row: u32, (width, height): (u32, u32)) -> u64 {
+    u64::from(bytes_per_row) * u64::from(height.saturating_sub(1)) + u64::from(width) * 4
+}
+
+/// Turns of the event loop a mapping may take before it is given up: far more
+/// than a live device needs, even with a hidden tab's timers.
+const MAP_TURNS: u32 = 500;
+
+/// `map_async` as a future: this crate has no executor. WebGPU settles a
+/// mapping between tasks. WebGL2 settles it inside a poll once the GL fence
+/// has signalled, which is never in the task that made it.
+async fn map_read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<(), JsValue> {
+    let settled = Rc::new(Cell::new(None));
+    let settle = settled.clone();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| settle.set(Some(result)));
+    for _ in 0..MAP_TURNS {
+        drop(device.poll(wgpu::PollType::Poll));
+        if let Some(result) = settled.take() {
+            return result.map_err(|e| {
+                JsValue::from_str(&format!("mapping the readback buffer failed ({e})"))
             });
+        }
+        next_task().await?;
+    }
+    Err(JsValue::from_str(
+        "the GPU never handed the readback buffer over",
+    ))
+}
+
+/// Resolves in a later task, not a microtask: the browser settles nothing
+/// before control returns to it.
+async fn next_task() -> Result<(), JsValue> {
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+        let scheduled = web_sys::window().and_then(|window| {
+            window
+                .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 4)
+                .ok()
+        });
+        if scheduled.is_none() {
+            drop(resolve.call0(&JsValue::NULL));
+        }
     });
     wasm_bindgen_futures::JsFuture::from(promise).await?;
     Ok(())
@@ -938,8 +1470,8 @@ impl Viewport {
                         ),
                         other => JsValue::from_str(&other.to_string()),
                     })?;
-                // `COPY_SRC` lets `readback` copy the frame. WebGPU only: a GL surface
-                // refuses any usage but `RENDER_ATTACHMENT`.
+                // `COPY_SRC` lets `readback` copy an opaque frame. WebGPU only: a GL
+                // surface refuses any usage but `RENDER_ATTACHMENT`.
                 surface.config.usage |= wgpu::TextureUsages::COPY_SRC;
                 surface.reconfigure(&gpu.context.device);
                 (
@@ -957,6 +1489,11 @@ impl Viewport {
             Target::Own(surface) => surface.render_format,
             Target::Main(stage) => stage.render_format(),
             Target::Extra(extra) => extra.stage.render_format(),
+        };
+
+        let opaque_alpha = match &target {
+            Target::Own(surface) => surface.config.alpha_mode,
+            _ => wgpu::CompositeAlphaMode::Opaque,
         };
 
         let shared = player.scene();
@@ -982,14 +1519,27 @@ impl Viewport {
                 max_dimension,
                 dirty: true,
                 last_ms: 0.0,
+                device: gpu.context.device.clone(),
+                queue: gpu.context.queue.clone(),
+                blit: gpu.blit(render_format),
+                format: render_format,
+                opaque_alpha,
+                offscreen: None,
+                generation: 0,
+                drawn: 0,
+                alpha_serial: 0,
+                sampling: 0,
+                mask: None,
+                coverage: Rc::new(RefCell::new(Coverage::default())),
+                pending: Rc::new(Cell::new(false)),
             })),
             frames,
         })
     }
 
     /// Redraws the current frame at the last timestamp and answers it as
-    /// `{ width, height, rgba }`, always in RGBA order. For the browser smoke test
-    /// only; it verifies rendering, not presentation.
+    /// `{ width, height, rgba }`: sRGB bytes in RGBA order with straight alpha,
+    /// top row first. It is the frame as rendered, not as the page shows it.
     pub fn readback(&self) -> Result<js_sys::Promise, JsValue> {
         let readback = self
             .inner
@@ -1054,18 +1604,38 @@ impl Viewport {
         inner.dirty = true;
     }
 
-    /// Clears to an opaque sRGB colour, each channel 0..1. Frames blend in
-    /// linear light, which a page cannot composite, so none is transparent.
+    /// Clears to an opaque sRGB colour, each channel 0..1.
     #[wasm_bindgen(js_name = setBackground)]
     pub fn set_background(&self, red: f32, green: f32, blue: f32) {
-        let mut inner = self.inner.borrow_mut();
-        inner.background = wgpu::Color {
+        self.inner.borrow_mut().clear_to(wgpu::Color {
             r: linear(red),
             g: linear(green),
             b: linear(blue),
             a: 1.0,
-        };
-        inner.dirty = true;
+        });
+    }
+
+    /// Clears to nothing, so the page shows wherever the model does not draw,
+    /// until [`Viewport::set_background`].
+    #[wasm_bindgen(js_name = setTransparent)]
+    pub fn set_transparent(&self) {
+        self.inner.borrow_mut().clear_to(wgpu::Color::TRANSPARENT);
+    }
+
+    /// The greatest alpha, 0..=255, of the last drawn frame within `radius_x`
+    /// and `radius_y` of `(x, y)`: device pixels of this canvas from its
+    /// top-left. Zero outside the canvas and before the first frame; 255
+    /// anywhere on an opaque background.
+    ///
+    /// Read from a reduced mask of the frame that the first call starts and
+    /// later frames refresh, so an answer trails the picture by a frame or
+    /// two, and the first is zero.
+    #[wasm_bindgen(js_name = alphaAt)]
+    #[must_use]
+    pub fn alpha_at(&self, x: f32, y: f32, radius_x: f32, radius_y: f32) -> u8 {
+        self.inner
+            .try_borrow_mut()
+            .map_or(0, |mut inner| inner.alpha_at((x, y), (radius_x, radius_y)))
     }
 
     /// Starts the frame loop; idempotent.

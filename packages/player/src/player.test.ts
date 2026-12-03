@@ -90,12 +90,64 @@ describe("a player", () => {
     expect(view.camera).toEqual(camera!);
   });
 
+  test("shows the page behind it when asked, and a colour again afterwards", async () => {
+    const wasm = fakePlayerWasm();
+    const canvas = { clientWidth: 200, clientHeight: 200, width: 0, height: 0 };
+    const player = await Player.create(
+      wasm.module,
+      canvas as unknown as HTMLCanvasElement,
+      new ArrayBuffer(4),
+      { background: "transparent" },
+    );
+    const view = wasm.viewports[0]!;
+    expect(view.background).toBe("transparent");
+
+    player.setBackground([0, 0, 1]);
+    expect(view.background).toEqual([0, 0, 1]);
+    player.setBackground("transparent");
+    expect(view.background).toBe("transparent");
+  });
+
+  test("answers the alpha under a pointer in CSS pixels", async () => {
+    const { player, view } = await open();
+    view.alpha = 200;
+    expect(player.alphaAt(50, 150, 25)).toBe(200);
+    expect(view.asked).toEqual([50, 150, 25, 25]);
+    expect(player.alphaAt(1, 2)).toBe(200);
+    expect(view.asked).toEqual([1, 2, 0, 0]);
+  });
+
+  test("captures the picture as an image", async () => {
+    const saved = globalThis.ImageData;
+    globalThis.ImageData = class {
+      constructor(
+        readonly data: Uint8ClampedArray,
+        readonly width: number,
+        readonly height: number,
+      ) {}
+    } as unknown as typeof ImageData;
+    try {
+      const { player, view } = await open();
+      view.frame = { width: 2, height: 1, rgba: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]) };
+      const image = await player.capture();
+      expect([image.width, image.height]).toEqual([2, 1]);
+      expect([...image.data]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+
+      player.dispose();
+      await expect(player.capture()).rejects.toThrow("disposed");
+    } finally {
+      globalThis.ImageData = saved;
+    }
+  });
+
   test("frees everything once, and does nothing afterwards", async () => {
     const { player, fake, view, wasm } = await open();
+    view.alpha = 255;
     player.dispose();
     player.dispose();
     expect([view.freed, fake.freed, wasm.gpu.freed]).toEqual([1, true, true]);
     expect(player.closed).toBe(true);
+    expect(player.alphaAt(10, 10)).toBe(0);
     expect(player.play("wave")).toBe(false);
     expect(player.frame()).toBe(false);
     expect(player.clips()).toEqual([]);

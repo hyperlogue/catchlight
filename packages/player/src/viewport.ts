@@ -62,6 +62,35 @@ export class Viewport {
     return this.#wasm.readback();
   }
 
+  /**
+   * The picture as last drawn, in device pixels with straight alpha. It is
+   * drawn again for this without advancing anything, so it works while
+   * stopped. Reading the canvas itself gives a blank image outside the task
+   * that drew it.
+   */
+  async capture(): Promise<ImageData> {
+    const { width, height, rgba } = await this.#wasm.readback();
+    return new ImageData(new Uint8ClampedArray(rgba), width, height);
+  }
+
+  /**
+   * The greatest alpha, 0..255, of the last drawn frame within `radius` CSS
+   * pixels of `(x, y)`, measured from the canvas's top-left as `offsetX` and
+   * `offsetY` are. 0 outside the canvas and before the first frame; 255
+   * anywhere on an opaque background.
+   *
+   * Cheap enough to call per pointer move: it reads a reduced mask of the
+   * frame, which the first call starts and later frames refresh. An answer
+   * therefore trails the picture by a frame or two, and the first is 0.
+   */
+  alphaAt(x: number, y: number, radius = 0): number {
+    const { clientWidth, clientHeight } = this.#canvas;
+    if (!(clientWidth > 0 && clientHeight > 0)) return 0;
+    const scaleX = this.#size.width / clientWidth;
+    const scaleY = this.#size.height / clientHeight;
+    return this.#wasm.alphaAt(x * scaleX, y * scaleY, radius * scaleX, radius * scaleY);
+  }
+
   /** Idempotent, and restartable after `stop` (React StrictMode remounts). */
   start(): void {
     this.#started = true;
@@ -117,6 +146,11 @@ export class Viewport {
   /** An opaque sRGB colour, each channel 0..1. */
   setBackground(red: number, green: number, blue: number): void {
     this.#wasm.setBackground(red, green, blue);
+  }
+
+  /** Shows the page wherever the model does not draw, until `setBackground`. */
+  setTransparent(): void {
+    this.#wasm.setTransparent();
   }
 
   /** Device pixels; zero until the canvas is first measured. */

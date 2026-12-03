@@ -69,6 +69,24 @@ window.start = async () => {
   }
   result.framed = player.frame('full_body');
   result.unmarked = player.frame('no such zone');
+
+  // Transparent: the page shows in a corner, and a pointer can tell the model from it.
+  player.setBackground('transparent');
+  await picture();
+  const image = await player.capture();
+  let solid = 0;
+  while (solid < image.data.length && image.data[solid + 3] !== 255) solid += 4;
+  const at = [(solid / 4) % image.width + 0.5, Math.floor(solid / 4 / image.width) + 0.5]
+    .map((pixel, axis) => pixel * (axis ? canvas.clientHeight / image.height : canvas.clientWidth / image.width));
+  // The first answers start the alpha mask; the frames after bring it back.
+  const before = [player.alphaAt(1, 1), player.alphaAt(...at)];
+  for (let i = 0; i < 5; i++) { await new Promise(requestAnimationFrame); player.alphaAt(1, 1); }
+  result.clear = {
+    size: [image.width, image.height, canvas.width, canvas.height],
+    corner: [...image.data.slice(0, 4)],
+    before,
+    alpha: [player.alphaAt(1, 1), player.alphaAt(...at), player.alphaAt(-1, 1), player.alphaAt(1, 1, 1000)],
+  };
   player.dispose();
   return result;
 };
@@ -123,6 +141,11 @@ export async function playerDraws(root, output, releases) {
           assert(result.posed > 100, 'A param must move the model');
           assert.equal(result.bounds?.length, 4);
           assert.deepEqual([result.framed, result.unmarked], [true, false]);
+          const { clear } = result;
+          assert.deepEqual(clear.size.slice(0, 2), clear.size.slice(2), 'A capture is the canvas in device pixels');
+          assert.deepEqual(clear.corner, [0, 0, 0, 0], 'A transparent background leaves the corner clear');
+          assert.deepEqual(clear.before, [0, 0], 'Alpha is unknown until its mask has been read');
+          assert.deepEqual(clear.alpha, [0, 255, 0, 255], 'Alpha tells the model from the page around it');
         } finally {
           await browser.close();
         }

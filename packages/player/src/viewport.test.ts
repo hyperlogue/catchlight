@@ -193,6 +193,44 @@ describe("the backing store", () => {
   });
 });
 
+describe("the alpha under a point", () => {
+  test("is asked for in device pixels, whatever the screen's ratio", () => {
+    const browser = stubBrowser(400, 300, 2);
+    const view = new FakeViewport();
+    view.alpha = 77;
+    const viewport = new Viewport(view, browser.canvas, undefined, 8192);
+    viewport.start();
+
+    expect(viewport.alphaAt(100, 30, 25)).toBe(77);
+    expect(view.asked).toEqual([200, 60, 50, 50]);
+
+    viewport.stop();
+    browser.restore();
+  });
+
+  test("scales each axis by its own ratio when the backing store was capped", () => {
+    const browser = stubBrowser(400, 100, 2);
+    const view = new FakeViewport();
+    const viewport = new Viewport(view, browser.canvas, undefined, 400);
+    viewport.start();
+    expect(view.size).toEqual([400, 200]);
+
+    viewport.alphaAt(100, 50, 10);
+    expect(view.asked).toEqual([100, 100, 10, 20]);
+
+    viewport.stop();
+    browser.restore();
+  });
+
+  test("is nothing on a canvas with no box", () => {
+    const view = new FakeViewport();
+    view.alpha = 255;
+    const canvas = { clientWidth: 0, clientHeight: 0 } as HTMLCanvasElement;
+    expect(new Viewport(view, canvas).alphaAt(0, 0, 25)).toBe(0);
+    expect(view.asked).toBeUndefined();
+  });
+});
+
 describe("reading a frame back", () => {
   test("the canvas carries it while a viewport draws, and not afterwards", async () => {
     const view = new FakeViewport();

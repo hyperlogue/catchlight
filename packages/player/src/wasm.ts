@@ -75,7 +75,10 @@ export interface WasmFrame {
   /** Device pixels, not CSS size. */
   width: number;
   height: number;
-  /** `width * height * 4` bytes, RGBA whatever the surface prefers. */
+  /**
+   * `width * height * 4` sRGB bytes, RGBA whatever the surface prefers, with
+   * straight alpha, top row first.
+   */
   rgba: Uint8Array;
 }
 
@@ -87,13 +90,21 @@ export interface WasmViewport extends WasmOwned {
   setCamera(centerX: number, centerY: number, height: number): void;
   /** Opaque sRGB, each channel 0..1. */
   setBackground(red: number, green: number, blue: number): void;
+  /** Shows the page wherever the model does not draw, until `setBackground`. */
+  setTransparent(): void;
+  /**
+   * The greatest alpha, 0..255, of the last drawn frame within the radii of
+   * `(x, y)`, in device pixels from the canvas's top-left.
+   */
+  alphaAt(x: number, y: number, radiusX: number, radiusY: number): number;
   /** Idempotent. */
   start(): void;
   /** Idempotent; `start` works again afterwards. */
   stop(): void;
   /**
-   * For browser tests: headless Chromium with WebGPU never composites the
-   * canvas, so screenshots are blank.
+   * Redraws the current frame, advancing nothing, and answers it as rendered.
+   * Browser tests need it too: headless Chromium with WebGPU never composites
+   * the canvas, so screenshots are blank.
    */
   readback(): Promise<WasmFrame>;
 }

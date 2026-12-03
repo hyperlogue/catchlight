@@ -195,9 +195,19 @@ export class FakeViewport implements WasmViewport {
   setCamera(x: number, y: number, height: number): void {
     this.camera = [x, y, height];
   }
-  background: [number, number, number] | undefined;
+  background: [number, number, number] | "transparent" | undefined;
   setBackground(red: number, green: number, blue: number): void {
     this.background = [red, green, blue];
+  }
+  setTransparent(): void {
+    this.background = "transparent";
+  }
+  /** What `alphaAt` answers, and what it was last asked. */
+  alpha = 0;
+  asked: [number, number, number, number] | undefined;
+  alphaAt(x: number, y: number, radiusX: number, radiusY: number): number {
+    this.asked = [x, y, radiusX, radiusY];
+    return this.alpha;
   }
   free(): void {
     this.freed += 1;

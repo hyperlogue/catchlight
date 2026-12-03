@@ -8,13 +8,14 @@
 //! a GL surface advertises only `COLOR_TARGET`, so nothing copies into or out
 //! of it.
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use catchlight_wgpu::GpuContext;
 use wasm_bindgen::prelude::*;
 
-use crate::viewport::GlStage;
+use crate::viewport::{GlStage, SurfaceBlit};
 
 /// Shown verbatim when a tab cannot draw; the browser smoke test asserts it.
 pub const NEEDS_WEBGPU_OR_WEBGL2: &str = "catchlight needs WebGPU or WebGL2 to draw and this browser \
@@ -26,6 +27,8 @@ pub struct Gpu {
     /// The device's canvas, surface and frame loop on WebGL2; `None` on WebGPU.
     /// Held for the tab's life: dropping the element would take the device.
     pub(crate) gl: Option<Rc<GlStage>>,
+    /// WebGPU's, made with the first viewport; the WebGL2 tier holds its own.
+    blit: OnceCell<Rc<SurfaceBlit>>,
 }
 
 impl std::fmt::Debug for Gpu {
@@ -81,7 +84,11 @@ impl Gpu {
         let instance = instance_for(wgpu::Backends::BROWSER_WEBGPU);
         let adapter = request_adapter(&instance, None).await?;
         let context = request_device(instance, adapter).await?;
-        Ok(Self { context, gl: None })
+        Ok(Self {
+            context,
+            gl: None,
+            blit: OnceCell::new(),
+        })
     }
 
     /// Phase two: WebGL2, whose adapter is `canvas`'s context, so the surface
@@ -102,7 +109,20 @@ impl Gpu {
         Ok(Self {
             context,
             gl: Some(Rc::new(stage)),
+            blit: OnceCell::new(),
         })
+    }
+
+    /// The passes that read a frame rendered in `format`, which every canvas
+    /// of the tab shares.
+    pub(crate) fn blit(&self, format: wgpu::TextureFormat) -> Rc<SurfaceBlit> {
+        match &self.gl {
+            Some(stage) => stage.blit(),
+            None => self
+                .blit
+                .get_or_init(|| Rc::new(SurfaceBlit::new(&self.context.device, format)))
+                .clone(),
+        }
     }
 
     /// A surface for `canvas`. **WebGPU only**: the GL tier's one surface is made
