@@ -6,10 +6,15 @@ a tier-1 runtime target; browser rendering supports WebGPU and WebGL2.
 
 ## Project boundaries
 
-- The editor is web-first: React over a wasm replica.
-- The editor owns the model; the browser holds a replica updated by the
-  backend. Reads are synchronous against that replica. A drag commits once,
-  holding its scratch until the committed revision arrives.
+- The Editor has two front ends, and the native one leads. The web editor is
+  React over a wasm replica. The native Editor is one process, under
+  construction: `crates/catchlight-editor-workbench` holds its behaviour,
+  calls the editor host directly, and never depends on gpui or
+  `crates/catchlight-ui`.
+- The editor host owns the model. In the web editor the browser holds a
+  replica updated by the backend, and reads are synchronous against that
+  replica. A drag commits once, holding its scratch until the committed
+  revision is installed.
 - Logic a native editor would also need belongs in Rust. `packages/player/`
   loads and plays models and never depends on anything that edits, in
   JavaScript or Rust. `packages/editor-core/` adds the editor's web-platform
