@@ -51,18 +51,39 @@ impl Forms {
 impl Gallery {
     pub fn forms(&self, cx: &mut Context<Self>) -> AnyElement {
         let s = &self.forms;
-        let options = div().w(px(200.0)).child(
-            Select::new("shape")
-                .option("eye", "Eye")
-                .disabled_option("mouth", "Mouth (already mapped)")
-                .option("brow", "Brow")
-                .disabled_option("jaw", "Jaw (already mapped)")
-                .selected(s.shape.clone())
-                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
-                    this.forms.shape = Some(value.clone());
-                    this.heard(format!("shape {value}"), cx);
-                })),
-        );
+        let options = column()
+            .gap(px(10.0))
+            .child(
+                Select::new("shape")
+                    .width(px(200.0))
+                    .option("eye", "Eye")
+                    .disabled_option("mouth", "Mouth (already mapped)")
+                    .option("brow", "Brow")
+                    .disabled_option("jaw", "Jaw (already mapped)")
+                    .selected(s.shape.clone())
+                    .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                        this.forms.shape = Some(value.clone());
+                        this.heard(format!("shape {value}"), cx);
+                    })),
+            )
+            .child(
+                row()
+                    .gap(px(8.0))
+                    .w(px(320.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Label::new("A row's select keeps its width")),
+                    )
+                    .child(
+                        Select::new("narrow-select")
+                            .option("file", "From file")
+                            .option("layer", "From layer")
+                            .selected(Some("file".into()))
+                            .compact(true)
+                            .width(px(110.0)),
+                    ),
+            );
         let [plain, mono, read, held] = &s.areas;
         let areas = column()
             .w(px(320.0))

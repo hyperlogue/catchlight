@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, ElementId, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    MouseDownEvent, ParentElement as _, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::field::ring;
@@ -30,6 +30,7 @@ pub struct Select {
     placeholder: SharedString,
     disabled: bool,
     compact: bool,
+    width: Option<Pixels>,
     on_change: Option<ValueHandler<SharedString>>,
 }
 
@@ -42,6 +43,7 @@ impl Select {
             placeholder: SharedString::default(),
             disabled: false,
             compact: false,
+            width: None,
             on_change: None,
         }
     }
@@ -81,6 +83,13 @@ impl Select {
     /// The dock rows' denser size: 24 px tall with 11 px text.
     pub const fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
+        self
+    }
+
+    /// A fixed width, which a row does not shrink; without one the select
+    /// is as wide as its container lets it be.
+    pub const fn width(mut self, width: Pixels) -> Self {
+        self.width = Some(width);
         self
     }
 
@@ -197,6 +206,9 @@ impl RenderOnce for Select {
                     .child(text),
             )
             .child(Icon::Down.sized(px(12.0)).text_color(t.text_dim));
+        if let Some(width) = self.width {
+            select = select.w(width).flex_none();
+        }
         if focused && !self.disabled {
             select = select.shadow(ring(t.accent));
         }
