@@ -8,6 +8,16 @@ use super::Mode;
 use crate::Replica;
 use crate::panels::structure::MESH_HOLDS;
 
+/// The left-hand panel's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LeftTab {
+    /// The node tree.
+    #[default]
+    Structure,
+    /// The model's artwork.
+    Artwork,
+}
+
 /// The right-hand panel's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SideTab {
@@ -33,6 +43,7 @@ pub enum DockTab {
 /// The tabs the person chose on a replica, kept across modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chosen {
+    pub(crate) left: LeftTab,
     pub(crate) side: SideTab,
     pub(crate) dock: DockTab,
     pub(crate) dock_open: bool,
@@ -41,6 +52,7 @@ pub struct Chosen {
 impl Default for Chosen {
     fn default() -> Self {
         Self {
+            left: LeftTab::Structure,
             side: SideTab::Properties,
             dock: DockTab::Params,
             dock_open: true,
@@ -95,6 +107,7 @@ pub struct Workspace {
     pub mode: Mode,
     /// The structure and artwork panel takes nothing: mesh mode.
     pub structure_inert: bool,
+    pub left_tabs: Vec<TabButton<LeftTab>>,
     /// The bar over the viewport, outside arrange mode: mesh mode's, or
     /// [`Replica::record_dock`]'s.
     pub editing_bar: bool,
@@ -200,6 +213,20 @@ impl Replica {
         Workspace {
             mode,
             structure_inert: mode == Mode::Mesh || viewing,
+            left_tabs: [
+                (LeftTab::Structure, "Structure"),
+                (LeftTab::Artwork, "Artwork"),
+            ]
+            .into_iter()
+            .map(|(tab, label)| TabButton {
+                tab,
+                label,
+                enabled: true,
+                active: chosen.left == tab,
+                count: 0,
+                attention: false,
+            })
+            .collect(),
             editing_bar: !arrange,
             mesh_tools: mode == Mode::Mesh,
             canvas_chrome: mode != Mode::Mesh,
@@ -221,6 +248,11 @@ impl Replica {
             save_version: !viewing,
             modes: !viewing,
         }
+    }
+
+    /// Shows a tab of the left-hand panel.
+    pub fn choose_left_tab(&mut self, tab: LeftTab) {
+        self.panels_mut().workspace.left = tab;
     }
 
     /// Shows a tab of the right-hand panel; `false` for one the mode does
