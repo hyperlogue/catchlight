@@ -11,12 +11,12 @@ use catchlight_ui::gpui::{
     SharedString, Styled as _, Subscription, Window, div, px,
 };
 use catchlight_ui::{
-    Button, ButtonVariant, Icon, Label, ListRow, Popover, TOKENS, TextField, TextFieldState,
+    Button, ButtonVariant, Icon, Label, ListRow, Popover, TOKENS, Tag, TextField, TextFieldState,
     column, row,
 };
 
 use crate::bench::Bench;
-use crate::composed::{id, pill, small};
+use crate::composed::{id, small};
 
 /// Milliseconds since the Unix epoch, as [`Workbench::versions_view`]
 /// takes the time.
@@ -37,9 +37,6 @@ pub struct Menu {
     /// The save field shows in place of its button.
     saving: bool,
     label: TextFieldState,
-    /// Renders left in which to focus the save field: the popover takes
-    /// the focus itself on the render after it opens.
-    focus_field: u8,
     _observing: Subscription,
 }
 
@@ -51,7 +48,6 @@ impl Menu {
             open: false,
             saving: false,
             label: TextFieldState::new("", window, cx),
-            focus_field: 0,
         }
     }
 
@@ -71,7 +67,9 @@ impl Menu {
     fn start_saving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.saving = true;
         self.label.set_value("", window, cx);
-        self.focus_field = 3;
+        // Opening, the popover focuses the field itself; open already, it
+        // shows the field in place of the button that had the click.
+        self.label.focus(window, cx);
         cx.notify();
     }
 
@@ -137,7 +135,7 @@ impl Menu {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.pick(session, Some(number), selected, cx);
             }))
-            .child(pill(version.badge.clone(), selected))
+            .child(Tag::new(version.badge.clone()).active(selected))
             .child(
                 column()
                     .min_w_0()
@@ -163,7 +161,7 @@ impl Menu {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pick(session, None, selected, cx);
                 }))
-                .child(pill(current.badge, selected))
+                .child(Tag::new(current.badge).active(selected))
                 .child(
                     column()
                         .gap(px(1.0))
@@ -230,14 +228,7 @@ impl Menu {
 }
 
 impl Render for Menu {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.focus_field > 0 {
-            self.focus_field -= 1;
-            cx.defer_in(window, |this, window, cx| {
-                this.label.focus(window, cx);
-                cx.notify();
-            });
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some((session, view)) = self.data(cx) else {
             return div().into_any_element();
         };
@@ -257,6 +248,9 @@ impl Render for Menu {
             }));
         let mut popover = Popover::new("versions-popover", open)
             .trigger(button)
+            .when(self.saving, |popover| {
+                popover.initial_focus(&self.label.focus_handle(cx))
+            })
             .on_dismiss(cx.listener(|this, _, _, cx| this.close(cx)));
         if open {
             popover = popover.child(self.list(session, &view, cx));

@@ -7,7 +7,10 @@ use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, ElementId, IntoElement as _, ParentElement as _, Styled as _, div, px,
 };
-use catchlight_ui::{Button, ButtonVariant, Label, Modal, ScrollArea, TOKENS, Toast, column, row};
+use catchlight_ui::{
+    Button, ButtonVariant, KeySequence, Keycap, Label, Modal, Modifiers, ScrollArea, TOKENS, Toast,
+    column, row,
+};
 
 use crate::shell::Shell;
 
@@ -115,8 +118,6 @@ impl Shell {
 /// The shortcuts prompt's rows under their headings, each label with its
 /// keys, as the web's `data-catchlight-shortcuts`.
 fn help(rows: &[HelpRow]) -> Div {
-    // The keys print as the platform names them: ⌘ on macOS, Ctrl elsewhere.
-    let mac = cfg!(target_os = "macos");
     let mut list = column().min_w(px(420.0));
     let mut group = None;
     for line in rows {
@@ -129,15 +130,17 @@ fn help(rows: &[HelpRow]) -> Div {
                     .child(Label::heading(line.group)),
             );
         }
-        let mut keys = row().flex_none().gap(px(4.0));
-        for (index, key) in line.keys.iter().enumerate() {
-            if index > 0 {
-                keys = keys.child(Label::hint("or"));
-            }
-            keys = keys.child(keycap(key.text(mac)));
-        }
+        let mut keys = KeySequence::new(line.keys.iter().map(|key| {
+            let mods = Modifiers {
+                secondary: key.command,
+                shift: key.shift,
+                alt: key.alt,
+                ..Modifiers::default()
+            };
+            Keycap::shortcut(mods, key.key)
+        }));
         if let Some(then) = line.then {
-            keys = keys.child(Label::hint(then));
+            keys = keys.then(then);
         }
         list = list.child(
             row()
@@ -151,19 +154,6 @@ fn help(rows: &[HelpRow]) -> Div {
         );
     }
     list
-}
-
-/// The web's `kbd`; the library keeps its own private.
-fn keycap(text: String) -> Div {
-    div()
-        .flex_none()
-        .px(px(4.0))
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(TOKENS.border_strong)
-        .text_size(TOKENS.font_size_small)
-        .text_color(TOKENS.text_dim)
-        .child(text)
 }
 
 /// An element id for a prompt or a notice, whose ids are opaque but tell
