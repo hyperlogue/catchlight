@@ -14,7 +14,9 @@ use catchlight_editor_protocol::{
     Command, MeshSetArgs, NodeId, NodeKindArg, Request, ResponseBody, SessionId, TextureEncoding,
 };
 use catchlight_editor_server::Attachments;
-use catchlight_editor_workbench::chrome::{self, Choice, Emphasis, Shortcut, WindowAction};
+use catchlight_editor_workbench::chrome::{
+    self, Choice, Control, Emphasis, Shortcut, WindowAction,
+};
 use catchlight_editor_workbench::workspace::{LeftTab, SidePanel};
 use catchlight_editor_workbench::{Answer, JobKind, Mode, PromptKind, Tool, Workbench};
 
@@ -90,7 +92,7 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
     assert!(toolbar.versions.is_none() && toolbar.review.is_none());
     let file = wb.menus().file;
     assert!(file[0][2].enabled, "importing layers needs no model");
-    assert!(!file[0][3].enabled && !file[1][2].enabled);
+    assert!(!file[0][3].enabled && !file[1][3].enabled);
     let status = wb.status_bar();
     assert_eq!(status.title, "No model open");
     assert_eq!(status.selection, "Nothing selected");
@@ -114,7 +116,9 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
             (WindowAction::ImportArtwork, false),
             (WindowAction::Save, false),
             (WindowAction::SaveAs, false),
+            (WindowAction::SaveVersion, false),
             (WindowAction::ExportPreview, false),
+            (WindowAction::CloseTab, false),
         ]
     );
 }
@@ -158,6 +162,7 @@ fn an_open_model_shows_its_tab_save_state_selection_and_tools() {
         Some(Shortcut {
             command: false,
             shift: false,
+            alt: false,
             key: "H"
         })
     );
@@ -338,7 +343,7 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     assert_eq!(toolbar.review.unwrap().label, "Review");
     let file = wb.menus().file;
     assert_eq!(file[0][3].action, WindowAction::ImportArtwork);
-    assert!(file[0][3].enabled && file[1][2].enabled);
+    assert!(file[0][3].enabled && file[1][3].enabled);
     wb.save_version(session, "").unwrap();
     bench.settle();
     bench.workbench.open_version(session, 1).unwrap();
@@ -366,11 +371,11 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
         !menus.file[0][3].enabled,
         "artwork goes into the live model"
     );
-    assert!(menus.file[1][2].enabled, "the preview shows the version");
-    let [save, save_as, _] = &menus.file[1][..] else {
-        panic!("three save entries");
+    assert!(menus.file[1][3].enabled, "the preview shows the version");
+    let [save, save_as, version, _] = &menus.file[1][..] else {
+        panic!("four save entries");
     };
-    assert!(!save.enabled && save_as.enabled);
+    assert!(!save.enabled && save_as.enabled && !version.enabled);
     assert!(
         menus.edit[1].iter().all(|c| !c.enabled),
         "nothing to delete"
@@ -399,4 +404,62 @@ fn focus_mode_hides_the_side_panels_until_review_is_asked_for() {
     let workspace = replica.workspace();
     assert!(!workspace.focus);
     assert_eq!(workspace.side, SidePanel::Review);
+}
+
+fn labels(group: &[Control]) -> Vec<&'static str> {
+    group.iter().map(|c| c.label).collect()
+}
+
+#[test]
+fn the_menu_bar_carries_file_edit_and_view_whole() {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    let wb = &bench.workbench;
+    let menus = wb.menus();
+    assert_eq!(labels(&menus.file[2]), ["Close tab"]);
+    assert!(menus.view.concat().iter().all(|c| !c.enabled));
+
+    let (session, panel) = with_part(&mut bench);
+    let wb = &mut bench.workbench;
+    let menus = wb.menus();
+    let [save, save_as, version, export] = &menus.file[1][..] else {
+        panic!("four save entries");
+    };
+    assert!(save.enabled && save_as.enabled && version.enabled && export.enabled);
+    assert_eq!(save_as.shortcut.unwrap().text(true), "⇧ ⌘ S");
+    assert_eq!(version.shortcut.unwrap().text(true), "⌥ ⌘ S");
+    assert_eq!(version.shortcut.unwrap().text(false), "Alt Ctrl S");
+    let close = menus.file[2][0];
+    assert_eq!(close.action, WindowAction::CloseTab);
+    assert!(close.enabled);
+    assert_eq!(
+        labels(&menus.view[0]),
+        [
+            "Arrange the model",
+            "Edit mesh on artwork",
+            "Record parameter keypoints"
+        ]
+    );
+    let modes = &menus.view[0];
+    assert_eq!(modes[0].pressed, Some(true));
+    assert!(!modes[1].enabled, "no part with artwork is selected");
+    assert_eq!(
+        labels(&menus.view[2]),
+        ["Fit model in view", "Zoom in", "Zoom out", "Show grid"]
+    );
+    assert_eq!(labels(&menus.view[3]), ["Focus mode", "Show review"]);
+    assert!(menus.view[4][0].enabled, "reset pose");
+
+    wb.select(session, Some(panel)).unwrap();
+    wb.set_mode(session, Mode::Mesh).unwrap();
+    let view = wb.menus().view;
+    assert_eq!(view[0][1].pressed, Some(true));
+    assert!(
+        view[1].iter().all(|c| !c.enabled),
+        "the canvas covers the tools"
+    );
+    assert!(
+        !view[2][3].enabled && !view[4][0].enabled,
+        "grid and pose held"
+    );
 }

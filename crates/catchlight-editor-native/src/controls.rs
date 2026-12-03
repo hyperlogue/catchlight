@@ -15,11 +15,14 @@ pub fn icon(name: &str) -> Option<Icon> {
 }
 
 /// Whether this window can run the action yet. Layer import, artwork
-/// import and export come with their own views.
+/// import, export and saving a version come with their own views.
 const fn offered(action: WindowAction) -> bool {
     !matches!(
         action,
-        WindowAction::ImportLayers | WindowAction::ImportArtwork | WindowAction::ExportPreview
+        WindowAction::ImportLayers
+            | WindowAction::ImportArtwork
+            | WindowAction::ExportPreview
+            | WindowAction::SaveVersion
     )
 }
 
@@ -48,9 +51,13 @@ impl Shell {
             WindowAction::HandTool => self.set_tool(Tool::Hand, cx),
             WindowAction::ShowReview => self.on_replica(cx, Replica::show_review),
             WindowAction::FocusMode => self.on_replica(cx, Replica::toggle_focus),
+            WindowAction::CloseTab => self.close_tab(&menus::CloseTab, window, cx),
+            WindowAction::SetMode(mode) => self.set_mode(mode, cx),
+            WindowAction::ResetPose => self.on_replica(cx, Replica::reset_pose),
             WindowAction::ImportLayers
             | WindowAction::ImportArtwork
-            | WindowAction::ExportPreview => {}
+            | WindowAction::ExportPreview
+            | WindowAction::SaveVersion => {}
         }
     }
 

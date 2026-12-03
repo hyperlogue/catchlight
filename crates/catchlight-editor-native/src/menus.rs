@@ -1,5 +1,4 @@
-//! The window's menus and their shortcuts: File and Edit as the workbench
-//! gives them, and a View menu for what the viewport's buttons do.
+//! The window's menus, as the workbench gives them, and their shortcuts.
 //!
 //! Only shortcuts with the command modifier are key bindings. Plain keys
 //! (V, H, M, R, G, F, +, −, arrows, Delete, Escape, Space) go to the
@@ -10,7 +9,7 @@ use catchlight_editor_workbench::{Mode, Workbench};
 use catchlight_ui::gpui::{Action, App, KeyBinding};
 
 use crate::controls;
-use catchlight_ui::{Icon, Menu, MenuBar, MenuItem};
+use catchlight_ui::{Menu, MenuBar, MenuItem};
 
 catchlight_ui::actions!(
     editor,
@@ -39,6 +38,7 @@ catchlight_ui::actions!(
         ResetPose,
         FocusMode,
         ShowReview,
+        SaveVersion,
     ]
 );
 
@@ -87,6 +87,12 @@ fn entry(label: &'static str, action: WindowAction) -> MenuItem {
         WindowAction::HandTool => MenuItem::new(label, HandTool),
         WindowAction::ShowReview => MenuItem::new(label, ShowReview),
         WindowAction::FocusMode => MenuItem::new(label, FocusMode),
+        WindowAction::CloseTab => MenuItem::new(label, CloseTab),
+        WindowAction::SaveVersion => MenuItem::new(label, SaveVersion),
+        WindowAction::SetMode(Mode::Arrange) => MenuItem::new(label, Arrange),
+        WindowAction::SetMode(Mode::Mesh) => MenuItem::new(label, EditMesh),
+        WindowAction::SetMode(Mode::Record) => MenuItem::new(label, Record),
+        WindowAction::ResetPose => MenuItem::new(label, ResetPose),
     }
 }
 
@@ -110,62 +116,11 @@ fn menu(name: &'static str, groups: &[Vec<Control>]) -> Menu {
         })
 }
 
-/// File and Edit as the workbench gives them; View gathers the viewport's
-/// own controls, with closing the tab and focus mode, which only this
-/// window offers.
+/// The menu bar as the workbench gives it.
 pub fn menu_bar(workbench: &Workbench) -> MenuBar {
     let menus = workbench.menus();
-    let chrome = workbench.canvas_chrome();
-    let open = workbench.active().is_some();
-    let mut view = Menu::new("View");
-    if let Some(modes) = &chrome.modes {
-        for button in modes {
-            let mut entry = match button.mode {
-                Mode::Arrange => MenuItem::new(button.title, Arrange),
-                Mode::Mesh => MenuItem::new(button.title, EditMesh),
-                Mode::Record => MenuItem::new(button.title, Record),
-            }
-            .disabled(!button.enabled);
-            if let Some(icon) = controls::icon(button.icon) {
-                entry = entry.icon(icon);
-            }
-            view = view.item(entry);
-        }
-        view = view.separator();
-    }
-    if let Some(tools) = &chrome.tools {
-        view = tools
-            .iter()
-            .fold(view, |view, control| view.item(item(control)));
-        view = view.separator();
-    }
-    view = [
-        &chrome.zoom.fit,
-        &chrome.zoom.zoom_in,
-        &chrome.zoom.zoom_out,
-        &chrome.grid,
-    ]
-    .into_iter()
-    .fold(view, |view, control| view.item(item(control)))
-    .item(MenuItem::new("Focus mode", FocusMode).icon(Icon::Panel))
-    .separator()
-    .item(
-        MenuItem::new("Reset pose", ResetPose)
-            .icon(Icon::Reset)
-            .disabled(
-                !workbench
-                    .active_replica()
-                    .is_some_and(|replica| replica.workspace().reset_pose),
-            ),
-    );
     MenuBar::new("menus", "Catchlight Editor")
-        .menu(
-            menu("File", &menus.file).separator().item(
-                MenuItem::new("Close tab", CloseTab)
-                    .icon(Icon::Close)
-                    .disabled(!open),
-            ),
-        )
+        .menu(menu("File", &menus.file))
         .menu(menu("Edit", &menus.edit))
-        .menu(view)
+        .menu(menu("View", &menus.view))
 }

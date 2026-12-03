@@ -8,6 +8,7 @@
 use catchlight_editor_protocol::{ErrorCode, SessionId};
 
 use crate::modes::record::ModeButton;
+use crate::modes::workspace::Workspace;
 use crate::panels::Question;
 use crate::panels::review::ReviewStatus;
 use crate::panels::structure::{editable, movable_selection};
@@ -26,6 +27,8 @@ pub struct Shortcut {
     /// Command on macOS, Control elsewhere.
     pub command: bool,
     pub shift: bool,
+    /// Option on macOS.
+    pub alt: bool,
     pub key: &'static str,
 }
 
@@ -34,6 +37,7 @@ impl Shortcut {
         Self {
             command: false,
             shift: false,
+            alt: false,
             key,
         }
     }
@@ -42,6 +46,7 @@ impl Shortcut {
         Self {
             command: true,
             shift: false,
+            alt: false,
             key,
         }
     }
@@ -53,10 +58,17 @@ impl Shortcut {
         }
     }
 
+    const fn alt(self) -> Self {
+        Self { alt: true, ..self }
+    }
+
     /// As in "⇧ ⌘ Z" on macOS or "Shift Ctrl Z" elsewhere.
     #[must_use]
     pub fn text(self, mac: bool) -> String {
         let mut parts = Vec::new();
+        if self.alt {
+            parts.push(if mac { "⌥" } else { "Alt" });
+        }
         if self.shift {
             parts.push(if mac { "⇧" } else { "Shift" });
         }
@@ -93,6 +105,14 @@ pub enum WindowAction {
     ShowReview,
     /// [`Replica::toggle_focus`].
     FocusMode,
+    /// The guarded [`Workbench::close`] of the active tab.
+    CloseTab,
+    /// Opens the versions menu's save field.
+    SaveVersion,
+    /// The guarded [`Workbench::set_mode`].
+    SetMode(Mode),
+    /// [`Replica::reset_pose`].
+    ResetPose,
 }
 
 /// A button or menu item.
@@ -143,6 +163,9 @@ impl Control {
 pub struct Menus {
     pub file: Vec<Vec<Control>>,
     pub edit: Vec<Vec<Control>>,
+    /// The web has no View menu: its modes, canvas tools and command
+    /// palette entries for the viewport, gathered.
+    pub view: Vec<Vec<Control>>,
 }
 
 /// One open model's tab.
@@ -442,10 +465,13 @@ impl Workbench {
         }
     }
 
-    /// The File and Edit menus for the active session.
+    /// The menu bar for the active session: File and Edit as the web has
+    /// them, with its command palette's entries a desktop menu bar carries.
     #[must_use]
     pub fn menus(&self) -> Menus {
         let active = self.active();
+        let replica = active.and_then(|s| self.replica(s));
+        let workspace = replica.map(Replica::workspace);
         let open = active.is_some();
         let (undo, redo) = self.undo_control(active);
         let export = active.map(|s| self.export_view(s));
@@ -472,8 +498,18 @@ impl Workbench {
                     Control::new(WindowAction::Save, "Save", "save")
                         .enabled(self.live(active))
                         .shortcut(Shortcut::command("S")),
-                    Control::new(WindowAction::SaveAs, "Save as…", "save").enabled(open),
+                    Control::new(WindowAction::SaveAs, "Save as…", "save")
+                        .enabled(open)
+                        .shortcut(Shortcut::command("S").shift()),
+                    Control::new(WindowAction::SaveVersion, "Save version…", "history")
+                        .enabled(workspace.as_ref().is_some_and(|w| w.save_version))
+                        .shortcut(Shortcut::command("S").alt()),
                     export,
+                ],
+                vec![
+                    Control::new(WindowAction::CloseTab, "Close tab", "close")
+                        .enabled(open)
+                        .shortcut(Shortcut::command("W")),
                 ],
             ],
             edit: vec![
@@ -487,7 +523,66 @@ impl Workbench {
                         .shortcut(Shortcut::key("⌫")),
                 ],
             ],
+            view: self.view_menu(replica, workspace.as_ref()),
         }
+    }
+
+    fn view_menu(
+        &self,
+        replica: Option<&Replica>,
+        workspace: Option<&Workspace>,
+    ) -> Vec<Vec<Control>> {
+        let chrome = self.canvas_chrome();
+        let modes = replica.map(Replica::mode_buttons);
+        let mode = |index: usize, mode, label, key| {
+            let button = modes.as_ref().map(|m| &m[index]);
+            let control = Control::new(
+                WindowAction::SetMode(mode),
+                label,
+                button.map_or("", |b| b.icon),
+            )
+            .enabled(button.is_some_and(|b| b.enabled))
+            .pressed(button.is_some_and(|b| b.pressed));
+            match key {
+                Some(key) => control.shortcut(Shortcut::key(key)),
+                None => control,
+            }
+        };
+        let tools = chrome.tools.unwrap_or_else(|| {
+            [
+                Control::new(WindowAction::SelectTool, "Select and move", "select")
+                    .enabled(false)
+                    .shortcut(Shortcut::key("V")),
+                Control::new(WindowAction::HandTool, "Pan", "hand")
+                    .enabled(false)
+                    .shortcut(Shortcut::key("H")),
+            ]
+        });
+        let open = replica.is_some();
+        vec![
+            vec![
+                mode(0, Mode::Arrange, "Arrange the model", None),
+                mode(1, Mode::Mesh, "Edit mesh on artwork", Some("M")),
+                mode(2, Mode::Record, "Record parameter keypoints", Some("R")),
+            ],
+            tools.to_vec(),
+            vec![
+                Control::new(WindowAction::Fit, "Fit model in view", "fit")
+                    .enabled(open)
+                    .shortcut(Shortcut::key("F")),
+                chrome.zoom.zoom_in.enabled(open),
+                chrome.zoom.zoom_out.enabled(open),
+                chrome.grid.enabled(open && chrome.grid.enabled),
+            ],
+            vec![
+                chrome.focus,
+                Control::new(WindowAction::ShowReview, "Show review", "comment").enabled(open),
+            ],
+            vec![
+                Control::new(WindowAction::ResetPose, "Reset pose", "reset")
+                    .enabled(workspace.is_some_and(|w| w.reset_pose)),
+            ],
+        ]
     }
 
     /// The status bar for the active session.
@@ -548,10 +643,12 @@ impl Workbench {
                 .enabled(replica.is_some())
                 .shortcut(Shortcut::key("F").shift()),
             zoom: ZoomTools {
-                zoom_out: Control::new(WindowAction::ZoomOut, "Zoom out", "minus"),
+                zoom_out: Control::new(WindowAction::ZoomOut, "Zoom out", "minus")
+                    .shortcut(Shortcut::key("-")),
                 readout: format!("{}%", shown.map_or(100, Replica::zoom_percent)),
                 readout_title: "Fit model in view",
-                zoom_in: Control::new(WindowAction::ZoomIn, "Zoom in", "plus"),
+                zoom_in: Control::new(WindowAction::ZoomIn, "Zoom in", "plus")
+                    .shortcut(Shortcut::key("+")),
                 fit: Control::new(WindowAction::Fit, "Fit model", "fit")
                     .enabled(replica.is_some())
                     .shortcut(Shortcut::key("F")),
