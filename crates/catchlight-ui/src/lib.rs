@@ -26,8 +26,8 @@ pub use inputs::{
     TextFieldState, Toggle, ToggleChip, is_typing, number_group,
 };
 pub use layout::{
-    Dock, DocumentTab, DocumentTabs, Edge, ScrollArea, Segment, Segmented, Split, Tab, TabStrip,
-    column, row,
+    AutoColumns, Dock, DocumentTab, DocumentTabs, Edge, ScrollArea, Segment, Segmented, Split, Tab,
+    TabStrip, auto_columns, column, row,
 };
 pub use lists::{
     Card, Disclosure, DropZone, EmptyState, ListRow, Tree, TreeEvent, TreeRow, TreeState,

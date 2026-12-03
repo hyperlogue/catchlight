@@ -7,7 +7,7 @@ use catchlight_ui::gpui::{
 };
 use catchlight_ui::{
     Button, Chip, Icon, IconButton, Label, Notice, NumberField, Segment, Segmented, Select, TOKENS,
-    TextField, TextFieldState, WarningBox, column, row,
+    TextField, TextFieldState, WarningBox, auto_columns, column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -22,6 +22,7 @@ pub struct Parts {
     playing: Option<usize>,
     angle: f64,
     weight: f64,
+    grid_width: SharedString,
 }
 
 impl Parts {
@@ -40,6 +41,7 @@ impl Parts {
             playing: Some(1),
             angle: 30.0,
             weight: 0.5,
+            grid_width: "narrow".into(),
         }
     }
 }
@@ -152,6 +154,47 @@ impl Gallery {
             )
             .child(Notice::new("Paired with Blink").icon(Icon::Link))
             .child(Notice::new("Plays in this tab only"));
+        let width = match self.parts.grid_width.as_ref() {
+            "narrow" => px(260.0),
+            "wide" => px(520.0),
+            _ => px(900.0),
+        };
+        let cells = (1..=9).map(|n| {
+            div()
+                .h(px(40.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .rounded(TOKENS.radius)
+                .bg(TOKENS.surface)
+                .child(Label::new(format!("Clip {n}")).small(true))
+        });
+        let grid = column()
+            .gap(px(10.0))
+            .child(
+                Segmented::new("grid-width")
+                    .segment(Segment::new("narrow", "260 px"))
+                    .segment(Segment::new("wide", "520 px"))
+                    .segment(Segment::new("full", "900 px"))
+                    .selected(self.parts.grid_width.clone())
+                    .compact(true)
+                    .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                        this.parts.grid_width = value.clone();
+                        this.heard(format!("grid {value}"), cx);
+                    })),
+            )
+            .child(
+                div()
+                    .w(width)
+                    .p(px(6.0))
+                    .border_1()
+                    .border_color(TOKENS.border)
+                    .child(
+                        auto_columns("clip-grid", px(120.0))
+                            .gap(px(6.0))
+                            .children(cells),
+                    ),
+            );
         let labels = column()
             .gap(px(8.0))
             .child(Label::heading("Inspector heading"))
@@ -256,6 +299,7 @@ impl Gallery {
             .child(Icon::Help.with_tooltip("mark-help", "Plays in this tab only"));
         column()
             .gap(px(16.0))
+            .child(section_panel("Auto-filled columns, at least 120 px", grid))
             .child(
                 row()
                     .flex_wrap()

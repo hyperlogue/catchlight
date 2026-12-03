@@ -1,5 +1,6 @@
 //! Arranging controls: rows, columns, splits, tabs and scrolling.
 
+mod columns;
 mod dock;
 mod scroll;
 mod segmented;
@@ -8,6 +9,7 @@ mod tabs;
 
 use gpui_kit::{Div, Styled as _, div};
 
+pub use columns::{AutoColumns, auto_columns};
 pub use dock::Dock;
 pub use scroll::ScrollArea;
 pub use segmented::{Segment, Segmented};
