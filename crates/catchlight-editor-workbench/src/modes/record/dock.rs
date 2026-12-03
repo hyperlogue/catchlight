@@ -417,7 +417,7 @@ fn plural_properties(n: usize) -> String {
 impl Replica {
     /// The mode buttons, in order.
     #[must_use]
-    pub fn mode_buttons(&self) -> [ModeButton; 3] {
+    pub(crate) fn mode_buttons(&self) -> [ModeButton; 3] {
         let mode = self.mode();
         let artwork = self
             .selection()

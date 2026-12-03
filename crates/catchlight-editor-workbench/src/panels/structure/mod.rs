@@ -670,7 +670,7 @@ impl Workbench {
 }
 
 /// The selection when it names a node other than the root.
-fn movable_selection(replica: &Replica) -> Option<NodeId> {
+pub(crate) fn movable_selection(replica: &Replica) -> Option<NodeId> {
     let tree = tree_of(replica)?;
     let node = replica.selection()?;
     sibling_index(root_of(&tree)?, node).map(|_| node.clone())

@@ -338,7 +338,7 @@ fn record_mode_needs_only_a_session_and_arming_needs_a_node_and_a_param() {
     let dock = replica.record_dock().unwrap();
     assert_eq!(dock.bar.title, "Recording keypoint");
     assert_eq!(dock.bar.button.label, "Stop recording");
-    assert!(replica.mode_buttons()[2].recording);
+    assert!(wb.mode_buttons(session).unwrap()[2].recording);
 }
 
 #[test]
@@ -779,7 +779,7 @@ fn a_node_with_no_mesh_records_its_transform() {
     let panel = rig.panel.clone();
     rig.select(&panel);
     assert!(rig.inspector().edit_mesh_enabled);
-    assert!(rig.replica().mode_buttons()[1].enabled);
+    assert!(rig.bench.workbench.mode_buttons(rig.session).unwrap()[1].enabled);
 }
 
 #[test]

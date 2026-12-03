@@ -17,6 +17,7 @@
 //! installed by the same path as an agent's before the method returns.
 
 mod changes;
+pub mod chrome;
 mod clock;
 mod host;
 mod inbox;

@@ -1,0 +1,278 @@
+//! The window's chrome as the workbench describes it: the toolbar, menus,
+//! status bar, canvas chrome, busy states and the prompts' wording.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test aborts on a broken fixture"
+)]
+
+mod common;
+
+use catchlight_core::Vec2;
+use catchlight_editor_protocol::{
+    Command, MeshSetArgs, NodeId, NodeKindArg, Request, ResponseBody, SessionId, TextureEncoding,
+};
+use catchlight_editor_server::Attachments;
+use catchlight_editor_workbench::chrome::{Choice, Emphasis, Shortcut, WindowAction};
+use catchlight_editor_workbench::workspace::LeftTab;
+use catchlight_editor_workbench::{Answer, Mode, PromptKind, Tool, Workbench};
+
+use common::{Bench, add_group, body, gated, root};
+
+fn node(wb: &mut Workbench, command: Command) -> NodeId {
+    match wb.send(command).unwrap().body {
+        ResponseBody::Node { node, .. } => node,
+        other => panic!("expected Node, got {other:?}"),
+    }
+}
+
+/// A textured square part named `Panel`, in a new session.
+fn with_part(bench: &mut Bench) -> (SessionId, NodeId) {
+    let wb = &mut bench.workbench;
+    let session = wb.new_session().unwrap();
+    let top = root(wb, session);
+    let panel = node(
+        wb,
+        Command::NodeAdd {
+            session,
+            parent: top,
+            kind: NodeKindArg::Part,
+            name: Some("Panel".into()),
+            node: None,
+        },
+    );
+    wb.send(Command::MeshSet {
+        session,
+        if_rev: None,
+        edit: MeshSetArgs {
+            node: panel.clone(),
+            verts: vec![[-50.0, -50.0], [50.0, -50.0], [50.0, 50.0], [-50.0, 50.0]],
+            uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            indices: vec![[0, 1, 2], [0, 2, 3]],
+            origin: [0.0, 0.0],
+            deform_mapping: None,
+        },
+    })
+    .unwrap();
+    let mut artwork = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 4, 0, 32, 0x28];
+    for _ in 0..16 {
+        artwork.extend_from_slice(&[40, 80, 160, 255]);
+    }
+    let mut attachments = Attachments::none();
+    attachments.insert("texture", artwork);
+    let (reply, _) = bench.host.handle_with(
+        Request {
+            id: 7000,
+            command: Command::TextureAdd {
+                session,
+                node: panel.clone(),
+                encoding: TextureEncoding::Tga,
+                texture: None,
+            },
+        },
+        attachments,
+    );
+    body(reply);
+    bench.workbench.pump();
+    (session, panel)
+}
+
+#[test]
+fn with_no_model_open_the_window_says_so_and_offers_a_start() {
+    let (host, storage) = gated();
+    let bench = Bench::over(host, storage);
+    let wb = &bench.workbench;
+    let toolbar = wb.toolbar();
+    assert!(toolbar.tabs.is_empty());
+    assert_eq!(toolbar.save_state.text, "No model open");
+    assert!(!toolbar.save.enabled && !toolbar.undo.enabled);
+    let status = wb.status_bar();
+    assert_eq!(status.title, "No model open");
+    assert_eq!(status.selection, "Nothing selected");
+    let canvas = wb.canvas_chrome();
+    assert!(canvas.welcome.is_some() && canvas.hint.is_none() && canvas.modes.is_none());
+    assert!(canvas.tools.is_none() && canvas.scene_label.is_none());
+    assert!(!canvas.zoom.fit.enabled && canvas.zoom.zoom_in.enabled);
+    let menus = wb.menus();
+    let file: Vec<(WindowAction, bool)> = menus
+        .file
+        .concat()
+        .iter()
+        .map(|c| (c.action, c.enabled))
+        .collect();
+    assert_eq!(
+        file,
+        [
+            (WindowAction::NewModel, true),
+            (WindowAction::OpenModel, true),
+            (WindowAction::ImportLayers, true),
+            (WindowAction::ImportArtwork, false),
+            (WindowAction::Save, false),
+            (WindowAction::SaveAs, false),
+            (WindowAction::ExportPreview, false),
+        ]
+    );
+}
+
+#[test]
+fn an_open_model_shows_its_tab_save_state_selection_and_tools() {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    let wb = &mut bench.workbench;
+    let session = wb.new_session().unwrap();
+    assert_eq!(wb.save_state(Some(session)).text, "All changes saved");
+    let top = root(wb, session);
+    let body = node(wb, add_group(session, top, "Body"));
+
+    let toolbar = wb.toolbar();
+    assert_eq!(toolbar.tabs.len(), 1);
+    let tab = &toolbar.tabs[0];
+    assert!(tab.current && tab.dirty);
+    assert_eq!(tab.close_label, format!("Close {}", tab.title));
+    assert_eq!(toolbar.save_state.text, "Unsaved changes");
+    assert!(toolbar.save_state.dirty && toolbar.undo.enabled && !toolbar.redo.enabled);
+    assert_eq!(toolbar.redo.shortcut.unwrap().text(true), "⇧ ⌘ Z");
+    assert_eq!(toolbar.redo.shortcut.unwrap().text(false), "Shift Ctrl Z");
+
+    let title = toolbar.tabs[0].title.clone();
+    assert_eq!(
+        wb.canvas_chrome().scene_label.unwrap(),
+        format!("SCENE / {title}")
+    );
+    wb.select(session, Some(body.clone())).unwrap();
+    let last = body.to_string().rsplit('/').next().unwrap().to_owned();
+    assert_eq!(wb.status_bar().selection, format!("selected {last}"));
+    let canvas = wb.canvas_chrome();
+    assert_eq!(canvas.scene_label.unwrap(), "SCENE / Body");
+    assert_eq!(canvas.hint.unwrap().key, "Space");
+    assert!(canvas.welcome.is_none());
+    let [select, hand] = canvas.tools.unwrap();
+    assert_eq!(select.pressed, Some(true));
+    assert_eq!(
+        hand.shortcut,
+        Some(Shortcut {
+            command: false,
+            shift: false,
+            key: "H"
+        })
+    );
+    assert_eq!(canvas.grid.pressed, Some(true), "the dots show at first");
+    assert_eq!(canvas.zoom.readout, "100%");
+
+    wb.replica_mut(session).unwrap().set_tool(Tool::Hand);
+    assert_eq!(wb.canvas_chrome().tools.unwrap()[1].pressed, Some(true));
+    let edit = wb.menus().edit.concat();
+    assert!(
+        edit.iter()
+            .all(|c| c.enabled || c.action == WindowAction::Redo)
+    );
+
+    let replica = wb.replica_mut(session).unwrap();
+    replica.choose_left_tab(LeftTab::Artwork);
+    let tabs = replica.workspace().left_tabs;
+    assert!(tabs[1].active && !tabs[0].active);
+}
+
+#[test]
+fn a_running_job_holds_history_and_the_modes() {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage.clone());
+    let wb = &mut bench.workbench;
+    let session = wb.new_session().unwrap();
+    let top = root(wb, session);
+    wb.send(add_group(session, top, "Head")).unwrap();
+    assert!(wb.can_undo(session) && !wb.busy(session));
+    assert!(wb.mode_buttons(session).unwrap()[2].enabled);
+
+    storage.hold();
+    let path = std::env::temp_dir().join("held-chrome").join("slow.clm");
+    wb.save_as(session, &path).unwrap();
+    storage.wait_for_writer();
+    assert!(wb.busy(session));
+    assert!(!wb.can_undo(session) && !wb.toolbar().undo.enabled);
+    assert!(wb.mode_buttons(session).unwrap().iter().all(|b| !b.enabled));
+
+    storage.release();
+    bench.settle();
+    let wb = &bench.workbench;
+    assert!(!wb.busy(session) && wb.can_undo(session));
+    assert!(wb.mode_buttons(session).unwrap()[0].enabled);
+}
+
+#[test]
+fn mesh_mode_covers_the_canvas_tools_and_keeps_the_grid_stashed() {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    let (session, panel) = with_part(&mut bench);
+    let wb = &mut bench.workbench;
+    wb.select(session, Some(panel)).unwrap();
+    wb.set_mode(session, Mode::Mesh).unwrap();
+    let canvas = wb.canvas_chrome();
+    assert!(canvas.tools.is_none() && canvas.scene_label.is_none());
+    assert!(!canvas.grid.enabled);
+    assert_eq!(canvas.grid.pressed, Some(true));
+    wb.replica_mut(session).unwrap().toggle_grid();
+    assert_eq!(wb.canvas_chrome().grid.pressed, Some(false), "the stash");
+
+    let replica = wb.replica_mut(session).unwrap();
+    replica.select_all_vertices();
+    replica.nudge_vertices(Vec2::new(1.0, 0.0));
+    let state = wb.save_state(Some(session));
+    assert_eq!(state.text, "Mesh draft · not applied");
+    assert!(state.dirty);
+
+    wb.set_mode(session, Mode::Arrange).unwrap();
+    let prompt = wb.prompts().next().unwrap().clone();
+    assert!(matches!(prompt.kind, PromptKind::MeshDraft { .. }));
+    let wording = wb.prompt_wording(&prompt);
+    assert_eq!(wording.title, "Finish your mesh edit");
+    assert!(wording.warning.is_none());
+    let labels: Vec<&str> = wording.answers.iter().map(|a| a.label).collect();
+    assert_eq!(
+        labels,
+        ["Keep editing", "Discard draft", "Apply & continue"]
+    );
+    assert!(wording.answers.iter().all(|a| a.enabled));
+    assert_eq!(wording.dismiss, Answer::KeepEditing);
+}
+
+#[test]
+fn closing_and_saving_prompts_have_their_wording() {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    let wb = &mut bench.workbench;
+    let session = wb.new_session().unwrap();
+    let title = wb.tabs()[0].title.clone();
+    wb.save(session).unwrap();
+    let prompt = wb.prompts().next().unwrap().clone();
+    let wording = wb.prompt_wording(&prompt);
+    assert_eq!(wording.title, "Save a copy");
+    assert_eq!(wording.answers[0].choice, Choice::SaveDialog);
+    assert_eq!(wording.file_name, Some(format!("{title}.clm")));
+    wb.answer(prompt.id, Answer::Cancel).unwrap();
+
+    let top = root(wb, session);
+    wb.send(add_group(session, top, "Head")).unwrap();
+    wb.close(session).unwrap();
+    let prompt = wb.prompts().next().unwrap().clone();
+    let wording = wb.prompt_wording(&prompt);
+    assert_eq!(wording.title, "Save your changes?");
+    assert_eq!(
+        wording.text,
+        format!("“{title}” has changes that haven’t been saved.")
+    );
+    let answers: Vec<(Choice, Emphasis)> = wording
+        .answers
+        .iter()
+        .map(|a| (a.choice.clone(), a.emphasis))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            (Choice::Answer(Answer::Save), Emphasis::Primary),
+            (Choice::Answer(Answer::KeepEditing), Emphasis::Plain),
+            (Choice::Answer(Answer::Discard), Emphasis::Danger),
+        ]
+    );
+}
