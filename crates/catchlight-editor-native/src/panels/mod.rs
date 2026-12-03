@@ -143,6 +143,7 @@ hosted! {
     Animations => animations,
     Model => model,
     Review => review,
+    EditingBar => editing_bar,
 }
 
 /// Every panel view made so far, by slot and tab.
