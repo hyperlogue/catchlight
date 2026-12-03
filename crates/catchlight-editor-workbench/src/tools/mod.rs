@@ -1,7 +1,7 @@
 //! Viewport tools and gestures.
 //!
 //! The UI forwards the viewport's pointer, wheel and key events to the
-//! [`Workbench`](crate::Workbench) entry points in [`entry`]. Panning,
+//! [`Workbench`] entry points in [`entry`]. Panning,
 //! zooming and fitting the camera are shared by every mode ([`navigate`]);
 //! what a primary press does belongs to the mode: arrange ([`arrange`]),
 //! mesh ([`mesh`]) or record ([`record`]). The UI thread is the only writer of a [`ToolState`];
