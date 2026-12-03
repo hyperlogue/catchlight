@@ -19,6 +19,7 @@ pub struct AutoColumns {
     id: ElementId,
     min: Pixels,
     gap: Pixels,
+    row_gap: Option<Pixels>,
     children: Vec<AnyElement>,
 }
 
@@ -29,14 +30,22 @@ pub fn auto_columns(id: impl Into<ElementId>, min: Pixels) -> AutoColumns {
         id: id.into(),
         min,
         gap: px(8.0),
+        row_gap: None,
         children: Vec::new(),
     }
 }
 
 impl AutoColumns {
-    /// The space between columns and between rows.
+    /// The space between columns, and between rows until
+    /// [`AutoColumns::row_gap`] says otherwise.
     pub const fn gap(mut self, gap: Pixels) -> Self {
         self.gap = gap;
+        self
+    }
+
+    /// The space between rows.
+    pub const fn row_gap(mut self, gap: Pixels) -> Self {
+        self.row_gap = Some(gap);
         self
     }
 }
@@ -47,6 +56,7 @@ impl std::fmt::Debug for AutoColumns {
             .field("id", &self.id)
             .field("min", &self.min)
             .field("gap", &self.gap)
+            .field("row_gap", &self.row_gap)
             .field("children", &self.children.len())
             .finish()
     }
@@ -99,7 +109,8 @@ impl RenderOnce for AutoColumns {
             .relative()
             .grid()
             .grid_cols(columns)
-            .gap(gap)
+            .gap_x(gap)
+            .gap_y(self.row_gap.unwrap_or(gap))
             .w_full()
             .child(probe)
             .children(self.children)

@@ -192,6 +192,7 @@ impl Gallery {
                     .child(
                         auto_columns("clip-grid", px(120.0))
                             .gap(px(6.0))
+                            .row_gap(px(12.0))
                             .children(cells),
                     ),
             );
