@@ -19,6 +19,7 @@ frame-spans = ["dep:profiling", "profiling/profile-with-tracing"]
 catchlight-core.workspace = true
 catchlight-editor-frame = { path = "../catchlight-editor-frame" }
 catchlight-editor-protocol.workspace = true
+catchlight-editor-server.workspace = true
 catchlight-editor-workbench = { path = "../catchlight-editor-workbench" }
 catchlight-ui = { path = "../catchlight-ui" }
 catchlight-wgpu.workspace = true

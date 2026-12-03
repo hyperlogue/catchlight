@@ -4,7 +4,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use catchlight_editor_workbench::{SystemClock, Workbench, native_host};
+use catchlight_editor_server::Editor;
+use catchlight_editor_workbench::{Grants, SystemClock, Workbench};
 use catchlight_ui::gpui::{App, AppContext as _, Context, Entity, Task};
 
 use crate::wake::WakeTimer;
@@ -32,9 +33,9 @@ impl std::fmt::Debug for Bench {
 }
 
 impl Bench {
-    /// A workbench over a host that reaches the files the person hands over.
-    pub fn open(cx: &mut App) -> std::io::Result<Entity<Self>> {
-        let (host, grants) = native_host(None)?;
+    /// A workbench over `host`, which reaches the files the person hands
+    /// over through `grants`.
+    pub fn over(host: Arc<Editor>, grants: Arc<dyn Grants>, cx: &mut App) -> Entity<Self> {
         // One wake waiting is enough: a pump drains everything that came.
         let (wake, woken) = async_channel::bounded::<()>(1);
         let workbench = Workbench::new(
@@ -45,7 +46,7 @@ impl Bench {
                 wake.try_send(()).ok();
             }),
         );
-        Ok(cx.new(|cx| {
+        cx.new(|cx| {
             let waking = cx.spawn(async move |this, cx| {
                 while woken.recv().await.is_ok() {
                     if this
@@ -64,7 +65,7 @@ impl Bench {
                 shown: Shown::default(),
                 _waking: waking,
             }
-        }))
+        })
     }
 
     #[must_use]

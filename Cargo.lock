@@ -1996,6 +1996,7 @@ dependencies = [
  "catchlight-core",
  "catchlight-editor-frame",
  "catchlight-editor-protocol",
+ "catchlight-editor-server",
  "catchlight-editor-workbench",
  "catchlight-ui",
  "catchlight-wgpu",
