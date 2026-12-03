@@ -446,7 +446,7 @@ fn mesh_mode_holds_the_pose_and_swaps_the_canvas_until_it_is_left() {
     let scene = canvas.replica().scene().lock();
     assert!(scene.view().motion_running());
     assert_eq!(scene.content(), Content::Model);
-    assert_eq!(scene.background(), Background::Plain);
+    assert_eq!(scene.background(), Background::Dots);
     assert!(scene.mesh().is_none());
     assert!(
         camera::same(scene.camera(), Canvas::ARRANGE),

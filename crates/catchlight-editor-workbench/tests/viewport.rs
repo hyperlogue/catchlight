@@ -549,11 +549,11 @@ fn the_keys_zoom_by_a_step_fit_the_posed_bounds_and_toggle_the_grid() {
     assert!(rig.bench.workbench.workspace(rig.session).unwrap().focus);
     assert!(close(rig.replica().camera().height, camera), "no fit");
 
-    assert_eq!(rig.replica().scene().lock().background(), Background::Dots);
-    assert!(rig.key(Key::Char('g'), Modifiers::NONE));
     assert_eq!(rig.replica().scene().lock().background(), Background::Plain);
     assert!(rig.key(Key::Char('g'), Modifiers::NONE));
     assert_eq!(rig.replica().scene().lock().background(), Background::Dots);
+    assert!(rig.key(Key::Char('g'), Modifiers::NONE));
+    assert_eq!(rig.replica().scene().lock().background(), Background::Plain);
 }
 
 #[test]

@@ -177,7 +177,7 @@ impl Workbench {
             chosen: crate::modes::workspace::Chosen::default(),
             followed: crate::Mode::Arrange,
             tool: crate::Tool::Select,
-            grid: true,
+            grid: false,
             notices: Notices::default(),
             warned: HashSet::new(),
             resumed: None,

@@ -544,25 +544,25 @@ fn the_tool_and_grid_are_the_windows_across_models() {
         let replica = wb.replica(session).unwrap();
         (replica.tool(), replica.grid_shown())
     };
-    assert_eq!(shown(wb, second), (Tool::Hand, false));
+    assert_eq!(shown(wb, second), (Tool::Hand, true));
 
     wb.switch_to(first).unwrap();
     assert_eq!(
         shown(wb, first),
-        (Tool::Hand, false),
+        (Tool::Hand, true),
         "the switch keeps both"
     );
     let canvas = wb.canvas_chrome();
     assert_eq!(canvas.tools.unwrap()[1].pressed, Some(true));
-    assert_eq!(canvas.grid.pressed, Some(false));
+    assert_eq!(canvas.grid.pressed, Some(true));
 
     let third = wb.new_session().unwrap();
     assert_eq!(
         shown(wb, third),
-        (Tool::Hand, false),
+        (Tool::Hand, true),
         "a new model takes them"
     );
     wb.set_tool(Tool::Select);
     wb.toggle_grid();
-    assert_eq!(shown(wb, first), (Tool::Select, true));
+    assert_eq!(shown(wb, first), (Tool::Select, false));
 }

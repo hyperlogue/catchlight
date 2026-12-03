@@ -186,7 +186,7 @@ fn an_open_model_shows_its_tab_save_state_selection_and_tools() {
             key: "H"
         })
     );
-    assert_eq!(canvas.grid.pressed, Some(true), "the dots show at first");
+    assert_eq!(canvas.grid.pressed, Some(false), "a plain canvas at first");
     assert_eq!(canvas.zoom.readout, "100%");
 
     wb.set_tool(Tool::Hand);
@@ -282,9 +282,9 @@ fn mesh_mode_covers_the_canvas_tools_and_keeps_the_grid_stashed() {
     );
     assert_eq!(hint.key_text, "+ drag to pan");
     assert!(!canvas.grid.enabled);
-    assert_eq!(canvas.grid.pressed, Some(true));
+    assert_eq!(canvas.grid.pressed, Some(false));
     wb.toggle_grid();
-    assert_eq!(wb.canvas_chrome().grid.pressed, Some(false), "the stash");
+    assert_eq!(wb.canvas_chrome().grid.pressed, Some(true), "the stash");
 
     let replica = wb.replica_mut(session).unwrap();
     replica.select_all_vertices();
