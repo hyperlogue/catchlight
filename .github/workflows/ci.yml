@@ -59,6 +59,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The GPU suites run on the dev shell's lavapipe.
       - run: nix develop -c cargo test --workspace --features catchlight-importer/cli
+      # The native Editor's window opens a model and presents a frame of it
+      # on lavapipe. `--check` keeps its record and state in a directory of
+      # its own, so it never meets another editor.
+      - name: native Editor start-up check
+        run: nix develop -c xvfb-run -a cargo run -p catchlight-editor-native -- --check tests/models/lan.clm
 
   wasm:
     name: wasm32 build
