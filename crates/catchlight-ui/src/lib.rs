@@ -22,7 +22,10 @@ pub use inputs::{
     Checkbox, NumberField, SearchField, Select, Slider, TextArea, TextAreaState, TextField,
     TextFieldState, Toggle, ToggleChip, number_group,
 };
-pub use layout::{column, row};
+pub use layout::{
+    Dock, DocumentTab, DocumentTabs, Edge, ScrollArea, Segment, Segmented, Split, Tab, TabStrip,
+    column, row,
+};
 pub use overlays::tooltip;
 pub use theme::{TOKENS, Tokens};
 

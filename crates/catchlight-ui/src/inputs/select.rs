@@ -8,10 +8,9 @@ use gpui_kit::{
     Window, div, px,
 };
 
-use super::choice::tab_stop;
 use super::field::ring;
 use crate::basics::Icon;
-use crate::common::{DISABLED_OPACITY, ValueHandler, alpha, into_element};
+use crate::common::{DISABLED_OPACITY, ValueHandler, alpha, into_element, tab_stop};
 use crate::overlays::{Measured, item, panel, popup};
 use crate::theme::TOKENS;
 

@@ -7,6 +7,7 @@
 //! ```
 
 mod inputs;
+mod layout;
 
 use catchlight_ui::gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, Render, Rgba,
@@ -24,7 +25,7 @@ const SURFACES: [(&str, Rgba); 3] = [
     ("mantle", TOKENS.mantle),
 ];
 
-const SECTIONS: [&str; 5] = ["Basics", "Buttons", "Text", "Inputs", "Tokens"];
+const SECTIONS: [&str; 6] = ["Basics", "Buttons", "Text", "Inputs", "Layout", "Tokens"];
 
 struct Gallery {
     section: usize,
@@ -32,6 +33,7 @@ struct Gallery {
     fields: Vec<[TextFieldState; 3]>,
     picture: Option<ImageData>,
     inputs: inputs::Inputs,
+    layout: layout::Layout,
     heard: usize,
     last: SharedString,
 }
@@ -61,6 +63,7 @@ impl Gallery {
             fields,
             picture: picture(),
             inputs: inputs::Inputs::new(window, cx),
+            layout: layout::Layout::new(),
             heard: 0,
             last: "nothing yet".into(),
         }
@@ -394,6 +397,7 @@ impl Render for Gallery {
             "Buttons" => self.buttons(cx),
             "Text" => self.text(),
             "Inputs" => self.inputs(cx),
+            "Layout" => self.layout(cx),
             _ => self.tokens(),
         };
         let side = column()

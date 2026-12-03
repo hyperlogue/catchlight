@@ -6,14 +6,13 @@ use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, Butt
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, Size};
 use gpui_kit::{
-    App, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    App, ElementId, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::field::ring;
 use crate::basics::Icon;
-use crate::common::{DISABLED_OPACITY, ValueHandler, alpha, into_element};
+use crate::common::{DISABLED_OPACITY, ValueHandler, alpha, into_element, tab_stop};
 use crate::layout::row;
 use crate::theme::TOKENS;
 
@@ -140,16 +139,6 @@ impl std::fmt::Debug for Checkbox {
             .field("disabled", &self.disabled)
             .finish_non_exhaustive()
     }
-}
-
-/// A focus handle kept while the element with `id` is shown, in the tab
-/// order.
-pub fn tab_stop(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
-    let key = ElementId::NamedChild(std::sync::Arc::new(id.clone()), "focus".into());
-    window
-        .use_keyed_state(key, cx, |_, cx| cx.focus_handle().tab_stop(true))
-        .read(cx)
-        .clone()
 }
 
 impl RenderOnce for Checkbox {

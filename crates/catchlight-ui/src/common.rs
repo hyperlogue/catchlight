@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{App, ClickEvent, Rgba, Window};
+use gpui_kit::{App, ClickEvent, ElementId, FocusHandle, Rgba, Window};
 
 /// What a disabled control's opacity drops to, as the web's
 /// `button:disabled`.
@@ -47,4 +47,14 @@ pub fn mix(a: Rgba, amount: f32, b: Rgba) -> Rgba {
         b: blend(a.b, b.b),
         a: 1.0,
     }
+}
+
+/// A focus handle kept while the element with `id` is shown, in the tab
+/// order.
+pub fn tab_stop(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    let key = ElementId::NamedChild(std::sync::Arc::new(id.clone()), "focus".into());
+    window
+        .use_keyed_state(key, cx, |_, cx| cx.focus_handle().tab_stop(true))
+        .read(cx)
+        .clone()
 }

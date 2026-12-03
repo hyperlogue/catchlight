@@ -9,9 +9,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
 };
 
-use super::choice::tab_stop;
 use super::field::ring;
-use crate::common::{ValueHandler, alpha, into_element};
+use crate::common::{ValueHandler, alpha, into_element, tab_stop};
 use crate::overlays::Measured;
 use crate::theme::TOKENS;
 

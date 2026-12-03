@@ -1,6 +1,18 @@
 //! Arranging controls: rows, columns, splits, tabs and scrolling.
 
+mod dock;
+mod scroll;
+mod segmented;
+mod split;
+mod tabs;
+
 use gpui_kit::{Div, Styled as _, div};
+
+pub use dock::Dock;
+pub use scroll::ScrollArea;
+pub use segmented::{Segment, Segmented};
+pub use split::{Edge, Split};
+pub use tabs::{DocumentTab, DocumentTabs, Tab, TabStrip};
 
 /// A flex row with its children centred across it.
 #[must_use]
