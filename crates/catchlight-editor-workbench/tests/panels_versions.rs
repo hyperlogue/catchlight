@@ -113,7 +113,7 @@ fn dirty_mesh(bench: &mut Bench, session: SessionId) {
 }
 
 fn save(bench: &mut Bench, session: SessionId, label: &str) {
-    bench.workbench.save_version(session, label, "").unwrap();
+    bench.workbench.save_version(session, label).unwrap();
     bench.settle();
 }
 
@@ -153,7 +153,7 @@ fn a_version_is_saved_listed_shown_and_restored() {
     add(&mut bench.workbench, session, "Head");
     let job = bench
         .workbench
-        .save_version(session, "  before the arm ", " the head alone ")
+        .save_version(session, "  before the arm ")
         .unwrap();
     assert!(bench.workbench.jobs().iter().any(|j| j.id == job));
     assert!(view(&bench.workbench, session).busy, "busy while it saves");
@@ -170,7 +170,7 @@ fn a_version_is_saved_listed_shown_and_restored() {
     let first = &rows[1];
     assert_eq!(first.badge, "v1");
     assert_eq!(first.name, "v1 · before the arm");
-    assert_eq!(first.summary.as_deref(), Some("the head alone"));
+    assert!(first.summary.is_none());
     assert_eq!(first.author, "You");
     assert!(!first.agent && !first.selected);
 
@@ -330,7 +330,7 @@ fn a_version_an_agent_saves_appears_with_its_name() {
     body(bench.agent(Command::VersionSave {
         session,
         label: Some("fixed".into()),
-        summary: None,
+        summary: Some("the arm bends".into()),
         author: ReviewAuthor::Agent {
             id: "agent-1".into(),
             name: "Fixer".into(),
@@ -342,6 +342,7 @@ fn a_version_an_agent_saves_appears_with_its_name() {
     assert_eq!(shown.rows.len(), 1);
     assert!(shown.rows[0].agent);
     assert_eq!(shown.rows[0].author, "Fixer");
+    assert_eq!(shown.rows[0].summary.as_deref(), Some("the arm bends"));
 }
 
 #[test]

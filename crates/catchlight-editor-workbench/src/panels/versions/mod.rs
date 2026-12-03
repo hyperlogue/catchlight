@@ -78,12 +78,9 @@ impl State {
     }
 }
 
-fn one_line(text: &str, max: Option<usize>) -> Option<String> {
-    let text = text.trim();
-    let text: String = match max {
-        Some(max) => text.chars().take(max).collect(),
-        None => text.to_owned(),
-    };
+/// Trimmed and cut to [`LABEL_MAX`] characters; blank is none.
+fn label_of(text: &str) -> Option<String> {
+    let text: String = text.trim().chars().take(LABEL_MAX).collect();
     (!text.is_empty()).then_some(text)
 }
 
@@ -144,20 +141,15 @@ impl Workbench {
 
     /// Keeps the model as it is now as the next version, on a job, signed by
     /// the reviewer. `label` is cut to [`LABEL_MAX`] characters; a blank
-    /// label or note is none.
-    pub fn save_version(
-        &mut self,
-        session: SessionId,
-        label: &str,
-        note: &str,
-    ) -> Result<JobId, Refusal> {
+    /// label is none.
+    pub fn save_version(&mut self, session: SessionId, label: &str) -> Result<JobId, Refusal> {
         let author = self.author();
         let title = self.tab(session)?.title.clone();
         self.versions_state(session)?.saving += 1;
         let command = Command::VersionSave {
             session,
-            label: one_line(label, Some(LABEL_MAX)),
-            summary: one_line(note, None),
+            label: label_of(label),
+            summary: None,
             author,
             key: None,
         };

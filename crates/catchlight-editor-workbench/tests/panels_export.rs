@@ -212,7 +212,7 @@ fn a_version_on_show_is_what_is_exported() {
         height: 345.0,
     };
     wb.replica_mut(session).unwrap().set_camera(live);
-    wb.save_version(session, "", "").unwrap();
+    wb.save_version(session, "").unwrap();
     bench.settle();
     bench.workbench.open_version(session, 1).unwrap();
     bench.settle();

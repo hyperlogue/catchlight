@@ -43,6 +43,7 @@ pub struct VersionRow {
     pub author: String,
     /// As in "5 min ago"; `None` when the editor had no clock.
     pub time: Option<String>,
+    /// What an agent said the version holds.
     pub summary: Option<String>,
     pub selected: bool,
 }
@@ -55,7 +56,6 @@ pub struct SaveForm {
     pub aria: &'static str,
     /// Characters the label field takes.
     pub label_max: usize,
-    pub note_placeholder: &'static str,
     pub submit: &'static str,
     pub enabled: bool,
 }
@@ -216,7 +216,6 @@ impl Workbench {
                 placeholder: "Label (optional)",
                 aria: "Version label",
                 label_max: LABEL_MAX,
-                note_placeholder: "Note (optional)",
                 submit: "Save",
                 enabled: !state.busy(),
             },
