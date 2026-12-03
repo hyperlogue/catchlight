@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use catchlight_editor_protocol::ExpressionArtKind;
+use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::import::{
     ArtAction, ArtRow, ImageModelView, ImportView, KeyView, LayersSection, Picture, StepRow,
 };
 use catchlight_editor_workbench::panels::review::picture;
-use catchlight_editor_workbench::{NoticeLevel, Workbench};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, Entity, IntoElement, ParentElement as _, PathPromptOptions, Render,
@@ -32,8 +32,9 @@ enum Want {
 
 pub struct Dialog {
     bench: Entity<Bench>,
-    /// The key being typed; cleared once saved, never read back.
-    key: TextFieldState,
+    /// The key being typed; cleared once saved, never read back. Made when
+    /// the workbench first asks for a key, with its placeholder.
+    key: Option<TextFieldState>,
     model: TextFieldState,
     /// The model name last put in its field, so a change from the
     /// workbench shows and typing is not undone.
@@ -48,7 +49,7 @@ impl Dialog {
         Self {
             _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
             bench,
-            key: TextFieldState::new("sk-…", window, cx),
+            key: None,
             model: TextFieldState::new("", window, cx),
             model_shown: None,
             pictures: Vec::new(),
@@ -78,8 +79,8 @@ impl Dialog {
             this.update(cx, |this, cx| match chosen {
                 Ok(Ok(Some(paths))) if !paths.is_empty() => this.act(cx, |wb| then(wb, paths)),
                 Ok(Err(error)) => {
-                    let text = format!("The file dialog could not open: {error}");
-                    this.act(cx, |wb| wb.notify(NoticeLevel::Error, None, text));
+                    let error = error.to_string();
+                    this.act(cx, |wb| wb.file_dialog_failed(None, &error));
                 }
                 _ => {}
             })
@@ -96,8 +97,8 @@ impl Dialog {
             this.update(cx, |this, cx| match chosen {
                 Ok(Ok(Some(path))) => this.act(cx, |wb| drop(wb.save_art(kind, path))),
                 Ok(Err(error)) => {
-                    let text = format!("The file dialog could not open: {error}");
-                    this.act(cx, |wb| wb.notify(NoticeLevel::Error, None, text));
+                    let error = error.to_string();
+                    this.act(cx, |wb| wb.file_dialog_failed(None, &error));
                 }
                 _ => {}
             })
@@ -107,9 +108,10 @@ impl Dialog {
     }
 
     fn layers(&self, layers: &LayersSection, cx: &mut Context<Self>) -> Div {
+        let (psd_dialog, folder_dialog) = (layers.psd_dialog, layers.folder_dialog);
         let mut section = column()
             .gap(px(8.0))
-            .child(Label::heading("Layers"))
+            .child(Label::heading(layers.title))
             .child(Label::hint(layers.hint))
             .child(
                 row()
@@ -117,8 +119,8 @@ impl Dialog {
                     .child(
                         Button::new("import psd", layers.choose_psd)
                             .disabled(!layers.enabled)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.pick(Want::Files, "Choose PSD", cx, |wb, paths| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pick(Want::Files, psd_dialog, cx, |wb, paths| {
                                     drop(wb.choose_layers(paths));
                                 });
                             })),
@@ -126,8 +128,8 @@ impl Dialog {
                     .child(
                         Button::new("import folder", layers.choose_folder)
                             .disabled(!layers.enabled)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.pick(Want::Folder, "Choose folder", cx, |wb, paths| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pick(Want::Folder, folder_dialog, cx, |wb, paths| {
                                     drop(wb.choose_layers(paths));
                                 });
                             })),
@@ -142,6 +144,7 @@ impl Dialog {
         for (index, line) in layers.pictures.iter().enumerate() {
             let which: Picture = line.picture;
             let attached = line.attached;
+            let dialog = line.dialog;
             section = section.child(
                 row()
                     .gap(px(8.0))
@@ -161,7 +164,7 @@ impl Dialog {
                                 if attached {
                                     this.act(cx, |wb| drop(wb.choose_picture(which, None)));
                                 } else {
-                                    this.pick(Want::Files, "Choose image", cx, move |wb, paths| {
+                                    this.pick(Want::Files, dialog, cx, move |wb, paths| {
                                         drop(wb.choose_picture(which, paths.into_iter().next()));
                                     });
                                 }
@@ -172,8 +175,8 @@ impl Dialog {
         section
     }
 
-    fn steps(steps: &[StepRow], cx: &mut Context<Self>) -> Div {
-        let mut section = column().gap(px(6.0)).child(Label::heading("Rigging"));
+    fn steps(title: &'static str, steps: &[StepRow], cx: &mut Context<Self>) -> Div {
+        let mut section = column().gap(px(6.0)).child(Label::heading(title));
         for (index, line) in steps.iter().enumerate() {
             let step = line.step;
             section = section.child(
@@ -259,7 +262,7 @@ impl Dialog {
                     .children(data.map(|data| Image::new(&data))),
             );
             line = line.child(
-                Button::new(id(format!("{key} save")), "Save…")
+                Button::new(id(format!("{key} save")), art.save)
                     .compact(true)
                     .tooltip(name)
                     .on_click(cx.listener(move |this, _, _, cx| this.save_picture(kind, name, cx))),
@@ -280,16 +283,18 @@ impl Dialog {
             Some(ArtAction::Pick {
                 label,
                 aria,
+                dialog,
                 enabled,
                 ..
             }) => {
+                let dialog = *dialog;
                 line = line.child(
                     Button::new(id(format!("{key} pick")), *label)
                         .compact(true)
                         .disabled(!enabled)
                         .tooltip(aria.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pick(Want::Files, "Choose image", cx, move |wb, paths| {
+                            this.pick(Want::Files, dialog, cx, move |wb, paths| {
                                 if let Some(path) = paths.into_iter().next() {
                                     wb.choose_art(kind, path);
                                 }
@@ -338,8 +343,17 @@ impl Dialog {
                         })),
                 )
                 .into_any_element(),
-            KeyView::Missing { label, save, place, .. } => {
-                let field = self.key.clone();
+            KeyView::Missing {
+                label,
+                placeholder,
+                save,
+                place,
+            } => {
+                let field = self
+                    .key
+                    .get_or_insert_with(|| TextFieldState::new(*placeholder, window, cx))
+                    .clone();
+                let typed = field.clone();
                 column()
                     .gap(px(4.0))
                     .child(small(*label, TOKENS.text_secondary))
@@ -348,7 +362,7 @@ impl Dialog {
                             .gap(px(8.0))
                             .child(
                                 div().flex_1().min_w_0().child(
-                                    TextField::new(&self.key)
+                                    TextField::new(&field)
                                         .password(true)
                                         .compact(true)
                                         .disabled(!model.enabled)
@@ -364,7 +378,7 @@ impl Dialog {
                                     .compact(true)
                                     .disabled(!model.enabled)
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        let key = field.value(cx).to_string();
+                                        let key = typed.value(cx).to_string();
                                         this.save_key(key, window, cx);
                                     })),
                             ),
@@ -396,7 +410,9 @@ impl Dialog {
         }
         self.act(cx, |wb| wb.save_image_key(key));
         cx.defer_in(window, |this, window, cx| {
-            this.key.set_value("", window, cx);
+            if let Some(key) = &this.key {
+                key.set_value("", window, cx);
+            }
         });
     }
 
@@ -406,14 +422,14 @@ impl Dialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut art = column().gap(px(8.0)).child(Label::heading("Expressions"));
+        let mut art = column().gap(px(8.0)).child(Label::heading(view.art_title));
         for line in &view.art {
             art = art.child(self.art(line, cx));
         }
         let mut body = column()
             .gap(px(16.0))
             .child(self.layers(&view.layers, cx))
-            .child(Self::steps(&view.steps, cx))
+            .child(Self::steps(view.steps_title, &view.steps, cx))
             .child(art);
         if let Some(model) = &view.image_model {
             body = body.child(self.image_model(model, window, cx));
@@ -444,7 +460,7 @@ impl Dialog {
         }
         modal
             .footer(
-                Button::new("import close", "Close")
+                Button::new("import close", view.close)
                     .on_click(cx.listener(|this, _, _, cx| this.act(cx, Workbench::close_import))),
             )
             .footer(

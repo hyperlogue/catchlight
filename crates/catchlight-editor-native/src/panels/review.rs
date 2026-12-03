@@ -149,8 +149,10 @@ impl View {
 
     fn tabs(&self, panel: &ReviewPanel, cx: &mut Context<Self>) -> TabStrip {
         let mut strip = TabStrip::new("review-tabs");
-        for tab in &panel.tabs {
-            let value = status_value(tab.status);
+        // A tab's value is its place in the workbench's list.
+        let statuses: Vec<ThreadStatus> = panel.tabs.iter().map(|tab| tab.status).collect();
+        for (index, tab) in panel.tabs.iter().enumerate() {
+            let value = SharedString::from(index.to_string());
             strip = strip.tab(Tab::new(value.clone(), tab.label).count(Some(tab.count)));
             if tab.active {
                 strip = strip.selected(value);
@@ -158,12 +160,10 @@ impl View {
         }
         let session = self.session;
         strip.on_select(cx.listener(move |this, value: &SharedString, _, cx| {
-            let status = if value.as_ref() == "resolved" {
-                ThreadStatus::Resolved
-            } else {
-                ThreadStatus::Open
-            };
-            this.act(cx, |workbench| drop(workbench.set_review_tab(session, status)));
+            let chosen = value.parse::<usize>().ok().and_then(|index| statuses.get(index));
+            if let Some(&status) = chosen {
+                this.act(cx, |workbench| drop(workbench.set_review_tab(session, status)));
+            }
         }))
     }
 
@@ -230,12 +230,13 @@ impl View {
                     ),
             );
         }
+        let dialog = strip.attach_dialog;
         images
             .child(
                 IconButton::new(id(format!("{key} attach")), Icon::Upload, strip.attach_label)
                     .compact(true)
                     .disabled(!strip.can_attach)
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_images(at, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_images(at, dialog, cx))),
             )
             .child(
                 IconButton::new(id(format!("{key} capture")), Icon::Fit, strip.capture_label)
@@ -250,26 +251,22 @@ impl View {
     }
 
     /// Asks the system for image files to attach.
-    fn pick_images(&self, at: DraftAt, cx: &mut Context<Self>) {
+    fn pick_images(&self, at: DraftAt, title: &'static str, cx: &mut Context<Self>) {
         let session = self.session;
         let chosen = cx.prompt_for_paths(catchlight_ui::gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach".into()),
+            prompt: Some(title.into()),
         });
         cx.spawn(async move |this, cx| {
             let paths = match chosen.await {
                 Ok(Ok(Some(paths))) => paths,
                 Ok(Err(error)) => {
-                    let text = format!("The file dialog could not open: {error}");
+                    let error = error.to_string();
                     this.update(cx, |this, cx| {
                         this.act(cx, |workbench| {
-                            workbench.notify(
-                                catchlight_editor_workbench::NoticeLevel::Error,
-                                Some(session),
-                                text,
-                            );
+                            workbench.file_dialog_failed(Some(session), &error);
                         });
                     })
                     .ok();
@@ -314,8 +311,7 @@ impl View {
                 field
             }
         };
-        let needs_text = composer.attachments.needs_text;
-        let empty = field.value(cx).trim().is_empty();
+        let can_submit = composer.attachments.can_submit(&field.value(cx));
         column()
             .gap(px(8.0))
             .p(px(10.0))
@@ -337,7 +333,7 @@ impl View {
                 row()
                     .justify_end()
                     .gap(px(6.0))
-                    .child(Button::new("review-compose-cancel", "Cancel").compact(true).on_click(
+                    .child(Button::new("review-compose-cancel", composer.cancel).compact(true).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.act(cx, |workbench| drop(workbench.compose(session, None)));
                         }),
@@ -346,7 +342,7 @@ impl View {
                         Button::new("review-compose-submit", composer.submit)
                             .variant(ButtonVariant::Primary)
                             .compact(true)
-                            .disabled(needs_text && empty)
+                            .disabled(!can_submit)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let text = field.value(cx).to_string();
                                 this.submit_comment(text, window, cx);
@@ -409,7 +405,7 @@ impl View {
         }
         if comment.deletable {
             head = head.child(
-                IconButton::new(id(format!("comment {number} delete")), Icon::Trash, "Delete comment")
+                IconButton::new(id(format!("comment {number} delete")), Icon::Trash, comment.delete)
                     .compact(true)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.act(cx, |workbench| {
@@ -495,14 +491,14 @@ impl View {
         }
         if card.has_pose {
             head = head.child(
-                IconButton::new(id(format!("{key} pose")), Icon::Reset, "Restore the pose it was written at")
+                IconButton::new(id(format!("{key} pose")), Icon::Reset, card.pose)
                     .compact(true)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.act(cx, |workbench| drop(workbench.restore_thread_pose(session, thread)));
                     })),
             );
         }
-        let reopen = card.status == ThreadStatus::Resolved;
+        let status = card.resolve_to;
         head = head
             .child(
                 IconButton::new(
@@ -512,12 +508,11 @@ impl View {
                 )
                 .compact(true)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let status = if reopen { ThreadStatus::Open } else { ThreadStatus::Resolved };
                     this.act(cx, |workbench| drop(workbench.set_thread_status(session, thread, status)));
                 })),
             )
             .child(
-                IconButton::new(id(format!("{key} delete")), Icon::Trash, "Delete thread")
+                IconButton::new(id(format!("{key} delete")), Icon::Trash, card.delete)
                     .compact(true)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.act(cx, |workbench| drop(workbench.delete_thread(session, thread)));
@@ -537,8 +532,7 @@ impl View {
                     .entry(thread)
                     .or_insert_with(|| Self::field(reply.placeholder, window, cx))
                     .clone();
-                let empty = field.value(cx).trim().is_empty();
-                let needs_text = reply.attachments.needs_text;
+                let can_submit = reply.attachments.can_submit(&field.value(cx));
                 column()
                     .gap(px(6.0))
                     .child(small(reply.field.clone(), t.text_secondary))
@@ -553,7 +547,7 @@ impl View {
                             .justify_end()
                             .gap(px(6.0))
                             .child(
-                                Button::new(id(format!("{key} reply cancel")), "Cancel")
+                                Button::new(id(format!("{key} reply cancel")), reply.cancel)
                                     .compact(true)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.act(cx, |workbench| drop(workbench.close_reply(session, thread)));
@@ -563,7 +557,7 @@ impl View {
                                 Button::new(id(format!("{key} reply submit")), reply.submit)
                                     .variant(ButtonVariant::Primary)
                                     .compact(true)
-                                    .disabled(needs_text && empty)
+                                    .disabled(!can_submit)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let text = this
                                             .replies
@@ -576,7 +570,7 @@ impl View {
                     )
                     .into_any_element()
             }
-            None => Button::new(id(format!("{key} reply")), "Reply")
+            None => Button::new(id(format!("{key} reply")), card.open_reply)
                 .compact(true)
                 .icon(Icon::Comment)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -649,7 +643,7 @@ impl View {
             );
         }
         tools = tools.child(div().w(px(8.0))).child(
-            IconButton::new("markup undo", Icon::Undo, "Undo")
+            IconButton::new("markup undo", Icon::Undo, view.undo)
                 .disabled(!view.undo_enabled)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.act(cx, |workbench| {
@@ -739,11 +733,11 @@ impl View {
                     .child(stage),
             )
             .footer(
-                Button::new("markup cancel", "Cancel")
+                Button::new("markup cancel", view.cancel)
                     .on_click(cx.listener(move |this, _, _, cx| this.cancel_markup(cx))),
             )
             .footer(
-                Button::new("markup done", "Done")
+                Button::new("markup done", view.done)
                     .variant(ButtonVariant::Primary)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.marking = false;
@@ -775,13 +769,6 @@ impl View {
 
 fn position(at: catchlight_ui::gpui::Point<Pixels>) -> Vec2 {
     Vec2::new(f32::from(at.x), f32::from(at.y))
-}
-
-const fn status_value(status: ThreadStatus) -> SharedString {
-    SharedString::new_static(match status {
-        ThreadStatus::Open => "open",
-        ThreadStatus::Resolved => "resolved",
-    })
 }
 
 fn draft_key(at: DraftAt) -> String {
@@ -894,10 +881,10 @@ impl Render for View {
         if let Some(new) = &panel.new_comment {
             let target: ReviewTarget = new.target.clone();
             body = body.child(
-                Button::new("review-new", format!("{} {}", new.label, new.name))
+                Button::new("review-new", new.text.clone())
                     .icon(Icon::Comment)
                     .full_width(true)
-                    .tooltip(format!("{} {} ({})", new.label, new.name, new.key))
+                    .tooltip(new.title.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let target = target.clone();
                         this.act(cx, |workbench| drop(workbench.compose(session, Some(target))));

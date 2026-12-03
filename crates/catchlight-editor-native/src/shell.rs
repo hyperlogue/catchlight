@@ -554,10 +554,8 @@ impl Shell {
 
     /// A file dialog could not open, as on Linux without a desktop portal.
     pub(crate) fn could_not_ask(&self, error: &dyn std::fmt::Display, cx: &mut Context<Self>) {
-        let text = format!("The file dialog could not open: {error}");
-        self.act(cx, |workbench| {
-            workbench.notify(NoticeLevel::Error, None, text);
-        });
+        let error = error.to_string();
+        self.act(cx, |workbench| workbench.file_dialog_failed(None, &error));
     }
 
     /// Files dropped on the window, or named on the command line: a model

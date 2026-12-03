@@ -242,15 +242,10 @@ impl Render for Menu {
             return div().into_any_element();
         };
         let trigger = &view.trigger;
-        let label = [trigger.badge.as_deref(), trigger.label.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
         let open = self.open;
-        let button = Button::new("versions", label)
+        let button = Button::new("versions", trigger.text.clone())
             .icon(Icon::History)
-            .selected(view.banner.is_some())
+            .selected(trigger.showing)
             .tooltip(trigger.title)
             .on_click(cx.listener(move |this, _, _, cx| {
                 if open {
