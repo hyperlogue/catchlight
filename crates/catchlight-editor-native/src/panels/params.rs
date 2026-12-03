@@ -266,8 +266,6 @@ impl View {
         if !self.new_open {
             self.new_open = true;
             self.new_name.set_value(form.form.name.clone(), window, cx);
-            // A field takes the focus once it has been drawn.
-            cx.on_next_frame(window, |this, window, cx| this.new_name.focus(window, cx));
         }
         let acts = &self.acts;
         let bound = |id: &'static str, label: &'static str, value: f32, which: NewParamField| {
@@ -279,6 +277,7 @@ impl View {
         };
         let (close_acts, create_acts) = (acts.clone(), acts.clone());
         let mut modal = Modal::new("new-param", "Create a param")
+            .initial_focus(&self.new_name.focus_handle(cx))
             .on_close(move |_, _, cx| close_acts.shown(cx, Replica::close_new_param))
             .child(
                 column()

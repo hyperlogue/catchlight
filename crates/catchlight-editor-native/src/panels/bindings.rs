@@ -18,7 +18,7 @@ use catchlight_ui::gpui::{
     Subscription, Window, div, px,
 };
 use catchlight_ui::{
-    alpha,
+    ScrollArea, ScrollAxis,    alpha,
     Button, ButtonVariant, Disclosure, Icon, IconButton, Label, NumberField, Select, TOKENS,
     TextField, TextFieldState, column, row, tooltip,
 };
@@ -409,14 +409,22 @@ impl View {
             part = part.child(strip(&binding.key, entry, (index, axis), inert, &acts, window, cx));
         }
         let mut id = index * 1000;
+        // A wide grid scrolls sideways, as the web's rows overflow.
+        let mut grid = column().flex_none();
         for cells in &binding.rows {
-            let mut line = row().gap(px(6.0)).my(px(7.0)).flex_wrap();
+            let mut line = row().flex_none().gap(px(6.0)).my(px(7.0));
             for cell in cells {
                 id += 1;
                 line = line.child(self.cell(binding, cell, id, inert, used, window, cx));
             }
-            part = part.child(line);
+            grid = grid.child(line);
         }
+        part = part.child(
+            ScrollArea::new(("binding-grid", index))
+                .axis(ScrollAxis::Horizontal)
+                .w_full()
+                .child(grid),
+        );
         if let Some(actions) = &binding.cell_actions {
             let (reset, unset, copy) = (acts.clone(), acts.clone(), acts);
             part = part.child(

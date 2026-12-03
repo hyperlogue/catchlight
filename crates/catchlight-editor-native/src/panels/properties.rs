@@ -17,9 +17,9 @@ use catchlight_editor_workbench::{Mode, NoticeLevel};
 use catchlight_ui::gpui::{
     AnyElement, App, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px, relative,
+    Styled as _, Subscription, Window, div, px,
 };
-use catchlight_ui::{Field, 
+use catchlight_ui::{Field, SelectionHeading, 
     Button, Checkbox, Disclosure, Icon, IconButton, Label, NumberField, Select, TOKENS, TextField,
     TextFieldState, column, number_group, row,
 };
@@ -498,7 +498,7 @@ fn choose_artwork(acts: &Acts, node: NodeId, cx: &mut App) {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = &TOKENS;
+
         let Some(view) = self.view(cx) else {
             return column();
         };
@@ -515,43 +515,9 @@ impl Render for View {
             panel = panel.child(div().m(px(14.0)).child(Label::warning(warning.clone())));
         }
         panel = panel.child(
-            row()
-                .gap(px(10.0))
-                .pt(px(14.0))
-                .px(px(14.0))
-                .pb(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(32.0))
-                        .rounded(px(8.0))
-                        .bg(t.accent_soft)
-                        .children(icon(node.icon).map(|icon| icon.sized(px(16.0)).text_color(t.accent))),
-                )
-                .child(
-                    column()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .line_height(relative(1.3))
-                                .text_color(t.text)
-                                .child(node.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .mt(px(1.0))
-                                .text_size(t.font_size_small)
-                                .text_color(t.text_dim)
-                                .child(node.kind_label),
-                        ),
-                )
-                .child(comment_button("comment-node", &node.comment, &self.acts)),
+            SelectionHeading::new(icon(node.icon).unwrap_or(Icon::Warning), node.name.clone())
+                .subtitle(node.kind_label)
+                .end(comment_button("comment-node", &node.comment, &self.acts)),
         );
         panel = panel.child(
             column().px(px(14.0)).children(
