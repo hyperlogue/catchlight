@@ -55,14 +55,28 @@ pub enum Found {
     Running(Connection),
 }
 
-/// The one check every launch makes before starting an editor.
+/// The one check every launch makes before starting an editor. A record
+/// whose door takes the connection but never answers may be a busy editor,
+/// so it is refused rather than overwritten.
 pub fn find(connection: &Path) -> io::Result<Found> {
     let lock = LaunchLock::take(connection)?;
-    Ok(match read_connection(connection).filter(live) {
-        Some(running) => Found::Running(running),
-        None => Found::Nothing(lock),
-    })
+    let Some(recorded) = read_connection(connection) else {
+        return Ok(Found::Nothing(lock));
+    };
+    match ask(&recorded, "/request", SESSION_LIST) {
+        Ok(_) => Ok(Found::Running(recorded)),
+        Err(Unanswered::Silent) => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!(
+                "the editor at {} (process {}) did not answer; try again, or stop it",
+                recorded.url, recorded.pid
+            ),
+        )),
+        Err(Unanswered::Gone) => Ok(Found::Nothing(lock)),
+    }
 }
+
+const SESSION_LIST: &str = r#"{"id":0,"cmd":"session_list"}"#;
 
 /// A running editor's answer to a launch handed over to it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -90,18 +104,33 @@ fn context(error: io::Error, what: String) -> io::Error {
 /// A port reused by anything else, or a newer editor with another token, fails.
 #[must_use]
 pub fn live(connection: &Connection) -> bool {
-    post(connection, "/request", r#"{"id":0,"cmd":"session_list"}"#).is_some()
+    post(connection, "/request", SESSION_LIST).is_some()
 }
 
 /// The body of a 200 to one authenticated POST, or `None`.
 #[must_use]
 pub fn post(connection: &Connection, path: &str, body: &str) -> Option<Vec<u8>> {
+    ask(connection, path, body).ok()
+}
+
+/// Why a POST brought no 200.
+enum Unanswered {
+    /// Nothing listens there, or something answered that is not this
+    /// editor: another program on the port, or an editor with another token.
+    Gone,
+    /// The connection was taken but no whole answer came back in time.
+    Silent,
+}
+
+fn ask(connection: &Connection, path: &str, body: &str) -> Result<Vec<u8>, Unanswered> {
     let addr = connection
         .url
         .strip_prefix("http://")
         .and_then(|a| a.parse::<SocketAddr>().ok())
-        .filter(|addr| addr.ip().is_loopback())?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+        .filter(|addr| addr.ip().is_loopback())
+        .ok_or(Unanswered::Gone)?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|_| Unanswered::Gone)?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let request = format!(
         "POST {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\n\
@@ -110,12 +139,16 @@ pub fn post(connection: &Connection, path: &str, body: &str) -> Option<Vec<u8>> 
         body.len()
     );
     let mut response = Vec::new();
-    stream.write_all(request.as_bytes()).ok()?;
-    stream.read_to_end(&mut response).ok()?;
-    let head = response.windows(4).position(|w| w == b"\r\n\r\n")?;
-    response
-        .starts_with(b"HTTP/1.1 200")
-        .then(|| response.split_off(head + 4))
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| Unanswered::Silent)?;
+    let read = stream.read_to_end(&mut response);
+    match response.windows(4).position(|w| w == b"\r\n\r\n") {
+        None => Err(Unanswered::Silent),
+        Some(_) if !response.starts_with(b"HTTP/1.1 200") => Err(Unanswered::Gone),
+        Some(_) if read.is_err() => Err(Unanswered::Silent),
+        Some(head) => Ok(response.split_off(head + 4)),
+    }
 }
 
 /// The connection file of the editor this process serves. Dropping it, or
@@ -297,5 +330,28 @@ mod tests {
             post(&record, "/launch", "{").is_none(),
             "a malformed body is refused"
         );
+    }
+
+    #[test]
+    fn a_record_whose_door_takes_the_connection_but_never_answers_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("catchlight-silent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("connection.json");
+        let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent = Connection {
+            url: format!("http://{}", busy.local_addr().unwrap()),
+            token: "t".into(),
+            pid: 42,
+            version: String::new(),
+            root: None,
+        };
+        let written = serde_json::to_vec(&silent).unwrap();
+        std::fs::write(&path, &written).unwrap();
+        let why = find(&path).unwrap_err();
+        assert!(why.to_string().contains("did not answer"), "{why}");
+        assert_eq!(std::fs::read(&path).unwrap(), written);
+        drop(busy);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
