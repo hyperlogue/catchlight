@@ -13,7 +13,6 @@
 
 mod bench;
 mod chrome;
-mod composed;
 mod controls;
 mod export;
 mod files;

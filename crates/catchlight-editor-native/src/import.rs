@@ -21,8 +21,8 @@ use catchlight_ui::{
 };
 
 use crate::bench::Bench;
-use crate::composed::{id, small};
 use crate::files::{self, Want};
+use crate::panels::official::id;
 
 pub struct Dialog {
     bench: Entity<Bench>,
@@ -114,7 +114,7 @@ impl Dialog {
                         layers
                             .chosen
                             .clone()
-                            .map(|chosen| small(chosen, TOKENS.text)),
+                            .map(|chosen| Label::new(chosen).small(true).color(TOKENS.text)),
                     ),
             );
         for (index, line) in layers.pictures.iter().enumerate() {
@@ -129,7 +129,7 @@ impl Dialog {
                             .flex_1()
                             .min_w_0()
                             .child(Label::new(line.label))
-                            .child(small(line.detail, TOKENS.text_dim)),
+                            .child(Label::new(line.detail).small(true).color(TOKENS.text_dim)),
                     )
                     .child(
                         Button::new(id(format!("import picture {index}")), line.action)
@@ -171,7 +171,7 @@ impl Dialog {
                     .child(
                         column()
                             .child(Label::new(line.label))
-                            .child(small(line.detail, TOKENS.text_dim)),
+                            .child(Label::new(line.detail).small(true).color(TOKENS.text_dim)),
                     ),
             );
         }
@@ -222,7 +222,7 @@ impl Dialog {
                     .flex_1()
                     .min_w_0()
                     .child(Label::new(art.label))
-                    .child(small(art.detail, TOKENS.text_dim)),
+                    .child(Label::new(art.detail).small(true).color(TOKENS.text_dim)),
             )
             .child(select);
         if let Some(bytes) = &art.picture {
@@ -300,7 +300,7 @@ impl Dialog {
                     column()
                         .flex_1()
                         .child(Label::new(*text))
-                        .child(small(place.clone(), TOKENS.text_dim)),
+                        .child(Label::new(place.clone()).small(true).color(TOKENS.text_dim)),
                 )
                 .child(
                     Button::new("import key remove", *remove)
@@ -324,7 +324,7 @@ impl Dialog {
                 let typed = field.clone();
                 column()
                     .gap(px(4.0))
-                    .child(small(*label, TOKENS.text_secondary))
+                    .child(Label::new(*label).small(true).color(TOKENS.text_secondary))
                     .child(
                         row()
                             .gap(px(8.0))
@@ -351,7 +351,7 @@ impl Dialog {
                                     })),
                             ),
                     )
-                    .child(small(place.clone(), TOKENS.text_dim))
+                    .child(Label::new(place.clone()).small(true).color(TOKENS.text_dim))
                     .into_any_element()
             }
         };

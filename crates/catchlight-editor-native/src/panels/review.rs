@@ -27,11 +27,11 @@ use catchlight_ui::gpui::{
 };
 use catchlight_ui::{
     Button, ButtonVariant, Chip, CountBadge, Icon, IconButton, Image, ImageData, Label, Modal,
-    TOKENS, Tab, TabStrip, TextArea, TextAreaState, column, row, tooltip,
+    TOKENS, Tab, TabStrip, Tag, TextArea, TextAreaState, column, row, tooltip,
 };
 
 use crate::bench::Bench;
-use crate::composed::{id, pill, small};
+use super::official::id;
 use crate::controls::icon;
 
 /// Where a picture the panel shows comes from.
@@ -125,7 +125,7 @@ impl View {
                             .min_w_0()
                             .tooltip(tooltip(agent.title.clone()))
                             .child(Label::new(agent.name.clone()))
-                            .child(small(agent.detail.clone(), t.text_dim)),
+                            .child(Label::new(agent.detail.clone()).small(true).color(t.text_dim)),
                     )
                     .child(
                         Button::new("review-send-all", send.label.clone())
@@ -204,7 +204,7 @@ impl View {
                 }))
                 .child(match data {
                     Some(data) => Image::new(&data).into_any_element(),
-                    None => small(view.image.media_type, TOKENS.text_dim).into_any_element(),
+                    None => Label::new(view.image.media_type).small(true).color(TOKENS.text_dim).into_any_element(),
                 });
             images = images.child(
                 div()
@@ -320,7 +320,7 @@ impl View {
             .border_color(TOKENS.border)
             .bg(TOKENS.mantle)
             .child(targets)
-            .child(small(composer.field.clone(), TOKENS.text_secondary))
+            .child(Label::new(composer.field.clone()).small(true).color(TOKENS.text_secondary))
             .child(
                 TextArea::new(&field).on_submit(cx.listener(
                     move |this, text: &SharedString, window, cx| {
@@ -393,14 +393,14 @@ impl View {
                     .text_color(if comment.agent { t.agent } else { t.text })
                     .child(comment.author.clone()),
             )
-            .children(comment.delivery.map(|delivery| pill(delivery, false)))
+            .children(comment.delivery.map(|delivery| Tag::new(delivery).active(false)))
             .child(div().flex_1());
         if let Some(chip) = &comment.version {
             head = head.child(
                 div()
                     .id(id(format!("comment {number} version")))
                     .tooltip(tooltip(chip.title.clone()))
-                    .child(pill(chip.label.clone(), true)),
+                    .child(Tag::new(chip.label.clone()).active(true)),
             );
         }
         if comment.deletable {
@@ -442,7 +442,7 @@ impl View {
             .flex()
             .items_center()
             .justify_center();
-        let missing = || small(cell.missing, TOKENS.text_dim).into_any_element();
+        let missing = || Label::new(cell.missing).small(true).color(TOKENS.text_dim).into_any_element();
         match &cell.state {
             ImageState::NotLoaded => {
                 load.push(cell.image);
@@ -484,7 +484,7 @@ impl View {
         let mut head = row()
             .gap(px(4.0))
             .child(target_button)
-            .child(small(card.target_note, if card.missing { t.warn } else { t.text_dim }))
+            .child(Label::new(card.target_note).small(true).color(if card.missing { t.warn } else { t.text_dim }))
             .child(div().flex_1());
         if card.attention {
             head = head.child(CountBadge::new(1).attention(true));
@@ -523,7 +523,7 @@ impl View {
             body = body.child(self.comment(thread, comment, seen, load, cx));
         }
         if let Some(holder) = &card.holder {
-            body = body.child(small(holder.clone(), t.agent));
+            body = body.child(Label::new(holder.clone()).small(true).color(t.agent));
         }
         let footer = match &card.reply {
             Some(reply) => {
@@ -535,7 +535,7 @@ impl View {
                 let can_submit = reply.attachments.can_submit(&field.value(cx));
                 column()
                     .gap(px(6.0))
-                    .child(small(reply.field.clone(), t.text_secondary))
+                    .child(Label::new(reply.field.clone()).small(true).color(t.text_secondary))
                     .child(TextArea::new(&field).on_submit(cx.listener(
                         move |this, text: &SharedString, window, cx| {
                             this.submit_reply(thread, text.to_string(), window, cx);

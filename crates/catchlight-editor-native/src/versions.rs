@@ -16,7 +16,7 @@ use catchlight_ui::{
 };
 
 use crate::bench::Bench;
-use crate::composed::{id, small};
+use crate::panels::official::id;
 
 /// Milliseconds since the Unix epoch, as [`Workbench::versions_view`]
 /// takes the time.
@@ -125,10 +125,14 @@ impl Menu {
                 .when(version.agent, |author| {
                     author.child(Icon::Spark.sized(px(11.0)).text_color(t.agent))
                 })
-                .child(small(version.author.clone(), t.text_dim)),
+                .child(
+                    Label::new(version.author.clone())
+                        .small(true)
+                        .color(t.text_dim),
+                ),
         );
         if let Some(time) = &version.time {
-            detail = detail.child(small(time.clone(), t.text_dim));
+            detail = detail.child(Label::new(time.clone()).small(true).color(t.text_dim));
         }
         ListRow::new(id(format!("version {number}")))
             .selected(selected)
@@ -146,7 +150,7 @@ impl Menu {
                         version
                             .summary
                             .clone()
-                            .map(|summary| small(summary, t.text_secondary)),
+                            .map(|summary| Label::new(summary).small(true).color(t.text_secondary)),
                     ),
             )
             .into_any_element()
@@ -166,7 +170,11 @@ impl Menu {
                     column()
                         .gap(px(1.0))
                         .child(Label::new(current.label))
-                        .child(small(current.detail, TOKENS.text_dim)),
+                        .child(
+                            Label::new(current.detail)
+                                .small(true)
+                                .color(TOKENS.text_dim),
+                        ),
                 ),
         );
         for version in &view.rows {

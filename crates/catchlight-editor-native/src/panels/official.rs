@@ -1,7 +1,7 @@
-//! What the views of the Controls, Expressions, Animations and Model panels
-//! share: element ids from text, the workbench's empty states, an
-//! extension's warnings and the mark on a warned card or row, and the
-//! unreadable-extension notice.
+//! What the views of the Controls, Expressions, Animations, Model and
+//! Review panels, the import dialog and the versions list share: element
+//! ids from text, the workbench's empty states, an extension's warnings and
+//! the mark on a warned card or row, and the unreadable-extension notice.
 
 use catchlight_editor_workbench::panels::official::{EmptyState, ExtensionWarnings, Unread};
 use catchlight_ui::gpui::{Div, ElementId, ParentElement as _, SharedString, Styled as _, div, px};
