@@ -7,21 +7,15 @@ use catchlight_stage::phone::{Phone, PhoneApp};
 use catchlight_stage::shot::{RESOLUTIONS, Resolution, Shot, Subject, Subjects};
 use catchlight_stage::show::{PreviewFrame, Report, Show};
 use catchlight_stage::tracking::{Status, Tracking};
-use catchlight_ui::gpui_kit;
-use catchlight_ui::viewport::Viewport;
-use glam::Vec2;
-use gpui_kit::base::Selectable;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
-use gpui_kit::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point,
-    Render, RenderImage, Rgba, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Task, Window, WindowOptions, div, img, px,
+use catchlight_ui::gpui::{
+    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point, Render, RenderImage,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, StyledImage, Task, Window, div,
+    img, px,
 };
+use catchlight_ui::viewport::Viewport;
+use catchlight_ui::{Button, Label, TOKENS, TextField, TextFieldState, Toggle, column, row};
+use glam::Vec2;
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
 
@@ -62,7 +56,7 @@ struct StageWindow {
     dragged_from: Option<Point<Pixels>>,
     cameras: Vec<CameraChoice>,
     /// Where the phone is, for tracking from an app on it.
-    phone_ip: Entity<InputState>,
+    phone_ip: TextFieldState,
     tracking: Option<Tracking>,
     /// What tracking follows, as the performer chose it.
     tracked: SharedString,
@@ -126,7 +120,7 @@ impl StageWindow {
             shown_height: 1.0,
             dragged_from: None,
             cameras: cameras(),
-            phone_ip: cx.new(|cx| InputState::new(window, cx).placeholder("Phone's IP address")),
+            phone_ip: TextFieldState::new("Phone's IP address", window, cx),
             tracking: None,
             tracked: SharedString::default(),
             refused: None,
@@ -247,7 +241,7 @@ impl StageWindow {
     }
 
     fn track_phone(&mut self, app: PhoneApp, cx: &Context<Self>) {
-        let typed = self.phone_ip.read(cx).value();
+        let typed = self.phone_ip.value(cx);
         let Ok(ip) = typed.trim().parse::<IpAddr>() else {
             self.refused = Some(format!("{:?} is not an IP address", typed.trim()).into());
             return;
@@ -342,8 +336,7 @@ impl Render for StageWindow {
             self.previous = self.shown.replace(Arc::clone(latest));
         }
 
-        let background = Rgba::from(cx.theme().background);
-        let background = [background.r, background.g, background.b];
+        let background = [TOKENS.bg.r, TOKENS.bg.g, TOKENS.bg.b];
         if self.background != Some(background) {
             self.background = Some(background);
             self.show.set_preview_background(background);
@@ -354,7 +347,7 @@ impl Render for StageWindow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Label::new("Open a model to perform it"))
+                .child(Label::hint("Open a model to perform it"))
         };
         let preview = match (&self.viewport, &self.shown) {
             (Some(viewport), _) => Self::preview_area(viewport.element(), cx)
@@ -380,12 +373,13 @@ impl Render for StageWindow {
                 |name| name.to_string_lossy().into_owned().into(),
             );
 
-        h_flex()
+        row()
             .size_full()
-            .bg(cx.theme().background)
+            .items_stretch()
+            .bg(TOKENS.bg)
             .child(preview)
             .child(
-                v_flex()
+                column()
                     .id("sidebar")
                     .w(px(SIDEBAR))
                     .flex_none()
@@ -394,32 +388,31 @@ impl Render for StageWindow {
                     .p_4()
                     .gap_3()
                     .border_l_1()
-                    .border_color(cx.theme().border)
-                    .child(Label::new("Model"))
+                    .bg(TOKENS.mantle)
+                    .border_color(TOKENS.border)
+                    .child(Label::heading("Model"))
                     .child(Label::new(model))
                     .child(
-                        Button::new("open-model")
-                            .label("Open model…")
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        Button::new("open-model", "Open model…").on_click(cx.listener(
+                            |this, _, window, cx| {
                                 this.choose_model(window, cx);
-                            })),
+                            },
+                        )),
                     )
                     .children(self.problem.clone().map(Label::new))
-                    .child(Label::new("Output"))
+                    .child(Label::heading("Output"))
                     .children(RESOLUTIONS.iter().enumerate().map(|(i, &output)| {
-                        Button::new(("output", i))
-                            .label(output.name)
+                        Button::new(("output", i), output.name)
                             .selected(output == self.output)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_output(output);
                                 cx.notify();
                             }))
                     }))
-                    .child(Label::new("Camera"))
-                    .child(h_flex().gap_2().flex_wrap().children(
+                    .child(Label::heading("Camera"))
+                    .child(row().gap_2().flex_wrap().children(
                         self.offered().into_iter().enumerate().map(|(i, subject)| {
-                            Button::new(("subject", i))
-                                .label(subject_name(&subject))
+                            Button::new(("subject", i), subject_name(&subject))
                                 .selected(self.shot.subject == subject)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.set_shot(this.shot.of_subject(subject.clone()));
@@ -428,36 +421,31 @@ impl Render for StageWindow {
                         }),
                     ))
                     .child(
-                        h_flex()
+                        row()
                             .gap_2()
-                            .child(Button::new("zoom-out").label("−").on_click(cx.listener(
+                            .child(Button::new("zoom-out", "−").on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.set_shot(this.shot.zoomed(ZOOM_STEP.recip()));
                                     cx.notify();
                                 },
                             )))
-                            .child(Button::new("zoom-in").label("+").on_click(cx.listener(
+                            .child(Button::new("zoom-in", "+").on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.set_shot(this.shot.zoomed(ZOOM_STEP));
                                     cx.notify();
                                 },
                             )))
-                            .child(
-                                Button::new("reset-shot")
-                                    .label("Reset")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_shot(
-                                            this.shot.of_subject(this.shot.subject.clone()),
-                                        );
-                                        cx.notify();
-                                    })),
-                            ),
+                            .child(Button::new("reset-shot", "Reset").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.set_shot(this.shot.of_subject(this.shot.subject.clone()));
+                                    cx.notify();
+                                },
+                            ))),
                     )
                     .child(
-                        Switch::new("follow")
-                            .label("Follow the puppet")
-                            .checked(self.shot.follow)
-                            .on_click(cx.listener(|this, follow: &bool, _, cx| {
+                        Toggle::new("follow", "Follow the puppet")
+                            .on(self.shot.follow)
+                            .on_change(cx.listener(|this, follow: &bool, _, cx| {
                                 this.set_shot(Shot {
                                     follow: *follow,
                                     ..this.shot.clone()
@@ -465,63 +453,60 @@ impl Render for StageWindow {
                                 cx.notify();
                             })),
                     )
-                    .child(Label::new("Drag the preview to move, scroll to zoom"))
-                    .child(Label::new("Tracking"))
+                    .child(Label::hint("Drag the preview to move, scroll to zoom"))
+                    .child(Label::heading("Tracking"))
                     .children(self.cameras.iter().enumerate().map(|(i, choice)| {
                         let choice = choice.clone();
-                        Button::new(("camera", i))
-                            .label(choice.name.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        Button::new(("camera", i), choice.name.clone()).on_click(cx.listener(
+                            move |this, _, _, cx| {
                                 this.track(choice.clone());
                                 cx.notify();
-                            }))
+                            },
+                        ))
                     }))
                     .children(
                         self.cameras
                             .is_empty()
-                            .then(|| Label::new("No camera found")),
+                            .then(|| Label::hint("No camera found")),
                     )
                     .child(
-                        Button::new("find-cameras")
-                            .label("Look for cameras")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        Button::new("find-cameras", "Look for cameras").on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.cameras = cameras();
                                 cx.notify();
-                            })),
+                            },
+                        )),
                     )
-                    .child(Input::new(&self.phone_ip))
-                    .child(h_flex().gap_2().children(
+                    .child(TextField::new(&self.phone_ip))
+                    .child(row().gap_2().children(
                         [PhoneApp::IFacialMocap, PhoneApp::VtubeStudio].map(|app| {
-                            Button::new(app.name())
-                                .label(app.name())
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            Button::new(app.name(), app.name()).on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.track_phone(app, cx);
                                     cx.notify();
-                                }))
+                                },
+                            ))
                         }),
                     ))
                     .children(self.tracking.is_some().then(|| {
-                        Button::new("stop-tracking")
-                            .label("Stop tracking")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        Button::new("stop-tracking", "Stop tracking").on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.tracking = None;
                                 cx.notify();
-                            }))
+                            },
+                        ))
                     }))
-                    .child(
-                        Switch::new("mirror")
-                            .label("Mirror")
-                            .checked(self.mirrored)
-                            .on_click(cx.listener(|this, mirrored: &bool, _, cx| {
-                                this.mirrored = *mirrored;
-                                if let Some(tracking) = &this.tracking {
-                                    tracking.set_mirrored(*mirrored);
-                                }
-                                cx.notify();
-                            })),
-                    )
+                    .child(Toggle::new("mirror", "Mirror").on(self.mirrored).on_change(
+                        cx.listener(|this, mirrored: &bool, _, cx| {
+                            this.mirrored = *mirrored;
+                            if let Some(tracking) = &this.tracking {
+                                tracking.set_mirrored(*mirrored);
+                            }
+                            cx.notify();
+                        }),
+                    ))
                     .child(Label::new(self.tracking_status()))
-                    .child(Label::new("OBS"))
+                    .child(Label::heading("OBS"))
                     .child(Label::new(SharedString::from(
                         self.show.obs_status().to_string(),
                     ))),
@@ -531,23 +516,13 @@ impl Render for StageWindow {
 
 fn main() {
     let model = std::env::args_os().nth(1).map(PathBuf::from);
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            let opened = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                window.set_window_title("Catchlight Stage");
-                cx.new(|cx| StageWindow::new(model, window, cx))
-            });
-            if let Err(error) = opened {
-                eprintln!("catchlight-stage: {error}");
-                cx.quit();
-            }
+    catchlight_ui::run(move |cx| {
+        let opened = catchlight_ui::open_window("Catchlight Stage", cx, |window, cx| {
+            StageWindow::new(model, window, cx)
         });
+        if let Err(error) = opened {
+            eprintln!("catchlight-stage: {error}");
+            cx.quit();
+        }
+    });
 }

@@ -14,8 +14,6 @@ pub use app::{open_window, run};
 pub use controls::{Button, Label, TextField, TextFieldState, Toggle, column, row};
 pub use theme::{TOKENS, Tokens};
 
-pub use gpui_kit;
-
 /// gpui: elements, contexts, entities, styling and events. gpui-kit's
 /// component, base and asset layers are not here:
 ///

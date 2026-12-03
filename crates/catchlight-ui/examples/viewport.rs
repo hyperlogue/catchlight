@@ -9,16 +9,16 @@
 
 use std::time::{Duration, Instant};
 
-use catchlight_ui::gpui_kit::component::button::Button;
-use catchlight_ui::gpui_kit::component::label::Label;
-use catchlight_ui::gpui_kit::component::popover::Popover;
-use catchlight_ui::gpui_kit::component::{ActiveTheme, h_flex, v_flex};
-use catchlight_ui::gpui_kit::{
-    self, AppContext, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+use catchlight_ui::viewport::{Viewport, ViewportError, ViewportTarget};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::{
+    AppContext, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString,
     Styled, Window, WindowOptions, div, point, px, rgb,
 };
-use catchlight_ui::viewport::{Viewport, ViewportError, ViewportTarget};
 
 /// How often the renderer draws, and how often it reports.
 const RATE: u32 = 60;
