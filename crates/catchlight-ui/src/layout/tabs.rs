@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Selectable as _};
+use gpui_kit::component::{Disableable as _, FocusableExt as _, Selectable as _};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     KeyContext, KeyDownEvent, ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString,
@@ -145,10 +145,11 @@ const TAB: &str = "catchlight-tab";
 
 /// A strip kept in view: its scroll position, turned to bring into view
 /// the tab that took the focus or the chosen tab when the choice changed,
-/// and the name its tabs give in their key contexts.
+/// the name its tabs give in their key contexts, and the tab focused.
 struct Kept {
     scroll: ScrollHandle,
     strip: SharedString,
+    focused: Option<SharedString>,
     /// Drawn after the tabs: when the strip's width changed, as a window or
     /// a panel resized, brings the focused or chosen tab back into view.
     probe: AnyElement,
@@ -206,6 +207,7 @@ fn keep_in_view(
     Kept {
         scroll: kept.scroll.clone(),
         strip,
+        focused,
         probe,
     }
 }
@@ -261,6 +263,7 @@ impl RenderOnce for TabStrip {
             .collect();
         let kept = keep_in_view(&self.id, &values, self.selected.as_ref(), window, cx);
         let (scroll, strip_name) = (kept.scroll, kept.strip);
+        let ringed = kept.focused.filter(|_| window.last_input_was_keyboard());
         // Narrower than its tabs, it scrolls sideways, its scrollbar hidden
         // as the web's.
         let mut strip = div()
@@ -290,6 +293,7 @@ impl RenderOnce for TabStrip {
                 )
                 .selected(active)
                 .disabled(tab.disabled)
+                .focus_ring(false)
                 .flex_none()
                 .h_full()
                 .gap(px(6.0))
@@ -321,7 +325,22 @@ impl RenderOnce for TabStrip {
                 let value = tab.value;
                 button = button.on_click(move |_, window, cx| handler(&value, window, cx));
             }
-            tab_slot(&strip_name, &value, SLOT_MARGIN, button)
+            let slot = tab_slot(&strip_name, &value, SLOT_MARGIN, button);
+            // The ring sits inside the slot: one outside the tab would be
+            // cut by the strip, which clips as it scrolls and is no taller
+            // than the tabs.
+            if ringed.as_ref() == Some(&value) {
+                slot.relative().child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(3.0))
+                        .border_2()
+                        .border_color(t.accent),
+                )
+            } else {
+                slot
+            }
         });
         strip.children(tabs).child(kept.probe)
     }
