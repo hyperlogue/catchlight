@@ -216,6 +216,9 @@ impl Replica {
     }
 
     pub(crate) fn set_selection(&mut self, node: Option<NodeId>) {
+        if self.selection != node {
+            self.panels.bindings.node_selected();
+        }
         self.selection = node;
         self.selection_moved();
         self.presence.selection_changed(self.clock.now());
@@ -227,6 +230,9 @@ impl Replica {
     }
 
     pub fn select_param(&mut self, param: Option<ParamId>) {
+        if self.selected_param != param {
+            self.panels.bindings.param_selected();
+        }
         self.selected_param = param;
         self.changes.bump();
     }
