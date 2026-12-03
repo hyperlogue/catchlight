@@ -4,9 +4,9 @@
 //! Files handed to it go where a drop of them would: a model opens,
 //! See-through layers open the import.
 //!
-//! From start-up it serves local agents through the HTTP door
-//! `catchlight-editor serve` opens, with no web page, recorded in the same
-//! connection file.
+//! From start-up it serves local agents through an HTTP door on loopback,
+//! recorded in the connection file `catchlight-editor-cli` and the Python
+//! client read.
 
 mod bench;
 mod check;
@@ -46,7 +46,7 @@ use catchlight_ui::gpui::{Pixels, Size, px, size};
 use crate::bench::{Bench, Unshown};
 use crate::shell::Shell;
 
-const NAME: &str = "catchlight-editor-native";
+const NAME: &str = "catchlight-editor";
 
 /// The smallest window the layout holds in. Narrower, the web turns to a
 /// drawer, which this Editor does not have; shorter, mesh mode's canvas
@@ -93,7 +93,7 @@ pub fn run(options: Options) -> ExitCode {
     }
 }
 
-/// Warnings to stderr; `RUST_LOG=catchlight_editor_native=debug` adds the
+/// Warnings to stderr; `RUST_LOG=catchlight_editor=debug` adds the
 /// render thread's timings.
 fn log() {
     use tracing_subscriber::Layer as _;

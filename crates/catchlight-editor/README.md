@@ -1,30 +1,24 @@
 # catchlight-editor
 
-The Catchlight editor as one program. It serves the web editor on
-`127.0.0.1`, opens it in your browser, and lets local tools and AI agents
-drive the same session from the command line while you watch.
+The Catchlight Editor: a desktop app for rigging and animating 2.5D
+characters. Local AI agents drive the open session with
+[`catchlight-editor-cli`](../catchlight-editor-cli/README.md) while you watch.
+
+Install it with the release script (macOS and Linux; on Windows run
+`irm https://github.com/hyperlogue/catchlight/releases/latest/download/install.ps1 | iex`),
+which installs `catchlight-editor-cli` beside it, or with npm:
 
 ```sh
-cargo install catchlight-editor
-catchlight-editor character.clm        # start the editor and open a model
-catchlight-editor rig layers.psd -o character.clm   # rig See-through layers
+curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh
+npm install -g @catchlight/editor @catchlight/editor-cli
 ```
-
-From another terminal, or from an agent:
 
 ```sh
-catchlight-editor session list
-catchlight-editor node tree
-catchlight-editor node set face --opacity 0.8
-catchlight-editor help                 # every command
+catchlight-editor character.clm   # open a model; with one running, open it there
 ```
 
-Running `catchlight-editor` again opens the editor that is already running.
-
-Server-side previews need a GPU adapter; on Linux without one, install Mesa's
-Vulkan drivers for its software renderer. The browser tab renders on its own.
-
-[Project and demos](https://github.com/hyperlogue/catchlight#readme)
+`catchlight-editor rig`, `config` and `gc` work without a window; see
+`catchlight-editor --help`.
 
 Licensed under MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT),
 [LICENSE-APACHE](LICENSE-APACHE), and [third-party notices](THIRD-PARTY-NOTICES.md).

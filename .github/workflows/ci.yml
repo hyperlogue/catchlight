@@ -63,7 +63,7 @@ jobs:
       # on lavapipe. `--check` keeps its record and state in a directory of
       # its own, so it never meets another editor.
       - name: native Editor start-up check
-        run: nix develop -c xvfb-run -a cargo run -p catchlight-editor-native -- --check tests/models/lan.clm
+        run: nix develop -c xvfb-run -a cargo run -p catchlight-editor -- --check tests/models/lan.clm
 
   wasm:
     name: wasm32 build
@@ -107,10 +107,6 @@ jobs:
       - run: nix develop -c bun run --filter catchlight-demo build
       - run: nix develop -c cargo build -p catchlight-editor-server -p catchlight-editor-cli
       - run: nix develop -c bash -c 'cd python && uv run pytest -q'
-      - run: nix develop -c cargo xtask bundle-ui
-      - run: nix develop -c cargo build -p catchlight-editor
-      - name: launcher E2E
-        run: nix develop -c bun run --filter catchlight-local-editor e2e
       - name: browser E2E (Lan, both backends and graphics tiers)
         run: nix develop -c bun run --filter catchlight-demo e2e
 
@@ -128,15 +124,15 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - uses: Swatinem/rust-cache@v2
       # The HTTP door, connection file and cli transport differ per OS.
-      - run: cargo +stable test --locked -p catchlight-editor-cli -p catchlight-editor
+      - run: cargo +stable test --locked -p catchlight-editor-cli
       # Previews need a GPU adapter, which these runners do not promise.
       - run: cargo +stable test --locked -p catchlight-editor-server --bin catchlight-editor-server --test http_ws -- --skip payload
       - run: cargo +stable test --locked -p catchlight-editor-server --lib connection
       # The native UI is run by hand on macOS, so it must link there; Windows only checks.
       - if: runner.os == 'macOS'
-        run: cargo +stable build --locked -p catchlight-ui -p catchlight-stage -p catchlight-editor-native --all-targets
+        run: cargo +stable build --locked -p catchlight-ui -p catchlight-stage -p catchlight-editor --all-targets
       - if: runner.os == 'Windows'
-        run: cargo +stable check --locked -p catchlight-ui -p catchlight-editor-native --all-targets
+        run: cargo +stable check --locked -p catchlight-ui -p catchlight-editor --all-targets
 
   packages:
     name: nix packages

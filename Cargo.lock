@@ -1936,12 +1936,21 @@ name = "catchlight-editor"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "catchlight-auto-rig",
- "catchlight-editor-cli",
+ "catchlight-core",
+ "catchlight-editor-frame",
  "catchlight-editor-protocol",
  "catchlight-editor-server",
+ "catchlight-editor-workbench",
+ "catchlight-ui",
+ "catchlight-wgpu",
+ "pollster 1.0.3",
+ "profiling",
  "rpassword",
- "serde_json",
+ "tracing",
+ "tracing-subscriber",
+ "wgpu",
 ]
 
 [[package]]
@@ -1949,7 +1958,9 @@ name = "catchlight-editor-cli"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "catchlight-editor-cli",
  "catchlight-editor-protocol",
+ "catchlight-editor-server",
  "clap",
  "getrandom 0.4.3",
  "serde",
@@ -1985,25 +1996,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
- "wgpu",
-]
-
-[[package]]
-name = "catchlight-editor-native"
-version = "0.5.0"
-dependencies = [
- "async-channel",
- "catchlight-core",
- "catchlight-editor-frame",
- "catchlight-editor-protocol",
- "catchlight-editor-server",
- "catchlight-editor-workbench",
- "catchlight-ui",
- "catchlight-wgpu",
- "pollster 1.0.3",
- "profiling",
- "tracing",
- "tracing-subscriber",
  "wgpu",
 ]
 

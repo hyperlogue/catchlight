@@ -101,6 +101,17 @@
               version = releaseVersion;
               cargoExtraArgs = "-p ${name}";
             });
+        # The native Editor builds apart: gpui's text and windowing stack
+        # links libraries no other binary needs. Linux only, since gpui
+        # compiles its Metal shaders with Xcode, which the Nix sandbox lacks.
+        editorArgs =
+          commonArgs
+          // {
+            pname = "catchlight-editor";
+            version = releaseVersion;
+            cargoExtraArgs = "-p catchlight-editor";
+            buildInputs = runtimeLibs ++ (with pkgs; [fontconfig freetype libxcb]);
+          };
         # The importer needs neither the editor's dependency build nor GPU libs.
         importerArgs = {
           inherit src;
@@ -117,6 +128,12 @@
             catchlight-importer = craneLib.buildPackage (importerArgs
               // {
                 cargoArtifacts = craneLib.buildDepsOnly importerArgs;
+              });
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            catchlight-editor = craneLib.buildPackage (editorArgs
+              // {
+                cargoArtifacts = craneLib.buildDepsOnly editorArgs;
               });
           };
 

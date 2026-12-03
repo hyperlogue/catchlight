@@ -55,7 +55,7 @@ pub fn deadline(model: &Path, scratch: Option<PathBuf>) {
     std::thread::spawn(move || {
         std::thread::sleep(DEADLINE);
         eprintln!(
-            "catchlight-editor-native: check failed on {model}: no frame of the model was \
+            "catchlight-editor: check failed on {model}: no frame of the model was \
              presented within {} s",
             DEADLINE.as_secs()
         );
@@ -109,11 +109,11 @@ impl Shell {
         let model = check.model.display();
         let code = match verdict {
             Ok(()) => {
-                println!("catchlight-editor-native: check passed: opened {model} and presented it");
+                println!("catchlight-editor: check passed: opened {model} and presented it");
                 0
             }
             Err(why) => {
-                eprintln!("catchlight-editor-native: check failed on {model}: {why}");
+                eprintln!("catchlight-editor: check failed on {model}: {why}");
                 1
             }
         };

@@ -9,7 +9,6 @@
 //! ```text
 //! cargo xtask gen-fixture <name>
 //! cargo xtask build-wasm [--debug]
-//! cargo xtask bundle-ui [--debug]
 //! cargo xtask generate [typescript|python]
 //! cargo xtask obs-plugin [--install]
 //! ```
@@ -17,7 +16,6 @@
 mod fixtures;
 mod generate;
 mod obs;
-mod ui;
 mod wasm;
 
 use anyhow::{Context, Result, bail};
@@ -28,7 +26,6 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("gen-fixture") => gen_fixture(&args[1..]),
         Some("build-wasm") => wasm::run(&args[1..]),
-        Some("bundle-ui") => ui::run(&args[1..]),
         Some("generate") => generate::run(&args[1..]),
         Some("obs-plugin") => obs::run(&args[1..]),
         _ => {
@@ -50,9 +47,6 @@ fn print_usage() {
     );
     eprintln!("  build-wasm [--debug]");
     eprintln!("      Build @catchlight/wasm into packages/wasm/ (generated, not committed).");
-    eprintln!("  bundle-ui [--debug]");
-    eprintln!("      Build the wasm, then apps/local-editor, into crates/catchlight-editor/ui/");
-    eprintln!("      (generated, not committed) for catchlight-editor to embed.");
     eprintln!("  generate [typescript|python]");
     eprintln!("      Write the editor protocol out in the languages that speak it:");
     eprintln!("      packages/editor-core/src/protocol.gen.ts and");

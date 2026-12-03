@@ -67,7 +67,24 @@ const NEVER_IN_THE_FRAME: [&str; 7] = [
 ];
 
 /// The native Editor's window is a program: nothing builds on it.
-const NATIVE_EDITOR: &str = "catchlight-editor-native";
+const NATIVE_EDITOR: &str = "catchlight-editor";
+
+const CLIENT: &str = "catchlight-editor-cli";
+
+/// The agents' client runs where no display or GPU may be, and ships on its
+/// own: it speaks the protocol and nothing more.
+const NEVER_IN_THE_CLIENT: [&str; 10] = [
+    "catchlight-editor",
+    "catchlight-editor-server",
+    "catchlight-editor-workbench",
+    "catchlight-editor-frame",
+    "catchlight-ui",
+    "catchlight-wgpu",
+    "gpui-kit",
+    "gpui-fast",
+    "gpui-pre",
+    "wgpu",
+];
 
 const ABOVE_THE_LINE: [&str; 4] = [
     "catchlight-editor-protocol",
@@ -79,6 +96,11 @@ const ABOVE_THE_LINE: [&str; 4] = [
 #[test]
 fn the_cli_never_depends_on_the_editor_server_its_protocol_or_a_client() {
     never_depends(CLI, &ABOVE_THE_LINE);
+}
+
+#[test]
+fn the_editor_client_never_depends_on_a_window_a_gpu_or_the_host() {
+    never_depends_in(&metadata(), CLIENT, &NEVER_IN_THE_CLIENT, Edges::Built);
 }
 
 #[test]
@@ -124,15 +146,24 @@ fn nothing_depends_on_the_native_editor() {
         "{NATIVE_EDITOR} is not in the workspace; fix this test"
     );
     for member in names.into_iter().filter(|name| *name != NATIVE_EDITOR) {
-        never_depends_in(&metadata, member, &[NATIVE_EDITOR]);
+        never_depends_in(&metadata, member, &[NATIVE_EDITOR], Edges::WithTests);
     }
 }
 
 fn never_depends(from: &str, forbidden: &[&str]) {
-    never_depends_in(&metadata(), from, forbidden);
+    never_depends_in(&metadata(), from, forbidden, Edges::WithTests);
 }
 
-fn never_depends_in(metadata: &serde_json::Value, from: &str, forbidden: &[&str]) {
+/// Whether the crate's own dev-dependencies count.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edges {
+    /// What its tests build too.
+    WithTests,
+    /// Only what its library and binaries build.
+    Built,
+}
+
+fn never_depends_in(metadata: &serde_json::Value, from: &str, forbidden: &[&str], edges: Edges) {
     let names: HashMap<&str, &str> = metadata["packages"]
         .as_array()
         .expect("cargo metadata lists packages")
@@ -159,7 +190,7 @@ fn never_depends_in(metadata: &serde_json::Value, from: &str, forbidden: &[&str]
         .collect();
 
     let root = id_of(from).unwrap_or_else(|| panic!("{from} is a workspace member"));
-    let reached = closure(&nodes, root);
+    let reached = closure(&nodes, root, edges);
 
     for name in forbidden {
         let id = id_of(name)
@@ -193,11 +224,13 @@ fn metadata() -> serde_json::Value {
 }
 
 /// Every package reachable from `root`, mapped to the package that reached it
-/// first. Dev-dependency edges are followed out of `root` only: a deeper
-/// crate's dev-dependencies are never built into it.
+/// first. Dev-dependency edges are followed out of `root` only, and only
+/// with [`Edges::WithTests`]: a deeper crate's dev-dependencies are never
+/// built into it.
 fn closure<'a>(
     nodes: &HashMap<&'a str, &'a serde_json::Value>,
     root: &'a str,
+    edges: Edges,
 ) -> HashMap<&'a str, Option<&'a str>> {
     let mut reached: HashMap<&str, Option<&str>> = HashMap::from([(root, None)]);
     let mut queue: VecDeque<&str> = VecDeque::from([root]);
@@ -209,7 +242,7 @@ fn closure<'a>(
             let dev_only = kinds.is_some_and(|kinds| {
                 !kinds.is_empty() && kinds.iter().all(|kind| kind["kind"] == "dev")
             });
-            if dev_only && id != root {
+            if dev_only && (id != root || edges == Edges::Built) {
                 continue;
             }
             if !reached.contains_key(pkg) {

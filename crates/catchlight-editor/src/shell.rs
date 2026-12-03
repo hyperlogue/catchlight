@@ -153,7 +153,7 @@ impl Shell {
                     Some(render)
                 }
                 Err(error) => {
-                    eprintln!("catchlight-editor-native: viewport unavailable: {error}");
+                    eprintln!("catchlight-editor: viewport unavailable: {error}");
                     None
                 }
             }
@@ -356,11 +356,11 @@ impl Shell {
                 present_mode,
                 adapter,
             } => eprintln!(
-                "catchlight-editor-native: viewport presenting {format:?} with {present_mode:?} on {adapter}"
+                "catchlight-editor: viewport presenting {format:?} with {present_mode:?} on {adapter}"
             ),
             Report::OnCpu(why) => {
                 let text = format!("Drawing on the CPU: {why}");
-                eprintln!("catchlight-editor-native: {text}");
+                eprintln!("catchlight-editor: {text}");
                 self.act(cx, |workbench| {
                     workbench.notify(NoticeLevel::Warning, None, text);
                 });
@@ -440,7 +440,7 @@ fn export_failed(workbench: &mut Workbench, session: SessionId, why: &str) {
 /// Prints why there is no viewport, for whoever started the Editor from a
 /// terminal, and keeps it for the window.
 fn unavailable(why: &str) -> SharedString {
-    eprintln!("catchlight-editor-native: viewport unavailable: {why}");
+    eprintln!("catchlight-editor: viewport unavailable: {why}");
     SharedString::from(why.to_owned())
 }
 
