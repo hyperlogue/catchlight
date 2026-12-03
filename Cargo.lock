@@ -1991,6 +1991,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "catchlight-editor-native"
+version = "0.5.0"
+dependencies = [
+ "async-channel",
+ "catchlight-core",
+ "catchlight-editor-frame",
+ "catchlight-editor-protocol",
+ "catchlight-editor-workbench",
+ "catchlight-ui",
+ "catchlight-wgpu",
+ "pollster 1.0.3",
+ "wgpu",
+]
+
+[[package]]
 name = "catchlight-editor-protocol"
 version = "0.5.0"
 dependencies = [

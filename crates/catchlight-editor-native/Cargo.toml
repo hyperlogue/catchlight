@@ -1,0 +1,25 @@
+[package]
+name = "catchlight-editor-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+description = "The native Editor's window: the workbench, its viewport and render thread, and the panels around them"
+
+[dependencies]
+catchlight-core.workspace = true
+catchlight-editor-frame = { path = "../catchlight-editor-frame" }
+catchlight-editor-protocol.workspace = true
+catchlight-editor-workbench = { path = "../catchlight-editor-workbench" }
+catchlight-ui = { path = "../catchlight-ui" }
+catchlight-wgpu.workspace = true
+async-channel = "2"
+pollster.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

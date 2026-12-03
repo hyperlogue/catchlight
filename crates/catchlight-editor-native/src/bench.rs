@@ -1,0 +1,109 @@
+//! [`Bench`]: the window's [`Workbench`] as a gpui entity, pumped on the UI
+//! thread whenever its waker or its timer says so, and after every action.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use catchlight_editor_workbench::{SystemClock, Workbench, native_host};
+use catchlight_ui::gpui::{App, AppContext as _, Context, Entity, Task};
+
+use crate::wake::WakeTimer;
+
+/// Views read the workbench through [`Bench::workbench`] while they render
+/// and change it through [`Bench::act`]. Observers of the entity are
+/// notified whenever [`Workbench::changes`] moved.
+pub struct Bench {
+    workbench: Workbench,
+    seen: u64,
+    timer: WakeTimer,
+    timer_task: Option<Task<()>>,
+    _waking: Task<()>,
+}
+
+impl std::fmt::Debug for Bench {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Bench")
+            .field("workbench", &self.workbench)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Bench {
+    /// A workbench over a host that reaches the files the person hands over.
+    pub fn open(cx: &mut App) -> std::io::Result<Entity<Self>> {
+        let (host, grants) = native_host(None)?;
+        // One wake waiting is enough: a pump drains everything that came.
+        let (wake, woken) = async_channel::bounded::<()>(1);
+        let workbench = Workbench::new(
+            host,
+            grants,
+            Arc::new(SystemClock),
+            Arc::new(move || {
+                wake.try_send(()).ok();
+            }),
+        );
+        Ok(cx.new(|cx| {
+            let waking = cx.spawn(async move |this, cx| {
+                while woken.recv().await.is_ok() {
+                    if this
+                        .update(cx, |this: &mut Self, cx| this.pump(cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            Self {
+                seen: workbench.changes(),
+                workbench,
+                timer: WakeTimer::default(),
+                timer_task: None,
+                _waking: waking,
+            }
+        }))
+    }
+
+    #[must_use]
+    pub const fn workbench(&self) -> &Workbench {
+        &self.workbench
+    }
+
+    /// Runs `action` on the workbench, then pumps, so whatever it started
+    /// shows at once.
+    pub fn act<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Workbench) -> R,
+    ) -> R {
+        let result = action(&mut self.workbench);
+        self.pump(cx);
+        result
+    }
+
+    pub fn pump(&mut self, cx: &mut Context<Self>) {
+        self.workbench.pump();
+        let changes = self.workbench.changes();
+        if changes != self.seen {
+            self.seen = changes;
+            cx.notify();
+        }
+        if let Some(at) = self.timer.offer(self.workbench.next_wake()) {
+            let wait = at.saturating_duration_since(Instant::now());
+            self.timer_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| {
+                    this.timer.fired();
+                    this.pump(cx);
+                })
+                .ok();
+            }));
+        }
+    }
+
+    /// The render thread drew a frame of a moving puppet: live values the
+    /// views show may have moved without the workbench hearing of it.
+    pub fn frame_drawn(&mut self, cx: &mut Context<Self>) {
+        self.pump(cx);
+        cx.notify();
+    }
+}
