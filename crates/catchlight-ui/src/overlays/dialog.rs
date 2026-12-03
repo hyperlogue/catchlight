@@ -118,9 +118,13 @@ impl Held {
 pub fn cover(window: &Window, priority: usize, content: impl IntoElement) -> impl IntoElement {
     let size = window.viewport_size();
     deferred(
-        anchored()
-            .position(point(px(0.0), px(0.0)))
-            .child(div().w(size.width).h(size.height).child(content)),
+        anchored().position(point(px(0.0), px(0.0))).child(
+            div()
+                .w(size.width)
+                .h(size.height)
+                .child(crate::viewport::covering())
+                .child(content),
+        ),
     )
     .with_priority(priority)
 }

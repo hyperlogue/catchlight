@@ -55,6 +55,7 @@ pub fn popup(target: Bounds<Pixels>, content: impl IntoElement) -> Deferred {
             .attach(target, Anchor::BottomLeft)
             .offset(point(px(0.0), px(5.0)))
             .snap_to_window_with_margin(px(8.0))
+            .child(crate::viewport::covering())
             .child(content),
     )
     .with_priority(POPUP_PRIORITY)

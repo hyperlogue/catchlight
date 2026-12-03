@@ -19,18 +19,25 @@
 //!   restacks the viewport above them.
 //! - On X11, rounded or translucent content over the viewport shows the
 //!   window's own content at its corners and shadows, not the viewport.
+//! - Draw whatever covers the viewport, other than the library's overlays,
+//!   as elements of the view that holds the viewport element, never as a
+//!   separate view: gpui draws a view that changes alone outside the
+//!   viewport element, below the viewport, and the viewport cannot tell
+//!   its renderer to present again.
 
 mod platform;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, DispatchEventResult, Div,
-    Element, GlobalElementId, InspectorElementId, InteractiveElement, Interactivity, LayoutId,
-    ParentElement, Pixels, StyleRefinement, Styled, Window, WindowCompositionSurface, div,
+    Element, GlobalElementId, InspectorElementId, InteractiveElement, Interactivity, IntoElement,
+    LayoutId, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, StyleRefinement, Styled, Window,
+    WindowCompositionSurface, canvas, div,
 };
 
 /// How long a closed viewport waits for its renderer to drop every
@@ -131,6 +138,12 @@ impl Viewport {
                 }))
             })
             .ok();
+        VIEWPORTS.with_borrow_mut(|windows| {
+            windows
+                .entry(placed.window)
+                .or_default()
+                .push(Arc::downgrade(&placed.shared));
+        });
         Ok(Self {
             attached: Rc::new(Attached {
                 placed,
@@ -221,6 +234,66 @@ impl Drop for Placed {
                 .ok();
             })
             .detach();
+    }
+}
+
+thread_local! {
+    /// The viewports in each window, for what covers them from elsewhere.
+    static VIEWPORTS: RefCell<HashMap<AnyWindowHandle, Vec<Weak<Shared>>>> =
+        RefCell::default();
+}
+
+/// Marks the viewports in `window` stale once the frame gpui is drawing is
+/// presented: gpui runs foreground tasks only between frames.
+fn after_frame(window: AnyWindowHandle, cx: &App) {
+    cx.spawn(async move |_| covered(window)).detach();
+}
+
+fn covered(window: AnyWindowHandle) {
+    VIEWPORTS.with_borrow_mut(|windows| {
+        let Some(viewports) = windows.get_mut(&window) else {
+            return;
+        };
+        viewports.retain(|shared| {
+            shared
+                .upgrade()
+                .map(|shared| shared.stale(|state| state.covers += 1))
+                .is_some()
+        });
+        if viewports.is_empty() {
+            windows.remove(&window);
+        }
+    });
+}
+
+/// An empty element for an overlay that may cover a viewport from another
+/// view: while it is drawn and once it is gone, the window's viewports are
+/// told to present again.
+pub(crate) fn covering() -> impl IntoElement {
+    canvas(
+        |_, window, cx| {
+            let handle = window.window_handle();
+            window.use_keyed_state("covering", cx, |_, cx| Covering {
+                window: handle,
+                cx: cx.to_async(),
+            });
+            after_frame(handle, cx);
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+}
+
+/// Kept as an element's state while the overlay holding it is drawn.
+struct Covering {
+    window: AnyWindowHandle,
+    cx: AsyncApp,
+}
+
+impl Drop for Covering {
+    fn drop(&mut self) {
+        let window = self.window;
+        self.cx.spawn(async move |_| covered(window)).detach();
     }
 }
 
@@ -338,6 +411,17 @@ impl Element for ViewportElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // A drag's preview moves over the viewport with no view drawn
+        // again. gpui keeps the listeners of a view it does not draw again.
+        let dragged = window.window_handle();
+        window.on_mouse_event(move |_: &MouseMoveEvent, _, window, cx| {
+            if cx.has_active_drag() {
+                window.on_next_frame(move |_, cx| after_frame(dragged, cx));
+            }
+        });
+        window.on_mouse_event(move |_: &MouseUpEvent, _, window, _| {
+            window.on_next_frame(move |_, cx| after_frame(dragged, cx));
+        });
         above(&self.attached, window, |window| {
             self.div.paint(
                 id,

@@ -34,6 +34,7 @@ impl Render for TooltipView {
             .text_size(t.font_size_small)
             .line_height(relative(1.45))
             .text_color(t.text)
+            .child(crate::viewport::covering())
             .child(self.0.clone())
     }
 }

@@ -1,7 +1,8 @@
 //! A viewport between side panels, filled by a thread that renders plain
 //! animated wgpu content, with a handle drawn above it that follows a drag
 //! and the library's overlays opening over it: a menu, a popover, a dialog,
-//! a toast and a tooltip. Scrolling over the viewport resizes the handle.
+//! a toast, a tooltip and a drag preview. Scrolling over the viewport
+//! resizes the handle.
 //! Every few seconds the renderer logs its present intervals.
 //!
 //! The renderer can also hold its picture still and present only when the
@@ -19,9 +20,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use catchlight_ui::gpui::{
-    Context, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
-    ScrollEvent, SharedString, Styled as _, Window, div, point, px, rgb,
+    AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+    Render, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    point, px, rgb,
 };
 use catchlight_ui::viewport::{Viewport, ViewportError, ViewportTarget};
 use catchlight_ui::{
@@ -228,6 +230,17 @@ impl Render for Example {
                         cx.notify();
                     },
                 )),
+            )
+            .child(
+                div()
+                    .id("drag-chip")
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(TOKENS.border)
+                    .child(Label::new("Drag me over the viewport"))
+                    .on_drag(Chip, |chip, _, _, cx| cx.new(|_| chip.clone())),
             )
             .child(
                 Button::new("show-toast", "Show an error").on_click(cx.listener(
@@ -578,4 +591,21 @@ fn main() {
             cx.quit();
         }
     });
+}
+
+/// What the chip in the left panel drags, and gpui's preview of it.
+#[derive(Clone)]
+struct Chip;
+
+impl Render for Chip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(6.0))
+            .bg(TOKENS.surface_raised)
+            .border_1()
+            .border_color(TOKENS.border_strong)
+            .child(Label::new("A drag preview"))
+    }
 }
