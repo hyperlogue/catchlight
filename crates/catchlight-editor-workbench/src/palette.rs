@@ -23,6 +23,9 @@ pub enum PaletteRun {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaletteEntry {
+    /// Names the row across queries and revisions, so a highlight can stay
+    /// on it as the list changes.
+    pub id: String,
     pub label: String,
     pub detail: String,
     pub icon: &'static str,
@@ -30,13 +33,6 @@ pub struct PaletteEntry {
     /// A disabled command is never among the results.
     pub enabled: bool,
     pub run: PaletteRun,
-}
-
-/// The keys under the results and what they do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PaletteHint {
-    pub keys: &'static [&'static str],
-    pub text: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,23 +46,7 @@ pub struct Palette {
     pub results: Vec<PaletteEntry>,
     /// The empty state's title and text, when nothing matches.
     pub empty: Option<(&'static str, &'static str)>,
-    pub hints: [PaletteHint; 3],
 }
-
-const HINTS: [PaletteHint; 3] = [
-    PaletteHint {
-        keys: &["↑", "↓"],
-        text: "navigate",
-    },
-    PaletteHint {
-        keys: &["↵"],
-        text: "choose",
-    },
-    PaletteHint {
-        keys: &["esc"],
-        text: "close",
-    },
-];
 
 fn command(
     action: WindowAction,
@@ -76,6 +56,7 @@ fn command(
     enabled: bool,
 ) -> PaletteEntry {
     PaletteEntry {
+        id: format!("action {action:?}"),
         label: label.to_owned(),
         detail: detail.to_owned(),
         icon,
@@ -87,6 +68,7 @@ fn command(
 
 fn nodes(node: &TreeNode, into: &mut Vec<PaletteEntry>) {
     into.push(PaletteEntry {
+        id: format!("node {}", node.id),
         label: node.name.clone(),
         detail: kind_label(node.kind).to_owned(),
         icon: kind_icon(node.kind),
@@ -315,7 +297,6 @@ impl Workbench {
                 "Try a node name or an action like “fit” or “save”.",
             )),
             results,
-            hints: HINTS,
         })
     }
 

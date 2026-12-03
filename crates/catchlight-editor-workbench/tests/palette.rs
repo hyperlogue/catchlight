@@ -86,6 +86,12 @@ fn the_palette_lists_enabled_commands_then_nodes_and_filters_as_typed() {
         .next()
         .unwrap();
     assert!(matches!(brow.run, PaletteRun::Select(_)));
+    let again = wb.palette("").unwrap().results;
+    assert_eq!(
+        again.iter().filter(|entry| entry.id == brow.id).count(),
+        1,
+        "the row keeps its id across queries"
+    );
     wb.run_palette(&brow.run).unwrap();
     assert!(!wb.palette_open());
     assert!(wb.replica(session).unwrap().selection().is_some());

@@ -10,14 +10,6 @@ use crate::controls;
 use crate::menus;
 use crate::shell::Shell;
 
-/// A row's id, which keeps the highlight on it as the list changes.
-fn id(run: &PaletteRun) -> SharedString {
-    match run {
-        PaletteRun::Action(action) => format!("action {action:?}").into(),
-        PaletteRun::Select(node) => format!("node {node:?}").into(),
-    }
-}
-
 /// Commands this window has no view for yet are listed, dimmed.
 const fn offered(run: &PaletteRun) -> bool {
     match run {
@@ -27,7 +19,7 @@ const fn offered(run: &PaletteRun) -> bool {
 }
 
 fn command(entry: &PaletteEntry) -> PaletteCommand {
-    let mut command = PaletteCommand::new(id(&entry.run), entry.label.clone())
+    let mut command = PaletteCommand::new(entry.id.clone(), entry.label.clone())
         .detail(entry.detail.clone())
         .disabled(!entry.enabled || !offered(&entry.run));
     if let Some(icon) = controls::icon(entry.icon) {
@@ -65,7 +57,7 @@ impl Shell {
                         palette
                             .results
                             .into_iter()
-                            .find(|entry| &id(&entry.run) == chosen)
+                            .find(|entry| entry.id == chosen.as_ref())
                     })
                     .map(|entry| entry.run);
                 let Some(run) = run else {
