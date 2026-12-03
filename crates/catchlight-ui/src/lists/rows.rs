@@ -257,7 +257,7 @@ impl RenderOnce for Disclosure {
             .text_size(px(12.0))
             .text_color(t.text_secondary)
             .track_focus(&focus)
-            .focus_visible(|style| style.shadow(crate::inputs::ring(TOKENS.accent)))
+            .focus_visible(crate::inputs::surface_ring)
             .child(chevron)
             .child(
                 div()

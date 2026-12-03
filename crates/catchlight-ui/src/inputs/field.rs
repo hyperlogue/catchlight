@@ -8,8 +8,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, BoxShadow, Context, Div, ElementId, Entity, FocusHandle,
     Focusable as _, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Pixels, RenderOnce, Rgba, SharedString, Styled as _, Subscription, Window, div, point, px,
-    relative,
+    Pixels, RenderOnce, Rgba, SharedString, StyleRefinement, Styled as _, Subscription, Window,
+    div, point, px, relative,
 };
 
 use super::draft::{Commit, commit_text};
@@ -218,6 +218,12 @@ pub fn ring(color: Rgba) -> Vec<BoxShadow> {
         spread_radius: px(2.0),
         inset: false,
     }]
+}
+
+/// The keyboard focus ring on an element with no background of its own:
+/// a ring's shadow fills what it surrounds, so it goes over the surface.
+pub fn surface_ring(style: StyleRefinement) -> StyleRefinement {
+    style.bg(TOKENS.surface).shadow(ring(TOKENS.accent))
 }
 
 /// The text input inside a frame, with the frame's look left to it.

@@ -11,7 +11,7 @@ mod text_area;
 mod typing;
 
 pub use choice::{Checkbox, Toggle, ToggleChip};
-pub use field::{SearchField, TextField, TextFieldState, ring};
+pub use field::{SearchField, TextField, TextFieldState, ring, surface_ring};
 pub use labelled::Field;
 pub use number::{NumberField, number_group};
 pub use select::Select;

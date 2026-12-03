@@ -177,13 +177,7 @@ pub fn trigger(id: ElementId, open: bool) -> Stateful<Div> {
         .text_size(px(12.0))
         .text_color(t.text_secondary)
         .hover(|style| style.bg(TOKENS.surface))
-        // The ring's shadow fills what it surrounds, so it needs the surface
-        // under it.
-        .focus_visible(|style| {
-            style
-                .bg(TOKENS.surface)
-                .shadow(crate::inputs::ring(TOKENS.accent))
-        });
+        .focus_visible(crate::inputs::surface_ring);
     if open { trigger.bg(t.surface) } else { trigger }
 }
 

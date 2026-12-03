@@ -11,7 +11,6 @@ use gpui_kit::{
 
 use super::{Button, Icon};
 use crate::common::{ClickHandler, into_element, mix, tab_stop};
-use crate::inputs::ring;
 use crate::layout::{column, row};
 use crate::theme::TOKENS;
 
@@ -232,7 +231,7 @@ impl RenderOnce for WarningList {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.warn)
             .track_focus(&focus)
-            .focus_visible(|style| style.shadow(ring(TOKENS.accent)))
+            .focus_visible(crate::inputs::surface_ring)
             .on_click(move |event, _, cx| {
                 // Enter and Space act as they go down; gpui's click as
                 // they come up would act a second time.

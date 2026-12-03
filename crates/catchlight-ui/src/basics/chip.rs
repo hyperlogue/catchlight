@@ -168,10 +168,18 @@ impl RenderOnce for Chip {
         }
         if let Some(handler) = self.on_click {
             let focus = tab_stop(&self.id, true, window, cx);
+            // An unchosen outlined chip has no fill for the ring to sit on.
+            let transparent = self.outlined && !self.selected;
             chip = chip
                 .cursor_pointer()
                 .track_focus(&focus)
-                .focus_visible(|style| style.shadow(ring(TOKENS.accent)))
+                .focus_visible(move |style| {
+                    if transparent {
+                        crate::inputs::surface_ring(style)
+                    } else {
+                        style.shadow(ring(TOKENS.accent))
+                    }
+                })
                 .on_key_down(on_press(handler.clone()))
                 .on_click(pointer_only(handler));
             if !self.selected {

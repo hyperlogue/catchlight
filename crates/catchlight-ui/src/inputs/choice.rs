@@ -10,7 +10,6 @@ use gpui_kit::{
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use super::field::ring;
 use crate::basics::Icon;
 use crate::common::{DISABLED_OPACITY, ValueHandler, alpha, into_element, tab_stop};
 use crate::layout::row;
@@ -165,7 +164,8 @@ impl RenderOnce for Checkbox {
             .id(self.id)
             .gap(px(8.0))
             .track_focus(&focus)
-            .focus_visible(|style| style.shadow(ring(TOKENS.accent)))
+            .rounded(px(3.0))
+            .focus_visible(super::surface_ring)
             .child(mark);
         if let Some(label) = self.label {
             checkbox = checkbox.child(
