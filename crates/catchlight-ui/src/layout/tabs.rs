@@ -197,6 +197,7 @@ pub struct DocumentTab {
     value: SharedString,
     title: SharedString,
     dirty: bool,
+    close_label: Option<SharedString>,
 }
 
 impl DocumentTab {
@@ -205,7 +206,15 @@ impl DocumentTab {
             value: value.into(),
             title: title.into(),
             dirty: false,
+            close_label: None,
         }
+    }
+
+    /// Names the close button for its tooltip and assistive technology;
+    /// "Close" and the title without it.
+    pub fn close_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.close_label = Some(label.into());
+        self
     }
 
     /// Marks unsaved changes with a dot after the title.
@@ -317,7 +326,9 @@ impl RenderOnce for DocumentTabs {
             let mut button = IconButton::new(
                 ElementId::Name(format!("close-{}", tab.value).into()),
                 Icon::Close,
-                format!("Close {}", tab.title),
+                tab.close_label
+                    .clone()
+                    .unwrap_or_else(|| format!("Close {}", tab.title).into()),
             )
             .compact(true);
             if let Some(handler) = self.on_close.clone() {

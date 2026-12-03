@@ -51,7 +51,11 @@ impl Gallery {
             s.documents
                 .iter()
                 .fold(DocumentTabs::new("documents"), |tabs, (name, dirty)| {
-                    tabs.tab(DocumentTab::new(name.clone(), name.clone()).dirty(*dirty))
+                    tabs.tab(
+                        DocumentTab::new(name.clone(), name.clone())
+                            .dirty(*dirty)
+                            .close_label(format!("Close {}", name.trim_end_matches(".clm"))),
+                    )
                 });
         let documents = documents
             .current(s.current.clone())
