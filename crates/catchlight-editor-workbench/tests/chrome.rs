@@ -20,7 +20,7 @@ use catchlight_editor_workbench::chrome::{
 use catchlight_editor_workbench::workspace::{LeftTab, SidePanel};
 use catchlight_editor_workbench::{Answer, JobKind, Mode, PromptKind, Tool, Workbench};
 
-use common::{Bench, add_group, body, gated, root};
+use common::{Bench, add_group, body, gated, granted, root};
 
 fn node(wb: &mut Workbench, command: Command) -> NodeId {
     match wb.send(command).unwrap().body {
@@ -506,4 +506,29 @@ fn a_file_dialog_that_cannot_open_is_one_notice() {
         catchlight_editor_workbench::NoticeLevel::Error
     );
     assert_eq!(notice.text, "The file dialog could not open: no portal");
+}
+
+#[test]
+fn the_model_dialogs_carry_their_wording_and_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, storage) = granted(dir.path());
+    let mut bench = Bench::over(host, storage);
+    let wb = &mut bench.workbench;
+    let open = wb.model_open();
+    assert_eq!((open.dialog, open.extensions), ("Open model", &["clm"][..]));
+
+    let session = wb.new_session().unwrap();
+    let save = wb.model_save(session).unwrap();
+    assert_eq!(save.directory, std::path::Path::new("."));
+    assert_eq!(save.file_name, format!("{}.clm", wb.tabs()[0].title));
+    assert_eq!(save.extensions, &["clm"]);
+
+    let file = dir.path().join("Lan.clm");
+    wb.save_as(session, &file).unwrap();
+    bench.settle();
+    let save = bench.workbench.model_save(session).unwrap();
+    assert_eq!(
+        (save.directory.as_path(), save.file_name.as_str()),
+        (dir.path(), "Lan.clm")
+    );
 }

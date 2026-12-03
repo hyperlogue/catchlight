@@ -326,6 +326,24 @@ pub struct ArtworkImport {
     pub extensions: &'static [&'static str],
 }
 
+/// The system dialog that picks a model to open (`file-open.tsx`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelOpen {
+    /// The dialog's title.
+    pub dialog: &'static str,
+    pub extensions: &'static [&'static str],
+}
+
+/// The system dialog that asks where to save a model: beside its file, or
+/// in the current directory for one never saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSave {
+    pub directory: std::path::PathBuf,
+    /// The name it suggests.
+    pub file_name: String,
+    pub extensions: &'static [&'static str],
+}
+
 /// The File and Edit menus, each a list of groups with a rule between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Menus {
@@ -627,6 +645,36 @@ impl Workbench {
             save_state: self.save_state(active),
             save: Control::new(WindowAction::Save, "Save model", "save").enabled(self.live(active)),
         }
+    }
+
+    #[must_use]
+    pub const fn model_open(&self) -> ModelOpen {
+        ModelOpen {
+            dialog: "Open model",
+            extensions: &["clm"],
+        }
+    }
+
+    /// Where Save as and the save-a-copy prompt start; `None` for a session
+    /// with no tab.
+    #[must_use]
+    pub fn model_save(&self, session: SessionId) -> Option<ModelSave> {
+        let tab = self.tab(session).ok()?;
+        let file = tab.file.as_deref().map(std::path::Path::new);
+        Some(ModelSave {
+            directory: file
+                .and_then(std::path::Path::parent)
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map_or_else(
+                    || std::path::PathBuf::from("."),
+                    std::path::Path::to_path_buf,
+                ),
+            file_name: file.and_then(std::path::Path::file_name).map_or_else(
+                || file_name(None, &tab.title),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+            extensions: &["clm"],
+        })
     }
 
     /// The artwork import buttons for the active session, shown with no

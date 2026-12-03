@@ -4,7 +4,7 @@
 //! with its render thread.
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use catchlight_editor_protocol::SessionId;
@@ -575,11 +575,12 @@ impl Shell {
 /// What the menus' actions need of this window.
 impl Shell {
     pub(crate) fn open_model(&mut self, cx: &mut Context<Self>) {
+        let dialog = self.bench.read(cx).workbench().model_open().dialog;
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open model".into()),
+            prompt: Some(dialog.into()),
         });
         cx.spawn(async move |this, cx| {
             let chosen = match chosen.await {
@@ -643,9 +644,9 @@ impl Shell {
         });
     }
 
-    /// Opens the system's save dialog beside the tab's file, or in the
-    /// current directory, suggesting `name`, or else the file's name or the
-    /// tab's title, and hands `then` the path chosen, or `None`.
+    /// Opens the system's save dialog where the workbench says, suggesting
+    /// `name` or else the workbench's name, and hands `then` the path
+    /// chosen, or `None`.
     pub(crate) fn choose_save_path(
         &self,
         session: SessionId,
@@ -653,19 +654,9 @@ impl Shell {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Option<PathBuf>, &mut Context<Self>) + 'static,
     ) {
-        let (directory, name) = {
-            let workbench = self.bench.read(cx).workbench();
-            let tab = workbench.tabs().iter().find(|tab| tab.session == session);
-            let file = tab.and_then(|tab| tab.file.as_deref()).map(Path::new);
-            let directory = file
-                .and_then(Path::parent)
-                .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-            let name = name.or_else(|| {
-                file.and_then(Path::file_name)
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .or_else(|| tab.map(|tab| tab.title.clone()))
-            });
-            (directory, name)
+        let (directory, name) = match self.bench.read(cx).workbench().model_save(session) {
+            Some(save) => (save.directory, name.or(Some(save.file_name))),
+            None => (PathBuf::from("."), name),
         };
         let chosen = cx.prompt_for_new_path(&directory, name.as_deref());
         cx.spawn(async move |this, cx| {
