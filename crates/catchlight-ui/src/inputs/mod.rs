@@ -3,6 +3,7 @@
 mod choice;
 mod draft;
 mod field;
+mod labelled;
 mod number;
 mod select;
 mod slider;
@@ -11,6 +12,7 @@ mod typing;
 
 pub use choice::{Checkbox, Toggle, ToggleChip};
 pub use field::{SearchField, TextField, TextFieldState, ring};
+pub use labelled::Field;
 pub use number::{NumberField, number_group};
 pub use select::Select;
 pub use slider::Slider;

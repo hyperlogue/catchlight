@@ -5,7 +5,10 @@ use catchlight_ui::gpui::{
     AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
     px,
 };
-use catchlight_ui::{Label, Select, TextArea, TextAreaState, column, row};
+use catchlight_ui::{
+    Field, Label, NumberField, Select, TextArea, TextAreaState, TextField, TextFieldState, column,
+    row,
+};
 
 use crate::{Gallery, section_panel};
 
@@ -14,6 +17,9 @@ pub struct Forms {
     shape: Option<SharedString>,
     /// Plain, monospace, read-only and disabled.
     areas: [TextAreaState; 4],
+    key: TextFieldState,
+    weld: Option<SharedString>,
+    scale: f64,
 }
 
 const JSON: &str = "{\n  \"blink\": 0.4,\n  \"smile\": [0, 1]\n}";
@@ -27,6 +33,9 @@ impl Forms {
         };
         Self {
             shape: Some("eye".into()),
+            key: TextFieldState::new("catchlight.example", window, cx),
+            weld: None,
+            scale: 1.0,
             areas: [
                 area("", window, cx),
                 area(JSON, window, cx),
@@ -64,6 +73,41 @@ impl Gallery {
             .child(TextArea::new(read).mono(true).rows(4, 4).read_only(true))
             .child(Label::hint("Disabled"))
             .child(TextArea::new(held).mono(true).rows(4, 4).disabled(true));
+        let rows = column()
+            .w(px(300.0))
+            .child(Field::new(
+                "First part",
+                Select::new("field-first")
+                    .option("arm", "Arm")
+                    .option("hand", "Hand")
+                    .placeholder("Pick a part")
+                    .selected(s.weld.clone())
+                    .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                        this.forms.weld = Some(value.clone());
+                        this.heard(format!("first part {value}"), cx);
+                    })),
+            ))
+            .child(
+                Field::new(
+                    "Scale",
+                    NumberField::new("field-scale", "Scale", s.scale)
+                        .unit("×")
+                        .on_commit(cx.listener(|this, value: &f64, _, cx| {
+                            this.forms.scale = *value;
+                            this.heard(format!("scale {value}"), cx);
+                        })),
+                )
+                .hint("1 keeps the drawing's size"),
+            )
+            .child(Field::new(
+                "A label long enough to wrap",
+                Label::new("value"),
+            ))
+            .child(
+                div()
+                    .mt(px(12.0))
+                    .child(Field::new("Key", TextField::new(&s.key)).stacked(true)),
+            );
         column()
             .gap(px(16.0))
             .child(
@@ -72,7 +116,8 @@ impl Gallery {
                     .items_start()
                     .gap(px(16.0))
                     .child(section_panel("Disabled options", options))
-                    .child(section_panel("Text areas", areas)),
+                    .child(section_panel("Text areas", areas))
+                    .child(section_panel("Field rows", rows)),
             )
             .into_any_element()
     }

@@ -23,7 +23,7 @@ pub use basics::{
 };
 pub use common::{alpha, mix};
 pub use inputs::{
-    Checkbox, NumberField, SearchField, Select, Slider, TextArea, TextAreaState, TextField,
+    Checkbox, Field, NumberField, SearchField, Select, Slider, TextArea, TextAreaState, TextField,
     TextFieldState, Toggle, ToggleChip, is_typing, number_group,
 };
 pub use layout::{
