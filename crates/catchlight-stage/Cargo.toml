@@ -17,13 +17,12 @@ catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
 catchlight-frame-share = { path = "../catchlight-frame-share", features = ["send"] }
 catchlight-tracking = { path = "../catchlight-tracking" }
+catchlight-ui = { path = "../catchlight-ui" }
 catchlight-wgpu.workspace = true
 glam.workspace = true
 pollster.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true
-# Pinned exactly: each release is built against one weekly snapshot of gpui.
-gpui-kit = "=0.11.0"
 # What gpui takes a frame to display as.
 image.workspace = true
 smallvec.workspace = true

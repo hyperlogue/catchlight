@@ -28,6 +28,9 @@ impl std::fmt::Display for ObsStatus {
 /// the GPU allows.
 #[derive(Debug)]
 pub struct Gpu {
+    /// Kept to make surfaces the adapter can present to.
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub sharing: Result<Sharing, Unavailable>,
@@ -35,7 +38,7 @@ pub struct Gpu {
 
 impl Gpu {
     pub async fn open() -> Result<Self, String> {
-        let (_instance, adapter) = GpuContext::headless_adapter()
+        let (instance, adapter) = GpuContext::headless_adapter()
             .await
             .map_err(|error| error.to_string())?;
         let desc = GpuContext::device_descriptor(&adapter);
@@ -43,6 +46,8 @@ impl Gpu {
             .await
             .map_err(|error| error.to_string())?;
         Ok(Self {
+            instance,
+            adapter,
             device: opened.device,
             queue: opened.queue,
             sharing: opened.sharing,

@@ -7,6 +7,8 @@ use catchlight_stage::phone::{Phone, PhoneApp};
 use catchlight_stage::shot::{RESOLUTIONS, Resolution, Shot, Subject, Subjects};
 use catchlight_stage::show::{PreviewFrame, Report, Show};
 use catchlight_stage::tracking::{Status, Tracking};
+use catchlight_ui::gpui_kit;
+use catchlight_ui::viewport::Viewport;
 use glam::Vec2;
 use gpui_kit::base::Selectable;
 use gpui_kit::component::button::Button;
@@ -17,7 +19,7 @@ use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point,
-    Render, RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    Render, RenderImage, Rgba, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, Task, Window, WindowOptions, div, img, px,
 };
 use image::{Frame, RgbaImage};
@@ -30,9 +32,16 @@ const SIDEBAR: f32 = 280.0;
 const SCROLL_ZOOM: f32 = 0.005;
 /// How much closer a zoom button brings the camera.
 const ZOOM_STEP: f32 = 1.25;
+/// Set to `images` to preview through images even where a viewport works.
+const PREVIEW_VAR: &str = "CATCHLIGHT_STAGE_PREVIEW";
 
 struct StageWindow {
     show: Show,
+    /// Where the show presents its frames; without one it sends them as
+    /// images.
+    viewport: Option<Viewport>,
+    /// What the viewport shows around the frame, as last sent to the show.
+    background: Option<[f32; 3]>,
     model: Option<PathBuf>,
     problem: Option<SharedString>,
     /// The newest preview frame, then the two the window last painted: gpui
@@ -67,7 +76,18 @@ struct StageWindow {
 impl StageWindow {
     fn new(model: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let output = RESOLUTIONS[0];
-        let show = Show::start(output.width, output.height);
+        let viewport = if std::env::var_os(PREVIEW_VAR).is_some_and(|value| value == "images") {
+            None
+        } else {
+            Viewport::new(window, cx)
+                .inspect_err(|error| eprintln!("catchlight-stage: previewing as images: {error}"))
+                .ok()
+        };
+        let show = Show::start(
+            output.width,
+            output.height,
+            viewport.as_ref().map(Viewport::target),
+        );
         if let Some(path) = model {
             show.open(path);
         }
@@ -92,6 +112,8 @@ impl StageWindow {
         });
         Self {
             show,
+            viewport,
+            background: None,
             model: None,
             problem: None,
             latest: None,
@@ -124,6 +146,10 @@ impl StageWindow {
                 self.problem = None;
             }
             Report::Failed(problem) => self.problem = Some(problem.into()),
+            Report::NoViewport(why) => {
+                eprintln!("catchlight-stage: previewing as images: {why}");
+                self.viewport = None;
+            }
             // Read from the show when drawn.
             Report::Obs => {}
             Report::Frame(PreviewFrame {
@@ -251,6 +277,45 @@ impl StageWindow {
     }
 }
 
+impl StageWindow {
+    /// `area` set up to hold the preview: it fills the room beside the
+    /// sidebar, and dragging moves the camera and scrolling zooms it.
+    fn preview_area<E>(area: E, cx: &mut Context<Self>) -> E
+    where
+        E: InteractiveElement + Styled,
+    {
+        area.flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    this.dragged_from = Some(event.position);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.drag(event.position);
+                    cx.notify();
+                } else {
+                    this.dragged_from = None;
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.dragged_from = None;
+                }),
+            )
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                let scrolled = f32::from(event.delta.pixel_delta(px(16.0)).y);
+                this.set_shot(this.shot.zoomed((scrolled * SCROLL_ZOOM).exp()));
+                cx.notify();
+            }))
+    }
+}
+
 impl Render for StageWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = window.scale_factor();
@@ -277,17 +342,33 @@ impl Render for StageWindow {
             self.previous = self.shown.replace(Arc::clone(latest));
         }
 
-        let preview = match &self.shown {
-            Some(frame) => img(Arc::clone(frame))
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            None => div()
+        let background = Rgba::from(cx.theme().background);
+        let background = [background.r, background.g, background.b];
+        if self.background != Some(background) {
+            self.background = Some(background);
+            self.show.set_preview_background(background);
+        }
+        let waiting = || {
+            div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(Label::new("Open a model to perform it"))
+        };
+        let preview = match (&self.viewport, &self.shown) {
+            (Some(viewport), _) => Self::preview_area(viewport.element(), cx)
+                .children(self.model.is_none().then(waiting))
+                .into_any_element(),
+            (None, Some(frame)) => Self::preview_area(div(), cx)
+                .child(
+                    img(Arc::clone(frame))
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .into_any_element(),
+            (None, None) => Self::preview_area(div(), cx)
+                .child(waiting())
                 .into_any_element(),
         };
         let model = self
@@ -302,39 +383,7 @@ impl Render for StageWindow {
         h_flex()
             .size_full()
             .bg(cx.theme().background)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_hidden()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, _| {
-                            this.dragged_from = Some(event.position);
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                        if event.pressed_button == Some(MouseButton::Left) {
-                            this.drag(event.position);
-                            cx.notify();
-                        } else {
-                            this.dragged_from = None;
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseUpEvent, _, _| {
-                            this.dragged_from = None;
-                        }),
-                    )
-                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                        let scrolled = f32::from(event.delta.pixel_delta(px(16.0)).y);
-                        this.set_shot(this.shot.zoomed((scrolled * SCROLL_ZOOM).exp()));
-                        cx.notify();
-                    }))
-                    .child(preview),
-            )
+            .child(preview)
             .child(
                 v_flex()
                     .id("sidebar")

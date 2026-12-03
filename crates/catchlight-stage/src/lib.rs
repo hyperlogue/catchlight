@@ -5,6 +5,7 @@ pub mod camera;
 pub mod obs;
 pub mod performance;
 pub mod phone;
+pub mod present;
 pub mod preview;
 pub mod shot;
 pub mod show;

@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 
 use catchlight_core::{ModelFormat, load_model};
 use catchlight_extension_animations::LiveInputs;
+use catchlight_ui::viewport::ViewportTarget;
 
 use crate::obs::{Gpu, Obs, ObsStatus};
 use crate::performance::Performance;
+use crate::present::Presenter;
 use crate::preview::Preview;
 use crate::shot::{Shot, Subjects};
 
@@ -28,6 +30,8 @@ enum Command {
     Open(PathBuf),
     /// The room the window has for the preview, in device pixels.
     PreviewRoom(u32, u32),
+    /// sRGB-encoded.
+    PreviewBackground([f32; 3]),
     /// The size of the frames handed on, in pixels.
     Output(u32, u32),
     Shot(Shot),
@@ -40,7 +44,12 @@ pub enum Report {
     /// shots it can frame.
     Opened(PathBuf, Subjects),
     Failed(String),
+    /// A frame for the window to show as an image, when the show has no
+    /// viewport to present to.
     Frame(PreviewFrame),
+    /// The viewport the show was given cannot be presented to, for this
+    /// reason; frames come as images instead.
+    NoViewport(String),
     /// [`Show::obs_status`] changed.
     Obs,
 }
@@ -63,10 +72,11 @@ pub struct Show {
 }
 
 impl Show {
-    /// Starts a show that draws `width` x `height` frames. It ends when the
-    /// `Show` is stopped or dropped.
+    /// Starts a show that draws `width` x `height` frames and presents them
+    /// to `viewport`, or reports them as images without one. It ends when
+    /// the `Show` is stopped or dropped.
     #[must_use]
-    pub fn start(width: u32, height: u32) -> Self {
+    pub fn start(width: u32, height: u32, viewport: Option<ViewportTarget>) -> Self {
         let (commands, received) = mpsc::channel();
         // Two frames deep: the window always finds the newest, and a slow
         // window costs the show nothing.
@@ -82,6 +92,10 @@ impl Show {
             room: (width, height),
             shot: Shot::default(),
             running: None,
+            images: None,
+            viewport,
+            presenter: None,
+            background: [0.0; 3],
         };
         let thread = std::thread::Builder::new()
             .name("catchlight-show".into())
@@ -131,6 +145,14 @@ impl Show {
         self.commands.send(Command::PreviewRoom(width, height)).ok();
     }
 
+    /// What shows around and through the frame in the viewport, in
+    /// sRGB-encoded values.
+    pub fn set_preview_background(&self, background: [f32; 3]) {
+        self.commands
+            .send(Command::PreviewBackground(background))
+            .ok();
+    }
+
     #[must_use]
     pub fn reports(&self) -> async_channel::Receiver<Report> {
         self.reports.clone()
@@ -165,7 +187,13 @@ struct Stage {
     size: (u32, u32),
     room: (u32, u32),
     shot: Shot,
-    running: Option<(Performance, Preview)>,
+    running: Option<Performance>,
+    /// Scales frames for the window to show as images, without a viewport.
+    images: Option<Preview>,
+    /// The viewport to present to, until the presenter takes it.
+    viewport: Option<ViewportTarget>,
+    presenter: Option<Presenter>,
+    background: [f32; 3],
 }
 
 impl Stage {
@@ -180,6 +208,16 @@ impl Stage {
                 None
             }
         };
+        if let Some(viewport) = self.viewport.take() {
+            match gpu
+                .as_ref()
+                .map_err(|error| format!("no GPU: {error}"))
+                .and_then(|gpu| Presenter::start(gpu, &viewport, self.background))
+            {
+                Ok(presenter) => self.presenter = Some(presenter),
+                Err(why) => self.report(Report::NoViewport(why)),
+            }
+        }
         let frame = Duration::from_secs(1) / RATE;
         let mut inputs = LiveInputs::default();
         let mut last = Instant::now();
@@ -193,9 +231,15 @@ impl Stage {
                         self.room = (width, height);
                         self.fit_preview();
                     }
+                    Ok(Command::PreviewBackground(background)) => {
+                        self.background = background;
+                        if let Some(presenter) = &self.presenter {
+                            presenter.set_background(background);
+                        }
+                    }
                     Ok(Command::Output(width, height)) => {
                         self.size = (width, height);
-                        if let Some((performance, _)) = &mut self.running {
+                        if let Some(performance) = &mut self.running {
                             performance.resize(width, height);
                             performance.frame(&self.shot);
                         }
@@ -203,7 +247,7 @@ impl Stage {
                     }
                     Ok(Command::Shot(shot)) => {
                         self.shot = shot;
-                        if let Some((performance, _)) = &mut self.running {
+                        if let Some(performance) = &mut self.running {
                             performance.frame(&self.shot);
                         }
                     }
@@ -214,21 +258,28 @@ impl Stage {
             let now = Instant::now();
             let dt = (now - last).as_secs_f32();
             last = now;
-            if let Some((performance, preview)) = &mut self.running {
+            if let Some(performance) = &mut self.running {
                 inputs.clone_from(&self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
                 let drawn = performance.draw(dt, &inputs).and_then(|()| {
                     if let Some(obs) = &mut obs {
                         obs.send(performance.gpu().1, performance.target());
                     }
-                    let (width, height) = preview.size();
-                    Ok(PreviewFrame {
+                    if let Some(presenter) = &self.presenter {
+                        presenter.show(performance.target());
+                    }
+                    let Some(images) = &self.images else {
+                        return Ok(None);
+                    };
+                    let (width, height) = images.size();
+                    Ok(Some(PreviewFrame {
                         width,
                         height,
-                        bgra: preview.capture(performance.target())?,
-                    })
+                        bgra: images.capture(performance.target())?,
+                    }))
                 });
                 match drawn {
-                    Ok(frame) => self.report(Report::Frame(frame)),
+                    Ok(Some(frame)) => self.report(Report::Frame(frame)),
+                    Ok(None) => {}
                     Err(error) => {
                         self.running = None;
                         self.report(Report::Failed(error.to_string()));
@@ -281,9 +332,11 @@ impl Stage {
             Ok(mut performance) => {
                 performance.frame(&self.shot);
                 let subjects = performance.subjects().clone();
-                let (device, queue) = performance.gpu();
-                let preview = Preview::new(device, queue, 1, 1);
-                self.running = Some((performance, preview));
+                if self.presenter.is_none() {
+                    let (device, queue) = performance.gpu();
+                    self.images = Some(Preview::new(device, queue, 1, 1));
+                }
+                self.running = Some(performance);
                 self.fit_preview();
                 self.report(Report::Opened(path.to_owned(), subjects));
             }
@@ -293,7 +346,7 @@ impl Stage {
 
     /// Sizes the preview to the largest frame-shaped rectangle in the room.
     fn fit_preview(&mut self) {
-        let Some((_, preview)) = &mut self.running else {
+        let Some(preview) = &mut self.images else {
             return;
         };
         let (width, height) = (f64::from(self.size.0), f64::from(self.size.1));
