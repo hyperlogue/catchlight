@@ -1,12 +1,12 @@
 //! The window's menus and key bindings, as the workbench gives them.
 
-use catchlight_editor_workbench::chrome::{Control, SHORTCUTS, WindowAction};
+use catchlight_editor_workbench::chrome::{Control, SHORTCUTS, Shortcut, WindowAction};
 use catchlight_editor_workbench::{Mode, Workbench};
 use catchlight_ui::gpui::{Action, App, Context, InteractiveElement, KeyBinding};
 
 use crate::controls;
 use crate::shell::Shell;
-use catchlight_ui::{Menu, MenuBar, MenuItem};
+use catchlight_ui::{Menu, MenuBar, MenuItem, shortcut_hint};
 
 catchlight_ui::actions!(
     editor,
@@ -113,18 +113,27 @@ pub fn bind_keys(cx: &mut App) {
         .iter()
         .filter(|(_, shortcut)| shortcut.command)
         .filter_map(|&(action, shortcut)| {
-            let keys = format!(
-                "secondary-{}{}{}",
-                if shortcut.shift { "shift-" } else { "" },
-                if shortcut.alt { "alt-" } else { "" },
-                shortcut.key.to_lowercase()
-            );
-            KeyBinding::load(&keys, boxed(action), None, false, None, cx)
+            KeyBinding::load(&keystroke(shortcut), boxed(action), None, false, None, cx)
                 .inspect_err(|error| tracing::warn!("{error}"))
                 .ok()
         })
         .collect();
     cx.bind_keys(bindings);
+}
+
+/// The shortcut in gpui's keystroke syntax, with `secondary` for the
+/// platform's command modifier.
+fn keystroke(shortcut: Shortcut) -> String {
+    let key = match shortcut.key {
+        "⌫" => "backspace".to_owned(),
+        key => key.to_lowercase(),
+    };
+    format!(
+        "{}{}{}{key}",
+        if shortcut.command { "secondary-" } else { "" },
+        if shortcut.shift { "shift-" } else { "" },
+        if shortcut.alt { "alt-" } else { "" },
+    )
 }
 
 /// `toggles` says whether the entry's menu holds a toggle, whose entries
@@ -134,6 +143,11 @@ fn item(control: &Control, toggles: bool) -> MenuItem {
         .disabled(!control.enabled || !controls::offered(control.action));
     if let Some(icon) = controls::icon(control.icon) {
         item = item.icon(icon);
+    }
+    // A command shortcut's hint comes from its key binding; a plain key
+    // is the workbench's to handle, so it has none.
+    if let Some(shortcut) = control.shortcut.filter(|shortcut| !shortcut.command) {
+        item = item.shortcut_text(shortcut_hint(&keystroke(shortcut)));
     }
     if toggles {
         item = item.checked(control.pressed == Some(true));
