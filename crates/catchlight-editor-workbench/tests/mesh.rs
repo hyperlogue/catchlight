@@ -1615,7 +1615,14 @@ fn a_clean_draft_shows_done_and_how_to_select() {
         (inspector.heading.as_str(), inspector.subtitle),
         ("Square", "Editing base mesh")
     );
-    assert_eq!((inspector.vertices, inspector.triangles), (4, 2));
+    assert_eq!(
+        (inspector.vertices.value, inspector.triangles.value),
+        (4, 2)
+    );
+    assert_eq!(
+        (inspector.vertices.label, inspector.triangles.label),
+        ("vertices", "triangles")
+    );
     assert!(inspector.stale.is_none() && inspector.error.is_none());
     assert_eq!(
         inspector.selection,
@@ -1804,7 +1811,7 @@ fn the_generate_form_holds_its_fields_and_the_job_disables_it() {
     let view = canvas.view();
     assert_eq!(view.inspector.generate.button.label, "Generate draft");
     assert!(view.inspector.generate.enabled);
-    assert_eq!(view.inspector.vertices, 5 * 4);
+    assert_eq!(view.inspector.vertices.value, 5 * 4);
 
     // The contour fields were kept while the grid was shown.
     assert!(
@@ -1823,5 +1830,5 @@ fn the_generate_form_holds_its_fields_and_the_job_disables_it() {
     assert_eq!(values, [8.0, 0.0]);
     canvas.wb().generate_draft(session).unwrap();
     canvas.bench.settle();
-    assert!(canvas.view().inspector.vertices > 4);
+    assert!(canvas.view().inspector.vertices.value > 4);
 }

@@ -749,6 +749,36 @@ fn recorded_fields_show_the_pose_and_record_an_edit() {
     assert!(fields.enabled);
     assert_eq!(fields.position, [0.0, 0.0]);
     assert_eq!(fields.scale, [1.0, 1.0]);
+    let labels = |groups: Vec<catchlight_editor_workbench::record::FieldGroup>| {
+        groups
+            .into_iter()
+            .flat_map(|g| {
+                g.inputs
+                    .into_iter()
+                    .map(move |i| (g.label, i.label, i.prefix, i.unit, i.value))
+            })
+            .collect::<Vec<_>>()
+    };
+    let transform = labels(fields.transform());
+    assert_eq!(
+        transform[0],
+        ("Position", "Recorded position X", Some("X"), None, 0.0)
+    );
+    assert_eq!(
+        transform[2],
+        ("Rotation", "Recorded rotation", None, Some("°"), 0.0)
+    );
+    assert_eq!(
+        transform[5],
+        ("Draw order", "Recorded draw order", None, None, 0.0)
+    );
+    let look = labels(fields.appearance_groups().unwrap());
+    assert_eq!(
+        look[0],
+        ("Opacity", "Recorded opacity", None, Some("%"), 100.0)
+    );
+    assert_eq!(look[2].1, "Recorded Tint green");
+    assert_eq!((look[6].0, look[6].2), ("Screen", Some("B")));
     let appearance = fields.appearance.unwrap();
     assert_eq!(appearance.opacity, 100.0);
 
@@ -842,12 +872,19 @@ fn a_pair_shows_a_matrix_and_records_on_both_params() {
     rig.select(&panel);
     rig.mode(Mode::Record);
     let inspector = rig.inspector();
-    assert_eq!(inspector.paired_with.as_deref(), Some("Tilt"));
+    let note = inspector.paired_with.unwrap();
+    assert_eq!((note.lead, note.name.as_str()), ("Paired with", "Tilt"));
+    assert_eq!(
+        (inspector.param_label, inspector.pair_label),
+        ("Driven by", "Param pair")
+    );
+    assert_eq!(inspector.edit_mesh, "Edit base mesh…");
     assert!(inspector.pairs.is_empty(), "one pair is not a choice");
     let KeysView::Shelf(shelf) = rig.dock().keys else {
         panic!("params exist");
     };
     assert_eq!(shelf.sliders.len(), 2);
+    assert_eq!(shelf.sliders[1].value_label, "Tilt recording value");
     let KeyLayout::Matrix(matrix) = shelf.keys else {
         panic!("a pair shows a matrix");
     };
@@ -898,6 +935,10 @@ fn many_key_positions_show_steppers() {
     assert_eq!(steppers.len(), 1);
     assert_eq!(steppers[0].label, "Angle · 301 positions");
     assert!(steppers[0].previous && steppers[0].next);
+    assert_eq!(
+        (steppers[0].previous_label, steppers[0].next_label),
+        ("Previous", "Next")
+    );
     let session = rig.session;
     rig.wb().step_key(session, Axis::X, Step::Next).unwrap();
     let value = rig.replica().param_value(&angle).unwrap();

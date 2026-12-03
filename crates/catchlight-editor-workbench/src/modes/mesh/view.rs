@@ -101,8 +101,8 @@ pub struct MeshInspector {
     pub subtitle: &'static str,
     pub explainer_title: &'static str,
     pub explainer: &'static str,
-    pub vertices: usize,
-    pub triangles: usize,
+    pub vertices: MeshCount,
+    pub triangles: MeshCount,
     /// While the model has moved past the draft.
     pub stale: Option<StaleCard>,
     /// Why the last change to the draft failed.
@@ -115,6 +115,15 @@ pub struct MeshInspector {
     pub footer: &'static str,
     /// "Unsaved mesh changes" or "No mesh changes".
     pub draft_state: &'static str,
+}
+
+/// A number with the word after it, which the web always writes plural
+/// (mesh-editor.tsx:526-533).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeshCount {
+    pub value: usize,
+    /// "vertices" or "triangles".
+    pub label: &'static str,
 }
 
 /// [`Workbench::reload_mesh`](crate::Workbench::reload_mesh) is its action.
@@ -370,8 +379,14 @@ impl Replica {
                 subtitle: "Editing base mesh",
                 explainer_title: "Place the mesh on your artwork",
                 explainer: "Vertices move over the image. Your drawing stays fixed.",
-                vertices: mesh.vertex_count(),
-                triangles: mesh.triangle_count(),
+                vertices: MeshCount {
+                    value: mesh.vertex_count(),
+                    label: "vertices",
+                },
+                triangles: MeshCount {
+                    value: mesh.triangle_count(),
+                    label: "triangles",
+                },
                 stale: stale.then_some(StaleCard {
                     title: "The model changed",
                     text: "This draft is preserved, but it can’t overwrite newer edits.",

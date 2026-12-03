@@ -29,10 +29,10 @@ use super::{Mode, ModeState};
 use crate::{NoticeLevel, Refusal, Replica, Workbench};
 
 pub use dock::{
-    Appearance, Channel, EditingBar, InspectorBody, InspectorView, KeyButton, KeyLayout, KeyMatrix,
-    KeyShelf, KeySlider, KeyStepper, KeysView, MAX_SHELF_CELLS, MatrixRow, ModeButton, PairChoice,
-    ParamChoice, RecordButton, RecordDock, RecordInspector, RecordedField, RecordedFields,
-    ShapeActions, TargetCard, ToolChoice, display,
+    Appearance, Channel, EditingBar, FieldGroup, FieldInput, InspectorBody, InspectorView,
+    KeyButton, KeyLayout, KeyMatrix, KeyShelf, KeySlider, KeyStepper, KeysView, MAX_SHELF_CELLS,
+    MatrixRow, ModeButton, PairChoice, PairNote, ParamChoice, RecordButton, RecordDock,
+    RecordInspector, RecordedField, RecordedFields, ShapeActions, TargetCard, ToolChoice, display,
 };
 
 /// Recording stopped by the pose or the destination moving under it

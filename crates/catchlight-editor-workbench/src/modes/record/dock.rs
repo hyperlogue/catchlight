@@ -9,6 +9,7 @@ use catchlight_editor_protocol::{NodeKind, ParamId, ParamInfo};
 
 use super::{Axis, Destination, RecordTool, Step, normalized, value_at_key};
 use crate::panels::official::EmptyState;
+use crate::panels::properties::NumberRule;
 use crate::{Mode, Replica};
 
 /// More key positions than this together show as steppers instead
@@ -121,7 +122,11 @@ pub struct RecordInspector {
     /// The empty choice while the model has no param.
     pub placeholder: Option<&'static str>,
     /// The other param of the pair, as in "Paired with Angle Y".
-    pub paired_with: Option<String>,
+    pub paired_with: Option<PairNote>,
+    /// Above the param choice.
+    pub param_label: &'static str,
+    /// Above the pair choice.
+    pub pair_label: &'static str,
     /// Offered only when there is more than one.
     pub pairs: Vec<PairChoice>,
     pub target: TargetCard,
@@ -130,6 +135,15 @@ pub struct RecordInspector {
     pub footer: &'static str,
     /// "Edit base mesh…", into mesh mode on a part with artwork.
     pub edit_mesh_enabled: bool,
+    pub edit_mesh: &'static str,
+}
+
+/// "Paired with" and the other param of the pair, which the web
+/// emphasises (recording-panel.tsx:241-249).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairNote {
+    pub lead: &'static str,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,7 +261,131 @@ pub enum RecordedField {
     ScreenTint(Channel),
 }
 
+/// A group of recorded fields under one label, as in "Position" over X
+/// and Y.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldGroup {
+    pub label: &'static str,
+    pub inputs: Vec<FieldInput>,
+}
+
+/// One recorded field's number input, committed with
+/// [`Workbench::set_recorded_field`](crate::Workbench::set_recorded_field).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldInput {
+    pub field: RecordedField,
+    /// For a screen reader: "Recorded position X".
+    pub label: &'static str,
+    /// Inside the field, before the value: "X", "R".
+    pub prefix: Option<&'static str>,
+    /// After the value: "°", "%".
+    pub unit: Option<&'static str>,
+    pub value: f32,
+    pub rule: NumberRule,
+}
+
+impl RecordedFields {
+    /// The "Transform" disclosure's title, open at first.
+    pub const TRANSFORM: &'static str = "Transform";
+    /// The "Appearance" disclosure's title, closed at first.
+    pub const APPEARANCE: &'static str = "Appearance";
+
+    /// Position, rotation, scale and draw order, as the web lays them out
+    /// (recording-panel.tsx:378-438).
+    #[must_use]
+    pub fn transform(&self) -> Vec<FieldGroup> {
+        use RecordedField::{DrawOrder, PositionX, PositionY, Rotation, ScaleX, ScaleY};
+        let group = |label, inputs: &[(RecordedField, f32)]| FieldGroup {
+            label,
+            inputs: inputs.iter().map(|&(f, v)| f.input(v)).collect(),
+        };
+        vec![
+            group(
+                "Position",
+                &[(PositionX, self.position[0]), (PositionY, self.position[1])],
+            ),
+            group("Rotation", &[(Rotation, self.rotation)]),
+            group("Scale", &[(ScaleX, self.scale[0]), (ScaleY, self.scale[1])]),
+            group("Draw order", &[(DrawOrder, self.draw_order)]),
+        ]
+    }
+
+    /// Opacity, tint and screen tint, on parts and composites only
+    /// (recording-panel.tsx:440-466).
+    #[must_use]
+    pub fn appearance_groups(&self) -> Option<Vec<FieldGroup>> {
+        let a = self.appearance.as_ref()?;
+        let channels = |make: fn(Channel) -> RecordedField, values: [f32; 3]| {
+            [Channel::Red, Channel::Green, Channel::Blue]
+                .into_iter()
+                .zip(values)
+                .map(|(c, v)| make(c).input(v))
+                .collect()
+        };
+        Some(vec![
+            FieldGroup {
+                label: "Opacity",
+                inputs: vec![RecordedField::Opacity.input(a.opacity)],
+            },
+            FieldGroup {
+                label: "Tint",
+                inputs: channels(RecordedField::Tint, a.tint),
+            },
+            FieldGroup {
+                label: "Screen",
+                inputs: channels(RecordedField::ScreenTint, a.screen_tint),
+            },
+        ])
+    }
+}
+
 impl RecordedField {
+    fn input(self, value: f32) -> FieldInput {
+        let rgb = |c: Channel| Some(["R", "G", "B"][c.index()]);
+        let (label, prefix, unit, rule) = match self {
+            Self::PositionX => ("Recorded position X", Some("X"), None, NumberRule::ANY),
+            Self::PositionY => ("Recorded position Y", Some("Y"), None, NumberRule::ANY),
+            Self::Rotation => ("Recorded rotation", None, Some("°"), NumberRule::ANY),
+            Self::ScaleX => ("Recorded scale X", Some("X"), None, NumberRule::ANY),
+            Self::ScaleY => ("Recorded scale Y", Some("Y"), None, NumberRule::ANY),
+            Self::DrawOrder => ("Recorded draw order", None, None, NumberRule::ANY),
+            Self::Opacity => (
+                "Recorded opacity",
+                None,
+                Some("%"),
+                NumberRule::between(0.0, 100.0),
+            ),
+            Self::Tint(c) => (
+                [
+                    "Recorded Tint red",
+                    "Recorded Tint green",
+                    "Recorded Tint blue",
+                ][c.index()],
+                rgb(c),
+                None,
+                NumberRule::at_least(0.0),
+            ),
+            Self::ScreenTint(c) => (
+                [
+                    "Recorded Screen red",
+                    "Recorded Screen green",
+                    "Recorded Screen blue",
+                ][c.index()],
+                rgb(c),
+                None,
+                NumberRule::at_least(0.0),
+            ),
+        };
+        FieldInput {
+            field: self,
+            label,
+            prefix,
+            unit,
+            value,
+            rule,
+        }
+    }
+
     /// The posed values with this field set to `value`, each property whole
     /// (recording-panel.tsx:378-460).
     pub(crate) fn patch(self, posed: &RecordProperties, value: f32) -> RecordProperties {
@@ -307,6 +445,9 @@ pub struct KeyShelf {
 pub struct KeySlider {
     pub param: ParamId,
     pub name: String,
+    /// The number field beside it, for a screen reader: "Angle recording
+    /// value".
+    pub value_label: String,
     pub value: f32,
     pub min: f32,
     pub max: f32,
@@ -369,6 +510,9 @@ pub struct KeyStepper {
     pub label: String,
     pub previous: bool,
     pub next: bool,
+    /// The buttons' words: "Previous" and "Next".
+    pub previous_label: &'static str,
+    pub next_label: &'static str,
 }
 
 /// The key index a step goes to, with its param (recording-panel.tsx:568-573).
@@ -537,14 +681,15 @@ impl Replica {
                 .find(|p| &p.id == id)
                 .map_or_else(|| id.to_string(), |p| p.name.clone())
         };
-        let paired_with = d.secondary.as_ref().map(|secondary| {
-            if d.param.as_ref() == Some(&secondary.id) {
+        let paired_with = d.secondary.as_ref().map(|secondary| PairNote {
+            lead: "Paired with",
+            name: if d.param.as_ref() == Some(&secondary.id) {
                 d.primary
                     .as_ref()
                     .map_or_else(String::new, |p| p.name.clone())
             } else {
                 secondary.name.clone()
-            }
+            },
         });
         let pairs = if d.pairs.len() > 1 {
             d.pairs
@@ -593,6 +738,8 @@ impl Replica {
             param: d.param.clone(),
             placeholder: d.params.is_empty().then_some("Create a param below"),
             paired_with,
+            param_label: "Driven by",
+            pair_label: "Param pair",
             pairs,
             target,
             hint: if recording {
@@ -605,6 +752,7 @@ impl Replica {
             footer: "Changing the selection or scrubbing a param stops recording. Stop recording \
                      keeps the keypoints you have already made.",
             edit_mesh_enabled: info.kind == NodeKind::Part && info.texture.is_some(),
+            edit_mesh: "Edit base mesh…",
         }))
     }
 }
@@ -714,6 +862,8 @@ fn shelf(d: &Destination, recording: bool) -> KeysView {
                 label: format!("{} · {} positions", param.name, positions.len()),
                 previous: can(Step::Previous),
                 next: can(Step::Next),
+                previous_label: "Previous",
+                next_label: "Next",
             }
         };
         let mut steppers = vec![stepper(Axis::X, primary, &d.x_positions)];
@@ -746,6 +896,7 @@ fn shelf(d: &Destination, recording: bool) -> KeysView {
     let slider = |p: &ParamInfo, value: f32| KeySlider {
         param: p.id.clone(),
         name: p.name.clone(),
+        value_label: format!("{} recording value", p.name),
         value,
         min: p.min,
         max: p.max,
