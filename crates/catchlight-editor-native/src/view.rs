@@ -15,7 +15,7 @@ use catchlight_editor_workbench::workspace::{
 use catchlight_editor_workbench::{Cursor, Notice, Prompt, Replica, Workbench};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
-    AnyElement, Context, Div, ExternalPaths, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, Context, Div, ExternalPaths, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled as _, Window, div, px,
 };
@@ -556,46 +556,59 @@ impl Shell {
                     .into_any_element()
             }
         };
+        // The tabs and the actions share the header; in a narrower dock the
+        // actions show their icon alone, so the tab labels fit.
+        let narrow = self
+            .placed
+            .get()
+            .is_some_and(|placed| (placed.size[0] as f32) < 1000.0 * placed.scale);
         let sweep = &workspace.sweep;
-        let mut sweep_button = Button::new("sweep", sweep.label)
-            .compact(true)
-            .selected(sweep.playing)
-            .disabled(!sweep.enabled)
-            .on_click(cx.listener(|this, _, _, cx| {
+        let sweep_button = DockAction {
+            id: "sweep",
+            label: sweep.label.into(),
+            icon: sweep.icon,
+            title: sweep.title.map(SharedString::from),
+            selected: sweep.playing,
+            enabled: sweep.enabled,
+        }
+        .build(
+            narrow,
+            cx.listener(|this, _, _, cx| {
                 this.on_replica(cx, Replica::toggle_sweep);
-            }));
-        if let Some(icon) = controls::icon(sweep.icon) {
-            sweep_button = sweep_button.icon(icon);
-        }
-        if let Some(title) = sweep.title {
-            sweep_button = sweep_button.tooltip(title);
-        }
+            }),
+        );
         let clip_stop = workspace.clip_stop.as_ref().map(|stop| {
-            let mut button = Button::new("clip-stop", stop.label.clone())
-                .compact(true)
-                .tooltip(stop.title.clone())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.on_replica(cx, Replica::stop);
-                }));
-            if let Some(icon) = controls::icon(stop.icon) {
-                button = button.icon(icon);
+            DockAction {
+                id: "clip-stop",
+                label: stop.label.clone().into(),
+                icon: stop.icon,
+                title: Some(stop.title.clone().into()),
+                selected: false,
+                enabled: true,
             }
-            button
+            .build(
+                narrow,
+                cx.listener(|this, _, _, cx| {
+                    this.on_replica(cx, Replica::stop);
+                }),
+            )
         });
         let motion = workspace.motion.as_ref().map(|motion| {
             let pause = !motion.active;
-            let mut button = Button::new("motion", motion.label)
-                .compact(true)
-                .selected(motion.active)
-                .disabled(!motion.enabled)
-                .tooltip(motion.title)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.on_replica(cx, |replica| replica.pause_motion(pause));
-                }));
-            if let Some(icon) = controls::icon(motion.icon) {
-                button = button.icon(icon);
+            DockAction {
+                id: "motion",
+                label: motion.label.into(),
+                icon: motion.icon,
+                title: Some(motion.title.into()),
+                selected: motion.active,
+                enabled: motion.enabled,
             }
-            button
+            .build(
+                narrow,
+                cx.listener(move |this, _, _, cx| {
+                    this.on_replica(cx, |replica| replica.pause_motion(pause));
+                }),
+            )
         });
         Dock::new("dock")
             .open(open)
@@ -651,4 +664,46 @@ fn status_bar(seen: &Seen) -> AnyElement {
                 .children(seen.jobs.iter().map(|job| format!("{job}…"))),
         )
         .into_any_element()
+}
+
+/// One of the dock's labelled actions.
+struct DockAction {
+    id: &'static str,
+    label: SharedString,
+    /// The workbench's icon name.
+    icon: &'static str,
+    title: Option<SharedString>,
+    selected: bool,
+    enabled: bool,
+}
+
+impl DockAction {
+    /// The action as a labelled button, or, `narrow`, as its icon alone
+    /// with the title, or else the label, as its tooltip.
+    fn build(
+        self,
+        narrow: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let icon = controls::icon(self.icon);
+        if narrow && let Some(icon) = icon {
+            return IconButton::new(self.id, icon, self.title.unwrap_or(self.label))
+                .selected(self.selected)
+                .disabled(!self.enabled)
+                .on_click(on_click)
+                .into_any_element();
+        }
+        let mut button = Button::new(self.id, self.label)
+            .compact(true)
+            .selected(self.selected)
+            .disabled(!self.enabled)
+            .on_click(on_click);
+        if let Some(icon) = icon {
+            button = button.icon(icon);
+        }
+        if let Some(title) = self.title {
+            button = button.tooltip(title);
+        }
+        button.into_any_element()
+    }
 }
