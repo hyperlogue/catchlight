@@ -2,7 +2,7 @@
 
 use catchlight_editor_workbench::chrome::{Control, SHORTCUTS, Shortcut, WindowAction};
 use catchlight_editor_workbench::{Mode, Workbench};
-use catchlight_ui::gpui::{Action, App, Context, InteractiveElement, KeyBinding};
+use catchlight_ui::gpui::{Action, App, Context, InteractiveElement, KeyBinding, SharedString};
 
 use crate::controls;
 use crate::shell::Shell;
@@ -123,6 +123,11 @@ pub fn bind_keys(cx: &mut App) {
 
 /// The shortcut in gpui's keystroke syntax, with `secondary` for the
 /// platform's command modifier.
+/// The shortcut's hint in this platform's spelling.
+pub fn hint(shortcut: Shortcut) -> SharedString {
+    shortcut_hint(&keystroke(shortcut))
+}
+
 fn keystroke(shortcut: Shortcut) -> String {
     let key = match shortcut.key {
         "⌫" => "backspace".to_owned(),
@@ -147,7 +152,7 @@ fn item(control: &Control, toggles: bool) -> MenuItem {
     // A command shortcut's hint comes from its key binding; a plain key
     // is the workbench's to handle, so it has none.
     if let Some(shortcut) = control.shortcut.filter(|shortcut| !shortcut.command) {
-        item = item.shortcut_text(shortcut_hint(&keystroke(shortcut)));
+        item = item.shortcut_text(hint(shortcut));
     }
     if toggles {
         item = item.checked(control.pressed == Some(true));

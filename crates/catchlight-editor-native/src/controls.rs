@@ -12,13 +12,10 @@ pub fn icon(name: &str) -> Option<Icon> {
     Icon::ALL.into_iter().find(|icon| icon.name() == name)
 }
 
-/// Whether this window can run the action yet. Artwork import and the
-/// command palette come with their own views.
+/// Whether this window can run the action yet. Artwork import comes with
+/// its own view.
 pub const fn offered(action: WindowAction) -> bool {
-    !matches!(
-        action,
-        WindowAction::ImportArtwork | WindowAction::CommandPalette
-    )
+    !matches!(action, WindowAction::ImportArtwork)
 }
 
 impl Shell {
@@ -33,9 +30,18 @@ impl Shell {
         if !offered(action) {
             return;
         }
-        if self.act(cx, |workbench| workbench.window_action(action)) != Ok(Ran::Window) {
-            return;
+        if self.act(cx, |workbench| workbench.window_action(action)) == Ok(Ran::Window) {
+            self.run_in_window(action, window, cx);
         }
+    }
+
+    /// What the workbench left to this window after running `action`.
+    pub(crate) fn run_in_window(
+        &mut self,
+        action: WindowAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             WindowAction::OpenModel => self.open_model(cx),
             WindowAction::SaveAs => self.save_as(cx),

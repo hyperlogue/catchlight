@@ -187,6 +187,7 @@ impl Render for Shell {
             .child(status)
             .child(self.import.clone())
             .children(self.prompt_dialog(cx))
+            .children(self.palette(cx))
             .children(self.toast(cx))
     }
 }

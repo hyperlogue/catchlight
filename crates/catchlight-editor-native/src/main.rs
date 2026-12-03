@@ -19,6 +19,7 @@ mod export;
 mod import;
 mod input;
 mod menus;
+mod palette;
 mod panels;
 mod prompts;
 mod render;

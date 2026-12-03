@@ -97,6 +97,8 @@ pub struct Shell {
     pub(crate) panels: Panels,
     pub(crate) versions: Entity<crate::versions::Menu>,
     pub(crate) import: Entity<crate::import::Dialog>,
+    /// What the person has typed into the command palette while it is open.
+    pub(crate) palette_query: SharedString,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -186,6 +188,7 @@ impl Shell {
             panels: Panels::default(),
             versions,
             import,
+            palette_query: SharedString::default(),
             _tasks: tasks,
             _subscriptions: subscriptions,
         };
@@ -259,6 +262,9 @@ impl Shell {
             }
         }
         self.panels.retain(|session| open.contains(&session));
+        if !self.bench.read(cx).workbench().palette_open() {
+            self.palette_query = SharedString::default();
+        }
         self.ask_export(&open, cx);
         self.sync_viewport(cx);
         if let Some(render) = &self.render {
