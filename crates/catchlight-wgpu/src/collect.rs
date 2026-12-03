@@ -417,12 +417,6 @@ impl Collector {
                 return;
             }
 
-            // Opacity 0 culls every blend but Darken: `Min` ignores blend
-            // factors, so a zero-alpha source still darkens.
-            let culled = |opacity: f32, blend_mode: BlendMode| {
-                opacity == 0.0 && blend_mode != BlendMode::Darken
-            };
-
             match &node.kind {
                 NodeKind::Composite(composite) => {
                     let isolates = nearest_composite.is_none()
@@ -433,7 +427,7 @@ impl Collector {
                     if !isolates {
                         return;
                     }
-                    if culled(composite.opacity, composite.blend_mode) {
+                    if composite.blend_mode.hides_at(composite.opacity) {
                         // Mask-source collection reads the tree independently,
                         // so visible consumers can still use this subtree.
                         if slot < self.enabled_cum.len() {
@@ -466,7 +460,7 @@ impl Collector {
                     if !source.has_texture(texture_id) {
                         return;
                     }
-                    if culled(part.opacity, part.blend_mode) {
+                    if part.blend_mode.hides_at(part.opacity) {
                         return;
                     }
 

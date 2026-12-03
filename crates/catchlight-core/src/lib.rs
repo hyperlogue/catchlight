@@ -17,7 +17,7 @@ pub mod texture;
 pub(crate) mod weld;
 
 pub use components::{
-    BlendMode, CompositeData, DecodedTexture, Mask, MaskMode, Mesh, MeshGroupData,
+    BlendMode, CompositeData, DecodedTexture, HIDDEN_OPACITY, Mask, MaskMode, Mesh, MeshGroupData,
     MeshIndexOutOfRange, MeshIndices, MeshIndicesIter, Node, NodeIdx, NodeKind, PartData,
     TextureIdx, Transform,
 };

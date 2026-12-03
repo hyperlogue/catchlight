@@ -4,7 +4,7 @@
 //! last frame drew.
 
 use catchlight_core::Vec2;
-use catchlight_core::{BlendMode, MeshIndices, Model, NodeKind, PartData, Puppet};
+use catchlight_core::{MeshIndices, Model, NodeKind, PartData, Puppet};
 
 /// Front-most first: higher cumulative z order renders in front; ties go to
 /// the later-drawn node.
@@ -22,12 +22,12 @@ pub fn pick_all(model: &Model, puppet: &Puppet, world: Vec2) -> Vec<u32> {
         let z = parent_z + node.z_order;
         visit += 1;
         match &node.kind {
-            NodeKind::Composite(c) if opacity_culled(c.opacity, c.blend_mode) => continue,
+            NodeKind::Composite(c) if c.blend_mode.hides_at(c.opacity) => continue,
             NodeKind::Part(p) => {
                 let missing = p
                     .albedo_texture
                     .is_none_or(|t| t.0 as usize >= model.texture_ids().len());
-                if !opacity_culled(p.opacity, p.blend_mode)
+                if !p.blend_mode.hides_at(p.opacity)
                     && !missing
                     && part_contains(p, &transforms.get(id), world)
                 {
@@ -46,10 +46,6 @@ pub fn pick_all(model: &Model, puppet: &Puppet, world: Vec2) -> Vec<u32> {
     // which sort_by can detect and panic on.
     hits.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
     hits.into_iter().map(|(_, _, id)| id).collect()
-}
-
-fn opacity_culled(opacity: f32, blend: BlendMode) -> bool {
-    opacity == 0.0 && blend != BlendMode::Darken
 }
 
 /// Matches the GPU: `v - origin + deform`, then the node matrix.
@@ -142,8 +138,8 @@ mod tests {
     use super::*;
     use catchlight_core::formats::clm::{ClmIndices, ClmMesh, TextureAlpha, TextureEncoding};
     use catchlight_core::{
-        Mesh, ModelComposite, ModelNode, ModelNodeKind, ModelPart, ModelTexture, NodeId, SeededHex,
-        TexId,
+        BindingKey, BindingTarget, Mesh, ModelComposite, ModelNode, ModelNodeKind, ModelParam,
+        ModelPart, ModelTexture, Name, NodeId, ParamId, ScalarTarget, SeededHex, TexId,
     };
 
     /// The texture is never decoded here (a part is culled by whether its
@@ -282,6 +278,56 @@ mod tests {
                 slot(&puppet, &behind),
             ],
             "front-most first; equal z resolves to the later-drawn node",
+        );
+    }
+
+    #[test]
+    fn a_part_the_pose_fades_out_does_not_hit_until_the_pose_shows_it() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root.clone();
+        let behind = fixture.part(&root, Vec2::ZERO, 0.0);
+        let front = fixture.part(&root, Vec2::ZERO, 1.0);
+        let fade = ParamId::new("fade").expect("id");
+        fixture
+            .model
+            .add_param_with_id(
+                fade.clone(),
+                ModelParam::new(Name::truncated("Fade"), 0.0, 1.0, 0.0),
+            )
+            .expect("param");
+        let opacity = BindingKey::new(
+            fade.clone(),
+            front.clone(),
+            BindingTarget::Scalar(ScalarTarget::Opacity),
+        );
+        // A fade-out often leaves a residue like this rather than zero.
+        fixture
+            .model
+            .set_binding_key(&opacity, [0, 0], 3.6e-8)
+            .expect("key");
+        fixture
+            .model
+            .set_binding_key(&opacity, [1, 0], 1.0)
+            .expect("key");
+        let mut puppet = fixture.puppet();
+        puppet.tick(&fixture.model, 0.0);
+        let front_opacity = puppet.opacity(puppet.node_idx(&front).expect("front"));
+        assert!(
+            front_opacity.is_some_and(|o| o > 0.0 && o < 1e-6),
+            "{front_opacity:?}"
+        );
+        assert_eq!(
+            pick_all(&fixture.model, &puppet, Vec2::ZERO),
+            vec![slot(&puppet, &behind)],
+            "the faded part in front is skipped"
+        );
+
+        puppet.set_param_value(&fade, 1.0);
+        puppet.tick(&fixture.model, 0.0);
+        assert_eq!(
+            pick_all(&fixture.model, &puppet, Vec2::ZERO),
+            vec![slot(&puppet, &front), slot(&puppet, &behind)],
+            "shown again, it is front-most"
         );
     }
 }

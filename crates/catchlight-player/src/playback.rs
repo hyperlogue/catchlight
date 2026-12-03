@@ -3,9 +3,7 @@
 use std::collections::BTreeMap;
 
 use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
-use catchlight_core::{
-    BlendMode, LoadError, Model, ModelFormat, NodeKind, ParamId, Puppet, Vec2, load_model,
-};
+use catchlight_core::{LoadError, Model, ModelFormat, NodeKind, ParamId, Puppet, Vec2, load_model};
 use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
 use catchlight_extension_expressions::{Expressions, Group, LipSync, ShapeReader};
 use catchlight_extension_humanoid::{Body, Humanoid};
@@ -439,18 +437,27 @@ impl Playback {
             if !enabled {
                 return;
             }
-            let NodeKind::Part(part) = &node.kind else {
-                return;
+            let part = match &node.kind {
+                NodeKind::Part(part) => part,
+                // A hidden composite hides its subtree, as the collector
+                // decides it.
+                NodeKind::Composite(composite)
+                    if composite.blend_mode.hides_at(composite.opacity) =>
+                {
+                    if let Some(cell) = enabled_cum.get_mut(slot) {
+                        *cell = false;
+                    }
+                    return;
+                }
+                _ => return,
             };
-            // Opacity 0 culls every blend mode but Darken, whose Min blend ignores blend
-            // factors, as the collector decides it.
             if part
                 .albedo_texture
                 .is_none_or(|t| t.0 as usize >= self.model.texture_ids().len())
             {
                 return;
             }
-            if part.opacity == 0.0 && part.blend_mode != BlendMode::Darken {
+            if part.blend_mode.hides_at(part.opacity) {
                 return;
             }
             let deform = part

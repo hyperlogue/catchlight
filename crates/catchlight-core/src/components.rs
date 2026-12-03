@@ -555,6 +555,23 @@ impl BlendMode {
     }
 }
 
+/// Below this opacity a drawable cannot move an 8-bit channel by more than
+/// half a step: every blend mode but Darken scales its effect by opacity.
+/// Bindings that fade a variant out often leave a residue such as `3e-8`
+/// rather than exactly zero.
+pub const HIDDEN_OPACITY: f32 = 0.5 / 255.0;
+
+impl BlendMode {
+    /// Whether a part or composite at this evaluated opacity, its own and
+    /// not inherited, is left out of the frame, and so out of picking and
+    /// the drawn bounds. Darken's `Min` ignores blend factors, so a
+    /// transparent source still darkens.
+    #[must_use]
+    pub fn hides_at(self, opacity: f32) -> bool {
+        opacity.abs() < HIDDEN_OPACITY && !matches!(self, Self::Darken)
+    }
+}
+
 impl BlendMode {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -614,6 +631,18 @@ pub struct Mask {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_opacity_below_half_an_8_bit_step_hides_every_mode_but_darken() {
+        for &mode in BlendMode::ALL {
+            let darken = mode == BlendMode::Darken;
+            assert_eq!(mode.hides_at(0.0), !darken, "{mode:?}");
+            assert_eq!(mode.hides_at(3.6e-8), !darken, "{mode:?}");
+            assert_eq!(mode.hides_at(-1e-7), !darken, "{mode:?}");
+            assert!(!mode.hides_at(1.0 / 255.0), "{mode:?}");
+            assert!(!mode.hides_at(f32::NAN), "{mode:?}");
+        }
+    }
 
     #[test]
     fn downsample_leaves_an_empty_image_empty() {
