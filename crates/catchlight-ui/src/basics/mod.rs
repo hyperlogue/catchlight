@@ -10,7 +10,7 @@ mod label;
 
 pub use badge::{CountBadge, StatusDot};
 pub use button::{Button, ButtonVariant, IconButton};
-pub use callout::{Notice, WarningBox};
+pub use callout::{Notice, WarningBox, WarningList};
 pub use chip::Chip;
 pub use icon::{Icon, TippedIcon};
 pub use image::{Image, ImageData};

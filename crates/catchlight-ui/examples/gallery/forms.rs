@@ -6,8 +6,8 @@ use catchlight_ui::gpui::{
     px,
 };
 use catchlight_ui::{
-    Field, Label, NumberField, Select, TextArea, TextAreaState, TextField, TextFieldState, column,
-    row,
+    Field, Label, NumberField, Select, TextArea, TextAreaState, TextField, TextFieldState,
+    WarningList, column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -108,6 +108,31 @@ impl Gallery {
                     .mt(px(12.0))
                     .child(Field::new("Key", TextField::new(&s.key)).stacked(true)),
             );
+        let lists = column()
+            .w(px(300.0))
+            .gap(px(10.0))
+            .child(
+                WarningList::new(
+                    "warnings-open",
+                    "2 warnings",
+                    [
+                        "Blink maps onto a parameter this model lacks.",
+                        "Smile and Grin both drive Mouth Form.",
+                    ],
+                )
+                .default_open(true),
+            )
+            .child(WarningList::new(
+                "warnings-folded",
+                "6 warnings",
+                (1..=6).map(|n| format!("Clip {n} keys a node that is gone.")),
+            ))
+            .child(WarningList::new(
+                "warnings-none",
+                "0 warnings",
+                Vec::<String>::new(),
+            ))
+            .child(Label::hint("A list with no messages shows nothing above."));
         column()
             .gap(px(16.0))
             .child(
@@ -117,7 +142,8 @@ impl Gallery {
                     .gap(px(16.0))
                     .child(section_panel("Disabled options", options))
                     .child(section_panel("Text areas", areas))
-                    .child(section_panel("Field rows", rows)),
+                    .child(section_panel("Field rows", rows))
+                    .child(section_panel("Folded warnings", lists)),
             )
             .into_any_element()
     }

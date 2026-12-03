@@ -1,19 +1,23 @@
-//! What a panel says about itself: a warning box and a quiet notice.
+//! What a panel says about itself: a warning box, a folded list of them
+//! and a quiet notice.
 
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, ClickEvent, ElementId, FontWeight, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, Styled as _, Window, div, px, relative,
+    App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Transformation, Window, div, px, radians, relative,
 };
 
 use super::{Button, Icon};
-use crate::common::{ClickHandler, into_element, mix};
+use crate::common::{ClickHandler, into_element, mix, tab_stop};
+use crate::inputs::ring;
 use crate::layout::{column, row};
 use crate::theme::TOKENS;
 
 into_element!(WarningBox);
 into_element!(Notice);
+into_element!(WarningList);
 
 /// Something to put right, with the warning icon, as the web's
 /// `data-catchlight-warning` box; a title and an action may join the text,
@@ -134,5 +138,108 @@ impl RenderOnce for Notice {
             notice = notice.child(icon.sized(px(13.0)).text_color(t.text_dim));
         }
         notice.child(div().min_w_0().child(self.text))
+    }
+}
+
+/// Warnings folded under a summary in the warning colour, as the web's
+/// `data-catchlight-extension-warnings` atop a panel: the summary, as "3
+/// warnings", opens and closes a list of [`WarningBox`]es that scrolls past
+/// 120 px. It remembers the person's choice while shown; until they make
+/// one it follows [`WarningList::default_open`]. Nothing shows without
+/// messages.
+#[must_use]
+#[derive(Debug)]
+pub struct WarningList {
+    id: ElementId,
+    summary: SharedString,
+    messages: Vec<SharedString>,
+    default_open: bool,
+}
+
+impl WarningList {
+    pub fn new(
+        id: impl Into<ElementId>,
+        summary: impl Into<SharedString>,
+        messages: impl IntoIterator<Item = impl Into<SharedString>>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            summary: summary.into(),
+            messages: messages.into_iter().map(Into::into).collect(),
+            default_open: false,
+        }
+    }
+
+    /// Whether it shows unfolded before the person opens or closes it.
+    pub const fn default_open(mut self, open: bool) -> Self {
+        self.default_open = open;
+        self
+    }
+}
+
+impl RenderOnce for WarningList {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = &TOKENS;
+        if self.messages.is_empty() {
+            return div().into_any_element();
+        }
+        let chosen = window.use_keyed_state(self.id.clone(), cx, |_, _| None::<bool>);
+        let open = chosen.read(cx).unwrap_or(self.default_open);
+        let focus = tab_stop(&self.id, window, cx);
+        let chevron = Icon::Chevron.sized(px(12.0)).text_color(t.warn);
+        let chevron = if open {
+            chevron
+                .with_transformation(Transformation::rotate(radians(std::f32::consts::FRAC_PI_2)))
+        } else {
+            chevron
+        };
+        let (clicked, keyed) = (chosen.clone(), chosen);
+        let summary = row()
+            .id(self.id.clone())
+            .gap(px(6.0))
+            .mb(px(6.0))
+            .rounded(t.radius)
+            .cursor_pointer()
+            .text_size(t.font_size_small)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t.warn)
+            .track_focus(&focus)
+            .focus_visible(|style| style.shadow(ring(TOKENS.accent)))
+            .on_click(move |_, _, cx| {
+                clicked.update(cx, |chosen, cx| {
+                    *chosen = Some(!open);
+                    cx.notify();
+                });
+            })
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    keyed.update(cx, |chosen, cx| {
+                        *chosen = Some(!open);
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                }
+            })
+            .child(Icon::Warning.sized(px(13.0)).text_color(t.warn))
+            .child(self.summary)
+            .child(chevron);
+        let mut block = column().items_start().child(summary);
+        if open {
+            let list_id = ElementId::NamedChild(std::sync::Arc::new(self.id), "list".into());
+            block = block.child(
+                div()
+                    .id(list_id)
+                    .w_full()
+                    .max_h(px(120.0))
+                    .overflow_y_scroll()
+                    .child(
+                        column()
+                            .gap(px(6.0))
+                            .pb(px(6.0))
+                            .children(self.messages.into_iter().map(WarningBox::new)),
+                    ),
+            );
+        }
+        block.into_any_element()
     }
 }
