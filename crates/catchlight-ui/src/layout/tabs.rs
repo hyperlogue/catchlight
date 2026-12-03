@@ -1,15 +1,15 @@
 //! Tab strips: a panel's views and the open documents.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::{
-    App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement, KeyContext,
-    KeyDownEvent, ParentElement as _, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    KeyContext, KeyDownEvent, ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
 };
 
 use crate::basics::{CountBadge, Icon, IconButton, Reveal};
@@ -134,6 +134,8 @@ struct InView {
     scroll: ScrollHandle,
     focused: RefCell<Option<SharedString>>,
     chosen: RefCell<Option<SharedString>>,
+    /// The strip's width as last drawn.
+    width: Rc<Cell<Pixels>>,
 }
 
 /// The key context entry naming a strip's tab, which tells the tab
@@ -141,16 +143,24 @@ struct InView {
 const STRIP: &str = "catchlight-strip";
 const TAB: &str = "catchlight-tab";
 
-/// A strip's scroll position, turned to bring into view the tab that took
-/// the focus, or the chosen tab when the choice changed, and the name its
-/// tabs give in their key contexts.
+/// A strip kept in view: its scroll position, turned to bring into view
+/// the tab that took the focus or the chosen tab when the choice changed,
+/// and the name its tabs give in their key contexts.
+struct Kept {
+    scroll: ScrollHandle,
+    strip: SharedString,
+    /// Drawn after the tabs: when the strip's width changed, as a window or
+    /// a panel resized, brings the focused or chosen tab back into view.
+    probe: AnyElement,
+}
+
 fn keep_in_view(
     id: &ElementId,
     values: &[SharedString],
     chosen: Option<&SharedString>,
     window: &mut Window,
     cx: &mut App,
-) -> (ScrollHandle, SharedString) {
+) -> Kept {
     let kept = window.use_keyed_state(
         ElementId::NamedChild(Arc::new(id.clone()), "in view".into()),
         cx,
@@ -166,14 +176,38 @@ fn keep_in_view(
     }
     if *kept.focused.borrow() != focused {
         kept.focused.replace(focused.clone());
-        target = focused.or(target);
+        target = focused.clone().or(target);
     }
-    if let Some(target) = target
-        && let Some(index) = values.iter().position(|value| *value == target)
-    {
+    let index_of = |value: Option<&SharedString>| {
+        value.and_then(|value| values.iter().position(|each| each == value))
+    };
+    if let Some(index) = index_of(target.as_ref()) {
         kept.scroll.scroll_to_item(index);
     }
-    (kept.scroll.clone(), strip)
+    let shown = index_of(focused.as_ref().or(chosen));
+    let (scroll, width) = (kept.scroll.clone(), kept.width.clone());
+    // After the strip's own prepaint, so its width is this frame's; the
+    // scroll it asks for lands on the next frame, which it asks for.
+    let probe = canvas(
+        move |_, window, _| {
+            let now = scroll.bounds().size.width;
+            if width.replace(now) != now
+                && let Some(index) = shown
+            {
+                scroll.scroll_to_item(index);
+                window.request_animation_frame();
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_0()
+    .into_any_element();
+    Kept {
+        scroll: kept.scroll.clone(),
+        strip,
+        probe,
+    }
 }
 
 /// The tab of `strip` on the focus path, as the window was last drawn.
@@ -225,8 +259,8 @@ impl RenderOnce for TabStrip {
             .filter(|tab| !tab.hidden)
             .map(|tab| tab.value.clone())
             .collect();
-        let (scroll, strip_name) =
-            keep_in_view(&self.id, &values, self.selected.as_ref(), window, cx);
+        let kept = keep_in_view(&self.id, &values, self.selected.as_ref(), window, cx);
+        let (scroll, strip_name) = (kept.scroll, kept.strip);
         // Narrower than its tabs, it scrolls sideways, its scrollbar hidden
         // as the web's.
         let mut strip = div()
@@ -289,7 +323,7 @@ impl RenderOnce for TabStrip {
             }
             tab_slot(&strip_name, &value, SLOT_MARGIN, button)
         });
-        strip.children(tabs)
+        strip.children(tabs).child(kept.probe)
     }
 }
 
@@ -406,8 +440,8 @@ impl RenderOnce for DocumentTabs {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
         let values: Vec<SharedString> = self.tabs.iter().map(|tab| tab.value.clone()).collect();
-        let (scroll, strip_name) =
-            keep_in_view(&self.id, &values, self.current.as_ref(), window, cx);
+        let kept = keep_in_view(&self.id, &values, self.current.as_ref(), window, cx);
+        let (scroll, strip_name) = (kept.scroll, kept.strip);
         // No tab is wider than the strip as last drawn, so the one brought
         // into view shows whole, its title cut short.
         let room = scroll.bounds().size.width;
@@ -517,7 +551,8 @@ impl RenderOnce for DocumentTabs {
             .min_w_0()
             .overflow_x_scroll()
             .track_scroll(&scroll)
-            .children(tabs);
+            .children(tabs)
+            .child(kept.probe);
         let mut row = div()
             .flex()
             .items_center()
