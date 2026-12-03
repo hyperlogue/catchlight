@@ -25,6 +25,9 @@ use super::compose::{Acts, review_badge};
 use crate::controls::icon;
 use crate::bench::Bench;
 
+/// The visibility toggle's size.
+const EYE: f32 = 15.0;
+
 /// What a row's leading and trailing parts need, by the row's id.
 struct Mark {
     node: NodeId,
@@ -167,11 +170,19 @@ fn leading(mark: &Mark) -> AnyElement {
         .into_any_element()
 }
 
-fn trailing(mark: &Mark, inert: bool, acts: &Acts) -> AnyElement {
+/// A row's review badge and visibility toggle. A hidden node's eye always
+/// shows, as its state; a visible node's shows only on a `hovered` row, and
+/// keeps its room otherwise.
+fn trailing(mark: &Mark, hovered: bool, inert: bool, acts: &Acts) -> AnyElement {
     let t = &TOKENS;
     let mut trail = row().gap(px(4.0));
     if let Some(badge) = &mark.review {
         trail = trail.child(review_badge("review", badge, acts));
+    }
+    if !(mark.visibility_pinned || hovered) {
+        return trail
+            .child(div().flex_none().size(px(EYE)))
+            .into_any_element();
     }
     let mut eye = div()
         .id("visibility")
@@ -179,11 +190,8 @@ fn trailing(mark: &Mark, inert: bool, acts: &Acts) -> AnyElement {
         .text_color(t.text_dim)
         .tooltip(tooltip(mark.visibility_hint))
         .children(
-            icon(mark.visibility_icon).map(|icon| icon.sized(px(15.0)).text_color(t.text_dim)),
+            icon(mark.visibility_icon).map(|icon| icon.sized(px(EYE)).text_color(t.text_dim)),
         );
-    if !mark.visibility_pinned {
-        eye = eye.opacity(0.0).hover(|style| style.opacity(1.0));
-    }
     if !inert {
         let (acts, node, enabled) = (acts.clone(), mark.node.clone(), mark.enabled);
         eye = eye
@@ -280,10 +288,10 @@ impl Render for View {
                         lead.get(id)
                             .map_or_else(|| div().into_any_element(), leading)
                     })
-                    .trailing(move |id, _, _| {
+                    .trailing_on_hover(move |id, hovered, _, _| {
                         trail.get(id).map_or_else(
                             || div().into_any_element(),
-                            |mark| trailing(mark, inert, &trail_acts),
+                            |mark| trailing(mark, hovered, inert, &trail_acts),
                         )
                     })
                     .can_drop(move |dragged, target, zone, cx| {
