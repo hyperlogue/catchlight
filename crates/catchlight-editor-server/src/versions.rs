@@ -719,7 +719,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::{Attachments, FileStorage, SidecarKeptStore, UserKeptStore};
+    use crate::{Attachments, FileStorage, GrantedStorage, SidecarKeptStore, UserKeptStore};
 
     struct Fixture {
         editor: Editor,
@@ -1449,6 +1449,71 @@ mod tests {
             // A second session on the model must not number a version 4 too.
             g.saved(None);
             assert!(!h.save(None, None).is_ok_reply());
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    /// The app grants the folder of a file picked through a system dialog;
+    /// its versions are kept by where that file is, whatever key reached it.
+    #[test]
+    fn versions_of_a_file_reached_through_a_grant_are_kept_by_where_it_is() {
+        for beside in [false, true] {
+            let dir = temp("versions-granted");
+            let models = dir.join("models");
+            let picked = dir.join("picked");
+            std::fs::create_dir_all(&models).unwrap();
+            std::fs::create_dir_all(&picked).unwrap();
+            let kept_dir = dir.join("kept");
+            let store: Arc<dyn KeptStore> = if beside {
+                Arc::new(SidecarKeptStore::new(&models))
+            } else {
+                Arc::new(UserKeptStore::new(&models, &kept_dir))
+            };
+            let storage = Arc::new(GrantedStorage::new(&models).unwrap());
+            let editor = || Editor::with_storage(storage.clone()).with_kept_store(store.clone());
+            let key = picked.join("m.clm").display().to_string();
+
+            let mut f = Fixture::new(editor());
+            let session = f.session;
+            let refused = f.send(Command::Save {
+                session,
+                path: Some(key.clone()),
+            });
+            assert!(matches!(refused, Reply::Err { .. }), "{refused:?}");
+            storage.grant(&picked).unwrap();
+            f.ok(Command::Save {
+                session,
+                path: Some(key.clone()),
+            });
+            let v1 = f.saved(Some("baseline"));
+
+            let canonical = std::fs::canonicalize(picked.join("m.clm")).unwrap();
+            if beside {
+                assert!(picked.join("m.clm.kept/versions/1.json").exists());
+                assert!(files_under(&models).is_empty());
+            } else {
+                let kept = files_under(&kept_dir);
+                assert!(
+                    kept.iter().any(|f| f.ends_with("versions/1.json")),
+                    "{kept:?}"
+                );
+                let record = kept.iter().find(|f| f.ends_with("/model")).unwrap();
+                assert_eq!(
+                    std::fs::read_to_string(kept_dir.join(record)).unwrap(),
+                    canonical.to_str().unwrap()
+                );
+            }
+
+            let mut reopened = vec![key];
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&picked, dir.join("alias")).unwrap();
+                reopened.push(dir.join("alias/m.clm").display().to_string());
+            }
+            for path in reopened {
+                let mut g = Fixture::on(editor(), Command::SessionOpen { path });
+                assert_eq!(g.list(), (vec![v1.clone()], Kept::Stored));
+            }
             std::fs::remove_dir_all(&dir).ok();
         }
     }

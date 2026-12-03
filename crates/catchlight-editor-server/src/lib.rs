@@ -44,7 +44,7 @@ pub use query::{extension_value_info, replica_query, replica_reply};
 pub use see_through::{ArtRequests, expression_art_requests};
 pub use session::SessionStatus;
 #[cfg(not(target_arch = "wasm32"))]
-pub use storage::FileStorage;
+pub use storage::{FileStorage, GrantedStorage};
 pub use storage::{NoStorage, Storage, join_key, key_stem, parent_key};
 #[cfg(unix)]
 pub use transport::{default_socket_path, serve_unix};
