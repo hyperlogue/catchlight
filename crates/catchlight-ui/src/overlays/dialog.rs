@@ -6,7 +6,8 @@ use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, Context, DismissEvent, ElementId, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement, RenderOnce,
-    SharedString, Styled as _, Window, anchored, deferred, div, point, px, relative, rgba,
+    SharedString, Styled as _, Subscription, Window, anchored, deferred, div, point, px, relative,
+    rgba,
 };
 
 use super::popup::{DIALOG_PRIORITY, shadow};
@@ -91,9 +92,12 @@ impl std::fmt::Debug for Modal {
 }
 
 /// Where the focus was before a dialog took it, given back as the dialog
-/// goes.
+/// goes. While it is open, a focus that leaves it for nothing, as a field
+/// committing on Enter or a control going away, falls back to it, so its
+/// keys, as Escape, still reach it.
 pub struct Held {
     focus: FocusHandle,
+    _fallback: Subscription,
 }
 
 impl Held {
@@ -122,7 +126,19 @@ impl Held {
         .detach();
         let taken = target.unwrap_or_else(|| focus.clone());
         window.defer(cx, move |window, cx| window.focus(&taken, cx));
-        Self { focus }
+        let own = focus.clone();
+        let fallback = cx.on_focus_out(&focus, window, move |_, _, window, cx| {
+            let lost = window
+                .focused(cx)
+                .is_none_or(|focused| !focused.is_rendered(window));
+            if lost {
+                window.focus(&own, cx);
+            }
+        });
+        Self {
+            focus,
+            _fallback: fallback,
+        }
     }
 
     pub fn focus(&self) -> FocusHandle {
