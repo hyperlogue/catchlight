@@ -37,7 +37,7 @@ fn door(bench: &Bench, dir: &Path) -> (Door, Connection) {
     (door, record)
 }
 
-/// One request through the door, as `catchlight-editor <command>` sends it.
+/// One request through the door, as `catchlight-editor-cli` sends it.
 fn client(record: &Connection, command: Command) -> Reply {
     let request = serde_json::to_string(&Request { id: 7, command }).unwrap();
     let reply = post(record, "/request", &request).unwrap();
@@ -259,7 +259,8 @@ fn a_second_native_launch_outside_the_granted_folders_is_refused() {
     );
 }
 
-/// `catchlight-editor serve` as the running editor: a root, and a page.
+/// `catchlight-editor-server --connection-file` as the running editor: it
+/// has a root.
 #[test]
 fn a_native_launch_beside_serve_opens_its_model_there() {
     let dir = tempfile::tempdir().unwrap();
@@ -276,7 +277,6 @@ fn a_native_launch_beside_serve_opens_its_model_there() {
         host.clone(),
         "127.0.0.1:0".parse().unwrap(),
         HttpOptions {
-            ui: Some(&[("index.html", b"<!doctype html>")]),
             serve_token: false,
             ..HttpOptions::default()
         },

@@ -6,8 +6,8 @@ server for editor clients.
 
 The session core also supports in-browser wasm execution. The binary serves
 HTTP on every platform and a Unix socket as Linux development tooling;
-`catchlight-editor-cli` connects to either. `catchlight-editor` is the
-packaged editor built on it.
+`catchlight-editor-cli` connects to either. The `catchlight-editor` app
+serves agents through it.
 
 ```sh
 cargo add catchlight-editor-server

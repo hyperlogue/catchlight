@@ -1,7 +1,6 @@
-//! The door local agents drive the native Editor through: the HTTP door
-//! `catchlight-editor serve` opens, with no web page, recorded in the same
-//! connection file so `catchlight-editor <command>` and the Python client
-//! find it unchanged.
+//! The door local agents drive the native Editor through: an HTTP door on
+//! loopback, recorded in the connection file that `catchlight-editor-cli`
+//! and the Python client read.
 
 use std::io;
 use std::net::SocketAddr;
@@ -100,11 +99,12 @@ pub fn hand_over_to(running: &Connection, model: Option<&Path>) -> Result<String
         None => None,
     };
     let session = reached.map(|(_, session)| session);
-    let handed = hand_over(running, session)
-        .ok_or_else(|| format!("the editor at {} did not answer", running.url))?;
+    if !hand_over(running, session) {
+        return Err(format!("the editor at {} did not answer", running.url));
+    }
     let shown = model.map(|model| model.display().to_string());
     let model = shown.as_deref().zip(reached.map(|(reached, _)| reached));
-    Ok(told(running, &handed, model))
+    Ok(told(running, model))
 }
 
 /// The running editor's session on `model`: the one already open, else a

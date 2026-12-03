@@ -1539,50 +1539,8 @@ fn only_a_byte_extension_answers_on_that_route() {
     assert_eq!(response.status, 400);
 }
 
-const UI: catchlight_editor_server::UiFiles = &[
-    ("index.html", b"<!doctype html>page"),
-    ("assets/app-1234.js", b"export {}"),
-    ("assets/app-1234.wasm", b"\0asm"),
-    // A bundle that happened to hold a file named like a route.
-    ("token", b"not the token"),
-];
-
 #[test]
-fn the_ui_is_served_without_a_token_and_never_shadows_a_route() {
-    let server = start_with(|options| options.ui = Some(UI));
-    let page = http(server.addr, "GET", "/", &[], &[]);
-    assert_eq!(page.status, 200);
-    assert_eq!(page.body, b"<!doctype html>page");
-    assert_eq!(
-        page.header("content-type"),
-        Some("text/html; charset=utf-8")
-    );
-    assert_eq!(page.header("cache-control"), Some("no-cache"));
-    assert_eq!(page.header("x-frame-options"), Some("DENY"));
-
-    let wasm = http(server.addr, "GET", "/assets/app-1234.wasm", &[], &[]);
-    assert_eq!(wasm.status, 200);
-    assert_eq!(wasm.header("content-type"), Some("application/wasm"));
-    assert!(wasm.header("cache-control").unwrap().contains("immutable"));
-
-    let token = http(server.addr, "GET", "/token", &[], &[]);
-    assert!(String::from_utf8_lossy(&token.body).contains(TOKEN));
-    assert_eq!(
-        http(server.addr, "GET", "/missing.js", &[], &[]).status,
-        401
-    );
-    assert_eq!(
-        http(server.addr, "GET", "/sessions/1/clm", &[], &[]).status,
-        401
-    );
-    assert_eq!(
-        http(server.addr, "POST", "/index.html", &[], &[]).status,
-        401
-    );
-}
-
-#[test]
-fn without_a_ui_the_root_is_behind_the_token() {
+fn the_root_is_behind_the_token() {
     let server = start();
     assert_eq!(http(server.addr, "GET", "/", &[], &[]).status, 401);
 }
@@ -1596,45 +1554,18 @@ fn a_server_that_does_not_serve_its_token_keeps_it_behind_itself() {
 }
 
 #[test]
-fn a_launch_code_is_minted_with_the_token_and_traded_for_it_once() {
+fn a_launch_is_handed_over_only_with_the_token() {
     let server = start_with(|options| options.serve_token = false);
     assert_eq!(http(server.addr, "POST", "/launch", &[], b"").status, 401);
-    let minted = http(
+    let launched = http(
         server.addr,
         "POST",
         "/launch",
         &[("Authorization", &bearer())],
         b"",
     );
-    assert_eq!(minted.status, 200);
-    let code = serde_json::from_slice::<serde_json::Value>(&minted.body).unwrap()["code"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_ne!(code, TOKEN);
-
-    let redeem = |code: &str| {
-        let body = serde_json::json!({ "code": code }).to_string();
-        http(
-            server.addr,
-            "POST",
-            "/token",
-            &[("Content-Type", "application/json")],
-            body.as_bytes(),
-        )
-    };
-    assert_eq!(redeem("not-a-code").status, 401);
-    let traded = redeem(&code);
-    assert_eq!(traded.status, 200);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&traded.body).unwrap()["token"],
-        TOKEN
-    );
-    assert_eq!(
-        redeem(&code).status,
-        401,
-        "a code is spent by its first trade"
-    );
+    assert_eq!(launched.status, 200);
+    assert!(!String::from_utf8_lossy(&launched.body).contains(TOKEN));
 }
 
 #[test]

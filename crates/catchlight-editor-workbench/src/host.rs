@@ -25,9 +25,9 @@ impl Grants for GrantedStorage {
     }
 }
 
-/// The host as `catchlight-editor serve` builds its own, except that files
-/// are reached only under `root`, if one is given, and under the folders
-/// granted as the person hands the Editor files. Reviews and versions are
+/// The native Editor's host: files are reached only under `root`, if one is
+/// given, and under the folders granted as the person hands the Editor
+/// files. Reviews and versions are
 /// kept in the per-user store, or beside each model when the platform names
 /// no per-user directory.
 pub fn native_host(root: Option<&Path>) -> io::Result<(Arc<Editor>, Arc<GrantedStorage>)> {

@@ -78,15 +78,6 @@ pub fn find(connection: &Path) -> io::Result<Found> {
 
 const SESSION_LIST: &str = r#"{"id":0,"cmd":"session_list"}"#;
 
-/// A running editor's answer to a launch handed over to it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-pub struct Handed {
-    /// Opens the editor's page once, in a browser.
-    pub code: String,
-    /// Whether the editor has a page; one without shows its own window.
-    pub page: bool,
-}
-
 /// The session the running editor already has open on `file`, its storage
 /// key: a launch shows that one rather than opening the file again.
 #[must_use]
@@ -116,11 +107,11 @@ pub enum Reached {
 }
 
 /// The line a launch handed over to `running` tells the person. Only a
-/// native Editor, with no page and no root, shows its own window.
+/// native Editor, with no root, shows its own window.
 #[must_use]
-pub fn told(running: &Connection, handed: &Handed, model: Option<(&str, Reached)>) -> String {
+pub fn told(running: &Connection, model: Option<(&str, Reached)>) -> String {
     let url = &running.url;
-    if !handed.page && running.root.is_none() {
+    if running.root.is_none() {
         return match model {
             Some((model, Reached::Opened)) => {
                 format!("opened {model} in the running Editor's window")
@@ -145,13 +136,13 @@ pub fn told(running: &Connection, handed: &Handed, model: Option<(&str, Reached)
 }
 
 /// Tells the running editor a launch came to it, with the session it
-/// opened there, if any. `None` when it gave no answer.
+/// opened there, if any. `false` when it gave no answer.
 #[must_use]
-pub fn hand_over(running: &Connection, session: Option<SessionId>) -> Option<Handed> {
+pub fn hand_over(running: &Connection, session: Option<SessionId>) -> bool {
     let body = session.map_or_else(String::new, |session| {
         serde_json::json!({ "session": session }).to_string()
     });
-    serde_json::from_slice(&post(running, "/launch", &body)?).ok()
+    post(running, "/launch", &body).is_some()
 }
 
 fn context(error: io::Error, what: String) -> io::Error {
@@ -356,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn a_handed_over_launch_reaches_the_hook_and_says_whether_there_is_a_page() {
+    fn a_handed_over_launch_reaches_the_hook() {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let hook = heard.clone();
         let server = bind_http(
@@ -378,10 +369,8 @@ mod tests {
             root: None,
         };
         std::thread::spawn(move || server.serve());
-        let handed = hand_over(&record, Some(SessionId(4))).unwrap();
-        assert!(!handed.page);
-        assert!(!handed.code.is_empty());
-        assert!(hand_over(&record, None).is_some());
+        assert!(hand_over(&record, Some(SessionId(4))));
+        assert!(hand_over(&record, None));
         assert_eq!(*heard.lock().unwrap(), [Some(SessionId(4)), None]);
         assert!(
             post(&record, "/launch", "{").is_none(),
@@ -421,31 +410,24 @@ mod tests {
             version: String::new(),
             root: None,
         };
-        let window = Handed {
-            code: String::new(),
-            page: false,
-        };
         let shown = Some(("a.clm", Reached::AlreadyOpen(SessionId(1))));
         let opened = Some(("a.clm", Reached::Opened));
         assert_eq!(
-            told(&running, &window, opened),
+            told(&running, opened),
             "opened a.clm in the running Editor's window"
         );
         assert_eq!(
-            told(&running, &window, shown),
+            told(&running, shown),
             "showed a.clm, already open as session 1, in the running Editor's window"
         );
-        assert_eq!(
-            told(&running, &window, None),
-            "raised the running Editor's window"
-        );
+        assert_eq!(told(&running, None), "raised the running Editor's window");
         running.root = Some("/models".into());
         assert_eq!(
-            told(&running, &window, shown),
+            told(&running, shown),
             "a.clm is already open as session 1 in the editor running at http://127.0.0.1:7323"
         );
         assert_eq!(
-            told(&running, &window, opened),
+            told(&running, opened),
             "opened a.clm in the editor already running at http://127.0.0.1:7323"
         );
     }

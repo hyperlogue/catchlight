@@ -5,10 +5,8 @@
 //!   port, so a random per-launch token gates every door, and `GET /token`
 //!   answers CORS only for an allowlisted origin, never `*`. `Host` must name
 //!   loopback (421 otherwise) to defeat DNS rebinding.
-//! - **A launch link carries a code, not the token.** `POST /launch` (with
-//!   the token) mints a code; `POST /token` trades it for the token once,
-//!   within a minute. Its reply says whether there is a page to open it in,
-//!   and its optional `{"session": n}` reaches [`HttpOptions::on_launch`].
+//! - **A later launch hands over.** `POST /launch` (with the token) and its
+//!   optional `{"session": n}` reach [`HttpOptions::on_launch`].
 //! - **Another machine is opted into.** Only a loopback address binds, and
 //!   only a loopback peer is served, unless [`HttpOptions::allow_remote`] is
 //!   set; then the token is never served and the operator hands it over.
@@ -23,8 +21,8 @@ use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use catchlight_core::formats::clm::{TextureEncoding, extension_hash};
@@ -45,9 +43,6 @@ const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(30);
 /// The whole request head must arrive within this, however it is dribbled:
 /// the per-read timeout alone lets a client hold a connection permit forever.
 const HEAD_DEADLINE: Duration = Duration::from_secs(10);
-/// A launch link is opened as it is handed over; one left unopened, say by a
-/// browser that never started, must not stay a way in.
-const LAUNCH_CODE_LIFETIME: Duration = Duration::from_secs(60);
 const DEFAULT_MAX_UPLOAD_BYTES: usize = 256 * 1024 * 1024;
 /// Two of these with no answer and the peer is treated as gone.
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
@@ -63,7 +58,6 @@ pub struct HttpOptions {
     pub max_upload_bytes: usize,
     /// Also half the silence tolerated before the connection is dropped.
     pub ping_interval: Duration,
-    pub ui: Option<UiFiles>,
     /// CORS keeps the token from foreign pages, not from other local
     /// processes, so a launcher that passes the token another way turns this off.
     pub serve_token: bool,
@@ -86,8 +80,6 @@ impl std::fmt::Debug for OnLaunch {
     }
 }
 
-pub type UiFiles = &'static [(&'static str, &'static [u8])];
-
 impl Default for HttpOptions {
     fn default() -> Self {
         Self {
@@ -95,7 +87,6 @@ impl Default for HttpOptions {
             token: None,
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             ping_interval: DEFAULT_PING_INTERVAL,
-            ui: None,
             serve_token: true,
             allow_remote: false,
             on_launch: None,
@@ -126,11 +117,8 @@ struct ServerState {
     max_upload_bytes: usize,
     ping_interval: Duration,
     connections: Arc<ConnectionLimiter>,
-    ui: Option<UiFiles>,
     serve_token: bool,
     allow_remote: bool,
-    /// Minted and not yet traded for the token, with when each was minted.
-    launch_codes: Mutex<Vec<(String, Instant)>>,
     on_launch: Option<OnLaunch>,
 }
 
@@ -169,10 +157,8 @@ pub fn bind_http(
             max_upload_bytes: options.max_upload_bytes,
             ping_interval: options.ping_interval,
             connections: Arc::new(ConnectionLimiter::default()),
-            ui: options.ui,
             serve_token: options.serve_token && !options.allow_remote,
             allow_remote: options.allow_remote,
-            launch_codes: Mutex::new(Vec::new()),
             on_launch: options.on_launch,
         }),
     })
@@ -183,11 +169,6 @@ pub fn serve_http(editor: Arc<Editor>, addr: SocketAddr, options: HttpOptions) -
 }
 
 impl HttpServer {
-    /// A code for a launch link: `POST /token` trades it for the token once.
-    pub fn launch_code(&self) -> io::Result<String> {
-        self.state.mint_launch_code()
-    }
-
     pub fn serve(self) -> io::Result<()> {
         for mut stream in accepted(self.listener.incoming()) {
             let Some(permit) = self.state.connections.try_acquire() else {
@@ -205,39 +186,6 @@ impl HttpServer {
         }
         Ok(())
     }
-}
-
-impl ServerState {
-    fn mint_launch_code(&self) -> io::Result<String> {
-        self.mint_launch_code_at(Instant::now())
-    }
-
-    /// Expired codes go as a new one comes, so the set stays small.
-    fn mint_launch_code_at(&self, now: Instant) -> io::Result<String> {
-        let code = mint_token()?;
-        let mut codes = crate::editor::lock(&self.launch_codes);
-        codes.retain(|(_, minted)| live(*minted, now));
-        codes.push((code.clone(), now));
-        Ok(code)
-    }
-
-    fn redeem_launch_code(&self, given: &str) -> Option<&str> {
-        self.redeem_launch_code_at(given, Instant::now())
-    }
-
-    /// The code is spent whether or not the caller ever reads the token.
-    fn redeem_launch_code_at(&self, given: &str, now: Instant) -> Option<&str> {
-        let mut codes = crate::editor::lock(&self.launch_codes);
-        let at = codes
-            .iter()
-            .position(|(code, _)| secret_matches(given, code))?;
-        let (_, minted) = codes.swap_remove(at);
-        live(minted, now).then_some(self.token.as_str())
-    }
-}
-
-fn live(minted: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(minted) < LAUNCH_CODE_LIFETIME
 }
 
 /// A guessable token is no token: every page the browser loads can reach
@@ -339,11 +287,7 @@ fn serve_connection(state: &ServerState, stream: TcpStream) {
 
     // Gate on the head alone: an unauthenticated caller never gets to spend
     // the upload ceiling.
-    if !opens_without_a_token(state, &request)
-        && !trades_a_launch_code(&request)
-        && ui_file(state, &request).is_none()
-        && !bearer_matches(&request, &state.token)
-    {
+    if !opens_without_a_token(state, &request) && !bearer_matches(&request, &state.token) {
         let _ = write_response(
             &mut writer,
             &cors(
@@ -373,11 +317,6 @@ fn opens_without_a_token(state: &ServerState, request: &HttpRequest) -> bool {
     state.serve_token && request.method == "GET" && request.path == "/token"
 }
 
-/// Ungated: the code is the credential.
-fn trades_a_launch_code(request: &HttpRequest) -> bool {
-    request.method == "POST" && request.path == "/token"
-}
-
 fn token_response(token: &str) -> Response {
     Response::new(200, "OK")
         .with("Content-Type", "application/json")
@@ -400,64 +339,13 @@ fn route(state: &ServerState, request: &mut HttpRequest, allowed: Option<&str>) 
     let response = match (request.method.as_str(), segments.as_slice()) {
         ("POST", ["request"]) => command(state, request),
         ("POST", ["launch"]) => launch(state, request),
-        ("POST", ["token"]) => redeem(state, request),
         ("GET", ["sessions", id, "structure"]) => structure(state, id),
         ("GET", ["sessions", id, "clm"]) => clm(state, id),
         ("GET", ["sessions", id, "textures", tex]) => texture(state, id, tex),
         ("GET", ["sessions", id, "extensions", key]) => extension(state, id, key),
-        _ => match ui_file(state, request) {
-            Some((path, bytes)) => return ui_response(path, bytes),
-            None => Response::text(404, "Not Found", "no such endpoint"),
-        },
+        _ => Response::text(404, "Not Found", "no such endpoint"),
     };
     cors(response, allowed)
-}
-
-fn ui_file(state: &ServerState, request: &HttpRequest) -> Option<(&'static str, &'static [u8])> {
-    let ui = state.ui?;
-    if request.method != "GET" || claimed_by_a_route(&request.path) {
-        return None;
-    }
-    let wanted = match request.path.trim_start_matches('/') {
-        "" => "index.html",
-        path => path,
-    };
-    ui.iter().find(|(path, _)| *path == wanted).copied()
-}
-
-fn claimed_by_a_route(path: &str) -> bool {
-    let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
-    matches!(first, "token" | "launch" | "ws" | "request" | "sessions")
-}
-
-fn ui_response(path: &str, bytes: &'static [u8]) -> Response {
-    let kind = match path.rsplit_once('.').map_or("", |(_, ext)| ext) {
-        "html" => "text/html; charset=utf-8",
-        "js" | "mjs" => "text/javascript; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "wasm" => "application/wasm",
-        "json" | "map" => "application/json",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "ico" => "image/x-icon",
-        "woff2" => "font/woff2",
-        "txt" => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
-    };
-    // Vite names everything under `assets/` by content hash, so only the
-    // page itself has to be revalidated.
-    let cache = if path.starts_with("assets/") {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-cache"
-    };
-    Response::new(200, "OK")
-        .with("Content-Type", kind)
-        .with("Cache-Control", cache)
-        .with("X-Content-Type-Options", "nosniff")
-        .with("X-Frame-Options", "DENY")
-        .with("Content-Security-Policy", "frame-ancestors 'none'")
-        .body(Body::Static(bytes))
 }
 
 /// An empty body is a launch that opened nothing.
@@ -474,32 +362,13 @@ fn launch(state: &ServerState, request: &HttpRequest) -> Response {
             Err(e) => return Response::text(400, "Bad Request", &e.to_string()),
         }
     };
-    let code = match state.mint_launch_code() {
-        Ok(code) => code,
-        Err(e) => return Response::text(500, "Internal Server Error", &e.to_string()),
-    };
     if let Some(OnLaunch(on_launch)) = &state.on_launch {
         on_launch(session);
     }
-    let reply = serde_json::json!({ "code": code, "page": state.ui.is_some() });
     Response::new(200, "OK")
         .with("Content-Type", "application/json")
         .with("Cache-Control", "no-store")
-        .body(reply.to_string().into_bytes())
-}
-
-fn redeem(state: &ServerState, request: &HttpRequest) -> Response {
-    #[derive(serde::Deserialize)]
-    struct Redeem {
-        code: String,
-    }
-    let Ok(Redeem { code }) = serde_json::from_slice(&request.body) else {
-        return Response::text(400, "Bad Request", "expected {\"code\": \"...\"}");
-    };
-    match state.redeem_launch_code(&code) {
-        Some(token) => token_response(token),
-        None => Response::text(401, "Unauthorized", "unknown or already used launch code"),
-    }
+        .body(b"{}".to_vec())
 }
 
 /// Only a body that is not a [`Request`] at all is a 400: there is no `id` to
@@ -1197,7 +1066,6 @@ struct Response {
 enum Body {
     Owned(Vec<u8>),
     Shared(Arc<[u8]>),
-    Static(&'static [u8]),
 }
 
 impl Body {
@@ -1205,7 +1073,6 @@ impl Body {
         match self {
             Self::Owned(bytes) => bytes,
             Self::Shared(bytes) => bytes,
-            Self::Static(bytes) => bytes,
         }
     }
 }
@@ -1449,34 +1316,6 @@ mod tests {
         assert!(!host_is_loopback(Some("evil.example")));
         assert!(!host_is_loopback(Some("localhost.evil.example:8080")));
         assert!(!host_is_loopback(None));
-    }
-
-    #[test]
-    fn a_launch_code_expires_a_minute_after_it_is_minted() {
-        let server = bind_http(
-            Arc::new(Editor::new()),
-            "127.0.0.1:0".parse().unwrap(),
-            HttpOptions::default(),
-        )
-        .unwrap();
-        let state = &server.state;
-        let minted = Instant::now();
-        let fresh = state.mint_launch_code_at(minted).unwrap();
-        let stale = state.mint_launch_code_at(minted).unwrap();
-        let late = minted + LAUNCH_CODE_LIFETIME;
-        assert_eq!(state.redeem_launch_code_at(&stale, late), None);
-        assert_eq!(
-            state.redeem_launch_code_at(&fresh, late - Duration::from_secs(1)),
-            Some(server.token.as_str())
-        );
-
-        state.mint_launch_code_at(minted).unwrap();
-        state.mint_launch_code_at(late).unwrap();
-        assert_eq!(
-            crate::editor::lock(&state.launch_codes).len(),
-            1,
-            "the expired one went"
-        );
     }
 
     #[test]
