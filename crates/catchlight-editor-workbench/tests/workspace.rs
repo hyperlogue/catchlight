@@ -17,7 +17,7 @@ use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::panels::properties::PropertiesView;
 use catchlight_editor_workbench::panels::review::Reviewer;
 use catchlight_editor_workbench::panels::structure::{MESH_HOLDS, RECORD_REPLACES};
-use catchlight_editor_workbench::panels::versions::VIEWING_HOLDS;
+use catchlight_editor_workbench::panels::versions::{VIEWING_HOLDS, VIEWING_STATE};
 use catchlight_editor_workbench::workspace::{DockPanel, DockTab, SidePanel, SideTab, Workspace};
 use catchlight_editor_workbench::{Mode, Workbench};
 
@@ -314,8 +314,9 @@ fn viewing_a_version_holds_every_edit_but_review() {
     bench.workbench.save_version(session, "first").unwrap();
     bench.settle();
     let live = workspace(&bench.workbench, session);
-    assert!(!live.viewing && !live.side_inert && live.history);
-    assert!(live.versions && live.save_version && live.modes);
+    assert!(!live.viewing && !live.side_inert);
+    assert!(live.versions && live.save_version);
+    assert!(bench.workbench.toolbar().save.enabled);
 
     bench.workbench.open_version(session, 1).unwrap();
     bench.settle();
@@ -326,7 +327,12 @@ fn viewing_a_version_holds_every_edit_but_review() {
         viewing.versions,
         "the trigger goes back or to another version"
     );
-    assert!(!viewing.history && !viewing.save_version && !viewing.modes);
+    assert!(!viewing.save_version);
+    let toolbar = wb.toolbar();
+    assert!(!toolbar.save.enabled && !toolbar.undo.enabled && !toolbar.redo.enabled);
+    assert_eq!(toolbar.save_state.text, VIEWING_STATE);
+    let modes = wb.replica(session).unwrap().mode_buttons();
+    assert!(modes[0].enabled && !modes[1].enabled && !modes[2].enabled);
     assert!(wb.versions_view(session, 0).unwrap().banner.is_some());
     let shown = wb.shown(session).unwrap();
     assert!(shown.read_only() && shown.session() != session);
@@ -352,6 +358,7 @@ fn viewing_a_version_holds_every_edit_but_review() {
     held(wb.set_mode(session, Mode::Mesh).unwrap_err());
     held(wb.set_mode(session, Mode::Record).unwrap_err());
     held(wb.undo(session).unwrap_err());
+    held(wb.save(session).unwrap_err());
     held(wb.redo(session).unwrap_err());
     held(wb.save_version(session, "second").unwrap_err());
     assert!(!wb.versions_view(session, 0).unwrap().save.enabled);
@@ -364,6 +371,8 @@ fn viewing_a_version_holds_every_edit_but_review() {
 
     wb.back_to_current(session).unwrap();
     let back = workspace(wb, session);
-    assert!(!back.viewing && back.history && back.modes && back.save_version);
+    assert!(!back.viewing && back.save_version);
+    assert!(wb.toolbar().save.enabled);
+    assert!(wb.replica(session).unwrap().mode_buttons()[2].enabled);
     wb.commit_node_name(session, panel, "Renamed").unwrap();
 }

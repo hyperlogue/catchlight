@@ -232,7 +232,7 @@ impl Workbench {
                 restore: "Restore this version",
                 restore_enabled: !state.busy(),
                 back: "Back to current",
-                save_state: "Viewing a saved version",
+                save_state: super::VIEWING_STATE,
             }),
         })
     }

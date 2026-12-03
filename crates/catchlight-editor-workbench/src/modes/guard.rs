@@ -102,6 +102,7 @@ impl Workbench {
     /// before either. The job, when one starts now.
     pub fn save(&mut self, session: SessionId) -> Result<Option<JobId>, Refusal> {
         self.tab(session)?;
+        self.not_viewing(session)?;
         if self.guard(Guarded::Save(session))? {
             return self.save_now(session);
         }

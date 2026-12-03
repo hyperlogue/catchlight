@@ -415,11 +415,13 @@ fn plural_properties(n: usize) -> String {
 }
 
 impl Replica {
-    /// The mode buttons, in order. The web disables them while an edit is
-    /// in flight; edits here finish before the call returns.
+    /// The mode buttons, in order; only arrange while a saved version is on
+    /// show. The web also disables them while an edit is in flight; edits
+    /// here finish before the call returns.
     #[must_use]
     pub fn mode_buttons(&self) -> [ModeButton; 3] {
         let mode = self.mode();
+        let viewing = self.viewing_version();
         let artwork = self
             .selection()
             .and_then(|node| self.node_info(node))
@@ -441,7 +443,7 @@ impl Replica {
                 icon: "mesh",
                 title: "Edit mesh on artwork (M)",
                 pressed: mode == Mode::Mesh,
-                enabled: mode == Mode::Mesh || artwork,
+                enabled: !viewing && (mode == Mode::Mesh || artwork),
                 recording: false,
             },
             ModeButton {
@@ -450,7 +452,7 @@ impl Replica {
                 icon: "key",
                 title: "Record parameter keypoints (R)",
                 pressed: mode == Mode::Record,
-                enabled: true,
+                enabled: !viewing,
                 recording,
             },
         ]

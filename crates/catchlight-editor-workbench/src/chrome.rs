@@ -10,6 +10,7 @@ use catchlight_editor_protocol::{ErrorCode, SessionId};
 use crate::modes::record::ModeButton;
 use crate::panels::Question;
 use crate::panels::structure::movable_selection;
+use crate::panels::versions::VIEWING_STATE;
 use crate::prompts::{Answer, Prompt, PromptKind};
 use crate::tools::Tool;
 use crate::{Mode, Refusal, Replica, Workbench};
@@ -328,16 +329,27 @@ impl Workbench {
         Ok(())
     }
 
-    /// Whether undo is offered: there is something to undo and nothing
-    /// holds history.
+    /// Whether undo is offered: there is something to undo, no saved
+    /// version is on show and nothing holds history.
     #[must_use]
     pub fn can_undo(&self, session: SessionId) -> bool {
-        !self.busy(session) && self.replica(session).is_some_and(Replica::can_undo)
+        self.history_open(session) && self.replica(session).is_some_and(Replica::can_undo)
     }
 
     #[must_use]
     pub fn can_redo(&self, session: SessionId) -> bool {
-        !self.busy(session) && self.replica(session).is_some_and(Replica::can_redo)
+        self.history_open(session) && self.replica(session).is_some_and(Replica::can_redo)
+    }
+
+    fn history_open(&self, session: SessionId) -> bool {
+        !self.busy(session) && !self.replica(session).is_some_and(Replica::viewing_version)
+    }
+
+    /// The live tab is open and shows itself, not a saved version.
+    fn live(&self, session: Option<SessionId>) -> bool {
+        session
+            .and_then(|s| self.replica(s))
+            .is_some_and(|r| !r.viewing_version())
     }
 
     /// The line beside the save button for a session, or none open.
@@ -355,7 +367,9 @@ impl Workbench {
             .is_some_and(crate::MeshMode::dirty);
         let dirty = self.tab(session).is_ok_and(|tab| tab.dirty);
         SaveState {
-            text: if draft {
+            text: if self.viewing(session).is_some() {
+                VIEWING_STATE
+            } else if draft {
                 "Mesh draft · not applied"
             } else if dirty {
                 "Unsaved changes"
@@ -400,7 +414,7 @@ impl Workbench {
             redo,
             save_state: self.save_state(active),
             save: Control::new(WindowAction::Save, "Save model", "save")
-                .enabled(active.is_some())
+                .enabled(self.live(active))
                 .shortcut(Shortcut::command("S")),
         }
     }
@@ -411,9 +425,9 @@ impl Workbench {
         let active = self.active();
         let open = active.is_some();
         let (undo, redo) = self.undo_control(active);
-        let movable = active
-            .and_then(|s| self.replica(s))
-            .is_some_and(|r| r.mode() == Mode::Arrange && movable_selection(r).is_some());
+        let movable = active.and_then(|s| self.replica(s)).is_some_and(|r| {
+            r.mode() == Mode::Arrange && !r.viewing_version() && movable_selection(r).is_some()
+        });
         Menus {
             file: vec![
                 vec![
@@ -426,7 +440,7 @@ impl Workbench {
                 ],
                 vec![
                     Control::new(WindowAction::Save, "Save", "save")
-                        .enabled(open)
+                        .enabled(self.live(active))
                         .shortcut(Shortcut::command("S")),
                     Control::new(WindowAction::SaveAs, "Save as…", "save").enabled(open),
                     Control::new(WindowAction::ExportPreview, "Export preview…", "download")
@@ -455,7 +469,7 @@ impl Workbench {
             .and_then(|s| self.tab(s).ok())
             .map_or_else(|| "No model open".to_owned(), |tab| tab.title.clone());
         let selected = active
-            .and_then(|s| self.replica(s))
+            .and_then(|s| self.shown(s))
             .and_then(Replica::selection)
             .map(ToString::to_string);
         StatusBar {
@@ -472,10 +486,11 @@ impl Workbench {
     pub fn canvas_chrome(&self) -> CanvasChrome {
         let active = self.active();
         let replica = active.and_then(|s| self.replica(s));
+        let shown = active.and_then(|s| self.shown(s));
         let mesh = replica.is_some_and(|r| r.mode() == Mode::Mesh);
         let covered = replica.is_none() || mesh;
-        let tool = replica.map_or(Tool::Select, Replica::tool);
-        let scene_label = replica.filter(|_| !covered).map(|r| {
+        let tool = shown.map_or(Tool::Select, Replica::tool);
+        let scene_label = shown.filter(|_| !covered).map(|r| {
             let name = r
                 .selection()
                 .and_then(|node| r.node_info(node))
@@ -496,12 +511,12 @@ impl Workbench {
                 ]
             }),
             grid: Control::new(WindowAction::ToggleGrid, "Show grid", "grid")
-                .pressed(replica.is_none_or(Replica::grid_shown))
+                .pressed(shown.is_none_or(Replica::grid_shown))
                 .enabled(!mesh)
                 .shortcut(Shortcut::key("G")),
             zoom: ZoomTools {
                 zoom_out: Control::new(WindowAction::ZoomOut, "Zoom out", "minus"),
-                readout: format!("{}%", replica.map_or(100, Replica::zoom_percent)),
+                readout: format!("{}%", shown.map_or(100, Replica::zoom_percent)),
                 readout_title: "Fit model in view",
                 zoom_in: Control::new(WindowAction::ZoomIn, "Zoom in", "plus"),
                 fit: Control::new(WindowAction::Fit, "Fit model", "fit")

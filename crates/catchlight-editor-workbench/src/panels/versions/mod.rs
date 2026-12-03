@@ -35,6 +35,9 @@ pub const LABEL_MAX: usize = 80;
 pub const VIEWING_HOLDS: &str =
     "A saved version is on show. Go back to the current model to edit it.";
 
+/// The save state beside the save button while a version is on show.
+pub const VIEWING_STATE: &str = "Viewing a saved version";
+
 /// The request id of commands this panel sends itself.
 const REQUEST: u64 = 0;
 

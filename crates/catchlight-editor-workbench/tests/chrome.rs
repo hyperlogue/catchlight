@@ -308,3 +308,47 @@ fn closing_and_saving_prompts_have_their_wording() {
         ]
     );
 }
+
+#[test]
+fn a_saved_version_on_show_is_what_the_chrome_describes() {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    let (session, panel) = with_part(&mut bench);
+    let wb = &mut bench.workbench;
+    let replica = wb.replica_mut(session).unwrap();
+    replica.set_viewport([200, 600]);
+    assert!(replica.fit_view());
+    replica.zoom_in();
+    wb.select(session, Some(panel)).unwrap();
+    assert!(wb.status_bar().selection.starts_with("selected "));
+    assert_ne!(wb.canvas_chrome().zoom.readout, "100%");
+    wb.save_version(session, "").unwrap();
+    bench.settle();
+    bench.workbench.open_version(session, 1).unwrap();
+    bench.settle();
+
+    let wb = &bench.workbench;
+    let shown = wb.shown(session).unwrap();
+    assert_ne!(shown.session(), session);
+    assert_eq!(wb.status_bar().selection, "Nothing selected");
+    let canvas = wb.canvas_chrome();
+    assert_eq!(canvas.zoom.readout, "100%");
+    assert_eq!(
+        canvas.scene_label.unwrap(),
+        format!("SCENE / {}", shown.title())
+    );
+    let modes = canvas.modes.unwrap();
+    assert!(modes[0].enabled && !modes[1].enabled && !modes[2].enabled);
+    let toolbar = wb.toolbar();
+    assert_eq!(toolbar.save_state.text, "Viewing a saved version");
+    assert!(!toolbar.save.enabled && !toolbar.undo.enabled);
+    let menus = wb.menus();
+    let [save, save_as, _] = &menus.file[1][..] else {
+        panic!("three save entries");
+    };
+    assert!(!save.enabled && save_as.enabled);
+    assert!(
+        menus.edit[1].iter().all(|c| !c.enabled),
+        "nothing to delete"
+    );
+}

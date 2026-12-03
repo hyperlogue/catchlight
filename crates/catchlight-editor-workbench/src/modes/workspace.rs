@@ -133,14 +133,10 @@ pub struct Workspace {
     /// The side panel shows but takes nothing: a version is on show, and
     /// review, which stays with the live model, is not the tab.
     pub side_inert: bool,
-    /// Undo, redo and saving the model; not while a version is on show.
-    pub history: bool,
     /// The versions trigger; a version on show has none of its own.
     pub versions: bool,
     /// Saving a version; not while one is on show.
     pub save_version: bool,
-    /// Switching to mesh or record mode; not while a version is on show.
-    pub modes: bool,
 }
 
 impl Replica {
@@ -243,10 +239,8 @@ impl Replica {
             motion_held: !arrange,
             viewing,
             side_inert: viewing && side != SidePanel::Review,
-            history: !viewing,
             versions: !self.read_only(),
             save_version: !viewing,
-            modes: !viewing,
         }
     }
 
