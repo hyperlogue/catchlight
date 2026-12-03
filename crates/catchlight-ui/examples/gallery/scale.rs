@@ -6,11 +6,12 @@ use std::rc::Rc;
 use catchlight_ui::gpui::{
     AnyElement, App, Context, Edges, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, div, px,
+    WeakEntity, Window, div, px,
 };
 use catchlight_ui::{
-    Button, ButtonVariant, GridSection, Icon, IconButton, Label, NumberField, Segment, Segmented,
-    Select, Slider, TOKENS, VirtualGrid, VirtualList, VirtualScroll, VirtualSections, column, row,
+    Button, ButtonVariant, GridSection, Icon, IconButton, Label, NumberField, Reveal, Segment,
+    Segmented, Select, Slider, TOKENS, VirtualGrid, VirtualList, VirtualScroll, VirtualSections,
+    column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -60,21 +61,30 @@ fn set_value(gallery: &WeakEntity<Gallery>, index: usize, value: f64, cx: &mut A
 /// comment and settings buttons over the name's end on hover, then a
 /// slider and the value's field; the first card is selected and adds its
 /// range line under them.
-fn card(index: usize, value: f64, gallery: &WeakEntity<Gallery>) -> AnyElement {
+fn card(
+    index: usize,
+    value: f64,
+    gallery: &WeakEntity<Gallery>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let t = &TOKENS;
     let (slid, typed) = (gallery.clone(), gallery.clone());
     let selected = index == 0;
-    let group: SharedString = format!("scale-card-{index}").into();
-    let tools = row()
-        .absolute()
-        .right_0()
-        .gap(px(2.0))
-        .rounded(t.radius)
-        .bg(t.surface_raised)
-        .child(IconButton::new(("card-comment", index), Icon::Comment, "Comment").compact(true))
-        .child(IconButton::new(("card-settings", index), Icon::Settings, "Settings").compact(true))
-        .opacity(0.0)
-        .group_hover(group.clone(), |style| style.opacity(1.0));
+    // Built only on a hovered or selected card, or one holding the focus.
+    let reveal = Reveal::new(("scale-card-tools", index), window, cx).show(selected);
+    let tools = reveal.build(window, cx, |_, _| {
+        row()
+            .absolute()
+            .right_0()
+            .gap(px(2.0))
+            .rounded(t.radius)
+            .bg(t.surface_raised)
+            .child(IconButton::new(("card-comment", index), Icon::Comment, "Comment").compact(true))
+            .child(
+                IconButton::new(("card-settings", index), Icon::Settings, "Settings").compact(true),
+            )
+    });
     let head = row()
         .relative()
         .flex_grow(2.0)
@@ -97,7 +107,7 @@ fn card(index: usize, value: f64, gallery: &WeakEntity<Gallery>) -> AnyElement {
                         .child(format!("param_{index}")),
                 ),
         )
-        .child(tools);
+        .children(tools);
     let values = row()
         .flex_grow(3.0)
         .flex_basis(px(0.0))
@@ -144,9 +154,8 @@ fn card(index: usize, value: f64, gallery: &WeakEntity<Gallery>) -> AnyElement {
                 ),
         );
     }
-    let frame = div()
-        .id(("scale-card", index))
-        .group(group)
+    let frame = reveal
+        .host(div().id(("scale-card", index)))
         .min_h(px(30.0))
         .pl(px(8.0))
         .pr(px(6.0))
@@ -293,7 +302,7 @@ impl Gallery {
             .into_any_element()
     }
 
-    pub fn scale(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn scale(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let s = &self.scale;
         let gallery = cx.entity().downgrade();
         let cases = Segmented::new("scale-case")
@@ -375,11 +384,12 @@ impl Gallery {
             "sections" => self.sections_case(cx),
             "grid" => {
                 let values = s.values.clone();
-                let grid = VirtualGrid::new("scale-grid", ITEMS, px(260.0), move |index, _, _| {
-                    card(index, values[index], &gallery)
-                })
-                .scroll(&s.grid)
-                .h(px(560.0));
+                let grid =
+                    VirtualGrid::new("scale-grid", ITEMS, px(260.0), move |index, window, cx| {
+                        card(index, values[index], &gallery, window, cx)
+                    })
+                    .scroll(&s.grid)
+                    .h(px(560.0));
                 let to = s.grid.clone();
                 column()
                     .gap(px(8.0))
@@ -421,7 +431,7 @@ impl Gallery {
                 .children((0..PLAIN).map(|index| {
                     div()
                         .w(px(300.0))
-                        .child(card(index, s.values[index], &gallery))
+                        .child(card(index, s.values[index], &gallery, window, cx))
                 }))
                 .into_any_element(),
         };

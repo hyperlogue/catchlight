@@ -447,7 +447,7 @@ impl Render for Gallery {
             "Lists" => self.lists(cx),
             "Parts" => self.parts(cx),
             "Forms" => self.forms(cx),
-            "Scale" => self.scale(cx),
+            "Scale" => self.scale(window, cx),
             _ => self.tokens(),
         };
         let side = column()
