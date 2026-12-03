@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use catchlight_editor_workbench::chrome::ArtworkImport;
 use catchlight_editor_protocol::{NodeId, NodeKind, SessionId};
 use catchlight_editor_workbench::panels::structure as words;
 use catchlight_editor_workbench::Replica;
@@ -80,7 +81,7 @@ pub struct View {
     rows: Option<Rows>,
     /// The row the workbench last asked to rename, so it opens once.
     renaming: Option<NodeId>,
-    watch: super::Watch<Arc<StructureView>>,
+    watch: super::Watch<(Arc<StructureView>, ArtworkImport)>,
 }
 
 impl View {
@@ -101,7 +102,8 @@ impl View {
         }
         Self {
             watch: super::Watch::new(session, |workbench, session| {
-                workbench.shown(session).map(Replica::structure_panel)
+                let view = workbench.shown(session)?.structure_panel();
+                Some((view, workbench.artwork_import()))
             })
             .observe(&bench, cx),
             acts: Acts::new(bench.clone(), session),
@@ -202,9 +204,10 @@ impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::renders::note("structure");
         let t = &TOKENS;
-        let Some(view) = self.watch.get(&self.bench, cx).map(|view| (*view).clone()) else {
+        let Some(shown) = self.watch.get(&self.bench, cx) else {
             return column();
         };
+        let (view, import) = (shown.0.clone(), &shown.1);
         self.follow_rename(&view, window, cx);
         let marks = self.rows(&view);
         let inert = view.inert;
@@ -358,7 +361,7 @@ impl Render for View {
             .child(
                 div()
                     .flex_1()
-                    .child(self.acts.import_artwork("tree-import-artwork", cx)),
+                    .child(Acts::import_artwork("tree-import-artwork", import)),
             )
             .child(
                 IconButton::new("duplicate-node", Icon::Duplicate, words::DUPLICATE_NODE)

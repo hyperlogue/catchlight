@@ -6,6 +6,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use catchlight_editor_workbench::chrome::ArtworkImport;
 use catchlight_editor_protocol::{ReviewTarget, SessionId};
 use catchlight_editor_workbench::panels::params::KeyMarker;
 use catchlight_editor_workbench::panels::review::{CommentButton, ReviewBadge};
@@ -66,10 +67,10 @@ impl Acts {
             .map(read)
     }
 
-    /// The workbench's "Import artwork" button. It sends the File menu's
+    /// The workbench's "Import artwork" button, as
+    /// [`Workbench::artwork_import`] gives it. It sends the File menu's
     /// action up to the window, which opens the dialog.
-    pub fn import_artwork(&self, id: &'static str, cx: &App) -> Button {
-        let import = self.bench.read(cx).workbench().artwork_import();
+    pub fn import_artwork(id: &'static str, import: &ArtworkImport) -> Button {
         let action = import.control.action;
         let mut button = Button::new(id, import.control.label)
             .full_width(true)

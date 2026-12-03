@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use catchlight_editor_protocol::{SessionId, TexId};
 use catchlight_editor_workbench::panels::structure as words;
-use catchlight_editor_workbench::Replica;
+use catchlight_editor_workbench::chrome::ArtworkImport;
 use catchlight_editor_workbench::panels::structure::ArtworkView;
 use catchlight_ui::gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -33,7 +33,7 @@ pub struct View {
     bench: Entity<Bench>,
     acts: Acts,
     search: TextFieldState,
-    watch: super::Watch<ArtworkView>,
+    watch: super::Watch<(ArtworkView, ArtworkImport)>,
     thumbnails: HashMap<TexId, Thumbnail>,
     /// Some row's thumbnail is still decoding.
     waiting: Rc<Cell<bool>>,
@@ -52,7 +52,8 @@ impl View {
             search.set_value(replica.artwork_panel().search, window, cx);
         }
         let watch = super::Watch::new(session, |workbench, session| {
-            workbench.shown(session).map(Replica::artwork_panel)
+            let view = workbench.shown(session)?.artwork_panel();
+            Some((view, workbench.artwork_import()))
         });
         let waiting = Rc::new(Cell::new(false));
         // The view is touched only when its data changed or a thumbnail may
@@ -70,7 +71,7 @@ impl View {
                     return;
                 }
                 this.update(cx, |this, cx| {
-                    let decoded = this.view(cx).is_some_and(|view| this.thumbnails(&view, cx));
+                    let decoded = this.view(cx).is_some_and(|shown| this.thumbnails(&shown.0, cx));
                     if changed || decoded {
                         cx.notify();
                     }
@@ -88,7 +89,7 @@ impl View {
         }
     }
 
-    fn view(&mut self, cx: &Context<Self>) -> Option<Rc<ArtworkView>> {
+    fn view(&mut self, cx: &Context<Self>) -> Option<Rc<(ArtworkView, ArtworkImport)>> {
         self.watch.get(&self.bench, cx)
     }
 
@@ -167,11 +168,12 @@ impl Render for View {
         // A view that did not show reads its thumbnails here, once; after,
         // its observer does.
         let first = self.watch.stale();
-        let Some(view) = self.view(cx) else {
+        let Some(shown) = self.view(cx) else {
             return column();
         };
+        let (view, import) = (&shown.0, &shown.1);
         if first {
-            self.thumbnails(&view, cx);
+            self.thumbnails(view, cx);
         }
         let acts = self.acts.clone();
         let search = SearchField::new("artwork-search", &self.search, words::ARTWORK_SEARCH_LABEL)
@@ -188,7 +190,7 @@ impl Render for View {
         let import = div()
             .mx(px(12.0))
             .mb(px(12.0))
-            .child(self.acts.import_artwork("artwork-import", cx));
+            .child(Acts::import_artwork("artwork-import", import));
         if let Some(empty) = &view.empty {
             return panel.child(empty_state(empty)).child(import);
         }
