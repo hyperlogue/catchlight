@@ -36,7 +36,8 @@ pub enum Report {
     OnCpu(String),
     /// The viewport cannot be drawn to, for this reason; the thread ended.
     Unavailable(String),
-    /// A frame was drawn while the puppet moves, so live values changed.
+    /// A frame was drawn while the puppet moves, or one changed what the UI
+    /// shows; its results are published on the scene.
     Drawn,
     /// The frame [`RenderThread::export`] asked for, as straight-alpha RGBA
     /// rows, or why there is none.
@@ -285,6 +286,7 @@ fn run(
         }
 
         let mut moving = false;
+        let mut told = false;
         let mut scale = 1.0;
         if let Some(scene) = &scene {
             let locking = Instant::now();
@@ -301,7 +303,9 @@ fn run(
             let prepared = renderer.prepare(&mut held, started.elapsed());
             moving = held.moving();
             scale = held.scale_factor();
+            let results = held.frame_results();
             drop(held);
+            told = scene.publish(results);
             timings.locked(waited, locked.elapsed(), wanted);
             if let Err(error) = prepared {
                 tracing::warn!("preparing a frame: {error}");
@@ -346,9 +350,9 @@ fn run(
             }
         }
         pacing.drawn(Instant::now(), moving);
-        if pacing.continuous() {
+        if pacing.continuous() || told {
             // A full channel means the UI thread has not caught up with the
-            // last one, which says the same.
+            // last one, which says the same: it takes the newest results.
             reports.try_send(Report::Drawn).ok();
         }
     }

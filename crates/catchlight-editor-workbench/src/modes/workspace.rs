@@ -309,10 +309,10 @@ impl Replica {
             dock,
             focus: chosen.focus,
             sweep: self.sweep_button(),
-            clip_stop: self.playing().map(|clip| ClipStop {
+            clip_stop: self.playing_clip().map(|clip| ClipStop {
                 icon: "stop",
-                label: format!("Stop {}", clip.name),
-                title: format!("Stop the animation “{}”", clip.name),
+                label: format!("Stop {clip}"),
+                title: format!("Stop the animation “{clip}”"),
             }),
             motion: self.motion_toggle(),
             reset_pose: mode != Mode::Mesh,

@@ -18,7 +18,7 @@ use crate::host::timed;
 use crate::modes::ModeState;
 use crate::panels::PanelState;
 use crate::presence::Outgoing;
-use crate::scene::{Scene, SceneHandle};
+use crate::scene::{FrameResults, Scene, SceneHandle};
 use crate::tools::ToolState;
 use crate::workbench::Refusal;
 
@@ -47,6 +47,10 @@ pub struct Replica {
     pub(crate) mode: ModeState,
     pub(crate) panels: PanelState,
     scene: SceneHandle,
+    /// The scene's camera, which only the UI thread moves.
+    camera: Camera,
+    /// The scene's frame results as last heard or last changed here.
+    results: FrameResults,
     pub(crate) presence: Outgoing,
     clock: Arc<dyn Clock>,
     changes: Changes,
@@ -81,7 +85,11 @@ impl Replica {
         let mut view = EditorView::new();
         view.replace_model(&model);
         view.tick(0.0);
+        let scene = Scene::new(view);
         Ok(Self {
+            camera: scene.camera(),
+            results: scene.results_now(),
+            scene: SceneHandle::new(scene),
             session,
             model,
             status,
@@ -91,7 +99,6 @@ impl Replica {
             tools: ToolState::default(),
             mode: ModeState::default(),
             panels: PanelState::default(),
-            scene: SceneHandle::new(Scene::new(view)),
             presence: Outgoing::default(),
             clock,
             changes,
@@ -116,7 +123,7 @@ impl Replica {
             // A tick at no time evaluates the new model's transforms now, so
             // picking, the gizmo and a gesture's commit read this revision
             // before the render thread's next frame.
-            self.scene.change(|scene| {
+            self.change_scene(|scene| {
                 scene.view_mut().replace_model(&model);
                 scene.view_mut().tick(0.0);
             });
@@ -257,13 +264,13 @@ impl Replica {
     /// Changes the scene under its lock and asks for a frame. Posing has its
     /// own methods, which also publish the pose.
     pub fn with_scene<R>(&mut self, change: impl FnOnce(&mut Scene) -> R) -> R {
-        let result = self.scene.change(change);
+        let result = self.change_scene(change);
         self.changes.bump();
         result
     }
 
     fn pose(&mut self, change: impl FnOnce(&mut EditorView) -> bool) -> bool {
-        let posed = self.scene.change(|scene| change(scene.view_mut()));
+        let posed = self.change_scene(|scene| change(scene.view_mut()));
         if posed {
             self.presence.pose_changed(self.clock.now());
             self.recheck_recording();
@@ -332,12 +339,45 @@ impl Replica {
         self.scene.lock().view().inputs()
     }
 
+    /// The clip playing as of the last frame drawn or the last change
+    /// here.
     pub fn playing(&self) -> Option<Playing> {
-        self.scene.lock().view().playing()
+        self.results.playing.clone()
     }
 
-    pub fn camera(&self) -> Camera {
-        self.scene.lock().camera()
+    /// The playing clip's name, without copying where it is.
+    pub(crate) fn playing_clip(&self) -> Option<&str> {
+        self.results.playing.as_ref().map(|p| p.name.as_str())
+    }
+
+    pub const fn camera(&self) -> Camera {
+        self.camera
+    }
+
+    /// Changes the scene and keeps this side's copies of it, taken under
+    /// the same lock.
+    fn change_scene<R>(&mut self, change: impl FnOnce(&mut Scene) -> R) -> R {
+        let (result, camera, results) = self.scene.change(|scene| {
+            let result = change(scene);
+            (result, scene.camera(), scene.results_now())
+        });
+        self.camera = camera;
+        self.results = results;
+        result
+    }
+
+    /// Takes the render thread's newest frame results; a frame that
+    /// predates this side's last change says nothing new.
+    pub(crate) fn hear_frame(&mut self) {
+        let heard = self.scene.published();
+        if heard.frame <= self.results.frame {
+            return;
+        }
+        let named = |r: &FrameResults| r.playing.as_ref().map(|p| p.name.clone());
+        if named(&heard) != named(&self.results) {
+            self.changes.bump();
+        }
+        self.results = heard;
     }
 
     pub fn set_camera(&mut self, camera: Camera) {
@@ -354,7 +394,7 @@ impl Replica {
     /// selection if it has one. Not published back.
     pub(crate) fn adopt(&mut self, presence: Presence) {
         self.presence.changed(&presence);
-        self.scene.change(|scene| {
+        self.change_scene(|scene| {
             for ParamPose { param, value } in &presence.pose {
                 scene.view_mut().set_param(param, *value);
             }

@@ -268,6 +268,10 @@ impl Workbench {
         }
         self.apply(&mut heard);
         for replica in self.replicas.values_mut() {
+            replica.hear_frame();
+            if let Some(viewing) = replica.panels.versions.viewing.as_mut() {
+                viewing.replica.hear_frame();
+            }
             replica.advance_sweep();
         }
         self.start_thumbnails();

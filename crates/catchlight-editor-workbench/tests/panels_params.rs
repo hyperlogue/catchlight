@@ -150,14 +150,20 @@ fn params_fall_in_two_groups_and_a_search_filters_both() {
     assert!(wb.replica_mut(session).unwrap().slide_param(&sway, 0.5));
 
     // An editing mode holds motion without the person pausing it.
-    let replica = wb.replica_mut(session).unwrap();
-    replica.pause_motion(false);
-    replica.with_scene(|scene| scene.view_mut().set_editing(true));
+    wb.replica_mut(session).unwrap().pause_motion(false);
+    wb.set_mode(session, Mode::Record).unwrap();
     let motion = dock(wb, session).motion.unwrap();
     assert_eq!((motion.label, motion.enabled), ("Motion paused", false));
-    wb.replica_mut(session)
-        .unwrap()
-        .with_scene(|scene| scene.view_mut().set_editing(false));
+    assert!(
+        !wb.replica(session)
+            .unwrap()
+            .scene()
+            .lock()
+            .view()
+            .motion_running(),
+        "the scene holds them too"
+    );
+    wb.set_mode(session, Mode::Arrange).unwrap();
 
     wb.replica_mut(session).unwrap().set_param_search(" HAIR ");
     let shown = view(wb, session);

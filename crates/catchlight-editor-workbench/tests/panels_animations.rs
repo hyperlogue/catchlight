@@ -69,6 +69,17 @@ fn clips() -> (Bench, SessionId, tempfile::TempDir) {
     (bench, session, dir)
 }
 
+/// As the render thread does: ticks the scene by `seconds` under its lock,
+/// then publishes the frame's results.
+fn render_frame(bench: &Bench, session: SessionId, seconds: f32) -> bool {
+    let scene = bench.workbench.replica(session).unwrap().scene().clone();
+    let mut held = scene.lock();
+    held.view_mut().tick(seconds);
+    let results = held.frame_results();
+    drop(held);
+    scene.publish(results)
+}
+
 fn read(bench: &Bench, session: SessionId) -> AnimationsPanel {
     match bench.workbench.replica(session).unwrap().animations() {
         AnimationsView::Read(panel) => panel,
@@ -138,9 +149,15 @@ fn a_clip_plays_advances_through_the_scene_and_stops() {
         ("Stop talk", "stop", "Stop the animation “talk”")
     );
 
-    // As the render thread does: the scene ticks with the time it was given.
-    let replica = bench.workbench.replica_mut(session).unwrap();
-    replica.with_scene(|scene| scene.view_mut().tick(0.55));
+    assert!(render_frame(&bench, session, 0.55), "the playhead moved");
+    let replica = bench.workbench.replica(session).unwrap();
+    assert_eq!(
+        replica.playhead().unwrap().time,
+        0.0,
+        "heard at the next pump"
+    );
+    bench.workbench.pump();
+    let replica = bench.workbench.replica(session).unwrap();
     let at = replica.playhead().unwrap();
     assert!((at.time - 0.55).abs() < 1e-4, "{at:?}");
     assert_eq!((at.frame, at.frame_text.as_str()), (5, "frame 5"));
@@ -159,6 +176,19 @@ fn a_clip_plays_advances_through_the_scene_and_stops() {
             .clip_stop
             .is_none()
     );
+}
+
+#[test]
+fn a_frame_older_than_a_change_here_is_not_heard() {
+    let (mut bench, session, _dir) = clips();
+    let scene = bench.workbench.replica(session).unwrap().scene().clone();
+    // A frame prepared before the play, published after it.
+    let stale = scene.lock().frame_results();
+    assert!(bench.workbench.toggle_clip(session, "talk"));
+    scene.publish(stale);
+    bench.workbench.pump();
+    let at = bench.workbench.replica(session).unwrap().playhead();
+    assert_eq!(at.map(|at| at.name).as_deref(), Some("talk"));
 }
 
 #[test]

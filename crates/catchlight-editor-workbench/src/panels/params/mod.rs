@@ -6,6 +6,8 @@
 pub mod keys;
 mod sweep;
 
+use std::collections::HashMap;
+
 use catchlight_editor_protocol::{
     Command, NodeId, ParamId, ParamInfo, ResponseBody, ReviewTarget, SessionId,
 };
@@ -84,6 +86,9 @@ pub struct State {
     new_param: Option<NewParam>,
     settings: Option<ParamId>,
     sweep: Option<sweep::Sweep>,
+    /// The person paused motion responses; the scene's playback holds the
+    /// same, which the UI does not lock the scene to read.
+    motion_paused: bool,
 }
 
 /// The new-param form's fields as they stand.
@@ -259,27 +264,34 @@ pub struct MotionToggle {
 
 /// `param_list` at the replica's revision.
 pub(crate) fn params_of(replica: &Replica) -> Vec<ParamInfo> {
-    match replica
-        .query(&Command::ParamList {
-            session: replica.session(),
-        })
-        .as_deref()
-    {
-        Ok(ResponseBody::Params { params }) => params.clone(),
-        _ => Vec::new(),
+    with_params(replica, <[ParamInfo]>::to_vec)
+}
+
+/// Reads `param_list` at the replica's revision in place, without copying
+/// the list as [`params_of`] does.
+fn with_params<R>(replica: &Replica, read: impl FnOnce(&[ParamInfo]) -> R) -> R {
+    let answer = replica.query(&Command::ParamList {
+        session: replica.session(),
+    });
+    match answer.as_deref() {
+        Ok(ResponseBody::Params { params }) => read(params),
+        _ => read(&[]),
     }
 }
 
 pub(crate) fn param_of(replica: &Replica, param: &ParamId) -> Option<ParamInfo> {
-    params_of(replica).into_iter().find(|p| &p.id == param)
+    with_params(replica, |params| {
+        params.iter().find(|p| &p.id == param).cloned()
+    })
 }
 
 impl Replica {
     /// Whether motion responses run now: not paused and not held by an
-    /// editing mode.
+    /// editing mode. Read from the replica's own record of both, as the
+    /// scene's would wait on the render thread.
     #[must_use]
     pub fn motion_responses_running(&self) -> bool {
-        self.scene().lock().view().motion_running()
+        self.mode() == Mode::Arrange && !self.panels.params.motion_paused
     }
 
     /// A running motion response writes this param, so posing it would be
@@ -304,11 +316,11 @@ impl Replica {
     fn param_card(
         &self,
         param: &ParamInfo,
+        value: f32,
         running: bool,
         names: &dyn Fn(&NodeId) -> String,
         marks: &ReviewMarks,
     ) -> ParamCard {
-        let value = self.param_now(param);
         let target = ReviewTarget::Param {
             param: param.id.clone(),
         };
@@ -355,6 +367,20 @@ impl Replica {
                 .map_or_else(|| node.to_string(), |n| n.name.clone())
         };
         let running = self.motion_responses_running();
+        // One hold of the scene for every card's pose, not one per card.
+        let values: HashMap<ParamId, f32> = {
+            let scene = self.scene().lock();
+            params
+                .iter()
+                .map(|p| {
+                    (
+                        p.id.clone(),
+                        scene.view().param_value(&p.id).unwrap_or(p.default),
+                    )
+                })
+                .collect()
+        };
+        let value = |p: &ParamInfo| values.get(&p.id).copied().unwrap_or(p.default);
         let needle = state.search.trim().to_lowercase();
         let showing: Vec<&ParamInfo> = params
             .iter()
@@ -376,13 +402,13 @@ impl Replica {
             .map(|param| {
                 let positions = keys::pose_positions(param);
                 ParamSettings {
-                    card: self.param_card(param, running, &names, &marks),
+                    card: self.param_card(param, value(param), running, &names, &marks),
                     default: param.default,
                     delete_title: format!(
                         "Delete {} and its {} binding(s)",
                         param.name, param.bindings
                     ),
-                    keys: keys::markers(param, &positions, self.param_now(param), false, None),
+                    keys: keys::markers(param, &positions, value(param), false, None),
                 }
             });
         let mesh = self.mode() == Mode::Mesh;
@@ -392,7 +418,7 @@ impl Replica {
             search: state.search.clone(),
             posed: posed
                 .iter()
-                .map(|p| self.param_card(p, running, &names, &marks))
+                .map(|p| self.param_card(p, value(p), running, &names, &marks))
                 .collect(),
             driven_hint: (!driven.is_empty()).then_some(if running {
                 DRIVEN_RUNNING
@@ -401,7 +427,7 @@ impl Replica {
             }),
             driven: driven
                 .iter()
-                .map(|p| self.param_card(p, running, &names, &marks))
+                .map(|p| self.param_card(p, value(p), running, &names, &marks))
                 .collect(),
             empty,
             new_param: state.new_param.as_ref().map(|form| NewParamView {
@@ -437,13 +463,13 @@ impl Replica {
 
     /// The dock's motion toggle; `None` while no param is driven.
     pub(crate) fn motion_toggle(&self) -> Option<MotionToggle> {
-        if !params_of(self).iter().any(|p| p.driven_by.is_some()) {
+        if !with_params(self, |params| params.iter().any(|p| p.driven_by.is_some())) {
             return None;
         }
-        let (running, paused) = {
-            let scene = self.scene().lock();
-            (scene.view().motion_running(), scene.view().motion_paused())
-        };
+        let (running, paused) = (
+            self.motion_responses_running(),
+            self.panels.params.motion_paused,
+        );
         // An editing mode holds motion without the person pausing it.
         let hold = self.mode() != Mode::Arrange || (!paused && !running);
         Some(MotionToggle {
@@ -510,6 +536,7 @@ impl Replica {
 
     /// Pauses this tab's motion responses, or lets them run; never an edit.
     pub fn pause_motion(&mut self, paused: bool) {
+        self.panels.params.motion_paused = paused;
         self.with_scene(|scene| scene.view_mut().set_motion_paused(paused));
     }
 

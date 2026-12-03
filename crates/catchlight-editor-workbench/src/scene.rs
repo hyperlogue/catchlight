@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use catchlight_core::Vec2;
 use catchlight_editor_protocol::Camera;
 use catchlight_editor_view::EditorView;
+use catchlight_player::Playing;
 
 use crate::overlay::{self, Background, Content, OverlayStyle, Primitive};
 use crate::tools::camera;
@@ -33,6 +34,19 @@ pub struct Scene {
     style: OverlayStyle,
     frame_wanted: bool,
     moving: bool,
+    /// Counts the frames [`Self::frame_results`] has finished.
+    frames: u64,
+}
+
+/// What a frame leaves that the UI shows and only the render thread moves.
+/// The render thread hands it over with [`SceneHandle::publish`]; the
+/// replica keeps a copy, so reading it takes no lock.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FrameResults {
+    /// The frame it came from; the copy a UI change wrote at frame `n` is
+    /// newer than frame `n`'s results.
+    pub(crate) frame: u64,
+    pub(crate) playing: Option<Playing>,
 }
 
 impl Scene {
@@ -51,6 +65,7 @@ impl Scene {
             style: OverlayStyle::default(),
             frame_wanted: true,
             moving: false,
+            frames: 0,
         }
     }
 
@@ -182,6 +197,22 @@ impl Scene {
     pub const fn set_moving(&mut self, moving: bool) {
         self.moving = moving;
     }
+
+    /// Render thread, still holding the scene after preparing a frame:
+    /// what that frame leaves for the UI, for [`SceneHandle::publish`].
+    pub fn frame_results(&mut self) -> FrameResults {
+        self.frames += 1;
+        self.results_now()
+    }
+
+    /// UI thread, after its own change: the results as that change left
+    /// them, as of the last finished frame.
+    pub(crate) fn results_now(&self) -> FrameResults {
+        FrameResults {
+            frame: self.frames,
+            playing: self.view.playing(),
+        }
+    }
 }
 
 /// The camera that shows the whole posed model in a square, until the
@@ -211,6 +242,9 @@ struct Shared {
     scene: Mutex<Scene>,
     /// Signalled when a frame is asked for.
     wanted: Condvar,
+    /// The last frame's results, apart from the scene's lock so handing
+    /// them over never waits on a frame being prepared.
+    published: Mutex<FrameResults>,
 }
 
 impl SceneHandle {
@@ -218,12 +252,35 @@ impl SceneHandle {
         Self(Arc::new(Shared {
             scene: Mutex::new(scene),
             wanted: Condvar::new(),
+            published: Mutex::default(),
         }))
     }
 
     /// Either thread; held for one change or one frame's reads, never longer.
     pub fn lock(&self) -> MutexGuard<'_, Scene> {
         self.0.scene.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Render thread: hands a frame's results to the UI thread, which takes
+    /// them at its next pump. `true` when what the UI shows changed, so the
+    /// UI thread should be told even of a frame that leaves nothing moving.
+    pub fn publish(&self, results: FrameResults) -> bool {
+        let mut published = self
+            .0
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let changed = published.playing != results.playing;
+        *published = results;
+        changed
+    }
+
+    pub(crate) fn published(&self) -> FrameResults {
+        self.0
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// UI thread: change the scene and ask for a frame of it.
