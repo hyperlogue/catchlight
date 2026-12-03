@@ -15,6 +15,8 @@ use catchlight_core::{
     Puppet, TexId, Vec2, Vec3,
 };
 
+use crate::Playback;
+
 /// A radius query samples at most this many points along each axis; a wider
 /// one spaces them further apart.
 const MAX_SAMPLES_PER_AXIS: usize = 65;
@@ -55,6 +57,7 @@ pub struct HitTester {
     /// Indexed as the model's textures are.
     planes: Vec<Option<(TexId, Plane)>>,
     budget: LoadBudget,
+    posed: Posed,
 }
 
 impl HitTester {
@@ -68,6 +71,7 @@ impl HitTester {
             detail: detail.clamp(1, 8),
             planes: Vec::new(),
             budget: LoadBudget::default(),
+            posed: Posed::default(),
         }
     }
 
@@ -86,6 +90,7 @@ impl HitTester {
         {
             return;
         }
+        self.posed.of = None;
         self.planes[index] = model
             .texture(id)
             .and_then(|texture| self.decode(&EncodedTexture::from(texture)))
@@ -118,10 +123,15 @@ impl HitTester {
             .sum()
     }
 
-    /// Whether the puppet, as posed, draws alpha at or above the threshold
-    /// anywhere `area` samples.
-    #[must_use]
-    pub fn hit(&self, model: &Model, puppet: &Puppet, area: HitArea) -> bool {
+    /// Whether `playback`'s puppet, as posed, draws alpha at or above the
+    /// threshold anywhere `area` samples.
+    pub fn hit(&mut self, playback: &Playback, area: HitArea) -> bool {
+        let (model, puppet) = playback.model_and_puppet();
+        let of = (model.identity(), model.generation(), playback.pose());
+        if self.posed.of != Some(of) {
+            self.posed = Posed::new(self, model, puppet);
+            self.posed.of = Some(of);
+        }
         Query::new(self, model, puppet, Grid::of(area)).run()
     }
 
@@ -132,7 +142,13 @@ impl HitTester {
     }
 }
 
-/// One texture's alpha. An image with no alpha channel holds no bytes.
+/// Bits kept of each alpha value. Most of a texture is clear or solid, and
+/// the edges between are interpolated, so a few levels lose little.
+const BITS: usize = 4;
+const LEVELS: u32 = (1 << BITS) - 1;
+
+/// One texture's alpha, packed `BITS` to a texel. An image with no alpha
+/// channel holds no bytes.
 #[derive(Debug)]
 struct Plane {
     width: u32,
@@ -151,16 +167,9 @@ impl Plane {
 
     /// The mean over each `detail` by `detail` block, as a mip level is.
     fn reduced(width: u32, height: u32, alpha: &[u8], detail: u32) -> Self {
-        if detail <= 1 || width == 0 || height == 0 {
-            return Self {
-                width,
-                height,
-                alpha: alpha.to_vec(),
-            };
-        }
-        let (w, h, d) = (width as usize, height as usize, detail as usize);
+        let (w, h, d) = (width as usize, height as usize, detail.max(1) as usize);
         let (cols, rows) = (w.div_ceil(d), h.div_ceil(d));
-        let mut reduced = Vec::with_capacity(cols * rows);
+        let mut packed = vec![0u8; (cols * rows * BITS).div_ceil(8)];
         for row in 0..rows {
             for col in 0..cols {
                 let (x1, y1) = (((col + 1) * d).min(w), ((row + 1) * d).min(h));
@@ -169,15 +178,27 @@ impl Plane {
                     let line = &alpha[y * w..y * w + w];
                     sum += line[col * d..x1].iter().map(|a| u32::from(*a)).sum::<u32>();
                 }
-                let count = ((x1 - col * d) * (y1 - row * d)) as u32;
-                reduced.push(((sum + count / 2) / count) as u8);
+                let most = ((x1 - col * d) * (y1 - row * d)) as u32 * 255;
+                let level = (sum * LEVELS + most / 2) / most;
+                let bit = (row * cols + col) * BITS;
+                packed[bit / 8] |= (level as u8) << (bit % 8);
             }
         }
         Self {
             width: cols as u32,
             height: rows as u32,
-            alpha: reduced,
+            alpha: packed,
         }
+    }
+
+    /// Alpha, 0..=1, of one texel; clear past the edge.
+    fn texel(&self, x: i64, y: i64) -> f32 {
+        if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
+            return 0.0;
+        }
+        let bit = (y as usize * self.width as usize + x as usize) * BITS;
+        let byte = self.alpha.get(bit / 8).copied().unwrap_or(0);
+        f32::from((byte >> (bit % 8)) & LEVELS as u8) / LEVELS as f32
     }
 
     /// Alpha, 0..=1, at `uv`: bilinear, and transparent past the edge, as the
@@ -195,16 +216,9 @@ impl Plane {
         let (x0, y0) = (x.floor(), y.floor());
         let (fx, fy) = (x - x0, y - y0);
         let (x0, y0) = (x0 as i64, y0 as i64);
-        let at = |x: i64, y: i64| -> f32 {
-            if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
-                return 0.0;
-            }
-            let index = y as usize * self.width as usize + x as usize;
-            f32::from(self.alpha.get(index).copied().unwrap_or(0))
-        };
-        let top = at(x0, y0) * (1.0 - fx) + at(x0 + 1, y0) * fx;
-        let bottom = at(x0, y0 + 1) * (1.0 - fx) + at(x0 + 1, y0 + 1) * fx;
-        (top * (1.0 - fy) + bottom * fy) / 255.0
+        let top = self.texel(x0, y0) * (1.0 - fx) + self.texel(x0 + 1, y0) * fx;
+        let bottom = self.texel(x0, y0 + 1) * (1.0 - fx) + self.texel(x0 + 1, y0 + 1) * fx;
+        top * (1.0 - fy) + bottom * fy
     }
 }
 
@@ -276,6 +290,7 @@ impl Grid {
 }
 
 /// A part or an isolating composite, drawn in its scope back to front.
+#[derive(Debug)]
 struct Drawable {
     /// The slot of the isolating composite it is drawn into; `None` for the
     /// picture.
@@ -284,61 +299,49 @@ struct Drawable {
     node: NodeIdx,
 }
 
-struct Query<'a> {
-    tester: &'a HitTester,
-    model: &'a Model,
-    puppet: &'a Puppet,
-    grid: Grid,
-    /// Sorted by scope, then back to front.
+/// What of a pose every query needs, kept until the pose changes.
+#[derive(Debug, Default)]
+struct Posed {
+    /// The model's identity and generation and the playback's pose this is
+    /// of; `None` when it is of nothing.
+    of: Option<(u64, u64, u64)>,
+    /// As the renderer's collector lists them: sorted by scope, then back to
+    /// front.
     drawables: Vec<Drawable>,
-    vertices: Vec<Vec2>,
-    /// The least coverage, 0..=1, that rounds to the threshold.
-    least: f32,
+    /// By node slot: the world box of a part's vertices, which is inverted
+    /// for anything else.
+    bounds: Vec<(Vec2, Vec2)>,
 }
 
-impl<'a> Query<'a> {
-    fn new(tester: &'a HitTester, model: &'a Model, puppet: &'a Puppet, grid: Grid) -> Self {
-        Self {
-            tester,
-            model,
-            puppet,
-            grid,
-            drawables: Vec::new(),
-            vertices: Vec::new(),
-            least: (f32::from(tester.threshold) - 0.5) / 255.0,
-        }
-    }
-
-    fn run(&mut self) -> bool {
-        self.collect();
-        let mut picture = vec![0.0; self.grid.cells()];
-        self.draw(None, &mut picture) || self.reached(&picture)
-    }
-
-    fn reached(&self, coverage: &[f32]) -> bool {
-        coverage
-            .iter()
-            .zip(&self.grid.inside)
-            .any(|(alpha, inside)| *inside && *alpha >= self.least)
-    }
-
-    /// As the renderer's collector lists drawables. A part no sample can
-    /// touch is left out: it would change nothing.
-    fn collect(&mut self) {
-        let tree = self.puppet.tree();
-        let count = self.puppet.len();
+impl Posed {
+    fn new(tester: &HitTester, model: &Model, puppet: &Puppet) -> Self {
+        let tree = puppet.tree();
+        let count = puppet.len();
+        let nowhere = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
+        let mut bounds = vec![nowhere; count];
+        let mut drawables = Vec::new();
         let mut enabled = vec![true; count];
         let mut scope: Vec<Option<NodeIdx>> = vec![None; count];
         let mut isolates = vec![false; count];
         for slot in 0..count {
             let idx = NodeIdx(slot as u32);
-            let Some(node) = self.puppet.get(idx) else {
+            let Some(node) = puppet.get(idx) else {
                 continue;
             };
+            // Whether drawn or not: a hidden part may still be a mask.
+            if let NodeKind::Part(part) = &node.kind {
+                let place = Placement::of(part, &puppet.transforms().get(idx));
+                let (min, max) = &mut bounds[slot];
+                for index in 0..part.mesh.vertices.len() {
+                    let at = place.vertex(index);
+                    *min = min.min(at);
+                    *max = max.max(at);
+                }
+            }
             let parent = tree.get_parent(idx);
             enabled[slot] = node.enabled && parent.is_none_or(|p| enabled[p.0 as usize]);
             let within = parent.and_then(|p| {
-                let composite = matches!(self.puppet.get(p)?.kind, NodeKind::Composite(_));
+                let composite = matches!(puppet.get(p)?.kind, NodeKind::Composite(_));
                 if composite && isolates[p.0 as usize] {
                     Some(p)
                 } else {
@@ -351,7 +354,7 @@ impl<'a> Query<'a> {
             }
             match &node.kind {
                 NodeKind::Composite(composite) => {
-                    isolates[slot] = within.is_none() || !self.passes_through(idx, composite);
+                    isolates[slot] = within.is_none() || !passes_through(puppet, idx, composite);
                     if !isolates[slot] {
                         continue;
                     }
@@ -361,75 +364,113 @@ impl<'a> Query<'a> {
                     }
                 }
                 NodeKind::Part(part) => {
-                    if part.blend_mode.hides_at(part.opacity)
-                        || self.tester.plane(self.model, part).is_none()
-                        || !self.reaches(idx, part)
+                    if part.blend_mode.hides_at(part.opacity) || tester.plane(model, part).is_none()
                     {
                         continue;
                     }
                 }
                 _ => continue,
             }
-            self.drawables.push(Drawable {
+            drawables.push(Drawable {
                 scope: within.map(|scope| scope.0),
-                z: self.puppet.accumulated_z(idx),
+                z: puppet.accumulated_z(idx),
                 node: idx,
             });
         }
-        self.drawables
-            .sort_by(|a, b| a.scope.cmp(&b.scope).then(a.z.total_cmp(&b.z)));
-    }
-
-    /// Whether drawing `composite`'s parts straight into its scope gives the
-    /// picture its own slot would.
-    fn passes_through(&self, idx: NodeIdx, composite: &CompositeData) -> bool {
-        composite.blend_mode == BlendMode::Normal
-            && composite.masks.is_empty()
-            && composite.opacity == 1.0
-            && composite.tint == Vec3::ONE
-            && composite.screen_tint == Vec3::ZERO
-            && self.puppet.tree().descendants(idx).all(|id| {
-                match self.puppet.get(id).map(|node| &node.kind) {
-                    Some(NodeKind::Composite(_)) => false,
-                    Some(NodeKind::Part(part)) => part.blend_mode == BlendMode::Normal,
-                    _ => true,
-                }
-            })
-    }
-
-    fn reaches(&self, idx: NodeIdx, part: &PartData) -> bool {
-        let place = Placement::of(part, &self.puppet.transforms().get(idx));
-        let mut min = Vec2::splat(f32::INFINITY);
-        let mut max = Vec2::splat(f32::NEG_INFINITY);
-        for index in 0..part.mesh.vertices.len() {
-            let at = place.vertex(index);
-            min = min.min(at);
-            max = max.max(at);
+        drawables.sort_by(|a, b| a.scope.cmp(&b.scope).then(a.z.total_cmp(&b.z)));
+        Self {
+            of: None,
+            drawables,
+            bounds,
         }
-        !self.grid.misses(min, max)
+    }
+}
+
+/// Whether drawing `composite`'s parts straight into its scope gives the
+/// picture its own slot would.
+fn passes_through(puppet: &Puppet, idx: NodeIdx, composite: &CompositeData) -> bool {
+    composite.blend_mode == BlendMode::Normal
+        && composite.masks.is_empty()
+        && composite.opacity == 1.0
+        && composite.tint == Vec3::ONE
+        && composite.screen_tint == Vec3::ZERO
+        && puppet
+            .tree()
+            .descendants(idx)
+            .all(|id| match puppet.get(id).map(|node| &node.kind) {
+                Some(NodeKind::Composite(_)) => false,
+                Some(NodeKind::Part(part)) => part.blend_mode == BlendMode::Normal,
+                _ => true,
+            })
+}
+
+struct Query<'a> {
+    tester: &'a HitTester,
+    model: &'a Model,
+    puppet: &'a Puppet,
+    grid: Grid,
+    vertices: Vec<Vec2>,
+    /// The least coverage, 0..=1, that rounds to the threshold.
+    least: f32,
+}
+
+impl<'a> Query<'a> {
+    fn new(tester: &'a HitTester, model: &'a Model, puppet: &'a Puppet, grid: Grid) -> Self {
+        Self {
+            tester,
+            model,
+            puppet,
+            grid,
+            vertices: Vec::new(),
+            least: (f32::from(tester.threshold) - 0.5) / 255.0,
+        }
+    }
+
+    fn run(&mut self) -> bool {
+        let mut picture = vec![0.0; self.grid.cells()];
+        self.draw(None, &mut picture) || self.reached(&picture)
+    }
+
+    fn reached(&self, coverage: &[f32]) -> bool {
+        coverage
+            .iter()
+            .zip(&self.grid.inside)
+            .any(|(alpha, inside)| *inside && *alpha >= self.least)
     }
 
     /// Draws `scope`'s drawables into `target`. True once the picture has
     /// reached the threshold and nothing still to draw can take it away.
     fn draw(&mut self, scope: Option<u32>, target: &mut [f32]) -> bool {
-        let start = self.drawables.partition_point(|d| d.scope < scope);
-        let end = self.drawables.partition_point(|d| d.scope <= scope);
+        let drawables = &self.tester.posed.drawables;
+        let start = drawables.partition_point(|d| d.scope < scope);
+        let end = drawables.partition_point(|d| d.scope <= scope);
         // A drawable that can lower what is under it makes an early answer
         // wrong until it has been drawn.
         let settled = (start..end)
             .rev()
-            .find(|&at| self.blend_of(self.drawables[at].node).is_some_and(lowers))
+            .find(|&at| self.blend_of(drawables[at].node).is_some_and(lowers))
             .map_or(start, |at| at + 1);
         let mut fragments = Vec::new();
-        for at in start..end {
-            let node = self.drawables[at].node;
+        for (at, drawable) in drawables.iter().enumerate().take(end).skip(start) {
+            let node = drawable.node;
+            // Nothing later can lower the picture, so reaching the threshold
+            // anywhere is the answer.
+            let last_word = scope.is_none() && at + 1 >= settled;
             let Some(kind) = self.puppet.get(node).map(|n| &n.kind) else {
                 continue;
             };
             fragments.clear();
             let (blend, opacity, masks) = match kind {
                 NodeKind::Part(part) => {
-                    self.raster(node, part, |cell, alpha| fragments.push((cell, alpha)));
+                    let (opacity, least) = (part.opacity, self.least);
+                    let decides = last_word && part.masks.is_empty() && raises(part.blend_mode);
+                    let decided = self.raster(node, part, |cell, alpha| {
+                        fragments.push((cell, alpha));
+                        decides && alpha * opacity >= least
+                    });
+                    if decided {
+                        return true;
+                    }
                     (part.blend_mode, part.opacity, &part.masks)
                 }
                 NodeKind::Composite(composite) => {
@@ -453,7 +494,7 @@ impl<'a> Query<'a> {
                     target[cell] = blended(blend, target[cell], source);
                 }
             }
-            if scope.is_none() && at + 1 >= settled && self.reached(target) {
+            if last_word && self.reached(target) {
                 return true;
             }
         }
@@ -487,6 +528,7 @@ impl<'a> Query<'a> {
                         if alpha > threshold {
                             pass[cell] = value;
                         }
+                        false
                     });
                 }
                 Some(NodeKind::Composite(composite)) => {
@@ -501,6 +543,7 @@ impl<'a> Query<'a> {
                                 if alpha > threshold {
                                     pass[cell] = value;
                                 }
+                                false
                             });
                         }
                     }
@@ -512,11 +555,21 @@ impl<'a> Query<'a> {
     }
 
     /// Calls `fragment` with the sample and the texture's alpha there, for
-    /// every sample each triangle of `part` covers, in the mesh's order.
-    fn raster(&mut self, idx: NodeIdx, part: &PartData, mut fragment: impl FnMut(usize, f32)) {
+    /// every sample each triangle of `part` covers, in the mesh's order,
+    /// until it answers true. Returns whether it did.
+    fn raster(
+        &mut self,
+        idx: NodeIdx,
+        part: &PartData,
+        mut fragment: impl FnMut(usize, f32) -> bool,
+    ) -> bool {
         let Some(plane) = self.tester.plane(self.model, part) else {
-            return;
+            return false;
         };
+        let reach = self.tester.posed.bounds.get(idx.0 as usize);
+        if reach.is_none_or(|&(min, max)| self.grid.misses(min, max)) {
+            return false;
+        }
         let place = Placement::of(part, &self.puppet.transforms().get(idx));
         let mesh = &part.mesh;
         self.vertices.clear();
@@ -528,26 +581,26 @@ impl<'a> Query<'a> {
             let (Some(&a), Some(&b), Some(&c)) =
                 (vertices.get(ia), vertices.get(ib), vertices.get(ic))
             else {
-                return;
+                return false;
             };
             let (min, max) = (a.min(b).min(c), a.max(b).max(c));
             if grid.misses(min, max) {
-                return;
+                return false;
             }
             let area = cross(b - a, c - a);
             if area.abs() <= f32::EPSILON {
-                return;
+                return false;
             }
             let turn = area.signum();
             let Some((col0, col1)) =
                 Grid::span(min.x, max.x, grid.origin.x, grid.step.x, grid.cols)
             else {
-                return;
+                return false;
             };
             let Some((row0, row1)) =
                 Grid::span(min.y, max.y, grid.origin.y, grid.step.y, grid.rows)
             else {
-                return;
+                return false;
             };
             let uv = |index: usize| mesh.uvs.get(index).copied().unwrap_or(Vec2::ZERO);
             let (ua, ub, uc) = (uv(ia), uv(ib), uv(ic));
@@ -568,21 +621,24 @@ impl<'a> Query<'a> {
                         continue;
                     }
                     let uv = (ua * wa + ub * wb + uc * wc) / (wa + wb + wc);
-                    fragment(cell, plane.sample(uv));
+                    if fragment(cell, plane.sample(uv)) {
+                        return true;
+                    }
                 }
             }
+            false
         };
         match &mesh.indices {
-            MeshIndices::U16(indices) => {
-                for t in indices.as_chunks::<3>().0 {
-                    triangle(t[0] as usize, t[1] as usize, t[2] as usize);
-                }
-            }
-            MeshIndices::U32(indices) => {
-                for t in indices.as_chunks::<3>().0 {
-                    triangle(t[0] as usize, t[1] as usize, t[2] as usize);
-                }
-            }
+            MeshIndices::U16(indices) => indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .any(|t| triangle(t[0] as usize, t[1] as usize, t[2] as usize)),
+            MeshIndices::U32(indices) => indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .any(|t| triangle(t[0] as usize, t[1] as usize, t[2] as usize)),
         }
     }
 }
@@ -620,6 +676,21 @@ impl<'a> Placement<'a> {
         let local = mesh.vertices[index] - mesh.origin + offset;
         self.x * local.x + self.y * local.y + self.translation
     }
+}
+
+/// Whether what `mode` leaves is never less than the alpha it draws.
+const fn raises(mode: BlendMode) -> bool {
+    matches!(
+        mode,
+        BlendMode::Normal
+            | BlendMode::Screen
+            | BlendMode::LinearDodge
+            | BlendMode::Overlay
+            | BlendMode::ColorBurn
+            | BlendMode::LinearBurn
+            | BlendMode::Add
+            | BlendMode::Lighten
+    )
 }
 
 /// Whether drawing with `mode` can lower the alpha already under it.
@@ -763,20 +834,27 @@ mod tests {
                 .expect("add composite")
         }
 
-        fn hits(&self, tester: &HitTester, area: HitArea) -> bool {
-            let mut puppet = Puppet::new(&self.model);
-            puppet.compute_transforms();
-            tester.hit(&self.model, &puppet, area)
+        fn playback(&self) -> Playback {
+            let mut playback = Playback::of(self.model.clone());
+            playback.tick(0.0);
+            playback
+        }
+
+        fn hits(&self, tester: &mut HitTester, area: HitArea) -> bool {
+            tester.hit(&self.playback(), area)
         }
 
         fn hit(&self, x: f32, y: f32) -> bool {
             let mut tester = HitTester::new(10, 1);
             tester.prepare_all(&self.model);
-            self.hits(&tester, HitArea::point(Vec2::new(x, y)))
+            self.hits(&mut tester, HitArea::point(Vec2::new(x, y)))
         }
     }
 
     const UNIT: (Vec2, Vec2) = (Vec2::ZERO, Vec2::splat(10.0));
+
+    /// The least alpha above none that is kept exactly.
+    const FAINT: u8 = (255 / LEVELS) as u8;
 
     fn plain(_: &mut ModelNode, _: &mut ModelPart) {}
 
@@ -802,9 +880,9 @@ mod tests {
             radius: Vec2::splat(radius),
             spacing: Vec2::splat(0.5),
         };
-        assert!(!fixture.hits(&tester, area(0.0)));
-        assert!(!fixture.hits(&tester, area(2.0)));
-        assert!(fixture.hits(&tester, area(4.0)));
+        assert!(!fixture.hits(&mut tester, area(0.0)));
+        assert!(!fixture.hits(&mut tester, area(2.0)));
+        assert!(fixture.hits(&mut tester, area(4.0)));
     }
 
     #[test]
@@ -821,19 +899,19 @@ mod tests {
             radius: Vec2::splat(4.0),
             spacing: Vec2::splat(0.25),
         };
-        assert!(!fixture.hits(&tester, corner));
+        assert!(!fixture.hits(&mut tester, corner));
     }
 
     #[test]
     fn alpha_counts_from_the_threshold_up() {
         let mut fixture = Fixture::new();
         let root = fixture.root.clone();
-        fixture.part(&root, UNIT, flat(9), plain);
+        fixture.part(&root, UNIT, flat(FAINT), plain);
         let centre = HitArea::point(Vec2::splat(5.0));
-        for (threshold, expected) in [(9, true), (10, false)] {
+        for (threshold, expected) in [(FAINT, true), (FAINT + 1, false)] {
             let mut tester = HitTester::new(threshold, 1);
             tester.prepare_all(&fixture.model);
-            assert_eq!(fixture.hits(&tester, centre), expected, "{threshold}");
+            assert_eq!(fixture.hits(&mut tester, centre), expected, "{threshold}");
         }
     }
 
@@ -842,19 +920,18 @@ mod tests {
         let mut fixture = Fixture::new();
         let root = fixture.root.clone();
         let (min, max) = (Vec2::new(0.1, 0.3), Vec2::new(7.7, 3.9));
-        fixture.part(&root, (min, max), flat(9), plain);
-        // Twice would reach 18, and not at all would reach nothing.
-        let mut once = HitTester::new(9, 1);
-        let mut twice = HitTester::new(10, 1);
+        fixture.part(&root, (min, max), flat(FAINT), plain);
+        // Twice would reach 33, and not at all would reach nothing.
+        let mut once = HitTester::new(FAINT, 1);
+        let mut twice = HitTester::new(FAINT + 1, 1);
         once.prepare_all(&fixture.model);
         twice.prepare_all(&fixture.model);
-        let mut puppet = Puppet::new(&fixture.model);
-        puppet.compute_transforms();
+        let playback = fixture.playback();
         // Short of the corners, where the texture's edge fades the alpha.
         for step in 100..900 {
             let on_seam = HitArea::point(min + (max - min) * (step as f32 / 1000.0));
-            assert!(once.hit(&fixture.model, &puppet, on_seam), "{step}");
-            assert!(!twice.hit(&fixture.model, &puppet, on_seam), "{step}");
+            assert!(once.hit(&playback, on_seam), "{step}");
+            assert!(!twice.hit(&playback, on_seam), "{step}");
         }
     }
 
@@ -873,9 +950,9 @@ mod tests {
         fixture.part(&root, UNIT, flat(255), plain);
         let mut tester = HitTester::new(10, 1);
         let centre = HitArea::point(Vec2::splat(5.0));
-        assert!(!fixture.hits(&tester, centre));
+        assert!(!fixture.hits(&mut tester, centre));
         tester.prepare(&fixture.model, 0);
-        assert!(fixture.hits(&tester, centre));
+        assert!(fixture.hits(&mut tester, centre));
     }
 
     #[test]
@@ -887,7 +964,7 @@ mod tests {
         let mut tester = HitTester::new(10, 1);
         tester.prepare_all(&fixture.model);
         assert_eq!(tester.bytes(), 0);
-        assert!(fixture.hits(&tester, HitArea::point(Vec2::splat(5.0))));
+        assert!(fixture.hits(&mut tester, HitArea::point(Vec2::splat(5.0))));
     }
 
     #[test]
@@ -897,9 +974,32 @@ mod tests {
         fixture.part(&root, UNIT, left_half(), plain);
         let mut tester = HitTester::new(10, 2);
         tester.prepare_all(&fixture.model);
-        assert_eq!(tester.bytes(), 16);
-        assert!(fixture.hits(&tester, HitArea::point(Vec2::new(2.0, 5.0))));
-        assert!(!fixture.hits(&tester, HitArea::point(Vec2::new(8.0, 5.0))));
+        assert_eq!(tester.bytes(), 16 * BITS / 8);
+        assert!(fixture.hits(&mut tester, HitArea::point(Vec2::new(2.0, 5.0))));
+        assert!(!fixture.hits(&mut tester, HitArea::point(Vec2::new(8.0, 5.0))));
+    }
+
+    #[test]
+    fn an_answer_follows_the_pose_and_the_model() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root.clone();
+        let part = fixture.part(&root, UNIT, flat(255), plain);
+        let mut tester = HitTester::new(10, 1);
+        tester.prepare_all(&fixture.model);
+        let mut playback = fixture.playback();
+        let (centre, moved) = (Vec2::splat(5.0), Vec2::new(105.0, 5.0));
+        assert!(tester.hit(&playback, HitArea::point(centre)));
+        assert!(!tester.hit(&playback, HitArea::point(moved)));
+
+        let model = playback.model().clone();
+        let aside = Mat4::from_translation(Vec3::new(100.0, 0.0, 0.0));
+        playback.puppet_mut().tick_with_root(&model, aside, 0.0);
+        assert!(!tester.hit(&playback, HitArea::point(centre)), "moved away");
+        assert!(tester.hit(&playback, HitArea::point(moved)), "moved to");
+
+        playback.update_model(|model| model.delete_node(&part).expect("delete the part"));
+        playback.tick(0.0);
+        assert!(!tester.hit(&playback, HitArea::point(moved)), "deleted");
     }
 
     #[test]

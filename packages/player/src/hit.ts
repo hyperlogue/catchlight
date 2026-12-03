@@ -13,7 +13,8 @@ export interface HitTesterOptions {
   spacing?: number;
   /**
    * How much alpha to keep: one value per `detail` by `detail` texels of each
-   * texture. 1 keeps a byte per texel; 2, the default, a quarter of that.
+   * texture. 2, the default, takes a quarter of the memory 1 does, and 4 a
+   * sixteenth, for edges that are less exact.
    */
   detail?: 1 | 2 | 4;
 }

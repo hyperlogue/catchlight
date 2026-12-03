@@ -64,6 +64,8 @@ pub struct Playback {
     voiced: LiveInputs,
     held: bool,
     motion_paused: bool,
+    /// Counts what may have moved the puppet's geometry.
+    pose: u64,
 }
 
 /// The model is left out.
@@ -101,7 +103,7 @@ impl Playback {
         Ok(playback)
     }
 
-    fn of(model: Model) -> Self {
+    pub(crate) fn of(model: Model) -> Self {
         let puppet = Puppet::new(&model);
         let mut playback = Self {
             model,
@@ -114,6 +116,7 @@ impl Playback {
             voiced: LiveInputs::default(),
             held: false,
             motion_paused: false,
+            pose: 0,
         };
         playback.model_changed();
         playback
@@ -129,7 +132,15 @@ impl Playback {
 
     /// For scratch edits, which live on the puppet and never in the model.
     pub const fn puppet_mut(&mut self) -> &mut Puppet {
+        self.pose = self.pose.wrapping_add(1);
         &mut self.puppet
+    }
+
+    /// Changes whenever the puppet's geometry may have: on a tick, a model
+    /// update or a scratch edit. Equal answers mean the same pose.
+    #[must_use]
+    pub const fn pose(&self) -> u64 {
+        self.pose
     }
 
     /// The model the puppet was last baked against, which the render cache's
@@ -146,6 +157,7 @@ impl Playback {
     }
 
     fn model_changed(&mut self) {
+        self.pose = self.pose.wrapping_add(1);
         // Eagerly: `node_idx` answers off the bake, and a caller may pose a
         // node the update just added before any frame runs.
         self.puppet.sync(&self.model);
@@ -391,6 +403,7 @@ impl Playback {
         self.player
             .advance_with(&mut self.puppet, dt, Rig::of(&self.model), inputs);
         let motion = self.puppet.tick(&self.model, dt);
+        self.pose = self.pose.wrapping_add(1);
         motion.motion_responses || self.player.is_playing() || self.voice.is_some()
     }
 

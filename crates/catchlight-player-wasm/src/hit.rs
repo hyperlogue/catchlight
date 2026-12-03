@@ -77,12 +77,11 @@ impl HitTester {
         let Ok(scene) = self.scene.try_borrow() else {
             return false;
         };
-        let (model, puppet) = scene.scene.playback().model_and_puppet();
         let area = HitArea {
             center: center + glam::Vec2::new(x - 0.5, 0.5 - y) * extent,
             radius: glam::Vec2::new(radius_x, radius_y) * extent,
             spacing: glam::Vec2::new(spacing_x, spacing_y) * extent,
         };
-        self.tester.borrow().hit(model, puppet, area)
+        self.tester.borrow_mut().hit(scene.scene.playback(), area)
     }
 }
