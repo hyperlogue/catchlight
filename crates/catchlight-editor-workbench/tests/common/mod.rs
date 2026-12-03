@@ -102,7 +102,15 @@ impl Bench {
             if self.workbench.jobs().is_empty() {
                 return;
             }
-            assert!(Instant::now() < deadline, "jobs never finished");
+            if Instant::now() >= deadline {
+                let running: Vec<String> = self
+                    .workbench
+                    .jobs()
+                    .iter()
+                    .map(|job| format!("{:?} \"{}\"", job.kind, job.label))
+                    .collect();
+                panic!("jobs hung for {HUNG:?}: {}", running.join(", "));
+            }
             self.wakes.wait_past(seen, Duration::from_millis(100));
         }
     }
