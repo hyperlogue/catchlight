@@ -17,7 +17,7 @@ use crate::HttpServer;
 /// `CATCHLIGHT_EDITOR_CONNECTION` overrides it. Never a shared temp dir: the
 /// file holds a bearer token.
 // The CLI keeps its own copy in its `discovery` module;
-// `crates/catchlight-editor/tests/discovery.rs` keeps the two equal.
+// `crates/catchlight-editor-cli/tests/discovery.rs` keeps the two equal.
 #[must_use]
 pub fn default_connection_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(CONNECTION_ENV) {

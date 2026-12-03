@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Thin client for the catchlight editor server: drives an editing session over the Unix socket"
+description = "The command-line client agents drive a running Catchlight editor with: the native Editor it finds, or a server named by URL"
 
 [dependencies]
 catchlight-editor-protocol.workspace = true
@@ -22,8 +22,14 @@ sha2.workspace = true
 
 [features]
 # A harness adapter that appends each notice to the file named by
-# CATCHLIGHT_FAKE_HARNESS. Only `catchlight-editor`'s tests turn it on.
+# CATCHLIGHT_FAKE_HARNESS. Only this crate's tests turn it on.
 fake-harness = []
+
+[dev-dependencies]
+# Turns on `fake-harness` for tests/review_listen.rs.
+catchlight-editor-cli = { path = ".", features = ["fake-harness"] }
+# A real editor for the binary to drive.
+catchlight-editor-server.workspace = true
 
 [lints]
 workspace = true

@@ -334,7 +334,7 @@ mod tests {
                 home: None,
             },
             owner: None,
-            fetch: "catchlight-editor --session 1 review fetch".into(),
+            fetch: "catchlight-editor-cli --session 1 review fetch".into(),
             notified: notified.map(Into::into),
             failure: None,
             registered: 0,

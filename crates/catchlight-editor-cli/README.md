@@ -1,13 +1,17 @@
 # catchlight-editor-cli
 
-Drives a running Catchlight editor session over its Unix socket or HTTP
-(`--server URL --token T`). The same commands ship inside `catchlight-editor`;
-`catchlight-cli` is the separate tool for model files and offline rendering.
+The command-line client AI agents and scripts drive a running Catchlight
+editor with. It finds the Catchlight Editor app running on this machine
+through the connection file the app records, or a server named with
+`--server URL --token T` (or `CATCHLIGHT_EDITOR_URL` and
+`CATCHLIGHT_EDITOR_TOKEN`). `catchlight-cli` is the separate tool for model
+files and offline rendering.
 
 ```sh
-catchlight-editor-cli session new --name Candidate
-catchlight-editor-cli node add --parent root --kind part --name Panel
-catchlight-editor-cli history
+cargo install catchlight-editor-cli   # or: npm install -g @catchlight/editor-cli
+catchlight-editor-cli guide           # how to work in the editor; agents read it first
+catchlight-editor-cli session list
+catchlight-editor-cli node tree
 catchlight-editor-cli help
 ```
 

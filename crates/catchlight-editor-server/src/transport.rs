@@ -24,7 +24,7 @@ const SOCKET_IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `$XDG_RUNTIME_DIR/catchlight-editor/server.sock`, else the temp dir.
 // The CLI keeps its own copy in its `discovery` module;
-// `crates/catchlight-editor/tests/discovery.rs` keeps the two equal.
+// `crates/catchlight-editor-cli/tests/discovery.rs` keeps the two equal.
 #[must_use]
 pub fn default_socket_path() -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);

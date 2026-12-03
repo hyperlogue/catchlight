@@ -473,7 +473,7 @@ mod tests {
                 home: None,
             },
             owner: None,
-            fetch: "catchlight-editor --session 3 review fetch --attachments-dir /tmp/x".into(),
+            fetch: "catchlight-editor-cli --session 3 review fetch --attachments-dir /tmp/x".into(),
             notified: None,
             failure: None,
             registered: 0,
@@ -484,7 +484,7 @@ mod tests {
             "\"lan\"",
             "#4",
             "#7",
-            "`catchlight-editor --session 3 review fetch --attachments-dir /tmp/x`",
+            "`catchlight-editor-cli --session 3 review fetch --attachments-dir /tmp/x`",
         ] {
             assert!(text.contains(part), "{part} is missing from {text}");
         }

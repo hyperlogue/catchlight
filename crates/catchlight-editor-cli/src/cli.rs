@@ -23,17 +23,17 @@ a model carries.";
 
 const AGENT_HELP: &str = "\
 Working with a running editor (a person may be watching the same session):
-  1. `session list` shows what is open, including models opened in the
-     browser; `session use <id>` picks the one later commands target.
+  1. `session list` shows what is open, including the person's models;
+     `session use <id>` picks the one later commands target.
   2. Read before writing: `node tree`, `node info <id>`, `param list`, `check`.
   3. Add --json for machine-readable replies. A reply that changes the model
      carries the session's new `rev`; `--if-rev <rev>` refuses an edit if the
-     model changed since that read, including edits made in the browser.
+     model changed since that read, including edits the person made.
   4. `edit <file.json>` applies a JSON array of edits as one undo step;
      `request -` sends any protocol command from stdin.
   5. `preview --out view.png` renders the model as it is now; `undo` reverts.
   6. `review listen` returns at once; after it, each time the person sends
-     comments from the browser, a notice arrives in your Claude Code, Codex
+     comments from the editor, a notice arrives in your Claude Code, Codex
      or Antigravity session with the `review fetch` command to run. Do not
      wait or poll meanwhile. Exit 5: this harness cannot receive notices;
      run `review watch` in the background instead, which waits for them.
@@ -62,13 +62,14 @@ Working with a running editor (a person may be watching the same session):
      --out <file>`, `version open <n>` (read-only) and `version restore <n>`
      (one undoable edit) do the rest. A version is not a revision: it is
      numbered per model and kept with it.
-Edits appear in the browser as they land. The editor is found through the
-connection file it writes; --server/--token name one explicitly.";
+Edits appear in the person's editor as they land. A running Editor is found
+through the connection file it writes; --server/--token name one explicitly.";
 
 #[derive(Parser)]
 #[command(
     name = "catchlight-editor-cli",
-    about = "Drive a catchlight editor session",
+    version,
+    about = "Drive a running Catchlight editor's session",
     after_long_help = format!("{ID_HELP}\n\n{AGENT_HELP}")
 )]
 pub struct Cli {
@@ -101,6 +102,8 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Cmd {
+    /// Print how to work in the editor. Agents: read it once per session.
+    Guide,
     /// Send any typed protocol command from JSON; use `-` for stdin.
     Request {
         file: String,

@@ -387,12 +387,12 @@ mod tests {
         let images = std::path::Path::new("/tmp/catchlight review/3");
         assert_eq!(
             fetch_command(
-                "catchlight-editor",
+                "catchlight-editor-cli",
                 &["--socket".into(), "/run/e.sock".into()],
                 SessionId(3),
                 images
             ),
-            "catchlight-editor --socket /run/e.sock --session 3 review fetch --attachments-dir \
+            "catchlight-editor-cli --socket /run/e.sock --session 3 review fetch --attachments-dir \
              '/tmp/catchlight review/3'"
         );
         assert_eq!(shell_word("it's"), r"'it'\''s'");

@@ -26,7 +26,6 @@ pub struct Target {
     pub server: Option<String>,
     pub token: Option<String>,
     pub socket: Option<PathBuf>,
-    pub connection_first: bool,
 }
 
 pub enum Transport {
@@ -95,13 +94,9 @@ pub fn resolve(target: &Target) -> Result<(Transport, Endpoint)> {
         let transport = connect_socket(path)?;
         return Ok((transport, Endpoint::Socket(std::path::absolute(path)?)));
     }
-    let recorded = if target.connection_first {
-        match from_connection_file() {
-            Some(Ok(found)) => return Ok(found),
-            other => other,
-        }
-    } else {
-        None
+    let recorded = match from_connection_file() {
+        Some(Ok(found)) => return Ok(found),
+        other => other,
     };
     // The default socket is a guess: any failure on it falls through silently.
     #[cfg(unix)]
@@ -128,7 +123,7 @@ pub fn resolve(target: &Target) -> Result<(Transport, Endpoint)> {
     };
     #[cfg(not(unix))]
     let socket_error: Option<anyhow::Error> = None;
-    match (recorded.or_else(from_connection_file), socket_error) {
+    match (recorded, socket_error) {
         (Some(transport), _) => transport,
         (None, Some(err)) => Err(err),
         (None, None) => bail!(

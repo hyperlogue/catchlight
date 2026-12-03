@@ -1,4 +1,4 @@
-//! `catchlight-editor-cli` — a thin client for the editor server.
+//! `catchlight-editor-cli` — the client agents drive a running editor with.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -38,6 +38,9 @@ pub use discovery::default_connection_path;
 #[cfg(unix)]
 pub use discovery::default_socket_path;
 
+/// Shipped in the binary so it always matches the commands it names.
+const GUIDE: &str = include_str!("guide.md");
+
 #[must_use]
 pub fn command_names() -> Vec<String> {
     use clap::CommandFactory;
@@ -47,15 +50,11 @@ pub fn command_names() -> Vec<String> {
         .collect()
 }
 
-/// Which running editor a command reaches when no flag names one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Discovery {
-    SocketFirst,
-    ConnectionFirst,
-}
-
 /// `args` starts with the program name; `name` replaces it in help and errors.
-pub fn run<I, T>(name: &'static str, discovery: Discovery, args: I) -> Result<ExitCode>
+///
+/// With no flag naming an editor, a command reaches the one the connection
+/// file records, else the default Unix socket.
+pub fn run<I, T>(name: &'static str, args: I) -> Result<ExitCode>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
@@ -70,13 +69,13 @@ where
     let code = match route(&cli.cmd, &matches) {
         Route::Local(local) => local(&cli)?,
         Route::Remember(session) => {
-            let (mut transport, endpoint) = connect(&cli, discovery)?;
+            let (mut transport, endpoint) = connect(&cli)?;
             current::write_current(&mut transport, &endpoint, session)?;
             println!("using session {}", session.0);
             0
         }
         Route::Typed(typed) => {
-            let (mut transport, endpoint) = connect(&cli, discovery)?;
+            let (mut transport, endpoint) = connect(&cli)?;
             cli.session = targeted(cli.session, &mut transport, &endpoint)?;
             let reached = Reached {
                 program: name,
@@ -85,13 +84,13 @@ where
             typed(&cli, &mut transport, &reached)?
         }
         Route::Composed(compose) => {
-            let (mut transport, endpoint) = connect(&cli, discovery)?;
+            let (mut transport, endpoint) = connect(&cli)?;
             cli.session = targeted(cli.session, &mut transport, &endpoint)?;
             let sent = composed(&cli, compose, &mut transport)?;
             answer(&cli, sent, &mut transport, &endpoint)?
         }
         Route::Plain(build) => {
-            let (mut transport, endpoint) = connect(&cli, discovery)?;
+            let (mut transport, endpoint) = connect(&cli)?;
             cli.session = targeted(cli.session, &mut transport, &endpoint)?;
             let sent = plain(&cli, build, &mut transport)?;
             answer(&cli, sent, &mut transport, &endpoint)?
@@ -108,6 +107,10 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
             .and_then(|m| m.subcommand_matches("set"))
     };
     match cmd {
+        Cmd::Guide => Route::local(|_| {
+            print!("{GUIDE}");
+            Ok(0)
+        }),
         Cmd::Request {
             file,
             attachments,
@@ -222,12 +225,11 @@ fn answer(
     Ok(i32::from(matches!(sent.reply, Reply::Err { .. })))
 }
 
-fn connect(cli: &Cli, discovery: Discovery) -> Result<(transport::Transport, transport::Endpoint)> {
+fn connect(cli: &Cli) -> Result<(transport::Transport, transport::Endpoint)> {
     transport::resolve(&transport::Target {
         server: cli.server.clone(),
         token: cli.token.clone(),
         socket: cli.socket.clone(),
-        connection_first: discovery == Discovery::ConnectionFirst,
     })
 }
 
@@ -307,9 +309,57 @@ mod tests {
             "delete",
             "x",
         ];
-        let code = run("cli", Discovery::SocketFirst, args).unwrap();
+        let code = run("cli", args).unwrap();
         editor.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(code, ExitCode::FAILURE);
+    }
+}
+
+/// Otherwise the guide teaches an agent to fail.
+#[cfg(test)]
+mod guide_tests {
+    use super::*;
+
+    /// The word after each `program ` in the guide, unless it is a flag or
+    /// a path.
+    fn named(program: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        for line in GUIDE.lines() {
+            for (index, _) in line.match_indices(program) {
+                let rest = &line[index + program.len()..];
+                let word: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                    .collect();
+                if !word.is_empty() && !word.starts_with('-') && !rest.starts_with('/') {
+                    words.push(word);
+                }
+            }
+        }
+        words
+    }
+
+    #[test]
+    fn the_guide_names_only_real_commands() {
+        let commands = command_names();
+        let client = named("catchlight-editor-cli ");
+        for word in &client {
+            assert!(
+                commands.contains(word) || word == "help",
+                "the guide names `catchlight-editor-cli {word}`, which is no command"
+            );
+        }
+        assert!(
+            client.len() > 10,
+            "only {} commands in the guide",
+            client.len()
+        );
+        for word in named("catchlight-editor ") {
+            assert!(
+                matches!(word.as_str(), "rig" | "config" | "gc"),
+                "the guide names `catchlight-editor {word}`, which the app has not"
+            );
+        }
     }
 }

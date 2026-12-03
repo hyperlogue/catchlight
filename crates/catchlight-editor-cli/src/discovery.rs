@@ -1,7 +1,7 @@
 //! Where a running editor is found when no flag names one.
 //!
 //! The server writes to its own copy of these paths;
-//! `crates/catchlight-editor/tests/discovery.rs` keeps the two equal.
+//! `crates/catchlight-editor-cli/tests/discovery.rs` keeps the two equal.
 
 use std::path::PathBuf;
 
