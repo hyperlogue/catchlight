@@ -16,18 +16,13 @@
 //! cx: &mut Context<Self>) -> Self` and implements `Render`. It reads the
 //! workbench through `bench.read(cx).workbench()`, observes `bench` to
 //! redraw when the workbench changes, and acts through
-//! `bench.update(cx, |bench, cx| bench.act(cx, |workbench| ...))`. A slot
-//! not in the list shows a placeholder.
+//! `bench.update(cx, |bench, cx| bench.act(cx, |workbench| ...))`.
 
 use std::collections::HashMap;
 
 use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::workspace::{DockPanel, LeftTab, SidePanel};
-use catchlight_ui::gpui::{
-    AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, px,
-};
-use catchlight_ui::{Label, column};
+use catchlight_ui::gpui::{AnyView, App, AppContext as _, Entity, Window};
 
 use crate::bench::Bench;
 
@@ -56,27 +51,6 @@ pub enum Slot {
 }
 
 impl Slot {
-    /// What a placeholder calls it.
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Structure => "Structure",
-            Self::Artwork => "Artwork",
-            Self::Properties => "Properties",
-            Self::Model => "Model",
-            Self::Review => "Review",
-            Self::MeshInspector => "Mesh inspector",
-            Self::RecordInspector => "Recording inspector",
-            Self::Params => "Params",
-            Self::Bindings => "Bindings",
-            Self::Controls => "Controls",
-            Self::Expressions => "Expressions",
-            Self::Animations => "Animations",
-            Self::RecordKeys => "Keypoints",
-            Self::EditingBar => "Editing bar",
-            Self::MeshTools => "Mesh tools",
-        }
-    }
-
     #[must_use]
     pub const fn left(tab: LeftTab) -> Self {
         match tab {
@@ -131,8 +105,7 @@ macro_rules! hosted {
                         .into();
                 }
             )*
-            let _ = (session, bench, window);
-            cx.new(|_| Placeholder { slot }).into()
+            unreachable!("every slot is hosted")
         }
     };
 }
@@ -190,20 +163,5 @@ impl Panels {
     /// Lets go of the views of tabs that closed.
     pub fn retain(&mut self, open: impl Fn(SessionId) -> bool) {
         self.views.retain(|(_, session), _| open(*session));
-    }
-}
-
-/// What a slot shows until its real view is written.
-struct Placeholder {
-    slot: Slot,
-}
-
-impl Render for Placeholder {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        column()
-            .p(px(14.0))
-            .gap(px(6.0))
-            .child(Label::heading(self.slot.name()))
-            .child(Label::hint("This panel is not built yet."))
     }
 }
