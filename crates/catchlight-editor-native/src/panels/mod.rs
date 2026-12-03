@@ -144,6 +144,7 @@ hosted! {
     Model => model,
     Review => review,
     EditingBar => editing_bar,
+    MeshTools => mesh_tools,
 }
 
 /// Every panel view made so far, by slot and tab.
