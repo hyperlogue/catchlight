@@ -1,11 +1,10 @@
-//! Exporting the preview on the render thread: the shown scene drawn
-//! without its overlay into a texture of its own, and read back.
-
-use std::time::Duration;
+//! Exporting the preview on the render thread: the shown scene drawn as
+//! the workbench's look has it, without its overlay, into a texture of its
+//! own, and read back.
 
 use catchlight_editor_frame::{FrameRenderer, Target};
 use catchlight_editor_protocol::SessionId;
-use catchlight_editor_workbench::SceneHandle;
+use catchlight_editor_workbench::{Look, SceneHandle};
 use catchlight_wgpu::GpuContext;
 
 /// A frame the workbench asked for.
@@ -15,6 +14,7 @@ pub struct Wanted {
     pub scene: SceneHandle,
     /// Physical pixels.
     pub size: [u32; 2],
+    pub look: Look,
 }
 
 /// Draws `wanted` and returns its straight-alpha RGBA rows, top first.
@@ -23,16 +23,15 @@ pub fn render(
     renderer: &mut FrameRenderer,
     wanted: &Wanted,
     surface_format: wgpu::TextureFormat,
-    now: Duration,
 ) -> Result<Vec<u8>, String> {
     let [width, height] = wanted.size;
     if width == 0 || height == 0 {
         return Err("the viewport has no size yet".into());
     }
     let scale = {
-        let mut scene = wanted.scene.lock();
+        let scene = wanted.scene.lock();
         renderer
-            .prepare_with(&mut scene, now, |_, _| {})
+            .prepare_picture(&scene, &wanted.look)
             .map_err(|error| error.to_string())?;
         scene.scale_factor()
     };

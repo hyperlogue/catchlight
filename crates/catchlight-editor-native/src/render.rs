@@ -247,7 +247,7 @@ fn run(
             )
         };
         if let Some(wanted) = wanted {
-            let rgba = export::render(&context, &mut renderer, &wanted, format, started.elapsed());
+            let rgba = export::render(&context, &mut renderer, &wanted, format);
             // Blocks rather than drop the frame on a full channel.
             reports
                 .send_blocking(Report::Exported {

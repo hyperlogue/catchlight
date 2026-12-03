@@ -324,6 +324,7 @@ impl Shell {
                     session,
                     scene: request.scene,
                     size: request.size,
+                    look: request.look,
                 });
             } else {
                 self.act(cx, |workbench| {
