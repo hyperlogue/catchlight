@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 
 use catchlight_editor_protocol::SessionId;
-use catchlight_editor_workbench::workspace::{DockPanel, SidePanel};
+use catchlight_editor_workbench::workspace::{DockPanel, LeftTab, SidePanel};
 use catchlight_ui::gpui::{
     AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, Window, px,
@@ -72,6 +72,14 @@ impl Slot {
             Self::RecordKeys => "Keypoints",
             Self::EditingBar => "Editing bar",
             Self::MeshTools => "Mesh tools",
+        }
+    }
+
+    #[must_use]
+    pub const fn left(tab: LeftTab) -> Self {
+        match tab {
+            LeftTab::Structure => Self::Structure,
+            LeftTab::Artwork => Self::Artwork,
         }
     }
 

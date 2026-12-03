@@ -1,146 +1,63 @@
-//! The workbench's prompts as dialogs, its save prompt as the system's save
-//! dialog, and its notices as toasts.
+//! The workbench's prompts as dialogs, in its own wording, and its notices
+//! as toasts.
 
-use catchlight_editor_workbench::panels::Question;
-use catchlight_editor_workbench::{
-    Answer, MeshMode, Notice, NoticeLevel, Prompt, PromptId, PromptKind,
-};
+use catchlight_editor_workbench::chrome::{Choice, Emphasis};
+use catchlight_editor_workbench::{Answer, Notice, NoticeLevel, PromptId};
 use catchlight_ui::gpui::{
     AnyElement, Context, ElementId, IntoElement as _, ParentElement as _, Styled as _,
 };
 use catchlight_ui::{Button, ButtonVariant, Label, Modal, Toast, column};
 
 use crate::shell::Shell;
-use crate::wording;
-
-/// One answer as its button shows it.
-struct Choice {
-    label: String,
-    answer: Answer,
-    variant: ButtonVariant,
-    disabled: bool,
-}
-
-impl Choice {
-    fn new(label: impl Into<String>, answer: Answer) -> Self {
-        Self {
-            label: label.into(),
-            answer,
-            variant: ButtonVariant::Default,
-            disabled: false,
-        }
-    }
-
-    const fn variant(mut self, variant: ButtonVariant) -> Self {
-        self.variant = variant;
-        self
-    }
-
-    const fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-}
-
-/// What a dialog says for a prompt: its title, its lines, its answers in
-/// the order they show, and the answer closing it gives.
-struct Asked {
-    title: String,
-    lines: Vec<String>,
-    warning: Option<&'static str>,
-    choices: Vec<Choice>,
-    dismissed: Answer,
-}
-
-/// `None` for the save prompt, which the system's save dialog answers.
-fn asked(prompt: &Prompt, stale: bool) -> Option<Asked> {
-    Some(match &prompt.kind {
-        PromptKind::SaveLocation { .. } => return None,
-        PromptKind::UnsavedChanges { title, .. } => Asked {
-            title: wording::UNSAVED_TITLE.into(),
-            lines: vec![wording::unsaved_text(title)],
-            warning: None,
-            choices: vec![
-                Choice::new(wording::UNSAVED_KEEP, Answer::KeepEditing),
-                Choice::new(wording::UNSAVED_DISCARD, Answer::Discard)
-                    .variant(ButtonVariant::Danger),
-                Choice::new(wording::UNSAVED_SAVE, Answer::Save).variant(ButtonVariant::Primary),
-            ],
-            dismissed: Answer::KeepEditing,
-        },
-        PromptKind::MeshDraft { .. } => Asked {
-            title: wording::DRAFT_TITLE.into(),
-            lines: vec![wording::DRAFT_TEXT.into()],
-            warning: stale.then_some(wording::DRAFT_STALE),
-            choices: vec![
-                Choice::new(wording::DRAFT_KEEP, Answer::KeepEditing),
-                Choice::new(wording::DRAFT_DISCARD, Answer::Discard),
-                Choice::new(wording::DRAFT_APPLY, Answer::Apply)
-                    .variant(ButtonVariant::Primary)
-                    .disabled(stale),
-            ],
-            dismissed: Answer::KeepEditing,
-        },
-        PromptKind::Panel { question, .. } => match question {
-            Question::Nonstandard(question) => Asked {
-                title: question.title.into(),
-                lines: vec![question.text.clone()],
-                warning: None,
-                choices: vec![
-                    Choice::new(wording::CANCEL, Answer::Cancel),
-                    Choice::new(question.keep, Answer::Keep).variant(ButtonVariant::Primary),
-                ],
-                dismissed: Answer::Cancel,
-            },
-            Question::StandardVisemes(question) => Asked {
-                title: question.title.into(),
-                lines: vec![question.text.clone()],
-                warning: None,
-                choices: vec![
-                    Choice::new(wording::CANCEL, Answer::Cancel),
-                    Choice::new(question.keep, Answer::Keep),
-                    Choice::new(question.replace, Answer::Replace).variant(ButtonVariant::Primary),
-                ],
-                dismissed: Answer::Cancel,
-            },
-        },
-    })
-}
 
 impl Shell {
     /// The first unanswered prompt as a dialog.
     pub(crate) fn prompt_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (prompt, stale) = {
+        let (prompt, wording) = {
             let workbench = self.bench.read(cx).workbench();
             let prompt = workbench.prompts().next()?.clone();
-            let stale = workbench
-                .replica(prompt.kind.session())
-                .and_then(|replica| replica.mesh())
-                .is_some_and(MeshMode::stale);
-            (prompt, stale)
+            let wording = workbench.prompt_wording(&prompt);
+            (prompt, wording)
         };
-        let asked = asked(&prompt, stale)?;
         let id = prompt.id;
-        let dismissed = asked.dismissed;
-        let mut modal = Modal::new(element_id("prompt", id), asked.title).on_close(cx.listener(
+        let session = prompt.kind.session();
+        let dismiss = wording.dismiss;
+        let mut modal = Modal::new(element_id("prompt", id), wording.title).on_close(cx.listener(
             move |this, _, _, cx| {
-                this.answer(id, dismissed.clone(), cx);
+                this.answer(id, dismiss.clone(), cx);
             },
         ));
         modal = modal.child(
             column()
                 .gap_2()
-                .children(asked.lines.into_iter().map(Label::new))
-                .children(asked.warning.map(Label::warning)),
+                .child(Label::new(wording.text))
+                .children(wording.warning.map(Label::warning)),
         );
-        for (index, choice) in asked.choices.into_iter().enumerate() {
-            let answer = choice.answer;
+        for (index, button) in wording.answers.into_iter().enumerate() {
+            let variant = match button.emphasis {
+                Emphasis::Plain => ButtonVariant::Default,
+                Emphasis::Primary => ButtonVariant::Primary,
+                Emphasis::Danger => ButtonVariant::Danger,
+            };
+            let choice = button.choice;
+            let name = wording.file_name.clone();
             modal = modal.footer(
-                Button::new(("answer", index), choice.label)
-                    .variant(choice.variant)
-                    .disabled(choice.disabled)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.answer(id, answer.clone(), cx);
+                Button::new(("answer", index), button.label)
+                    .variant(variant)
+                    .disabled(!button.enabled)
+                    .on_click(cx.listener(move |this, _, _, cx| match &choice {
+                        Choice::Answer(answer) => this.answer(id, answer.clone(), cx),
+                        Choice::SaveDialog => {
+                            this.choose_save_path(
+                                session,
+                                name.clone(),
+                                cx,
+                                move |this, path, cx| {
+                                    let answer = path.map_or(Answer::Cancel, Answer::Location);
+                                    this.answer(id, answer, cx);
+                                },
+                            );
+                        }
                     })),
             );
         }
@@ -154,31 +71,6 @@ impl Shell {
             // Only import and export come back here for the UI to run, and
             // this window offers neither yet.
             drop(workbench.take_resumed());
-        });
-    }
-
-    /// Answers a save prompt from the system's save dialog, once per prompt.
-    pub(crate) fn ask_location(&mut self, cx: &mut Context<Self>) {
-        let asking = self
-            .bench
-            .read(cx)
-            .workbench()
-            .prompts()
-            .find_map(|prompt| match prompt.kind {
-                PromptKind::SaveLocation { session, .. } => Some((prompt.id, session)),
-                _ => None,
-            });
-        let Some((prompt, session)) = asking else {
-            self.locating = None;
-            return;
-        };
-        if self.locating == Some(prompt) {
-            return;
-        }
-        self.locating = Some(prompt);
-        self.choose_save_path(session, cx, move |this, path, cx| {
-            let answer = path.map_or(Answer::Cancel, Answer::Location);
-            this.answer(prompt, answer, cx);
         });
     }
 

@@ -6,19 +6,19 @@
 //! rectangle of the window's own content. Overlays in the picture itself
 //! (the selection box, handles, the mesh) are the frame renderer's.
 
-use catchlight_editor_workbench::{Mode, Replica, Tool};
+use catchlight_editor_workbench::chrome::{CanvasChrome, Welcome};
 use catchlight_ui::gpui::{
-    AnyElement, Context, DispatchPhase, Div, ElementId, HitboxBehavior, InteractiveElement as _,
-    IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, ScrollEvent,
-    Stateful, Styled as _, canvas, div, px,
+    AnyElement, Context, DispatchPhase, Div, ElementId, FontWeight, HitboxBehavior,
+    InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, ScrollEvent, Stateful, Styled as _, canvas, div, px,
 };
-use catchlight_ui::{Button, Icon, IconButton, Label, TOKENS, column, row};
+use catchlight_ui::{Button, ButtonVariant, Icon, IconButton, Label, TOKENS, column, row};
 
+use crate::controls;
 use crate::input;
 use crate::menus;
 use crate::shell::{Placed, Shell};
-use crate::view::{Seen, Shown};
-use crate::wording;
+use crate::view::Seen;
 
 /// Room between the viewport's edge and its chrome.
 const INSET: f32 = 10.0;
@@ -124,147 +124,142 @@ impl Shell {
             .on_action(cx.listener(|this, _: &menus::Undo, _, cx| this.history_key(false, cx)))
             .on_action(cx.listener(|this, _: &menus::Redo, _, cx| this.history_key(true, cx)))
             .child(surface);
-        element = match &seen.session {
-            Some(shown) => element.children(self.chrome(shown, cx)),
-            None => element.child(self.welcome(cx)),
-        };
+        element = element.children(self.chrome(&seen.canvas, cx));
+        if let Some(welcome) = &seen.canvas.welcome {
+            element = element.child(self.welcome(welcome, cx));
+        }
         element.into_any_element()
     }
 
-    fn chrome(&self, shown: &Shown, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mode = shown.workspace.mode;
-        let mode_button = |id: &'static str, label: &'static str, icon: Icon, to: Mode| {
-            Button::new(id, label)
-                .icon(icon)
-                .selected(mode == to)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_mode(to, cx);
-                    window.focus(&this.viewport_focus, cx);
-                }))
-        };
-        let mut modes = island("modes")
-            .child(mode_button(
-                "mode-arrange",
-                "Arrange",
-                Icon::Select,
-                Mode::Arrange,
-            ))
-            .child(mode_button("mode-mesh", "Mesh", Icon::Mesh, Mode::Mesh))
-            .child(mode_button(
-                "mode-record",
-                "Record",
-                Icon::Key,
-                Mode::Record,
-            ));
-        if shown.recording {
-            modes = modes.child(div().size(px(8.0)).mx(px(4.0)).bg(TOKENS.record));
-        }
-        let mut chrome =
-            vec![
-                // The row spans the top but paints nothing; only the island does.
+    fn chrome(&self, canvas: &CanvasChrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut chrome = Vec::new();
+        if let Some(modes) = &canvas.modes {
+            let mut bar = island("modes");
+            for button in modes {
+                let mode = button.mode;
+                let mut entry = Button::new(button.label, button.label)
+                    .tooltip(button.title)
+                    .selected(button.pressed)
+                    .disabled(!button.enabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_mode(mode, cx);
+                        window.focus(&this.viewport_focus, cx);
+                    }));
+                if let Some(icon) = controls::icon(button.icon) {
+                    entry = entry.icon(icon);
+                }
+                bar = bar.child(entry);
+                if button.recording {
+                    bar = bar.child(div().size(px(8.0)).mx(px(4.0)).bg(TOKENS.record));
+                }
+            }
+            // The row spans the top but paints nothing; only the island does.
+            chrome.push(
                 row()
                     .absolute()
                     .top(px(INSET))
                     .left_0()
                     .right_0()
                     .justify_center()
-                    .child(modes.relative())
+                    .child(bar.relative())
                     .into_any_element(),
-                island("canvas-actions")
-                    .top(px(INSET))
-                    .right(px(INSET))
-                    .child(
-                        IconButton::new("grid", Icon::Grid, "Show grid (G)")
-                            .selected(shown.grid)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_replica(cx, Replica::toggle_grid);
-                                window.focus(&this.viewport_focus, cx);
-                            })),
-                    )
-                    .child(
-                        IconButton::new("focus-mode", Icon::Panel, "Focus mode (Shift F)")
-                            .selected(self.layout.focus_mode)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.layout.focus_mode = !this.layout.focus_mode;
-                                window.focus(&this.viewport_focus, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-                island("zoom")
-                    .bottom(px(INSET))
-                    .right(px(INSET))
-                    .child(
-                        IconButton::new("zoom-out", Icon::Minus, "Zoom out").on_click(
-                            cx.listener(|this, _, _, cx| this.on_replica(cx, Replica::zoom_out)),
-                        ),
-                    )
-                    .child(
-                        Button::new("zoom", format!("{}%", shown.zoom))
-                            .tooltip("Fit model in view")
-                            .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
-                    )
-                    .child(IconButton::new("zoom-in", Icon::Plus, "Zoom in").on_click(
-                        cx.listener(|this, _, _, cx| this.on_replica(cx, Replica::zoom_in)),
-                    ))
-                    .child(
-                        IconButton::new("fit", Icon::Fit, "Fit model (F)")
-                            .on_click(cx.listener(|this, _, _, cx| this.fit(cx))),
-                    )
-                    .into_any_element(),
-            ];
-        if shown.workspace.canvas_chrome {
+            );
+        }
+        chrome.push(
+            island("canvas-actions")
+                .top(px(INSET))
+                .right(px(INSET))
+                .child(self.icon_button("grid", &canvas.grid, cx))
+                .child(
+                    IconButton::new("focus-mode", Icon::Panel, "Focus mode (Shift F)")
+                        .selected(self.layout.focus_mode)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.layout.focus_mode = !this.layout.focus_mode;
+                            window.focus(&this.viewport_focus, cx);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        );
+        let zoom = &canvas.zoom;
+        let fit = zoom.fit.action;
+        chrome.push(
+            island("zoom")
+                .bottom(px(INSET))
+                .right(px(INSET))
+                .child(self.icon_button("zoom-out", &zoom.zoom_out, cx))
+                .child(
+                    Button::new("zoom", zoom.readout.clone())
+                        .tooltip(zoom.readout_title)
+                        .disabled(!zoom.fit.enabled)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run(fit, window, cx);
+                        })),
+                )
+                .child(self.icon_button("zoom-in", &zoom.zoom_in, cx))
+                .child(self.icon_button("fit", &zoom.fit, cx))
+                .into_any_element(),
+        );
+        if let Some(label) = &canvas.scene_label {
             chrome.push(
                 island("scene-label")
                     .top(px(INSET))
                     .left(px(INSET))
                     .px(px(8.0))
                     .h(px(28.0))
-                    .gap(px(6.0))
                     .text_size(px(11.0))
                     .text_color(TOKENS.text_dim)
-                    .child("SCENE")
-                    .child("/")
-                    .child(shown.title.clone())
+                    .child(label.clone())
                     .into_any_element(),
             );
-            let tool_button = |id: &'static str, icon: Icon, label: &'static str, tool: Tool| {
-                IconButton::new(id, icon, label)
-                    .selected(shown.tool == tool)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_tool(tool, cx);
-                        window.focus(&this.viewport_focus, cx);
-                    }))
-            };
+        }
+        if let Some([select, hand]) = &canvas.tools {
             chrome.push(
                 island("tools")
                     .bottom(px(INSET))
                     .left(px(INSET))
-                    .child(tool_button(
-                        "tool-select",
-                        Icon::Select,
-                        "Select and move (V)",
-                        Tool::Select,
-                    ))
-                    .child(tool_button("tool-hand", Icon::Hand, "Pan (H)", Tool::Hand))
+                    .child(self.icon_button("tool-select", select, cx))
+                    .child(self.icon_button("tool-hand", hand, cx))
                     .into_any_element(),
             );
         }
-        chrome.push(
-            island("hint")
-                .bottom(px(INSET))
-                .left(px(92.0))
-                .px(px(8.0))
-                .h(px(30.0))
-                .text_size(px(11.0))
-                .text_color(TOKENS.text_dim)
-                .child(wording::HINT)
-                .into_any_element(),
-        );
+        if let Some(hint) = &canvas.hint {
+            chrome.push(
+                island("hint")
+                    .bottom(px(INSET))
+                    .left(px(92.0))
+                    .px(px(8.0))
+                    .h(px(30.0))
+                    .gap(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(TOKENS.text_dim)
+                    .child(
+                        div()
+                            .px(px(4.0))
+                            .border_1()
+                            .border_color(TOKENS.border_strong)
+                            .text_color(TOKENS.text_secondary)
+                            .child(hint.key),
+                    )
+                    .child(hint.key_text)
+                    .child("·")
+                    .child(hint.wheel_text)
+                    .into_any_element(),
+            );
+        }
         chrome
     }
 
-    fn welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn welcome(&self, welcome: &Welcome, cx: &mut Context<Self>) -> AnyElement {
+        let mut actions = row().gap(px(8.0));
+        for (index, control) in welcome.actions.iter().enumerate() {
+            let mut button = self.button(("welcome", index), control, cx);
+            if index == 0 {
+                button = button.variant(ButtonVariant::Primary);
+            }
+            actions = actions.child(button);
+        }
+        let [lead, emphasis] = welcome.headline;
         column()
             .absolute()
             .inset_0()
@@ -280,27 +275,17 @@ impl Shell {
                     .border_1()
                     .border_color(TOKENS.border_strong)
                     .occlude()
-                    .child(Label::heading("No model open"))
-                    .child(Label::hint("Create a model, or open a .clm file."))
+                    .child(Label::hint(welcome.eyebrow))
                     .child(
-                        row()
-                            .gap(px(8.0))
-                            .child(
-                                Button::new("welcome-new", "Create a model")
-                                    .icon(Icon::Plus)
-                                    .variant(catchlight_ui::ButtonVariant::Primary)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.new_model(&menus::NewModel, window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("welcome-open", "Open a model")
-                                    .icon(Icon::Group)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_model(&menus::OpenModel, window, cx);
-                                    })),
-                            ),
-                    ),
+                        column()
+                            .items_center()
+                            .text_size(px(22.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(lead)
+                            .child(div().text_color(TOKENS.accent).child(emphasis)),
+                    )
+                    .child(actions)
+                    .child(Label::hint(welcome.footnote)),
             )
             .into_any_element()
     }

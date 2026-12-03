@@ -1,6 +1,6 @@
 //! [`Shell`]: the Editor's window. It shows what the workbench says and
 //! hands every action to it; it holds only what the window itself needs:
-//! split sizes, which left-hand tab is open, focus mode, and the viewport
+//! split sizes, focus mode, and the viewport
 //! with its render thread.
 
 use std::cell::Cell;
@@ -49,21 +49,12 @@ impl Placed {
     }
 }
 
-/// The left-hand panel's tabs. Not yet in the workbench's workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LeftTab {
-    #[default]
-    Structure,
-    Artwork,
-}
-
 /// What the window lays out as the person arranged it.
 #[derive(Debug)]
 pub struct Layout {
     pub left: Pixels,
     pub right: Pixels,
     pub dock: Pixels,
-    pub left_tab: LeftTab,
     /// Shift+F: the side panels give the canvas their room.
     pub focus_mode: bool,
 }
@@ -75,7 +66,6 @@ impl Default for Layout {
             left: px(248.0),
             right: px(304.0),
             dock: px(220.0),
-            left_tab: LeftTab::Structure,
             focus_mode: false,
         }
     }
@@ -98,7 +88,8 @@ pub struct Shell {
     render: Option<RenderThread>,
     pub(crate) viewport: Option<Viewport>,
     pub(crate) unavailable: Option<SharedString>,
-    /// The tab the render thread draws; `None` until it is first told.
+    /// The replica the render thread draws, by session: the active tab's,
+    /// or the saved version it shows. `None` until it is first told.
     shown: Option<Option<SessionId>>,
     pub(crate) placed: Rc<Cell<Option<Placed>>>,
     /// What the shown tab's replica was last told of the viewport.
@@ -108,8 +99,6 @@ pub struct Shell {
     pub(crate) viewport_focus: FocusHandle,
     pub(crate) layout: Layout,
     pub(crate) panels: Panels,
-    /// The save prompt the system's save dialog is open for.
-    pub(crate) locating: Option<catchlight_editor_workbench::PromptId>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -197,7 +186,6 @@ impl Shell {
             viewport_focus,
             layout: Layout::default(),
             panels: Panels::default(),
-            locating: None,
             _tasks: tasks,
             _subscriptions: subscriptions,
         };
@@ -241,16 +229,27 @@ impl Shell {
         });
     }
 
+    /// Changes the replica the viewport shows: the active tab's, or the
+    /// saved version it shows.
+    pub(crate) fn on_shown(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut Replica)) {
+        self.on_active(cx, |workbench, session| {
+            if let Some(replica) = workbench.shown_mut(session) {
+                change(replica);
+            }
+        });
+    }
+
     /// The workbench may have changed: the render thread follows the active
     /// tab and looks for a frame, the active replica learns the viewport's
     /// size, and the window redraws.
     fn bench_changed(&mut self, cx: &mut Context<Self>) {
         let (active, scene, open) = {
             let workbench = self.bench.read(cx).workbench();
-            let active = workbench.active();
-            let scene = active
-                .and_then(|session| workbench.replica(session))
-                .map(|replica| replica.scene().clone());
+            let shown = workbench
+                .active()
+                .and_then(|session| workbench.shown(session));
+            let active = shown.map(Replica::session);
+            let scene = shown.map(|replica| replica.scene().clone());
             let open: Vec<SessionId> = workbench.tabs().iter().map(|tab| tab.session).collect();
             (active, scene, open)
         };
@@ -265,7 +264,6 @@ impl Shell {
         if let Some(render) = &self.render {
             render.poke();
         }
-        self.ask_location(cx);
         cx.notify();
     }
 
@@ -275,13 +273,16 @@ impl Shell {
         let (Some(placed), Some(session)) = (self.placed.get(), self.active(cx)) else {
             return;
         };
-        let key = (session, placed.size, placed.scale);
+        let Some(drawn) = self.shown.flatten() else {
+            return;
+        };
+        let key = (drawn, placed.size, placed.scale);
         if self.applied == Some(key) {
             return;
         }
         self.applied = Some(key);
         self.act(cx, |workbench| {
-            if let Some(replica) = workbench.replica_mut(session) {
+            if let Some(replica) = workbench.shown_mut(session) {
                 replica.set_scale_factor(placed.scale);
                 replica.set_viewport(placed.size);
             }
@@ -548,7 +549,7 @@ impl Shell {
         let Some(session) = self.active(cx) else {
             return;
         };
-        self.choose_save_path(session, cx, move |this, path, cx| {
+        self.choose_save_path(session, None, cx, move |this, path, cx| {
             if let Some(path) = path {
                 this.act(cx, |workbench| workbench.save_as(session, &path).ok());
             }
@@ -556,11 +557,12 @@ impl Shell {
     }
 
     /// Opens the system's save dialog beside the tab's file, or in the
-    /// current directory, suggesting the file's name or the tab's title,
-    /// and hands `then` the path chosen, or `None`.
+    /// current directory, suggesting `name`, or else the file's name or the
+    /// tab's title, and hands `then` the path chosen, or `None`.
     pub(crate) fn choose_save_path(
         &self,
         session: SessionId,
+        name: Option<String>,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Option<PathBuf>, &mut Context<Self>) + 'static,
     ) {
@@ -571,10 +573,11 @@ impl Shell {
             let directory = file
                 .and_then(Path::parent)
                 .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-            let name = file
-                .and_then(Path::file_name)
-                .map(|name| name.to_string_lossy().into_owned())
-                .or_else(|| tab.map(|tab| tab.title.clone()));
+            let name = name.or_else(|| {
+                file.and_then(Path::file_name)
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .or_else(|| tab.map(|tab| tab.title.clone()))
+            });
             (directory, name)
         };
         let chosen = cx.prompt_for_new_path(&directory, name.as_deref());
@@ -640,11 +643,11 @@ impl Shell {
     }
 
     pub(crate) fn set_tool(&self, tool: Tool, cx: &mut Context<Self>) {
-        self.on_replica(cx, |replica| replica.set_tool(tool));
+        self.on_shown(cx, |replica| replica.set_tool(tool));
     }
 
     pub(crate) fn fit(&self, cx: &mut Context<Self>) {
-        self.on_replica(cx, |replica| {
+        self.on_shown(cx, |replica| {
             replica.fit_view();
         });
     }

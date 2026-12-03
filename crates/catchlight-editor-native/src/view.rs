@@ -3,86 +3,63 @@
 //! the dock under it, the right panel and the status bar.
 
 use catchlight_editor_protocol::SessionId;
-use catchlight_editor_workbench::workspace::{DockTab, TabButton, Workspace};
-use catchlight_editor_workbench::{Background, Cursor, Replica, Tool, Workbench};
+use catchlight_editor_workbench::chrome::{CanvasChrome, StatusBar, Toolbar, WindowAction};
+use catchlight_editor_workbench::workspace::{DockTab, LeftTab, TabButton, Workspace};
+use catchlight_editor_workbench::{Cursor, Replica, Tool, Workbench};
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Render, SharedString, Styled as _, Window, div, px,
 };
 use catchlight_ui::{
     Button, ButtonVariant, Dock, DocumentTab, DocumentTabs, Edge, EmptyState, Icon, IconButton,
-    Label, ScrollArea, Split, TOKENS, Tab, TabStrip, column, row,
+    Label, MenuBar, ScrollArea, Split, TOKENS, Tab, TabStrip, column, row,
 };
 
-use crate::menus::{self, Offered};
+use crate::menus;
 use crate::panels::Slot;
-use crate::shell::{LeftTab, Shell};
-use crate::wording;
+use crate::shell::Shell;
 
 /// What one render shows of the workbench, read before anything is built,
 /// so building may change the window's own state.
 pub struct Seen {
-    tabs: Vec<(SessionId, String, bool)>,
+    toolbar: Toolbar,
+    menu_bar: Option<MenuBar>,
+    pub(crate) canvas: CanvasChrome,
+    status: StatusBar,
     pub(crate) session: Option<Shown>,
-    save_state: &'static str,
-    unsaved: bool,
     jobs: Vec<String>,
-    offered: Offered,
 }
 
-/// The active tab as the viewport and the panels around it show it.
+/// The active tab as the panels around the viewport show it.
 pub struct Shown {
+    /// The live session, which edits name; the panels read
+    /// [`Workbench::shown`] for it.
     pub(crate) session: SessionId,
-    pub(crate) title: String,
     pub(crate) workspace: Workspace,
-    pub(crate) tool: Tool,
-    pub(crate) zoom: u32,
-    pub(crate) grid: bool,
-    pub(crate) recording: bool,
+    /// Over the replica the viewport shows.
     pub(crate) cursor: Cursor,
-    selection: String,
 }
 
 impl Seen {
     fn of(workbench: &Workbench) -> Self {
-        let replica = workbench.active_replica();
-        let structure = replica.map(Replica::structure_panel);
-        let session = replica.map(|replica| Shown {
+        let session = workbench.active_replica().map(|replica| Shown {
             session: replica.session(),
-            title: replica.title().to_owned(),
             workspace: replica.workspace(),
-            tool: replica.tool(),
-            zoom: replica.zoom_percent(),
-            grid: replica.scene().lock().background() == Background::Dots,
-            recording: replica.recording(),
-            cursor: replica.cursor(),
-            selection: wording::selection(replica.selection()),
+            cursor: workbench
+                .shown(replica.session())
+                .map_or(Cursor::Default, Replica::cursor),
         });
-        let offered = Offered {
-            session: replica.is_some(),
-            undo: replica.is_some_and(Replica::can_undo),
-            redo: replica.is_some_and(Replica::can_redo),
-            duplicate: structure.as_ref().is_some_and(|tree| tree.can_duplicate),
-            delete: structure.as_ref().is_some_and(|tree| tree.can_delete),
-            reset_pose: session
-                .as_ref()
-                .is_some_and(|shown| shown.workspace.reset_pose),
-        };
         Self {
-            tabs: workbench
-                .tabs()
-                .iter()
-                .map(|tab| (tab.session, tab.title.clone(), tab.dirty))
-                .collect(),
+            toolbar: workbench.toolbar(),
+            menu_bar: Some(menus::menu_bar(workbench)),
+            canvas: workbench.canvas_chrome(),
+            status: workbench.status_bar(),
             session,
-            save_state: wording::save_state(workbench),
-            unsaved: replica.is_some_and(wording::unsaved),
             jobs: workbench
                 .jobs()
                 .iter()
                 .map(|job| job.label.clone())
                 .collect(),
-            offered,
         }
     }
 }
@@ -148,8 +125,8 @@ fn panel_frame() -> Div {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let seen = Seen::of(self.bench.read(cx).workbench());
-        let toolbar = self.toolbar(&seen, cx);
+        let mut seen = Seen::of(self.bench.read(cx).workbench());
+        let toolbar = self.toolbar(&mut seen, cx);
         let center = self.center(&seen, window, cx);
         let body = if self.layout.focus_mode {
             center
@@ -217,13 +194,16 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &menus::FitView, _, cx| this.fit(cx)))
             .on_action(cx.listener(|this, _: &menus::ZoomIn, _, cx| {
-                this.on_replica(cx, Replica::zoom_in);
+                this.on_shown(cx, Replica::zoom_in);
             }))
             .on_action(cx.listener(|this, _: &menus::ZoomOut, _, cx| {
-                this.on_replica(cx, Replica::zoom_out);
+                this.on_shown(cx, Replica::zoom_out);
             }))
             .on_action(cx.listener(|this, _: &menus::ToggleGrid, _, cx| {
-                this.on_replica(cx, Replica::toggle_grid);
+                this.on_shown(cx, Replica::toggle_grid);
+            }))
+            .on_action(cx.listener(|this, _: &menus::ShowReview, window, cx| {
+                this.run(WindowAction::ShowReview, window, cx);
             }))
             .on_action(cx.listener(|this, _: &menus::ResetPose, _, cx| {
                 this.on_replica(cx, Replica::reset_pose);
@@ -241,21 +221,24 @@ impl Render for Shell {
 }
 
 impl Shell {
-    fn toolbar(&self, seen: &Seen, cx: &mut Context<Self>) -> AnyElement {
-        let current = seen
-            .session
-            .as_ref()
-            .map(|shown| session_value(shown.session));
-        let tabs = seen
+    fn toolbar(&self, seen: &mut Seen, cx: &mut Context<Self>) -> AnyElement {
+        let toolbar = &seen.toolbar;
+        let tabs = toolbar
             .tabs
             .iter()
-            .fold(
-                DocumentTabs::new("model-tabs"),
-                |tabs, (session, title, dirty)| {
-                    tabs.tab(DocumentTab::new(session_value(*session), title.clone()).dirty(*dirty))
-                },
+            .fold(DocumentTabs::new("model-tabs"), |tabs, tab| {
+                tabs.tab(
+                    DocumentTab::new(session_value(tab.session), tab.title.clone())
+                        .dirty(tab.dirty),
+                )
+            })
+            .current(
+                toolbar
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.current)
+                    .map(|tab| session_value(tab.session)),
             )
-            .current(current)
             .on_select(cx.listener(|this, value: &SharedString, _, cx| {
                 if let Some(session) = session_of(value) {
                     this.act(cx, |workbench| workbench.switch_to(session).ok());
@@ -265,12 +248,50 @@ impl Shell {
                 if let Some(session) = session_of(value) {
                     this.act(cx, |workbench| workbench.close(session).ok());
                 }
-            }))
-            .on_new(
-                "New model",
-                cx.listener(|this, _, window, cx| this.new_model(&menus::NewModel, window, cx)),
+            }));
+        let new_model = toolbar.new_model;
+        let tabs = tabs.on_new(
+            new_model.label,
+            cx.listener(move |this, _, window, cx| this.run(new_model.action, window, cx)),
+        );
+        let mut status = row().flex_none().gap(px(6.0));
+        if let Some(trigger) = &toolbar.versions {
+            // The versions menu comes with the versions view.
+            let label = [trigger.badge.as_deref(), trigger.label.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            status = status.child(
+                Button::new("versions", label)
+                    .icon(Icon::History)
+                    .tooltip(trigger.title)
+                    .disabled(true),
             );
-        let offered = seen.offered;
+        }
+        if let Some(review) = &toolbar.review {
+            let label = if review.detail.is_empty() {
+                review.label.clone()
+            } else {
+                format!("{} · {}", review.label, review.detail)
+            };
+            status = status.child(
+                Button::new("review", label)
+                    .icon(Icon::Comment)
+                    .tooltip(review.title.clone())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run(WindowAction::ShowReview, window, cx);
+                    })),
+            );
+        }
+        let save_state = &toolbar.save_state;
+        status = status
+            .child(div().size(px(7.0)).rounded_full().bg(if save_state.dirty {
+                TOKENS.warn
+            } else {
+                TOKENS.ok
+            }))
+            .child(Label::hint(save_state.text));
         row()
             .flex_none()
             .h(px(44.0))
@@ -283,74 +304,48 @@ impl Shell {
                     .font_weight(catchlight_ui::gpui::FontWeight::SEMIBOLD)
                     .child("catchlight"),
             )
-            .child(menus::menu_bar(offered))
+            .children(seen.menu_bar.take())
             .child(div().flex_shrink_1().min_w_0().child(tabs))
             .child(
                 row()
                     .flex_none()
                     .gap(px(2.0))
-                    .child(
-                        IconButton::new("undo", Icon::Undo, "Undo")
-                            .disabled(!offered.undo)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.undo(&menus::Undo, window, cx);
-                            })),
-                    )
-                    .child(
-                        IconButton::new("redo", Icon::Redo, "Redo")
-                            .disabled(!offered.redo)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.redo(&menus::Redo, window, cx);
-                            })),
-                    ),
+                    .child(self.icon_button("undo", &toolbar.undo, cx))
+                    .child(self.icon_button("redo", &toolbar.redo, cx)),
             )
             .child(div().flex_1())
+            .child(status)
             .child(
-                row()
-                    .flex_none()
-                    .gap(px(6.0))
-                    .child(div().size(px(7.0)).rounded_full().bg(if seen.unsaved {
-                        TOKENS.warn
-                    } else {
-                        TOKENS.ok
-                    }))
-                    .child(Label::hint(seen.save_state)),
-            )
-            .child(
-                Button::new("save", "Save model")
-                    .icon(Icon::Save)
-                    .variant(ButtonVariant::Primary)
-                    .disabled(!offered.session)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.save(&menus::Save, window, cx);
-                    })),
+                self.button("save", &toolbar.save, cx)
+                    .variant(ButtonVariant::Primary),
             )
             .into_any_element()
     }
 
     fn left_panel(&mut self, seen: &Seen, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let chosen = self.layout.left_tab;
-        let tabs = TabStrip::new("left-tabs")
-            .tab(Tab::new("structure", "Structure"))
-            .tab(Tab::new("artwork", "Artwork"))
-            .selected(match chosen {
-                LeftTab::Structure => "structure",
-                LeftTab::Artwork => "artwork",
-            })
-            .on_select(cx.listener(|this, value: &SharedString, _, cx| {
-                this.layout.left_tab = if value.as_ref() == "artwork" {
-                    LeftTab::Artwork
-                } else {
-                    LeftTab::Structure
+        let left_tabs = seen
+            .session
+            .as_ref()
+            .map_or(&[][..], |shown| &shown.workspace.left_tabs[..]);
+        let chosen = left_tabs
+            .iter()
+            .find(|button| button.active)
+            .map_or(LeftTab::Structure, |button| button.tab);
+        let tabs = strip("left-tabs", left_tabs, |_| None).on_select(cx.listener(
+            |this, value: &SharedString, _, cx| {
+                let Some(index) = index_of(value) else {
+                    return;
                 };
-                cx.notify();
-            }));
+                this.on_replica(cx, |replica| {
+                    if let Some(button) = replica.workspace().left_tabs.get(index) {
+                        replica.choose_left_tab(button.tab);
+                    }
+                });
+            },
+        ));
         let body = match &seen.session {
             Some(shown) => {
-                let slot = match chosen {
-                    LeftTab::Structure => Slot::Structure,
-                    LeftTab::Artwork => Slot::Artwork,
-                };
+                let slot = Slot::left(chosen);
                 let view = self
                     .panels
                     .view(slot, shown.session, &self.bench, window, cx);
@@ -519,12 +514,7 @@ impl Shell {
 }
 
 fn status_bar(seen: &Seen) -> AnyElement {
-    let title = seen
-        .session
-        .as_ref()
-        .map_or("No model open", |shown| shown.title.as_str())
-        .to_owned();
-    let selection = seen.session.as_ref().map(|shown| shown.selection.clone());
+    let StatusBar { title, selection } = &seen.status;
     row()
         .flex_none()
         .h(px(24.0))
@@ -537,8 +527,8 @@ fn status_bar(seen: &Seen) -> AnyElement {
             row()
                 .gap(px(16.0))
                 .min_w_0()
-                .child(div().text_color(TOKENS.text_secondary).child(title))
-                .children(selection),
+                .child(div().text_color(TOKENS.text_secondary).child(title.clone()))
+                .child(selection.clone()),
         )
         .child(
             row()

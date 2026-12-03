@@ -7,6 +7,7 @@
 
 mod bench;
 mod chrome;
+mod controls;
 mod input;
 mod menus;
 mod panels;
@@ -17,7 +18,6 @@ mod shell;
 mod timings;
 mod view;
 mod wake;
-mod wording;
 
 use std::path::PathBuf;
 
