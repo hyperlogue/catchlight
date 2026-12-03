@@ -129,9 +129,9 @@ jobs:
       - run: cargo +stable test --locked -p catchlight-editor-server --lib connection
       # The native UI is run by hand on macOS, so it must link there; Windows only checks.
       - if: runner.os == 'macOS'
-        run: cargo +stable build --locked -p catchlight-ui -p catchlight-stage --all-targets
+        run: cargo +stable build --locked -p catchlight-ui -p catchlight-stage -p catchlight-editor-native --all-targets
       - if: runner.os == 'Windows'
-        run: cargo +stable check --locked -p catchlight-ui --all-targets
+        run: cargo +stable check --locked -p catchlight-ui -p catchlight-editor-native --all-targets
 
   packages:
     name: nix packages
