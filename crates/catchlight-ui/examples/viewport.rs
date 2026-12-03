@@ -1,23 +1,26 @@
 //! A viewport between side panels, filled by a thread that renders plain
 //! animated wgpu content, with a handle drawn above it that follows a drag
-//! and a popover that opens over it. Scrolling over the viewport resizes the
-//! handle. Every few seconds the renderer logs its present intervals.
+//! and the library's overlays opening over it: a menu, a popover, a dialog,
+//! a toast and a tooltip. Scrolling over the viewport resizes the handle.
+//! Every few seconds the renderer logs its present intervals.
 //!
 //! ```text
-//! cargo run -p catchlight-ui --example viewport
+//! cargo run -p catchlight-ui --example viewport [menu|popover|dialog|toast]
 //! ```
+//!
+//! The argument opens that overlay at the start.
 
 use std::time::{Duration, Instant};
 
+use catchlight_ui::gpui::{
+    Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString,
+    Styled as _, Window, div, point, px, rgb,
+};
 use catchlight_ui::viewport::{Viewport, ViewportError, ViewportTarget};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::label::Label;
-use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
-use gpui_kit::{
-    AppContext, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString,
-    Styled, Window, WindowOptions, div, point, px, rgb,
+use catchlight_ui::{
+    Button, ButtonVariant, DropdownItem, DropdownMenu, Icon, IconButton, Label, Modal, Popover,
+    TOKENS, Toast, column, row,
 };
 
 /// How often the renderer draws, and how often it reports.
@@ -31,15 +34,23 @@ struct Example {
     handle_size: f32,
     /// Where the pointer was when the handle last moved under a drag.
     dragged_from: Option<Point<Pixels>>,
+    popover: bool,
+    dialog: bool,
+    toast: bool,
+    last: SharedString,
 }
 
 impl Example {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(opened: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             viewport: open(window, cx),
             handle: point(px(160.0), px(40.0)),
             handle_size: 64.0,
             dragged_from: None,
+            popover: opened == "popover",
+            dialog: opened == "dialog",
+            toast: opened == "toast",
+            last: "nothing yet".into(),
         }
     }
 }
@@ -117,68 +128,143 @@ impl Render for Example {
                 .into_any_element(),
         };
 
-        h_flex()
-            .size_full()
-            .bg(cx.theme().background)
+        let menu = DropdownMenu::new("menu", "Add")
+            .item(
+                DropdownItem::new("A menu over the viewport")
+                    .icon(Icon::Plus)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.last = "menu item".into();
+                        cx.notify();
+                    })),
+            )
+            .separator()
+            .item(
+                DropdownItem::new("Undo")
+                    .icon(Icon::Undo)
+                    .shortcut("secondary-z"),
+            );
+        let popover = Popover::new("popover", self.popover)
+            .trigger(
+                Button::new("open-popover", "Open popover").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.popover = !this.popover;
+                        cx.notify();
+                    },
+                )),
+            )
+            .on_dismiss(cx.listener(|this, _, _, cx| {
+                this.popover = false;
+                cx.notify();
+            }))
             .child(
-                v_flex()
-                    .w(px(220.0))
-                    .flex_none()
-                    .h_full()
-                    .p_4()
-                    .gap_3()
-                    .border_r_1()
-                    .border_color(cx.theme().border)
-                    .child(Label::new("Left panel"))
-                    .child(
-                        Popover::new("popover")
-                            .trigger(Button::new("open-popover").label("Open popover"))
-                            .content(|_, _, _| {
-                                v_flex()
-                                    .w(px(420.0))
-                                    .gap_2()
-                                    .child(Label::new("A popover over the viewport"))
-                                    .child(Label::new(
-                                        "It is gpui's overlay, drawn above the viewport \
-                                         and above the handle.",
-                                    ))
-                                    .child(Button::new("popover-button").label("A button"))
-                            }),
-                    )
-                    .child(
-                        Button::new("toggle-viewport")
-                            .label(if self.viewport.is_ok() {
-                                "Remove the viewport"
-                            } else {
-                                "Add a viewport"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.viewport = match this.viewport {
-                                    Ok(_) => Err("Removed".into()),
-                                    Err(_) => open(window, cx),
-                                };
+                column()
+                    .gap(px(8.0))
+                    .p(px(8.0))
+                    .child(Label::new("A popover over the viewport"))
+                    .child(Label::hint(
+                        "It is deferred, so it draws above the viewport and the handle.",
+                    )),
+            );
+        let left = column()
+            .w(px(220.0))
+            .flex_none()
+            .h_full()
+            .p(px(16.0))
+            .gap(px(12.0))
+            .border_r_1()
+            .border_color(TOKENS.border)
+            .child(Label::heading("Left panel"))
+            .child(row().gap(px(8.0)).child(menu).child(IconButton::new(
+                "tip",
+                Icon::Fit,
+                "A tooltip over the viewport",
+            )))
+            .child(popover)
+            .child(
+                Button::new("open-dialog", "Open dialog").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.dialog = true;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                Button::new("show-toast", "Show an error").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.toast = true;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                Button::new(
+                    "toggle-viewport",
+                    if self.viewport.is_ok() {
+                        "Remove the viewport"
+                    } else {
+                        "Add a viewport"
+                    },
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.viewport = match this.viewport {
+                        Ok(_) => Err("Removed".into()),
+                        Err(_) => open(window, cx),
+                    };
+                    cx.notify();
+                })),
+            );
+        let right = column()
+            .w(px(180.0))
+            .flex_none()
+            .h_full()
+            .p(px(16.0))
+            .gap(px(12.0))
+            .border_l_1()
+            .border_color(TOKENS.border)
+            .child(Label::heading("Right panel"))
+            .child(Label::new(format!(
+                "Handle at {:.0}, {:.0}",
+                f32::from(self.handle.x),
+                f32::from(self.handle.y)
+            )))
+            .child(Label::new(format!("Handle size {:.0}", self.handle_size)))
+            .child(Label::hint(format!("Last: {}", self.last)));
+
+        let mut root = row()
+            .size_full()
+            .bg(TOKENS.bg)
+            .child(left)
+            .child(centre)
+            .child(right);
+        if self.dialog {
+            root = root.child(
+                Modal::new("dialog", "A dialog over the viewport")
+                    .on_close(cx.listener(|this, _, _, cx| {
+                        this.dialog = false;
+                        cx.notify();
+                    }))
+                    .child(Label::new("The backdrop dims the viewport too."))
+                    .footer(
+                        Button::new("close-dialog", "Close")
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dialog = false;
                                 cx.notify();
                             })),
                     ),
-            )
-            .child(centre)
-            .child(
-                v_flex()
-                    .w(px(180.0))
-                    .flex_none()
-                    .h_full()
-                    .p_4()
-                    .gap_3()
-                    .border_l_1()
-                    .border_color(cx.theme().border)
-                    .child(Label::new("Right panel"))
-                    .child(Label::new(format!(
-                        "Handle at {:.0}, {:.0}",
-                        f32::from(self.handle.x),
-                        f32::from(self.handle.y)
-                    )))
-                    .child(Label::new(format!("Handle size {:.0}", self.handle_size))),
-            )
+            );
+        }
+        if self.toast {
+            root = root.child(
+                Toast::error("toast", "An error over the viewport").on_dismiss(cx.listener(
+                    |this, _, _, cx| {
+                        this.toast = false;
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        root
     }
 }
 
@@ -406,23 +492,14 @@ impl log::Log for Stderr {
 fn main() {
     log::set_logger(&Stderr).ok();
     log::set_max_level(log::LevelFilter::Warn);
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
-            gpui_kit::init(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            let opened = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                window.set_window_title("Catchlight viewport example");
-                cx.new(|cx| Example::new(window, cx))
-            });
-            if let Err(error) = opened {
-                eprintln!("viewport: {error}");
-                cx.quit();
-            }
+    let opened = std::env::args().nth(1).unwrap_or_default();
+    catchlight_ui::run(move |cx| {
+        let window = catchlight_ui::open_window("Catchlight viewport example", cx, |window, cx| {
+            Example::new(&opened, window, cx)
         });
+        if let Err(error) = window {
+            eprintln!("viewport: {error}");
+            cx.quit();
+        }
+    });
 }

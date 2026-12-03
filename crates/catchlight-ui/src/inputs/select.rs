@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, ElementId, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    MouseDownEvent, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
 };
 
 use super::field::ring;
@@ -241,7 +241,10 @@ impl RenderOnce for Select {
                 .id("options")
                 .overflow_y_scroll()
                 .occlude()
-                .on_mouse_down_out(move |_, _, cx| {
+                .on_mouse_down_out(move |event: &MouseDownEvent, _, cx| {
+                    if bounds.contains(&event.position) {
+                        return;
+                    }
                     closer.update(cx, |state, cx| {
                         state.open = false;
                         cx.notify();

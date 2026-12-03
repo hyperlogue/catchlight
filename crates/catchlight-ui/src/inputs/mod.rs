@@ -9,7 +9,7 @@ mod slider;
 mod text_area;
 
 pub use choice::{Checkbox, Toggle, ToggleChip};
-pub use field::{SearchField, TextField, TextFieldState};
+pub use field::{SearchField, TextField, TextFieldState, ring};
 pub use number::{NumberField, number_group};
 pub use select::Select;
 pub use slider::Slider;

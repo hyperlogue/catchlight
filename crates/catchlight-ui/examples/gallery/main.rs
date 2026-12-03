@@ -8,10 +8,12 @@
 
 mod inputs;
 mod layout;
+mod menus;
+mod overlays;
 
 use catchlight_ui::gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, Render, Rgba,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, div, px, size,
+    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement, Render,
+    Rgba, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px, size,
 };
 use catchlight_ui::{
     Button, ButtonVariant, CountBadge, Icon, IconButton, Image, ImageData, Label, StatusDot,
@@ -25,7 +27,9 @@ const SURFACES: [(&str, Rgba); 3] = [
     ("mantle", TOKENS.mantle),
 ];
 
-const SECTIONS: [&str; 6] = ["Basics", "Buttons", "Text", "Inputs", "Layout", "Tokens"];
+const SECTIONS: [&str; 8] = [
+    "Basics", "Buttons", "Text", "Inputs", "Layout", "Menus", "Overlays", "Tokens",
+];
 
 struct Gallery {
     section: usize,
@@ -34,12 +38,18 @@ struct Gallery {
     picture: Option<ImageData>,
     inputs: inputs::Inputs,
     layout: layout::Layout,
+    overlays: overlays::Overlays,
+    /// Holds the focus when nothing else does, so menu actions reach the
+    /// gallery's handlers.
+    focus: FocusHandle,
     heard: usize,
     last: SharedString,
 }
 
 impl Gallery {
     fn new(section: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let fields: Vec<_> = SURFACES
             .iter()
             .map(|_| {
@@ -64,6 +74,8 @@ impl Gallery {
             picture: picture(),
             inputs: inputs::Inputs::new(window, cx),
             layout: layout::Layout::new(),
+            overlays: overlays::Overlays::new(window, cx),
+            focus,
             heard: 0,
             last: "nothing yet".into(),
         }
@@ -398,6 +410,8 @@ impl Render for Gallery {
             "Text" => self.text(),
             "Inputs" => self.inputs(cx),
             "Layout" => self.layout(cx),
+            "Menus" => self.menus(cx),
+            "Overlays" => self.overlays(cx),
             _ => self.tokens(),
         };
         let side = column()
@@ -417,9 +431,13 @@ impl Render for Gallery {
                         cx.notify();
                     }))
             }));
-        column()
+        let open = self.open_overlays(cx);
+        let root = column()
+            .id("gallery")
+            .track_focus(&self.focus)
             .size_full()
-            .bg(TOKENS.crust)
+            .bg(TOKENS.crust);
+        self.on_menu_actions(root, cx)
             .child(
                 row()
                     .flex_1()
@@ -448,6 +466,7 @@ impl Render for Gallery {
                         self.heard, self.last
                     ))),
             )
+            .children(open)
     }
 }
 
@@ -458,6 +477,7 @@ fn main() {
         .position(|name| name.eq_ignore_ascii_case(&wanted))
         .unwrap_or(0);
     run(move |cx| {
+        menus::bind(cx);
         let opened = open_window("Catchlight gallery", cx, |window, cx| {
             window.resize(size(px(1360.0), px(880.0)));
             Gallery::new(section, window, cx)

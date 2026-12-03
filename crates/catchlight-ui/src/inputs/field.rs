@@ -177,7 +177,7 @@ pub(super) fn frame(focused: bool, invalid: bool) -> Div {
 }
 
 /// A 2 px outline just outside an element's border, as CSS `outline`.
-pub(super) fn ring(color: Rgba) -> Vec<BoxShadow> {
+pub fn ring(color: Rgba) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: Hsla::from(color),
         offset: point(px(0.0), px(0.0)),

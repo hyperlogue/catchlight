@@ -1,0 +1,183 @@
+//! The menus section: the application menu bar and dropdown menus.
+
+use catchlight_ui::gpui::{
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
+    Styled as _, div, px,
+};
+use catchlight_ui::{
+    DropdownItem, DropdownMenu, Icon, Keys, Label, Menu, MenuBar, MenuItem, column,
+    format_shortcut, row, shortcut_hint,
+};
+
+use crate::{Gallery, section_panel};
+
+mod actions {
+    #![expect(
+        clippy::derive_partial_eq_without_eq,
+        reason = "gpui's actions! derives PartialEq alone"
+    )]
+    catchlight_ui::gpui::actions!(
+        gallery,
+        [NewModel, OpenModel, Save, Undo, Redo, Duplicate, Delete]
+    );
+}
+
+use actions::{Delete, Duplicate, NewModel, OpenModel, Redo, Save, Undo};
+
+/// Binds the gallery's menu actions to their keys.
+pub fn bind(cx: &mut App) {
+    // gpui's bindings name the platform's modifier.
+    macro_rules! secondary {
+        ($key:literal) => {
+            if cfg!(target_os = "macos") {
+                concat!("cmd-", $key)
+            } else {
+                concat!("ctrl-", $key)
+            }
+        };
+    }
+    cx.bind_keys([
+        KeyBinding::new(secondary!("o"), OpenModel, None),
+        KeyBinding::new(secondary!("s"), Save, None),
+        KeyBinding::new(secondary!("z"), Undo, None),
+        KeyBinding::new(secondary!("shift-z"), Redo, None),
+        KeyBinding::new(secondary!("d"), Duplicate, None),
+        KeyBinding::new("backspace", Delete, Some("Gallery")),
+    ]);
+}
+
+impl Gallery {
+    /// The gallery's own handlers for the menu actions, on its root.
+    pub fn on_menu_actions(
+        &self,
+        root: catchlight_ui::gpui::Stateful<catchlight_ui::gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> catchlight_ui::gpui::Stateful<catchlight_ui::gpui::Div> {
+        root.key_context("Gallery")
+            .on_action(cx.listener(|this, _: &NewModel, _, cx| this.heard("New model", cx)))
+            .on_action(cx.listener(|this, _: &OpenModel, _, cx| this.heard("Open model…", cx)))
+            .on_action(cx.listener(|this, _: &Save, _, cx| this.heard("Save", cx)))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.heard("Undo", cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.heard("Redo", cx)))
+            .on_action(cx.listener(|this, _: &Duplicate, _, cx| this.heard("Duplicate", cx)))
+    }
+
+    pub fn menus(&self, cx: &mut Context<Self>) -> AnyElement {
+        let bar = MenuBar::new("menu-bar", "Catchlight gallery")
+            .menu(
+                Menu::new("File")
+                    .item(MenuItem::new("New model", NewModel).icon(Icon::Plus))
+                    .item(MenuItem::new("Open model…", OpenModel).icon(Icon::Group))
+                    .separator()
+                    .item(MenuItem::new("Save", Save).icon(Icon::Save))
+                    .item(
+                        MenuItem::new("Export preview…", Save)
+                            .icon(Icon::Download)
+                            .disabled(true),
+                    ),
+            )
+            .menu(
+                Menu::new("Edit")
+                    .item(MenuItem::new("Undo", Undo).icon(Icon::Undo))
+                    .item(MenuItem::new("Redo", Redo).icon(Icon::Redo))
+                    .separator()
+                    .item(MenuItem::new("Duplicate", Duplicate).icon(Icon::Duplicate))
+                    .item(MenuItem::new("Delete (unhandled)", Delete).icon(Icon::Trash)),
+            );
+        let kinds = [
+            ("Group", Icon::Group, false),
+            ("Part", Icon::Part, false),
+            ("Composite", Icon::Composite, false),
+            ("Mesh group", Icon::Mesh, true),
+            ("Motion response", Icon::Response, false),
+        ];
+        let add = kinds.into_iter().fold(
+            DropdownMenu::icon("add-node", Icon::Plus, "Add node"),
+            |menu, (label, icon, disabled)| {
+                menu.item(
+                    DropdownItem::new(label)
+                        .icon(icon)
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.heard(format!("add {label}"), cx);
+                        })),
+                )
+            },
+        );
+        let file = DropdownMenu::new("file-dropdown", "File")
+            .item(
+                DropdownItem::new("New model")
+                    .icon(Icon::Plus)
+                    .on_click(cx.listener(|this, _, _, cx| this.heard("dropdown New model", cx))),
+            )
+            .item(
+                DropdownItem::new("Open model…")
+                    .icon(Icon::Group)
+                    .shortcut("secondary-o")
+                    .on_click(cx.listener(|this, _, _, cx| this.heard("dropdown Open model…", cx))),
+            )
+            .separator()
+            .item(
+                DropdownItem::new("Save")
+                    .icon(Icon::Save)
+                    .shortcut("secondary-s")
+                    .on_click(cx.listener(|this, _, _, cx| this.heard("dropdown Save", cx))),
+            )
+            .item(
+                DropdownItem::new("Save as…")
+                    .icon(Icon::Save)
+                    .disabled(true),
+            )
+            .separator()
+            .item(
+                DropdownItem::new("Redo")
+                    .icon(Icon::Redo)
+                    .shortcut("secondary-shift-z")
+                    .on_click(cx.listener(|this, _, _, cx| this.heard("dropdown Redo", cx))),
+            )
+            .item(
+                DropdownItem::new("Delete")
+                    .icon(Icon::Trash)
+                    .shortcut("backspace")
+                    .on_click(cx.listener(|this, _, _, cx| this.heard("dropdown Delete", cx))),
+            );
+        let hints = [
+            "secondary-o",
+            "secondary-shift-z",
+            "secondary-d",
+            "backspace",
+            "f2",
+            "shift-f",
+            "secondary-enter",
+        ];
+        column()
+            .gap(px(16.0))
+            .child(section_panel(
+                "Application menus (the system bar on macOS)",
+                column()
+                    .gap(px(8.0))
+                    .child(div().id("bar-row").flex().child(bar))
+                    .child(Label::hint("Actions dispatch from what had the focus; Delete has no handler here, so it is greyed out.")),
+            ))
+            .child(section_panel(
+                "Dropdown menus",
+                row()
+                    .gap(px(16.0))
+                    .child(file)
+                    .child(add)
+                    .child(DropdownMenu::new("disabled-dropdown", "Disabled").disabled(true)),
+            ))
+            .child(section_panel(
+                "Shortcut hints: this platform, macOS, elsewhere",
+                column().gap(px(4.0)).children(hints.map(|keys| {
+                    row()
+                        .gap(px(16.0))
+                        .child(div().w(px(160.0)).child(Label::mono(keys)))
+                        .child(div().w(px(120.0)).child(Label::new(shortcut_hint(keys))))
+                        .child(div().w(px(120.0)).child(Label::new(format_shortcut(keys, Keys::Mac))))
+                        .child(Label::new(format_shortcut(keys, Keys::Words)))
+                })),
+            ))
+            .into_any_element()
+    }
+}

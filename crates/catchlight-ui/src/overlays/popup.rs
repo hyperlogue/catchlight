@@ -12,7 +12,9 @@ use crate::theme::TOKENS;
 
 /// Draw order among deferred overlays: dialogs, then popups (a menu in a
 /// dialog opens over it), then toasts over both.
+pub const DIALOG_PRIORITY: usize = 10;
 pub const POPUP_PRIORITY: usize = 20;
+pub const TOAST_PRIORITY: usize = 30;
 
 /// Where an element was last drawn, measured as it is prepainted.
 #[derive(Clone, Default)]

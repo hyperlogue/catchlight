@@ -10,6 +10,7 @@ mod basics;
 mod common;
 mod inputs;
 mod layout;
+mod menus;
 mod overlays;
 mod theme;
 pub mod viewport;
@@ -26,7 +27,10 @@ pub use layout::{
     Dock, DocumentTab, DocumentTabs, Edge, ScrollArea, Segment, Segmented, Split, Tab, TabStrip,
     column, row,
 };
-pub use overlays::tooltip;
+pub use menus::{
+    DropdownItem, DropdownMenu, Keys, Menu, MenuBar, MenuItem, Quit, format_shortcut, shortcut_hint,
+};
+pub use overlays::{Modal, Popover, Toast, tooltip};
 pub use theme::{TOKENS, Tokens};
 
 /// gpui: elements, contexts, entities, styling and events. gpui-kit's
