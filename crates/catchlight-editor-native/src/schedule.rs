@@ -60,7 +60,9 @@ impl Pacing {
         }
     }
 
-    /// A frame was drawn at `at`, leaving the puppet `moving` or not.
+    /// A frame begun at `at` was drawn, leaving the puppet `moving` or not.
+    /// Frames are spaced from start to start, so the time one takes to draw
+    /// counts toward [`FRAME`].
     pub const fn drawn(&mut self, at: Instant, moving: bool) {
         self.last = Some(at);
         self.moving = moving;

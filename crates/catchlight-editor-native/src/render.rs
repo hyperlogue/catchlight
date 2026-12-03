@@ -368,7 +368,7 @@ fn run(
                 presented_model = reports.try_send(Report::ModelPresented).is_ok();
             }
         }
-        pacing.drawn(Instant::now(), moving);
+        pacing.drawn(now, moving);
         if (pacing.continuous() || told)
             && !shared.drawn_waiting.swap(true, Ordering::AcqRel)
             && reports.try_send(Report::Drawn).is_err()
