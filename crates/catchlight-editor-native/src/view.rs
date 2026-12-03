@@ -16,8 +16,8 @@ use catchlight_editor_workbench::{Cursor, Notice, Prompt, Replica, Workbench};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, ExternalPaths, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Window, div, px,
 };
 use catchlight_ui::{
     Button, ButtonVariant, CountBadge, Dock, DocumentTab, DocumentTabs, Edge, Icon, IconButton,
@@ -395,6 +395,16 @@ impl Shell {
                 let view = self
                     .panels
                     .view(slot, shown.session, &self.bench, window, cx);
+                // The tree writes its own state as it draws, which would draw
+                // the panel again with every frame the window draws; cached, it
+                // draws only when notified. It fills the panel, as a cached
+                // view must.
+                let view = if slot == Slot::Structure {
+                    view.cached(StyleRefinement::default().size_full())
+                        .into_any_element()
+                } else {
+                    view.into_any_element()
+                };
                 let mut body = div()
                     .relative()
                     .flex_1()
