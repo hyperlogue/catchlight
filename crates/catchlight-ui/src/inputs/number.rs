@@ -15,6 +15,7 @@ use super::field::{bare_input, blur_if_focused, ring};
 use super::in_overlay;
 use crate::common::{DISABLED_FIELD_OPACITY, Density, Latest, ValueHandler, alpha, into_element};
 use crate::layout::row;
+use crate::overlays::Measured;
 use crate::theme::TOKENS;
 
 into_element!(NumberField);
@@ -148,6 +149,9 @@ struct Draft {
     /// hands the focus to the input it makes.
     focus: FocusHandle,
     hovered: bool,
+    /// Where the plain value was last drawn, to place the caret from a
+    /// press on it.
+    plain: Measured,
     value: f64,
     rules: NumberRules,
     step: f64,
@@ -177,6 +181,7 @@ impl Draft {
             input: None,
             focus,
             hovered: false,
+            plain: Measured::default(),
             value,
             rules: NumberRules::default(),
             step: 1.0,
@@ -230,6 +235,29 @@ impl Draft {
             self.input = None;
             cx.notify();
         }
+    }
+
+    /// A press on the plain value: makes the input and puts the caret
+    /// where the press was, as a press on the input would, whether or not
+    /// a hover made the input first, as with a pen or a touch.
+    fn press(&mut self, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        let text = format_number(self.value);
+        let at = self.plain.get().map_or(text.len(), |bounds| {
+            let style = window.text_style();
+            let size = px(12.0);
+            let run = style.to_run(text.len());
+            let line = window
+                .text_system()
+                .shape_line(text.clone().into(), size, &[run], None);
+            // The value is right-aligned inside 8 px of padding.
+            let start = bounds.right() - px(8.0) - line.width;
+            line.closest_index_for_x(x - start)
+        });
+        let input = self.input(window, cx);
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.set_selected_range(at..at, cx);
+        });
     }
 
     fn hover(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -400,7 +428,7 @@ impl RenderOnce for NumberField {
         let input = state.input.as_ref().map(|input| input.state.clone());
         let focused = state.input_focused(window, cx) && !self.disabled;
         let invalid = state.invalid(cx);
-        let (place, shown) = (state.focus.clone(), state.text(cx));
+        let (place, shown, plain) = (state.focus.clone(), state.text(cx), state.plain.clone());
         let keyed = draft.clone();
         let side = |text: SharedString| {
             div()
@@ -476,14 +504,40 @@ impl RenderOnce for NumberField {
         }
         let text = if invalid { t.danger } else { t.text };
         frame = match &input {
-            Some(input) => frame.child(
-                bare_input(input, px(12.0), self.disabled)
-                    .aria_label(self.label)
-                    .text_right()
-                    .text_color(text),
-            ),
-            None => frame.child(
-                div()
+            Some(input) => {
+                let mut slot = div()
+                    .id("typed")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(plain.probe())
+                    .child(
+                        bare_input(input, px(12.0), self.disabled)
+                            .aria_label(self.label)
+                            .size_full()
+                            .text_right()
+                            .text_color(text),
+                    );
+                if !self.disabled {
+                    // The input takes no press in its own padding: one
+                    // there places the caret as on the plain value.
+                    let (pressed, typed) = (draft.clone(), input.clone());
+                    slot = slot.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        if typed.read(cx).focus_handle(cx).is_focused(window) {
+                            return;
+                        }
+                        window.prevent_default();
+                        let x = event.position.x;
+                        pressed.update(cx, |draft, cx| draft.press(x, window, cx));
+                    });
+                }
+                frame.child(slot)
+            }
+            None => {
+                let mut plain = div()
+                    .id("plain")
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .px(px(8.0))
@@ -494,8 +548,19 @@ impl RenderOnce for NumberField {
                     .text_color(if self.disabled { t.text_dim } else { text })
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .child(shown),
-            ),
+                    .child(plain.probe())
+                    .child(shown);
+                if !self.disabled {
+                    let pressed = draft.clone();
+                    plain = plain.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        // The input takes the focus, not the frame.
+                        window.prevent_default();
+                        let x = event.position.x;
+                        pressed.update(cx, |draft, cx| draft.press(x, window, cx));
+                    });
+                }
+                frame.child(plain)
+            }
         };
         if let Some(unit) = self.unit {
             frame = frame.child(handle(side(unit).ml(px(4.0)).mr(px(8.0)), "unit"));
