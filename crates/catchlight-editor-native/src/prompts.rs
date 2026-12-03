@@ -1,12 +1,13 @@
 //! The workbench's prompts as dialogs, in its own wording, and its notices
 //! as toasts.
 
-use catchlight_editor_workbench::chrome::{Choice, Emphasis};
+use catchlight_editor_workbench::chrome::{Choice, Emphasis, HelpRow};
 use catchlight_editor_workbench::{Answer, Guarded, Notice, NoticeLevel, PromptId};
+use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
-    AnyElement, Context, ElementId, IntoElement as _, ParentElement as _, Styled as _,
+    AnyElement, Context, Div, ElementId, IntoElement as _, ParentElement as _, Styled as _, div, px,
 };
-use catchlight_ui::{Button, ButtonVariant, Label, Modal, Toast, column};
+use catchlight_ui::{Button, ButtonVariant, Label, Modal, ScrollArea, TOKENS, Toast, column, row};
 
 use crate::shell::Shell;
 
@@ -31,7 +32,16 @@ impl Shell {
             column()
                 .gap_2()
                 .child(Label::new(wording.text))
-                .children(wording.warning.map(Label::warning)),
+                .children(wording.warning.map(Label::warning))
+                .when(!wording.help.is_empty(), |body| {
+                    // The rows outgrow a short window; the dialog keeps its
+                    // close button in view.
+                    body.child(
+                        ScrollArea::new("shortcuts")
+                            .max_h(px(440.0))
+                            .child(help(&wording.help)),
+                    )
+                }),
         );
         for (index, button) in wording.answers.into_iter().enumerate() {
             let variant = match button.emphasis {
@@ -97,6 +107,60 @@ impl Shell {
                 .into_any_element(),
         )
     }
+}
+
+/// The shortcuts prompt's rows under their headings, each label with its
+/// keys, as the web's `data-catchlight-shortcuts`.
+fn help(rows: &[HelpRow]) -> Div {
+    // The keys print as the platform names them: ⌘ on macOS, Ctrl elsewhere.
+    let mac = cfg!(target_os = "macos");
+    let mut list = column().min_w(px(420.0));
+    let mut group = None;
+    for line in rows {
+        if group != Some(line.group) {
+            group = Some(line.group);
+            list = list.child(
+                div()
+                    .pt(px(12.0))
+                    .pb(px(2.0))
+                    .child(Label::heading(line.group)),
+            );
+        }
+        let mut keys = row().flex_none().gap(px(4.0));
+        for (index, key) in line.keys.iter().enumerate() {
+            if index > 0 {
+                keys = keys.child(Label::hint("or"));
+            }
+            keys = keys.child(keycap(key.text(mac)));
+        }
+        if let Some(then) = line.then {
+            keys = keys.child(Label::hint(then));
+        }
+        list = list.child(
+            row()
+                .justify_between()
+                .gap(px(12.0))
+                .py(px(7.0))
+                .border_b_1()
+                .border_color(TOKENS.border)
+                .child(Label::new(line.label))
+                .child(keys),
+        );
+    }
+    list
+}
+
+/// The web's `kbd`; the library keeps its own private.
+fn keycap(text: String) -> Div {
+    div()
+        .flex_none()
+        .px(px(4.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(TOKENS.border_strong)
+        .text_size(TOKENS.font_size_small)
+        .text_color(TOKENS.text_dim)
+        .child(text)
 }
 
 /// An element id for a prompt or a notice, whose ids are opaque but tell
