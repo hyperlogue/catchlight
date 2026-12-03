@@ -7,8 +7,8 @@ use catchlight_ui::gpui::{
 };
 use catchlight_ui::{
     Button, Chip, Icon, IconButton, KeySequence, Keycap, Keys, Label, Modifiers, Notice,
-    NumberField, RecordButton, ScrollArea, ScrollAxis, Segment, Segmented, Select, TOKENS,
-    TextField, TextFieldState, WarningBox, auto_columns, column, row,
+    NumberField, RecordButton, ScrollArea, ScrollAxis, Segment, Segmented, Select,
+    SelectionHeading, TOKENS, TextField, TextFieldState, WarningBox, auto_columns, column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -399,6 +399,26 @@ impl Gallery {
                     .child(pair(Icon::Comment, TOKENS.accent))
                     .child(pair(Icon::Stop, TOKENS.record)),
             );
+        let headings = column()
+            .w(px(280.0))
+            .bg(TOKENS.mantle)
+            .child(
+                SelectionHeading::new(Icon::Part, "arm.left.upper_with_a_long_name")
+                    .subtitle("Part")
+                    .end(IconButton::new(
+                        "heading-comment",
+                        Icon::Comment,
+                        "Comment on arm.left",
+                    )),
+            )
+            .child(
+                SelectionHeading::new(Icon::Mesh, "Mesh: body").subtitle("Editing the base mesh"),
+            )
+            .child(
+                SelectionHeading::new(Icon::Key, "Head turn")
+                    .subtitle("Recording keypoints")
+                    .icon_color(TOKENS.record_marker),
+            );
         let key_row = |label: &'static str, keys: KeySequence| {
             row()
                 .justify_between()
@@ -441,6 +461,7 @@ impl Gallery {
                     .child(section_panel("Chips", chips))
                     .child(section_panel("Icons with tooltips", marks))
                     .child(section_panel("Outlined and filled icons", filled))
+                    .child(section_panel("Selection headings", headings))
                     .child(section_panel("Round play buttons", clips))
                     .child(section_panel("Warnings and notices", callouts))
                     .child(section_panel("Keys", keys))

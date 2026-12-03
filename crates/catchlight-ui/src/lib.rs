@@ -19,7 +19,8 @@ pub mod viewport;
 pub use app::{open_window, run};
 pub use basics::{
     Button, ButtonVariant, Chip, CountBadge, Icon, IconButton, Image, ImageData, KeySequence,
-    Keycap, Label, Notice, RecordButton, StatusDot, TippedIcon, WarningBox, WarningList,
+    Keycap, Label, Notice, RecordButton, SelectionHeading, StatusDot, TippedIcon, WarningBox,
+    WarningList,
 };
 pub use common::{alpha, mix};
 pub use inputs::{
