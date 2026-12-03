@@ -1,0 +1,113 @@
+//! Questions for the person, held as state until the UI answers them.
+
+use std::path::PathBuf;
+
+use catchlight_editor_protocol::SessionId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PromptId(u64);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub id: PromptId,
+    pub kind: PromptKind,
+}
+
+/// Each kind names the answers it takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptKind {
+    /// A tab with unsaved changes is closing: [`Answer::Save`] then close,
+    /// [`Answer::KeepEditing`], or [`Answer::Discard`] the changes and close.
+    UnsavedChanges { session: SessionId, title: String },
+    /// A save has no file to go to: [`Answer::Location`], from the system's
+    /// save dialog, or [`Answer::Cancel`].
+    SaveLocation { session: SessionId, title: String },
+}
+
+impl PromptKind {
+    #[must_use]
+    pub const fn session(&self) -> SessionId {
+        match self {
+            Self::UnsavedChanges { session, .. } | Self::SaveLocation { session, .. } => *session,
+        }
+    }
+
+    const fn takes(&self, answer: &Answer) -> bool {
+        matches!(
+            (self, answer),
+            (
+                Self::UnsavedChanges { .. },
+                Answer::Save | Answer::KeepEditing | Answer::Discard
+            ) | (
+                Self::SaveLocation { .. },
+                Answer::Location(_) | Answer::Cancel
+            )
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Save,
+    KeepEditing,
+    Discard,
+    Location(PathBuf),
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AnswerError {
+    #[error("that question is no longer asked")]
+    NotAsked,
+    #[error("that is not an answer to this question")]
+    NotAnAnswer,
+}
+
+/// What the workbench does once the person has answered, and once the save
+/// an answer started has finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Then {
+    Nothing,
+    Close,
+}
+
+#[derive(Debug, Default)]
+pub struct Prompts {
+    next: u64,
+    pending: Vec<(Prompt, Then)>,
+}
+
+impl Prompts {
+    pub fn ask(&mut self, kind: PromptKind, then: Then) -> PromptId {
+        if let Some((asked, _)) = self.pending.iter().find(|(p, _)| p.kind == kind) {
+            return asked.id;
+        }
+        self.next += 1;
+        let id = PromptId(self.next);
+        self.pending.push((Prompt { id, kind }, then));
+        id
+    }
+
+    pub fn take(&mut self, id: PromptId, answer: &Answer) -> Result<(Prompt, Then), AnswerError> {
+        let at = self
+            .pending
+            .iter()
+            .position(|(p, _)| p.id == id)
+            .ok_or(AnswerError::NotAsked)?;
+        if !self.pending[at].0.kind.takes(answer) {
+            return Err(AnswerError::NotAnAnswer);
+        }
+        Ok(self.pending.remove(at))
+    }
+
+    /// Drops every question about a session that is gone.
+    pub fn retain_sessions(&mut self, open: impl Fn(SessionId) -> bool) -> bool {
+        let before = self.pending.len();
+        self.pending.retain(|(p, _)| open(p.kind.session()));
+        self.pending.len() != before
+    }
+
+    pub fn pending(&self) -> impl Iterator<Item = &Prompt> {
+        self.pending.iter().map(|(p, _)| p)
+    }
+}

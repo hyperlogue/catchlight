@@ -1,0 +1,25 @@
+[package]
+name = "catchlight-editor-workbench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The native Editor's behaviour with no UI toolkit: the editor host's sessions as documents, posing, jobs, prompts and notices"
+publish = false
+
+[dependencies]
+catchlight-core.workspace = true
+catchlight-editor-protocol.workspace = true
+catchlight-editor-server.workspace = true
+catchlight-editor-view.workspace = true
+catchlight-player.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -18,6 +18,7 @@ members = [
     "crates/catchlight-player",
     "crates/catchlight-player-wasm",
     "crates/catchlight-editor-view",
+    "crates/catchlight-editor-workbench",
     "crates/catchlight-wgpu",
     "crates/visual-tests",
     "crates/xtask",

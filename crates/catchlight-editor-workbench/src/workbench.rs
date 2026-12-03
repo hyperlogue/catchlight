@@ -1,0 +1,724 @@
+//! [`Workbench`]: the native Editor's state on its UI thread.
+
+use std::collections::{HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use catchlight_editor_protocol::{
+    Command, ErrorCode, Event, NodeId, Reply, Request, ResponseBody, SessionId, SessionInfo,
+};
+use catchlight_editor_server::{Editor, EditorError, Subscription};
+
+use crate::changes::Changes;
+use crate::clock::Clock;
+use crate::document::Document;
+use crate::host::{Grants, grant_file, timed};
+use crate::inbox::{Completion, Inbox, Message, Waker};
+use crate::jobs::{Job, JobId, Jobs};
+use crate::notices::{Notice, NoticeId, NoticeLevel, Notices};
+use crate::prompts::{Answer, AnswerError, Prompt, PromptId, PromptKind, Prompts, Then};
+
+/// Why the host, or the workbench, refused something.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct Refusal {
+    /// What a caller branches on.
+    pub code: ErrorCode,
+    /// For a person.
+    pub message: String,
+}
+
+impl Refusal {
+    pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn no_document(session: SessionId) -> Self {
+        Self::new(
+            ErrorCode::NoSession,
+            format!("session {} is not open in the workbench", session.0),
+        )
+    }
+
+    fn io(error: &std::io::Error) -> Self {
+        Self::new(ErrorCode::Io, error.to_string())
+    }
+}
+
+impl From<EditorError> for Refusal {
+    fn from(error: EditorError) -> Self {
+        Self::new(error.code(), error.to_string())
+    }
+}
+
+/// What the host answered a command with.
+#[derive(Debug, Clone)]
+pub struct Done {
+    /// The addressed session's revision after the command.
+    pub rev: Option<u64>,
+    pub body: ResponseBody,
+}
+
+/// One of the host's sessions, as a tab shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    pub session: SessionId,
+    pub title: String,
+    /// The storage key it saves to: an absolute path.
+    pub file: Option<String>,
+    pub dirty: bool,
+    /// What reading an older file changed to open it.
+    pub warnings: Vec<String>,
+}
+
+impl From<SessionInfo> for Tab {
+    fn from(info: SessionInfo) -> Self {
+        Self {
+            session: info.session,
+            title: info.title,
+            file: info.file,
+            dirty: info.dirty,
+            warnings: info.warnings,
+        }
+    }
+}
+
+/// Host events not yet applied, gathered while the inbox drains.
+#[derive(Debug, Default)]
+struct Heard {
+    models: HashSet<SessionId>,
+    sessions: bool,
+}
+
+/// The native Editor's state. It lives on the UI thread; every method is
+/// called there. See the crate docs for the threads around it.
+///
+/// [`Self::changes`] moves whenever something a view shows may have
+/// changed, so the embedding app knows when to redraw.
+pub struct Workbench {
+    host: Arc<Editor>,
+    grants: Arc<dyn Grants>,
+    inbox: Arc<Inbox>,
+    _events: Subscription,
+    clock: Arc<dyn Clock>,
+    changes: Changes,
+    /// The host's sessions, in the order it lists them, without read-only
+    /// version views.
+    tabs: Vec<Tab>,
+    documents: HashMap<SessionId, Document>,
+    active: Option<SessionId>,
+    jobs: Jobs,
+    prompts: Prompts,
+    notices: Notices,
+    /// Sessions whose migration warnings have been shown.
+    warned: HashSet<SessionId>,
+    next_request: u64,
+}
+
+impl std::fmt::Debug for Workbench {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Workbench")
+            .field("tabs", &self.tabs)
+            .field("active", &self.active)
+            .field("jobs", &self.jobs)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Workbench {
+    /// Works with `host`, whose storage `grants` widens. `waker` is called
+    /// from any thread whenever [`Self::pump`] has something to apply.
+    pub fn new(
+        host: Arc<Editor>,
+        grants: Arc<dyn Grants>,
+        clock: Arc<dyn Clock>,
+        waker: Waker,
+    ) -> Self {
+        let inbox = Arc::new(Inbox::new(waker));
+        let heard = inbox.clone();
+        // Runs inside `Editor::handle`, on whichever thread sent the command.
+        let events = host.subscribe(Box::new(move |event| {
+            heard.push(Message::Host(event.clone()));
+        }));
+        let mut workbench = Self {
+            host,
+            grants,
+            inbox,
+            _events: events,
+            clock,
+            changes: Changes::default(),
+            tabs: Vec::new(),
+            documents: HashMap::new(),
+            active: None,
+            jobs: Jobs::default(),
+            prompts: Prompts::default(),
+            notices: Notices::default(),
+            warned: HashSet::new(),
+            next_request: 1,
+        };
+        workbench.refresh_tabs();
+        workbench
+    }
+
+    /// For the doors that serve agents, which call it on their own threads.
+    #[must_use]
+    pub const fn host(&self) -> &Arc<Editor> {
+        &self.host
+    }
+
+    /// Moves whenever something a view shows may have changed.
+    #[must_use]
+    pub fn changes(&self) -> u64 {
+        self.changes.get()
+    }
+
+    /// Applies what has arrived: other clients' edits and session changes,
+    /// and finished jobs. Then publishes any presence that is due. Returns
+    /// whether anything changed.
+    pub fn pump(&mut self) -> bool {
+        let before = self.changes.get();
+        let mut heard = Heard::default();
+        for message in self.inbox.drain() {
+            match message {
+                Message::Host(Event::ModelChanged { session, .. }) => {
+                    heard.models.insert(session);
+                    // A save flips a tab's `dirty` without an edit.
+                    heard.sessions = true;
+                }
+                Message::Host(Event::SessionsChanged) => heard.sessions = true,
+                Message::Host(Event::ReviewChanged { .. } | Event::VersionsChanged { .. }) => {
+                    self.changes.bump();
+                }
+                Message::Job(id, completion) => {
+                    // A completion sees every event that came before it.
+                    self.apply(&mut heard);
+                    self.jobs.finish(id);
+                    self.changes.bump();
+                    completion(self);
+                }
+            }
+        }
+        self.apply(&mut heard);
+        self.publish_due_presence();
+        self.changes.get() != before
+    }
+
+    /// When [`Self::pump`] next has timed work: a presence send coming due.
+    #[must_use]
+    pub fn next_wake(&self) -> Option<Instant> {
+        self.documents
+            .values()
+            .filter_map(|doc| doc.presence.due())
+            .min()
+    }
+
+    fn apply(&mut self, heard: &mut Heard) {
+        if std::mem::take(&mut heard.sessions) {
+            self.refresh_tabs();
+        }
+        for session in std::mem::take(&mut heard.models) {
+            let Some(doc) = self.documents.get_mut(&session) else {
+                continue;
+            };
+            if let Err(refusal) = doc.install(&self.host) {
+                // Closed meanwhile; the session list will say so.
+                tracing::debug!(session = session.0, %refusal, "could not install");
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn tabs(&self) -> &[Tab] {
+        &self.tabs
+    }
+
+    #[must_use]
+    pub const fn active(&self) -> Option<SessionId> {
+        self.active
+    }
+
+    #[must_use]
+    pub fn document(&self, session: SessionId) -> Option<&Document> {
+        self.documents.get(&session)
+    }
+
+    pub fn document_mut(&mut self, session: SessionId) -> Option<&mut Document> {
+        self.documents.get_mut(&session)
+    }
+
+    #[must_use]
+    pub fn active_document(&self) -> Option<&Document> {
+        self.document(self.active?)
+    }
+
+    pub fn active_document_mut(&mut self) -> Option<&mut Document> {
+        self.document_mut(self.active?)
+    }
+
+    /// Sends one quick command to the host on this thread and installs what
+    /// it changed before returning. A refusal is also posted as a notice.
+    pub fn send(&mut self, command: Command) -> Result<Done, Refusal> {
+        let session = command.session();
+        self.send_quiet(command).inspect_err(|refusal| {
+            self.notices
+                .post(NoticeLevel::Error, session, refusal.message.clone());
+            self.changes.bump();
+        })
+    }
+
+    /// [`Self::send`] without the notice, for a caller that reports a
+    /// refusal its own way.
+    pub fn send_quiet(&mut self, command: Command) -> Result<Done, Refusal> {
+        let reply = self.call(command);
+        self.pump();
+        match reply {
+            Reply::Ok { rev, body, .. } => Ok(Done { rev, body }),
+            Reply::Err { code, message, .. } => Err(Refusal::new(code, message)),
+            Reply::Event(_) => Err(Refusal::new(
+                ErrorCode::BadRequest,
+                "the host answered with an event",
+            )),
+        }
+    }
+
+    /// The host's answer, with nothing installed.
+    fn call(&mut self, command: Command) -> Reply {
+        let id = self.next_request();
+        let host = self.host.clone();
+        timed(command.tag(), move || host.handle(Request { id, command }))
+    }
+
+    /// Starts a new, empty session in a new tab and shows it.
+    pub fn new_session(&mut self) -> Result<SessionId, Refusal> {
+        let done = self.send(Command::SessionNew {
+            name: None,
+            source: None,
+        })?;
+        let ResponseBody::Session { session, .. } = done.body else {
+            return Err(Refusal::new(
+                ErrorCode::BadRequest,
+                "the host did not answer with a session",
+            ));
+        };
+        self.switch_to(session)?;
+        Ok(session)
+    }
+
+    /// Shows the tab, attaching its session first if it is not yet.
+    pub fn switch_to(&mut self, session: SessionId) -> Result<(), Refusal> {
+        if !self.tabs.iter().any(|tab| tab.session == session) {
+            return Err(Refusal::new(
+                ErrorCode::NoSession,
+                format!("session {} has no tab", session.0),
+            ));
+        }
+        self.attach(session)?;
+        if self.active != Some(session) {
+            self.active = Some(session);
+            self.changes.bump();
+        }
+        Ok(())
+    }
+
+    fn attach(&mut self, session: SessionId) -> Result<(), Refusal> {
+        if self.documents.contains_key(&session) {
+            return Ok(());
+        }
+        let mut doc = Document::attach(
+            &self.host,
+            session,
+            self.clock.clone(),
+            self.changes.clone(),
+        )?;
+        if let Reply::Ok {
+            body: ResponseBody::Presence {
+                presence: Some(presence),
+            },
+            ..
+        } = self.call(Command::PresenceGet { session })
+        {
+            doc.adopt(presence);
+        }
+        self.documents.insert(session, doc);
+        if let Some(tab) = self.tabs.iter().find(|tab| tab.session == session)
+            && !tab.warnings.is_empty()
+            && self.warned.insert(session)
+        {
+            let text = format!(
+                "{} was made by an older version, and opening it changed it: {}",
+                tab.title,
+                tab.warnings.join("; ")
+            );
+            self.notices.post(NoticeLevel::Warning, Some(session), text);
+        }
+        self.changes.bump();
+        Ok(())
+    }
+
+    /// Re-reads the host's sessions, letting go of what has closed.
+    fn refresh_tabs(&mut self) {
+        let sessions = match self.call(Command::SessionList) {
+            Reply::Ok {
+                body: ResponseBody::Sessions { sessions, .. },
+                ..
+            } => sessions,
+            other => {
+                tracing::error!(?other, "the host would not list its sessions");
+                return;
+            }
+        };
+        let tabs: Vec<Tab> = sessions
+            .into_iter()
+            .filter(|info| info.viewing.is_none())
+            .map(Tab::from)
+            .collect();
+        if tabs == self.tabs {
+            return;
+        }
+        let was_at = self
+            .active
+            .and_then(|active| self.tabs.iter().position(|tab| tab.session == active));
+        self.tabs = tabs;
+        self.changes.bump();
+
+        let open: HashSet<SessionId> = self.tabs.iter().map(|tab| tab.session).collect();
+        self.documents.retain(|session, _| open.contains(session));
+        self.warned.retain(|session| open.contains(session));
+        self.prompts
+            .retain_sessions(|session| open.contains(&session));
+        if self.active.is_some_and(|active| !open.contains(&active)) {
+            self.active = None;
+        }
+        if self.active.is_none() && !self.tabs.is_empty() {
+            let at = was_at.unwrap_or(0).min(self.tabs.len() - 1);
+            let next = self.tabs[at].session;
+            if let Err(refusal) = self.switch_to(next) {
+                tracing::debug!(session = next.0, %refusal, "could not show the next tab");
+            }
+        }
+    }
+
+    /// Opens a model file the person handed over, granting its folder, on a
+    /// job. A file already open in a tab is shown instead; then no job runs.
+    pub fn open_file(&mut self, path: &Path) -> Result<Option<JobId>, Refusal> {
+        let key = self.grant(None, path)?;
+        if let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.file.as_deref() == Some(key.as_str()))
+        {
+            let session = tab.session;
+            self.switch_to(session)?;
+            return Ok(None);
+        }
+        let label = format!("Opening {}", display_name(&key));
+        let id = self.next_request();
+        let job = self.spawn_job(
+            label,
+            None,
+            move |host| {
+                host.handle(Request {
+                    id,
+                    command: Command::SessionOpen { path: key },
+                })
+            },
+            Self::opened,
+        );
+        Ok(Some(job))
+    }
+
+    fn opened(&mut self, reply: Reply) {
+        match reply {
+            Reply::Ok {
+                body: ResponseBody::Session { session, .. },
+                ..
+            } => {
+                if let Err(refusal) = self.switch_to(session) {
+                    self.notices
+                        .post(NoticeLevel::Error, Some(session), refusal.message);
+                }
+            }
+            Reply::Err { message, .. } => {
+                self.notices.post(NoticeLevel::Error, None, message);
+            }
+            other => tracing::error!(?other, "an open answered with something else"),
+        }
+    }
+
+    /// Saves to the session's own file on a job, or asks where to save it
+    /// first if it has none; then no job runs yet.
+    pub fn save(&mut self, session: SessionId) -> Result<Option<JobId>, Refusal> {
+        self.save_then(session, Then::Nothing)
+    }
+
+    /// Saves to `path`, granting its folder, on a job. The session saves
+    /// there from now on.
+    pub fn save_as(&mut self, session: SessionId, path: &Path) -> Result<JobId, Refusal> {
+        self.save_to(session, path, Then::Nothing)
+    }
+
+    fn save_then(&mut self, session: SessionId, then: Then) -> Result<Option<JobId>, Refusal> {
+        let tab = self.tab(session)?;
+        if tab.file.is_none() {
+            let title = tab.title.clone();
+            self.prompts
+                .ask(PromptKind::SaveLocation { session, title }, then);
+            self.changes.bump();
+            return Ok(None);
+        }
+        Ok(Some(self.start_save(session, None, then)))
+    }
+
+    fn save_to(&mut self, session: SessionId, path: &Path, then: Then) -> Result<JobId, Refusal> {
+        self.tab(session)?;
+        let key = self.grant(Some(session), path)?;
+        Ok(self.start_save(session, Some(key), then))
+    }
+
+    fn start_save(&mut self, session: SessionId, key: Option<String>, then: Then) -> JobId {
+        let title = self.title_of(session);
+        let id = self.next_request();
+        self.spawn_job(
+            format!("Saving {title}"),
+            Some(session),
+            move |host| {
+                host.handle(Request {
+                    id,
+                    command: Command::Save { session, path: key },
+                })
+            },
+            move |workbench, reply| workbench.saved(session, &title, reply, then),
+        )
+    }
+
+    fn saved(&mut self, session: SessionId, title: &str, reply: Reply, then: Then) {
+        match reply {
+            Reply::Ok {
+                body: ResponseBody::Saved { path },
+                ..
+            } => {
+                self.notices.post(
+                    NoticeLevel::Info,
+                    Some(session),
+                    format!("Saved {}", display_name(&path)),
+                );
+                if then == Then::Close {
+                    // An edit that landed while the bytes were written is
+                    // not in the file.
+                    self.close(session).ok();
+                }
+            }
+            Reply::Err { message, .. } => {
+                self.notices.post(
+                    NoticeLevel::Error,
+                    Some(session),
+                    format!("Could not save {title}: {message}"),
+                );
+            }
+            other => tracing::error!(?other, "a save answered with something else"),
+        }
+    }
+
+    /// Closes the tab's session, first asking what to do with unsaved
+    /// changes, if it has any.
+    pub fn close(&mut self, session: SessionId) -> Result<(), Refusal> {
+        let tab = self.tab(session)?;
+        let dirty = self
+            .documents
+            .get(&session)
+            .map_or(tab.dirty, Document::dirty);
+        if dirty {
+            let title = tab.title.clone();
+            self.prompts
+                .ask(PromptKind::UnsavedChanges { session, title }, Then::Close);
+            self.changes.bump();
+            return Ok(());
+        }
+        self.send(Command::SessionClose { session }).map(drop)
+    }
+
+    /// Asks the host to undo the session's last edit, at the revision the
+    /// document holds; refused if the session has moved past it.
+    pub fn undo(&mut self, session: SessionId) -> Result<(), Refusal> {
+        let if_rev = self.held_rev(session)?;
+        self.send(Command::Undo { session, if_rev }).map(drop)
+    }
+
+    pub fn redo(&mut self, session: SessionId) -> Result<(), Refusal> {
+        let if_rev = self.held_rev(session)?;
+        self.send(Command::Redo { session, if_rev }).map(drop)
+    }
+
+    /// Selects a node, or nothing, and publishes it at once.
+    pub fn select(&mut self, session: SessionId, node: Option<NodeId>) -> Result<(), Refusal> {
+        self.documents
+            .get_mut(&session)
+            .ok_or_else(|| Refusal::no_document(session))?
+            .set_selection(node);
+        self.publish_due_presence();
+        Ok(())
+    }
+
+    fn publish_due_presence(&mut self) {
+        let now = self.clock.now();
+        let mut due = Vec::new();
+        for (&session, doc) in &mut self.documents {
+            if !doc.presence.take_due(now) {
+                continue;
+            }
+            let presence = doc.presence_now();
+            if doc.presence.changed(&presence) {
+                due.push((session, presence));
+            }
+        }
+        for (session, presence) in due {
+            // Presence is a courtesy; a refused publish fails nothing.
+            if let Reply::Err { message, .. } =
+                self.call(Command::PresenceSet { session, presence })
+            {
+                tracing::debug!(session = session.0, message, "presence not published");
+            }
+        }
+    }
+
+    /// Runs `work` against the host on a job thread; `done` runs with its
+    /// result on the UI thread during a later [`Self::pump`]. A job that
+    /// panics is reported as a notice instead.
+    pub fn spawn_job<R: Send + 'static>(
+        &mut self,
+        label: impl Into<String>,
+        session: Option<SessionId>,
+        work: impl FnOnce(&Editor) -> R + Send + 'static,
+        done: impl FnOnce(&mut Self, R) + Send + 'static,
+    ) -> JobId {
+        let label = label.into();
+        let id = self.jobs.start(label.clone(), session, self.clock.now());
+        self.changes.bump();
+        let host = self.host.clone();
+        let inbox = self.inbox.clone();
+        let failed = label.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("workbench: {label}"))
+            .spawn(move || {
+                let completion: Completion =
+                    match std::panic::catch_unwind(AssertUnwindSafe(|| work(&host))) {
+                        Ok(result) => Box::new(move |workbench| done(workbench, result)),
+                        Err(_) => Box::new(move |workbench: &mut Self| {
+                            workbench.notices.post(
+                                NoticeLevel::Error,
+                                session,
+                                format!("{failed} stopped unexpectedly"),
+                            );
+                        }),
+                    };
+                inbox.push(Message::Job(id, completion));
+            });
+        if let Err(error) = spawned {
+            self.jobs.finish(id);
+            self.notices.post(
+                NoticeLevel::Error,
+                session,
+                format!("{label} could not start: {error}"),
+            );
+        }
+        id
+    }
+
+    /// Running, oldest first.
+    #[must_use]
+    pub fn jobs(&self) -> &[Job] {
+        self.jobs.running()
+    }
+
+    /// Unanswered, oldest first; a UI shows the first.
+    pub fn prompts(&self) -> impl Iterator<Item = &Prompt> {
+        self.prompts.pending()
+    }
+
+    /// Answers a prompt and carries on with what asked it.
+    pub fn answer(&mut self, prompt: PromptId, answer: Answer) -> Result<(), AnswerError> {
+        let (asked, then) = self.prompts.take(prompt, &answer)?;
+        self.changes.bump();
+        let session = asked.kind.session();
+        // A failure below is already a notice.
+        match answer {
+            Answer::Save => {
+                self.save_then(session, then).ok();
+            }
+            Answer::Discard => {
+                self.send(Command::SessionClose { session }).ok();
+            }
+            Answer::Location(path) => {
+                self.save_to(session, &path, then).ok();
+            }
+            Answer::KeepEditing | Answer::Cancel => {}
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn notices(&self) -> &[Notice] {
+        self.notices.shown()
+    }
+
+    pub fn dismiss(&mut self, notice: NoticeId) {
+        if self.notices.dismiss(notice) {
+            self.changes.bump();
+        }
+    }
+
+    pub fn notify(
+        &mut self,
+        level: NoticeLevel,
+        session: Option<SessionId>,
+        text: impl Into<String>,
+    ) -> NoticeId {
+        self.changes.bump();
+        self.notices.post(level, session, text)
+    }
+
+    fn tab(&self, session: SessionId) -> Result<&Tab, Refusal> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.session == session)
+            .ok_or_else(|| Refusal::no_document(session))
+    }
+
+    fn title_of(&self, session: SessionId) -> String {
+        self.tab(session).map_or_else(
+            |_| format!("session {}", session.0),
+            |tab| tab.title.clone(),
+        )
+    }
+
+    fn held_rev(&self, session: SessionId) -> Result<u64, Refusal> {
+        self.documents
+            .get(&session)
+            .map(Document::rev)
+            .ok_or_else(|| Refusal::no_document(session))
+    }
+
+    fn grant(&mut self, session: Option<SessionId>, path: &Path) -> Result<String, Refusal> {
+        grant_file(&*self.grants, path).map_err(|error| {
+            let refusal = Refusal::io(&error);
+            self.notify(NoticeLevel::Error, session, refusal.message.clone());
+            refusal
+        })
+    }
+
+    const fn next_request(&mut self) -> u64 {
+        let id = self.next_request;
+        self.next_request += 1;
+        id
+    }
+}
+
+/// A storage key's last segment, for a person.
+fn display_name(key: &str) -> &str {
+    key.rsplit('/').next().unwrap_or(key)
+}

@@ -1,0 +1,40 @@
+//! The native Editor's behaviour, with no UI toolkit in it.
+//!
+//! One [`Workbench`] lives on the UI thread and is driven by method calls.
+//! Three other kinds of thread reach it, each through one narrow door:
+//!
+//! - a render thread shares each document's [`Scene`] through a
+//!   [`SceneHandle`];
+//! - job threads run slow host commands and send their outcome back through
+//!   the inbox;
+//! - door threads (agents over HTTP) call the editor host on their own, and
+//!   the workbench hears of their edits through the host's events, which
+//!   arrive in the same inbox.
+//!
+//! [`Workbench::pump`] drains the inbox on the UI thread. Quick commands are
+//! [`Editor::handle`](catchlight_editor_server::Editor::handle) called on the
+//! UI thread, followed at once by a pump, so the workbench's own edit is
+//! installed by the same path as an agent's before the method returns.
+
+mod changes;
+mod clock;
+mod document;
+mod host;
+mod inbox;
+mod jobs;
+mod notices;
+mod presence;
+mod prompts;
+mod scene;
+mod workbench;
+
+pub use clock::{Clock, SystemClock};
+pub use document::Document;
+pub use host::{Grants, native_host};
+pub use inbox::Waker;
+pub use jobs::{Job, JobId};
+pub use notices::{Notice, NoticeId, NoticeLevel};
+pub use presence::POSE_INTERVAL;
+pub use prompts::{Answer, AnswerError, Prompt, PromptId, PromptKind};
+pub use scene::{Scene, SceneHandle};
+pub use workbench::{Done, Refusal, Tab, Workbench};
