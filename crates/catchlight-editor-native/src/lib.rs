@@ -33,7 +33,7 @@ mod watch;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use catchlight_editor_server::NoKeptStore;
 use catchlight_editor_server::connection::{Connection, default_connection_path};
@@ -161,8 +161,6 @@ impl Started {
         )
         .map_err(|e| format!("listening on 127.0.0.1: {e}"))?;
         drop(lock);
-        door.remove_on_termination()
-            .map_err(|e| format!("installing the signal handler: {e}"))?;
         eprintln!("{NAME}: agents' door at {}", door.url());
         eprintln!(
             "{NAME}: connection recorded in {}",
@@ -214,13 +212,19 @@ impl Started {
             unshown,
             scratch,
         } = self;
-        catchlight_ui::run(move |cx| {
+        let door = Arc::new(Mutex::new(Some(door)));
+        // A signal takes the record first: the quit that follows may not
+        // finish.
+        let on_signal = {
+            let door = Arc::clone(&door);
+            move || close(&door)
+        };
+        catchlight_ui::run_with_signal_hook(on_signal, move |cx| {
             menus::bind_keys(cx);
             // The process can exit as soon as quit handlers return, skipping
             // destructors.
-            let mut door = Some(door);
             cx.on_app_quit(move |_| {
-                door.take();
+                close(&door);
                 async {}
             })
             .detach();
@@ -229,6 +233,7 @@ impl Started {
                 Shell::new(bench, files, window, cx)
             });
             let outcome = check::Outcome::default();
+            let checked = check.clone();
             match (opened, check) {
                 (Ok(shell), Some(model)) => {
                     let check = check::Check::new(model, scratch.clone(), outcome.clone());
@@ -252,6 +257,14 @@ impl Started {
             // Registered after the window's own, so the render thread has
             // let go of the GPU first.
             cx.on_app_quit(move |_| {
+                if outcome.get().is_none()
+                    && let Some(model) = &checked
+                {
+                    eprintln!(
+                        "{NAME}: check failed on {}: stopped before it finished",
+                        model.display()
+                    );
+                }
                 check::finish(scratch.as_deref(), outcome.get().unwrap_or(1));
                 #[expect(unreachable_code, reason = "the type a quit handler returns")]
                 async {}
@@ -260,4 +273,9 @@ impl Started {
         });
         ExitCode::SUCCESS
     }
+}
+
+/// Closes the agents' door, removing its record.
+fn close(door: &Mutex<Option<Door>>) {
+    door.lock().unwrap_or_else(PoisonError::into_inner).take();
 }
