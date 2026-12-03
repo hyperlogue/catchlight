@@ -37,7 +37,8 @@ pub use host::{Grants, native_host};
 pub use inbox::Waker;
 pub use jobs::{Job, JobId};
 pub use modes::{
-    Generate, Guarded, MeshMode, MeshTool, Mode, RecordMode, RecordTarget, RecordTool, mesh, record,
+    Generate, Guarded, MeshMode, MeshTool, Mode, RecordMode, RecordTarget, RecordTool, mesh,
+    record, workspace,
 };
 pub use notices::{Notice, NoticeId, NoticeLevel};
 pub use overlay::{Background, Color, Content, OverlayStyle, Primitive, Stroke, overlay};

@@ -1,0 +1,232 @@
+//! What the editor around the viewport offers in each mode: which side
+//! panel and dock tabs there are, what each shows, and what the mode puts
+//! in their place. The views render [`Workspace`] and hold no rule of
+//! their own (packages/editor-web/src/editor/CatchlightEditor.tsx and
+//! stage.tsx).
+
+use super::Mode;
+use crate::Replica;
+use crate::panels::structure::MESH_HOLDS;
+
+/// The right-hand panel's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SideTab {
+    #[default]
+    Properties,
+    /// Model health, connections and extensions; offered in arrange mode.
+    Model,
+    Review,
+}
+
+/// The dock's tabs under the viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DockTab {
+    #[default]
+    Params,
+    /// Labelled "Keypoints" in record mode, where it holds the key shelf.
+    Bindings,
+    Controls,
+    Expressions,
+    Animations,
+}
+
+/// The tabs the person chose on a replica, kept across modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chosen {
+    pub(crate) side: SideTab,
+    pub(crate) dock: DockTab,
+    pub(crate) dock_open: bool,
+}
+
+impl Default for Chosen {
+    fn default() -> Self {
+        Self {
+            side: SideTab::Properties,
+            dock: DockTab::Params,
+            dock_open: true,
+        }
+    }
+}
+
+/// One tab as its strip shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabButton<T> {
+    pub tab: T,
+    pub label: &'static str,
+    pub enabled: bool,
+    pub active: bool,
+}
+
+/// What the right-hand panel shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidePanel {
+    Properties,
+    Model,
+    Review,
+    /// Mesh mode's inspector, in place of the properties and the model.
+    MeshInspector,
+    /// [`Replica::record_dock`]'s inspector, in place of the properties and
+    /// the model.
+    RecordInspector,
+}
+
+/// What the dock shows while it is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockPanel {
+    Params,
+    Bindings,
+    Controls,
+    Expressions,
+    Animations,
+    /// [`Replica::record_dock`]'s key shelf, in place of the bindings.
+    RecordKeys,
+    /// Mesh mode holds the pose: this message instead of any tab's panel.
+    Held(&'static str),
+}
+
+/// The editor around the viewport in the replica's mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace {
+    pub mode: Mode,
+    /// The structure and artwork panel takes nothing: mesh mode.
+    pub structure_inert: bool,
+    /// The bar over the viewport, outside arrange mode: mesh mode's, or
+    /// [`Replica::record_dock`]'s.
+    pub editing_bar: bool,
+    /// Mesh mode's tools over its canvas.
+    pub mesh_tools: bool,
+    /// The scene label, the canvas tools and the grid overlay, which mesh
+    /// mode's canvas covers.
+    pub canvas_chrome: bool,
+    pub side_tabs: Vec<TabButton<SideTab>>,
+    pub side: SidePanel,
+    pub dock_tabs: Vec<TabButton<DockTab>>,
+    pub dock_open: bool,
+    pub dock: DockPanel,
+    /// The dock's reset-pose button; mesh mode holds the pose.
+    pub reset_pose: bool,
+    /// The motion toggle shows motion held by the mode, not offered to
+    /// resume.
+    pub motion_held: bool,
+}
+
+impl Replica {
+    /// What the editor around the viewport offers and shows now.
+    #[must_use]
+    pub fn workspace(&self) -> Workspace {
+        let mode = self.mode();
+        let chosen = self.panels.workspace;
+        let arrange = mode == Mode::Arrange;
+        let side_active = match chosen.side {
+            SideTab::Model if !arrange => SideTab::Properties,
+            side => side,
+        };
+        let side_tab = |tab, label, enabled| TabButton {
+            tab,
+            label,
+            enabled,
+            active: side_active == tab,
+        };
+        let side = match (chosen.side, mode) {
+            (SideTab::Review, _) => SidePanel::Review,
+            (_, Mode::Mesh) => SidePanel::MeshInspector,
+            (_, Mode::Record) => SidePanel::RecordInspector,
+            (SideTab::Properties, Mode::Arrange) => SidePanel::Properties,
+            (SideTab::Model, Mode::Arrange) => SidePanel::Model,
+        };
+        let dock_tab = |tab, label| TabButton {
+            tab,
+            label,
+            enabled: true,
+            active: chosen.dock == tab,
+        };
+        let mut dock_tabs = vec![
+            dock_tab(DockTab::Params, "Params"),
+            dock_tab(
+                DockTab::Bindings,
+                if mode == Mode::Record {
+                    "Keypoints"
+                } else {
+                    "Bindings"
+                },
+            ),
+        ];
+        if mode != Mode::Record {
+            dock_tabs.extend([
+                dock_tab(DockTab::Controls, "Controls"),
+                dock_tab(DockTab::Expressions, "Expressions"),
+                dock_tab(DockTab::Animations, "Animations"),
+            ]);
+        }
+        let dock = match (mode, chosen.dock) {
+            (Mode::Mesh, _) => DockPanel::Held(MESH_HOLDS),
+            (_, DockTab::Params) => DockPanel::Params,
+            (Mode::Record, _) => DockPanel::RecordKeys,
+            (_, DockTab::Bindings) => DockPanel::Bindings,
+            (_, DockTab::Controls) => DockPanel::Controls,
+            (_, DockTab::Expressions) => DockPanel::Expressions,
+            (_, DockTab::Animations) => DockPanel::Animations,
+        };
+        Workspace {
+            mode,
+            structure_inert: mode == Mode::Mesh,
+            editing_bar: !arrange,
+            mesh_tools: mode == Mode::Mesh,
+            canvas_chrome: mode != Mode::Mesh,
+            side_tabs: vec![
+                side_tab(SideTab::Properties, "Properties", true),
+                side_tab(SideTab::Model, "Model", arrange),
+                side_tab(SideTab::Review, "Review", true),
+            ],
+            side,
+            dock_tabs,
+            dock_open: chosen.dock_open,
+            dock,
+            reset_pose: mode != Mode::Mesh,
+            motion_held: !arrange,
+        }
+    }
+
+    /// Shows a tab of the right-hand panel; `false` for one the mode does
+    /// not offer.
+    pub fn choose_side_tab(&mut self, tab: SideTab) -> bool {
+        if tab == SideTab::Model && self.mode() != Mode::Arrange {
+            return false;
+        }
+        self.panels_mut().workspace.side = tab;
+        true
+    }
+
+    /// Shows a dock tab, opening the dock; `false` for one the mode does
+    /// not offer.
+    pub fn choose_dock_tab(&mut self, tab: DockTab) -> bool {
+        let offered =
+            self.mode() != Mode::Record || matches!(tab, DockTab::Params | DockTab::Bindings);
+        if !offered {
+            return false;
+        }
+        let chosen = &mut self.panels_mut().workspace;
+        chosen.dock = tab;
+        chosen.dock_open = true;
+        true
+    }
+
+    pub fn set_dock_open(&mut self, open: bool) {
+        self.panels_mut().workspace.dock_open = open;
+    }
+
+    /// Record mode opens the dock on its key shelf; arrange mode returns
+    /// it to the params (CatchlightEditor.tsx:557-562).
+    pub(crate) fn workspace_mode_changed(&mut self) {
+        let mode = self.mode();
+        let chosen = &mut self.panels_mut().workspace;
+        match mode {
+            Mode::Record => {
+                chosen.dock = DockTab::Bindings;
+                chosen.dock_open = true;
+            }
+            Mode::Arrange => chosen.dock = DockTab::Params,
+            Mode::Mesh => {}
+        }
+    }
+}

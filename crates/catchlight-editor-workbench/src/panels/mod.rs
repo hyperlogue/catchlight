@@ -32,6 +32,8 @@ pub struct PanelState {
     pub review: review::State,
     pub structure: structure::State,
     pub versions: versions::State,
+    /// The side panel and dock tabs chosen.
+    pub workspace: crate::modes::workspace::Chosen,
 }
 
 /// A question a panel asks the person through a prompt, holding what each

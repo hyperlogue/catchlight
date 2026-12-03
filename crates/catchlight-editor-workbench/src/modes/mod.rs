@@ -10,6 +10,7 @@
 mod guard;
 pub mod mesh;
 pub mod record;
+pub mod workspace;
 
 use catchlight_editor_protocol::{ErrorCode, SessionId, SlotId};
 
@@ -130,6 +131,7 @@ impl Replica {
         }
         let editing = next != Mode::Arrange;
         self.with_scene(|scene| scene.view_mut().set_editing(editing));
+        self.workspace_mode_changed();
         self.sync_gizmo();
         self.changed();
     }
