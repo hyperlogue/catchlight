@@ -7,8 +7,8 @@ use catchlight_ui::gpui::{
 };
 use catchlight_ui::{
     Button, Chip, Icon, IconButton, KeySequence, Keycap, Keys, Label, Modifiers, Notice,
-    NumberField, RecordButton, Segment, Segmented, Select, TOKENS, TextField, TextFieldState,
-    WarningBox, auto_columns, column, row,
+    NumberField, RecordButton, ScrollArea, ScrollAxis, Segment, Segmented, Select, TOKENS,
+    TextField, TextFieldState, WarningBox, auto_columns, column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -327,6 +327,51 @@ impl Gallery {
                 })),
             )
             .child(RecordButton::new("record-held", "Record").disabled(true));
+        let cell = |text: String| {
+            div()
+                .flex_none()
+                .w(px(44.0))
+                .h(px(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .bg(TOKENS.surface)
+                .child(Label::new(text).small(true))
+        };
+        let strip = ScrollArea::new("scroll-sideways")
+            .axis(ScrollAxis::Horizontal)
+            .w(px(260.0))
+            .child(
+                row()
+                    .flex_none()
+                    .gap(px(6.0))
+                    .pb(px(8.0))
+                    .children((1..=12).map(|n| cell(format!("{n}")))),
+            );
+        let both = ScrollArea::new("scroll-both")
+            .axis(ScrollAxis::Both)
+            .w(px(260.0))
+            .h(px(150.0))
+            .child(
+                column()
+                    .flex_none()
+                    .gap(px(6.0))
+                    .pb(px(8.0))
+                    .pr(px(8.0))
+                    .children((0..8).map(|y| {
+                        row()
+                            .flex_none()
+                            .gap(px(6.0))
+                            .children((0..10).map(move |x| cell(format!("{x},{y}"))))
+                    })),
+            );
+        let scrolling = column()
+            .gap(px(10.0))
+            .child(Label::hint("Sideways").small(true))
+            .child(strip)
+            .child(Label::hint("Both ways").small(true))
+            .child(both);
         let key_row = |label: &'static str, keys: KeySequence| {
             row()
                 .justify_between()
@@ -371,7 +416,8 @@ impl Gallery {
                     .child(section_panel("Round play buttons", clips))
                     .child(section_panel("Warnings and notices", callouts))
                     .child(section_panel("Keys", keys))
-                    .child(section_panel("Record button", record)),
+                    .child(section_panel("Record button", record))
+                    .child(section_panel("Scrolling sideways", scrolling)),
             )
             .child(
                 row()

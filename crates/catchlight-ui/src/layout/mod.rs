@@ -11,7 +11,7 @@ use gpui_kit::{Div, Styled as _, div};
 
 pub use columns::{AutoColumns, auto_columns};
 pub use dock::Dock;
-pub use scroll::ScrollArea;
+pub use scroll::{ScrollArea, ScrollAxis};
 pub use segmented::{Segment, Segmented};
 pub use split::{Edge, Split};
 pub use tabs::{DocumentTab, DocumentTabs, Tab, TabStrip};
