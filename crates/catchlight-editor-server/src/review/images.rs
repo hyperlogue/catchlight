@@ -10,7 +10,8 @@ use super::state::ReviewState;
 
 pub(super) const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_SESSION_IMAGE_BYTES: usize = 128 * 1024 * 1024;
-const MAX_COMMENT_IMAGES: usize = 4;
+/// The most images one review comment carries.
+pub const MAX_COMMENT_IMAGES: usize = 4;
 /// An upload whose comment never came must not pin memory for the session's
 /// life.
 pub(super) const MAX_HELD_IMAGES: usize = 16;
