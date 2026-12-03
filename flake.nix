@@ -104,13 +104,19 @@
         # The native Editor builds apart: gpui's text and windowing stack
         # links libraries no other binary needs. Linux only, since gpui
         # compiles its Metal shaders with Xcode, which the Nix sandbox lacks.
+        editorLibs = runtimeLibs ++ (with pkgs; [fontconfig freetype libxcb]);
         editorArgs =
           commonArgs
           // {
             pname = "catchlight-editor";
             version = releaseVersion;
             cargoExtraArgs = "-p catchlight-editor";
-            buildInputs = runtimeLibs ++ (with pkgs; [fontconfig freetype libxcb]);
+            buildInputs = editorLibs;
+            # The linker leaves no run path; wgpu and gpui also `dlopen`
+            # the Vulkan loader and Wayland, so the run path names them all.
+            postFixup = ''
+              patchelf --add-rpath ${lib.makeLibraryPath editorLibs} $out/bin/catchlight-editor
+            '';
           };
         # The importer needs neither the editor's dependency build nor GPU libs.
         importerArgs = {
