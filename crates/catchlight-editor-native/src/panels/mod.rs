@@ -144,6 +144,7 @@ hosted! {
     Artwork => artwork,
     Properties => properties,
     Params => params,
+    Bindings => bindings,
     Controls => controls,
     Expressions => expressions,
     Animations => animations,
