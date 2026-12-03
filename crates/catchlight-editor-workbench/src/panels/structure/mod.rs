@@ -14,7 +14,6 @@ use catchlight_editor_protocol::{
     Command, EditOp, ErrorCode, NodeId, NodeKind, NodeKindArg, NodePatch, NodeReorderArgs,
     NodeReparentArgs, ResponseBody, SessionId, TexId, TreeNode,
 };
-use catchlight_editor_view::TextureImage;
 
 pub(crate) use artwork::textures_of;
 pub use artwork::{ArtworkRow, ArtworkView};
@@ -75,9 +74,8 @@ pub struct State {
     thumbnails: RefCell<Thumbnails>,
 }
 
-/// Decoded previews by texture Id and content hash; `None` for one that
-/// would not decode.
-type Thumbnails = HashMap<(TexId, String), Option<Arc<TextureImage>>>;
+/// Previews by texture Id and content hash.
+type Thumbnails = HashMap<(TexId, String), artwork::Thumbnail>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ShownKey {

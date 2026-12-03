@@ -211,17 +211,21 @@ impl Workbench {
         for replica in self.replicas.values_mut() {
             replica.advance_sweep();
         }
+        self.start_thumbnails();
         self.publish_due_presence();
         self.changes.get() != before
     }
 
     /// When [`Self::pump`] next has timed work: a presence send coming due,
-    /// or a param sweep's next step.
+    /// a param sweep's next step, or thumbnails waiting to be decoded.
     #[must_use]
     pub fn next_wake(&self) -> Option<Instant> {
         self.replicas
             .values()
-            .flat_map(|replica| [replica.presence.due(), replica.sweep_due()])
+            .flat_map(|replica| {
+                let thumbnails = replica.thumbnails_asked().then(|| self.clock.now());
+                [replica.presence.due(), replica.sweep_due(), thumbnails]
+            })
             .flatten()
             .min()
     }

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use catchlight_core::ModelTexture;
 use catchlight_editor_protocol::{
     Command, NodeId, NodeKind, ResponseBody, SessionId, TexId, TexInfo,
 };
@@ -129,27 +130,119 @@ impl Replica {
         self.changed();
     }
 
-    /// A texture's preview, at most 128 pixels a side, decoded once per
-    /// texture content and kept. `None` for a texture the model lacks or
-    /// that will not decode.
+    /// A texture's preview, at most [`THUMBNAIL_SIZE`] pixels a side.
+    /// `None` until it is decoded: the first ask queues one decode on a
+    /// job, the next pump starts it, and the replica redraws when it
+    /// lands. Also `None` for a texture the model lacks or that will not
+    /// decode.
     pub fn texture_thumbnail(&self, texture: &TexId) -> Option<Arc<TextureImage>> {
         let sha = textures_of(self)
             .into_iter()
             .find(|info| &info.id == texture)?
             .sha256;
-        let key = (texture.clone(), sha);
-        let thumbnails = &self.panels.structure.thumbnails;
-        if let Some(kept) = thumbnails.borrow().get(&key) {
-            return kept.clone();
+        let mut thumbnails = self.panels.structure.thumbnails.borrow_mut();
+        match thumbnails
+            .entry((texture.clone(), sha))
+            .or_insert(Thumbnail::Asked)
+        {
+            Thumbnail::Done(image) => image.clone(),
+            Thumbnail::Asked | Thumbnail::Decoding => None,
         }
-        let image = self
-            .scene()
-            .lock()
-            .view()
-            .texture_thumbnail(texture)
-            .map(Arc::new);
-        thumbnails.borrow_mut().insert(key, image.clone());
-        image
+    }
+
+    /// Whether a thumbnail waits for the pump to start its decode.
+    pub(crate) fn thumbnails_asked(&self) -> bool {
+        self.panels
+            .structure
+            .thumbnails
+            .borrow()
+            .values()
+            .any(|thumbnail| *thumbnail == Thumbnail::Asked)
+    }
+
+    /// The asked thumbnails with their encoded art, marked as decoding.
+    fn take_asked_thumbnails(&self) -> Vec<((TexId, String), ModelTexture)> {
+        let mut thumbnails = self.panels.structure.thumbnails.borrow_mut();
+        let mut asked = Vec::new();
+        for (key, thumbnail) in thumbnails.iter_mut() {
+            if *thumbnail != Thumbnail::Asked {
+                continue;
+            }
+            *thumbnail = Thumbnail::Decoding;
+            if let Some(texture) = self.model().texture(&key.0) {
+                asked.push((key.clone(), texture.clone()));
+            }
+        }
+        asked
+    }
+}
+
+/// The longest side of a thumbnail, in pixels, as
+/// `EditorView::texture_thumbnail` bounds it.
+pub const THUMBNAIL_SIZE: u32 = 128;
+
+/// One texture's preview as it comes to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Thumbnail {
+    Asked,
+    Decoding,
+    /// `None` when it would not decode.
+    Done(Option<Arc<TextureImage>>),
+}
+
+/// Decodes `texture` as `EditorView::texture_image` does: halved until it
+/// fits, then unpremultiplied to straight alpha. That takes a view, which a
+/// job thread has none of.
+fn decode_thumbnail(texture: &ModelTexture) -> Option<TextureImage> {
+    let encoded = catchlight_core::texture::EncodedTexture::from(texture);
+    let mut decoded = encoded.decode().ok()?;
+    while decoded.width.max(decoded.height) > THUMBNAIL_SIZE {
+        decoded = decoded.halved();
+    }
+    let mut rgba = decoded.rgba.to_vec();
+    catchlight_core::texture::unpremultiply_linear_from_srgb_inplace(&mut rgba);
+    Some(TextureImage {
+        width: decoded.width,
+        height: decoded.height,
+        rgba,
+    })
+}
+
+impl Workbench {
+    /// Starts one job decoding every thumbnail asked for since the last
+    /// pump, per session.
+    pub(crate) fn start_thumbnails(&mut self) {
+        let sessions: Vec<SessionId> = self.tabs().iter().map(|tab| tab.session).collect();
+        for session in sessions {
+            let Some(replica) = self.replica(session) else {
+                continue;
+            };
+            let asked = replica.take_asked_thumbnails();
+            if asked.is_empty() {
+                continue;
+            }
+            self.spawn_job(
+                "Previewing artwork",
+                Some(session),
+                move |_| {
+                    asked
+                        .into_iter()
+                        .map(|(key, texture)| (key, decode_thumbnail(&texture).map(Arc::new)))
+                        .collect::<Vec<_>>()
+                },
+                move |workbench, decoded| {
+                    let Some(replica) = workbench.replica(session) else {
+                        return;
+                    };
+                    let mut thumbnails = replica.panels.structure.thumbnails.borrow_mut();
+                    for (key, image) in decoded {
+                        thumbnails.insert(key, Thumbnail::Done(image));
+                    }
+                    drop(thumbnails);
+                    replica.changed();
+                },
+            );
+        }
     }
 }
 

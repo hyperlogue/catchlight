@@ -16,8 +16,8 @@ use catchlight_editor_protocol::{
     Command, NodeId, NodeKind, NodeKindArg, ResponseBody, SessionId, TexId,
 };
 use catchlight_editor_workbench::NoticeLevel;
-use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::structure::{Disclosure, DropAt, Landing};
+use catchlight_editor_workbench::{Clock, Workbench};
 
 use common::{Bench, add_group, gated, root};
 
@@ -472,6 +472,50 @@ fn the_artwork_tab_searches_owners_and_selects_one() {
     );
     replica.set_artwork_search("");
 
+    wb.select_artwork_owner(session, &hair).unwrap();
+    let replica = wb.replica(session).unwrap();
+    let owner = replica.selection().cloned().unwrap();
+    let row = replica.artwork_panel().rows[0].clone();
+    assert_eq!(row.owners[0].0, owner);
+    assert!(row.pressed);
+}
+
+#[test]
+fn a_thumbnail_decodes_once_on_a_job_and_redraws_when_it_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut bench, session) = bench();
+    let file = write(dir.path(), "Hair.png", SOLID_PNG);
+    bench.workbench.import_artwork(session, vec![file]).unwrap();
+    bench.settle();
+    let replica = bench.workbench.replica(session).unwrap();
+    let hair = replica.artwork_panel().rows[0].texture.clone();
+
+    // Asked twice before a pump: nothing yet, and one decode wanted.
+    assert!(replica.texture_thumbnail(&hair).is_none());
+    assert!(replica.texture_thumbnail(&hair).is_none());
+    assert!(
+        bench.workbench.jobs().is_empty(),
+        "nothing starts outside a pump"
+    );
+    assert!(
+        bench.workbench.next_wake().unwrap() <= bench.clock.now(),
+        "a pump is due"
+    );
+
+    let wakes = bench.wakes.count();
+    bench.workbench.pump();
+    assert_eq!(bench.workbench.jobs().len(), 1);
+    assert_eq!(bench.workbench.jobs()[0].label, "Previewing artwork");
+    let replica = bench.workbench.replica(session).unwrap();
+    assert!(replica.texture_thumbnail(&hair).is_none(), "still decoding");
+    bench.workbench.pump();
+    assert!(bench.workbench.jobs().len() <= 1, "no second decode");
+
+    let changes = bench.workbench.changes();
+    bench.settle();
+    assert!(bench.wakes.count() > wakes, "the job's end woke the app");
+    assert!(bench.workbench.changes() > changes, "and asks for a redraw");
+    let replica = bench.workbench.replica(session).unwrap();
     let thumbnail = replica.texture_thumbnail(&hair).unwrap();
     assert_eq!((thumbnail.width, thumbnail.height), (4, 4));
     assert_eq!(&thumbnail.rgba[..4], &[255, 0, 0, 255]);
@@ -479,11 +523,6 @@ fn the_artwork_tab_searches_owners_and_selects_one() {
         Arc::ptr_eq(&thumbnail, &replica.texture_thumbnail(&hair).unwrap()),
         "kept"
     );
-
-    wb.select_artwork_owner(session, &hair).unwrap();
-    let replica = wb.replica(session).unwrap();
-    let owner = replica.selection().cloned().unwrap();
-    let row = replica.artwork_panel().rows[0].clone();
-    assert_eq!(row.owners[0].0, owner);
-    assert!(row.pressed);
+    bench.workbench.pump();
+    assert!(bench.workbench.jobs().is_empty());
 }
