@@ -3,8 +3,8 @@
 //! The UI forwards the viewport's pointer, wheel and key events to the
 //! [`Workbench`](crate::Workbench) entry points in [`entry`]. Panning,
 //! zooming and fitting the camera are shared by every mode ([`navigate`]);
-//! what a primary press does belongs to the mode: arrange ([`arrange`]) or
-//! mesh ([`mesh`]). The UI thread is the only writer of a [`ToolState`];
+//! what a primary press does belongs to the mode: arrange ([`arrange`]),
+//! mesh ([`mesh`]) or record ([`record`]). The UI thread is the only writer of a [`ToolState`];
 //! what the render thread needs from it is copied into the scene's
 //! [`Gizmo`](gizmo::Gizmo) and [`MeshOverlay`](vertices::MeshOverlay).
 
@@ -15,11 +15,13 @@ pub mod gizmo;
 mod input;
 mod mesh;
 mod navigate;
+mod record;
 pub mod vertices;
 
 use catchlight_editor_protocol::NodeId;
 
 use crate::modes::mesh::Sync;
+use crate::modes::record::{RecordChoices, RecordTool};
 use crate::{Mode, Replica};
 
 pub use navigate::Fitting;
@@ -57,6 +59,11 @@ pub struct ToolState {
     gesture: Gesture,
     hovered: Option<gizmo::Handle>,
     focused: Option<gizmo::Handle>,
+    /// Record mode's vertex handles, while a mesh shape is recorded.
+    vertex_hovered: Option<u32>,
+    vertex_focused: Option<u32>,
+    /// What recording writes, kept across modes.
+    pub(crate) record: RecordChoices,
     /// The fit of the camera the scene shows: arrange's, or mesh mode's
     /// while it swaps the camera.
     pub(crate) fitting: Fitting,
@@ -70,6 +77,7 @@ enum Gesture {
     Pan(navigate::Pan),
     Arrange(arrange::Drag),
     Mesh(mesh::Drag),
+    Record(record::Drag),
 }
 
 impl Gesture {
@@ -77,7 +85,7 @@ impl Gesture {
         match self {
             Self::Idle => None,
             Self::Pan(pan) => Some(pan.button),
-            Self::Arrange(_) | Self::Mesh(_) => Some(Button::Primary),
+            Self::Arrange(_) | Self::Mesh(_) | Self::Record(_) => Some(Button::Primary),
         }
     }
 
@@ -85,6 +93,29 @@ impl Gesture {
     const fn node(&self) -> Option<&NodeId> {
         match self {
             Self::Arrange(drag) => Some(drag.node()),
+            Self::Record(drag) => Some(drag.node()),
+            Self::Idle | Self::Pan(_) | Self::Mesh(_) => None,
+        }
+    }
+
+    /// Clears the gesture's scratch on the puppet.
+    fn clear_scratch(&self, view: &mut catchlight_editor_view::EditorView) {
+        let Some(node) = self.node() else {
+            return;
+        };
+        if matches!(self, Self::Record(drag) if drag.deforms()) {
+            view.clear_scratch_deform(node);
+        } else {
+            view.clear_scratch_transform(node);
+        }
+    }
+
+    /// A drag that moves, scales or turns a node, in arrange mode or
+    /// recording.
+    const fn node_drag_mut(&mut self) -> Option<&mut arrange::Drag> {
+        match self {
+            Self::Arrange(drag) => Some(drag),
+            Self::Record(drag) => drag.node_drag_mut(),
             Self::Idle | Self::Pan(_) | Self::Mesh(_) => None,
         }
     }
@@ -102,10 +133,16 @@ impl Replica {
         }
         self.cancel_gesture();
         self.tools.tool = tool;
-        self.tools.hovered = None;
-        self.tools.focused = None;
+        self.clear_handles();
         self.sync_gizmo();
         self.changed();
+    }
+
+    const fn clear_handles(&mut self) {
+        self.tools.hovered = None;
+        self.tools.focused = None;
+        self.tools.vertex_hovered = None;
+        self.tools.vertex_focused = None;
     }
 
     #[must_use]
@@ -115,6 +152,7 @@ impl Replica {
             Gesture::Pan(_) => GestureKind::Panning,
             Gesture::Arrange(drag) => drag.kind(),
             Gesture::Mesh(drag) => drag.kind(),
+            Gesture::Record(drag) => drag.kind(),
         }
     }
 
@@ -142,7 +180,10 @@ impl Replica {
             Gesture::Pan(_) => Cursor::Grabbing,
             Gesture::Arrange(drag) if drag.kind() == GestureKind::Pressing => Cursor::Default,
             Gesture::Arrange(_) => Cursor::Grabbing,
+            Gesture::Record(drag) if drag.kind() == GestureKind::Pressing => Cursor::Default,
+            Gesture::Record(_) => Cursor::Grabbing,
             Gesture::Mesh(_) => Cursor::Move,
+            Gesture::Idle if self.tools.vertex_hovered.is_some() => Cursor::Move,
             Gesture::Idle => match self.tools.hovered {
                 Some(gizmo::Handle::Corner(_)) => Cursor::ResizeNwse,
                 Some(gizmo::Handle::Rotate) => Cursor::Grab,
@@ -153,24 +194,47 @@ impl Replica {
     }
 
     /// Whether the selection gizmo is shown: the Select tool has a
-    /// selection, outside mesh mode.
+    /// selection, in arrange mode or while recording.
     fn gizmo_node(&self) -> Option<&NodeId> {
-        (self.tools.tool == Tool::Select && self.mode() != Mode::Mesh)
+        let shown = match self.mode() {
+            Mode::Arrange => true,
+            Mode::Mesh => false,
+            Mode::Record => self.recording(),
+        };
+        (self.tools.tool == Tool::Select && shown)
             .then(|| self.selection())
             .flatten()
+    }
+
+    /// Recording a mesh shape: the gizmo's handles are the vertices.
+    fn vertex_handles_shown(&self) -> bool {
+        self.gizmo_node().is_some()
+            && self.mode() == Mode::Record
+            && self.record_tool() == RecordTool::Shape
     }
 
     /// Copies what the overlay draws into the scene, asking for a frame
     /// only when it changed.
     pub(crate) fn sync_gizmo(&mut self) {
+        let vertices = self.vertex_handles_shown().then(|| gizmo::VertexHandles {
+            hovered: self.tools.vertex_hovered,
+            focused: self.tools.vertex_focused,
+            active: match &self.tools.gesture {
+                Gesture::Record(drag) => drag.vertex(),
+                _ => None,
+            },
+        });
         let shown = gizmo::Gizmo {
             node: self.gizmo_node().cloned(),
             hovered: self.tools.hovered,
             focused: self.tools.focused,
             active: match &self.tools.gesture {
                 Gesture::Arrange(drag) => drag.handle(),
+                Gesture::Record(drag) => drag.handle(),
                 Gesture::Idle | Gesture::Pan(_) | Gesture::Mesh(_) => None,
             },
+            recording: self.recording(),
+            vertices,
         };
         let scene = self.scene().clone();
         if scene.change(|scene| scene.set_gizmo(shown)) {
@@ -182,8 +246,8 @@ impl Replica {
     /// The model and its revision are untouched.
     pub(crate) fn cancel_gesture(&mut self) {
         let gesture = std::mem::take(&mut self.tools.gesture);
-        if let Some(node) = gesture.node() {
-            self.with_scene(|scene| scene.view_mut().clear_scratch_transform(node));
+        if gesture.node().is_some() {
+            self.with_scene(|scene| gesture.clear_scratch(scene.view_mut()));
         }
         if let Gesture::Mesh(_) = gesture
             && let Some(mesh) = self.mesh_mut()
@@ -208,15 +272,21 @@ impl Replica {
         {
             self.cancel_gesture();
         }
-        self.tools.hovered = None;
-        self.tools.focused = None;
+        self.clear_handles();
+        self.record_selection_moved();
         self.sync_gizmo();
     }
 
     /// After a new revision is installed.
     pub(crate) fn model_installed(&mut self) {
         self.mesh_model_installed();
+        self.recheck_recording();
         self.auto_fit();
         self.sync_gizmo();
+    }
+
+    /// A recording gesture holds scratch.
+    pub(crate) const fn record_gesture(&self) -> bool {
+        matches!(self.tools.gesture, Gesture::Record(_))
     }
 }

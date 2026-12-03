@@ -7,10 +7,11 @@
 //! packages/editor-web/src/lib/gizmo.tsx, and hold at any zoom.
 
 use catchlight_core::Vec2;
+use catchlight_core::formats::clm::ClmIndices;
 use catchlight_editor_protocol::NodeId;
 
 use super::camera;
-use crate::Scene;
+use crate::{Color, Scene};
 
 /// Half the side of a corner's 6 px square.
 pub const CORNER_HALF: f32 = 3.0;
@@ -32,6 +33,28 @@ pub const FOCUS_OFFSET: f32 = 2.0;
 /// An SVG shape with `pointer-events: all` is hit on its fill and its
 /// stroke, so a handle reaches half its resting stroke past its edge.
 pub const HIT_SLOP: f32 = HANDLE_STROKE / 2.0;
+
+/// Record mode draws in `--cl-record` (theme.css:21, 2770-2779, 2948-2957).
+pub const RECORD_COLOR: Color = Color::hex(0xdc3345);
+/// `[data-catchlight-mesh-lines]`'s `stroke-width: 0.6` (theme.css:1007).
+pub const MESH_LINE_STROKE: f32 = 0.6;
+/// The lines' group is at `opacity: 0.75` and each recording triangle at
+/// `0.65` (theme.css:1008, 2778).
+pub const MESH_LINE_OPACITY: f32 = 0.75 * 0.65;
+/// A vertex's transparent hit circle, `r="11"` (gizmo.tsx:273).
+pub const VERTEX_HIT_RADIUS: f32 = 11.0;
+/// A vertex dot's `r="4"` (gizmo.tsx:268), `r: 5px` hovered or focused
+/// (theme.css:3014).
+pub const VERTEX_DOT_RADIUS: f32 = 4.0;
+pub const VERTEX_DOT_LIT_RADIUS: f32 = 5.0;
+/// `stroke-width: 1.25`, `2` hovered or focused (theme.css:3006, 3015).
+pub const VERTEX_DOT_STROKE: f32 = 1.25;
+pub const VERTEX_DOT_LIT_STROKE: f32 = 2.0;
+/// The dots' colours are fixed in the web's theme (theme.css:3004-3005,
+/// 3013).
+pub const VERTEX_DOT_FILL: Color = Color::hex(0x703d40);
+pub const VERTEX_DOT_STROKE_COLOR: Color = Color::hex(0xffccc9);
+pub const VERTEX_DOT_LIT_FILL: Color = Color::hex(0xfff1f0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Corner {
@@ -69,6 +92,86 @@ pub struct Gizmo {
     pub focused: Option<Handle>,
     /// The handle a drag holds; drawn as hovered.
     pub active: Option<Handle>,
+    /// A recording is armed: drawn in [`RECORD_COLOR`].
+    pub recording: bool,
+    /// Recording a mesh shape: the node's vertices are the handles, in
+    /// place of the corners and rotation.
+    pub vertices: Option<VertexHandles>,
+}
+
+/// The vertex handles' state while a mesh shape is recorded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VertexHandles {
+    pub hovered: Option<u32>,
+    pub focused: Option<u32>,
+    /// The vertex a drag holds; drawn as hovered.
+    pub active: Option<u32>,
+}
+
+impl VertexHandles {
+    /// Drawn larger and lighter.
+    #[must_use]
+    pub fn lit(&self, vertex: u32) -> bool {
+        [self.hovered, self.focused, self.active].contains(&Some(vertex))
+    }
+}
+
+/// Where the vertex handles and the mesh between them are in one frame, in
+/// the viewport's logical pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VertexLayout {
+    /// One per vertex of the node, evaluated, in vertex order.
+    pub points: Vec<Vec2>,
+    /// Each edge of the node's triangles once, as vertex indices.
+    pub edges: Vec<[u32; 2]>,
+}
+
+impl VertexLayout {
+    /// `None` unless a mesh shape is being recorded on a node with
+    /// vertices.
+    #[must_use]
+    pub fn of(scene: &Scene) -> Option<Self> {
+        let gizmo = scene.gizmo();
+        gizmo.vertices?;
+        let node = gizmo.node.as_ref()?;
+        let size = scene.logical_size();
+        let camera = scene.camera();
+        let points: Vec<Vec2> = scene
+            .view()
+            .node_vertices(node)?
+            .into_iter()
+            .map(|world| camera::screen_at(camera, size, world))
+            .collect();
+        if points.is_empty() {
+            return None;
+        }
+        let mut edges = Vec::new();
+        if let Some(mesh) = scene.view().model().node_mesh(node) {
+            let indices: Vec<u32> = match &mesh.indices {
+                ClmIndices::U16(indices) => indices.iter().copied().map(u32::from).collect(),
+                ClmIndices::U32(indices) => indices.clone(),
+            };
+            for triangle in indices.as_chunks::<3>().0 {
+                for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                    let (p, q) = (triangle[a], triangle[b]);
+                    edges.push([p.min(q), p.max(q)]);
+                }
+            }
+            edges.sort_unstable();
+            edges.dedup();
+        }
+        Some(Self { points, edges })
+    }
+
+    /// The vertex under `point`; a later vertex is drawn over an earlier
+    /// one, so it wins.
+    #[must_use]
+    pub fn hit(&self, point: Vec2) -> Option<u32> {
+        self.points
+            .iter()
+            .rposition(|at| at.distance(point) <= VERTEX_HIT_RADIUS)
+            .map(|i| i as u32)
+    }
 }
 
 /// The gizmo's place in one frame.

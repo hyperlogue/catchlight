@@ -151,7 +151,7 @@ impl Replica {
         match &self.tools.gesture {
             Gesture::Pan(_) => return Cursor::Grabbing,
             Gesture::Mesh(_) => return Cursor::Move,
-            Gesture::Idle | Gesture::Arrange(_) => {}
+            Gesture::Idle | Gesture::Arrange(_) | Gesture::Record(_) => {}
         }
         if self.tools.tool == Tool::Hand || self.tools.space {
             return Cursor::Grab;

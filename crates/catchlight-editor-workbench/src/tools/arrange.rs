@@ -151,9 +151,14 @@ impl Replica {
         self.changed();
     }
 
-    /// The gizmo handle at a viewport position, if the gizmo is shown.
+    /// The gizmo handle at a viewport position, if the gizmo is shown with
+    /// its corners and rotation.
     pub(super) fn handle_at(&self, position: Vec2) -> Option<Handle> {
-        GizmoLayout::of(&self.scene().lock())?.hit(position)
+        let scene = self.scene().lock();
+        if scene.gizmo().vertices.is_some() {
+            return None;
+        }
+        GizmoLayout::of(&scene)?.hit(position)
     }
 
     pub(super) fn start_handle(&mut self, handle: Handle, world: Vec2) -> bool {
@@ -192,7 +197,7 @@ impl Replica {
     pub(super) fn drag_to(&mut self, event: &PointerEvent) {
         let world = self.world_at(event.position);
         let scene = self.scene().clone();
-        let Gesture::Arrange(drag) = &mut self.tools.gesture else {
+        let Some(drag) = self.tools.gesture.node_drag_mut() else {
             return;
         };
         let (node, scratch) = match drag {
@@ -244,6 +249,12 @@ impl Replica {
         };
         self.sync_gizmo();
         self.changed();
+        self.patch_of(drag)
+    }
+
+    /// What a drag that has ended commits, against the model as it is now;
+    /// `None` if it never moved.
+    pub(super) fn patch_of(&self, drag: Drag) -> Option<(NodeId, NodePatch)> {
         match drag {
             Drag::Move(Move {
                 node,
@@ -286,6 +297,10 @@ impl Replica {
 
     /// Hover follows the pointer while no gesture runs.
     pub(super) fn hover(&mut self, position: Vec2) {
+        if self.vertex_handles_shown() {
+            self.hover_vertex(position);
+            return;
+        }
         let hovered = self.handle_at(position);
         if hovered != self.tools.hovered {
             self.tools.hovered = hovered;
@@ -299,6 +314,9 @@ impl Replica {
     pub(super) fn cycle_focus(&mut self, back: bool) -> bool {
         if self.gizmo_node().is_none() {
             return false;
+        }
+        if self.vertex_handles_shown() {
+            return self.cycle_vertex_focus(back);
         }
         let order = Handle::ALL;
         let at = self

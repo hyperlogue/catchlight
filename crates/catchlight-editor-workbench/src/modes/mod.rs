@@ -2,12 +2,14 @@
 //!
 //! Arrange poses and moves nodes. Mesh edits one part's mesh over its
 //! artwork as a draft that becomes one edit when applied ([`mesh`]). Record
-//! is only a mode for now; its step gives it its own data. Every mode but
-//! arrange holds the pose. The guard ([`guard`]) asks before anything would
-//! drop unapplied mesh changes.
+//! writes binding keypoints at the pose, each gesture one edit ([`record`]).
+//! Every mode but arrange holds the pose. The guard ([`guard`]) asks before
+//! anything would drop unapplied mesh changes; record mode holds nothing
+//! unapplied.
 
 mod guard;
 pub mod mesh;
+pub mod record;
 
 use catchlight_editor_protocol::{ErrorCode, SessionId, SlotId};
 
@@ -15,6 +17,7 @@ use crate::{NoticeLevel, Refusal, Replica, Workbench};
 
 pub use guard::Guarded;
 pub use mesh::{Generate, MeshMode, MeshTool};
+pub use record::{RecordMode, RecordTarget, RecordTool};
 
 /// What a replica's viewport edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -36,7 +39,7 @@ pub enum ModeState {
         emptied: Vec<SlotId>,
     },
     Mesh(Box<MeshMode>),
-    Record,
+    Record(Box<RecordMode>),
 }
 
 impl Default for ModeState {
@@ -52,7 +55,7 @@ impl ModeState {
         match self {
             Self::Arrange { .. } => Mode::Arrange,
             Self::Mesh(_) => Mode::Mesh,
-            Self::Record => Mode::Record,
+            Self::Record(_) => Mode::Record,
         }
     }
 }
@@ -118,7 +121,7 @@ impl Replica {
         let previous = std::mem::replace(
             &mut self.mode,
             match next {
-                Mode::Record => ModeState::Record,
+                Mode::Record => ModeState::Record(Box::default()),
                 Mode::Arrange | Mode::Mesh => ModeState::default(),
             },
         );

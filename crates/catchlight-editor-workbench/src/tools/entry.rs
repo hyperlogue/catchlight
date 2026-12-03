@@ -10,7 +10,7 @@ use crate::modes::mesh::{NUDGE_SHIFT_STEP, NUDGE_STEP};
 use crate::{Mode, Refusal, Replica, Workbench};
 
 impl Workbench {
-    fn viewport(&mut self, session: SessionId) -> Result<&mut Replica, Refusal> {
+    pub(super) fn viewport(&mut self, session: SessionId) -> Result<&mut Replica, Refusal> {
         self.replica_mut(session).ok_or_else(|| {
             Refusal::new(
                 ErrorCode::NoSession,
@@ -22,7 +22,8 @@ impl Workbench {
     /// A button went down over the viewport. A gizmo handle takes a primary
     /// press first; then a pan; then the mode's own press. In arrange mode
     /// that selects the node under the pointer and may start moving it; in
-    /// mesh mode it is the mesh tool's.
+    /// mesh mode it is the mesh tool's; in record mode it starts a recording
+    /// gesture while recording.
     pub fn pointer_down(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
         let replica = self.viewport(session)?;
         if !matches!(replica.tools.gesture, Gesture::Idle) {
@@ -35,6 +36,9 @@ impl Workbench {
                 replica.mesh_press(&event);
             }
             return Ok(());
+        }
+        if replica.mode() == Mode::Record {
+            return self.record_press(session, event);
         }
         if event.button == Button::Primary
             && let Some(handle) = replica.handle_at(event.position)
@@ -67,6 +71,8 @@ impl Workbench {
             Gesture::Idle => replica.hover(event.position),
             Gesture::Pan(_) => replica.pan_to(event.position),
             Gesture::Arrange(_) => replica.drag_to(&event),
+            Gesture::Record(drag) if drag.deforms() => replica.vertex_drag_to(&event),
+            Gesture::Record(_) => replica.drag_to(&event),
             Gesture::Mesh(_) => replica.mesh_drag_to(&event),
         }
         Ok(())
@@ -88,6 +94,9 @@ impl Workbench {
         if let Gesture::Mesh(_) = replica.tools.gesture {
             replica.mesh_release();
             return Ok(());
+        }
+        if let Gesture::Record(_) = replica.tools.gesture {
+            return self.finish_record(session);
         }
         // Edits that arrived during the drag are installed first, so the
         // commit applies to the newest authored value at the newest revision.
@@ -113,6 +122,7 @@ impl Workbench {
             return Ok(());
         }
         replica.set_hovered_vertex(None);
+        replica.clear_vertex_hover();
         if replica.tools.hovered.is_some() {
             replica.tools.hovered = None;
             replica.sync_gizmo();
@@ -143,9 +153,10 @@ impl Workbench {
         let replica = self.viewport(session)?;
         let dragging = matches!(
             replica.tools.gesture,
-            Gesture::Arrange(_) | Gesture::Mesh(_)
+            Gesture::Arrange(_) | Gesture::Mesh(_) | Gesture::Record(_)
         );
         let mesh = replica.mode() == Mode::Mesh;
+        let record = replica.mode() == Mode::Record;
         if modifiers.command {
             return Ok(match key {
                 // An undo or redo request during a drag only cancels the drag.
@@ -175,10 +186,14 @@ impl Workbench {
                 replica.cancel_gesture();
                 return Ok(true);
             }
-            // Leaving mesh mode comes first; stopping a recording will come
-            // next; then clearing the selection.
+            // Leaving mesh mode comes first; stopping a recording next; then
+            // clearing the selection. Escape never leaves record mode.
             Key::Escape if mesh => {
                 self.set_mode(session, Mode::Arrange)?;
+                return Ok(true);
+            }
+            Key::Escape if replica.recording() => {
+                self.stop_recording(session)?;
                 return Ok(true);
             }
             Key::Escape => {
@@ -209,6 +224,14 @@ impl Workbench {
                 replica.nudge_vertices(delta);
                 Ok(true)
             }
+            Key::Left | Key::Right | Key::Up | Key::Down if record => {
+                let Some(change) = replica.record_key(key, modifiers.shift) else {
+                    return Ok(false);
+                };
+                // A refusal is already a notice.
+                self.record_now(session, change).ok();
+                Ok(true)
+            }
             Key::Left | Key::Right | Key::Up | Key::Down => {
                 let edit = replica
                     .handle_step(key)
@@ -233,6 +256,9 @@ impl Workbench {
                     // A refusal is already a notice.
                     'm' => {
                         self.toggle_mesh(session).ok();
+                    }
+                    'r' => {
+                        self.toggle_record(session).ok();
                     }
                     'v' => replica.set_tool(Tool::Select),
                     'h' => replica.set_tool(Tool::Hand),

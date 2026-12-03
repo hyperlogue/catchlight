@@ -6,7 +6,9 @@ use super::{Color, Primitive, Stroke};
 use crate::Scene;
 use crate::tools::gizmo::{
     BOX_STROKE, FOCUS_OFFSET, FOCUS_OUTLINE, GizmoLayout, HANDLE_STROKE, HOVER_STROKE, Handle,
-    STEM_STROKE,
+    MESH_LINE_OPACITY, MESH_LINE_STROKE, RECORD_COLOR, STEM_STROKE, VERTEX_DOT_FILL,
+    VERTEX_DOT_LIT_FILL, VERTEX_DOT_LIT_RADIUS, VERTEX_DOT_LIT_STROKE, VERTEX_DOT_RADIUS,
+    VERTEX_DOT_STROKE, VERTEX_DOT_STROKE_COLOR, VertexHandles, VertexLayout,
 };
 use crate::tools::vertices::{
     CONNECT_TRIANGLE_OPACITY, CONSTRAINT_STROKE, MeshLayout, TRIANGLE_COLOR, TRIANGLE_STROKE,
@@ -83,22 +85,32 @@ fn faded(color: Color, opacity: f32) -> Color {
 }
 
 /// In the SVG's order: box, corners, stem, rotation handle, then the focus
-/// ring over everything.
+/// ring over everything; or, recording a mesh shape, the box, the mesh and
+/// the vertex dots. A recording draws in its own colour.
 fn gizmo(scene: &Scene, out: &mut Vec<Primitive>) {
     let Some(layout) = GizmoLayout::of(scene) else {
         return;
     };
     let style = scene.style();
     let state = scene.gizmo();
+    let accent = if state.recording {
+        RECORD_COLOR
+    } else {
+        style.accent
+    };
     out.push(Primitive::Rect {
         min: layout.min,
         max: layout.max,
         fill: None,
         stroke: Some(Stroke {
             width: BOX_STROKE,
-            color: style.accent,
+            color: accent,
         }),
     });
+    if let Some(handles) = state.vertices {
+        vertices(scene, handles, accent, out);
+        return;
+    }
     let handle = |handle: Handle, out: &mut Vec<Primitive>| {
         let lit = state.hovered == Some(handle) || state.active == Some(handle);
         // The web fills a hovered handle white; the theme's text colour is
@@ -106,7 +118,7 @@ fn gizmo(scene: &Scene, out: &mut Vec<Primitive>) {
         let fill = Some(if lit { style.text } else { style.surface });
         let stroke = Some(Stroke {
             width: if lit { HOVER_STROKE } else { HANDLE_STROKE },
-            color: style.accent,
+            color: accent,
         });
         let center = layout.center(handle);
         let half = GizmoLayout::half_extent(handle);
@@ -133,7 +145,7 @@ fn gizmo(scene: &Scene, out: &mut Vec<Primitive>) {
         from,
         to,
         width: STEM_STROKE,
-        color: style.accent,
+        color: accent,
     });
     handle(Handle::Rotate, out);
 
@@ -150,7 +162,53 @@ fn gizmo(scene: &Scene, out: &mut Vec<Primitive>) {
             fill: None,
             stroke: Some(Stroke {
                 width: FOCUS_OUTLINE,
-                color: style.accent,
+                color: accent,
+            }),
+        });
+    }
+}
+
+/// Record mode's mesh lines, each edge once, then each vertex's dot in
+/// vertex order.
+fn vertices(scene: &Scene, handles: VertexHandles, color: Color, out: &mut Vec<Primitive>) {
+    let Some(layout) = VertexLayout::of(scene) else {
+        return;
+    };
+    let lines = faded(color, MESH_LINE_OPACITY);
+    out.reserve(layout.edges.len() + layout.points.len());
+    for &[a, b] in &layout.edges {
+        if let (Some(&from), Some(&to)) =
+            (layout.points.get(a as usize), layout.points.get(b as usize))
+        {
+            out.push(Primitive::Line {
+                from,
+                to,
+                width: MESH_LINE_STROKE,
+                color: lines,
+            });
+        }
+    }
+    for (i, &center) in layout.points.iter().enumerate() {
+        let lit = handles.lit(i as u32);
+        out.push(Primitive::Circle {
+            center,
+            radius: if lit {
+                VERTEX_DOT_LIT_RADIUS
+            } else {
+                VERTEX_DOT_RADIUS
+            },
+            fill: Some(if lit {
+                VERTEX_DOT_LIT_FILL
+            } else {
+                VERTEX_DOT_FILL
+            }),
+            stroke: Some(Stroke {
+                width: if lit {
+                    VERTEX_DOT_LIT_STROKE
+                } else {
+                    VERTEX_DOT_STROKE
+                },
+                color: VERTEX_DOT_STROKE_COLOR,
             }),
         });
     }
