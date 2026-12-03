@@ -13,7 +13,7 @@ use catchlight_editor_workbench::panels::structure::{ADD_KINDS, Disclosure, Drop
 use catchlight_ui::gpui::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px, rgb,
+    Window, div, px, rgb,
 };
 use catchlight_ui::{
     DropZone, DropdownItem, DropdownMenu, Icon, IconButton, Label, SearchField, TOKENS, TextFieldState,
@@ -80,7 +80,7 @@ pub struct View {
     rows: Option<Rows>,
     /// The row the workbench last asked to rename, so it opens once.
     renaming: Option<NodeId>,
-    _observing: Subscription,
+    watch: super::Watch<Arc<StructureView>>,
 }
 
 impl View {
@@ -100,8 +100,11 @@ impl View {
             search.set_value(view.search.clone(), window, cx);
         }
         Self {
+            watch: super::Watch::new(session, |workbench, session| {
+                workbench.shown(session).map(Replica::structure_panel)
+            })
+            .observe(&bench, cx),
             acts: Acts::new(bench.clone(), session),
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
             bench,
             tree: TreeState::new(cx),
             search,
@@ -199,13 +202,7 @@ impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::renders::note("structure");
         let t = &TOKENS;
-        let Some(view) = self
-            .bench
-            .read(cx)
-            .workbench()
-            .shown(self.acts.session())
-            .map(Replica::structure_panel)
-        else {
+        let Some(view) = self.watch.get(&self.bench, cx).map(|view| (*view).clone()) else {
             return column();
         };
         self.follow_rename(&view, window, cx);

@@ -8,12 +8,12 @@ use catchlight_editor_protocol::{ParamId, SessionId};
 use catchlight_editor_workbench::panels::params as words;
 use catchlight_editor_workbench::Replica;
 use catchlight_editor_workbench::panels::params::{
-    NewParamField, NewParamView, ParamBound, ParamCard, ParamSettings,
+    NewParamField, NewParamView, ParamBound, ParamCard, ParamSettings, ParamsView,
 };
 use catchlight_ui::gpui::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Window, div, px,
 };
 use catchlight_ui::{
     auto_columns,
@@ -39,7 +39,8 @@ pub struct View {
     /// The name in a param's settings, and the param and name it showed.
     settings_name: TextFieldState,
     settings_for: Option<(ParamId, String)>,
-    _observing: Subscription,
+    /// Poses move with every frame a moving puppet draws.
+    watch: super::Watch<ParamsView>,
 }
 
 impl View {
@@ -54,10 +55,11 @@ impl View {
             search.set_value(replica.params_panel().search, window, cx);
         }
         Self {
+            watch: super::Watch::new(session, |workbench, session| {
+                workbench.shown(session).map(Replica::params_panel)
+            })
+            .observe(&bench, cx),
             acts: Acts::new(bench.clone(), session),
-            // Poses move with every frame a moving puppet draws, so every
-            // notice redraws.
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
             bench,
             search,
             new_name: TextFieldState::new(words::NAME_PLACEHOLDER, window, cx),
@@ -461,13 +463,7 @@ impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::renders::note("params");
         let t = &TOKENS;
-        let Some(view) = self
-            .bench
-            .read(cx)
-            .workbench()
-            .shown(self.acts.session())
-            .map(Replica::params_panel)
-        else {
+        let Some(view) = self.watch.get(&self.bench, cx) else {
             return column();
         };
         let acts = self.acts.clone();

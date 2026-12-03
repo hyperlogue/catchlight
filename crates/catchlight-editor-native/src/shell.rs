@@ -23,6 +23,7 @@ use crate::export::Wanted;
 use crate::input;
 use crate::panels::Panels;
 use crate::render::{RenderThread, Report};
+use crate::view::Seen;
 
 /// Where the viewport sits in the window, as its last layout placed it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -100,6 +101,8 @@ pub struct Shell {
     pub(crate) import: Entity<crate::import::Dialog>,
     /// What the person has typed into the command palette while it is open.
     pub(crate) palette_query: SharedString,
+    /// What the window last drew of the workbench.
+    seen: Option<Rc<Seen>>,
     /// Files named on the command line after models, dropped once the
     /// jobs opening those models have ended.
     after_opening: Option<(Vec<JobId>, Vec<PathBuf>)>,
@@ -193,6 +196,7 @@ impl Shell {
             versions,
             import,
             palette_query: SharedString::default(),
+            seen: None,
             after_opening: None,
             _tasks: tasks,
             _subscriptions: subscriptions,
@@ -252,10 +256,22 @@ impl Shell {
         });
     }
 
+    /// What the window shows of the workbench.
+    pub(crate) fn seen(&mut self, cx: &App) -> Rc<Seen> {
+        self.seen
+            .get_or_insert_with(|| {
+                Rc::new(Seen::of(
+                    self.bench.read(cx).workbench(),
+                    &self.palette_query,
+                ))
+            })
+            .clone()
+    }
+
     /// The workbench may have changed: the render thread follows the active
     /// tab and looks for a frame, the active replica learns the viewport's
-    /// size, and the window redraws.
-    fn bench_changed(&mut self, cx: &mut Context<Self>) {
+    /// size, and the window redraws if what it shows changed.
+    pub(crate) fn bench_changed(&mut self, cx: &mut Context<Self>) {
         let (active, scene, open) = {
             let workbench = self.bench.read(cx).workbench();
             let shown = workbench
@@ -288,7 +304,11 @@ impl Shell {
         if let Some(render) = &self.render {
             render.poke();
         }
-        cx.notify();
+        let seen = Seen::of(self.bench.read(cx).workbench(), &self.palette_query);
+        if self.seen.as_deref() != Some(&seen) {
+            self.seen = Some(Rc::new(seen));
+            cx.notify();
+        }
     }
 
     /// Tells the active replica the viewport's size and scale, once per

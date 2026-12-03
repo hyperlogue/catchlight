@@ -13,16 +13,12 @@ use catchlight_ui::{
 };
 
 use crate::shell::Shell;
+use crate::view::Seen;
 
 impl Shell {
     /// The first unanswered prompt as a dialog.
-    pub(crate) fn prompt_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (prompt, wording) = {
-            let workbench = self.bench.read(cx).workbench();
-            let prompt = workbench.prompts().next()?.clone();
-            let wording = workbench.prompt_wording(&prompt);
-            (prompt, wording)
-        };
+    pub(crate) fn prompt_dialog(&self, seen: &Seen, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (prompt, wording) = seen.prompt.clone()?;
         let id = prompt.id;
         let session = prompt.kind.session();
         let dismiss = wording.dismiss;
@@ -96,10 +92,10 @@ impl Shell {
 
     /// The oldest notice as a toast. A notice that went right dismisses
     /// itself after a while; a warning or an error stays until dismissed.
-    pub(crate) fn toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn toast(&self, seen: &Seen, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Notice {
             id, level, text, ..
-        } = self.bench.read(cx).workbench().notices().first()?.clone();
+        } = seen.notice.clone()?;
         let key = element_id("notice", id);
         let toast = match level {
             NoticeLevel::Info => Toast::notice(key, text),

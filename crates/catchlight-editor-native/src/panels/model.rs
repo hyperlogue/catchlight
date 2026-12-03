@@ -13,7 +13,7 @@ use catchlight_editor_workbench::panels::model::{
 use catchlight_editor_workbench::{Replica, Workbench};
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use catchlight_ui::{
     Button, ButtonVariant, Card, Disclosure, Field, Icon, IconButton, Label, Modal, NumberField,
@@ -31,7 +31,7 @@ pub struct View {
     bench: Entity<Bench>,
     session: SessionId,
     /// The panel's data as of [`Workbench::changes`].
-    seen: Option<(u64, ModelPanel)>,
+    watch: super::Watch<ModelPanel>,
     /// Disclosures the person opened or closed, by key.
     open: HashMap<String, bool>,
     /// The extension open in the editor, by key ("" for a new one), and
@@ -39,7 +39,6 @@ pub struct View {
     editing: Option<String>,
     key: TextFieldState,
     value: TextAreaState,
-    _observing: Subscription,
 }
 
 impl View {
@@ -50,10 +49,9 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            watch: super::Watch::new(session, Workbench::model_panel).observe(&bench, cx),
             bench,
             session,
-            seen: None,
             open: HashMap::new(),
             editing: None,
             key: TextFieldState::new("", window, cx),
@@ -62,16 +60,7 @@ impl View {
     }
 
     fn data(&mut self, cx: &Context<Self>) -> Option<ModelPanel> {
-        let workbench = self.bench.read(cx).workbench();
-        let changes = workbench.changes();
-        if let Some((at, data)) = &self.seen
-            && *at == changes
-        {
-            return Some(data.clone());
-        }
-        let data = workbench.model_panel(self.session)?;
-        self.seen = Some((changes, data.clone()));
-        Some(data)
+        self.watch.get(&self.bench, cx).map(|data| (*data).clone())
     }
 
     fn act<R>(&self, cx: &mut Context<Self>, action: impl FnOnce(&mut Workbench) -> R) -> R {

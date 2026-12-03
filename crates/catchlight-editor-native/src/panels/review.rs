@@ -22,7 +22,7 @@ use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder,
-    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, canvas, div, point, px,
 };
 use catchlight_ui::{
@@ -55,7 +55,7 @@ pub struct View {
     /// Where the image being marked up was last laid out, in the window.
     markup_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     marking: bool,
-    _observing: Subscription,
+    watch: super::Watch<Shown>,
 }
 
 impl View {
@@ -66,7 +66,7 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            watch: super::Watch::new(session, read).observe(&bench, cx),
             bench,
             session,
             composer: None,
@@ -860,25 +860,17 @@ impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::renders::note("review");
         let session = self.session;
-        let (panel, markup) = {
-            let workbench = self.bench.read(cx).workbench();
-            (
-                workbench.review_panel(session),
-                workbench
-                    .replica(session)
-                    .and_then(catchlight_editor_workbench::Replica::markup),
-            )
-        };
-        let Some(panel) = panel else {
+        let Some(shown) = self.watch.get(&self.bench, cx) else {
             return div().into_any_element();
         };
+        let (panel, markup) = (&shown.0, shown.1.clone());
         let mut seen = HashSet::new();
         let mut load = Vec::new();
         let mut body = column()
             .gap(px(10.0))
             .p(px(10.0))
-            .child(self.header(&panel, cx))
-            .child(self.tabs(&panel, cx));
+            .child(self.header(panel, cx))
+            .child(self.tabs(panel, cx));
         if let Some(new) = &panel.new_comment {
             let target: ReviewTarget = new.target.clone();
             body = body.child(
@@ -931,4 +923,15 @@ impl Render for View {
         }
         body.into_any_element()
     }
+}
+
+/// The review panel and the image being marked up.
+type Shown = (ReviewPanel, Option<(Attachment, MarkupView)>);
+
+/// The panel's data from the workbench.
+fn read(workbench: &Workbench, session: SessionId) -> Option<Shown> {
+    let markup = workbench
+        .replica(session)
+        .and_then(catchlight_editor_workbench::Replica::markup);
+    Some((workbench.review_panel(session)?, markup))
 }

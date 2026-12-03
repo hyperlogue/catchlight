@@ -15,7 +15,7 @@ use catchlight_editor_workbench::panels::official::NodeChip;
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    Window, div, px,
 };
 use catchlight_ui::{
     Button, Checkbox, Chip, Icon, IconButton, Label, NumberField, Select, Slider, TOKENS,
@@ -32,7 +32,7 @@ pub struct View {
     bench: Entity<Bench>,
     session: SessionId,
     /// The panel's data as of [`Workbench::changes`].
-    seen: Option<(u64, ControlsView)>,
+    watch: super::Watch<ControlsView>,
     zone_key: TextFieldState,
     landmark_key: TextFieldState,
     /// Why the last key typed was not added, while the field still holds it.
@@ -40,7 +40,6 @@ pub struct View {
     landmark_problem: Option<(AddKeyProblem, SharedString)>,
     /// The vertex index typed beside each landmark.
     vertices: HashMap<String, TextFieldState>,
-    _observing: Subscription,
 }
 
 impl View {
@@ -51,10 +50,9 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            watch: super::Watch::new(session, read).observe(&bench, cx),
             bench,
             session,
-            seen: None,
             zone_key: TextFieldState::new(ZONE_KEY_EXAMPLE, window, cx),
             landmark_key: TextFieldState::new(LANDMARK_KEY_EXAMPLE, window, cx),
             zone_problem: None,
@@ -64,16 +62,7 @@ impl View {
     }
 
     fn data(&mut self, cx: &Context<Self>) -> Option<ControlsView> {
-        let workbench = self.bench.read(cx).workbench();
-        let changes = workbench.changes();
-        if let Some((at, data)) = &self.seen
-            && *at == changes
-        {
-            return Some(data.clone());
-        }
-        let data = workbench.replica(self.session)?.controls();
-        self.seen = Some((changes, data.clone()));
-        Some(data)
+        self.watch.get(&self.bench, cx).map(|data| (*data).clone())
     }
 
     fn act<R>(&self, cx: &mut Context<Self>, action: impl FnOnce(&mut Workbench) -> R) -> R {
@@ -574,4 +563,9 @@ impl Render for View {
             )
             .into_any_element()
     }
+}
+
+/// The panel's data from the workbench.
+fn read(workbench: &Workbench, session: SessionId) -> Option<ControlsView> {
+    Some(workbench.replica(session)?.controls())
 }

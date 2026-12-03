@@ -129,13 +129,7 @@ impl Shell {
         element = element.children(self.chrome(&seen.canvas, cx));
         if let Some(shown) = &seen.session {
             let session = shown.session;
-            let banner = self
-                .bench
-                .read(cx)
-                .workbench()
-                .versions_view(session, 0)
-                .and_then(|view| view.banner);
-            if let Some(banner) = banner {
+            if let Some(banner) = &seen.banner {
                 // Under the mode bar, centred, as the web's banner atop the
                 // stage.
                 element = element.child(
@@ -145,7 +139,7 @@ impl Shell {
                         .left_0()
                         .right_0()
                         .justify_center()
-                        .child(crate::versions::banner(&banner, &self.bench, session)),
+                        .child(crate::versions::banner(banner, &self.bench, session)),
                 );
             }
         }

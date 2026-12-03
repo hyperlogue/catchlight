@@ -10,7 +10,7 @@ use catchlight_editor_workbench::record::{
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px, relative,
+    Window, div, px, relative,
 };
 use catchlight_ui::{
     Button, Icon, Label, NumberField, ScrollArea, ScrollAxis, Slider, TOKENS, alpha, column, row, tooltip,
@@ -22,8 +22,7 @@ use crate::bench::Bench;
 pub struct View {
     bench: Entity<Bench>,
     session: SessionId,
-    seen: Option<(u64, Option<KeysView>)>,
-    _observing: Subscription,
+    watch: super::Watch<KeysView>,
 }
 
 impl View {
@@ -34,27 +33,14 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            watch: super::Watch::new(session, read).observe(&bench, cx),
             bench,
             session,
-            seen: None,
         }
     }
 
     fn data(&mut self, cx: &Context<Self>) -> Option<KeysView> {
-        let workbench = self.bench.read(cx).workbench();
-        let changes = workbench.changes();
-        if let Some((at, data)) = &self.seen
-            && *at == changes
-        {
-            return data.clone();
-        }
-        let data = workbench
-            .replica(self.session)
-            .and_then(Replica::record_dock)
-            .map(|dock| dock.keys);
-        self.seen = Some((changes, data.clone()));
-        data
+        self.watch.get(&self.bench, cx).map(|data| (*data).clone())
     }
 
     fn act<R>(&self, cx: &mut Context<Self>, action: impl FnOnce(&mut Workbench) -> R) -> R {
@@ -319,4 +305,12 @@ fn pose_hint(text: &'static str) -> Div {
     div().child(Label::new(text).small(true).color(TOKENS.text_dim))
         .mt(px(10.0))
         .line_height(relative(1.6))
+}
+
+/// The panel's data from the workbench.
+fn read(workbench: &Workbench, session: SessionId) -> Option<KeysView> {
+    workbench
+        .replica(session)
+        .and_then(Replica::record_dock)
+        .map(|dock| dock.keys)
 }

@@ -13,7 +13,7 @@ use catchlight_editor_workbench::{Replica, Workbench};
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Window, div, px,
 };
 use catchlight_ui::{
     Button, ButtonVariant, Chip, Field, Icon, IconButton, Label, Modal, NumberField, Select,
@@ -30,10 +30,9 @@ pub struct View {
     bench: Entity<Bench>,
     session: SessionId,
     /// The panel's data as of [`Workbench::changes`].
-    seen: Option<(u64, ExpressionsView)>,
+    watch: super::Watch<ExpressionsView>,
     /// The name being typed in the name step, for the group it names.
     naming: Option<(ExpressionGroup, TextFieldState)>,
-    _observing: Subscription,
 }
 
 impl View {
@@ -44,25 +43,15 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            watch: super::Watch::new(session, read).observe(&bench, cx),
             bench,
             session,
-            seen: None,
             naming: None,
         }
     }
 
     fn data(&mut self, cx: &Context<Self>) -> Option<ExpressionsView> {
-        let workbench = self.bench.read(cx).workbench();
-        let changes = workbench.changes();
-        if let Some((at, data)) = &self.seen
-            && *at == changes
-        {
-            return Some(data.clone());
-        }
-        let data = workbench.replica(self.session)?.expressions();
-        self.seen = Some((changes, data.clone()));
-        Some(data)
+        self.watch.get(&self.bench, cx).map(|data| (*data).clone())
     }
 
     fn act<R>(&self, cx: &mut Context<Self>, action: impl FnOnce(&mut Workbench) -> R) -> R {
@@ -588,4 +577,9 @@ impl Render for View {
             .children(draft)
             .into_any_element()
     }
+}
+
+/// The panel's data from the workbench.
+fn read(workbench: &Workbench, session: SessionId) -> Option<ExpressionsView> {
+    Some(workbench.replica(session)?.expressions())
 }

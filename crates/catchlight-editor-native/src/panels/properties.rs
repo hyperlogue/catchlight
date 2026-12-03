@@ -14,11 +14,11 @@ use catchlight_editor_workbench::panels::properties::{
     Control, MASK_MODES, MasksView, MeshSummary, NodeProperties, NumberInput, NumberRule,
     PropertiesView, Row, Section,
 };
-use catchlight_editor_workbench::Mode;
+use catchlight_editor_workbench::{Mode, Replica};
 use catchlight_ui::gpui::{
     AnyElement, App, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Window, div, px,
 };
 use catchlight_ui::{Field, SelectionHeading, 
     Button, Checkbox, Disclosure, Icon, IconButton, Label, NumberField, Select, TOKENS, TextField,
@@ -36,8 +36,7 @@ use crate::controls::icon;
 pub struct View {
     bench: Entity<Bench>,
     acts: Acts,
-    /// The view data and the workbench changes it was read at.
-    shown: Option<(u64, Rc<PropertiesView>)>,
+    watch: super::Watch<PropertiesView>,
     /// The node the UI state below belongs to.
     node: Option<NodeId>,
     name: TextFieldState,
@@ -45,7 +44,6 @@ pub struct View {
     named: String,
     /// Sections the person opened or closed on this node.
     open: HashMap<&'static str, bool>,
-    _observing: Subscription,
 }
 
 impl View {
@@ -56,15 +54,12 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
+            watch: super::Watch::new(session, |workbench, session| {
+                workbench.shown(session).map(Replica::properties_panel)
+            })
+            .observe(&bench, cx),
             acts: Acts::new(bench.clone(), session),
-            _observing: cx.observe(&bench, |this: &mut Self, bench, cx| {
-                let changes = bench.read(cx).workbench().changes();
-                if this.shown.as_ref().is_none_or(|(at, _)| *at != changes) {
-                    cx.notify();
-                }
-            }),
             bench,
-            shown: None,
             node: None,
             name: TextFieldState::new(words::NAME_LABEL, window, cx),
             named: String::new(),
@@ -73,16 +68,7 @@ impl View {
     }
 
     fn view(&mut self, cx: &Context<Self>) -> Option<Rc<PropertiesView>> {
-        let workbench = self.bench.read(cx).workbench();
-        let changes = workbench.changes();
-        if let Some((at, view)) = &self.shown
-            && *at == changes
-        {
-            return Some(view.clone());
-        }
-        let view = Rc::new(workbench.shown(self.acts.session())?.properties_panel());
-        self.shown = Some((changes, view.clone()));
-        Some(view)
+        self.watch.get(&self.bench, cx)
     }
 
     /// Starts the UI state afresh on another node, and shows the model's

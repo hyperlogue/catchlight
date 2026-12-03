@@ -13,9 +13,9 @@
 //!
 //! The file declares a `View` with
 //! `fn new(bench: Entity<Bench>, session: SessionId, window: &mut Window,
-//! cx: &mut Context<Self>) -> Self` and implements `Render`. It reads the
-//! workbench through `bench.read(cx).workbench()`, observes `bench` to
-//! redraw when the workbench changes, and acts through
+//! cx: &mut Context<Self>) -> Self` and implements `Render`. It draws from
+//! the workbench's data in a [`Watch`], never from the bench (see
+//! [`crate::watch`]), and acts through
 //! `bench.update(cx, |bench, cx| bench.act(cx, |workbench| ...))`.
 
 use std::collections::HashMap;
@@ -25,6 +25,7 @@ use catchlight_editor_workbench::workspace::{DockPanel, LeftTab, SidePanel};
 use catchlight_ui::gpui::{AnyView, App, AppContext as _, Entity, Window};
 
 use crate::bench::Bench;
+pub use crate::watch::Watch;
 
 pub mod official;
 
@@ -145,7 +146,14 @@ impl std::fmt::Debug for Panels {
 }
 
 impl Panels {
-    /// The slot's view on the session's tab, made on first use.
+    /// Forgets which views show, before the window says again by asking
+    /// for each through [`Panels::view`].
+    pub fn begin(&mut self) {
+        crate::watch::forget_shown();
+    }
+
+    /// The slot's view on the session's tab, made on first use, which
+    /// shows until the next [`Panels::begin`].
     pub fn view(
         &mut self,
         slot: Slot,
@@ -154,10 +162,13 @@ impl Panels {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyView {
-        self.views
+        let view = self
+            .views
             .entry((slot, session))
             .or_insert_with(|| make(slot, session, bench, window, cx))
-            .clone()
+            .clone();
+        crate::watch::shown(view.entity_id());
+        view
     }
 
     /// Lets go of the views of tabs that closed.

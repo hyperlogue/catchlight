@@ -1,14 +1,16 @@
 //! The artwork tab: the model's textures with their thumbnails, and the
 //! parts that draw them (`AssetsPanel` in `properties-panel.tsx`).
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use catchlight_editor_protocol::{SessionId, TexId};
 use catchlight_editor_workbench::panels::structure as words;
+use catchlight_editor_workbench::Replica;
 use catchlight_editor_workbench::panels::structure::ArtworkView;
 use catchlight_ui::gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, px,
 };
@@ -31,9 +33,10 @@ pub struct View {
     bench: Entity<Bench>,
     acts: Acts,
     search: TextFieldState,
-    /// The view data and the workbench changes it was read at.
-    shown: Option<(u64, Rc<ArtworkView>)>,
+    watch: super::Watch<ArtworkView>,
     thumbnails: HashMap<TexId, Thumbnail>,
+    /// Some row's thumbnail is still decoding.
+    waiting: Rc<Cell<bool>>,
     _observing: Subscription,
 }
 
@@ -48,44 +51,59 @@ impl View {
         if let Some(replica) = bench.read(cx).workbench().shown(session) {
             search.set_value(replica.artwork_panel().search, window, cx);
         }
+        let watch = super::Watch::new(session, |workbench, session| {
+            workbench.shown(session).map(Replica::artwork_panel)
+        });
+        let waiting = Rc::new(Cell::new(false));
+        // The view is touched only when its data changed or a thumbnail may
+        // have decoded, which changes what shows without changing the data
+        // (see `crate::watch`).
+        let (id, view) = (cx.entity_id(), cx.weak_entity());
+        let observing = App::observe(cx, &bench, {
+            let waiting = waiting.clone();
+            move |bench, cx| {
+                let Some(this) = view.upgrade() else {
+                    return;
+                };
+                let changed = this.read(cx).watch.heard(id, bench.read(cx).workbench());
+                if !(changed || waiting.get()) || this.read(cx).watch.stale() {
+                    return;
+                }
+                this.update(cx, |this, cx| {
+                    let decoded = this.view(cx).is_some_and(|view| this.thumbnails(&view, cx));
+                    if changed || decoded {
+                        cx.notify();
+                    }
+                });
+            }
+        });
         Self {
             acts: Acts::new(bench.clone(), session),
-            _observing: cx.observe(&bench, |this: &mut Self, bench, cx| {
-                let changes = bench.read(cx).workbench().changes();
-                if this.shown.as_ref().is_none_or(|(at, _)| *at != changes) {
-                    cx.notify();
-                }
-            }),
+            _observing: observing,
+            watch,
             bench,
             search,
-            shown: None,
             thumbnails: HashMap::new(),
+            waiting,
         }
     }
 
     fn view(&mut self, cx: &Context<Self>) -> Option<Rc<ArtworkView>> {
-        let workbench = self.bench.read(cx).workbench();
-        let changes = workbench.changes();
-        if let Some((at, view)) = &self.shown
-            && *at == changes
-        {
-            return Some(view.clone());
-        }
-        let view = Rc::new(workbench.shown(self.acts.session())?.artwork_panel());
-        self.shown = Some((changes, view.clone()));
-        Some(view)
+        self.watch.get(&self.bench, cx)
     }
 
-    /// The thumbnail of each row, once decoded. Asking starts a decode
-    /// that the next pump runs, so a pump follows any that are missing.
-    fn thumbnails(&mut self, view: &ArtworkView, cx: &mut Context<Self>) {
+    /// The thumbnail of each row, once decoded, and whether any came or
+    /// went. Asking starts a decode that the next pump runs, so a pump
+    /// follows any that are missing.
+    fn thumbnails(&mut self, view: &ArtworkView, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
         let mut waiting = false;
         let mut seen = Vec::with_capacity(view.rows.len());
         let mut fresh = Vec::new();
         {
             let workbench = self.bench.read(cx).workbench();
             let Some(replica) = workbench.shown(self.acts.session()) else {
-                return;
+                return false;
             };
             for row in &view.rows {
                 seen.push(row.texture.clone());
@@ -113,6 +131,7 @@ impl View {
                 decoded: key,
                 image,
             };
+            changed = true;
             if let Some(old) = self.thumbnails.insert(texture, thumbnail) {
                 old.image.release(cx);
             }
@@ -127,14 +146,17 @@ impl View {
                 .collect();
             for texture in gone {
                 if let Some(old) = self.thumbnails.remove(&texture) {
+                    changed = true;
                     old.image.release(cx);
                 }
             }
         }
+        self.waiting.set(waiting);
         if waiting {
             let bench = self.bench.clone();
             cx.defer(move |cx| bench.update(cx, Bench::pump));
         }
+        changed
     }
 }
 
@@ -142,10 +164,15 @@ impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::renders::note("artwork");
         let t = &TOKENS;
+        // A view that did not show reads its thumbnails here, once; after,
+        // its observer does.
+        let first = self.watch.stale();
         let Some(view) = self.view(cx) else {
             return column();
         };
-        self.thumbnails(&view, cx);
+        if first {
+            self.thumbnails(&view, cx);
+        }
         let acts = self.acts.clone();
         let search = SearchField::new("artwork-search", &self.search, words::ARTWORK_SEARCH_LABEL)
             .on_change({

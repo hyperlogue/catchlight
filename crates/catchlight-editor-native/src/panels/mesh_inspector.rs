@@ -8,7 +8,7 @@ use catchlight_editor_workbench::mesh::{
 use catchlight_editor_workbench::{Replica, Workbench};
 use catchlight_ui::gpui::{
     Context, Div, Entity, FontWeight, IntoElement, ParentElement as _, Render, Rgba,
-    SharedString, Styled as _, Subscription, Window, div, px, relative,
+    SharedString, Styled as _, Window, div, px, relative,
 };
 use catchlight_ui::{
     Button, Disclosure, Field, Icon, Label, NumberField, Select, SelectionHeading, TOKENS,
@@ -23,10 +23,9 @@ use crate::controls::icon;
 pub struct View {
     bench: Entity<Bench>,
     session: SessionId,
-    seen: Option<(u64, Option<MeshInspector>)>,
+    watch: super::Watch<MeshInspector>,
     selection_open: bool,
     generate_open: bool,
-    _observing: Subscription,
 }
 
 impl View {
@@ -37,29 +36,16 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            watch: super::Watch::new(session, read).observe(&bench, cx),
             bench,
             session,
-            seen: None,
             selection_open: true,
             generate_open: false,
         }
     }
 
     fn data(&mut self, cx: &Context<Self>) -> Option<MeshInspector> {
-        let workbench = self.bench.read(cx).workbench();
-        let changes = workbench.changes();
-        if let Some((at, data)) = &self.seen
-            && *at == changes
-        {
-            return data.clone();
-        }
-        let data = workbench
-            .replica(self.session)
-            .and_then(Replica::mesh_view)
-            .map(|view| view.inspector);
-        self.seen = Some((changes, data.clone()));
-        data
+        self.watch.get(&self.bench, cx).map(|data| (*data).clone())
     }
 
     fn act<R>(&self, cx: &mut Context<Self>, action: impl FnOnce(&mut Workbench) -> R) -> R {
@@ -300,4 +286,12 @@ fn small_text(text: &'static str, color: Rgba) -> Div {
     div()
         .line_height(relative(1.7))
         .child(Label::new(text).small(true).color(color))
+}
+
+/// The panel's data from the workbench.
+fn read(workbench: &Workbench, session: SessionId) -> Option<MeshInspector> {
+    workbench
+        .replica(session)
+        .and_then(Replica::mesh_view)
+        .map(|view| view.inspector)
 }

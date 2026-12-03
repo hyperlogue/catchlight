@@ -3,12 +3,16 @@
 //! the dock under it, the right panel and the status bar.
 
 use catchlight_editor_protocol::SessionId;
-use catchlight_editor_workbench::chrome::{CanvasChrome, StatusBar, Toolbar, WindowAction};
+use catchlight_editor_workbench::chrome::{
+    CanvasChrome, Menus, PromptWording, StatusBar, Toolbar, WindowAction,
+};
+use catchlight_editor_workbench::palette::Palette;
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
+use catchlight_editor_workbench::panels::versions::Banner;
 use catchlight_editor_workbench::workspace::{
     DockTab, LeftTab, NO_MODEL_DOCK, NO_MODEL_SIDE, NO_MODEL_STRUCTURE, TabButton, Workspace,
 };
-use catchlight_editor_workbench::{Cursor, Replica, Workbench};
+use catchlight_editor_workbench::{Cursor, Notice, Prompt, Replica, Workbench};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, ExternalPaths, InteractiveElement as _, IntoElement,
@@ -17,7 +21,7 @@ use catchlight_ui::gpui::{
 };
 use catchlight_ui::{
     Button, ButtonVariant, CountBadge, Dock, DocumentTab, DocumentTabs, Edge, Icon, IconButton,
-    Label, MenuBar, ScrollArea, Split, TOKENS, Tab, TabStrip, column, row,
+    Label, ScrollArea, Split, TOKENS, Tab, TabStrip, column, row,
 };
 
 use crate::controls;
@@ -26,18 +30,26 @@ use crate::panels::Slot;
 use crate::panels::official::empty_state;
 use crate::shell::Shell;
 
-/// What one render shows of the workbench, read before anything is built,
-/// so building may change the window's own state.
+/// What the window shows of the workbench, read whenever the bench
+/// notifies: the window draws again only when it changed, and never reads
+/// the bench as it draws, which would draw it again on every notice.
+#[derive(Clone, PartialEq)]
 pub struct Seen {
     toolbar: Toolbar,
-    menu_bar: Option<MenuBar>,
+    menus: Menus,
     pub(crate) canvas: CanvasChrome,
     status: StatusBar,
     pub(crate) session: Option<Shown>,
     jobs: Vec<String>,
+    /// The active tab's banner over the stage.
+    pub(crate) banner: Option<Banner>,
+    pub(crate) prompt: Option<(Prompt, PromptWording)>,
+    pub(crate) notice: Option<Notice>,
+    pub(crate) palette: Option<Palette>,
 }
 
 /// The active tab as the panels around the viewport show it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Shown {
     /// The live session, which edits name; the panels read
     /// [`Workbench::shown`] for it.
@@ -48,7 +60,8 @@ pub struct Shown {
 }
 
 impl Seen {
-    fn of(workbench: &Workbench) -> Self {
+    /// `query` is what the palette's field holds.
+    pub(crate) fn of(workbench: &Workbench, query: &str) -> Self {
         let session = workbench.active_replica().and_then(|replica| {
             Some(Shown {
                 session: replica.session(),
@@ -58,9 +71,21 @@ impl Seen {
                     .map_or(Cursor::Default, Replica::cursor),
             })
         });
+        let banner = workbench
+            .active()
+            .and_then(|session| workbench.versions_view(session, 0))
+            .and_then(|view| view.banner);
+        let prompt = workbench.prompts().next().map(|prompt| {
+            let wording = workbench.prompt_wording(prompt);
+            (prompt.clone(), wording)
+        });
         Self {
             toolbar: workbench.toolbar(),
-            menu_bar: Some(menus::menu_bar(workbench)),
+            menus: workbench.menus(),
+            banner,
+            prompt,
+            notice: workbench.notices().first().cloned(),
+            palette: workbench.palette(query),
             canvas: workbench.canvas_chrome(),
             status: workbench.status_bar(),
             session,
@@ -138,8 +163,9 @@ fn panel_frame() -> Div {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::renders::note("shell");
-        let mut seen = Seen::of(self.bench.read(cx).workbench());
-        let toolbar = self.toolbar(&mut seen, cx);
+        let seen = self.seen(cx);
+        self.panels.begin();
+        let toolbar = self.toolbar(&seen, cx);
         let center = self.center(&seen, window, cx);
         let focus = seen
             .session
@@ -193,14 +219,14 @@ impl Render for Shell {
             .child(div().flex_1().min_h_0().child(body))
             .child(status)
             .child(self.import.clone())
-            .children(self.prompt_dialog(cx))
-            .children(self.palette(cx))
-            .children(self.toast(cx))
+            .children(self.prompt_dialog(&seen, cx))
+            .children(self.palette(&seen, cx))
+            .children(self.toast(&seen, cx))
     }
 }
 
 impl Shell {
-    fn toolbar(&self, seen: &mut Seen, cx: &mut Context<Self>) -> AnyElement {
+    fn toolbar(&self, seen: &Seen, cx: &mut Context<Self>) -> AnyElement {
         let toolbar = &seen.toolbar;
         let tabs = toolbar
             .tabs
@@ -261,7 +287,7 @@ impl Shell {
                     .font_weight(catchlight_ui::gpui::FontWeight::SEMIBOLD)
                     .child("catchlight"),
             )
-            .children(seen.menu_bar.take())
+            .child(menus::menu_bar(&seen.menus))
             .child(div().flex_shrink_1().min_w_0().child(tabs))
             .child(
                 row()

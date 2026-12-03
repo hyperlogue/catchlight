@@ -2,10 +2,11 @@
 //! with the playing clip's place moving as frames are drawn.
 
 use catchlight_editor_protocol::SessionId;
+use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::animations::{AnimationsView, ClipRow, Playhead};
 use catchlight_ui::gpui::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
     Window, div, px,
 };
 use catchlight_ui::{Icon, IconButton, Label, TOKENS, alpha, column, row, tooltip};
@@ -16,12 +17,9 @@ use crate::bench::Bench;
 pub struct View {
     bench: Entity<Bench>,
     session: SessionId,
-    /// The panel's data as of [`Workbench::changes`] and the clip then
-    /// playing, which a clip that ends changes without an edit.
-    ///
-    /// [`Workbench::changes`]: catchlight_editor_workbench::Workbench::changes
-    seen: Option<((u64, Option<String>), AnimationsView)>,
-    _observing: Subscription,
+    /// The clips, and where the playing one is, which moves as each of its
+    /// frames is drawn.
+    watch: super::Watch<(AnimationsView, Option<Playhead>)>,
 }
 
 impl View {
@@ -32,28 +30,14 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            // The bench also notifies as each frame of a playing clip is
-            // drawn, which moves the playhead.
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            watch: super::Watch::new(session, read).observe(&bench, cx),
             bench,
             session,
-            seen: None,
         }
     }
 
     fn data(&mut self, cx: &Context<Self>) -> Option<(AnimationsView, Option<Playhead>)> {
-        let workbench = self.bench.read(cx).workbench();
-        let replica = workbench.replica(self.session)?;
-        let playhead = replica.playhead();
-        let key = (workbench.changes(), playhead.as_ref().map(|p| p.name.clone()));
-        if let Some((at, data)) = &self.seen
-            && *at == key
-        {
-            return Some((data.clone(), playhead));
-        }
-        let data = replica.animations();
-        self.seen = Some((key, data.clone()));
-        Some((data, playhead))
+        self.watch.get(&self.bench, cx).map(|data| (*data).clone())
     }
 
     fn clip(&self, clip: &ClipRow, playhead: Option<&Playhead>, cx: &mut Context<Self>) -> AnyElement {
@@ -155,4 +139,10 @@ impl Render for View {
             .child(column().gap(px(1.0)).px(px(8.0)).children(clips))
             .into_any_element()
     }
+}
+
+/// The panel's data from the workbench.
+fn read(workbench: &Workbench, session: SessionId) -> Option<(AnimationsView, Option<Playhead>)> {
+    let replica = workbench.replica(session)?;
+    Some((replica.animations(), replica.playhead()))
 }

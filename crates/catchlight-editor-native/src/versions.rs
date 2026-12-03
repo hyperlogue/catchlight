@@ -8,7 +8,7 @@ use catchlight_editor_workbench::panels::versions::{Banner, VersionRow, Versions
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    SharedString, Styled as _, Window, div, px,
 };
 use catchlight_ui::{
     Button, ButtonVariant, Icon, Label, ListRow, Popover, TOKENS, Tag, TextField, TextFieldState,
@@ -17,6 +17,7 @@ use catchlight_ui::{
 
 use crate::bench::Bench;
 use crate::panels::official::id;
+use crate::watch::Watch;
 
 /// Milliseconds since the Unix epoch, as [`Workbench::versions_view`]
 /// takes the time.
@@ -37,13 +38,16 @@ pub struct Menu {
     /// The save field shows in place of its button.
     saving: bool,
     label: TextFieldState,
-    _observing: Subscription,
+    watch: Watch<(SessionId, VersionsView)>,
 }
 
 impl Menu {
     pub fn new(bench: Entity<Bench>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            watch: Watch::always(|workbench| {
+                let session = workbench.active()?;
+                Some((session, workbench.versions_view(session, now_ms())?))
+            }),
             bench,
             open: false,
             saving: false,
@@ -73,10 +77,8 @@ impl Menu {
         cx.notify();
     }
 
-    fn data(&self, cx: &Context<Self>) -> Option<(SessionId, VersionsView)> {
-        let workbench = self.bench.read(cx).workbench();
-        let session = workbench.active()?;
-        Some((session, workbench.versions_view(session, now_ms())?))
+    fn data(&mut self, cx: &Context<Self>) -> Option<(SessionId, VersionsView)> {
+        self.watch.get(&self.bench, cx).map(|data| (*data).clone())
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {

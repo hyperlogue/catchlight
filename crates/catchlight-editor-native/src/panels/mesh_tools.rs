@@ -2,11 +2,11 @@
 //! canvas shows, the artwork's opacity, and deleting the selected vertices.
 
 use catchlight_editor_protocol::SessionId;
-use catchlight_editor_workbench::Replica;
+use catchlight_editor_workbench::{Replica, Workbench};
 use catchlight_editor_workbench::mesh::{MeshCanvasView, MeshTools, ToolButton};
 use catchlight_ui::gpui::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    Window, div, px,
 };
 use catchlight_ui::{Button, Icon, IconButton, Keys, Label, Slider, TOKENS, row, tooltip};
 
@@ -16,8 +16,7 @@ use crate::controls::icon;
 pub struct View {
     bench: Entity<Bench>,
     session: SessionId,
-    seen: Option<(u64, Option<(MeshTools, MeshCanvasView)>)>,
-    _observing: Subscription,
+    watch: super::Watch<(MeshTools, MeshCanvasView)>,
 }
 
 impl View {
@@ -28,27 +27,14 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            watch: super::Watch::new(session, read).observe(&bench, cx),
             bench,
             session,
-            seen: None,
         }
     }
 
     fn data(&mut self, cx: &Context<Self>) -> Option<(MeshTools, MeshCanvasView)> {
-        let workbench = self.bench.read(cx).workbench();
-        let changes = workbench.changes();
-        if let Some((at, data)) = &self.seen
-            && *at == changes
-        {
-            return data.clone();
-        }
-        let data = workbench
-            .replica(self.session)
-            .and_then(Replica::mesh_view)
-            .map(|view| (view.tools, view.canvas));
-        self.seen = Some((changes, data.clone()));
-        data
+        self.watch.get(&self.bench, cx).map(|data| (*data).clone())
     }
 
     fn on_replica(&self, cx: &mut Context<Self>, action: impl FnOnce(&mut Replica)) {
@@ -165,4 +151,12 @@ impl Render for View {
                 })),
             )
     }
+}
+
+/// The panel's data from the workbench.
+fn read(workbench: &Workbench, session: SessionId) -> Option<(MeshTools, MeshCanvasView)> {
+    workbench
+        .replica(session)
+        .and_then(Replica::mesh_view)
+        .map(|view| (view.tools, view.canvas))
 }

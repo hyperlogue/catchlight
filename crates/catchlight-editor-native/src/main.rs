@@ -30,6 +30,7 @@ mod timings;
 mod versions;
 mod view;
 mod wake;
+mod watch;
 
 use std::path::PathBuf;
 

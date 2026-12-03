@@ -10,7 +10,7 @@ use catchlight_editor_workbench::record::{
 use catchlight_editor_workbench::{Mode, Replica, Workbench};
 use catchlight_ui::gpui::{
     Context, Div, Entity, FontWeight, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px, relative,
+    Styled as _, Window, div, px, relative,
 };
 use catchlight_ui::{
     Button, Disclosure, Field, Icon, Label, Notice, NumberField, Select, SelectionHeading, TOKENS, column,
@@ -25,11 +25,10 @@ pub struct View {
     bench: Entity<Bench>,
     session: SessionId,
     /// The inspector, and whether a recording is on.
-    seen: Option<(u64, Option<(InspectorView, bool)>)>,
+    watch: super::Watch<(InspectorView, bool)>,
     actions_open: bool,
     transform_open: bool,
     appearance_open: bool,
-    _observing: Subscription,
 }
 
 impl View {
@@ -40,10 +39,9 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            watch: super::Watch::new(session, read).observe(&bench, cx),
             bench,
             session,
-            seen: None,
             actions_open: false,
             transform_open: true,
             appearance_open: false,
@@ -51,19 +49,7 @@ impl View {
     }
 
     fn data(&mut self, cx: &Context<Self>) -> Option<(InspectorView, bool)> {
-        let workbench = self.bench.read(cx).workbench();
-        let changes = workbench.changes();
-        if let Some((at, data)) = &self.seen
-            && *at == changes
-        {
-            return data.clone();
-        }
-        let data = workbench
-            .replica(self.session)
-            .and_then(Replica::record_dock)
-            .map(|dock| (dock.inspector, dock.bar.button.recording));
-        self.seen = Some((changes, data.clone()));
-        data
+        self.watch.get(&self.bench, cx).map(|data| (*data).clone())
     }
 
     fn act<R>(&self, cx: &mut Context<Self>, action: impl FnOnce(&mut Workbench) -> R) -> R {
@@ -381,4 +367,12 @@ fn labelled(label: &'static str, control: impl IntoElement) -> Div {
 /// The label above the control, as the web inspector's mode fields.
 fn labelled_field(label: &'static str, control: impl IntoElement) -> Field {
     Field::new(label, control).stacked(true)
+}
+
+/// The panel's data from the workbench.
+fn read(workbench: &Workbench, session: SessionId) -> Option<(InspectorView, bool)> {
+    workbench
+        .replica(session)
+        .and_then(Replica::record_dock)
+        .map(|dock| (dock.inspector, dock.bar.button.recording))
 }

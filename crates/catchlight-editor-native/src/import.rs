@@ -13,7 +13,7 @@ use catchlight_editor_workbench::panels::review::picture;
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Window, div, px,
 };
 use catchlight_ui::{
     Button, ButtonVariant, Checkbox, Image, ImageData, Label, Modal, Select, TOKENS, TextField,
@@ -23,6 +23,7 @@ use catchlight_ui::{
 use crate::bench::Bench;
 use crate::files::{self, Want};
 use crate::panels::official::id;
+use crate::watch::Watch;
 
 pub struct Dialog {
     bench: Entity<Bench>,
@@ -35,13 +36,13 @@ pub struct Dialog {
     model_shown: Option<String>,
     /// Each expression's picture, by the bytes it was decoded from.
     pictures: Vec<(ExpressionArtKind, Arc<[u8]>, Option<ImageData>)>,
-    _observing: Subscription,
+    watch: Watch<ImportView>,
 }
 
 impl Dialog {
     pub fn new(bench: Entity<Bench>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            watch: Watch::always(Workbench::import_view).observe(&bench, cx),
             bench,
             key: None,
             model: TextFieldState::new("", window, cx),
@@ -443,7 +444,7 @@ impl Dialog {
 impl Render for Dialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::renders::note("import");
-        let Some(view) = self.bench.read(cx).workbench().import_view() else {
+        let Some(view) = self.watch.get(&self.bench, cx) else {
             self.pictures.clear();
             return div().into_any_element();
         };

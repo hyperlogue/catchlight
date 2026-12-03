@@ -7,7 +7,7 @@ use catchlight_editor_workbench::mesh::MeshBar;
 use catchlight_editor_workbench::record::EditingBar;
 use catchlight_ui::gpui::{
     Context, Div, Entity, FontWeight, IntoElement, ParentElement as _, Render, Rgba, SharedString,
-    Styled as _, Subscription,
+    Styled as _,
     Window, div, px, relative,
 };
 use catchlight_ui::{Button, ButtonVariant, Icon, Label, RecordButton, TOKENS, alpha, row};
@@ -24,8 +24,7 @@ enum Bar {
 pub struct View {
     bench: Entity<Bench>,
     session: SessionId,
-    seen: Option<(u64, Option<Bar>)>,
-    _observing: Subscription,
+    watch: super::Watch<Bar>,
 }
 
 impl View {
@@ -36,29 +35,14 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            watch: super::Watch::new(session, read).observe(&bench, cx),
             bench,
             session,
-            seen: None,
         }
     }
 
     fn data(&mut self, cx: &Context<Self>) -> Option<Bar> {
-        let workbench = self.bench.read(cx).workbench();
-        let changes = workbench.changes();
-        if let Some((at, data)) = &self.seen
-            && *at == changes
-        {
-            return data.clone();
-        }
-        let data = workbench.replica(self.session).and_then(|replica| {
-            if let Some(dock) = replica.record_dock() {
-                return Some(Bar::Record(dock.bar));
-            }
-            replica.mesh_view().map(|view| Bar::Mesh(view.bar))
-        });
-        self.seen = Some((changes, data.clone()));
-        data
+        self.watch.get(&self.bench, cx).map(|data| (*data).clone())
     }
 
     fn act<R>(&self, cx: &mut Context<Self>, action: impl FnOnce(&mut Workbench) -> R) -> R {
@@ -198,4 +182,13 @@ fn title(
 
 fn state(text: &'static str) -> Div {
     div().child(Label::new(text).small(true).color(TOKENS.text_dim)).flex_none().whitespace_nowrap()
+}
+
+/// The panel's data from the workbench.
+fn read(workbench: &Workbench, session: SessionId) -> Option<Bar> {
+    let replica = workbench.replica(session)?;
+    if let Some(dock) = replica.record_dock() {
+        return Some(Bar::Record(dock.bar));
+    }
+    replica.mesh_view().map(|view| Bar::Mesh(view.bar))
 }

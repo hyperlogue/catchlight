@@ -1,7 +1,7 @@
 //! The window's menus and key bindings, as the workbench gives them.
 
-use catchlight_editor_workbench::chrome::{Control, SHORTCUTS, Shortcut, WindowAction};
-use catchlight_editor_workbench::{Mode, Workbench};
+use catchlight_editor_workbench::Mode;
+use catchlight_editor_workbench::chrome::{Control, Menus, SHORTCUTS, Shortcut, WindowAction};
 use catchlight_ui::gpui::{Action, App, Context, InteractiveElement, KeyBinding, SharedString};
 
 use crate::controls;
@@ -176,8 +176,7 @@ fn menu(name: &'static str, groups: &[Vec<Control>]) -> Menu {
 }
 
 /// The menu bar as the workbench gives it.
-pub fn menu_bar(workbench: &Workbench) -> MenuBar {
-    let menus = workbench.menus();
+pub fn menu_bar(menus: &Menus) -> MenuBar {
     MenuBar::new("menus", "Catchlight Editor")
         .menu(menu("File", &menus.file))
         .menu(menu("Edit", &menus.edit))

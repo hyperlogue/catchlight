@@ -16,7 +16,7 @@ use catchlight_editor_workbench::panels::bindings::{
 use catchlight_ui::gpui::{
     AnyElement, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    Window, div, px,
 };
 use catchlight_ui::{
     ScrollArea, ScrollAxis,    alpha,
@@ -42,7 +42,8 @@ pub struct View {
     acts: Acts,
     cells: HashMap<String, Cell>,
     deform_open: bool,
-    _observing: Subscription,
+    /// Strips follow the pose, which moves with the puppet.
+    watch: super::Watch<BindingsView>,
 }
 
 impl View {
@@ -53,9 +54,11 @@ impl View {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
+            watch: super::Watch::new(session, |workbench, session| {
+                workbench.shown(session).map(Replica::bindings_panel)
+            })
+            .observe(&bench, cx),
             acts: Acts::new(bench.clone(), session),
-            // Strips follow the pose, which moves with the puppet.
-            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
             bench,
             cells: HashMap::new(),
             deform_open: false,
@@ -603,18 +606,12 @@ impl View {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::renders::note("bindings");
-        let Some(view) = self
-            .bench
-            .read(cx)
-            .workbench()
-            .shown(self.acts.session())
-            .map(Replica::bindings_panel)
-        else {
+        let Some(view) = self.watch.get(&self.bench, cx) else {
             return column();
         };
-        match view {
-            BindingsView::Empty(empty) => column().w_full().child(empty_state(&empty)),
-            BindingsView::Panel(panel) => column().w_full().child(self.panel(&panel, window, cx)),
+        match &*view {
+            BindingsView::Empty(empty) => column().w_full().child(empty_state(empty)),
+            BindingsView::Panel(panel) => column().w_full().child(self.panel(panel, window, cx)),
         }
     }
 }

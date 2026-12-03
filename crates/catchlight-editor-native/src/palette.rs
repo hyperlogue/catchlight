@@ -9,6 +9,7 @@ use catchlight_ui::{CommandPalette, PaletteCommand};
 use crate::controls;
 use crate::menus;
 use crate::shell::Shell;
+use crate::view::Seen;
 
 fn command(entry: &PaletteEntry) -> PaletteCommand {
     let mut command = PaletteCommand::new(entry.id.clone(), entry.label.clone())
@@ -25,19 +26,15 @@ fn command(entry: &PaletteEntry) -> PaletteCommand {
 
 impl Shell {
     /// The palette, while the workbench has it open.
-    pub(crate) fn palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let palette = self
-            .bench
-            .read(cx)
-            .workbench()
-            .palette(&self.palette_query)?;
+    pub(crate) fn palette(&self, seen: &Seen, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let palette = seen.palette.clone()?;
         let mut view = CommandPalette::new("palette")
             .title(palette.title)
             .placeholder(palette.placeholder)
             .commands(palette.results.iter().map(command))
             .on_query(cx.listener(|this, query: &SharedString, _, cx| {
                 this.palette_query = query.clone();
-                cx.notify();
+                this.bench_changed(cx);
             }))
             .on_choose(cx.listener(|this, chosen: &SharedString, window, cx| {
                 let run = this
