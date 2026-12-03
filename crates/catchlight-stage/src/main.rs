@@ -470,6 +470,14 @@ impl Render for StageWindow {
 }
 
 fn main() {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::builder()
+                .with_default_directive(tracing::Level::WARN.into())
+                .from_env_lossy(),
+        )
+        .init();
     let model = std::env::args_os().nth(1).map(PathBuf::from);
     catchlight_ui::run(move |cx| {
         let opened = catchlight_ui::open_window("Catchlight Stage", cx, |window, cx| {

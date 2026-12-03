@@ -2232,6 +2232,8 @@ dependencies = [
  "pollster 1.0.3",
  "serde_json",
  "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
  "wgpu",
 ]
 

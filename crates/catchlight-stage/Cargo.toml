@@ -22,6 +22,9 @@ catchlight-wgpu.workspace = true
 glam.workspace = true
 pollster.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+# `tracing-log` carries gpui's `log` records into the same log.
+tracing-subscriber = { workspace = true, features = ["tracing-log"] }
 wgpu.workspace = true
 # Decodes the JPEG frames some cameras send.
 image.workspace = true
