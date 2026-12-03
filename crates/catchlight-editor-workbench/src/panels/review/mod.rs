@@ -357,8 +357,9 @@ impl Workbench {
         }
     }
 
-    /// Aims the composer at `target`, opening it, or closes it with `None`.
-    /// The images it holds stay when only the target changes.
+    /// Aims the composer at `target`, opening it and showing the review
+    /// tab, or closes it with `None`. The images it holds stay when only
+    /// the target changes.
     pub fn compose(
         &mut self,
         session: SessionId,
@@ -370,8 +371,12 @@ impl Workbench {
                 Some((aim, _)) => *aim = target,
                 None => state.composing = Some((target, Draft::default())),
             },
-            None => state.close(DraftAt::Composer),
+            None => {
+                state.close(DraftAt::Composer);
+                return Ok(());
+            }
         }
+        self.show_review_tab(session);
         Ok(())
     }
 
@@ -393,7 +398,8 @@ impl Workbench {
         Ok(())
     }
 
-    /// Marks a thread as the one being read, showing the tab it is on.
+    /// Marks a thread as the one being read, showing the review tab and
+    /// the thread's tab within it.
     pub fn focus_thread(
         &mut self,
         session: SessionId,
@@ -411,7 +417,18 @@ impl Workbench {
         if let Some(status) = status {
             state.tab = status;
         }
+        if thread.is_some() {
+            self.show_review_tab(session);
+        }
         Ok(())
+    }
+
+    /// Aiming the composer or focusing a thread asks for the review tab
+    /// (`onAttention` in `review.tsx`).
+    fn show_review_tab(&mut self, session: SessionId) {
+        if let Some(replica) = self.replica_mut(session) {
+            replica.show_review();
+        }
     }
 
     /// Hands each image to the host for the comment about to be written.

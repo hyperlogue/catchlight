@@ -23,6 +23,7 @@ use catchlight_editor_workbench::panels::review::markup::{MarkupFrame, MarkupToo
 use catchlight_editor_workbench::panels::review::{
     AgentPhase, DraftAt, ImageState, ReviewPanel, Reviewer, SENDING, picture,
 };
+use catchlight_editor_workbench::workspace::{SidePanel, SideTab};
 use catchlight_editor_workbench::{Clock as _, NoticeLevel, PointerEvent, Workbench};
 
 use common::{Bench, add_group, add_param, body, gated, granted, root};
@@ -678,4 +679,28 @@ fn a_thread_on_a_param_is_followed_to_it() {
     let thread = wb.submit_comment(session, "range?").unwrap();
     wb.locate_thread(session, thread).unwrap();
     assert_eq!(wb.replica(session).unwrap().selected_param(), Some(&param));
+}
+
+#[test]
+fn commenting_or_reading_a_thread_shows_the_review_tab() {
+    let (mut bench, session, head) = review();
+    let wb = &mut bench.workbench;
+    let side = |wb: &Workbench| wb.replica(session).unwrap().workspace().side;
+    wb.replica_mut(session).unwrap().toggle_focus();
+
+    wb.compose(session, Some(ReviewTarget::Node { node: head }))
+        .unwrap();
+    assert_eq!(side(wb), SidePanel::Review);
+    let workspace = wb.replica(session).unwrap().workspace();
+    assert!(!workspace.focus, "the panel shows");
+    let thread = wb.submit_comment(session, "Too wide").unwrap();
+
+    wb.replica_mut(session)
+        .unwrap()
+        .choose_side_tab(SideTab::Properties);
+    wb.compose(session, None).unwrap();
+    wb.focus_thread(session, None).unwrap();
+    assert_eq!(side(wb), SidePanel::Properties, "closing asks for nothing");
+    wb.focus_thread(session, Some(thread)).unwrap();
+    assert_eq!(side(wb), SidePanel::Review);
 }
