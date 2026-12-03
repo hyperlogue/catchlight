@@ -583,9 +583,10 @@ fn main() {
             KeyBinding::new(secondary("cmd-t", "ctrl-t"), ToggleViewport, None),
             KeyBinding::new(secondary("cmd-p", "ctrl-p"), TogglePresenting, None),
         ]);
-        let window = catchlight_ui::open_window("Catchlight viewport example", cx, |window, cx| {
-            Example::new(&opened, window, cx)
-        });
+        let window =
+            catchlight_ui::open_window("Catchlight viewport example", None, cx, |window, cx| {
+                Example::new(&opened, window, cx)
+            });
         if let Err(error) = window {
             eprintln!("viewport: {error}");
             cx.quit();

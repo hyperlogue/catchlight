@@ -229,7 +229,7 @@ impl Started {
             })
             .detach();
             let bench = Bench::over(unshown, cx);
-            let opened = catchlight_ui::open_window("Catchlight Editor", cx, |window, cx| {
+            let opened = catchlight_ui::open_window("Catchlight Editor", None, cx, |window, cx| {
                 Shell::new(bench, files, window, cx)
             });
             let outcome = check::Outcome::default();

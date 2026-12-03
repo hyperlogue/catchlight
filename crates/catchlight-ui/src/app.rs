@@ -1,7 +1,8 @@
 //! Starting an app and opening its windows.
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, KeyBinding, Render, Result, Window, WindowOptions,
+    App, AppContext as _, Context, Entity, KeyBinding, Pixels, Render, Result, Size, Window,
+    WindowOptions,
 };
 
 use crate::menus::Quit;
@@ -51,14 +52,21 @@ pub fn run_with_signal_hook(
         });
 }
 
-/// Opens a window titled `title` showing the view `build` makes.
+/// Opens a window titled `title` showing the view `build` makes. The
+/// person cannot make it smaller than `min_size`, where the platform's
+/// window manager enforces it.
 pub fn open_window<V: Render>(
     title: &str,
+    min_size: Option<Size<Pixels>>,
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
 ) -> Result<Entity<V>> {
     let title = title.to_owned();
-    let (_, view) = gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+    let options = WindowOptions {
+        window_min_size: min_size,
+        ..WindowOptions::default()
+    };
+    let (_, view) = gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title(&title);
         cx.new(|cx| build(window, cx))
     })?;
