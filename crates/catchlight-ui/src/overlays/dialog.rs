@@ -105,8 +105,8 @@ pub struct Held {
 
 impl Held {
     /// Takes the focus for `target`, or for its own handle without one,
-    /// once this frame is drawn, and gives it back to what had it when
-    /// this state is released.
+    /// in the frame the overlay first draws, and gives it back to what had
+    /// it when this state is released.
     pub fn taking(
         target: Option<FocusHandle>,
     ) -> impl FnOnce(&mut Window, &mut Context<Self>) -> Self {
@@ -127,8 +127,11 @@ impl Held {
             }
         })
         .detach();
-        let taken = target.unwrap_or_else(|| focus.clone());
-        window.defer(cx, move |window, cx| window.focus(&taken, cx));
+        // Made as the overlay first renders, so focusing now has the field
+        // drawn focused in this very frame and keys typed straight after
+        // the opening click land in it. Deferred, the focus would arrive a
+        // frame late and keys in between would go to what had it before.
+        window.focus(&target.unwrap_or_else(|| focus.clone()), cx);
         let own = focus.clone();
         let fallback = cx.on_focus_out(&focus, window, move |_, _, window, cx| {
             let lost = window
