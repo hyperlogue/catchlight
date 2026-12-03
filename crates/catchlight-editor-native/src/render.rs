@@ -233,6 +233,7 @@ fn run(
     let mut missed = false;
     let mut drawn_generation = None;
     let mut timings = Timings::new();
+    let mut slept = Duration::ZERO;
     loop {
         let (scene, generation, pokes, wanted) = {
             let mut shown = shared.shown.lock().unwrap_or_else(PoisonError::into_inner);
@@ -279,27 +280,36 @@ fn run(
                         .unwrap_or_else(PoisonError::into_inner),
                 );
             }
+            slept += now.elapsed();
             continue;
         }
 
         let mut moving = false;
         let mut scale = 1.0;
         if let Some(scene) = &scene {
+            let locking = Instant::now();
+            // Taken at once when the scene asked for a frame or moves.
+            let (mut held, wanted) = match scene.wait_for_frame(Duration::ZERO) {
+                Some(held) => {
+                    let asked = !held.moving();
+                    (held, asked)
+                }
+                None => (scene.lock(), false),
+            };
             let locked = Instant::now();
-            let mut held = scene
-                .wait_for_frame(Duration::ZERO)
-                .unwrap_or_else(|| scene.lock());
+            let waited = locked - locking;
             let prepared = renderer.prepare(&mut held, started.elapsed());
             moving = held.moving();
             scale = held.scale_factor();
             drop(held);
-            timings.locked(locked.elapsed());
+            timings.locked(waited, locked.elapsed(), wanted);
             if let Err(error) = prepared {
                 tracing::warn!("preparing a frame: {error}");
             }
         }
         drawn_generation = Some(generation);
 
+        timings.slept(std::mem::take(&mut slept));
         let drawing = Instant::now();
         let frame = surface.acquire(&context.device);
         missed = frame.is_none();

@@ -1,5 +1,6 @@
-//! How long the render thread holds a scene's lock, and how long drawing
-//! and presenting take without it, logged every few seconds at debug level.
+//! Where the render thread's time goes, logged every few seconds at debug
+//! level: sleeping until a frame is asked for, waiting for a scene's lock,
+//! holding it to prepare a frame, and drawing and presenting without it.
 
 use std::time::{Duration, Instant};
 
@@ -9,8 +10,13 @@ const EVERY: Duration = Duration::from_secs(3);
 pub struct Timings {
     on: bool,
     since: Option<Instant>,
+    slept: Vec<Duration>,
+    waited: Vec<Duration>,
     locked: Vec<Duration>,
     drawn: Vec<Duration>,
+    /// Frames the scene asked for; the others kept a moving puppet moving
+    /// or followed the viewport.
+    asked: usize,
 }
 
 impl Timings {
@@ -22,10 +28,20 @@ impl Timings {
         }
     }
 
-    /// The scene was locked for `held` to prepare a frame.
-    pub fn locked(&mut self, held: Duration) {
+    /// The thread slept `slept` before this frame, with nothing to draw.
+    pub fn slept(&mut self, slept: Duration) {
         if self.on {
+            self.slept.push(slept);
+        }
+    }
+
+    /// The scene's lock took `waited` to take, and was held for `held` to
+    /// prepare a frame, which the scene asked for or not.
+    pub fn locked(&mut self, waited: Duration, held: Duration, asked: bool) {
+        if self.on {
+            self.waited.push(waited);
             self.locked.push(held);
+            self.asked += usize::from(asked);
         }
     }
 
@@ -41,14 +57,21 @@ impl Timings {
             return;
         }
         tracing::debug!(
-            "{} frames in {:.1} s; scene locked {}; drawn and presented unlocked {}",
+            "{} frames in {:.1} s, {} asked for by the scene; slept before each {}; \
+             lock waited for {}; scene locked {}; drawn and presented unlocked {}",
             self.drawn.len(),
             (now - since).as_secs_f64(),
+            self.asked,
+            summary(&mut self.slept),
+            summary(&mut self.waited),
             summary(&mut self.locked),
             summary(&mut self.drawn),
         );
+        self.slept.clear();
+        self.waited.clear();
         self.locked.clear();
         self.drawn.clear();
+        self.asked = 0;
         self.since = Some(now);
     }
 }
