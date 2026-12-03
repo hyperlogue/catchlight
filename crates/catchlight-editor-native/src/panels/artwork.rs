@@ -1,0 +1,223 @@
+//! The artwork tab: the model's textures with their thumbnails, and the
+//! parts that draw them (`AssetsPanel` in `properties-panel.tsx`).
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use catchlight_editor_protocol::{SessionId, TexId};
+use catchlight_editor_workbench::panels::structure::ArtworkView;
+use catchlight_ui::gpui::{
+    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
+};
+use catchlight_ui::{
+    Icon, Image, ImageData, SearchField, TOKENS, TextFieldState, column, tooltip,
+};
+
+use super::compose::{Acts, clipped};
+use super::official::empty_state;
+use crate::bench::Bench;
+
+/// A decoded thumbnail, kept while the workbench hands out the same one.
+struct Thumbnail {
+    decoded: usize,
+    image: ImageData,
+}
+
+pub struct View {
+    bench: Entity<Bench>,
+    acts: Acts,
+    search: TextFieldState,
+    /// The view data and the workbench changes it was read at.
+    shown: Option<(u64, Rc<ArtworkView>)>,
+    thumbnails: HashMap<TexId, Thumbnail>,
+    _observing: Subscription,
+}
+
+impl View {
+    pub fn new(
+        bench: Entity<Bench>,
+        session: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = TextFieldState::new("Find artwork…", window, cx);
+        if let Some(replica) = bench.read(cx).workbench().shown(session) {
+            search.set_value(replica.artwork_panel().search, window, cx);
+        }
+        Self {
+            acts: Acts::new(bench.clone(), session),
+            _observing: cx.observe(&bench, |this: &mut Self, bench, cx| {
+                let changes = bench.read(cx).workbench().changes();
+                if this.shown.as_ref().is_none_or(|(at, _)| *at != changes) {
+                    cx.notify();
+                }
+            }),
+            bench,
+            search,
+            shown: None,
+            thumbnails: HashMap::new(),
+        }
+    }
+
+    fn view(&mut self, cx: &Context<Self>) -> Option<Rc<ArtworkView>> {
+        let workbench = self.bench.read(cx).workbench();
+        let changes = workbench.changes();
+        if let Some((at, view)) = &self.shown
+            && *at == changes
+        {
+            return Some(view.clone());
+        }
+        let view = Rc::new(workbench.shown(self.acts.session())?.artwork_panel());
+        self.shown = Some((changes, view.clone()));
+        Some(view)
+    }
+
+    /// The thumbnail of each row, once decoded. Asking starts a decode
+    /// that the next pump runs, so a pump follows any that are missing.
+    fn thumbnails(&mut self, view: &ArtworkView, cx: &mut Context<Self>) {
+        let mut waiting = false;
+        let mut seen = Vec::with_capacity(view.rows.len());
+        let mut fresh = Vec::new();
+        {
+            let workbench = self.bench.read(cx).workbench();
+            let Some(replica) = workbench.shown(self.acts.session()) else {
+                return;
+            };
+            for row in &view.rows {
+                seen.push(row.texture.clone());
+                let Some(decoded) = replica.texture_thumbnail(&row.texture) else {
+                    waiting = true;
+                    continue;
+                };
+                let key = std::sync::Arc::as_ptr(&decoded) as usize;
+                if !self
+                    .thumbnails
+                    .get(&row.texture)
+                    .is_some_and(|thumbnail| thumbnail.decoded == key)
+                {
+                    fresh.push((row.texture.clone(), key, decoded));
+                }
+            }
+        }
+        for (texture, key, decoded) in fresh {
+            let Some(image) =
+                ImageData::from_rgba(decoded.width, decoded.height, decoded.rgba.clone())
+            else {
+                continue;
+            };
+            let thumbnail = Thumbnail {
+                decoded: key,
+                image,
+            };
+            if let Some(old) = self.thumbnails.insert(texture, thumbnail) {
+                old.image.release(cx);
+            }
+        }
+        // Rows a search hides keep theirs; textures the model lost go.
+        if view.search.trim().is_empty() {
+            let gone: Vec<TexId> = self
+                .thumbnails
+                .keys()
+                .filter(|texture| !seen.contains(texture))
+                .cloned()
+                .collect();
+            for texture in gone {
+                if let Some(old) = self.thumbnails.remove(&texture) {
+                    old.image.release(cx);
+                }
+            }
+        }
+        if waiting {
+            let bench = self.bench.clone();
+            cx.defer(move |cx| bench.update(cx, Bench::pump));
+        }
+    }
+}
+
+impl Render for View {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &TOKENS;
+        let Some(view) = self.view(cx) else {
+            return column();
+        };
+        self.thumbnails(&view, cx);
+        let acts = self.acts.clone();
+        let search = SearchField::new("artwork-search", &self.search, "Search textures")
+            .on_change({
+                let acts = acts.clone();
+                move |text: &SharedString, _, cx| {
+                    let text = text.to_string();
+                    acts.shown(cx, |replica| replica.set_artwork_search(text));
+                }
+            });
+        let mut panel = column()
+            .w_full()
+            .child(div().m(px(14.0)).child(search));
+        if let Some(empty) = &view.empty {
+            return panel.child(empty_state(empty));
+        }
+        let rows = view.rows.iter().enumerate().map(|(index, row)| {
+            let thumbnail: AnyElement = match self.thumbnails.get(&row.texture) {
+                Some(thumbnail) => Image::thumbnail(&thumbnail.image).into_any_element(),
+                None => div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(46.0))
+                    .rounded(px(7.0))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.surface)
+                    .child(Icon::Part.sized(px(18.0)).text_color(t.text_dim))
+                    .into_any_element(),
+            };
+            let mut item = div()
+                .id(("artwork", index))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .w_full()
+                .p(px(8.0))
+                .rounded(t.radius)
+                .tooltip(tooltip(row.tooltip.clone()))
+                .child(thumbnail)
+                .child(
+                    column()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            clipped(row.name.clone())
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight(450.0))
+                                .text_color(t.text),
+                        )
+                        .child(
+                            div()
+                                .mt(px(3.0))
+                                .text_size(t.font_size_small)
+                                .text_color(t.text_dim)
+                                .child(row.size.clone()),
+                        ),
+                );
+            item = if row.pressed {
+                item.bg(t.accent_soft)
+            } else {
+                item.hover(|style| style.bg(TOKENS.row_hover))
+            };
+            if !view.inert {
+                let (acts, texture) = (acts.clone(), row.texture.clone());
+                item = item.cursor_pointer().on_click(move |_, _, cx| {
+                    acts.bench(cx, |workbench, session| {
+                        workbench.select_artwork_owner(session, &texture).ok();
+                    });
+                });
+            }
+            item
+        });
+        panel = panel.child(column().px(px(12.0)).pb(px(12.0)).children(rows));
+        panel
+    }
+}

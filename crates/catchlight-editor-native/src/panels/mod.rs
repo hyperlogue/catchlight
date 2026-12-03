@@ -141,6 +141,7 @@ mod compose;
 
 hosted! {
     Structure => structure,
+    Artwork => artwork,
     Controls => controls,
     Expressions => expressions,
     Animations => animations,

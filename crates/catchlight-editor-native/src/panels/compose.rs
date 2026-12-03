@@ -7,8 +7,8 @@ use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::panels::review::ReviewBadge;
 use catchlight_editor_workbench::{Replica, Workbench};
 use catchlight_ui::gpui::{
-    AnyElement, App, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, App, Div, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use catchlight_ui::{CountBadge, Icon, TOKENS, tooltip};
 
@@ -89,4 +89,15 @@ pub fn review_badge(id: impl Into<ElementId>, badge: &ReviewBadge, acts: &Acts) 
         .child(Icon::Comment.sized(px(12.0)).text_color(TOKENS.text_dim))
         .child(CountBadge::new(badge.count).attention(badge.attention || badge.working))
         .into_any_element()
+}
+
+/// Text that takes the remaining width and ends in an ellipsis.
+pub fn clipped(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .child(text.into())
 }
