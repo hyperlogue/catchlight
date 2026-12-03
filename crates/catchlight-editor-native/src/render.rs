@@ -32,6 +32,8 @@ pub enum Report {
         present_mode: wgpu::PresentMode,
         adapter: String,
     },
+    /// The first frame with a model in it was presented.
+    ModelPresented,
     /// No hardware adapter can present to the viewport, for this reason, so
     /// a CPU one draws.
     OnCpu(String),
@@ -241,6 +243,7 @@ fn run(
     let started = Instant::now();
     let mut pacing = Pacing::default();
     let mut presented = false;
+    let mut presented_model = false;
     let mut missed = false;
     let mut drawn_generation = None;
     let mut timings = Timings::new();
@@ -357,6 +360,10 @@ fn run(
                         adapter: format!("{} ({:?})", info.name, info.backend),
                     })
                     .ok();
+            }
+            if !presented_model && scene.is_some() {
+                presented_model = true;
+                reports.try_send(Report::ModelPresented).ok();
             }
         }
         pacing.drawn(Instant::now(), moving);

@@ -9,6 +9,7 @@
 //! connection file.
 
 mod bench;
+mod check;
 mod chrome;
 mod controls;
 mod export;
@@ -32,10 +33,14 @@ mod watch;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
+use catchlight_editor_server::NoKeptStore;
 use catchlight_editor_server::connection::{Connection, default_connection_path};
 use catchlight_editor_server::launch::{Found, find};
-use catchlight_editor_workbench::{Door, DoorOptions, hand_over_to, native_host};
+use catchlight_editor_workbench::{
+    Door, DoorOptions, hand_over_to, native_host, native_host_keeping,
+};
 
 use crate::bench::{Bench, Unshown};
 use crate::shell::Shell;
@@ -47,6 +52,11 @@ const NAME: &str = "catchlight-editor-native";
 pub struct Options {
     /// Handed over as a drop of them would be.
     pub files: Vec<PathBuf>,
+    /// Open the one model in `files`, present a frame of it and quit: zero
+    /// if it did, non-zero with the reason if not. The check keeps its door's
+    /// record and everything else it would write in a directory of its own,
+    /// never joins a running editor, and keeps no reviews or versions.
+    pub check: bool,
 }
 
 /// Runs the Editor until it quits: zero, or non-zero with the reason on
@@ -55,11 +65,20 @@ pub struct Options {
 #[must_use]
 pub fn run(options: Options) -> ExitCode {
     log();
+    if options.check {
+        return match Started::for_check(&options.files) {
+            Ok((started, model)) => {
+                check::deadline(&model, started.scratch.clone());
+                started.show(options.files, Some(model))
+            }
+            Err(reason) => {
+                eprintln!("{NAME}: {reason}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match Started::new(&options.files) {
-        Ok(Some(started)) => {
-            started.show(options.files);
-            ExitCode::SUCCESS
-        }
+        Ok(Some(started)) => started.show(options.files, None),
         Ok(None) => ExitCode::SUCCESS,
         Err(reason) => {
             eprintln!("{NAME}: {reason}");
@@ -91,6 +110,8 @@ fn log() {
 struct Started {
     door: Door,
     unshown: Unshown,
+    /// The check's own directory, removed when it ends.
+    scratch: Option<PathBuf>,
 }
 
 /// The model a launch hands to the editor already running: layers go to
@@ -147,11 +168,52 @@ impl Started {
             "{NAME}: connection recorded in {}",
             door.connection().display()
         );
-        Ok(Some(Self { door, unshown }))
+        Ok(Some(Self {
+            door,
+            unshown,
+            scratch: None,
+        }))
     }
 
-    fn show(self, files: Vec<PathBuf>) {
-        let Self { door, unshown } = self;
+    /// The check's editor: its record in a directory of its own, on any
+    /// free port, and nothing kept.
+    fn for_check(files: &[PathBuf]) -> Result<(Self, PathBuf), String> {
+        let [model] = files else {
+            return Err("--check takes one model".to_owned());
+        };
+        let scratch = std::env::temp_dir().join(format!("{NAME}-check-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch)
+            .map_err(|e| format!("creating {}: {e}", scratch.display()))?;
+        let (host, grants) =
+            native_host_keeping(None, Some(Arc::new(NoKeptStore))).map_err(|e| e.to_string())?;
+        let unshown = Unshown::new(host.clone(), grants);
+        let door = Door::open(
+            host,
+            &DoorOptions {
+                connection: scratch.join("connection.json"),
+                port: Some(0),
+            },
+            Some(unshown.workbench.on_launch()),
+        )
+        .map_err(|e| format!("listening on 127.0.0.1: {e}"))?;
+        Ok((
+            Self {
+                door,
+                unshown,
+                scratch: Some(scratch),
+            },
+            model.clone(),
+        ))
+    }
+
+    /// Runs the window until it quits. Under a check, the process ends
+    /// there with the check's code.
+    fn show(self, files: Vec<PathBuf>, check: Option<PathBuf>) -> ExitCode {
+        let Self {
+            door,
+            unshown,
+            scratch,
+        } = self;
         catchlight_ui::run(move |cx| {
             menus::bind_keys(cx);
             // The process can exit as soon as quit handlers return, skipping
@@ -166,10 +228,27 @@ impl Started {
             let opened = catchlight_ui::open_window("Catchlight Editor", cx, |window, cx| {
                 Shell::new(bench, files, window, cx)
             });
-            if let Err(error) = opened {
-                tracing::error!("{error}");
-                cx.quit();
+            let outcome = check::Outcome::default();
+            match (opened, check) {
+                (Ok(shell), Some(model)) => {
+                    let check = check::Check::new(model, scratch.clone(), outcome.clone());
+                    shell.update(cx, |shell, cx| shell.begin_check(check, cx));
+                }
+                (Ok(_), None) => return,
+                (Err(error), _) => {
+                    eprintln!("{NAME}: the window did not open: {error}");
+                    cx.quit();
+                }
             }
+            // Registered after the window's own, so the render thread has
+            // let go of the GPU first.
+            cx.on_app_quit(move |_| {
+                check::finish(scratch.as_deref(), outcome.get().unwrap_or(1));
+                #[expect(unreachable_code, reason = "the type a quit handler returns")]
+                async {}
+            })
+            .detach();
         });
+        ExitCode::SUCCESS
     }
 }

@@ -109,6 +109,8 @@ pub struct Shell {
     /// Files named on the command line after models, dropped once the
     /// jobs opening those models have ended.
     after_opening: Option<(Vec<JobId>, Vec<PathBuf>)>,
+    /// The start-up check, while it runs.
+    pub(crate) check: Option<crate::check::Check>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -207,6 +209,7 @@ impl Shell {
             ),
             seen: None,
             after_opening: None,
+            check: None,
             _tasks: tasks,
             _subscriptions: subscriptions,
         };
@@ -321,6 +324,7 @@ impl Shell {
             self.seen = Some(Rc::new(seen));
             cx.notify();
         }
+        self.check_progress(cx);
     }
 
     /// Tells the active replica the viewport's size and scale, once per
@@ -366,7 +370,9 @@ impl Shell {
                 self.viewport = None;
                 self.unavailable = Some(unavailable(&why));
                 cx.notify();
+                self.check_progress(cx);
             }
+            Report::ModelPresented => self.model_presented(cx),
             Report::Drawn => {
                 if let Some(render) = &self.render {
                     render.drawn_heard();

@@ -31,6 +31,15 @@ impl Grants for GrantedStorage {
 /// kept in the per-user store, or beside each model when the platform names
 /// no per-user directory.
 pub fn native_host(root: Option<&Path>) -> io::Result<(Arc<Editor>, Arc<GrantedStorage>)> {
+    native_host_keeping(root, None)
+}
+
+/// [`native_host`], keeping reviews and versions in `kept` instead, when
+/// given: a check keeps nothing of the person's.
+pub fn native_host_keeping(
+    root: Option<&Path>,
+    kept: Option<Arc<dyn KeptStore>>,
+) -> io::Result<(Arc<Editor>, Arc<GrantedStorage>)> {
     let storage = Arc::new(match root {
         Some(root) => GrantedStorage::new(root)?,
         None => GrantedStorage::unrooted(),
@@ -40,9 +49,10 @@ pub fn native_host(root: Option<&Path>) -> io::Result<(Arc<Editor>, Arc<GrantedS
     let base = storage
         .root()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let kept: Arc<dyn KeptStore> = match user_kept_dir() {
-        Some(dir) => Arc::new(UserKeptStore::new(base, dir)),
-        None => {
+    let kept: Arc<dyn KeptStore> = match (kept, user_kept_dir()) {
+        (Some(kept), _) => kept,
+        (None, Some(dir)) => Arc::new(UserKeptStore::new(base, dir)),
+        (None, None) => {
             tracing::warn!(
                 "no per-user data directory; keeping reviews and versions beside each model"
             );

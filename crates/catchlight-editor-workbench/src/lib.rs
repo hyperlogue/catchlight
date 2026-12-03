@@ -37,7 +37,7 @@ mod workbench;
 
 pub use clock::{Clock, SystemClock};
 pub use door::{Door, DoorOptions, hand_over_to};
-pub use host::{Grants, native_host};
+pub use host::{Grants, native_host, native_host_keeping};
 pub use inbox::Waker;
 pub use jobs::{Job, JobId, JobKind};
 pub use modes::{
