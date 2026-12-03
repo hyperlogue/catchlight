@@ -45,6 +45,8 @@ pub struct Tokens {
     pub font_size: Pixels,
     pub font_size_small: Pixels,
     pub control_height: Pixels,
+    /// The dock's denser rows.
+    pub control_height_compact: Pixels,
     pub row_height: Pixels,
 }
 
@@ -84,6 +86,7 @@ pub const TOKENS: Tokens = Tokens {
     font_size: px(13.0),
     font_size_small: px(11.0),
     control_height: px(28.0),
+    control_height_compact: px(24.0),
     row_height: px(28.0),
 };
 
@@ -136,7 +139,7 @@ impl Tokens {
 
     /// Each length with its name in `theme.css`, less the `--cl-` prefix.
     #[must_use]
-    pub const fn lengths(&self) -> [(&'static str, Pixels); 7] {
+    pub const fn lengths(&self) -> [(&'static str, Pixels); 8] {
         [
             ("radius", self.radius),
             ("radius-large", self.radius_large),
@@ -144,6 +147,7 @@ impl Tokens {
             ("font-size", self.font_size),
             ("font-size-small", self.font_size_small),
             ("control-height", self.control_height),
+            ("control-height-compact", self.control_height_compact),
             ("row-height", self.row_height),
         ]
     }

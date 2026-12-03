@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{App, ClickEvent, ElementId, FocusHandle, Rgba, Window};
+use gpui_kit::{App, ClickEvent, ElementId, FocusHandle, Pixels, Rgba, Window, px};
 
 /// What a disabled control's opacity drops to, as the web's
 /// `button:disabled`.
@@ -57,4 +57,36 @@ pub fn tab_stop(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandl
         .use_keyed_state(key, cx, |_, cx| cx.focus_handle().tab_stop(true))
         .read(cx)
         .clone()
+}
+
+/// The sizes a control takes at the two densities: the web's 28 px
+/// controls with 13 px text, or the dock rows' 24 px with 11 px text.
+#[derive(Debug, Clone, Copy)]
+pub struct Density {
+    pub height: Pixels,
+    pub text: Pixels,
+    /// The padding at either end of a button or segment.
+    pub inset: Pixels,
+    pub icon: Pixels,
+}
+
+impl Density {
+    pub const fn of(compact: bool) -> Self {
+        let t = &crate::theme::TOKENS;
+        if compact {
+            Self {
+                height: t.control_height_compact,
+                text: t.font_size_small,
+                inset: px(8.0),
+                icon: px(13.0),
+            }
+        } else {
+            Self {
+                height: t.control_height,
+                text: t.font_size,
+                inset: px(10.0),
+                icon: px(15.0),
+            }
+        }
+    }
 }

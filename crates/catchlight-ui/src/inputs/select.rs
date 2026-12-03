@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use super::field::ring;
 use crate::basics::Icon;
-use crate::common::{DISABLED_OPACITY, ValueHandler, alpha, into_element, tab_stop};
+use crate::common::{DISABLED_OPACITY, Density, ValueHandler, alpha, into_element, tab_stop};
 use crate::overlays::{Measured, item, panel, popup};
 use crate::theme::TOKENS;
 
@@ -27,6 +27,7 @@ pub struct Select {
     selected: Option<SharedString>,
     placeholder: SharedString,
     disabled: bool,
+    compact: bool,
     on_change: Option<ValueHandler<SharedString>>,
 }
 
@@ -38,6 +39,7 @@ impl Select {
             selected: None,
             placeholder: SharedString::default(),
             disabled: false,
+            compact: false,
             on_change: None,
         }
     }
@@ -60,6 +62,12 @@ impl Select {
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// The dock rows' denser size: 24 px tall with 11 px text.
+    pub const fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
         self
     }
 
@@ -163,13 +171,13 @@ impl RenderOnce for Select {
             .items_center()
             .gap(px(6.0))
             .min_w_0()
-            .h(t.control_height)
+            .h(Density::of(self.compact).height)
             .px(px(8.0))
             .rounded(t.radius)
             .border_1()
             .border_color(alpha(t.surface, 0.0))
             .bg(t.surface)
-            .text_size(t.font_size)
+            .text_size(Density::of(self.compact).text)
             .child(trigger.probe())
             .child(
                 div()

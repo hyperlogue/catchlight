@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use super::draft::{Commit, NumberRules, commit_number, format_number, parse_number};
 use super::field::{bare_input, blur_if_focused, ring};
-use crate::common::{DISABLED_FIELD_OPACITY, ValueHandler, alpha, into_element};
+use crate::common::{DISABLED_FIELD_OPACITY, Density, ValueHandler, alpha, into_element};
 use crate::layout::row;
 use crate::theme::TOKENS;
 
@@ -30,6 +30,7 @@ pub struct NumberField {
     unit: Option<SharedString>,
     rules: NumberRules,
     disabled: bool,
+    compact: bool,
     on_commit: Option<ValueHandler<f64>>,
 }
 
@@ -44,6 +45,7 @@ impl NumberField {
             unit: None,
             rules: NumberRules::default(),
             disabled: false,
+            compact: false,
             on_commit: None,
         }
     }
@@ -73,6 +75,13 @@ impl NumberField {
     /// Accepts whole numbers only.
     pub const fn integer(mut self, integer: bool) -> Self {
         self.rules.integer = integer;
+        self
+    }
+
+    /// The dock rows' denser size: 24 px tall ; the web's number text is 12 px
+    /// at either size.
+    pub const fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
         self
     }
 
@@ -219,7 +228,7 @@ impl RenderOnce for NumberField {
             .items_center()
             .flex_1()
             .min_w_0()
-            .h(t.control_height)
+            .h(Density::of(self.compact).height)
             .rounded(t.radius)
             .border_1()
             .border_color(alpha(t.surface, 0.0))

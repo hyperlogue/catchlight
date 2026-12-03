@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use super::Icon;
-use crate::common::{ClickHandler, DISABLED_OPACITY, alpha, into_element};
+use crate::common::{ClickHandler, DISABLED_OPACITY, Density, alpha, into_element};
 use crate::overlays::tooltip;
 use crate::theme::TOKENS;
 
@@ -47,6 +47,7 @@ pub struct Button {
     disabled: bool,
     busy: Option<SharedString>,
     full_width: bool,
+    compact: bool,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
@@ -62,6 +63,7 @@ impl Button {
             disabled: false,
             busy: None,
             full_width: false,
+            compact: false,
             tooltip: None,
             on_click: None,
         }
@@ -90,6 +92,12 @@ impl Button {
     /// While `busy`, shows `label` in place of its own and is disabled.
     pub fn busy(mut self, busy: bool, label: impl Into<SharedString>) -> Self {
         self.busy = busy.then(|| label.into());
+        self
+    }
+
+    /// The dock rows' denser size: 24 px tall with 11 px text.
+    pub const fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
         self
     }
 
@@ -146,20 +154,21 @@ fn painted(variant: ButtonVariant, cx: &App) -> ButtonCustomVariant {
         .active(active.into())
 }
 
-/// The web's base button: 28 px tall, 10 px across, 6 px corners.
-fn base(id: ElementId, label: SharedString) -> KitButton {
+/// The web's base button: 28 px tall, 10 px across, 6 px corners, or the
+/// compact one.
+fn base(id: ElementId, label: SharedString, density: Density) -> KitButton {
     let t = &TOKENS;
     KitButton::new(id)
         .group(HOVER_GROUP)
         .accessibility_label(label)
-        .h(t.control_height)
-        .px(px(10.0))
+        .h(density.height)
+        .px(density.inset)
         .gap(px(7.0))
         .rounded(t.radius)
         // The web's transparent 1 px border, which widens the button.
         .border_1()
         .border_color(alpha(t.surface, 0.0))
-        .text_size(t.font_size)
+        .text_size(density.text)
 }
 
 /// Wraps `button` in an element that shows `text` on hover.
@@ -197,20 +206,21 @@ impl RenderOnce for Button {
             ButtonVariant::Danger => (alpha(t.danger, 0.06), t.danger),
             ButtonVariant::Text => (alpha(t.surface, 0.0), t.accent),
         };
+        let density = Density::of(self.compact);
         // The kit sizes its own text; the label's size outranks it.
         let mut content = div()
             .min_w_0()
             .text_ellipsis()
-            .text_size(t.font_size)
+            .text_size(density.text)
             .line_height(relative(1.4))
             .child(label);
         if self.variant == ButtonVariant::Primary {
             content = content.font_weight(FontWeight(650.0));
         }
-        if self.variant == ButtonVariant::Text {
+        if self.variant == ButtonVariant::Text && !self.compact {
             content = content.text_size(px(12.0));
         }
-        let mut button = base(self.id.clone(), self.label.clone())
+        let mut button = base(self.id.clone(), self.label.clone(), density)
             .custom(painted(self.variant, cx))
             .selected(self.selected)
             .disabled(disabled);
@@ -226,7 +236,7 @@ impl RenderOnce for Button {
                 t.text
             };
             button = button.child(
-                icon.sized(px(15.0))
+                icon.sized(density.icon)
                     .text_color(color)
                     .group_hover(HOVER_GROUP, move |style| style.text_color(hovered)),
             );

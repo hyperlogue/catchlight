@@ -11,6 +11,7 @@ mod layout;
 mod lists;
 mod menus;
 mod overlays;
+mod parts;
 
 use catchlight_ui::gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement, Render,
@@ -28,8 +29,9 @@ const SURFACES: [(&str, Rgba); 3] = [
     ("mantle", TOKENS.mantle),
 ];
 
-const SECTIONS: [&str; 9] = [
-    "Basics", "Buttons", "Text", "Inputs", "Layout", "Menus", "Overlays", "Lists", "Tokens",
+const SECTIONS: [&str; 10] = [
+    "Basics", "Buttons", "Text", "Inputs", "Layout", "Menus", "Overlays", "Lists", "Parts",
+    "Tokens",
 ];
 
 struct Gallery {
@@ -38,6 +40,7 @@ struct Gallery {
     fields: Vec<[TextFieldState; 3]>,
     picture: Option<ImageData>,
     inputs: inputs::Inputs,
+    parts: parts::Parts,
     layout: layout::Layout,
     lists: lists::Lists,
     scrolled_kind: Option<SharedString>,
@@ -77,6 +80,7 @@ impl Gallery {
             fields,
             picture: picture(),
             inputs: inputs::Inputs::new(window, cx),
+            parts: parts::Parts::new(window, cx),
             layout: layout::Layout::new(),
             lists: lists::Lists::new(cx),
             scrolled_kind: None,
@@ -420,6 +424,7 @@ impl Render for Gallery {
             "Menus" => self.menus(cx),
             "Overlays" => self.overlays(cx),
             "Lists" => self.lists(cx),
+            "Parts" => self.parts(cx),
             _ => self.tokens(),
         };
         let side = column()

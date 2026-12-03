@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use super::draft::{Commit, commit_text};
 use crate::basics::{Icon, IconButton};
-use crate::common::{DISABLED_FIELD_OPACITY, ValueHandler, alpha, into_element};
+use crate::common::{DISABLED_FIELD_OPACITY, Density, ValueHandler, alpha, into_element};
 use crate::theme::TOKENS;
 
 into_element!(TextField, SearchField);
@@ -152,15 +152,15 @@ pub(super) fn watch<T: 'static>(field: &Entity<T>, window: &mut Window, cx: &mut
     });
 }
 
-/// The frame the web draws around a text input: 28 px, the surface, 6 px
+/// The frame the web draws around a text input: `height` tall, the surface, 6 px
 /// corners and a transparent border that focus and errors colour.
-pub(super) fn frame(focused: bool, invalid: bool) -> Div {
+pub(super) fn frame(focused: bool, invalid: bool, height: Pixels) -> Div {
     let t = &TOKENS;
     let mut frame = div()
         .flex()
         .items_center()
         .min_w_0()
-        .h(t.control_height)
+        .h(height)
         .rounded(t.radius)
         .border_1()
         .border_color(alpha(t.surface, 0.0))
@@ -225,6 +225,7 @@ pub struct TextField {
     disabled: bool,
     password: bool,
     invalid: Option<SharedString>,
+    compact: bool,
     on_commit: Option<TextHandler>,
     on_change: Option<TextHandler>,
 }
@@ -236,9 +237,16 @@ impl TextField {
             disabled: false,
             password: false,
             invalid: None,
+            compact: false,
             on_commit: None,
             on_change: None,
         }
+    }
+
+    /// The dock rows' denser size: 24 px tall with 11 px text.
+    pub const fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
 
     pub const fn disabled(mut self, disabled: bool) -> Self {
@@ -304,17 +312,22 @@ impl RenderOnce for TextField {
         }
         let focused = self.state.is_focused(window, cx);
         let field = self.state.0.clone();
-        let mut frame = frame(focused && !self.disabled, self.invalid.is_some())
-            .key_context(super::TEXT_ENTRY)
-            .w_full()
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if commits && event.keystroke.key == "escape" {
-                    field.update(cx, |field, cx| field.revert(window, cx));
-                    cx.stop_propagation();
-                }
-            })
-            .on_mouse_down_out(blur_if_focused(&input))
-            .child(bare_input(&input, t.font_size, self.disabled));
+        let density = Density::of(self.compact);
+        let mut frame = frame(
+            focused && !self.disabled,
+            self.invalid.is_some(),
+            density.height,
+        )
+        .key_context(super::TEXT_ENTRY)
+        .w_full()
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if commits && event.keystroke.key == "escape" {
+                field.update(cx, |field, cx| field.revert(window, cx));
+                cx.stop_propagation();
+            }
+        })
+        .on_mouse_down_out(blur_if_focused(&input))
+        .child(bare_input(&input, density.text, self.disabled));
         if self.disabled {
             frame = frame.opacity(DISABLED_FIELD_OPACITY);
         }

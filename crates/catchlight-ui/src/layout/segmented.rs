@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::basics::Icon;
-use crate::common::{DISABLED_OPACITY, ValueHandler, alpha, into_element, tab_stop};
+use crate::common::{DISABLED_OPACITY, Density, ValueHandler, alpha, into_element, tab_stop};
 use crate::theme::TOKENS;
 
 into_element!(Segmented);
@@ -56,6 +56,7 @@ pub struct Segmented {
     id: ElementId,
     segments: Vec<Segment>,
     selected: Option<SharedString>,
+    compact: bool,
     on_change: Option<ValueHandler<SharedString>>,
 }
 
@@ -65,8 +66,15 @@ impl Segmented {
             id: id.into(),
             segments: Vec::new(),
             selected: None,
+            compact: false,
             on_change: None,
         }
+    }
+
+    /// The dock rows' denser size: 24 px tall with 11 px text.
+    pub const fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
 
     pub fn segment(mut self, segment: Segment) -> Self {
@@ -128,6 +136,9 @@ fn island_shadow() -> Vec<BoxShadow> {
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
+        let density = Density::of(self.compact);
+        // The web's segments set 12 px text; compact ones take the dock's.
+        let label_size = if self.compact { density.text } else { px(12.0) };
         let focus: Rc<[FocusHandle]> = self
             .segments
             .iter()
@@ -160,16 +171,16 @@ impl RenderOnce for Segmented {
                     .track_focus(&focus[index])
                     .selected(pressed)
                     .disabled(segment.disabled)
-                    .h(t.control_height)
-                    .px(px(10.0))
+                    .h(density.height)
+                    .px(density.inset)
                     .gap(px(6.0))
                     .rounded(t.radius)
                     .bg(bg)
                     .text_color(fg);
                 if let Some(icon) = segment.icon {
-                    button = button.child(icon.sized(px(14.0)).text_color(fg));
+                    button = button.child(icon.sized(density.icon.min(px(14.0))).text_color(fg));
                 }
-                button = button.child(div().text_size(px(12.0)).child(segment.label));
+                button = button.child(div().text_size(label_size).child(segment.label));
                 if segment.disabled {
                     return button.opacity(DISABLED_OPACITY);
                 }
