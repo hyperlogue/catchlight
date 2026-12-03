@@ -137,7 +137,10 @@ macro_rules! hosted {
     };
 }
 
+mod compose;
+
 hosted! {
+    Structure => structure,
     Controls => controls,
     Expressions => expressions,
     Animations => animations,
