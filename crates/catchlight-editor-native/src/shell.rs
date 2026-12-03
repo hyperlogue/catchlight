@@ -10,13 +10,13 @@ use std::rc::Rc;
 use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::panels::import::Dropped;
 use catchlight_editor_workbench::{Button, JobId, NoticeLevel, PointerEvent, Replica, Workbench};
-use catchlight_ui::TOKENS;
 use catchlight_ui::gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, ScrollEvent,
     SharedString, Subscription, Task, Window, px,
 };
 use catchlight_ui::viewport::Viewport;
+use catchlight_ui::{TOKENS, TextFieldState};
 
 use crate::bench::Bench;
 use crate::export::Wanted;
@@ -101,6 +101,9 @@ pub struct Shell {
     pub(crate) import: Entity<crate::import::Dialog>,
     /// What the person has typed into the command palette while it is open.
     pub(crate) palette_query: SharedString,
+    /// The tree's search field while no model is open, which takes text
+    /// as the web's does.
+    pub(crate) no_model_search: TextFieldState,
     /// What the window last drew of the workbench.
     seen: Option<Rc<Seen>>,
     /// Files named on the command line after models, dropped once the
@@ -197,6 +200,11 @@ impl Shell {
             versions,
             import,
             palette_query: SharedString::default(),
+            no_model_search: TextFieldState::new(
+                catchlight_editor_workbench::panels::structure::NODE_SEARCH_PLACEHOLDER,
+                window,
+                cx,
+            ),
             seen: None,
             after_opening: None,
             _tasks: tasks,

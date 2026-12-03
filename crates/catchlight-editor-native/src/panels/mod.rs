@@ -111,7 +111,7 @@ macro_rules! hosted {
     };
 }
 
-mod compose;
+pub mod compose;
 
 hosted! {
     Structure => structure,

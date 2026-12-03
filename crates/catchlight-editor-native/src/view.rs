@@ -10,7 +10,7 @@ use catchlight_editor_workbench::palette::Palette;
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
 use catchlight_editor_workbench::panels::versions::Banner;
 use catchlight_editor_workbench::workspace::{
-    DockTab, LeftTab, NO_MODEL_DOCK, NO_MODEL_SIDE, NO_MODEL_STRUCTURE, TabButton, Workspace,
+    DockPanel, DockTab, LeftTab, NoModel, TabButton, Workspace,
 };
 use catchlight_editor_workbench::{Cursor, Notice, Prompt, Replica, Workbench};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
@@ -46,6 +46,8 @@ pub struct Seen {
     pub(crate) prompt: Option<(Prompt, PromptWording)>,
     pub(crate) notice: Option<Notice>,
     pub(crate) palette: Option<Palette>,
+    /// The window's chrome while no model is open.
+    pub(crate) no_model: Option<NoModel>,
 }
 
 /// The active tab as the panels around the viewport show it.
@@ -86,6 +88,7 @@ impl Seen {
             prompt,
             notice: workbench.notices().first().cloned(),
             palette: workbench.palette(query),
+            no_model: workbench.no_model(),
             canvas: workbench.canvas_chrome(),
             status: workbench.status_bar(),
             session,
@@ -363,10 +366,11 @@ impl Shell {
     }
 
     fn left_panel(&mut self, seen: &Seen, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let left_tabs = seen
-            .session
-            .as_ref()
-            .map_or(&[][..], |shown| &shown.workspace.left_tabs[..]);
+        let left_tabs = match (&seen.session, &seen.no_model) {
+            (Some(shown), _) => &shown.workspace.left_tabs[..],
+            (None, Some(none)) => &none.left_tabs[..],
+            (None, None) => &[][..],
+        };
         let chosen = left_tabs
             .iter()
             .find(|button| button.active)
@@ -377,13 +381,8 @@ impl Shell {
                     return;
                 };
                 this.act(cx, |workbench| {
-                    let tab = workbench
-                        .active()
-                        .and_then(|session| workbench.workspace(session))
-                        .and_then(|workspace| {
-                            workspace.left_tabs.get(index).map(|button| button.tab)
-                        });
-                    if let Some(tab) = tab {
+                    if let Some(tab) = tab_at(workbench, index, |w| &w.left_tabs, |n| &n.left_tabs)
+                    {
                         workbench.choose_left_tab(tab);
                     }
                 });
@@ -415,33 +414,37 @@ impl Shell {
                 }
                 body.into_any_element()
             }
-            None => empty_state(&NO_MODEL_STRUCTURE).into_any_element(),
+            None => match &seen.no_model {
+                Some(none) => self.no_model_left(&none.left),
+                None => div().into_any_element(),
+            },
         };
         panel_frame().child(tabs).child(body)
     }
 
     fn right_panel(&mut self, seen: &Seen, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let Some(shown) = &seen.session else {
-            return panel_frame().child(empty_state(&NO_MODEL_SIDE));
+        let side_tabs = match (&seen.session, &seen.no_model) {
+            (Some(shown), _) => &shown.workspace.side_tabs[..],
+            (None, Some(none)) => &none.side_tabs[..],
+            (None, None) => &[][..],
         };
-        let tabs = strip("side-tabs", &shown.workspace.side_tabs, |_| None).on_select(cx.listener(
+        let tabs = strip("side-tabs", side_tabs, |_| None).on_select(cx.listener(
             |this, value: &SharedString, _, cx| {
                 let Some(index) = index_of(value) else {
                     return;
                 };
                 this.act(cx, |workbench| {
-                    let tab = workbench
-                        .active()
-                        .and_then(|session| workbench.workspace(session))
-                        .and_then(|workspace| {
-                            workspace.side_tabs.get(index).map(|button| button.tab)
-                        });
-                    if let Some(tab) = tab {
+                    if let Some(tab) = tab_at(workbench, index, |w| &w.side_tabs, |n| &n.side_tabs)
+                    {
                         workbench.choose_side_tab(tab);
                     }
                 });
             },
         ));
+        let Some(shown) = &seen.session else {
+            let empty = seen.no_model.as_ref().map(|none| empty_state(&none.side));
+            return panel_frame().child(tabs).children(empty);
+        };
         let view = self.panels.view(
             Slot::side(shown.workspace.side),
             shown.session,
@@ -488,10 +491,11 @@ impl Shell {
         }
         stage = stage.child(self.viewport_area(seen, cx));
         let dock = self.dock(seen, window, cx);
-        let open = seen
-            .session
-            .as_ref()
-            .is_none_or(|shown| shown.workspace.dock_open);
+        let open = match (&seen.session, &seen.no_model) {
+            (Some(shown), _) => shown.workspace.dock_open,
+            (None, Some(none)) => none.dock_open,
+            (None, None) => true,
+        };
         column()
             .size_full()
             .min_w_0()
@@ -514,44 +518,53 @@ impl Shell {
     }
 
     fn dock(&mut self, seen: &Seen, window: &mut Window, cx: &mut Context<Self>) -> Dock {
-        let Some(shown) = &seen.session else {
-            return Dock::new("dock").body(div().p(px(14.0)).child(Label::hint(NO_MODEL_DOCK)));
-        };
-        let workspace = &shown.workspace;
-        let open = workspace.dock_open;
-        let tabs = strip("dock-tabs", &workspace.dock_tabs, dock_icon).on_select(cx.listener(
+        let (dock_tabs, open, sweep, clip_stop, motion, reset_pose) =
+            match (&seen.session, &seen.no_model) {
+                (Some(shown), _) => {
+                    let workspace = &shown.workspace;
+                    (
+                        &workspace.dock_tabs[..],
+                        workspace.dock_open,
+                        &workspace.sweep,
+                        workspace.clip_stop.as_ref(),
+                        workspace.motion.as_ref(),
+                        workspace.reset_pose,
+                    )
+                }
+                (None, Some(none)) => (
+                    &none.dock_tabs[..],
+                    none.dock_open,
+                    &none.sweep,
+                    None,
+                    None,
+                    none.reset_pose,
+                ),
+                (None, None) => return Dock::new("dock"),
+            };
+        let tabs = strip("dock-tabs", dock_tabs, dock_icon).on_select(cx.listener(
             |this, value: &SharedString, _, cx| {
                 let Some(index) = index_of(value) else {
                     return;
                 };
                 this.act(cx, |workbench| {
-                    let tab = workbench
-                        .active()
-                        .and_then(|session| workbench.workspace(session))
-                        .and_then(|workspace| {
-                            workspace.dock_tabs.get(index).map(|button| button.tab)
-                        });
-                    if let Some(tab) = tab {
+                    if let Some(tab) = tab_at(workbench, index, |w| &w.dock_tabs, |n| &n.dock_tabs)
+                    {
                         workbench.choose_dock_tab(tab);
                     }
                 });
             },
         ));
-        let body = match Slot::dock(workspace.dock) {
-            Some(slot) => self
-                .panels
-                .view(slot, shown.session, &self.bench, window, cx)
-                .into_any_element(),
-            None => {
-                let message = match workspace.dock {
-                    catchlight_editor_workbench::workspace::DockPanel::Held(message) => message,
-                    _ => "",
-                };
-                div()
-                    .p(px(14.0))
-                    .child(Label::hint(message))
-                    .into_any_element()
-            }
+        let body = match (&seen.session, &seen.no_model) {
+            (Some(shown), _) => match (Slot::dock(shown.workspace.dock), shown.workspace.dock) {
+                (Some(slot), _) => self
+                    .panels
+                    .view(slot, shown.session, &self.bench, window, cx)
+                    .into_any_element(),
+                (None, DockPanel::Held(message)) => dock_line(message),
+                (None, _) => div().into_any_element(),
+            },
+            (None, Some(none)) => dock_line(none.dock),
+            (None, None) => div().into_any_element(),
         };
         // The tabs and the actions share the header; in a narrower dock the
         // actions show their icon alone, so the tab labels fit.
@@ -559,7 +572,6 @@ impl Shell {
             .placed
             .get()
             .is_some_and(|placed| (placed.size[0] as f32) < 1000.0 * placed.scale);
-        let sweep = &workspace.sweep;
         let sweep_button = DockAction {
             id: "sweep",
             label: sweep.label.into(),
@@ -574,7 +586,7 @@ impl Shell {
                 this.on_replica(cx, Replica::toggle_sweep);
             }),
         );
-        let clip_stop = workspace.clip_stop.as_ref().map(|stop| {
+        let clip_stop = clip_stop.map(|stop| {
             DockAction {
                 id: "clip-stop",
                 label: stop.label.clone().into(),
@@ -590,7 +602,7 @@ impl Shell {
                 }),
             )
         });
-        let motion = workspace.motion.as_ref().map(|motion| {
+        let motion = motion.map(|motion| {
             let pause = !motion.active;
             DockAction {
                 id: "motion",
@@ -615,7 +627,7 @@ impl Shell {
             .when_some(motion, Dock::action)
             .action(
                 IconButton::new("reset-pose", Icon::Reset, "Reset pose")
-                    .disabled(!workspace.reset_pose)
+                    .disabled(!reset_pose)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.on_replica(cx, Replica::reset_pose);
                     })),
@@ -703,4 +715,27 @@ impl DockAction {
         }
         button.into_any_element()
     }
+}
+
+/// A line said in the dock in place of a panel.
+fn dock_line(message: &'static str) -> AnyElement {
+    div()
+        .p(px(14.0))
+        .child(Label::hint(message))
+        .into_any_element()
+}
+
+/// The tab at `index` of a strip, as the active tab's workspace or the
+/// window with no model open lists it.
+fn tab_at<T: Copy>(
+    workbench: &Workbench,
+    index: usize,
+    open: impl Fn(&Workspace) -> &[TabButton<T>],
+    none: impl Fn(&NoModel) -> &[TabButton<T>],
+) -> Option<T> {
+    let button = match workbench.active() {
+        Some(session) => open(&workbench.workspace(session)?).get(index)?.tab,
+        None => none(&workbench.no_model()?).get(index)?.tab,
+    };
+    Some(button)
 }

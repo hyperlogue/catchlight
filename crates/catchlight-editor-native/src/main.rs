@@ -20,6 +20,7 @@ mod frames;
 mod import;
 mod input;
 mod menus;
+mod no_model;
 mod palette;
 mod panels;
 mod prompts;
