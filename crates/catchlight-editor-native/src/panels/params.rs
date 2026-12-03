@@ -11,12 +11,12 @@ use catchlight_editor_workbench::panels::params::{
     NewParamField, NewParamView, ParamBound, ParamCard, ParamSettings, ParamsView,
 };
 use catchlight_ui::gpui::{
-    AnyElement, Context, Edges, Entity, Pixels, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, Edges, Entity, Pixels, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
 use catchlight_ui::{
-    Button, GridSection, VirtualScroll, VirtualSections, ButtonVariant, Icon, IconButton, Label, Modal, NumberField, SearchField, Slider,
+    Button, GridSection, Reveal, VirtualScroll, VirtualSections, ButtonVariant, Icon, IconButton, Label, Modal, NumberField, SearchField, Slider,
     TOKENS, TextField, TextFieldState, column, row, tooltip,
 };
 
@@ -127,10 +127,16 @@ fn heading(hint: Option<&'static str>) -> AnyElement {
     head.into_any_element()
 }
 
-fn card(card: &ParamCard, index: usize, inert: bool, acts: &Acts) -> AnyElement {
+fn card(
+    card: &ParamCard,
+    index: usize,
+    inert: bool,
+    acts: &Acts,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let t = &TOKENS;
     let held = inert || card.held;
-    let group: SharedString = format!("param-card-{index}").into();
     let id = card.param.clone();
 
     let mut actions = row().gap(px(2.0)).flex_none();
@@ -139,9 +145,11 @@ fn card(card: &ParamCard, index: usize, inert: bool, acts: &Acts) -> AnyElement 
     }
     let settings_acts = acts.clone();
     let settings_id = id.clone();
-    // The web shows these on a hovered or selected card.
-    // Over the end of the name, as the web's absolutely placed buttons.
-    let tools = row()
+    // The web shows these on a hovered card or one holding the focus, over
+    // the end of the name, as its absolutely placed buttons.
+    let reveal = Reveal::new(("param-tools", index), window, cx);
+    let tools = reveal.build(window, cx, |_, _| {
+        row()
         .absolute()
         .right_0()
         .gap(px(2.0))
@@ -160,10 +168,8 @@ fn card(card: &ParamCard, index: usize, inert: bool, acts: &Acts) -> AnyElement 
                 let param = settings_id.clone();
                 settings_acts.shown(cx, |replica| replica.open_param_settings(&param));
             }),
-        );
-    let tools = tools
-        .opacity(0.0)
-        .group_hover(group.clone(), |style| style.opacity(1.0));
+        )
+    });
     let head = row()
         .relative()
         .flex_grow(2.0)
@@ -178,14 +184,18 @@ fn card(card: &ParamCard, index: usize, inert: bool, acts: &Acts) -> AnyElement 
                 .min_h(px(24.0))
                 .child(Icon::Key.sized(px(13.0)).text_color(t.accent))
                 .child(
+                    // Beyond the web, which has no title: cut short, many
+                    // names read alike.
                     clipped(card.name.clone())
+                        .id(("param-name", index))
+                        .tooltip(tooltip(card.name.clone()))
                         .text_size(px(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text),
                 ),
         )
         .child(actions)
-        .child(tools);
+        .children(tools);
 
     let (slide_acts, slide_id) = (acts.clone(), id.clone());
     let slider = Slider::new(
@@ -253,10 +263,9 @@ fn card(card: &ParamCard, index: usize, inert: bool, acts: &Acts) -> AnyElement 
                     .child(Icon::Response.sized(px(12.0)).text_color(t.text_dim))
                     .child(words::DRIVEN_BY)
                     .child(
-                        div()
+                        clipped(driver.name.clone())
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text_secondary)
-                            .child(driver.name.clone()),
+                            .text_color(t.text_secondary),
                     ),
             ),
         );
@@ -292,9 +301,8 @@ fn card(card: &ParamCard, index: usize, inert: bool, acts: &Acts) -> AnyElement 
         );
     }
 
-    let mut frame = div()
-        .id(("param-card", index))
-        .group(group)
+    let mut frame = reveal
+        .host(div().id(("param-card", index)))
         .h(card_height(card))
         .pl(px(8.0))
         .pr(px(6.0))
@@ -578,7 +586,9 @@ impl View {
             GridSection::items(
                 cards(view).len(),
                 move |index| card_height(&cards(&sizes)[index]),
-                move |index, _, _| card(&cards(&built)[index], from + index, built.inert, &acts),
+                move |index, window, cx| {
+                    card(&cards(&built)[index], from + index, built.inert, &acts, window, cx)
+                },
             )
             .gap(px(10.0))
             .row_gap(px(1.0))
