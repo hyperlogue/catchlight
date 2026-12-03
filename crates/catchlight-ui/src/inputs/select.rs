@@ -20,10 +20,12 @@ into_element!(Select);
 /// value and may change the options between renders: the handler hears the
 /// option picked. Closed, up and down change the value; Enter or Space
 /// opens the list, where up and down move, Enter picks and Escape closes.
+/// Disabled options show dimmed and are passed over.
 #[must_use]
 pub struct Select {
     id: ElementId,
-    options: Vec<(SharedString, SharedString)>,
+    /// Each option's value, label and whether it can be picked.
+    options: Vec<(SharedString, SharedString, bool)>,
     selected: Option<SharedString>,
     placeholder: SharedString,
     disabled: bool,
@@ -50,7 +52,18 @@ impl Select {
         value: impl Into<SharedString>,
         label: impl Into<SharedString>,
     ) -> Self {
-        self.options.push((value.into(), label.into()));
+        self.options.push((value.into(), label.into(), true));
+        self
+    }
+
+    /// Adds an option that shows dimmed and can't be picked, as an HTML
+    /// `option disabled`.
+    pub fn disabled_option(
+        mut self,
+        value: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        self.options.push((value.into(), label.into(), false));
         self
     }
 
@@ -104,22 +117,16 @@ struct Open {
     trigger: Measured,
 }
 
-/// Where up or down from `at` lands among `count` options, clamped.
-pub const fn step(at: Option<usize>, count: usize, down: bool) -> Option<usize> {
-    if count == 0 {
-        return None;
-    }
-    Some(match (at, down) {
-        (None, _) => 0,
-        (Some(at), true) => {
-            if at + 1 < count {
-                at + 1
-            } else {
-                at
-            }
-        }
-        (Some(at), false) => at.saturating_sub(1),
-    })
+/// Where up or down from `at` lands: the nearest option that can be
+/// picked that way, or `at` itself at the ends.
+pub fn step(at: Option<usize>, enabled: &[bool], down: bool) -> Option<usize> {
+    let open = |index: &usize| enabled.get(*index).copied().unwrap_or(false);
+    let found = match (at, down) {
+        (None, _) => (0..enabled.len()).find(open),
+        (Some(at), true) => (at + 1..enabled.len()).find(open),
+        (Some(at), false) => (0..at).rev().find(open),
+    };
+    found.or(at)
 }
 
 impl RenderOnce for Select {
@@ -131,7 +138,7 @@ impl RenderOnce for Select {
         let current = self
             .selected
             .as_ref()
-            .and_then(|value| self.options.iter().position(|(v, _)| v == value));
+            .and_then(|value| self.options.iter().position(|(v, _, _)| v == value));
         let (open, highlighted, trigger) = {
             let state = state.read(cx);
             (
@@ -141,6 +148,8 @@ impl RenderOnce for Select {
             )
         };
         let focused = focus.is_focused(window);
+        let enabled: Rc<[bool]> = self.options.iter().map(|(_, _, on)| *on).collect();
+        let first = step(None, &enabled, true).unwrap_or(0);
         let options = Rc::new(self.options);
         let on_change = self.on_change;
         let pick = {
@@ -151,7 +160,7 @@ impl RenderOnce for Select {
                     state.open = false;
                     cx.notify();
                 });
-                if let (Some(handler), Some((value, _))) = (&on_change, options.get(index))
+                if let (Some(handler), Some((value, _, true))) = (&on_change, options.get(index))
                     && Some(index) != current
                 {
                     handler(value, window, cx);
@@ -161,7 +170,7 @@ impl RenderOnce for Select {
         let pick = Rc::new(pick);
 
         let (text, color) = match current.and_then(|index| options.get(index)) {
-            Some((_, label)) => (label.clone(), t.text),
+            Some((_, label, _)) => (label.clone(), t.text),
             None => (self.placeholder.clone(), alpha(t.text_dim, 0.8)),
         };
         let mut select = div()
@@ -197,14 +206,14 @@ impl RenderOnce for Select {
         let toggled = state.clone();
         let keyed = state.clone();
         let key_pick = pick.clone();
-        let count = options.len();
+        let keyed_enabled = enabled.clone();
         select = select
             .track_focus(&focus)
             .on_click(move |_, window, cx| {
                 window.focus(&focus, cx);
                 toggled.update(cx, |state, cx| {
                     state.open = !state.open;
-                    state.highlighted = current.unwrap_or(0);
+                    state.highlighted = current.unwrap_or(first);
                     cx.notify();
                 });
             })
@@ -216,7 +225,7 @@ impl RenderOnce for Select {
                 };
                 match (key, open) {
                     ("up" | "down", false) => {
-                        if let Some(next) = step(current, count, key == "down")
+                        if let Some(next) = step(current, &keyed_enabled, key == "down")
                             && Some(next) != current
                         {
                             key_pick(next, window, cx);
@@ -224,12 +233,12 @@ impl RenderOnce for Select {
                     }
                     ("up" | "down", true) => keyed.update(cx, |state, cx| {
                         state.highlighted =
-                            step(Some(highlighted), count, key == "down").unwrap_or(0);
+                            step(Some(highlighted), &keyed_enabled, key == "down").unwrap_or(0);
                         cx.notify();
                     }),
                     ("enter" | "space", false) => keyed.update(cx, |state, cx| {
                         state.open = true;
-                        state.highlighted = current.unwrap_or(0);
+                        state.highlighted = current.unwrap_or(first);
                         cx.notify();
                     }),
                     ("enter" | "space", true) => key_pick(highlighted, window, cx),
@@ -258,18 +267,22 @@ impl RenderOnce for Select {
                         cx.notify();
                     });
                 })
-                .children(options.iter().enumerate().map(|(index, (_, label))| {
+                .children(options.iter().enumerate().map(|(index, (_, label, on))| {
                     let pick = pick.clone();
                     let mark = if Some(index) == current {
                         Icon::Check.sized(px(13.0)).text_color(t.accent)
                     } else {
                         Icon::Check.sized(px(13.0)).text_color(alpha(t.accent, 0.0))
                     };
-                    item(index, index == highlighted, false)
+                    let row = item(index, *on && index == highlighted, !on)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, window, cx| pick(index, window, cx))
                         .child(mark)
-                        .child(label.clone())
+                        .child(label.clone());
+                    if *on {
+                        row.on_click(move |_, window, cx| pick(index, window, cx))
+                    } else {
+                        row
+                    }
                 }));
             select = select.child(popup(bounds, list));
         }
@@ -283,11 +296,23 @@ mod tests {
 
     #[test]
     fn arrows_step_through_options_and_stop_at_the_ends() {
-        assert_eq!(step(None, 3, true), Some(0));
-        assert_eq!(step(Some(0), 3, true), Some(1));
-        assert_eq!(step(Some(2), 3, true), Some(2));
-        assert_eq!(step(Some(0), 3, false), Some(0));
-        assert_eq!(step(Some(2), 3, false), Some(1));
-        assert_eq!(step(None, 0, true), None);
+        let all = [true; 3];
+        assert_eq!(step(None, &all, true), Some(0));
+        assert_eq!(step(Some(0), &all, true), Some(1));
+        assert_eq!(step(Some(2), &all, true), Some(2));
+        assert_eq!(step(Some(0), &all, false), Some(0));
+        assert_eq!(step(Some(2), &all, false), Some(1));
+        assert_eq!(step(None, &[], true), None);
+    }
+
+    #[test]
+    fn arrows_pass_over_disabled_options() {
+        let some = [false, true, false, true, false];
+        assert_eq!(step(None, &some, true), Some(1));
+        assert_eq!(step(Some(1), &some, true), Some(3));
+        assert_eq!(step(Some(3), &some, true), Some(3), "none past the last");
+        assert_eq!(step(Some(3), &some, false), Some(1));
+        assert_eq!(step(Some(1), &some, false), Some(1));
+        assert_eq!(step(None, &[false, false], true), None);
     }
 }

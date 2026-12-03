@@ -6,6 +6,7 @@
 //! cargo run -p catchlight-ui --example gallery [section]
 //! ```
 
+mod forms;
 mod inputs;
 mod layout;
 mod lists;
@@ -29,9 +30,9 @@ const SURFACES: [(&str, Rgba); 3] = [
     ("mantle", TOKENS.mantle),
 ];
 
-const SECTIONS: [&str; 10] = [
+const SECTIONS: [&str; 11] = [
     "Basics", "Buttons", "Text", "Inputs", "Layout", "Menus", "Overlays", "Lists", "Parts",
-    "Tokens",
+    "Forms", "Tokens",
 ];
 
 struct Gallery {
@@ -41,6 +42,7 @@ struct Gallery {
     picture: Option<ImageData>,
     inputs: inputs::Inputs,
     parts: parts::Parts,
+    forms: forms::Forms,
     layout: layout::Layout,
     lists: lists::Lists,
     scrolled_kind: Option<SharedString>,
@@ -81,6 +83,7 @@ impl Gallery {
             picture: picture(),
             inputs: inputs::Inputs::new(window, cx),
             parts: parts::Parts::new(window, cx),
+            forms: forms::Forms::new(window, cx),
             layout: layout::Layout::new(),
             lists: lists::Lists::new(cx),
             scrolled_kind: None,
@@ -425,6 +428,7 @@ impl Render for Gallery {
             "Overlays" => self.overlays(cx),
             "Lists" => self.lists(cx),
             "Parts" => self.parts(cx),
+            "Forms" => self.forms(cx),
             _ => self.tokens(),
         };
         let side = column()
