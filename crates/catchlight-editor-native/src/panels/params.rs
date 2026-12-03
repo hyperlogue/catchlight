@@ -11,13 +11,12 @@ use catchlight_editor_workbench::panels::params::{
     NewParamField, NewParamView, ParamBound, ParamCard, ParamSettings, ParamsView,
 };
 use catchlight_ui::gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, Context, Edges, Entity, Pixels, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
 use catchlight_ui::{
-    auto_columns,
-    Button, ButtonVariant, Icon, IconButton, Label, Modal, NumberField, SearchField, Slider,
+    Button, GridSection, VirtualScroll, VirtualSections, ButtonVariant, Icon, IconButton, Label, Modal, NumberField, SearchField, Slider,
     TOKENS, TextField, TextFieldState, column, row, tooltip,
 };
 
@@ -41,6 +40,9 @@ pub struct View {
     settings_for: Option<(ParamId, String)>,
     /// Poses move with every frame a moving puppet draws.
     watch: super::Watch<ParamsView>,
+    scroll: VirtualScroll,
+    /// The selected param whose card was last brought into view.
+    revealed: Option<ParamId>,
 }
 
 impl View {
@@ -66,8 +68,63 @@ impl View {
             new_open: false,
             settings_name: TextFieldState::new(words::NAME_LABEL, window, cx),
             settings_for: None,
+            scroll: VirtualScroll::new(),
+            revealed: None,
         }
     }
+}
+
+/// A card's height: a line for the name and value, and one more each for a
+/// selected card's range and a driven card's driver.
+fn card_height(card: &ParamCard) -> Pixels {
+    let lines = 1 + usize::from(card.selected) + usize::from(card.driver.is_some());
+    #[expect(clippy::cast_precision_loss, reason = "at most three lines")]
+    let extra = EXTRA_LINE * (lines - 1) as f32;
+    px(30.0 + extra)
+}
+
+/// What a selected card's range or a driven card's driver adds.
+const EXTRA_LINE: f32 = 16.0;
+/// The driven heading's text and hint lines.
+const HEADING_LINE: f32 = 15.0;
+/// A wide guess at the hint's 11 px characters, so a wrapped hint fits.
+const HINT_CHAR: f32 = 6.2;
+
+/// The driven heading's height in `width`: its line, and the hint's lines
+/// as they wrap, with the padding of 4 10 2 px and the hint's 2 and 4 px.
+fn heading_height(hint: Option<&str>, width: Pixels) -> Pixels {
+    let mut height = 4.0 + HEADING_LINE + 2.0;
+    if let Some(hint) = hint {
+        let inside = (f32::from(width) - 20.0).max(HINT_CHAR);
+        #[expect(clippy::cast_precision_loss, reason = "a hint is a sentence")]
+        let lines = (hint.chars().count() as f32 * HINT_CHAR / inside).ceil().max(1.0);
+        height += 2.0 + HEADING_LINE * lines + 4.0;
+    }
+    px(height)
+}
+
+fn heading(hint: Option<&'static str>) -> AnyElement {
+    let t = &TOKENS;
+    let mut head = column().pt(px(4.0)).px(px(10.0)).pb(px(2.0)).child(
+        div()
+            .text_size(px(11.0))
+            .line_height(px(HEADING_LINE))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t.text_dim)
+            .child(words::DRIVEN_HEADING),
+    );
+    if let Some(hint) = hint {
+        head = head.child(
+            div()
+                .mt(px(2.0))
+                .mb(px(4.0))
+                .text_size(px(11.0))
+                .line_height(px(HEADING_LINE))
+                .text_color(t.text_dim)
+                .child(hint),
+        );
+    }
+    head.into_any_element()
 }
 
 fn card(card: &ParamCard, index: usize, inert: bool, acts: &Acts) -> AnyElement {
@@ -238,7 +295,7 @@ fn card(card: &ParamCard, index: usize, inert: bool, acts: &Acts) -> AnyElement 
     let mut frame = div()
         .id(("param-card", index))
         .group(group)
-        .min_h(px(30.0))
+        .h(card_height(card))
         .pl(px(8.0))
         .pr(px(6.0))
         .rounded(t.radius)
@@ -462,27 +519,28 @@ impl View {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _timed = crate::frames::timed("params");
-        let t = &TOKENS;
         let Some(view) = self.watch.get(&self.bench, cx) else {
             return column();
         };
         let acts = self.acts.clone();
         let inert = view.inert;
 
-        let search = SearchField::new("param-search", &self.search, words::PARAM_SEARCH_LABEL).on_change({
-            let acts = acts.clone();
-            move |text: &SharedString, _, cx| {
-                let text = text.to_string();
-                acts.shown(cx, |replica| replica.set_param_search(text));
-            }
-        });
-        let new_acts = acts.clone();
+        let search = SearchField::new("param-search", &self.search, words::PARAM_SEARCH_LABEL)
+            .on_change({
+                let acts = acts.clone();
+                move |text: &SharedString, _, cx| {
+                    let text = text.to_string();
+                    acts.shown(cx, |replica| replica.set_param_search(text));
+                }
+            });
+        let new_acts = acts;
         let actions = Button::new("new-param", words::NEW_PARAM)
             .icon(Icon::Plus)
             .disabled(inert)
             .on_click(move |_, _, cx| new_acts.shown(cx, Replica::open_new_param));
-        let mut panel = column().w_full().pb(px(10.0)).child(
+        let mut panel = column().size_full().child(
             row()
+                .flex_none()
                 .justify_between()
                 .gap(px(8.0))
                 .pt(px(2.0))
@@ -494,57 +552,11 @@ impl Render for View {
 
         if let Some(held) = view.held {
             panel = panel.child(div().px(px(10.0)).child(Label::hint(held)));
+        } else if let Some(empty) = &view.empty {
+            panel = panel.child(empty_state(empty));
         } else {
-            let cards = |cards: &[ParamCard], from: usize| {
-                cards
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| card(entry, from + index, inert, &acts))
-                    .collect::<Vec<_>>()
-            };
-            if !view.posed.is_empty() {
-                panel = panel.child(
-                    div()
-                        .px(px(8.0))
-                        .pb(px(10.0))
-                        .child(
-                            auto_columns("posed-params", px(260.0))
-                                .gap(px(10.0))
-                                .row_gap(px(1.0))
-                                .children(cards(&view.posed, 0)),
-                        ),
-                );
-            }
-            if !view.driven.is_empty() {
-                let mut head = column().pt(px(4.0)).px(px(10.0)).pb(px(2.0)).child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text_dim)
-                        .child(words::DRIVEN_HEADING),
-                );
-                if let Some(hint) = view.driven_hint {
-                    head = head.child(
-                        div()
-                            .mt(px(2.0))
-                            .mb(px(4.0))
-                            .text_size(px(11.0))
-                            .text_color(t.text_dim)
-                            .child(hint),
-                    );
-                }
-                panel = panel.child(head).child(
-                    div().px(px(8.0)).pb(px(10.0)).child(
-                        auto_columns("driven-params", px(260.0))
-                            .gap(px(10.0))
-                            .row_gap(px(1.0))
-                            .children(cards(&view.driven, view.posed.len())),
-                    ),
-                );
-            }
-            if let Some(empty) = &view.empty {
-                panel = panel.child(empty_state(empty));
-            }
+            self.reveal_selected(&view);
+            panel = panel.child(div().flex_1().min_h_0().child(self.cards(&view)));
         }
         if let Some(modal) = self.new_param(view.new_param.as_ref(), window, cx) {
             panel = panel.child(modal);
@@ -553,5 +565,71 @@ impl Render for View {
             panel = panel.child(modal);
         }
         panel
+    }
+}
+
+impl View {
+    /// The posed cards, then the driven heading and cards, drawn only as
+    /// far as they show. Item indices run on across the sections.
+    fn cards(&self, view: &Rc<ParamsView>) -> VirtualSections {
+        let posed = view.posed.len();
+        let section = |cards: fn(&ParamsView) -> &[ParamCard], from: usize| {
+            let (sizes, built, acts) = (view.clone(), view.clone(), self.acts.clone());
+            GridSection::items(
+                cards(view).len(),
+                move |index| card_height(&cards(&sizes)[index]),
+                move |index, _, _| card(&cards(&built)[index], from + index, built.inert, &acts),
+            )
+            .gap(px(10.0))
+            .row_gap(px(1.0))
+            .padding(Edges {
+                top: px(0.0),
+                right: px(8.0),
+                bottom: px(10.0),
+                left: px(8.0),
+            })
+        };
+        let mut grid = VirtualSections::new("params", px(260.0))
+            .section(section(|view| &view.posed, 0))
+            .scroll(&self.scroll)
+            .size_full();
+        if !view.driven.is_empty() {
+            let hint = view.driven_hint;
+            grid = grid
+                .section(GridSection::full(
+                    move |width| heading_height(hint, width),
+                    move |_, _| heading(hint),
+                ))
+                .section(section(|view| &view.driven, posed));
+        }
+        grid
+    }
+
+    /// Brings a newly selected param's card into view, wherever it was
+    /// selected from.
+    fn reveal_selected(&mut self, view: &ParamsView) {
+        let posed = view.posed.len();
+        let selected = view
+            .posed
+            .iter()
+            .position(|card| card.selected)
+            .or_else(|| {
+                let driven = view.driven.iter().position(|card| card.selected)?;
+                // The heading sits between the sections as one item.
+                Some(posed + 1 + driven)
+            });
+        let param = selected.map(|index| {
+            if index < posed {
+                view.posed[index].param.clone()
+            } else {
+                view.driven[index - posed - 1].param.clone()
+            }
+        });
+        if param != self.revealed {
+            if let Some(index) = selected {
+                self.scroll.scroll_to_item(index);
+            }
+            self.revealed = param;
+        }
     }
 }
