@@ -26,8 +26,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use catchlight_core::{EncodedTexture, Model, TexId, Vec2};
-use catchlight_editor_workbench::{Background, Content, OverlayStyle, Primitive, Scene};
+use catchlight_core::{EncodedTexture, Model, Puppet, TexId, Vec2};
+use catchlight_editor_workbench::{
+    Backdrop, Background, Content, Look, OverlayStyle, Primitive, Scene,
+};
 use catchlight_wgpu::{
     FrameTargets, PipelineOptions, PrepareOptions, RenderCache, RenderList, RenderTarget,
     RendererError, WgpuRenderer, create_orthographic_camera_at,
@@ -154,6 +156,29 @@ struct Prepared {
     primitives: Vec<Primitive>,
     /// Image textures to decode and upload before drawing.
     pending: Vec<(TexId, EncodedTexture)>,
+    /// A picture's pose, for a model whose GPU copy phase two builds first.
+    posed: Option<Box<Puppet>>,
+}
+
+/// What a frame shows of its scene.
+#[derive(Debug, Clone, Copy)]
+struct Shown {
+    background: Background,
+    content: Content,
+    camera_center: Vec2,
+    camera_height: f32,
+}
+
+impl Shown {
+    const fn of(scene: &Scene) -> Self {
+        let camera = scene.camera();
+        Self {
+            background: scene.background(),
+            content: scene.content(),
+            camera_center: Vec2::from_array(camera.center),
+            camera_height: camera.height,
+        }
+    }
 }
 
 impl FrameRenderer {
@@ -246,6 +271,43 @@ impl FrameRenderer {
     ) -> Result<(), FrameError> {
         let moving = scene.view_mut().frame(now.as_secs_f64() * 1000.0);
         scene.set_moving(moving);
+        let shown = Shown::of(scene);
+        if self.gather(scene, shown, false, overlay)? {
+            // The model's first frame is still to come.
+            scene.set_moving(true);
+        }
+        Ok(())
+    }
+
+    /// Phase one of a picture, such as an exported preview: the scene as
+    /// `look` has it, at its current pose and without primitives. Nothing
+    /// of the scene changes, so its viewport's next frame is as it would
+    /// have been. A model whose GPU copy is not built yet has its pose
+    /// copied here and is built and drawn by [`Self::draw`], so the picture
+    /// always shows it.
+    pub fn prepare_picture(&mut self, scene: &Scene, look: &Look) -> Result<(), FrameError> {
+        let mut shown = Shown::of(scene);
+        shown.content = look.content;
+        shown.background = match look.backdrop {
+            Backdrop::Canvas => Background::Plain,
+        };
+        if let Some(camera) = look.camera {
+            shown.camera_center = Vec2::from_array(camera.center);
+            shown.camera_height = camera.height;
+        }
+        self.gather(scene, shown, true, |_, _| {})?;
+        Ok(())
+    }
+
+    /// Copies what the frame draws out of `scene`. Returns whether the
+    /// model is to be shown but waits for phase two to build its GPU copy.
+    fn gather(
+        &mut self,
+        scene: &Scene,
+        shown: Shown,
+        picture: bool,
+        overlay: impl FnOnce(&Scene, &mut Vec<Primitive>),
+    ) -> Result<bool, FrameError> {
         self.clock += 1;
 
         let key = std::ptr::from_ref::<Scene>(scene).addr();
@@ -255,10 +317,10 @@ impl FrameRenderer {
         let prepared = &mut self.prepared;
         prepared.scene = Some(key);
         prepared.model = false;
-        let camera = scene.camera();
-        prepared.camera_center = Vec2::from_array(camera.center);
-        prepared.camera_height = camera.height;
-        prepared.background = scene.background();
+        prepared.posed = None;
+        prepared.camera_center = shown.camera_center;
+        prepared.camera_height = shown.camera_height;
+        prepared.background = shown.background;
         prepared.style = Some(scene.style());
         prepared.primitives.clear();
         overlay(scene, &mut prepared.primitives);
@@ -284,14 +346,14 @@ impl FrameRenderer {
             }
         }
 
-        if scene.content() == Content::Nothing {
-            return Ok(());
+        if shown.content == Content::Nothing {
+            return Ok(false);
         }
         let (model, puppet) = scene.view().model_and_puppet();
         let Some(cache) = &mut state.cache else {
             let generation = model.generation();
             if state.failed == Some(generation) {
-                return Ok(());
+                return Ok(false);
             }
             if state
                 .waiting
@@ -300,15 +362,17 @@ impl FrameRenderer {
             {
                 state.waiting = Some(Box::new(model.clone()));
             }
-            scene.set_moving(true);
-            return Ok(());
+            if picture {
+                prepared.posed = Some(Box::new(puppet.clone()));
+            }
+            return Ok(true);
         };
         // Rebuilds the cache when the model moved, keeping every texture
         // whose payload it already holds.
         cache.refresh(&mut state.renderer, model, puppet)?;
         cache.collect_into(puppet, &mut state.list);
         prepared.model = true;
-        Ok(())
+        Ok(false)
     }
 
     /// Phase two, with the scene unlocked: draws the frame last prepared
@@ -324,7 +388,16 @@ impl FrameRenderer {
         let Some(state) = self.scenes.iter_mut().find(|state| state.key == key) else {
             return Ok(None);
         };
-        let built = build_cache(state);
+        let posed = self.prepared.posed.take();
+        let built = build_cache(state).and_then(|model| {
+            // A picture draws its model now, from the pose phase one copied.
+            if let (Some(model), Some(puppet), Some(cache)) = (model, posed, &mut state.cache) {
+                cache.refresh(&mut state.renderer, &model, &puppet)?;
+                cache.collect_into(&puppet, &mut state.list);
+                self.prepared.model = true;
+            }
+            Ok(())
+        });
         let texture = target.view.texture();
         let size = [
             target.size[0].min(texture.width()),
@@ -528,16 +601,16 @@ impl FrameRenderer {
 }
 
 /// Builds the cache from the copy phase one left, decoding and uploading
-/// the model's textures. The frame being drawn goes without the model
-/// either way; the next one shows it.
-fn build_cache(state: &mut SceneState) -> Result<(), FrameError> {
+/// the model's textures, and hands back that copy. A live frame goes
+/// without the model; the next one shows it.
+fn build_cache(state: &mut SceneState) -> Result<Option<Box<Model>>, FrameError> {
     let Some(model) = state.waiting.take() else {
-        return Ok(());
+        return Ok(None);
     };
     match RenderCache::prepare(&mut state.renderer, &model, PrepareOptions::default()) {
         Ok(cache) => {
             state.cache = Some(cache);
-            Ok(())
+            Ok(Some(model))
         }
         Err(error) => {
             state.failed = Some(model.generation());

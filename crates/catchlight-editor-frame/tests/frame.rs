@@ -7,9 +7,10 @@ mod common;
 use std::time::{Duration, Instant};
 
 use catchlight_core::{NodeId, TexId, Vec2};
-use catchlight_editor_protocol::{Command, NodePatch};
+use catchlight_editor_frame::FrameRenderer;
+use catchlight_editor_protocol::{Camera, Command, NodePatch};
 use catchlight_editor_workbench::{
-    Background, Color, Content, OverlayStyle, Primitive, Scene, SceneHandle, Stroke,
+    Backdrop, Background, Color, Content, Look, OverlayStyle, Primitive, Scene, SceneHandle, Stroke,
 };
 use catchlight_wgpu::{Framing, PrepareOptions, RenderCache, RenderContext, WgpuRenderer, collect};
 
@@ -699,7 +700,7 @@ fn a_playing_clip_keeps_the_scene_moving_and_a_still_one_does_not() {
     let scene = bench.workbench.replica(session).unwrap().scene().clone();
     let target = Offscreen::new([16, 16]);
     let mut renderer = renderer();
-    let at = |ms: u64, renderer: &mut catchlight_editor_frame::FrameRenderer| {
+    let at = |ms: u64, renderer: &mut FrameRenderer| {
         frame_with(
             renderer,
             &scene,
@@ -758,4 +759,111 @@ fn a_frame_smaller_than_its_view_leaves_the_rest_alone() {
     assert_eq!(drawn.at(9, 5), canvas());
     assert_eq!(drawn.at(10, 5), [255, 0, 255, 255]);
     assert_eq!(drawn.at(9, 6), [255, 0, 255, 255]);
+}
+
+const PICTURE: Look = Look {
+    backdrop: Backdrop::Canvas,
+    content: Content::Model,
+    camera: None,
+};
+
+/// A picture of `scene` as `look` has it.
+#[expect(clippy::unwrap_used, reason = "a test aborts on a failed frame")]
+fn picture(
+    renderer: &mut FrameRenderer,
+    scene: &SceneHandle,
+    look: &Look,
+    target: &Offscreen,
+) -> Pixels {
+    renderer.prepare_picture(&scene.lock(), look).unwrap();
+    renderer.draw(&target.target(1.0)).unwrap();
+    target.read()
+}
+
+/// The model's live frame on a plain background, from a renderer of its
+/// own, once its GPU copy is built.
+fn plain_model(scene: &SceneHandle, target: &Offscreen) -> Pixels {
+    let held = {
+        let mut scene = scene.lock();
+        let held = (scene.background(), scene.content());
+        scene.set_background(Background::Plain);
+        scene.set_content(Content::Model);
+        held
+    };
+    let mut renderer = renderer();
+    frame(&mut renderer, scene, target, 1.0);
+    let drawn = frame(&mut renderer, scene, target, 1.0);
+    let mut scene = scene.lock();
+    scene.set_background(held.0);
+    scene.set_content(held.1);
+    drawn
+}
+
+#[test]
+fn a_picture_leaves_out_the_dot_grid() {
+    let mut bench = Bench::new();
+    let (_, scene) = bench.open("lan.clm");
+    scene.lock().set_background(Background::Dots);
+    let target = Offscreen::new([120, 160]);
+    let mut renderer = renderer();
+    frame(&mut renderer, &scene, &target, 1.0);
+    let live = frame(&mut renderer, &scene, &target, 1.0);
+    assert_ne!(live.at(11, 11), canvas(), "the live frame has its dots");
+
+    let exported = picture(&mut renderer, &scene, &PICTURE, &target);
+    assert_eq!(exported, plain_model(&scene, &target));
+    assert_eq!(exported.at(11, 11), canvas());
+}
+
+#[test]
+fn a_picture_of_a_scene_in_mesh_mode_shows_the_posed_model() {
+    let mut bench = Bench::new();
+    let (_, scene) = bench.open("lan.clm");
+    let target = Offscreen::new([120, 160]);
+    let expected = plain_model(&scene, &target);
+    {
+        let mut scene = scene.lock();
+        scene.set_content(Content::Nothing);
+        scene.set_background(Background::Checker);
+    }
+    // A renderer that has never drawn the model: the picture builds its GPU
+    // copy and draws it in the same frame.
+    let mut renderer = renderer();
+    assert_eq!(picture(&mut renderer, &scene, &PICTURE, &target), expected);
+    let checker = opaque(OverlayStyle::default().checker);
+    let live = frame(&mut renderer, &scene, &target, 1.0);
+    assert_eq!(
+        live.at(5, 5),
+        checker,
+        "the live frame is still the checker"
+    );
+}
+
+#[test]
+fn a_picture_leaves_the_live_frame_as_it_was() {
+    let mut bench = Bench::new();
+    let (_, scene) = bench.open("lan.clm");
+    scene.lock().set_background(Background::Dots);
+    let target = Offscreen::new([120, 160]);
+    let mut renderer = renderer();
+    frame(&mut renderer, &scene, &target, 1.0);
+    let before = frame(&mut renderer, &scene, &target, 1.0);
+    let moving = scene.lock().moving();
+
+    let elsewhere = Look {
+        camera: Some(Camera {
+            center: [0.0, 500.0],
+            height: 300.0,
+        }),
+        ..PICTURE
+    };
+    let exported = picture(&mut renderer, &scene, &elsewhere, &target);
+    assert_ne!(exported, before, "the picture's own camera");
+    {
+        let scene = scene.lock();
+        assert_eq!(scene.background(), Background::Dots);
+        assert_eq!(scene.content(), Content::Model);
+        assert_eq!(scene.moving(), moving);
+    }
+    assert_eq!(frame(&mut renderer, &scene, &target, 1.0), before);
 }
