@@ -1,9 +1,10 @@
-# Install catchlight-editor from the GitHub releases:
+# Install the Catchlight Editor (catchlight-editor) and its agents' client
+# (catchlight-editor-cli) from the GitHub releases:
 #
 #   irm https://github.com/hyperlogue/catchlight/releases/latest/download/install.ps1 | iex
 #
 # CATCHLIGHT_VERSION      a release tag such as v0.4.0 (default: the latest)
-# CATCHLIGHT_INSTALL_DIR  where the binary goes (default: %LOCALAPPDATA%\catchlight\bin)
+# CATCHLIGHT_INSTALL_DIR  where the binaries go (default: %LOCALAPPDATA%\catchlight\bin)
 # CATCHLIGHT_DOWNLOAD_URL a mirror holding the release assets (overrides both)
 #
 # The archive is checked against the release's SHA256SUMS before anything is
@@ -15,7 +16,7 @@ $repo = 'hyperlogue/catchlight'
 # 32-bit PowerShell on 64-bit Windows reports x86 and keeps the truth here.
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 if ($arch -ne 'AMD64') {
-    throw "no prebuilt catchlight-editor for $arch; try: cargo install catchlight-editor"
+    throw "no prebuilt catchlight-editor for $arch"
 }
 $target = 'x86_64-pc-windows-msvc'
 $version = if ($env:CATCHLIGHT_VERSION) { $env:CATCHLIGHT_VERSION } else { 'latest' }
@@ -41,13 +42,17 @@ try {
 
     Expand-Archive -Path $archive -DestinationPath $tmp -Force
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    Copy-Item -Force (Join-Path $tmp "catchlight-editor-$target\catchlight-editor.exe") $dir
+    foreach ($name in 'catchlight-editor', 'catchlight-editor-cli') {
+        Copy-Item -Force (Join-Path $tmp "catchlight-editor-$target\$name.exe") $dir
+    }
 } finally {
     Remove-Item -Recurse -Force $tmp
 }
 
-$exe = Join-Path $dir 'catchlight-editor.exe'
-Write-Host "installed $(& $exe --version) to $dir"
+foreach ($name in 'catchlight-editor', 'catchlight-editor-cli') {
+    $exe = Join-Path $dir "$name.exe"
+    Write-Host "installed $(& $exe --version) to $dir"
+}
 # Read and write the raw registry value so entries like %USERPROFILE%\bin stay
 # unexpanded, as the Environment API would not leave them.
 $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)

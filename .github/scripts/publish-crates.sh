@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# On retry only the versions still absent are published. Run `cargo xtask
-# bundle-ui` first; this flag turns a missing page into a failure.
-export CATCHLIGHT_EDITOR_REQUIRE_UI=1
+# On retry only the versions still absent are published. The editor app
+# ships as release binaries and on npm, not here.
 crates=(
   catchlight
   catchlight-core catchlight-extension-humanoid catchlight-extension-expressions catchlight-extension-animations catchlight-wgpu catchlight-bevy catchlight-cli
   catchlight-auto-rig
   catchlight-editor-core catchlight-editor-protocol catchlight-editor-server catchlight-editor-cli
-  catchlight-editor
 )
 case "${1:-}" in
   dry-run) flags=(--dry-run) ;;
@@ -20,12 +18,9 @@ case "${1:-}" in
   *) echo "Usage: $0 {dry-run|publish}" >&2; exit 2 ;;
 esac
 
-# The page is gitignored but packaged, which Cargo counts as uncommitted; check
-# the checkout here so --allow-dirty admits only that page.
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "Commit or stash changes before publishing:" >&2; git status --short >&2; exit 1
 fi
-flags+=(--allow-dirty)
 
 version=$(python3 scripts/release/check.py)
 packages=()

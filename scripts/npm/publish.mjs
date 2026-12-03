@@ -2,7 +2,8 @@
 //
 //   node scripts/npm/publish.mjs [--publish] [--with-app]
 //
-// `--with-app` also requires all five platform packages in `dist/npm-app`.
+// `--with-app` also requires the editor app and its client, each with all five
+// platform packages, in `dist/npm-app`.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -22,9 +23,10 @@ if (flags.includes('--with-app')) {
   if (major === 0 && minor < 2) {
     throw new Error(`@catchlight/editor ${version} would land on the component library's 0.1 line; release the app as 0.2.0 or later`);
   }
+  const platforms = ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64'];
+  const launchers = ['@catchlight/editor', '@catchlight/editor-cli'];
   sets.push({ dir: resolve(import.meta.dirname, '../../dist/npm-app'),
-    expected: ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64']
-      .map(p => `@catchlight/editor-${p}`).concat('@catchlight/editor') });
+    expected: launchers.flatMap(l => platforms.map(p => `${l}-${p}`)).concat(launchers) });
 }
 const releases = [];
 for (const { dir, expected } of sets) {

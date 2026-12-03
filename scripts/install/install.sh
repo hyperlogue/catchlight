@@ -1,10 +1,11 @@
 #!/bin/sh
-# Install catchlight-editor from the GitHub releases:
+# Install the Catchlight Editor (`catchlight-editor`) and its agents' client
+# (`catchlight-editor-cli`) from the GitHub releases:
 #
 #   curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh
 #
 # CATCHLIGHT_VERSION   a release tag such as v0.4.0 (default: the latest)
-# CATCHLIGHT_INSTALL_DIR  where the binary goes (default: ~/.local/bin)
+# CATCHLIGHT_INSTALL_DIR  where the binaries go (default: ~/.local/bin)
 # CATCHLIGHT_DOWNLOAD_URL a mirror holding the release assets (overrides both)
 #
 # The archive is checked against the release's SHA256SUMS before anything is
@@ -18,7 +19,7 @@ main() {
     Linux-*)
       # The Linux builds link glibc.
       if ldd --version 2>&1 | grep -qi musl; then
-        echo "no prebuilt catchlight-editor for musl; try: cargo install catchlight-editor" >&2
+        echo "no prebuilt catchlight-editor for musl" >&2
         exit 1
       fi
       ;;
@@ -29,7 +30,7 @@ main() {
     Darwin-arm64) target=aarch64-apple-darwin ;;
     Darwin-x86_64) target=x86_64-apple-darwin ;;
     *)
-      echo "no prebuilt catchlight-editor for $(uname -s) $(uname -m); try: cargo install catchlight-editor" >&2
+      echo "no prebuilt catchlight-editor for $(uname -s) $(uname -m)" >&2
       exit 1
       ;;
   esac
@@ -73,13 +74,15 @@ main() {
 
   tar -xzf "$tmp/$asset" -C "$tmp"
   mkdir -p "$dir"
-  cp "$tmp/catchlight-editor-$target/catchlight-editor" "$dir/catchlight-editor.new"
-  chmod 755 "$dir/catchlight-editor.new"
-  mv "$dir/catchlight-editor.new" "$dir/catchlight-editor"
-  echo "installed $("$dir/catchlight-editor" --version) to $dir"
+  for name in catchlight-editor catchlight-editor-cli; do
+    cp "$tmp/catchlight-editor-$target/$name" "$dir/$name.new"
+    chmod 755 "$dir/$name.new"
+    mv "$dir/$name.new" "$dir/$name"
+    echo "installed $("$dir/$name" --version) to $dir"
+  done
   case ":$PATH:" in
     *":$dir:"*) ;;
-    *) echo "add $dir to your PATH to run catchlight-editor" ;;
+    *) echo "add $dir to your PATH to run catchlight-editor and catchlight-editor-cli" ;;
   esac
 }
 

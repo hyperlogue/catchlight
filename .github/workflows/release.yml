@@ -62,7 +62,6 @@ jobs:
         id: verify
         shell: nix develop -c bash -euo pipefail {0}
         run: |
-          cargo xtask bundle-ui
           bash .github/scripts/publish-crates.sh dry-run
           rustc -V | awk '{print "rust_version=" $2}' >> "$GITHUB_OUTPUT"
 
@@ -119,10 +118,6 @@ jobs:
         with:
           name: npm-release
           path: dist/npm
-      - uses: actions/download-artifact@v4
-        with:
-          name: editor-ui
-          path: crates/catchlight-editor/ui
 
       - name: GitHub release
         env:

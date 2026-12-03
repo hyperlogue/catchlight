@@ -1,15 +1,18 @@
 name: Editor app
 
-# Binaries are built with rustup on stock runners, not Nix, whose glibc and
-# loader paths a downloaded Linux binary cannot carry; ubuntu-22.04 keeps the
-# glibc floor at 2.35. The page is built once on Linux (the only wasm toolchain).
+# The native app and its agents' client, built per target. Binaries are
+# built with rustup on stock runners, not Nix, whose glibc and loader paths a
+# downloaded Linux binary cannot carry; ubuntu-22.04 keeps the glibc floor at
+# 2.35. Smoke tests open no window: release runners have no display.
 on:
   pull_request:
     paths:
       - crates/catchlight-editor/**
       - crates/catchlight-editor-cli/**
       - crates/catchlight-editor-server/**
-      - apps/local-editor/**
+      - crates/catchlight-editor-workbench/**
+      - crates/catchlight-editor-frame/**
+      - crates/catchlight-ui/**
       - scripts/release/editor_app.py
       - scripts/npm/editor-app.mjs
       - scripts/npm/editor-app/**
@@ -22,25 +25,8 @@ permissions:
   contents: read
 
 jobs:
-  ui:
-    name: editor page
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
-      - run: nix develop -c cargo xtask bundle-ui
-      - uses: actions/upload-artifact@v4
-        with:
-          name: editor-ui
-          path: crates/catchlight-editor/ui
-          if-no-files-found: error
-
   binary:
     name: ${{ matrix.target }}
-    needs: ui
     strategy:
       fail-fast: false
       matrix:
@@ -60,10 +46,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: editor-ui
-          path: crates/catchlight-editor/ui
+      # gpui links these for its text and windowing stack.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev \
+            libfreetype-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -72,19 +60,17 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - name: Build
-        env:
-          CATCHLIGHT_EDITOR_REQUIRE_UI: '1'
-        run: cargo +stable build --release --locked -p catchlight-editor --target ${{ matrix.target }}
+        run: cargo +stable build --release --locked -p catchlight-editor -p catchlight-editor-cli --target ${{ matrix.target }}
       - name: Smoke test and package
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          exe=target/$TARGET/release/catchlight-editor
-          if [[ $TARGET == *windows* ]]; then exe+=.exe; fi
-          python scripts/release/editor_app.py smoke "$exe"
-          python scripts/release/editor_app.py package "$TARGET" "$exe" dist/editor-app
+          bins=target/$TARGET/release
+          ext=; if [[ $TARGET == *windows* ]]; then ext=.exe; fi
+          python scripts/release/editor_app.py smoke "$bins"
+          python scripts/release/editor_app.py package "$TARGET" "$bins" dist/editor-app
           mkdir -p "dist/binaries/$TARGET"
-          cp "$exe" "dist/binaries/$TARGET/"
+          cp "$bins/catchlight-editor$ext" "$bins/catchlight-editor-cli$ext" "dist/binaries/$TARGET/"
       - uses: actions/upload-artifact@v4
         with:
           name: editor-${{ matrix.target }}
