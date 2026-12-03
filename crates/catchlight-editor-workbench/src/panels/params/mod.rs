@@ -13,7 +13,7 @@ use catchlight_editor_protocol::{
 };
 
 pub use keys::KeyMarker;
-pub use sweep::{SWEEP_FRAME, SWEEP_RADIAN};
+pub use sweep::SWEEP_RADIAN;
 
 use crate::modes::Mode;
 use crate::panels::official::EmptyState;

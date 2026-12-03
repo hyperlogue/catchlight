@@ -140,10 +140,10 @@ impl Bench {
         }
     }
 
-    /// The render thread drew a frame of a moving puppet: live values the
-    /// views show may have moved without the workbench hearing of it.
+    /// The render thread drew a frame of a moving puppet, or one that
+    /// changed what the views show: the pump takes its results, and
+    /// notifies only if they changed what the views show.
     pub fn frame_drawn(&mut self, cx: &mut Context<Self>) {
         self.pump(cx);
-        cx.notify();
     }
 }

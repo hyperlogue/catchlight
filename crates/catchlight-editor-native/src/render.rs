@@ -5,6 +5,7 @@
 //! it holds only for [`FrameRenderer::prepare`], and [`Shown`], which says
 //! what to draw and wakes it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,9 @@ struct Shown {
 struct Shared {
     shown: Mutex<Shown>,
     poked: Condvar,
+    /// A [`Report::Drawn`] waits for the UI thread, which takes the newest
+    /// frame results when it hears it, so another would say nothing more.
+    drawn_waiting: AtomicBool,
 }
 
 impl Shared {
@@ -125,6 +129,12 @@ impl RenderThread {
     /// [`Report::Exported`].
     pub fn export(&self, wanted: Wanted) {
         self.shared.update(|shown| shown.export = Some(wanted));
+    }
+
+    /// The UI thread heard a [`Report::Drawn`]: the next frame tells it
+    /// again.
+    pub fn drawn_heard(&self) {
+        self.shared.drawn_waiting.store(false, Ordering::Release);
     }
 
     /// Wakes the thread to look whether the scene asked for a frame.
@@ -350,10 +360,11 @@ fn run(
             }
         }
         pacing.drawn(Instant::now(), moving);
-        if pacing.continuous() || told {
-            // A full channel means the UI thread has not caught up with the
-            // last one, which says the same: it takes the newest results.
-            reports.try_send(Report::Drawn).ok();
+        if (pacing.continuous() || told)
+            && !shared.drawn_waiting.swap(true, Ordering::AcqRel)
+            && reports.try_send(Report::Drawn).is_err()
+        {
+            shared.drawn_waiting.store(false, Ordering::Release);
         }
     }
 }

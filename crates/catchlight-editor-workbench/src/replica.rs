@@ -332,11 +332,12 @@ impl Replica {
 
     /// `None` when nothing posed it and no driver claims it.
     pub fn param_value(&self, param: &ParamId) -> Option<f32> {
-        self.scene.lock().view().param_value(param)
+        self.results.params.get(param).copied()
     }
 
+    /// As of the last frame drawn or the last change here.
     pub fn inputs(&self) -> LiveInputValues {
-        self.scene.lock().view().inputs()
+        self.results.inputs.clone()
     }
 
     /// The clip playing as of the last frame drawn or the last change
@@ -373,8 +374,11 @@ impl Replica {
         if heard.frame <= self.results.frame {
             return;
         }
-        let named = |r: &FrameResults| r.playing.as_ref().map(|p| p.name.clone());
-        if named(&heard) != named(&self.results) {
+        if !heard.shows_same(&self.results) {
+            if self.sweeping() && heard.params != self.results.params {
+                // The sweep's pose reaches other clients as a slider's would.
+                self.presence.pose_changed(self.clock.now());
+            }
             self.changes.bump();
         }
         self.results = heard;

@@ -1,12 +1,14 @@
 //! What a renderer draws for one replica, shared with the render thread.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use catchlight_core::Vec2;
 use catchlight_editor_protocol::Camera;
+use catchlight_editor_protocol::ParamId;
 use catchlight_editor_view::EditorView;
-use catchlight_player::Playing;
+use catchlight_player::{LiveInputValues, Playing};
 
 use crate::overlay::{self, Background, Content, OverlayStyle, Primitive};
 use crate::tools::camera;
@@ -36,6 +38,30 @@ pub struct Scene {
     moving: bool,
     /// Counts the frames [`Self::frame_results`] has finished.
     frames: u64,
+    sweep: Option<Sweep>,
+}
+
+/// A param swept through its range, never authored (`usePoseSweep` in
+/// `posing-panel.tsx`), posed by the render thread at each frame's time.
+#[derive(Debug, Clone, PartialEq)]
+struct Sweep {
+    param: ParamId,
+    min: f32,
+    max: f32,
+    /// The time of the first frame that posed it, in milliseconds on the
+    /// render thread's clock; the sweep starts there at mid-range.
+    started_ms: Option<f64>,
+}
+
+impl Sweep {
+    /// Mid-range at the start, then a sine through the range with one
+    /// radian per [`SWEEP_RADIAN`](crate::panels::params::SWEEP_RADIAN).
+    fn value(&self, elapsed_ms: f64) -> f32 {
+        let radian = crate::panels::params::SWEEP_RADIAN.as_secs_f64() * 1000.0;
+        #[expect(clippy::cast_possible_truncation, reason = "a pose is an f32")]
+        let along = (((elapsed_ms / radian).sin() + 1.0) * 0.5) as f32;
+        self.min + along * (self.max - self.min)
+    }
 }
 
 /// What a frame leaves that the UI shows and only the render thread moves.
@@ -47,6 +73,16 @@ pub struct FrameResults {
     /// newer than frame `n`'s results.
     pub(crate) frame: u64,
     pub(crate) playing: Option<Playing>,
+    /// Every param something poses or drives.
+    pub(crate) params: HashMap<ParamId, f32>,
+    pub(crate) inputs: LiveInputValues,
+}
+
+impl FrameResults {
+    /// The same values shown, from whichever frame.
+    pub(crate) fn shows_same(&self, other: &Self) -> bool {
+        self.playing == other.playing && self.params == other.params && self.inputs == other.inputs
+    }
 }
 
 impl Scene {
@@ -66,6 +102,7 @@ impl Scene {
             frame_wanted: true,
             moving: false,
             frames: 0,
+            sweep: None,
         }
     }
 
@@ -208,10 +245,46 @@ impl Scene {
     /// UI thread, after its own change: the results as that change left
     /// them, as of the last finished frame.
     pub(crate) fn results_now(&self) -> FrameResults {
+        let view = &self.view;
         FrameResults {
             frame: self.frames,
-            playing: self.view.playing(),
+            playing: view.playing(),
+            params: view
+                .puppet()
+                .param_ids()
+                .filter_map(|id| Some((id.clone(), view.param_value(id)?)))
+                .collect(),
+            inputs: view.inputs(),
         }
+    }
+
+    /// Render thread: advances the puppet to `now`, a time on the render
+    /// thread's own clock, posing a running sweep for it first. Whether the
+    /// puppet is still moving; a sweep keeps it moving.
+    pub fn advance(&mut self, now: Duration) -> bool {
+        let now_ms = now.as_secs_f64() * 1000.0;
+        if let Some(sweep) = &mut self.sweep {
+            let started = *sweep.started_ms.get_or_insert(now_ms);
+            let value = sweep.value(now_ms - started);
+            self.view.set_param(&sweep.param, value);
+        }
+        self.view.frame(now_ms) || self.sweep.is_some()
+    }
+
+    /// Sweeps `param` from mid-range, posed there now.
+    pub(crate) fn start_sweep(&mut self, param: ParamId, min: f32, max: f32) {
+        let sweep = Sweep {
+            param,
+            min,
+            max,
+            started_ms: None,
+        };
+        self.view.set_param(&sweep.param, sweep.value(0.0));
+        self.sweep = Some(sweep);
+    }
+
+    pub(crate) fn stop_sweep(&mut self) {
+        self.sweep = None;
     }
 }
 
@@ -270,7 +343,7 @@ impl SceneHandle {
             .published
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let changed = published.playing != results.playing;
+        let changed = !published.shows_same(&results);
         *published = results;
         changed
     }

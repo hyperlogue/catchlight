@@ -7,7 +7,7 @@ mod draft;
 mod view;
 
 pub use draft::{MeshDraftError, PartMeshDraft};
-pub use view::{EditorView, TextureImage};
+pub use view::{EditorView, TextureImage, recording_pairs};
 
 // A native host shares a view between its UI and render threads.
 const _: () = {

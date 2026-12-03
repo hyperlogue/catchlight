@@ -16,10 +16,10 @@ use catchlight_editor_protocol::{
     Command, ErrorCode, NodeId, NodeKindArg, ParamId, ResponseBody, SessionId,
 };
 use catchlight_editor_workbench::panels::params::{
-    self, NewParamField, ParamBound, ParamsView, SWEEP_FRAME, SWEEP_RADIAN,
+    self, NewParamField, ParamBound, ParamsView, SWEEP_RADIAN,
 };
 use catchlight_editor_workbench::workspace::Workspace;
-use catchlight_editor_workbench::{Clock, Mode, Workbench};
+use catchlight_editor_workbench::{Mode, POSE_INTERVAL, Workbench};
 
 use common::{Bench, gated, root};
 
@@ -332,8 +332,21 @@ fn value(wb: &Workbench, session: SessionId, param: &ParamId) -> f32 {
     wb.replica(session).unwrap().param_value(param).unwrap()
 }
 
+/// As the render thread draws a frame: advances the scene to `at` on its
+/// own clock and publishes the frame's results. The UI hears them at its
+/// next pump.
+fn render(wb: &Workbench, session: SessionId, at: Duration) {
+    let scene = wb.replica(session).unwrap().scene().clone();
+    let mut held = scene.lock();
+    let moving = held.advance(at);
+    held.set_moving(moving);
+    let results = held.frame_results();
+    drop(held);
+    scene.publish(results);
+}
+
 #[test]
-fn the_sweep_follows_the_clock_and_puts_the_param_back() {
+fn the_sweep_moves_with_the_render_threads_frames_and_puts_the_param_back() {
     let (mut bench, session) = bench();
     let wb = &mut bench.workbench;
     let head = param(wb, session, "Head", -1.0, 1.0);
@@ -345,39 +358,66 @@ fn the_sweep_follows_the_clock_and_puts_the_param_back() {
     let rev = replica.rev();
     let sweep = dock(wb, session).sweep;
     assert_eq!((sweep.enabled, sweep.label), (true, "Play sweep"));
+    bench.clock.advance(POSE_INTERVAL);
+    bench.workbench.pump();
 
+    let wb = &mut bench.workbench;
     wb.replica_mut(session).unwrap().toggle_sweep();
     assert_eq!(dock(wb, session).sweep.label, "Stop sweep");
     assert!(
         value(wb, session, &head).abs() < 1e-6,
         "it starts mid-range"
     );
-    let started = bench.clock.now();
-    assert_eq!(bench.workbench.next_wake(), Some(started + SWEEP_FRAME));
-
-    bench
-        .clock
-        .advance(SWEEP_RADIAN.mul_f64(std::f64::consts::FRAC_PI_2));
+    bench.clock.advance(POSE_INTERVAL);
     bench.workbench.pump();
+    assert_eq!(
+        bench.workbench.next_wake(),
+        None,
+        "the UI thread wakes for no step"
+    );
+
+    // The render thread's clock starts anywhere; the sweep starts at its
+    // first frame.
+    let first = Duration::from_secs(40);
+    render(&bench.workbench, session, first);
+    let scene = bench.workbench.replica(session).unwrap().scene().clone();
+    assert!(scene.lock().moving(), "a sweep keeps frames coming");
+    let quarter = first + SWEEP_RADIAN.mul_f64(std::f64::consts::FRAC_PI_2);
+    render(&bench.workbench, session, quarter);
+    assert!(
+        value(&bench.workbench, session, &head).abs() < 1e-6,
+        "heard at the next pump"
+    );
+    let before = bench.workbench.changes();
+    bench.workbench.pump();
+    assert!(bench.workbench.changes() != before, "the slider moves");
     assert!(
         (value(&bench.workbench, session, &head) - 1.0).abs() < 1e-4,
         "a quarter sweep up"
     );
-    let now = bench.clock.now();
-    assert_eq!(bench.workbench.next_wake(), Some(now + SWEEP_FRAME));
-    bench.clock.advance(Duration::from_millis(1));
-    bench.workbench.pump();
-    assert!(
-        (value(&bench.workbench, session, &head) - 1.0).abs() < 1e-4,
-        "nothing between steps"
+    let card = view(&bench.workbench, session).posed[0].clone();
+    assert!((card.value - 1.0).abs() < 1e-4, "{card:?}");
+    render(
+        &bench.workbench,
+        session,
+        quarter + SWEEP_RADIAN.mul_f64(std::f64::consts::PI),
     );
-    bench
-        .clock
-        .advance(SWEEP_RADIAN.mul_f64(std::f64::consts::PI));
     bench.workbench.pump();
     assert!(
         (value(&bench.workbench, session, &head) + 1.0).abs() < 1e-3,
         "and down"
+    );
+    let before = bench.workbench.changes();
+    render(
+        &bench.workbench,
+        session,
+        quarter + SWEEP_RADIAN.mul_f64(std::f64::consts::PI),
+    );
+    bench.workbench.pump();
+    assert_eq!(
+        bench.workbench.changes(),
+        before,
+        "a frame that moves nothing shown is no notice"
     );
 
     let wb = &mut bench.workbench;
@@ -385,11 +425,17 @@ fn the_sweep_follows_the_clock_and_puts_the_param_back() {
     assert_eq!(value(wb, session, &head), 0.25, "put back");
     assert!(!dock(wb, session).sweep.playing);
     assert_eq!(wb.replica(session).unwrap().rev(), rev, "never an edit");
+    render(wb, session, Duration::from_secs(60));
+    bench.workbench.pump();
+    assert_eq!(value(&bench.workbench, session, &head), 0.25, "and stays");
+    assert!(!scene.lock().moving());
 
     // Selecting another param stops it too.
+    let wb = &mut bench.workbench;
     wb.replica_mut(session).unwrap().toggle_sweep();
     wb.replica_mut(session).unwrap().select_param(Some(blink));
-    bench.clock.advance(SWEEP_FRAME);
+    bench.workbench.pump();
+    render(&bench.workbench, session, Duration::from_secs(61));
     bench.workbench.pump();
     let wb = &bench.workbench;
     assert_eq!(value(wb, session, &head), 0.25);
@@ -418,7 +464,6 @@ fn a_param_a_running_response_holds_is_never_swept() {
     replica.toggle_sweep();
     assert!(dock(wb, session).sweep.playing);
     wb.replica_mut(session).unwrap().pause_motion(false);
-    bench.clock.advance(SWEEP_FRAME);
     bench.workbench.pump();
     assert!(
         !dock(&bench.workbench, session).sweep.playing,
@@ -442,7 +487,6 @@ fn mesh_mode_holds_the_pose_and_only_arrange_sweeps() {
     assert!(dock(wb, session).sweep.playing);
 
     wb.set_mode(session, Mode::Record).unwrap();
-    bench.clock.advance(SWEEP_FRAME);
     bench.workbench.pump();
     let wb = &mut bench.workbench;
     assert!(!dock(wb, session).sweep.playing, "leaving arrange stops it");

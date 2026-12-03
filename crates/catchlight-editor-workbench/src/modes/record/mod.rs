@@ -398,7 +398,9 @@ impl Replica {
             .cloned();
         let info = node.as_ref().and_then(|node| self.node_info(node));
         let pairs = match (&node, &param) {
-            (Some(node), Some(param)) => self.scene().lock().view().recording_pairs(node, param),
+            (Some(node), Some(param)) => {
+                catchlight_editor_view::recording_pairs(self.model(), node, param)
+            }
             _ => Vec::new(),
         };
         let pair = self

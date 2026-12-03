@@ -245,7 +245,7 @@ impl FrameRenderer {
         }
     }
 
-    /// Phase one, with the scene locked: advances the puppet to `now` (a
+    /// Phase one, with the scene locked: advances it to `now` ([`Scene::advance`], a
     /// time on the caller's own clock; frames at one `now` advance it once),
     /// records whether it is still moving with [`Scene::set_moving`], brings
     /// the model's GPU copy up to date and collects what it draws, and
@@ -269,7 +269,7 @@ impl FrameRenderer {
         now: Duration,
         overlay: impl FnOnce(&Scene, &mut Vec<Primitive>),
     ) -> Result<(), FrameError> {
-        let moving = scene.view_mut().frame(now.as_secs_f64() * 1000.0);
+        let moving = scene.advance(now);
         scene.set_moving(moving);
         let shown = Shown::of(scene);
         if self.gather(scene, shown, false, overlay)? {

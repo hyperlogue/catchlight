@@ -272,7 +272,7 @@ impl Workbench {
             if let Some(viewing) = replica.panels.versions.viewing.as_mut() {
                 viewing.replica.hear_frame();
             }
-            replica.advance_sweep();
+            replica.check_sweep();
         }
         self.start_thumbnails();
         self.post_recording_stops();
@@ -283,15 +283,16 @@ impl Workbench {
     }
 
     /// When [`Self::pump`] next has timed work: a presence send coming due,
-    /// a param sweep's next step, thumbnails waiting to be decoded, or a
-    /// review to read again while an agent listens.
+    /// thumbnails waiting to be decoded, or a review to read again while an
+    /// agent listens. A running sweep needs none: the render thread poses
+    /// it.
     #[must_use]
     pub fn next_wake(&self) -> Option<Instant> {
         self.replicas
             .values()
             .flat_map(|replica| {
                 let thumbnails = replica.thumbnails_asked().then(|| self.clock.now());
-                [replica.presence.due(), replica.sweep_due(), thumbnails]
+                [replica.presence.due(), thumbnails]
             })
             .flatten()
             .chain(self.review_wake())

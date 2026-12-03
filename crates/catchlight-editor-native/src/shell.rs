@@ -367,7 +367,12 @@ impl Shell {
                 self.unavailable = Some(unavailable(&why));
                 cx.notify();
             }
-            Report::Drawn => self.bench.update(cx, Bench::frame_drawn),
+            Report::Drawn => {
+                if let Some(render) = &self.render {
+                    render.drawn_heard();
+                }
+                self.bench.update(cx, Bench::frame_drawn);
+            }
             Report::Exported {
                 session,
                 size,

@@ -204,22 +204,7 @@ impl EditorView {
     /// The two-param bindings of `node` or `param` that `param` is one axis
     /// of, as `(x, y)`, each pair once.
     pub fn recording_pairs(&self, node: &NodeId, param: &ParamId) -> Vec<(ParamId, ParamId)> {
-        let mut pairs = Vec::new();
-        for b in self
-            .model()
-            .bindings_of_node(node)
-            .chain(self.model().bindings_of_param(param))
-        {
-            if b.params().contains(param)
-                && let Some(y) = b.params().y()
-            {
-                let pair = (b.params().x().clone(), y.clone());
-                if !pairs.contains(&pair) {
-                    pairs.push(pair);
-                }
-            }
-        }
-        pairs
+        recording_pairs(self.model(), node, param)
     }
 
     pub fn recording(
@@ -280,6 +265,26 @@ impl EditorView {
     fn node_idx(&self, node: &NodeId) -> Option<NodeIdx> {
         self.puppet().node_idx(node)
     }
+}
+
+/// [`EditorView::recording_pairs`] of `model`, for a caller holding the model
+/// apart from a view.
+pub fn recording_pairs(model: &Model, node: &NodeId, param: &ParamId) -> Vec<(ParamId, ParamId)> {
+    let mut pairs = Vec::new();
+    for b in model
+        .bindings_of_node(node)
+        .chain(model.bindings_of_param(param))
+    {
+        if b.params().contains(param)
+            && let Some(y) = b.params().y()
+        {
+            let pair = (b.params().x().clone(), y.clone());
+            if !pairs.contains(&pair) {
+                pairs.push(pair);
+            }
+        }
+    }
+    pairs
 }
 
 #[cfg(test)]
