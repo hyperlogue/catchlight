@@ -118,7 +118,7 @@ fn nothing_selected_shows_the_empty_state() {
 fn the_inspector_shows_what_each_kind_carries() {
     let (mut bench, session) = bench();
     let common = [
-        vec!["Id", "Kind", "Parent", "Name"],
+        vec!["Name"],
         vec!["Position", "Rotation", "Scale", "Z order", "Lock to root"],
     ];
 
@@ -137,10 +137,6 @@ fn the_inspector_shows_what_each_kind_carries() {
         view.identity,
         [("Node ID", group.to_string()), ("Parent", root.to_string())]
     );
-    match &view.inspector[0].rows[2].control {
-        Control::ReadOnly(parent) => assert_eq!(parent, &root.to_string()),
-        other => panic!("{other:?}"),
-    }
 
     let composite = add(wb, session, NodeKindArg::Composite, "Composite");
     wb.select(session, Some(composite)).unwrap();

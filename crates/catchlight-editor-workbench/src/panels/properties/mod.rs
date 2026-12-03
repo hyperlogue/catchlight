@@ -105,17 +105,13 @@ pub struct Row {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Control {
-    ReadOnly(String),
     /// The name; commit with [`Workbench::commit_node_name`].
     Name(String),
     /// One input per axis or channel; commit with
     /// [`Workbench::commit_node_number`].
     Numbers(Vec<NumberInput>),
     /// Commit with [`Workbench::commit_node_flag`].
-    Flag {
-        field: FlagField,
-        value: bool,
-    },
+    Flag { field: FlagField, value: bool },
     /// Commit with [`Workbench::commit_blend_mode`].
     Blend {
         value: BlendMode,
@@ -335,32 +331,19 @@ fn numbers(info: &NodeInfo, fields: impl IntoIterator<Item = NumberField>) -> Co
 }
 
 /// The inspector's rows for a node, as `Fields` in `inspector.tsx` decides
-/// them from what `node_get` reports for its kind.
+/// them from what `node_get` reports for its kind. `Fields` also lists Id,
+/// Kind and Parent, which theme.css hides; the identity section has them.
 fn inspector(info: &NodeInfo, textures: &[(TexId, u32, u32)]) -> Vec<Section> {
-    let read_only = |label, value: String| Row {
-        label,
-        control: Control::ReadOnly(value),
-    };
     let flag = |label, field, value| Row {
         label,
         control: Control::Flag { field, value },
     };
     let top = Section {
         title: None,
-        rows: vec![
-            read_only("Id", info.id.to_string()),
-            read_only("Kind", info.kind.wire_name().to_owned()),
-            read_only(
-                "Parent",
-                info.parent
-                    .as_ref()
-                    .map_or_else(|| "—".to_owned(), ToString::to_string),
-            ),
-            Row {
-                label: "Name",
-                control: Control::Name(info.name.clone()),
-            },
-        ],
+        rows: vec![Row {
+            label: "Name",
+            control: Control::Name(info.name.clone()),
+        }],
     };
     let transform = Section {
         title: Some("Transform"),
