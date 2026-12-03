@@ -174,6 +174,9 @@ impl Drop for Presenter {
 
 /// The presenting thread's loop.
 fn present(shared: &Shared, mut surface: ViewportSurface, drawing: &Drawing) {
+    // A frame the surface could not take, as while the window is occluded,
+    // is tried again each `IDLE` until one is shown.
+    let mut missed = false;
     loop {
         let (frame, background) = {
             let mut pending = shared
@@ -190,7 +193,7 @@ fn present(shared: &Shared, mut surface: ViewportSurface, drawing: &Drawing) {
             if pending.stop {
                 return;
             }
-            if !pending.fresh && !surface.is_stale() {
+            if !pending.fresh && !missed && !surface.is_stale() {
                 continue;
             }
             pending.fresh = false;
@@ -199,7 +202,9 @@ fn present(shared: &Shared, mut surface: ViewportSurface, drawing: &Drawing) {
         if surface.is_closed() {
             return;
         }
-        if let Some(target) = surface.acquire(&drawing.device) {
+        let target = surface.acquire(&drawing.device);
+        missed = target.is_none();
+        if let Some(target) = target {
             drawing.draw(&target.texture, frame.as_ref(), background);
             drawing.queue.present(target);
         }
