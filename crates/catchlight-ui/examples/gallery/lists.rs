@@ -189,6 +189,7 @@ impl Lists {
                 }
                 format!("tree rename {id} to {name}")
             }
+            TreeEvent::RenameCancelled(id) => format!("tree rename {id} cancelled"),
             TreeEvent::Drop {
                 dragged,
                 target,

@@ -59,6 +59,9 @@ pub enum TreeEvent {
     Expand(SharedString, bool),
     /// A rename committed a new, non-empty, trimmed name.
     Rename(SharedString, SharedString),
+    /// A rename of `id` ended without a new name: Escape, or Enter or the
+    /// focus leaving with the name empty or unchanged.
+    RenameCancelled(SharedString),
     /// `dragged` was dropped at `zone` of `target`, where the owner's
     /// `can_drop` allowed it.
     Drop {
@@ -127,6 +130,13 @@ pub fn inside(depths: &[usize], dragged: usize, target: usize) -> bool {
     (dragged..subtree_end(depths, dragged)).contains(&target)
 }
 
+/// The name a rename ending with `draft` commits, trimmed, if `commit`
+/// and it is neither empty nor still `from`.
+fn renamed(commit: bool, draft: &str, from: &str) -> Option<String> {
+    let name = draft.trim();
+    (commit && !name.is_empty() && name != from).then(|| name.to_owned())
+}
+
 /// The row the up or down arrow selects from `from`, staying put at the
 /// ends; the first or last row when none is selected.
 #[must_use]
@@ -187,15 +197,12 @@ impl Inner {
             return;
         };
         cx.notify();
-        if !commit {
-            return;
-        }
-        let name = rename.input.read(cx).value();
-        let name = name.trim();
-        if !name.is_empty() && name != rename.from.as_ref() {
-            let event = TreeEvent::Rename(rename.id, SharedString::from(name.to_owned()));
-            self.emit(&event, window, cx);
-        }
+        let draft = rename.input.read(cx).value();
+        let event = match renamed(commit, &draft, &rename.from) {
+            Some(name) => TreeEvent::Rename(rename.id, name.into()),
+            None => TreeEvent::RenameCancelled(rename.id),
+        };
+        self.emit(&event, window, cx);
     }
 }
 
@@ -745,7 +752,18 @@ impl RenderOnce for Tree {
 
 #[cfg(test)]
 mod tests {
-    use super::{DropZone, inside, next_row};
+    use super::{DropZone, inside, next_row, renamed};
+
+    #[test]
+    fn a_rename_commits_only_a_new_non_empty_name() {
+        assert_eq!(
+            renamed(true, " Arm L ", "Left arm"),
+            Some("Arm L".to_owned())
+        );
+        assert_eq!(renamed(true, "Left arm ", "Left arm"), None);
+        assert_eq!(renamed(true, "   ", "Left arm"), None);
+        assert_eq!(renamed(false, "Arm L", "Left arm"), None);
+    }
 
     #[test]
     fn quarters_go_beside_and_the_middle_goes_in() {
