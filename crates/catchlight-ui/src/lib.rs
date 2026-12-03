@@ -18,7 +18,10 @@ pub use app::{open_window, run};
 pub use basics::{
     Button, ButtonVariant, CountBadge, Icon, IconButton, Image, ImageData, Label, StatusDot,
 };
-pub use inputs::{TextField, TextFieldState, Toggle};
+pub use inputs::{
+    Checkbox, NumberField, SearchField, Select, Slider, TextArea, TextAreaState, TextField,
+    TextFieldState, Toggle, ToggleChip, number_group,
+};
 pub use layout::{column, row};
 pub use overlays::tooltip;
 pub use theme::{TOKENS, Tokens};

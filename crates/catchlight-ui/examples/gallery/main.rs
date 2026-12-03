@@ -6,6 +6,8 @@
 //! cargo run -p catchlight-ui --example gallery [section]
 //! ```
 
+mod inputs;
+
 use catchlight_ui::gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, Render, Rgba,
     SharedString, StatefulInteractiveElement as _, Styled, Window, div, px, size,
@@ -22,13 +24,14 @@ const SURFACES: [(&str, Rgba); 3] = [
     ("mantle", TOKENS.mantle),
 ];
 
-const SECTIONS: [&str; 4] = ["Basics", "Buttons", "Text", "Tokens"];
+const SECTIONS: [&str; 5] = ["Basics", "Buttons", "Text", "Inputs", "Tokens"];
 
 struct Gallery {
     section: usize,
     /// Per surface: an empty field, a filled one and a disabled one.
     fields: Vec<[TextFieldState; 3]>,
     picture: Option<ImageData>,
+    inputs: inputs::Inputs,
     heard: usize,
     last: SharedString,
 }
@@ -57,12 +60,13 @@ impl Gallery {
             section,
             fields,
             picture: picture(),
+            inputs: inputs::Inputs::new(window, cx),
             heard: 0,
             last: "nothing yet".into(),
         }
     }
 
-    fn heard(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn heard(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.heard += 1;
         self.last = what.into();
         cx.notify();
@@ -356,7 +360,7 @@ fn panel(color: Rgba) -> catchlight_ui::gpui::Div {
         .rounded(TOKENS.radius_large)
 }
 
-fn section_panel(title: &'static str, content: impl IntoElement) -> impl IntoElement {
+pub fn section_panel(title: &'static str, content: impl IntoElement) -> impl IntoElement {
     panel(TOKENS.mantle)
         .child(Label::heading(title))
         .child(content)
@@ -389,6 +393,7 @@ impl Render for Gallery {
             "Basics" => self.basics(cx),
             "Buttons" => self.buttons(cx),
             "Text" => self.text(),
+            "Inputs" => self.inputs(cx),
             _ => self.tokens(),
         };
         let side = column()
