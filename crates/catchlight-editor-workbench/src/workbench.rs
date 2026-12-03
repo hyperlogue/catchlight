@@ -208,16 +208,21 @@ impl Workbench {
             }
         }
         self.apply(&mut heard);
+        for replica in self.replicas.values_mut() {
+            replica.advance_sweep();
+        }
         self.publish_due_presence();
         self.changes.get() != before
     }
 
-    /// When [`Self::pump`] next has timed work: a presence send coming due.
+    /// When [`Self::pump`] next has timed work: a presence send coming due,
+    /// or a param sweep's next step.
     #[must_use]
     pub fn next_wake(&self) -> Option<Instant> {
         self.replicas
             .values()
-            .filter_map(|replica| replica.presence.due())
+            .flat_map(|replica| [replica.presence.due(), replica.sweep_due()])
+            .flatten()
             .min()
     }
 

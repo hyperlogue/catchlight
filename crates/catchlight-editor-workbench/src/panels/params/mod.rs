@@ -1,0 +1,570 @@
+//! The params panel: posing each param, its settings, new params and the
+//! sweep (`ParamsPanel`, `MotionToggle` and `usePoseSweep` in
+//! `posing-panel.tsx`; `param-slider.tsx`, `param-list.tsx` and
+//! `param-actions.ts`).
+
+pub mod keys;
+mod sweep;
+
+use catchlight_editor_protocol::{Command, NodeId, ParamId, ParamInfo, ResponseBody, SessionId};
+
+pub use keys::KeyMarker;
+pub use sweep::{SWEEP_FRAME, SWEEP_RADIAN};
+
+use crate::panels::properties::{NumberRule, shown};
+use crate::panels::structure::{Empty, attached, find, root_of, tree_of};
+use crate::replica::Replica;
+use crate::workbench::{Refusal, Workbench};
+
+pub const NO_PARAMS: Empty = Empty {
+    title: "No params",
+    text: "Create a param to drive transforms, opacity, tint, or mesh deform bindings.",
+};
+
+pub const NO_MATCHING_PARAMS: Empty = Empty {
+    title: "No matching params",
+    text: "Try a different name or clear the search to see all params.",
+};
+
+pub const DRIVEN_RUNNING: &str = "Motion responses move these. Pause motion to pose them by hand.";
+pub const DRIVEN_PAUSED: &str = "Motion is paused, so these pose like any param.";
+
+pub const RANGE_INVERTED: &str = "Maximum must be greater than minimum.";
+pub const DEFAULT_OUTSIDE: &str = "Default must be inside the param’s range.";
+pub const NEW_PARAM_HINT: &str =
+    "Each binding owns its key positions. Recording adds keys where you edit.";
+pub const SETTINGS_HINT: &str =
+    "Preview the range and default value. Edit key positions on each binding.";
+
+/// A pose this close to the default counts as the default, in param units
+/// (`ParamCard`).
+const AT_DEFAULT: f32 = 1e-4;
+
+/// The params panel's working state on a replica.
+#[derive(Debug, Default)]
+pub struct State {
+    search: String,
+    new_param: Option<NewParam>,
+    settings: Option<ParamId>,
+    sweep: Option<sweep::Sweep>,
+}
+
+/// The new-param form's fields as they stand.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewParam {
+    pub name: String,
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+}
+
+impl Default for NewParam {
+    /// The form's starting values (`NewParamDialog`).
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            min: -1.0,
+            max: 1.0,
+            default: 0.0,
+        }
+    }
+}
+
+impl NewParam {
+    /// Why the form cannot be created as it stands, for a person; a blank
+    /// name only disables it.
+    #[must_use]
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.min >= self.max {
+            Some(RANGE_INVERTED)
+        } else if self.default < self.min || self.default > self.max {
+            Some(DEFAULT_OUTSIDE)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        !self.name.trim().is_empty() && self.problem().is_none()
+    }
+}
+
+/// A number on the new-param form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewParamField {
+    Min,
+    Max,
+    Default,
+}
+
+/// A number in a param's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamBound {
+    Min,
+    Max,
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamsView {
+    pub search: String,
+    /// Params a person poses.
+    pub posed: Vec<ParamCard>,
+    /// Params a motion response drives, under "Driven by motion".
+    pub driven: Vec<ParamCard>,
+    /// Said over the driven group.
+    pub driven_hint: Option<&'static str>,
+    pub empty: Option<Empty>,
+    pub new_param: Option<NewParamView>,
+    pub settings: Option<ParamSettings>,
+    pub sweep: SweepButton,
+    /// Shown only while some param is driven.
+    pub motion: Option<MotionToggle>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamCard {
+    pub param: ParamId,
+    pub name: String,
+    pub selected: bool,
+    /// The motion response driving it, by Id and name, to jump to.
+    pub driver: Option<(NodeId, String)>,
+    pub value: f32,
+    pub shown: String,
+    pub min: f32,
+    pub max: f32,
+    pub min_shown: String,
+    pub max_shown: String,
+    /// A running motion response holds it: the slider, the number and reset
+    /// are disabled.
+    pub held: bool,
+    /// "Default" when posed at its default, else "Reset".
+    pub reset_label: &'static str,
+    /// The number field's limits.
+    pub rule: NumberRule,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewParamView {
+    pub form: NewParam,
+    pub can_create: bool,
+    pub problem: Option<&'static str>,
+    /// The default field takes values inside the range.
+    pub default_rule: NumberRule,
+}
+
+/// A param's settings dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamSettings {
+    pub card: ParamCard,
+    pub default: f32,
+    /// "Delete Head and its 3 binding(s)".
+    pub delete_title: String,
+    /// A pose-only strip: the ends and the default.
+    pub keys: Vec<KeyMarker>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SweepButton {
+    pub enabled: bool,
+    pub playing: bool,
+    pub label: &'static str,
+    pub title: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MotionToggle {
+    pub label: &'static str,
+    /// Shown pressed.
+    pub active: bool,
+    pub enabled: bool,
+    pub title: &'static str,
+}
+
+/// `param_list` at the replica's revision.
+pub(crate) fn params_of(replica: &Replica) -> Vec<ParamInfo> {
+    match replica
+        .query(&Command::ParamList {
+            session: replica.session(),
+        })
+        .as_deref()
+    {
+        Ok(ResponseBody::Params { params }) => params.clone(),
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn param_of(replica: &Replica, param: &ParamId) -> Option<ParamInfo> {
+    params_of(replica).into_iter().find(|p| &p.id == param)
+}
+
+impl Replica {
+    /// Whether motion responses run now: not paused and not held by an
+    /// editing mode.
+    #[must_use]
+    pub fn motion_responses_running(&self) -> bool {
+        self.scene().lock().view().motion_running()
+    }
+
+    /// A running motion response writes this param, so posing it would be
+    /// overridden.
+    #[must_use]
+    pub fn param_held(&self, param: &ParamInfo) -> bool {
+        param.driven_by.is_some() && self.motion_responses_running()
+    }
+
+    /// Where the param is posed now: its default until something poses it.
+    #[must_use]
+    pub fn param_now(&self, param: &ParamInfo) -> f32 {
+        self.param_value(&param.id).unwrap_or(param.default)
+    }
+
+    fn param_card(
+        &self,
+        param: &ParamInfo,
+        running: bool,
+        names: &dyn Fn(&NodeId) -> String,
+    ) -> ParamCard {
+        let value = self.param_now(param);
+        ParamCard {
+            param: param.id.clone(),
+            name: param.name.clone(),
+            selected: self.selected_param() == Some(&param.id),
+            driver: param
+                .driven_by
+                .as_ref()
+                .map(|node| (node.clone(), names(node))),
+            value,
+            shown: shown(value),
+            min: param.min,
+            max: param.max,
+            min_shown: shown(param.min),
+            max_shown: shown(param.max),
+            held: running && param.driven_by.is_some(),
+            reset_label: if (value - param.default).abs() < AT_DEFAULT {
+                "Default"
+            } else {
+                "Reset"
+            },
+            rule: NumberRule::between(param.min, param.max),
+        }
+    }
+
+    pub fn params_panel(&self) -> ParamsView {
+        let state = &self.panels.params;
+        let params = params_of(self);
+        let tree = tree_of(self);
+        let root = tree.as_deref().and_then(root_of);
+        let names = |node: &NodeId| {
+            root.and_then(|root| find(root, node))
+                .map_or_else(|| node.to_string(), |n| n.name.clone())
+        };
+        let (running, paused) = {
+            let scene = self.scene().lock();
+            (scene.view().motion_running(), scene.view().motion_paused())
+        };
+        let needle = state.search.trim().to_lowercase();
+        let showing: Vec<&ParamInfo> = params
+            .iter()
+            .filter(|p| p.name.to_lowercase().contains(&needle))
+            .collect();
+        let (driven, posed): (Vec<&ParamInfo>, Vec<&ParamInfo>) =
+            showing.iter().partition(|p| p.driven_by.is_some());
+        let empty = if params.is_empty() {
+            Some(NO_PARAMS)
+        } else if showing.is_empty() {
+            Some(NO_MATCHING_PARAMS)
+        } else {
+            None
+        };
+        let settings = state
+            .settings
+            .as_ref()
+            .and_then(|id| params.iter().find(|p| &p.id == id))
+            .map(|param| {
+                let positions = keys::pose_positions(param);
+                ParamSettings {
+                    card: self.param_card(param, running, &names),
+                    default: param.default,
+                    delete_title: format!(
+                        "Delete {} and its {} binding(s)",
+                        param.name, param.bindings
+                    ),
+                    keys: keys::markers(param, &positions, self.param_now(param), false, None),
+                }
+            });
+        let selected = self
+            .selected_param()
+            .and_then(|id| params.iter().find(|p| &p.id == id));
+        let held = selected.is_some_and(|p| running && p.driven_by.is_some());
+        let playing = state.sweep.is_some();
+        // An editing mode holds motion without the person pausing it.
+        let hold = !paused && !running;
+        ParamsView {
+            search: state.search.clone(),
+            posed: posed
+                .iter()
+                .map(|p| self.param_card(p, running, &names))
+                .collect(),
+            driven_hint: (!driven.is_empty()).then_some(if running {
+                DRIVEN_RUNNING
+            } else {
+                DRIVEN_PAUSED
+            }),
+            driven: driven
+                .iter()
+                .map(|p| self.param_card(p, running, &names))
+                .collect(),
+            empty,
+            new_param: state.new_param.as_ref().map(|form| NewParamView {
+                can_create: form.valid(),
+                problem: form.problem(),
+                default_rule: NumberRule::between(form.min, form.max),
+                form: form.clone(),
+            }),
+            settings,
+            sweep: SweepButton {
+                enabled: selected.is_some() && !held,
+                playing,
+                label: if playing { "Stop sweep" } else { "Play sweep" },
+                title: held
+                    .then_some("A motion response moves this param. Pause motion to sweep it."),
+            },
+            motion: params
+                .iter()
+                .any(|p| p.driven_by.is_some())
+                .then_some(MotionToggle {
+                    label: if hold {
+                        "Motion paused"
+                    } else if paused {
+                        "Resume motion"
+                    } else {
+                        "Pause motion"
+                    },
+                    active: paused || hold,
+                    enabled: !hold,
+                    title: if hold {
+                        "Motion responses are paused while you edit"
+                    } else if paused {
+                        "Let motion responses move their params again"
+                    } else {
+                        "Stop motion responses so you can pose their params by hand"
+                    },
+                }),
+        }
+    }
+
+    pub fn set_param_search(&mut self, text: impl Into<String>) {
+        self.panels.params.search = text.into();
+        self.changed();
+    }
+
+    /// Poses a param from its slider, within its range. A param a running
+    /// motion response holds is not posed.
+    pub fn slide_param(&mut self, param: &ParamId, value: f32) -> bool {
+        let Some(info) = param_of(self, param) else {
+            return false;
+        };
+        if self.param_held(&info) || !value.is_finite() {
+            return false;
+        }
+        self.set_param(param, value.clamp(info.min, info.max))
+    }
+
+    /// Poses a param from its number field's text; text that is no edit
+    /// by the field's rule poses nothing.
+    pub fn commit_param_value(&mut self, param: &ParamId, text: &str) -> bool {
+        let Some(info) = param_of(self, param) else {
+            return false;
+        };
+        if self.param_held(&info) {
+            return false;
+        }
+        let rule = NumberRule::between(info.min, info.max);
+        match rule.accept(text, self.param_now(&info)) {
+            Some(value) => self.set_param(param, value),
+            None => false,
+        }
+    }
+
+    /// Back to the param's default pose.
+    pub fn reset_param(&mut self, param: &ParamId) -> bool {
+        let Some(info) = param_of(self, param) else {
+            return false;
+        };
+        !self.param_held(&info) && self.set_param(param, info.default)
+    }
+
+    /// Pauses this tab's motion responses, or lets them run; never an edit.
+    pub fn pause_motion(&mut self, paused: bool) {
+        self.with_scene(|scene| scene.view_mut().set_motion_paused(paused));
+    }
+
+    pub fn open_new_param(&mut self) {
+        self.panels.params.new_param = Some(NewParam::default());
+        self.changed();
+    }
+
+    pub fn close_new_param(&mut self) {
+        if self.panels.params.new_param.take().is_some() {
+            self.changed();
+        }
+    }
+
+    /// The name as typed so far: whether the form can be created follows it.
+    pub fn set_new_param_name(&mut self, name: impl Into<String>) {
+        if let Some(form) = &mut self.panels.params.new_param {
+            form.name = name.into();
+            self.changed();
+        }
+    }
+
+    /// Commits a number on the new-param form. The default takes only
+    /// values inside the range.
+    pub fn commit_new_param_number(&mut self, field: NewParamField, text: &str) {
+        let Some(form) = &mut self.panels.params.new_param else {
+            return;
+        };
+        let (rule, slot) = match field {
+            NewParamField::Min => (NumberRule::ANY, &mut form.min),
+            NewParamField::Max => (NumberRule::ANY, &mut form.max),
+            NewParamField::Default => (NumberRule::between(form.min, form.max), &mut form.default),
+        };
+        if let Some(value) = rule.accept(text, *slot) {
+            *slot = value;
+            self.changed();
+        }
+    }
+
+    pub fn open_param_settings(&mut self, param: &ParamId) {
+        self.panels.params.settings = Some(param.clone());
+        self.changed();
+    }
+
+    pub fn close_param_settings(&mut self) {
+        if self.panels.params.settings.take().is_some() {
+            self.changed();
+        }
+    }
+}
+
+impl Workbench {
+    /// Creates the param the form describes, selects it and closes the
+    /// form. Refused, with the form's own message, while it is not valid.
+    pub fn create_param(&mut self, session: SessionId) -> Result<ParamId, Refusal> {
+        let replica = attached(self, session)?;
+        let Some(form) = replica.panels.params.new_param.clone() else {
+            return Err(Refusal::new(
+                catchlight_editor_protocol::ErrorCode::BadRequest,
+                "no new param is being made",
+            ));
+        };
+        if !form.valid() {
+            return Err(Refusal::new(
+                catchlight_editor_protocol::ErrorCode::BadRequest,
+                form.problem().unwrap_or("Name the param."),
+            ));
+        }
+        let done = self.send(Command::ParamAdd {
+            session,
+            name: form.name.trim().to_owned(),
+            min: form.min,
+            max: form.max,
+            default: form.default,
+            param: None,
+        })?;
+        let ResponseBody::Param { param } = done.body else {
+            return Err(Refusal::new(
+                catchlight_editor_protocol::ErrorCode::BadRequest,
+                "the host did not answer with the param it added",
+            ));
+        };
+        if let Some(replica) = self.replica_mut(session) {
+            replica.select_param(Some(param.clone()));
+            replica.close_new_param();
+        }
+        Ok(param)
+    }
+
+    /// Renames a param; blank or unchanged text sends nothing.
+    pub fn rename_param(
+        &mut self,
+        session: SessionId,
+        param: ParamId,
+        text: &str,
+    ) -> Result<(), Refusal> {
+        let Some(info) = param_of(attached(self, session)?, &param) else {
+            return Ok(());
+        };
+        let name = text.trim();
+        if name.is_empty() || name == info.name {
+            return Ok(());
+        }
+        self.send(Command::ParamSet {
+            session,
+            param,
+            name: Some(name.to_owned()),
+            min: None,
+            max: None,
+            default: None,
+        })
+        .map(drop)
+    }
+
+    /// Commits a param's minimum, maximum or default. Text that is no
+    /// number, or the value it has, sends nothing; the host judges the
+    /// range. Key positions are fractions of the range, so they stay put.
+    pub fn commit_param_bound(
+        &mut self,
+        session: SessionId,
+        param: ParamId,
+        bound: ParamBound,
+        text: &str,
+    ) -> Result<(), Refusal> {
+        let Some(info) = param_of(attached(self, session)?, &param) else {
+            return Ok(());
+        };
+        let current = match bound {
+            ParamBound::Min => info.min,
+            ParamBound::Max => info.max,
+            ParamBound::Default => info.default,
+        };
+        let Some(value) = NumberRule::ANY.accept(text, current) else {
+            return Ok(());
+        };
+        let field = Some(value);
+        self.send(Command::ParamSet {
+            session,
+            param,
+            name: None,
+            min: field.filter(|_| bound == ParamBound::Min),
+            max: field.filter(|_| bound == ParamBound::Max),
+            default: field.filter(|_| bound == ParamBound::Default),
+        })
+        .map(drop)
+    }
+
+    /// Deletes a param and every binding it drives, closing its settings.
+    pub fn delete_param(&mut self, session: SessionId, param: ParamId) -> Result<(), Refusal> {
+        attached(self, session)?;
+        self.send(Command::ParamDelete { session, param })?;
+        if let Some(replica) = self.replica_mut(session) {
+            replica.close_param_settings();
+        }
+        Ok(())
+    }
+
+    /// Selects the motion response that drives `param`.
+    pub fn select_param_driver(
+        &mut self,
+        session: SessionId,
+        param: &ParamId,
+    ) -> Result<(), Refusal> {
+        let driver = param_of(attached(self, session)?, param).and_then(|p| p.driven_by);
+        match driver {
+            Some(node) => self.select(session, Some(node)),
+            None => Ok(()),
+        }
+    }
+}

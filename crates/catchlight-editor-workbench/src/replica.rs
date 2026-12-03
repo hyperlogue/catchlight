@@ -131,6 +131,11 @@ impl Replica {
         Ok(changed)
     }
 
+    /// By the workbench's clock, for panels with timed work.
+    pub(crate) fn now(&self) -> std::time::Instant {
+        self.clock.now()
+    }
+
     pub const fn session(&self) -> SessionId {
         self.session
     }
