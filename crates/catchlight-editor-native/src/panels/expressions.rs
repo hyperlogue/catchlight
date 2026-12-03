@@ -4,8 +4,10 @@
 
 use catchlight_editor_protocol::{ExpressionGroup, ParamId, SessionId};
 use catchlight_editor_workbench::panels::expressions::{
-    DraftView, ExpressionRow, ExpressionsPanel, ExpressionsView, LipSyncEntry, Naming,
-    SettingKind, SettingRow, SettingTarget, WEIGHT_STEP,
+    ADD_EXPRESSION, ADD_MISSING, ADD_SETTING, ADD_STANDARD_VISEMES, ADD_VISEME, CONTINUE,
+    DraftView, EXPRESSIONS_HEADING, ExpressionRow, ExpressionsPanel, ExpressionsView,
+    LIP_SYNC_HEADING, LipSyncEntry, NAME_LABEL, Naming, STANDARD_NAMES, SettingKind, SettingRow,
+    SettingTarget, VISEMES_HEADING, WEIGHT_STEP,
 };
 use catchlight_editor_workbench::{Replica, Workbench};
 use catchlight_ui::gpui::{
@@ -153,7 +155,7 @@ impl View {
                 IconButton::new(
                     id(format!("{key} edit")),
                     Icon::Settings,
-                    format!("Edit {name}"),
+                    member.edit_label.clone(),
                 )
                 .compact(true)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -167,7 +169,7 @@ impl View {
                 IconButton::new(
                     id(format!("{key} delete")),
                     Icon::Trash,
-                    format!("Delete {name}"),
+                    member.delete_label.clone(),
                 )
                 .compact(true)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -200,7 +202,7 @@ impl View {
                         .child(member_name(&format!("lip sync {name}"), name))
                         .child(small(*text, t.warn).flex_1().min_w_0())
                         .child(
-                            Button::new(id(format!("lip sync {name} add")), "Add").on_click(
+                            Button::new(id(format!("lip sync {name} add")), ADD_MISSING).on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     let name = added.clone();
                                     this.on_replica(cx, |replica| {
@@ -233,7 +235,7 @@ impl View {
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.accent)
-                            .child("Lip sync"),
+                            .child(LIP_SYNC_HEADING),
                     )
                     .child(
                         div()
@@ -263,11 +265,9 @@ impl View {
         };
         let typed = field.value(cx);
         let checked = naming.check(&typed);
-        // "Type a name" waits until something was typed and taken back.
         let problem = checked
             .as_ref()
             .err()
-            .filter(|_| !typed.trim().is_empty())
             .map(|problem| SharedString::from(problem.to_string()));
         let mut body = column().gap(px(6.0));
         if !naming.standard.is_empty() {
@@ -280,11 +280,11 @@ impl View {
                 })
             });
             body = body
-                .child(field_label("Standard names"))
+                .child(field_label(STANDARD_NAMES))
                 .child(row().flex_wrap().gap(px(4.0)).mb(px(12.0)).children(chips));
         }
         body = body
-            .child(field_label("Name"))
+            .child(field_label(NAME_LABEL))
             .child(
                 div()
                     .id("expression-name")
@@ -307,9 +307,9 @@ impl View {
                 })),
             )
             .footer(
-                Button::new("naming-continue", "Continue")
+                Button::new("naming-continue", CONTINUE)
                     .variant(ButtonVariant::Primary)
-                    .disabled(checked.is_err())
+                    .disabled(!matches!(checked, Ok(Some(_))))
                     .on_click(cx.listener(|this, _, _, cx| this.name_member(cx))),
             )
             .into_any_element()
@@ -317,7 +317,6 @@ impl View {
 
     fn setting(&self, draft: &DraftView, setting: &SettingRow, cx: &mut Context<Self>) -> Div {
         let key = setting.key;
-        let n = setting.number;
         let kind = match setting.target {
             SettingTarget::Control(_) => CONTROL,
             SettingTarget::Param { .. } => PARAM,
@@ -325,10 +324,10 @@ impl View {
         let mut kinds = Select::new(id(format!("setting {key} kind")))
             .selected(Some(kind.into()));
         if draft.control_enabled {
-            kinds = kinds.option(CONTROL, "Control");
+            kinds = kinds.option(CONTROL, SettingKind::Control.label());
         }
         if draft.param_enabled {
-            kinds = kinds.option(PARAM, "Param");
+            kinds = kinds.option(PARAM, SettingKind::Param.label());
         }
         let kinds = kinds.on_change(cx.listener(move |this, value: &SharedString, _, cx| {
             let kind = if value.as_ref() == CONTROL {
@@ -355,11 +354,15 @@ impl View {
                         replica.set_draft_control(key, &name).ok();
                     });
                 })),
-            SettingTarget::Param { param, removed } => {
+            SettingTarget::Param {
+                param,
+                removed,
+                label,
+            } => {
                 let mut select = Select::new(id(format!("setting {key} param")))
                     .selected(Some(param.as_str().to_owned().into()));
                 if *removed {
-                    select = select.option(param.as_str().to_owned(), format!("{param} (removed)"));
+                    select = select.option(param.as_str().to_owned(), label.clone());
                 }
                 draft
                     .params
@@ -379,7 +382,7 @@ impl View {
         };
         let mut value = NumberField::new(
             id(format!("setting {key} value")),
-            format!("Setting {n} value"),
+            setting.value_label.clone(),
             f64::from(setting.value),
         );
         if let Some((min, max)) = setting.range {
@@ -400,7 +403,7 @@ impl View {
                 IconButton::new(
                     id(format!("setting {key} remove")),
                     Icon::Close,
-                    format!("Remove setting {n}"),
+                    setting.remove_label.clone(),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.on_replica(cx, |replica| {
@@ -428,7 +431,7 @@ impl View {
                     .children(rows)
                     .child(
                         div().mt(px(2.0)).child(
-                            Button::new("draft-add", "Add setting")
+                            Button::new("draft-add", ADD_SETTING)
                                 .icon(Icon::Plus)
                                 .full_width(true)
                                 .disabled(!draft.can_add)
@@ -548,8 +551,8 @@ impl Render for View {
         let expressions = column()
             .min_w_0()
             .child(group_header(
-                "Expressions",
-                [Button::new("add-expression", "Add expression")
+                EXPRESSIONS_HEADING,
+                [Button::new("add-expression", ADD_EXPRESSION)
                     .icon(Icon::Plus)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.on_replica(cx, |replica| {
@@ -566,9 +569,9 @@ impl Render for View {
         let visemes = column()
             .min_w_0()
             .child(group_header(
-                "Visemes",
+                VISEMES_HEADING,
                 [
-                    Button::new("add-standard-visemes", "Add standard visemes").on_click(
+                    Button::new("add-standard-visemes", ADD_STANDARD_VISEMES).on_click(
                         cx.listener(|this, _, _, cx| {
                             let session = this.session;
                             this.act(cx, |workbench| {
@@ -576,7 +579,7 @@ impl Render for View {
                             });
                         }),
                     ),
-                    Button::new("add-viseme", "Add viseme")
+                    Button::new("add-viseme", ADD_VISEME)
                         .icon(Icon::Plus)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.on_replica(cx, |replica| {

@@ -11,6 +11,11 @@ use crate::panels::official::{ParamOption, Resend, Sent, no_session, param_optio
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
+pub const STANDARD_NAMES: &str = "Standard names";
+pub const NAME_LABEL: &str = "Name";
+/// The name step's button that opens the new member's settings.
+pub const CONTINUE: &str = "Continue";
+pub const ADD_SETTING: &str = "Add setting";
 pub const SETTINGS_HINT: &str =
     "Each setting gives a control or one of the model’s params a value at full weight.";
 
@@ -112,6 +117,16 @@ pub enum SettingKind {
     Param,
 }
 
+impl SettingKind {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Control => "Control",
+            Self::Param => "Param",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingTarget {
     Control(String),
@@ -119,6 +134,9 @@ pub enum SettingTarget {
         param: ParamId,
         /// The model lacks it: the list offers it as an extra choice.
         removed: bool,
+        /// The param's name, or its Id with "(removed)" once the model lacks
+        /// it.
+        label: String,
     },
 }
 
@@ -132,6 +150,9 @@ pub struct SettingRow {
     pub value: f32,
     /// A control's range; a param's value is not bounded here.
     pub range: Option<(f32, f32)>,
+    /// The labels of its value field and its remove button.
+    pub value_label: String,
+    pub remove_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -180,13 +201,20 @@ pub(super) fn draft_view(replica: &Replica, draft: &Draft) -> DraftView {
                 number: i + 1,
                 target: match (&setting.control, &setting.param) {
                     (Some(c), _) => SettingTarget::Control(c.clone()),
-                    (None, Some(p)) => SettingTarget::Param {
-                        param: p.clone(),
-                        removed: !params.iter().any(|o| &o.id == p),
-                    },
+                    (None, Some(p)) => {
+                        let found = params.iter().find(|o| &o.id == p);
+                        SettingTarget::Param {
+                            param: p.clone(),
+                            removed: found.is_none(),
+                            label: found
+                                .map_or_else(|| format!("{p} (removed)"), |o| o.name.clone()),
+                        }
+                    }
                     (None, None) => SettingTarget::Control(String::new()),
                 },
                 value: setting.value,
+                value_label: format!("Setting {} value", i + 1),
+                remove_label: format!("Remove setting {}", i + 1),
                 range: setting
                     .control
                     .as_ref()
@@ -223,8 +251,6 @@ pub struct Naming {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NameProblem {
-    #[error("Type a name")]
-    Empty,
     #[error("There is already {article} {noun} named “{name}”. Edit it from its row.")]
     Taken {
         article: &'static str,
@@ -234,11 +260,12 @@ pub enum NameProblem {
 }
 
 impl Naming {
-    /// The name typed, trimmed, if the group can take it.
-    pub fn check(&self, typed: &str) -> Result<String, NameProblem> {
+    /// The name typed, trimmed, if the group can take it; `Ok(None)`, with
+    /// no problem to show, while nothing is typed.
+    pub fn check(&self, typed: &str) -> Result<Option<String>, NameProblem> {
         let name = typed.trim();
         if name.is_empty() {
-            return Err(NameProblem::Empty);
+            return Ok(None);
         }
         if self.taken.iter().any(|t| t == name) {
             let (article, noun) = match self.group {
@@ -251,7 +278,7 @@ impl Naming {
                 name: name.to_owned(),
             });
         }
-        Ok(name.to_owned())
+        Ok(Some(name.to_owned()))
     }
 }
 
@@ -300,10 +327,10 @@ impl Replica {
     }
 
     /// Takes the name typed in the name step and opens the new member's
-    /// draft.
-    pub fn name_member(&mut self, typed: &str) -> Result<(), NameProblem> {
+    /// draft. `false` while nothing is typed, or no name step is open.
+    pub fn name_member(&mut self, typed: &str) -> Result<bool, NameProblem> {
         let Some(group) = self.panels.expressions.naming else {
-            return Err(NameProblem::Empty);
+            return Ok(false);
         };
         let naming = members(self).map_or_else(
             |_| Naming {
@@ -316,11 +343,13 @@ impl Replica {
             },
             |m| naming(&m, group),
         );
-        let name = naming.check(typed)?;
+        let Some(name) = naming.check(typed)? else {
+            return Ok(false);
+        };
         let state = &mut self.panels_mut().expressions;
         state.naming = None;
         state.draft = Some(Draft::new(group, name));
-        Ok(())
+        Ok(true)
     }
 
     /// Opens a new viseme of a lip sync name the model lacks.

@@ -15,6 +15,17 @@ pub const WELD_WEIGHT_STEP: f32 = 0.05;
 /// A new pair meets halfway.
 pub const DEFAULT_PAIR_WEIGHT: f32 = 0.5;
 
+pub const CONNECTIONS_HEADING: &str = "Connections";
+pub const CONNECT_PARTS: &str = "Connect parts";
+pub const REMOVE_WELD: &str = "Remove weld";
+/// The title of the dialog that connects two parts.
+pub const CONNECT_TITLE: &str = "Connect two parts";
+pub const FIRST_PART: &str = "First part";
+pub const SECOND_PART: &str = "Second part";
+/// A slot's choice for no pair.
+pub const NOT_PAIRED: &str = "Not paired";
+pub const CREATE_WELD: &str = "Create weld";
+
 const NO_WELDS: EmptyState = EmptyState {
     icon: "link",
     title: "No connected parts",
@@ -60,6 +71,8 @@ pub struct PairRow {
     /// As in "slot-1 → slot-2".
     pub label: String,
     pub weight: f32,
+    /// The label of its weight field.
+    pub weight_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +160,7 @@ pub(super) fn view(replica: &Replica) -> Welds {
                     .into_iter()
                     .map(|p| PairRow {
                         label: format!("{} → {}", p.a, p.b),
+                        weight_label: format!("{} weld weight", p.a),
                         a: p.a,
                         b: p.b,
                         weight: p.weight,

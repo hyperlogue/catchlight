@@ -23,8 +23,9 @@ use super::official::{
     read_official, tree_entries,
 };
 pub use marks::{
-    AddKeyProblem, LANDMARK_KEY_EXAMPLE, LANDMARKS_HINT, LandmarkPart, LandmarkPin, LandmarkRow,
-    MarkKind, VertexProblem, ZONE_KEY_EXAMPLE, ZONES_HINT, ZoneRow,
+    ADD_TO_ZONE, AddKeyProblem, LANDMARK_KEY_EXAMPLE, LANDMARKS_HEADING, LANDMARKS_HINT,
+    LandmarkPart, LandmarkPin, LandmarkRow, MarkKind, SET_LANDMARK, USE_SELECTION,
+    VERTEX_PLACEHOLDER, VertexProblem, ZONE_KEY_EXAMPLE, ZONES_HEADING, ZONES_HINT, ZoneRow,
 };
 
 /// Headings in order, each with the name prefixes it collects; any other
@@ -39,6 +40,10 @@ pub const CONTROL_GROUPS: [(&str, &[&str]); 6] = [
 ];
 
 pub const OTHER_GROUP: &str = "Other";
+
+pub const MAPPED_ONLY: &str = "Mapped only";
+/// A card's param list's choice for no mapping.
+pub const UNMAPPED: &str = "Unmapped";
 
 /// A control's live slider moves in steps of this.
 pub const LIVE_STEP: f32 = 0.01;
@@ -112,6 +117,8 @@ pub struct ControlCard {
     pub slider_enabled: bool,
     /// The live value as text: two decimals, or a dash when none is set.
     pub live_text: String,
+    /// The label of the button that clears the live value.
+    pub clear_live_label: String,
     /// The warnings about its mapped param, for the mark on the card.
     pub warnings: Vec<String>,
 }
@@ -292,6 +299,7 @@ fn card(
         slider: live.unwrap_or(0.0),
         range: (if entry.one_sided { 0.0 } else { -1.0 }, 1.0),
         live_text: live.map_or_else(|| "–".to_owned(), |v| format!("{v:.2}")),
+        clear_live_label: format!("Clear {} live value", entry.name),
     }
 }
 

@@ -5,7 +5,10 @@ use std::collections::HashMap;
 
 use catchlight_editor_protocol::{NodeId, SessionId, SlotId};
 use catchlight_editor_workbench::panels::model::{
-    ConnectView, ExtensionEditor, ExtensionRow, Health, ModelPanel, Opens, WeldRow, Welds,
+    ADD_EXTENSION, CONNECT_PARTS, CONNECT_TITLE, CONNECTIONS_HEADING, CREATE_WELD, ConnectView,
+    EXTENSION_TITLE, EXTENSIONS_HEADING, ExtensionEditor, ExtensionRow, FIRST_PART, Health,
+    KEY_LABEL, ModelPanel, NO_REFERENCES, NODES_LABEL, NOT_PAIRED, PARAMS_LABEL, REMOVE_WELD,
+    SECOND_PART, TEXTURES_LABEL, WeldRow, Welds,
 };
 use catchlight_editor_workbench::{Replica, Workbench};
 use catchlight_ui::gpui::{
@@ -21,7 +24,7 @@ use super::official::{alpha, empty_state, id, small, warning_box};
 use crate::bench::Bench;
 
 /// The value `Select` gives "Not paired".
-const NOT_PAIRED: &str = "";
+const NOT_PAIRED_VALUE: &str = "";
 
 pub struct View {
     bench: Entity<Bench>,
@@ -109,7 +112,7 @@ impl View {
                 pair.label.clone(),
                 NumberField::new(
                     id(format!("{key} {} weight", pair.a)),
-                    format!("{} weld weight", pair.a),
+                    pair.weight_label.clone(),
                     f64::from(pair.weight),
                 )
                 .min(0.0)
@@ -130,7 +133,7 @@ impl View {
             .children(pairs)
             .child(
                 row().mt(px(4.0)).child(
-                    Button::new(id(format!("{key} remove")), "Remove weld")
+                    Button::new(id(format!("{key} remove")), REMOVE_WELD)
                         .variant(ButtonVariant::Danger)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let session = this.session;
@@ -148,7 +151,7 @@ impl View {
             .children(welds.rows.iter().map(|weld| self.weld(weld, cx)))
             .child(
                 div().mt(px(8.0)).child(
-                    Button::new("connect-parts", "Connect parts")
+                    Button::new("connect-parts", CONNECT_PARTS)
                         .icon(Icon::Plus)
                         .full_width(true)
                         .disabled(!welds.can_connect)
@@ -202,11 +205,11 @@ impl View {
                             choice
                                 .paired
                                 .as_ref()
-                                .map_or(NOT_PAIRED, SlotId::as_str)
+                                .map_or(NOT_PAIRED_VALUE, SlotId::as_str)
                                 .to_owned()
                                 .into(),
                         ))
-                        .option(NOT_PAIRED, "Not paired"),
+                        .option(NOT_PAIRED_VALUE, NOT_PAIRED),
                     |select, option| select.option(option.as_str().to_owned(), option.to_string()),
                 )
                 .on_change(cx.listener(move |this, value: &SharedString, _, cx| {
@@ -218,15 +221,15 @@ impl View {
                 }));
             field(choice.slot.to_string(), select)
         });
-        Modal::new("connect-parts", "Connect two parts")
+        Modal::new("connect-parts", CONNECT_TITLE)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.on_replica(cx, Replica::cancel_connecting);
             }))
             .child(
                 column()
                     .child(div().mb(px(8.0)).child(Label::hint(connect.hint)))
-                    .child(field("First part", first))
-                    .child(field("Second part", second))
+                    .child(field(FIRST_PART, first))
+                    .child(field(SECOND_PART, second))
                     .children(pairs)
                     .children(connect.warning.map(|w| warning_box(w).mt(px(8.0)))),
             )
@@ -236,7 +239,7 @@ impl View {
                 })),
             )
             .footer(
-                Button::new("connect-create", "Create weld")
+                Button::new("connect-create", CREATE_WELD)
                     .variant(ButtonVariant::Primary)
                     .disabled(!connect.can_create)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -255,10 +258,7 @@ impl View {
         let open = ext.opens.map(|opens| {
             Button::new(
                 id(format!("extension {key} open")),
-                match opens {
-                    Opens::View => "View",
-                    Opens::Edit => "Edit",
-                },
+                opens.label(),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let key = opened.clone();
@@ -271,7 +271,7 @@ impl View {
             IconButton::new(
                 id(format!("extension {key} delete")),
                 Icon::Trash,
-                format!("Remove {key}"),
+                ext.delete_label.clone(),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let session = this.session;
@@ -319,11 +319,11 @@ impl View {
         let t = &TOKENS;
         let mut body = column()
             .gap(px(6.0))
-            .child(label("Key"))
+            .child(label(KEY_LABEL))
             .child(TextField::new(&self.key).disabled(!editor.key_editable));
         if let Some(maintained) = &editor.maintained {
             let refs: Vec<AnyElement> = if maintained.refs.is_empty() {
-                vec![Label::hint("No references.").into_any_element()]
+                vec![Label::hint(NO_REFERENCES).into_any_element()]
             } else {
                 maintained
                     .refs
@@ -346,7 +346,7 @@ impl View {
             .child(label(editor.value_label).mt(px(6.0)))
             .child(TextArea::new(&self.value).disabled(editor.read_only))
             .children(editor.problem.clone().map(|p| warning_box(p).mt(px(6.0))));
-        let mut modal = Modal::new("extension-editor", "Extension")
+        let mut modal = Modal::new("extension-editor", EXTENSION_TITLE)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.on_replica(cx, Replica::close_extension);
             }))
@@ -421,9 +421,9 @@ fn health(health: &Health) -> Div {
         .gap(px(8.0))
         .mx(px(16.0))
         .my(px(20.0))
-        .child(stat(health.nodes, "nodes"))
-        .child(stat(health.params, "params"))
-        .child(stat(health.textures, "textures"));
+        .child(stat(health.nodes, NODES_LABEL))
+        .child(stat(health.params, PARAMS_LABEL))
+        .child(stat(health.textures, TEXTURES_LABEL));
     let checked = match &health.summary {
         None => row()
             .items_start()
@@ -473,10 +473,10 @@ impl Render for View {
             return div().into_any_element();
         };
         let connections = self
-            .disclosure("connections", "Connections", true, cx)
+            .disclosure("connections", CONNECTIONS_HEADING, true, cx)
             .child(self.welds(&data.welds, cx));
         let extensions = self
-            .disclosure("extensions", "Extensions", false, cx)
+            .disclosure("extensions", EXTENSIONS_HEADING, false, cx)
             .child(Label::hint(data.extensions.hint))
             .children(
                 data.extensions
@@ -486,7 +486,7 @@ impl Render for View {
             )
             .child(
                 div().mt(px(8.0)).child(
-                    Button::new("add-extension", "Add extension")
+                    Button::new("add-extension", ADD_EXTENSION)
                         .icon(Icon::Plus)
                         .full_width(true)
                         .on_click(cx.listener(|this, _, _, cx| {

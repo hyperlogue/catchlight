@@ -9,10 +9,10 @@
 
 mod common;
 
-use catchlight_editor_protocol::{ExpressionGroup, SessionId};
+use catchlight_editor_protocol::{Command, ExpressionGroup, SessionId};
 use catchlight_editor_workbench::panels::Question;
 use catchlight_editor_workbench::panels::expressions::{
-    ExpressionsPanel, ExpressionsView, LipSyncEntry, NameProblem, SettingKind, SettingTarget,
+    ExpressionsPanel, ExpressionsView, LipSyncEntry, SettingKind, SettingTarget,
 };
 use catchlight_editor_workbench::panels::official::Sent;
 use catchlight_editor_workbench::{Answer, PromptId, PromptKind, Workbench};
@@ -75,10 +75,11 @@ fn an_expression_is_named_set_edited_and_deleted_through_draft_rows() {
     let naming = read(wb, session).naming.unwrap();
     assert_eq!(naming.title, "New expression");
     assert!(naming.standard.iter().any(|n| n == "happy"));
-    assert_eq!(naming.check("  "), Err(NameProblem::Empty));
+    assert_eq!(naming.check("  "), Ok(None), "no problem while empty");
+    assert!(!wb.replica_mut(session).unwrap().name_member(" ").unwrap());
 
     let replica = wb.replica_mut(session).unwrap();
-    replica.name_member(" happy ").unwrap();
+    assert!(replica.name_member(" happy ").unwrap());
     let panel = read(wb, session);
     assert!(panel.naming.is_none());
     let draft = panel.draft.unwrap();
@@ -136,8 +137,16 @@ fn an_expression_is_named_set_edited_and_deleted_through_draft_rows() {
         draft.rows[1].target,
         SettingTarget::Param {
             param,
-            removed: false
+            removed: false,
+            label: "Angle".into()
         }
+    );
+    assert_eq!(
+        (
+            draft.rows[1].value_label.as_str(),
+            draft.rows[1].remove_label.as_str()
+        ),
+        ("Setting 2 value", "Remove setting 2")
     );
     assert_eq!(draft.rows[1].value, 0.5);
     assert_eq!(
@@ -324,4 +333,32 @@ fn a_control_outside_the_standard_asks_before_the_draft_is_saved() {
     let panel = read(wb, session);
     assert!(panel.draft.is_none());
     assert_eq!(panel.expressions[0].name, "wag");
+}
+
+#[test]
+fn a_draft_row_over_a_removed_param_says_so() {
+    let (mut bench, session) = empty();
+    let wb = &mut bench.workbench;
+    let param = add_param(wb, session);
+    let replica = wb.replica_mut(session).unwrap();
+    replica.start_naming(ExpressionGroup::Expression);
+    replica.name_member("sad").unwrap();
+    replica.add_draft_setting().unwrap();
+    let key = read(wb, session).draft.unwrap().rows[0].key;
+    let replica = wb.replica_mut(session).unwrap();
+    replica.set_draft_kind(key, SettingKind::Param).unwrap();
+    wb.send(Command::ParamDelete {
+        session,
+        param: param.clone(),
+    })
+    .unwrap();
+    let draft = read(wb, session).draft.unwrap();
+    assert_eq!(
+        draft.rows[0].target,
+        SettingTarget::Param {
+            label: format!("{param} (removed)"),
+            param,
+            removed: true,
+        }
+    );
 }

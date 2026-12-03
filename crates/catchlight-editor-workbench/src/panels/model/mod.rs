@@ -13,15 +13,22 @@ use super::official::{param_options, plural};
 use crate::workbench::Workbench;
 
 pub use extensions::{
-    EXTENSIONS_HINT, ExtensionEditor, ExtensionRow, Extensions, MaintainedView, Opens, describe_ref,
+    ADD_EXTENSION, EXTENSION_TITLE, EXTENSIONS_HEADING, EXTENSIONS_HINT, ExtensionEditor,
+    ExtensionRow, Extensions, KEY_LABEL, MaintainedView, NO_REFERENCES, Opens, describe_ref,
 };
 pub use welds::{
-    ConnectView, DEFAULT_PAIR_WEIGHT, PairChoice, PairRow, PartOption, WELD_WEIGHT_STEP, WeldRow,
-    Welds,
+    CONNECT_PARTS, CONNECT_TITLE, CONNECTIONS_HEADING, CREATE_WELD, ConnectView,
+    DEFAULT_PAIR_WEIGHT, FIRST_PART, NOT_PAIRED, PairChoice, PairRow, PartOption, REMOVE_WELD,
+    SECOND_PART, WELD_WEIGHT_STEP, WeldRow, Welds,
 };
 
 pub const HEALTH_PASSED: &str = "Validation passed";
 pub const HEALTH_PASSED_TEXT: &str = "No warnings.";
+
+/// The labels under the health counts.
+pub const NODES_LABEL: &str = "nodes";
+pub const PARAMS_LABEL: &str = "params";
+pub const TEXTURES_LABEL: &str = "textures";
 
 /// The model panel's working state on a replica.
 #[derive(Debug, Default)]

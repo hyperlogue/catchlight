@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use catchlight_editor_protocol::{ParamId, SessionId};
 use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::controls::{
-    AddKeyProblem, ControlCard, Controls, ControlsView, LANDMARK_KEY_EXAMPLE, LANDMARKS_HINT,
-    LandmarkPart, LandmarkPin, LandmarkRow, MarkKind, STOP_LABELS, VertexProblem,
-    ZONE_KEY_EXAMPLE, ZONES_HINT, ZoneRow,
+    ADD_TO_ZONE, AddKeyProblem, ControlCard, Controls, ControlsView, LANDMARK_KEY_EXAMPLE,
+    LANDMARKS_HEADING, LANDMARKS_HINT, LandmarkPart, LandmarkPin, LandmarkRow, MAPPED_ONLY,
+    MarkKind, SET_LANDMARK, STOP_LABELS, UNMAPPED, USE_SELECTION, VERTEX_PLACEHOLDER,
+    VertexProblem, ZONE_KEY_EXAMPLE, ZONES_HEADING, ZONES_HINT, ZoneRow,
 };
 use catchlight_editor_workbench::panels::official::NodeChip;
 use catchlight_ui::gpui::{
@@ -28,7 +29,7 @@ use super::official::{
 use crate::bench::Bench;
 
 /// The value `Select` gives the "Unmapped" choice.
-const UNMAPPED: &str = "";
+const UNMAPPED_VALUE: &str = "";
 
 pub struct View {
     bench: Entity<Bench>,
@@ -132,10 +133,10 @@ impl View {
             .selected(Some(SharedString::from(
                 card.mapping
                     .as_ref()
-                    .map_or(UNMAPPED, |m| m.param.as_str())
+                    .map_or(UNMAPPED_VALUE, |m| m.param.as_str())
                     .to_owned(),
             )))
-            .option(UNMAPPED, "Unmapped");
+            .option(UNMAPPED_VALUE, UNMAPPED);
         if let Some(mapping) = card.mapping.as_ref().filter(|m| m.removed) {
             select = select.option(mapping.param.as_str().to_owned(), mapping.label.clone());
         }
@@ -202,7 +203,7 @@ impl View {
                 IconButton::new(
                     id(format!("control {name} clear")),
                     Icon::Close,
-                    format!("Clear {name} live value"),
+                    card.clear_live_label.clone(),
                 )
                 .compact(true)
                 .disabled(card.live.is_none())
@@ -325,7 +326,7 @@ impl View {
                 .children(nodes),
         )
         .child(
-            Button::new(id(format!("zone {key} use")), "Use selection")
+            Button::new(id(format!("zone {key} use")), USE_SELECTION)
                 .disabled(!zone.can_use_selection)
                 .tooltip(zone.use_selection_hint.clone())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -337,9 +338,9 @@ impl View {
                 })),
         )
         .child(
-            Button::new(id(format!("zone {key} add")), "Add")
+            Button::new(id(format!("zone {key} add")), ADD_TO_ZONE)
                 .disabled(!zone.can_add)
-                .tooltip(format!("Add the selected node to {}", zone.label))
+                .tooltip(zone.add_hint.clone())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let session = this.session;
                     let zone = added.clone();
@@ -352,7 +353,7 @@ impl View {
             IconButton::new(
                 id(format!("zone {key} clear")),
                 Icon::Close,
-                format!("Clear {}", zone.label),
+                zone.clear_label.clone(),
             )
             .compact(true)
             .disabled(!zone.can_clear)
@@ -376,7 +377,7 @@ impl View {
         let field = self
             .vertices
             .entry(key.clone())
-            .or_insert_with(|| TextFieldState::new("vertex", window, cx))
+            .or_insert_with(|| TextFieldState::new(VERTEX_PLACEHOLDER, window, cx))
             .clone();
         let typed = field.value(cx);
         let (vertex, hint) = match part {
@@ -418,7 +419,7 @@ impl View {
                 .child(TextField::new(&field).disabled(part.is_none())),
         )
         .child(
-            Button::new(id(format!("landmark {key} set")), "Set")
+            Button::new(id(format!("landmark {key} set")), SET_LANDMARK)
                 .disabled(vertex.is_none())
                 .tooltip(hint)
                 .on_click(on_set),
@@ -427,7 +428,7 @@ impl View {
             IconButton::new(
                 id(format!("landmark {key} clear")),
                 Icon::Close,
-                format!("Clear {}", landmark.label),
+                landmark.clear_label.clone(),
             )
             .compact(true)
             .disabled(!landmark.can_clear)
@@ -472,7 +473,7 @@ impl View {
                     .child(TextField::new(field).invalid(problem)),
             )
             .child(
-                Button::new(id(format!("{what} add key")), format!("Add {what}")).on_click(
+                Button::new(id(format!("{what} add key")), kind.add_label()).on_click(
                     cx.listener(move |this, _, window, cx| this.add_key(kind, window, cx)),
                 ),
             )
@@ -521,7 +522,7 @@ impl Render for View {
             .px(px(10.0))
             .child(
                 Checkbox::new("mapped-only")
-                    .label("Mapped only")
+                    .label(MAPPED_ONLY)
                     .checked(data.mapped_only)
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
                         let on = *on;
@@ -580,7 +581,7 @@ impl Render for View {
                 column()
                     .mt(px(10.0))
                     .px(px(10.0))
-                    .child(subheading("Zones"))
+                    .child(subheading(ZONES_HEADING))
                     .child(small_hint(ZONES_HINT).mt(px(4.0)).mb(px(6.0)).mx(px(2.0)))
                     .children(zones)
                     .child(self.add_key_row(MarkKind::Zone, cx)),
@@ -589,7 +590,7 @@ impl Render for View {
                 column()
                     .mt(px(10.0))
                     .px(px(10.0))
-                    .child(subheading("Landmarks"))
+                    .child(subheading(LANDMARKS_HEADING))
                     .child(
                         small_hint(LANDMARKS_HINT)
                             .mt(px(4.0))

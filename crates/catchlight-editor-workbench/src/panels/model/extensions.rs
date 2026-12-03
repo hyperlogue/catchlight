@@ -11,6 +11,13 @@ use crate::panels::official::{no_session, plural};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
+pub const EXTENSIONS_HEADING: &str = "Extensions";
+pub const ADD_EXTENSION: &str = "Add extension";
+/// The title of the dialog that views or edits one extension.
+pub const EXTENSION_TITLE: &str = "Extension";
+pub const KEY_LABEL: &str = "Key";
+/// What a maintained extension without references shows in their place.
+pub const NO_REFERENCES: &str = "No references.";
 pub const EXTENSIONS_HINT: &str =
     "Optional data for your tools and pipeline. Stored with the model.";
 const KEY_PLACEHOLDER: &str = "editor.notes";
@@ -48,6 +55,17 @@ pub enum Opens {
     Edit,
 }
 
+impl Opens {
+    /// The label of the button that opens it.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::View => "View",
+            Self::Edit => "Edit",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtensionRow {
     pub key: String,
@@ -56,6 +74,8 @@ pub struct ExtensionRow {
     /// `None` when its value is bytes, which cannot be shown as JSON.
     pub opens: Option<Opens>,
     pub can_delete: bool,
+    /// The label of the button that deletes it.
+    pub delete_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +186,7 @@ pub(super) fn view(replica: &Replica) -> Extensions {
                     opens: payload(&ext.value)
                         .map(|_| if official { Opens::View } else { Opens::Edit }),
                     can_delete: !official,
+                    delete_label: format!("Remove {}", ext.key),
                 }
             })
             .collect(),

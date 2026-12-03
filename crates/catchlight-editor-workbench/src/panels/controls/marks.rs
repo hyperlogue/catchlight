@@ -19,6 +19,16 @@ pub const ZONES_HINT: &str = "A zone covers every part at or under its nodes, fo
 pub const LANDMARKS_HINT: &str = "A landmark is a vertex of a part, so it moves with the art. \
                                   Select a part and type the vertex index to set one.";
 /// Placeholders for the custom key fields.
+pub const ZONES_HEADING: &str = "Zones";
+pub const LANDMARKS_HEADING: &str = "Landmarks";
+/// A zone row's button that marks it as the selection alone.
+pub const USE_SELECTION: &str = "Use selection";
+/// A zone row's button that adds the selection to it.
+pub const ADD_TO_ZONE: &str = "Add";
+/// A landmark row's button that pins it to the typed vertex.
+pub const SET_LANDMARK: &str = "Set";
+/// The placeholder of a landmark row's vertex field.
+pub const VERTEX_PLACEHOLDER: &str = "vertex";
 pub const ZONE_KEY_EXAMPLE: &str = "mystudio.tail";
 pub const LANDMARK_KEY_EXAMPLE: &str = "mystudio.tail_tip";
 
@@ -72,7 +82,11 @@ pub struct ZoneRow {
     pub use_selection_hint: String,
     /// "Add": a node is selected that the marked zone lacks.
     pub can_add: bool,
+    /// The tooltip of "Add".
+    pub add_hint: String,
     pub can_clear: bool,
+    /// The label of the button that clears it.
+    pub clear_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +96,8 @@ pub struct LandmarkRow {
     pub standard: bool,
     pub pin: LandmarkPin,
     pub can_clear: bool,
+    /// The label of the button that clears it.
+    pub clear_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +211,8 @@ pub(super) fn zones(
                 ),
                 can_add: pick.is_some_and(|p| nodes.is_some_and(|n| !n.contains(&p.id))),
                 can_clear: nodes.is_some() || added.iter().any(|a| a == key),
+                add_hint: format!("Add the selected node to {label}"),
+                clear_label: format!("Clear {label}"),
                 label,
             }
         })
@@ -217,9 +235,11 @@ pub(super) fn landmarks(
     .map(|key| {
         let is_standard = standard.iter().any(|s| s == key);
         let mark = landmarks.iter().find(|l| l.landmark == key);
+        let label = key_label(key, is_standard);
         LandmarkRow {
             key: key.to_owned(),
-            label: key_label(key, is_standard),
+            clear_label: format!("Clear {label}"),
+            label,
             standard: is_standard,
             pin: match mark {
                 None => LandmarkPin::NotMarked,
@@ -267,6 +287,17 @@ fn selected_part(replica: &Replica, entries: &[TreeEntry]) -> Option<LandmarkPar
 pub enum MarkKind {
     Zone,
     Landmark,
+}
+
+impl MarkKind {
+    /// The label of the button that adds a row for a typed key.
+    #[must_use]
+    pub const fn add_label(self) -> &'static str {
+        match self {
+            Self::Zone => "Add zone",
+            Self::Landmark => "Add landmark",
+        }
+    }
 }
 
 impl Replica {

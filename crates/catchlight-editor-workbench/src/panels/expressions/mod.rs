@@ -18,7 +18,10 @@ use super::official::{ExtensionWarnings, Unread, Warned, no_session, plural, rea
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
-pub use draft::{DraftView, NameProblem, Naming, SettingKind, SettingRow, SettingTarget};
+pub use draft::{
+    ADD_SETTING, CONTINUE, DraftView, NAME_LABEL, NameProblem, Naming, STANDARD_NAMES, SettingKind,
+    SettingRow, SettingTarget,
+};
 
 pub const LIP_SYNC_HELP: &str = "Lip sync drives only these four. From the voice it hears how \
     open the mouth is and whether the sound is spread, rounded or a hiss, then blends ae (open), \
@@ -29,6 +32,15 @@ pub const NO_EXPRESSIONS: &str =
     "No expressions yet. An emotion such as happy means the same on every model.";
 pub const NO_VISEMES: &str = "No visemes yet. Lip sync fades between them, over the expressions.";
 pub const LIP_SYNC_MISSING: &str = "Missing: lip sync cannot show this shape";
+
+pub const EXPRESSIONS_HEADING: &str = "Expressions";
+pub const VISEMES_HEADING: &str = "Visemes";
+pub const LIP_SYNC_HEADING: &str = "Lip sync";
+pub const ADD_EXPRESSION: &str = "Add expression";
+pub const ADD_VISEME: &str = "Add viseme";
+pub const ADD_STANDARD_VISEMES: &str = "Add standard visemes";
+/// A missing lip sync viseme's button that opens it as a new viseme.
+pub const ADD_MISSING: &str = "Add";
 
 /// A live weight slider moves in steps of this, over 0..1.
 pub const WEIGHT_STEP: f32 = 0.01;
@@ -86,6 +98,9 @@ pub struct ExpressionRow {
     pub settings_text: String,
     /// The warnings about its params, for the mark on the row.
     pub warnings: Vec<String>,
+    /// The labels of its edit and delete buttons.
+    pub edit_label: String,
+    pub delete_label: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -178,6 +193,8 @@ impl Replica {
                 settings: member.settings.len(),
                 settings_text: plural(member.settings.len(), "setting"),
                 warnings: warned.on(member.settings.iter().filter_map(|s| s.param.as_ref())),
+                edit_label: format!("Edit {}", member.name),
+                delete_label: format!("Delete {}", member.name),
             }
         };
         let state = &self.panels.expressions;
