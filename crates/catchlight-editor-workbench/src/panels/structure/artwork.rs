@@ -31,6 +31,8 @@ pub const NO_MATCHING_ARTWORK: EmptyState = EmptyState {
 // `AssetsPanel`'s search field.
 pub const ARTWORK_SEARCH_LABEL: &str = "Search textures";
 pub const ARTWORK_SEARCH_PLACEHOLDER: &str = "Find artwork…";
+/// Drawn in a row's thumbnail box until its preview is decoded.
+pub const THUMBNAIL_PLACEHOLDER_ICON: &str = "part";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtworkView {

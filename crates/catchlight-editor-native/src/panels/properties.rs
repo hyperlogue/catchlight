@@ -439,7 +439,7 @@ impl View {
             .rounded(t.radius)
             .text_size(px(12.0))
             .text_color(t.text_secondary)
-            .child(Icon::Upload.sized(px(18.0)).text_color(t.text_secondary))
+            .children(icon(words::REPLACE_ARTWORK_ICON).map(|icon| icon.sized(px(18.0)).text_color(t.text_secondary)))
             .child(words::REPLACE_ARTWORK);
         if node.inert {
             return drop.opacity(DISABLED_OPACITY).into_any_element();

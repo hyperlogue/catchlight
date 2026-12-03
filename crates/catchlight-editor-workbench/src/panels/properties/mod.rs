@@ -49,6 +49,7 @@ pub const NO_TEXTURE_LABEL: &str = "none";
 pub const NAME_LABEL: &str = "Name";
 /// The drop zone under a part's inspector, and its file dialog's title.
 pub const REPLACE_ARTWORK: &str = "Replace artwork";
+pub const REPLACE_ARTWORK_ICON: &str = "upload";
 pub const IDENTITY_HEADING: &str = "Identity";
 
 // Masks (`MasksPanel` in `model-panels.tsx`).

@@ -18,7 +18,7 @@ use catchlight_editor_protocol::{
 pub(crate) use artwork::textures_of;
 pub use artwork::{
     ARTWORK_SEARCH_LABEL, ARTWORK_SEARCH_PLACEHOLDER, ArtworkRow, ArtworkView, NO_MATCHING_ARTWORK,
-    NO_TEXTURES,
+    NO_TEXTURES, THUMBNAIL_PLACEHOLDER_ICON,
 };
 pub(crate) use import::{add_texture, artwork_encoding, refuse_non_artwork};
 

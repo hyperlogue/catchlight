@@ -13,12 +13,13 @@ use catchlight_ui::gpui::{
     Subscription, Window, div, px,
 };
 use catchlight_ui::{
-    Icon, Image, ImageData, SearchField, TOKENS, TextFieldState, column, tooltip,
+    Image, ImageData, SearchField, TOKENS, TextFieldState, column, tooltip,
 };
 
 use super::compose::{Acts, clipped};
 use super::official::empty_state;
 use crate::bench::Bench;
+use crate::controls::icon;
 
 /// A decoded thumbnail, kept while the workbench hands out the same one.
 struct Thumbnail {
@@ -172,7 +173,7 @@ impl Render for View {
                     .border_1()
                     .border_color(t.border)
                     .bg(t.surface)
-                    .child(Icon::Part.sized(px(18.0)).text_color(t.text_dim))
+                    .children(icon(words::THUMBNAIL_PLACEHOLDER_ICON).map(|icon| icon.sized(px(18.0)).text_color(t.text_dim)))
                     .into_any_element(),
             };
             let mut item = div()
