@@ -7,10 +7,12 @@ a tier-1 runtime target; browser rendering supports WebGPU and WebGL2.
 ## Project boundaries
 
 - The Editor has two front ends, and the native one leads. The web editor is
-  React over a wasm replica. The native Editor is one process, under
-  construction: `crates/catchlight-editor-workbench` holds its behaviour,
-  calls the editor host directly, and never depends on gpui or
-  `crates/catchlight-ui`.
+  React over a wasm replica and ships on the site. The native Editor is one
+  process, the `catchlight-editor` app in `crates/catchlight-editor`:
+  `crates/catchlight-editor-workbench` holds its behaviour, calls the editor
+  host directly, and never depends on gpui or `crates/catchlight-ui`. Agents
+  drive it with `catchlight-editor-cli`, which never depends on a window or
+  the GPU.
 - The editor host owns the model. In the web editor the browser holds a
   replica updated by the backend, and reads are synchronous against that
   replica. A drag commits once, holding its scratch until the committed
@@ -29,7 +31,8 @@ a tier-1 runtime target; browser rendering supports WebGPU and WebGL2.
   subcommands, including replacements for the removed `mip-compare`,
   `param-sweep`, and `rig-dump` examples.
 - The editor-server Unix socket is permanent Linux-only dev/agent tooling.
-  The editor server also runs in-tab through wasm or behind HTTP locally.
+  The editor server also runs in-tab through wasm, behind the native Editor's
+  HTTP door, and as `catchlight-editor-server` over HTTP.
 
 ## Task-specific references
 

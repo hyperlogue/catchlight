@@ -12,28 +12,28 @@ Catchlight is a software stack for 2.5D character animation. It simulates
 
 ## Quick start
 
-With Node.js 18 or newer, run the editor:
+With Node.js 18 or newer, run the Catchlight Editor, a desktop app:
 
 ```sh
 npx @catchlight/editor                 # start the editor
 npx @catchlight/editor character.clm   # or open a model
 ```
 
-It runs on your computer and opens in your browser. Press Ctrl-C to stop it. To
-try it without installing anything, use the
+To try it without installing anything, use the
 [browser demo](https://hyperlogue.github.io/catchlight/).
 
-To install the `catchlight-editor` command instead, use one of:
+To install the `catchlight-editor` app and the `catchlight-editor-cli` agents'
+client as commands instead, use one of:
 
 ```sh
-npm install -g @catchlight/editor
-cargo install catchlight-editor
 curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh  # macOS and Linux
 irm https://github.com/hyperlogue/catchlight/releases/latest/download/install.ps1 | iex       # Windows
+npm install -g @catchlight/editor @catchlight/editor-cli
 ```
 
-Coding agents can work in the open editor with you. With that command
-installed, an agent can run `catchlight-editor node tree`, for example. Give
+Coding agents can work in the open editor with you, through
+`catchlight-editor-cli`: an agent can run `catchlight-editor-cli node tree`, for
+example, or `npx @catchlight/editor-cli node tree` without installing it. Give
 your agent the skill:
 
 ```sh
@@ -53,6 +53,7 @@ npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 | Play characters in a Bevy game | [`catchlight`](crates/catchlight/README.md) with the `bevy` feature |
 | Rig See-through layers from Rust | [`catchlight-auto-rig`](crates/catchlight-auto-rig/README.md) |
 | Inspect, change or render `.clm` files from scripts | [`catchlight-cli`](crates/catchlight-cli/README.md) |
+| Drive the running editor from an agent or a script | [`catchlight-editor-cli`](crates/catchlight-editor-cli/README.md) |
 | Control an editor server from Python | the [Python client](python/README.md) |
 
 ### npm packages
@@ -70,9 +71,11 @@ Each library builds on the one before it:
 - **`@catchlight/editor-web`** adds the React editor, its default theme, and the
   hooks and unstyled parts to build your own. Install it with `editor-core`,
   `player`, `react` and `react-dom`.
-- **`@catchlight/editor`** is the ready-to-run editor, not a library. npm also
-  installs the `@catchlight/editor-<os>-<cpu>` package for your platform; don't
-  install those yourself.
+- **`@catchlight/editor`** is the ready-to-run editor app, and
+  **`@catchlight/editor-cli`** the client agents drive it with; neither is a
+  library. npm also installs the `@catchlight/editor-<os>-<cpu>` or
+  `@catchlight/editor-cli-<os>-<cpu>` package for your platform; don't install
+  those yourself.
 
 `@catchlight/core` is now `editor-core` for editing, or `player` for playback
 only. `@catchlight/react` and `@catchlight/editor-ui` are now `editor-web`.
@@ -97,7 +100,7 @@ Bevy; it includes `wgpu`.
 | `catchlight-wgpu`, `catchlight-bevy` | Drawing with wgpu, and the Bevy plugin. |
 | `catchlight-auto-rig` | Turns See-through layers into a rigged model. |
 | `catchlight-cli` | Command-line tool for `.clm` files. It doesn't need the editor. |
-| `catchlight-editor` | The editor app, the same program that `npx @catchlight/editor` runs. |
+| `catchlight-editor` | The editor app, the same program that `npx @catchlight/editor` runs. It ships as release binaries and on npm, not on crates.io. |
 | `catchlight-editor-core`, `-protocol`, `-server`, `-cli` | Editing tools, message types, the editor server and its command-line client, for building your own editor tools. |
 
 ## Browser demos

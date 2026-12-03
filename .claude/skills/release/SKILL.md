@@ -44,14 +44,16 @@ description: Prepare or cut a Catchlight release with changelog review, a shared
    bun run npm:pack && bun run npm:verify && bun run npm:publish  # dry run
    ```
 
-   Run `cargo xtask bundle-ui`, then
-   `bash .github/scripts/publish-crates.sh dry-run` (it requires a clean
-   tree), and package the editor app with this machine's binary:
+   Run `bash .github/scripts/publish-crates.sh dry-run` (it requires a clean
+   tree), and package the editor app and its client with this machine's
+   binaries:
 
    ```sh
-   cargo build --release -p catchlight-editor
+   cargo build --release -p catchlight-editor -p catchlight-editor-cli
    mkdir -p /tmp/bins/x86_64-unknown-linux-gnu
-   cp target/release/catchlight-editor /tmp/bins/x86_64-unknown-linux-gnu/
+   cp target/release/catchlight-editor target/release/catchlight-editor-cli \
+     /tmp/bins/x86_64-unknown-linux-gnu/
+   python3 scripts/release/editor_app.py smoke target/release
    node scripts/npm/editor-app.mjs /tmp/bins --verify
    ```
 
@@ -65,15 +67,17 @@ description: Prepare or cut a Catchlight release with changelog review, a shared
 7. Pushing the tag publishes: it starts `release.yml` live. Give the user this
    order: push `main`; wait for CI on that commit to pass; run `release.yml`
    from `main` as a dry run (the only main-branch run that builds and
-   smoke-tests the editor app on all five platforms); push the tag only after
-   both pass. Inspect the tag-triggered
+   smoke-tests the editor app and its client on all five platforms); push the
+   tag only after both pass. Inspect the tag-triggered
    runs' actual results, and rerun a failed one from the tag with dry-run off.
    Preserve the workflow name and `release` environment: trusted publisher
    registrations depend on them. The live run publishes the tag's GitHub
-   release (editor binaries, install scripts, `SHA256SUMS`, and the version's
+   release (each target's archive of `catchlight-editor` and
+   `catchlight-editor-cli`, install scripts, `SHA256SUMS`, and the version's
    changelog section as its body), then npm, then crates.io. Releases are immutable once published; recover an incomplete one
    with a patch release. A crate or npm package publishing
-   for the first time cannot use trusted publishing yet; publish it once locally
+   for the first time, such as `@catchlight/editor-cli` and its platform
+   packages, cannot use trusted publishing yet; publish it once locally
    (`npm login`, then `node scripts/npm/publish.mjs --publish`), then register
    it as a trusted publisher for `hyperlogue/catchlight`, workflow
    `release.yml`, environment `release`. A new crate cannot be uploaded ahead
