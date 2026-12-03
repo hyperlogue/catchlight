@@ -1,6 +1,7 @@
 //! Where the render thread's time goes, logged every few seconds at debug
-//! level: sleeping until a frame is asked for, waiting for a scene's lock,
-//! holding it to prepare a frame, and drawing and presenting without it.
+//! level: sleeping until a frame is asked for, waiting for the display to
+//! hand over a drawable, waiting for a scene's lock, holding it to prepare a
+//! frame, and drawing and presenting without it.
 
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ pub struct Timings {
     slept: Vec<Duration>,
     waited: Vec<Duration>,
     locked: Vec<Duration>,
+    acquired: Vec<Duration>,
     drawn: Vec<Duration>,
     /// Frames the scene asked for; the others kept a moving puppet moving
     /// or followed the viewport.
@@ -45,11 +47,13 @@ impl Timings {
         }
     }
 
-    /// Acquiring, drawing and presenting a frame took `took`, unlocked.
-    pub fn drawn(&mut self, took: Duration) {
+    /// Acquiring a frame from the display took `acquired`, and drawing and
+    /// presenting it took `took`, both unlocked.
+    pub fn drawn(&mut self, acquired: Duration, took: Duration) {
         if !self.on {
             return;
         }
+        self.acquired.push(acquired);
         self.drawn.push(took);
         let now = Instant::now();
         let since = *self.since.get_or_insert(now);
@@ -58,11 +62,13 @@ impl Timings {
         }
         tracing::debug!(
             "{} frames in {:.1} s, {} asked for by the scene; slept before each {}; \
-             lock waited for {}; scene locked {}; drawn and presented unlocked {}",
+             waited for the display {}; lock waited for {}; scene locked {}; \
+             drawn and presented unlocked {}",
             self.drawn.len(),
             (now - since).as_secs_f64(),
             self.asked,
             summary(&mut self.slept),
+            summary(&mut self.acquired),
             summary(&mut self.waited),
             summary(&mut self.locked),
             summary(&mut self.drawn),
@@ -70,6 +76,7 @@ impl Timings {
         self.slept.clear();
         self.waited.clear();
         self.locked.clear();
+        self.acquired.clear();
         self.drawn.clear();
         self.asked = 0;
         self.since = Some(now);

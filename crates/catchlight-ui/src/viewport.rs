@@ -689,7 +689,7 @@ impl ViewportSurface {
             width: width.clamp(1, max),
             height: height.clamp(1, max),
             present_mode,
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
             alpha_mode,
             view_formats: Vec::new(),
             color_space: wgpu::SurfaceColorSpace::Auto,

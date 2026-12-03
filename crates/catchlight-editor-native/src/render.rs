@@ -300,6 +300,14 @@ fn run(
             continue;
         }
 
+        timings.slept(std::mem::take(&mut slept));
+        // Acquired before the scene is sampled, so a frame that waited for
+        // the display shows the scene as it is after the wait.
+        let acquiring = Instant::now();
+        let frame = surface.acquire(&context.device);
+        let acquired = acquiring.elapsed();
+        missed = frame.is_none();
+
         let mut moving = false;
         let mut told = false;
         let mut scale = 1.0;
@@ -328,11 +336,8 @@ fn run(
         }
         drawn_generation = Some(generation);
 
-        timings.slept(std::mem::take(&mut slept));
-        let drawing = Instant::now();
-        let frame = surface.acquire(&context.device);
-        missed = frame.is_none();
         if let Some(frame) = frame {
+            let drawing = Instant::now();
             let view = frame
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default());
@@ -351,7 +356,7 @@ fn run(
                 }
             }
             context.queue.present(frame);
-            timings.drawn(drawing.elapsed());
+            timings.drawn(acquired, drawing.elapsed());
             // Each is told once; one that did not fit in the channel is
             // told with the next frame, which `untold` asks for.
             if !presented {
