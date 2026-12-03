@@ -13,9 +13,18 @@ description = "Catchlight's native user interface: gpui, and wgpu viewports insi
 [dependencies]
 # Pinned exactly: each release is built against one weekly snapshot of gpui.
 gpui-kit = { version = "=0.11.0", features = ["gpui-fast"] }
-raw-window-handle = "0.6"
 wgpu.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The versions wgpu-hal's Metal backend links, so the layer handed to it is
+# the same Rust type.
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "objc2-quartz-core"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation"] }
 
 [dev-dependencies]
 # The example prints what gpui logs.

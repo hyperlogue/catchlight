@@ -32,7 +32,6 @@ use gpui_kit::{
     Element, GlobalElementId, InspectorElementId, InteractiveElement, Interactivity, LayoutId,
     ParentElement, Pixels, StyleRefinement, Styled, Window, WindowCompositionSurface, div,
 };
-use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle, RawWindowHandle};
 
 /// How long a closed viewport waits for its renderer to drop every
 /// [`ViewportSurface`] before it removes the platform surface they present
@@ -76,10 +75,6 @@ impl Viewport {
         if let Some(why) = platform::unsupported() {
             return Err(ViewportError::Unsupported(why.into()));
         }
-        let display = window
-            .display_handle()
-            .map_err(|error| ViewportError::Platform(error.to_string()))?
-            .as_raw();
         let composition = window
             .enable_window_composition()
             .map_err(|error| ViewportError::Unsupported(format!("{error:#}")))?;
@@ -91,6 +86,7 @@ impl Viewport {
         let mut placed = Placed {
             native,
             above: None,
+            host: None,
             shared: Arc::default(),
             window: window.window_handle(),
             cx: cx.to_async(),
@@ -115,9 +111,11 @@ impl Viewport {
             .platform_surface()
             .and_then(gpui_kit::PlatformSurfaceAttachment::platform_handle)
             .map_err(platform_error)?;
+        let (host, raw) = platform::attach(handle, window)?;
+        placed.host = Some(host);
         let target = ViewportTarget {
             shared: Arc::clone(&placed.shared),
-            raw: platform::target(handle, display)?,
+            raw,
         };
         Ok(Self {
             attached: Rc::new(Attached {
@@ -165,6 +163,7 @@ struct Placed {
     native: WindowCompositionSurface,
     /// The gpui surface the element's content draws on, just above `native`.
     above: Option<WindowCompositionSurface>,
+    host: Option<platform::Host>,
     shared: Arc<Shared>,
     window: AnyWindowHandle,
     cx: AsyncApp,
@@ -178,6 +177,7 @@ impl Drop for Placed {
         }
         let native = self.native.clone();
         let above = self.above.take();
+        let host = self.host.take();
         let shared = Arc::clone(&self.shared);
         let window = self.window;
         let timer = self.cx.background_executor().clone();
@@ -196,6 +196,9 @@ impl Drop for Placed {
                     timer.timer(Duration::from_millis(10)).await;
                 }
                 cx.update_window(window, |_, window, _| {
+                    if let Some(host) = host {
+                        host.detach();
+                    }
                     if let Ok(composition) = window.enable_window_composition() {
                         composition.remove_surface(native.id()).ok();
                         if let Some(above) = &above {
@@ -267,6 +270,9 @@ impl Element for ViewportElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let placed = bounds.to_device_pixels(window.scale_factor());
+        if let Some(host) = &self.attached.placed.host {
+            host.set_scale(window.scale_factor());
+        }
         // gpui expects a hosted surface to be placed from its host's
         // prepaint, every frame.
         if let Ok(surface) = self.attached.placed.native.platform_surface() {
@@ -345,7 +351,7 @@ impl ParentElement for ViewportElement {
 #[derive(Debug, Clone)]
 pub struct ViewportTarget {
     shared: Arc<Shared>,
-    raw: RawTarget,
+    raw: platform::RawTarget,
 }
 
 impl ViewportTarget {
@@ -379,44 +385,6 @@ impl ViewportTarget {
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.shared.state().closed
-    }
-}
-
-/// A window's display and the viewport's platform surface, as wgpu takes
-/// them.
-#[derive(Debug, Clone, Copy)]
-struct RawTarget {
-    display: RawDisplayHandle,
-    window: RawWindowHandle,
-}
-
-// SAFETY: the handles are identifiers, never dereferenced here: an X11
-// window id with its xcb connection, or a Wayland surface with its display.
-// libxcb and libwayland-client are thread-safe, and the Vulkan WSI that
-// takes these handles is built for swap chains driven off the UI thread.
-// The objects they name outlive every surface made from them; see
-// `RELEASE_TIMEOUT`.
-#[expect(unsafe_code, reason = "see the SAFETY comment")]
-unsafe impl Send for RawTarget {}
-// SAFETY: as for `Send`; the handles are only ever copied.
-#[expect(unsafe_code, reason = "see the SAFETY comment")]
-unsafe impl Sync for RawTarget {}
-
-impl RawTarget {
-    fn create_surface(
-        &self,
-        instance: &wgpu::Instance,
-    ) -> Result<wgpu::Surface<'static>, ViewportError> {
-        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: Some(self.display),
-            raw_window_handle: self.window,
-        };
-        // SAFETY: the handles name a live window surface: the viewport's
-        // `Placed` only destroys it once every `Lease` on it, held by
-        // each surface made here and dropped after it, is gone.
-        #[expect(unsafe_code, reason = "see the SAFETY comment")]
-        let surface = unsafe { instance.create_surface_unsafe(target) }?;
-        Ok(surface)
     }
 }
 

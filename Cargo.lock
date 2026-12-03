@@ -2176,6 +2176,9 @@ version = "0.5.0"
 dependencies = [
  "gpui-kit",
  "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "pollster 1.0.3",
  "raw-window-handle",
  "thiserror 2.0.21",
