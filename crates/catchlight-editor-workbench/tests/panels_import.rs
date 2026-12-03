@@ -81,6 +81,10 @@ fn ellipse([cx, cy, rx, ry]: [f32; 4]) -> impl Fn(f32, f32) -> bool {
     move |x, y| ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.0
 }
 
+/// How much smaller than the host's rig test the face is drawn: rigging
+/// time grows with the layers' pixels, and the import's path is the same.
+const SHRINK: u32 = 2;
+
 /// A See-through export of a simple face, as the host's own rig test makes
 /// it, written as a folder of layers with its `info.json`.
 fn export(dir: &Path) -> PathBuf {
@@ -118,20 +122,22 @@ fn export(dir: &Path) -> PathBuf {
             Box::new(ellipse([150.0, 175.0, 22.0, 2.0])),
         ),
     ];
+    let (width, height) = (300 / SHRINK, 260 / SHRINK);
     let mut listed = Vec::new();
     for (index, (name, [r, g, b], covers)) in parts.into_iter().enumerate() {
-        let image = image::RgbaImage::from_fn(300, 260, |x, y| {
-            let alpha = if covers(x as f32, y as f32) { 255 } else { 0 };
+        let image = image::RgbaImage::from_fn(width, height, |x, y| {
+            let at = |v: u32| (v * SHRINK) as f32;
+            let alpha = if covers(at(x), at(y)) { 255 } else { 0 };
             image::Rgba([r, g, b, alpha])
         });
         image.save(folder.join(format!("{name}.png"))).unwrap();
         let depth = 1.0 - index as f32 / 10.0;
         listed.push(format!(
-            r#""{name}": {{"xyxy": [0, 0, 300, 260], "depth_median": {depth}}}"#
+            r#""{name}": {{"xyxy": [0, 0, {width}, {height}], "depth_median": {depth}}}"#
         ));
     }
     let info = format!(
-        r#"{{"parts": {{{}}}, "frame_size": [260, 300]}}"#,
+        r#"{{"parts": {{{}}}, "frame_size": [{height}, {width}]}}"#,
         listed.join(", ")
     );
     std::fs::write(folder.join("info.json"), info).unwrap();

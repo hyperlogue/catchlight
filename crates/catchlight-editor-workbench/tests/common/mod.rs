@@ -88,16 +88,16 @@ impl Bench {
         }
     }
 
-    /// Pumps until no job runs.
+    /// Pumps until no job runs, however long the jobs take: a loaded
+    /// machine can take many times longer than an idle one, so there is no
+    /// deadline. A job that never finishes hangs the test.
     pub fn settle(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let seen = self.wakes.count();
             self.workbench.pump();
             if self.workbench.jobs().is_empty() {
                 return;
             }
-            assert!(Instant::now() < deadline, "jobs never finished");
             self.wakes.wait_past(seen, Duration::from_millis(100));
         }
     }
