@@ -91,6 +91,8 @@ pub enum Content {
 pub struct OverlayStyle {
     pub accent: Color,
     pub accent_soft: Color,
+    pub accent_strong: Color,
+    pub highlight: Color,
     pub text: Color,
     pub text_dim: Color,
     pub surface: Color,
@@ -110,6 +112,8 @@ impl Default for OverlayStyle {
         Self {
             accent: Color::hex(0x72bffb),
             accent_soft: Color::hex(0x16303f),
+            accent_strong: Color::hex(0x68b7f7),
+            highlight: Color::hex(0xffffff),
             text: Color::hex(0xe7ebef),
             text_dim: Color::hex(0x8491a0),
             surface: Color::hex(0x1d232a),
