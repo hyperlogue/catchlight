@@ -211,6 +211,10 @@ impl Canvas {
         self.bench.workbench.replica(self.session).unwrap()
     }
 
+    fn workspace(&self) -> catchlight_editor_workbench::workspace::Workspace {
+        self.bench.workbench.workspace(self.session).unwrap()
+    }
+
     fn replica_mut(&mut self) -> &mut Replica {
         let session = self.session;
         self.wb().replica_mut(session).unwrap()
@@ -1547,9 +1551,9 @@ fn the_mesh_view_shows_only_in_mesh_mode_as_the_workspace_says() {
     let square = canvas.square.clone();
     canvas.select(&square);
     assert!(canvas.replica().mesh_view().is_none());
-    assert!(!canvas.replica().workspace().mesh_tools);
+    assert!(!canvas.workspace().mesh_tools);
     canvas.enter(&square);
-    let workspace = canvas.replica().workspace();
+    let workspace = canvas.workspace();
     assert!(workspace.mesh_tools && workspace.editing_bar);
     assert_eq!(workspace.side, SidePanel::MeshInspector);
     assert!(!workspace.canvas_chrome);

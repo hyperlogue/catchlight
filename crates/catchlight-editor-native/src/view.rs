@@ -49,12 +49,14 @@ pub struct Shown {
 
 impl Seen {
     fn of(workbench: &Workbench) -> Self {
-        let session = workbench.active_replica().map(|replica| Shown {
-            session: replica.session(),
-            workspace: replica.workspace(),
-            cursor: workbench
-                .shown(replica.session())
-                .map_or(Cursor::Default, Replica::cursor),
+        let session = workbench.active_replica().and_then(|replica| {
+            Some(Shown {
+                session: replica.session(),
+                workspace: workbench.workspace(replica.session())?,
+                cursor: workbench
+                    .shown(replica.session())
+                    .map_or(Cursor::Default, Replica::cursor),
+            })
         });
         Self {
             toolbar: workbench.toolbar(),
@@ -347,9 +349,15 @@ impl Shell {
                 let Some(index) = index_of(value) else {
                     return;
                 };
-                this.on_replica(cx, |replica| {
-                    if let Some(button) = replica.workspace().left_tabs.get(index) {
-                        replica.choose_left_tab(button.tab);
+                this.act(cx, |workbench| {
+                    let tab = workbench
+                        .active()
+                        .and_then(|session| workbench.workspace(session))
+                        .and_then(|workspace| {
+                            workspace.left_tabs.get(index).map(|button| button.tab)
+                        });
+                    if let Some(tab) = tab {
+                        workbench.choose_left_tab(tab);
                     }
                 });
             },
@@ -387,9 +395,15 @@ impl Shell {
                 let Some(index) = index_of(value) else {
                     return;
                 };
-                this.on_replica(cx, |replica| {
-                    if let Some(button) = replica.workspace().side_tabs.get(index) {
-                        replica.choose_side_tab(button.tab);
+                this.act(cx, |workbench| {
+                    let tab = workbench
+                        .active()
+                        .and_then(|session| workbench.workspace(session))
+                        .and_then(|workspace| {
+                            workspace.side_tabs.get(index).map(|button| button.tab)
+                        });
+                    if let Some(tab) = tab {
+                        workbench.choose_side_tab(tab);
                     }
                 });
             },
@@ -476,9 +490,15 @@ impl Shell {
                 let Some(index) = index_of(value) else {
                     return;
                 };
-                this.on_replica(cx, |replica| {
-                    if let Some(button) = replica.workspace().dock_tabs.get(index) {
-                        replica.choose_dock_tab(button.tab);
+                this.act(cx, |workbench| {
+                    let tab = workbench
+                        .active()
+                        .and_then(|session| workbench.workspace(session))
+                        .and_then(|workspace| {
+                            workspace.dock_tabs.get(index).map(|button| button.tab)
+                        });
+                    if let Some(tab) = tab {
+                        workbench.choose_dock_tab(tab);
                     }
                 });
             },
@@ -564,7 +584,7 @@ impl Shell {
                     },
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.on_replica(cx, |replica| replica.set_dock_open(!open));
+                    this.act(cx, |workbench| workbench.set_dock_open(!open));
                 })),
             )
             .body(body)

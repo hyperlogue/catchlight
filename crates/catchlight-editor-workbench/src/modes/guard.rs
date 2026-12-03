@@ -140,6 +140,7 @@ impl Workbench {
         };
         if !mesh.dirty() {
             replica.leave_mesh(Vec::new());
+            self.follow_mode();
             return Ok(true);
         }
         let title = replica.title().to_owned();
@@ -167,6 +168,7 @@ impl Workbench {
                 if let Some(replica) = self.replica_mut(session) {
                     replica.leave_mesh(Vec::new());
                 }
+                self.follow_mode();
             }
             Answer::Apply => {
                 if self.apply_mesh(session).is_err() {

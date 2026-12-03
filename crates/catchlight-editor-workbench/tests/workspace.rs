@@ -14,11 +14,15 @@ use catchlight_editor_protocol::{
     SessionId, TextureEncoding,
 };
 use catchlight_editor_server::Attachments;
+use catchlight_editor_workbench::chrome::WindowAction;
 use catchlight_editor_workbench::panels::properties::PropertiesView;
 use catchlight_editor_workbench::panels::review::Reviewer;
 use catchlight_editor_workbench::panels::structure::{MESH_HOLDS, RECORD_REPLACES};
 use catchlight_editor_workbench::panels::versions::{VIEWING_HOLDS, VIEWING_STATE};
-use catchlight_editor_workbench::workspace::{DockPanel, DockTab, SidePanel, SideTab, Workspace};
+use catchlight_editor_workbench::workspace::{
+    DockPanel, DockTab, LeftTab, NO_MODEL_ARTWORK, NO_MODEL_DOCK, NO_MODEL_SIDE,
+    NO_MODEL_STRUCTURE, NoModelLeft, SidePanel, SideTab, Workspace,
+};
 use catchlight_editor_workbench::{Mode, Workbench};
 
 use common::{Bench, add_param, body, gated, root};
@@ -85,7 +89,7 @@ fn rig() -> (Bench, SessionId, NodeId) {
 }
 
 fn workspace(wb: &Workbench, session: SessionId) -> Workspace {
-    wb.replica(session).unwrap().workspace()
+    wb.workspace(session).unwrap()
 }
 
 fn dock_labels(workspace: &Workspace) -> Vec<&'static str> {
@@ -118,13 +122,12 @@ fn arrange_mode_offers_every_panel() {
     assert_eq!(arrange.side, SidePanel::Properties);
     assert_eq!(arrange.dock, DockPanel::Params);
 
-    let replica = wb.replica_mut(session).unwrap();
-    assert!(replica.choose_side_tab(SideTab::Model));
-    assert!(replica.choose_dock_tab(DockTab::Controls));
+    assert!(wb.choose_side_tab(SideTab::Model));
+    assert!(wb.choose_dock_tab(DockTab::Controls));
     let arrange = workspace(wb, session);
     assert_eq!(arrange.side, SidePanel::Model);
     assert_eq!(arrange.dock, DockPanel::Controls);
-    wb.replica_mut(session).unwrap().set_dock_open(false);
+    wb.set_dock_open(false);
     assert!(!workspace(wb, session).dock_open);
 }
 
@@ -132,9 +135,8 @@ fn arrange_mode_offers_every_panel() {
 fn mesh_mode_holds_the_structure_and_the_dock() {
     let (mut bench, session, _) = rig();
     let wb = &mut bench.workbench;
-    let replica = wb.replica_mut(session).unwrap();
-    replica.choose_side_tab(SideTab::Model);
-    replica.choose_dock_tab(DockTab::Animations);
+    wb.choose_side_tab(SideTab::Model);
+    wb.choose_dock_tab(DockTab::Animations);
     wb.set_mode(session, Mode::Mesh).unwrap();
     let mesh = workspace(wb, session);
     assert!(mesh.structure_inert && mesh.editing_bar && mesh.mesh_tools);
@@ -152,15 +154,9 @@ fn mesh_mode_holds_the_structure_and_the_dock() {
         "the tabs stay; their panels are held"
     );
     assert_eq!(mesh.dock, DockPanel::Held(MESH_HOLDS));
-    assert!(
-        !wb.replica_mut(session)
-            .unwrap()
-            .choose_side_tab(SideTab::Model)
-    );
+    assert!(!wb.choose_side_tab(SideTab::Model));
 
-    wb.replica_mut(session)
-        .unwrap()
-        .choose_side_tab(SideTab::Review);
+    wb.choose_side_tab(SideTab::Review);
     assert_eq!(workspace(wb, session).side, SidePanel::Review);
 }
 
@@ -168,10 +164,8 @@ fn mesh_mode_holds_the_structure_and_the_dock() {
 fn record_mode_replaces_the_properties_and_the_bindings() {
     let (mut bench, session, _) = rig();
     let wb = &mut bench.workbench;
-    wb.replica_mut(session)
-        .unwrap()
-        .choose_dock_tab(DockTab::Expressions);
-    wb.replica_mut(session).unwrap().set_dock_open(false);
+    wb.choose_dock_tab(DockTab::Expressions);
+    wb.set_dock_open(false);
     wb.set_mode(session, Mode::Record).unwrap();
     let record = workspace(wb, session);
     assert!(!record.structure_inert && record.editing_bar && !record.mesh_tools);
@@ -180,9 +174,8 @@ fn record_mode_replaces_the_properties_and_the_bindings() {
     assert_eq!(dock_labels(&record), ["Params", "Keypoints"]);
     assert!(record.dock_open, "record mode opens the dock");
     assert_eq!(record.dock, DockPanel::RecordKeys);
-    let replica = wb.replica_mut(session).unwrap();
-    assert!(!replica.choose_dock_tab(DockTab::Controls));
-    assert!(replica.choose_dock_tab(DockTab::Params));
+    assert!(!wb.choose_dock_tab(DockTab::Controls));
+    assert!(wb.choose_dock_tab(DockTab::Params));
     assert_eq!(workspace(wb, session).dock, DockPanel::Params);
 
     wb.set_mode(session, Mode::Arrange).unwrap();
@@ -338,10 +331,6 @@ fn viewing_a_version_holds_every_edit_but_review() {
     assert!(wb.versions_view(session, 0).unwrap().banner.is_some());
     let shown = wb.shown(session).unwrap();
     assert!(shown.read_only() && shown.session() != session);
-    assert!(
-        !shown.workspace().versions,
-        "a version has no versions of its own"
-    );
     assert!(shown.structure_panel().inert);
     match wb.replica(session).unwrap().properties_panel() {
         PropertiesView::Node(node) => assert!(node.inert),
@@ -365,9 +354,7 @@ fn viewing_a_version_holds_every_edit_but_review() {
     held(wb.save_version(session, "second").unwrap_err());
     assert!(!wb.versions_view(session, 0).unwrap().save.enabled);
 
-    wb.replica_mut(session)
-        .unwrap()
-        .choose_side_tab(SideTab::Review);
+    wb.choose_side_tab(SideTab::Review);
     let review = workspace(wb, session);
     assert!(review.viewing && !review.side_inert, "review stays live");
 
@@ -377,4 +364,168 @@ fn viewing_a_version_holds_every_edit_but_review() {
     assert!(wb.toolbar().save.enabled);
     assert!(wb.replica(session).unwrap().mode_buttons()[2].enabled);
     wb.commit_node_name(session, panel, "Renamed").unwrap();
+}
+
+#[test]
+fn with_no_model_open_the_panels_keep_their_tabs_and_take_nothing() {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    let wb = &mut bench.workbench;
+    let shown = wb.no_model().unwrap();
+    let labels = |tabs: &[catchlight_editor_workbench::workspace::TabButton<LeftTab>]| {
+        tabs.iter()
+            .map(|t| (t.label, t.active, t.enabled))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        labels(&shown.left_tabs),
+        [("Structure", true, true), ("Artwork", false, true)]
+    );
+    match &shown.left {
+        NoModelLeft::Structure {
+            add_enabled,
+            empty,
+            import,
+            duplicate,
+            delete,
+        } => {
+            assert!(!add_enabled);
+            assert_eq!(*empty, NO_MODEL_STRUCTURE);
+            assert_eq!(
+                (import.control.action, import.control.enabled),
+                (WindowAction::ImportArtwork, false)
+            );
+            assert_eq!(
+                (duplicate.action, duplicate.label, duplicate.enabled),
+                (WindowAction::Duplicate, "Duplicate selected node", false)
+            );
+            assert_eq!(
+                (delete.action, delete.icon, delete.enabled),
+                (WindowAction::Delete, "trash", false)
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let side: Vec<_> = shown
+        .side_tabs
+        .iter()
+        .map(|t| (t.label, t.active, t.enabled, t.count))
+        .collect();
+    assert_eq!(
+        side,
+        [
+            ("Properties", true, true, 0),
+            ("Model", false, true, 0),
+            ("Review", false, true, 0)
+        ]
+    );
+    assert_eq!(shown.side, NO_MODEL_SIDE);
+    let dock: Vec<_> = shown.dock_tabs.iter().map(|t| t.label).collect();
+    assert_eq!(
+        dock,
+        [
+            "Params",
+            "Bindings",
+            "Controls",
+            "Expressions",
+            "Animations"
+        ]
+    );
+    assert!(shown.dock_open && !shown.reset_pose);
+    assert_eq!(
+        (shown.sweep.enabled, shown.sweep.label, shown.sweep.icon),
+        (false, "Play sweep", "play")
+    );
+    assert_eq!(shown.dock, NO_MODEL_DOCK);
+
+    let changes = wb.changes();
+    wb.choose_left_tab(LeftTab::Artwork);
+    wb.choose_side_tab(SideTab::Review);
+    wb.set_dock_open(false);
+    wb.choose_dock_tab(DockTab::Animations);
+    assert!(wb.changes() > changes, "a choice redraws");
+    let shown = wb.no_model().unwrap();
+    assert_eq!(
+        shown.left,
+        NoModelLeft::Artwork {
+            empty: NO_MODEL_ARTWORK,
+            import: wb.artwork_import(),
+        }
+    );
+    assert!(shown.side_tabs[2].active, "the choice is remembered");
+    assert!(shown.dock_open && shown.dock_tabs[4].active);
+
+    wb.new_session().unwrap();
+    assert!(wb.no_model().is_none(), "a model draws its own panels");
+}
+
+#[test]
+fn the_tab_choice_is_the_windows_across_models() {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    let wb = &mut bench.workbench;
+    let first = wb.new_session().unwrap();
+    wb.choose_left_tab(LeftTab::Artwork);
+    assert!(wb.choose_side_tab(SideTab::Model));
+    assert!(wb.choose_dock_tab(DockTab::Expressions));
+    wb.toggle_focus();
+
+    let second = wb.new_session().unwrap();
+    assert_eq!(wb.active(), Some(second));
+    let shown = workspace(wb, second);
+    assert!(shown.left_tabs[1].active, "the left tab holds");
+    assert_eq!(shown.side, SidePanel::Model);
+    assert_eq!(shown.dock, DockPanel::Expressions);
+    assert!(shown.focus);
+    wb.switch_to(first).unwrap();
+    assert_eq!(workspace(wb, first).dock, DockPanel::Expressions);
+
+    // Showing a model in record mode follows its mode, as switching back
+    // to one in arrange mode does.
+    wb.set_mode(second, Mode::Record).unwrap();
+    wb.switch_to(second).unwrap();
+    assert_eq!(workspace(wb, second).dock, DockPanel::RecordKeys);
+    wb.switch_to(first).unwrap();
+    assert_eq!(workspace(wb, first).dock, DockPanel::Params);
+}
+
+#[test]
+fn the_tab_choice_outlives_the_last_model() {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    let session = bench.workbench.new_session().unwrap();
+    let wb = &mut bench.workbench;
+    wb.choose_left_tab(LeftTab::Artwork);
+    wb.choose_side_tab(SideTab::Review);
+    wb.set_dock_open(false);
+    wb.close(session).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    assert_eq!(wb.active(), None);
+    let none = wb.no_model().unwrap();
+    assert!(none.left_tabs[1].active && none.side_tabs[2].active);
+    assert!(!none.dock_open);
+    assert!(matches!(none.left, NoModelLeft::Artwork { .. }));
+
+    let next = wb.new_session().unwrap();
+    let shown = workspace(wb, next);
+    assert!(shown.left_tabs[1].active);
+    assert_eq!(shown.side, SidePanel::Review);
+    assert!(!shown.dock_open);
+}
+
+#[test]
+fn a_modes_panel_gives_way_to_the_chosen_tab_when_it_ends() {
+    let (mut bench, session, _) = rig();
+    let wb = &mut bench.workbench;
+    assert!(wb.choose_side_tab(SideTab::Model));
+    wb.set_mode(session, Mode::Mesh).unwrap();
+    assert_eq!(workspace(wb, session).side, SidePanel::MeshInspector);
+    wb.cancel_mesh(session).unwrap();
+    assert_eq!(workspace(wb, session).side, SidePanel::Model);
+
+    wb.set_mode(session, Mode::Record).unwrap();
+    assert_eq!(workspace(wb, session).side, SidePanel::RecordInspector);
+    wb.set_mode(session, Mode::Arrange).unwrap();
+    assert_eq!(workspace(wb, session).side, SidePanel::Model);
 }

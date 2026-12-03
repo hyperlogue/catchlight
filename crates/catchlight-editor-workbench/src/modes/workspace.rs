@@ -5,10 +5,14 @@
 //! stage.tsx).
 
 use super::Mode;
-use crate::Replica;
+use crate::chrome::{ArtworkImport, Control, WindowAction};
 use crate::panels::official::EmptyState;
 use crate::panels::params::{MotionToggle, SweepButton};
 use crate::panels::structure::MESH_HOLDS;
+use crate::panels::structure::{DELETE_NODE, DUPLICATE_NODE};
+use catchlight_editor_protocol::SessionId;
+
+use crate::{Replica, Workbench};
 
 /// The left-hand panel with no model open.
 pub const NO_MODEL_STRUCTURE: EmptyState = EmptyState {
@@ -67,7 +71,10 @@ pub enum DockTab {
     Animations,
 }
 
-/// The tabs the person chose on a replica, kept across modes.
+/// The tabs the person chose and focus mode: the window's, as the web
+/// keeps them in its `Workspace` component, so they hold across model tabs
+/// and with no model open. A mode or a version on show may override what
+/// shows while it lasts; the choice stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chosen {
     pub(crate) left: LeftTab,
@@ -184,31 +191,94 @@ pub struct Workspace {
     pub save_version: bool,
 }
 
+fn left_tabs(chosen: LeftTab) -> Vec<TabButton<LeftTab>> {
+    [
+        (LeftTab::Structure, "Structure"),
+        (LeftTab::Artwork, "Artwork"),
+    ]
+    .into_iter()
+    .map(|(tab, label)| TabButton {
+        tab,
+        label,
+        enabled: true,
+        active: chosen == tab,
+        count: 0,
+        attention: false,
+    })
+    .collect()
+}
+
+/// Review counts the agent's `replied` threads and the `unsent` comments;
+/// outside arrange mode the model tab is offered to no one and properties
+/// shows in its place.
+fn side_tabs(
+    chosen: SideTab,
+    mode: Mode,
+    replied: usize,
+    unsent: usize,
+) -> Vec<TabButton<SideTab>> {
+    let arrange = mode == Mode::Arrange;
+    let active = match chosen {
+        SideTab::Model if !arrange => SideTab::Properties,
+        side => side,
+    };
+    let tab = |tab, label, enabled| TabButton {
+        tab,
+        label,
+        enabled,
+        active: active == tab,
+        count: if tab == SideTab::Review {
+            replied + unsent
+        } else {
+            0
+        },
+        attention: tab == SideTab::Review && replied > 0,
+    };
+    vec![
+        tab(SideTab::Properties, "Properties", true),
+        tab(SideTab::Model, "Model", arrange),
+        tab(SideTab::Review, "Review", true),
+    ]
+}
+
+fn dock_tabs(chosen: DockTab, mode: Mode) -> Vec<TabButton<DockTab>> {
+    let tab = |tab, label| TabButton {
+        tab,
+        label,
+        enabled: true,
+        active: chosen == tab,
+        count: 0,
+        attention: false,
+    };
+    let mut tabs = vec![
+        tab(DockTab::Params, "Params"),
+        tab(
+            DockTab::Bindings,
+            if mode == Mode::Record {
+                "Keypoints"
+            } else {
+                "Bindings"
+            },
+        ),
+    ];
+    if mode != Mode::Record {
+        tabs.extend([
+            tab(DockTab::Controls, "Controls"),
+            tab(DockTab::Expressions, "Expressions"),
+            tab(DockTab::Animations, "Animations"),
+        ]);
+    }
+    tabs
+}
+
 impl Replica {
-    /// What the editor around the viewport offers and shows now.
-    #[must_use]
-    pub fn workspace(&self) -> Workspace {
+    /// What the editor around this replica offers and shows under the
+    /// window's choice.
+    fn workspace_in(&self, chosen: Chosen) -> Workspace {
         let mode = self.mode();
-        let chosen = self.panels.workspace;
         let arrange = mode == Mode::Arrange;
-        let side_active = match chosen.side {
-            SideTab::Model if !arrange => SideTab::Properties,
-            side => side,
-        };
         let viewing = self.viewing_version();
         let review = crate::panels::review::Counts::of(&self.review());
-        let side_tab = |tab, label, enabled| TabButton {
-            tab,
-            label,
-            enabled,
-            active: side_active == tab,
-            count: if tab == SideTab::Review {
-                review.replied + review.unsent
-            } else {
-                0
-            },
-            attention: tab == SideTab::Review && review.replied > 0,
-        };
         let side = match (chosen.side, mode) {
             (SideTab::Review, _) => SidePanel::Review,
             (_, Mode::Mesh) => SidePanel::MeshInspector,
@@ -216,32 +286,6 @@ impl Replica {
             (SideTab::Properties, Mode::Arrange) => SidePanel::Properties,
             (SideTab::Model, Mode::Arrange) => SidePanel::Model,
         };
-        let dock_tab = |tab, label| TabButton {
-            tab,
-            label,
-            enabled: true,
-            active: chosen.dock == tab,
-            count: 0,
-            attention: false,
-        };
-        let mut dock_tabs = vec![
-            dock_tab(DockTab::Params, "Params"),
-            dock_tab(
-                DockTab::Bindings,
-                if mode == Mode::Record {
-                    "Keypoints"
-                } else {
-                    "Bindings"
-                },
-            ),
-        ];
-        if mode != Mode::Record {
-            dock_tabs.extend([
-                dock_tab(DockTab::Controls, "Controls"),
-                dock_tab(DockTab::Expressions, "Expressions"),
-                dock_tab(DockTab::Animations, "Animations"),
-            ]);
-        }
         let dock = match (mode, chosen.dock) {
             (Mode::Mesh, _) => DockPanel::Held(MESH_HOLDS),
             (_, DockTab::Params) => DockPanel::Params,
@@ -254,30 +298,13 @@ impl Replica {
         Workspace {
             mode,
             structure_inert: mode == Mode::Mesh || viewing,
-            left_tabs: [
-                (LeftTab::Structure, "Structure"),
-                (LeftTab::Artwork, "Artwork"),
-            ]
-            .into_iter()
-            .map(|(tab, label)| TabButton {
-                tab,
-                label,
-                enabled: true,
-                active: chosen.left == tab,
-                count: 0,
-                attention: false,
-            })
-            .collect(),
+            left_tabs: left_tabs(chosen.left),
             editing_bar: !arrange,
             mesh_tools: mode == Mode::Mesh,
             canvas_chrome: mode != Mode::Mesh,
-            side_tabs: vec![
-                side_tab(SideTab::Properties, "Properties", true),
-                side_tab(SideTab::Model, "Model", arrange),
-                side_tab(SideTab::Review, "Review", true),
-            ],
+            side_tabs: side_tabs(chosen.side, mode, review.replied, review.unsent),
             side,
-            dock_tabs,
+            dock_tabs: dock_tabs(chosen.dock, mode),
             dock_open: chosen.dock_open,
             dock,
             focus: chosen.focus,
@@ -295,66 +322,162 @@ impl Replica {
             save_version: !viewing,
         }
     }
+}
+
+/// The window with no model open: the web keeps drawing the side panels'
+/// and the dock's chrome around empty bodies, with every action off
+/// (`CatchlightEditor.tsx` without a session).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoModel {
+    pub left_tabs: Vec<TabButton<LeftTab>>,
+    pub left: NoModelLeft,
+    pub side_tabs: Vec<TabButton<SideTab>>,
+    pub side: EmptyState,
+    pub dock_tabs: Vec<TabButton<DockTab>>,
+    pub dock_open: bool,
+    /// The dock's actions: the sweep and reset pose, both off; no clip
+    /// plays and no param is driven.
+    pub sweep: SweepButton,
+    pub reset_pose: bool,
+    /// Said in the open dock.
+    pub dock: &'static str,
+}
+
+/// The left panel's tab with no model open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoModelLeft {
+    /// The tree's tools, the empty state and the footer. The search field
+    /// still takes text; the add menu's kinds take nothing.
+    Structure {
+        add_enabled: bool,
+        empty: EmptyState,
+        import: ArtworkImport,
+        duplicate: Control,
+        delete: Control,
+    },
+    /// No search field: the empty state, then the import button.
+    Artwork {
+        empty: EmptyState,
+        import: ArtworkImport,
+    },
+}
+
+impl Workbench {
+    /// What the editor around the session's viewport offers and shows now.
+    #[must_use]
+    pub fn workspace(&self, session: SessionId) -> Option<Workspace> {
+        self.replica(session)
+            .map(|replica| replica.workspace_in(self.chosen))
+    }
+
+    /// The mode the window's tabs follow: the active model's, or arrange
+    /// with none open.
+    fn shown_mode(&self) -> Mode {
+        self.active_replica().map_or(Mode::Arrange, Replica::mode)
+    }
 
     /// Shows a tab of the left-hand panel.
     pub fn choose_left_tab(&mut self, tab: LeftTab) {
-        self.panels_mut().workspace.left = tab;
+        self.chosen.left = tab;
+        self.changes.bump();
     }
 
-    /// Shows a tab of the right-hand panel; `false` for one the mode does
-    /// not offer.
+    /// Shows a tab of the right-hand panel; `false` for one the shown mode
+    /// does not offer.
     pub fn choose_side_tab(&mut self, tab: SideTab) -> bool {
-        if tab == SideTab::Model && self.mode() != Mode::Arrange {
+        if tab == SideTab::Model && self.shown_mode() != Mode::Arrange {
             return false;
         }
-        self.panels_mut().workspace.side = tab;
+        self.chosen.side = tab;
+        self.changes.bump();
         true
     }
 
-    /// Shows a dock tab, opening the dock; `false` for one the mode does
-    /// not offer.
+    /// Shows a dock tab, opening the dock; `false` for one the shown mode
+    /// does not offer.
     pub fn choose_dock_tab(&mut self, tab: DockTab) -> bool {
         let offered =
-            self.mode() != Mode::Record || matches!(tab, DockTab::Params | DockTab::Bindings);
+            self.shown_mode() != Mode::Record || matches!(tab, DockTab::Params | DockTab::Bindings);
         if !offered {
             return false;
         }
-        let chosen = &mut self.panels_mut().workspace;
-        chosen.dock = tab;
-        chosen.dock_open = true;
+        self.chosen.dock = tab;
+        self.chosen.dock_open = true;
+        self.changes.bump();
         true
     }
 
     pub fn set_dock_open(&mut self, open: bool) {
-        self.panels_mut().workspace.dock_open = open;
+        self.chosen.dock_open = open;
+        self.changes.bump();
     }
 
     /// Shift F.
     pub fn toggle_focus(&mut self) {
-        let chosen = &mut self.panels_mut().workspace;
-        chosen.focus = !chosen.focus;
+        self.chosen.focus = !self.chosen.focus;
+        self.changes.bump();
     }
 
     /// Opens the review tab from outside the panel, as the toolbar's review
     /// status does; focus mode ends so the panel shows.
     pub fn show_review(&mut self) {
-        let chosen = &mut self.panels_mut().workspace;
-        chosen.side = SideTab::Review;
-        chosen.focus = false;
+        self.chosen.side = SideTab::Review;
+        self.chosen.focus = false;
+        self.changes.bump();
     }
 
-    /// Record mode opens the dock on its key shelf; arrange mode returns
-    /// it to the params (CatchlightEditor.tsx:557-562).
-    pub(crate) fn workspace_mode_changed(&mut self) {
-        let mode = self.mode();
-        let chosen = &mut self.panels_mut().workspace;
+    /// When the shown mode changes, record mode opens the dock on its key
+    /// shelf and arrange mode returns it to the params
+    /// (CatchlightEditor.tsx:557-562, an effect on the shown mode). Called
+    /// after anything that changes a mode or the active tab.
+    pub(crate) fn follow_mode(&mut self) {
+        let mode = self.shown_mode();
+        if mode == self.followed {
+            return;
+        }
+        self.followed = mode;
         match mode {
             Mode::Record => {
-                chosen.dock = DockTab::Bindings;
-                chosen.dock_open = true;
+                self.chosen.dock = DockTab::Bindings;
+                self.chosen.dock_open = true;
             }
-            Mode::Arrange => chosen.dock = DockTab::Params,
+            Mode::Arrange => self.chosen.dock = DockTab::Params,
             Mode::Mesh => {}
         }
+        self.changes.bump();
+    }
+
+    /// The window with no model open; `None` while one is.
+    #[must_use]
+    pub fn no_model(&self) -> Option<NoModel> {
+        if self.active().is_some() {
+            return None;
+        }
+        let chosen = self.chosen;
+        let import = self.artwork_import();
+        Some(NoModel {
+            left_tabs: left_tabs(chosen.left),
+            left: match chosen.left {
+                LeftTab::Structure => NoModelLeft::Structure {
+                    add_enabled: false,
+                    empty: NO_MODEL_STRUCTURE,
+                    import,
+                    duplicate: Control::new(WindowAction::Duplicate, DUPLICATE_NODE, "duplicate")
+                        .enabled(false),
+                    delete: Control::new(WindowAction::Delete, DELETE_NODE, "trash").enabled(false),
+                },
+                LeftTab::Artwork => NoModelLeft::Artwork {
+                    empty: NO_MODEL_ARTWORK,
+                    import,
+                },
+            },
+            side_tabs: side_tabs(chosen.side, Mode::Arrange, 0, 0),
+            side: NO_MODEL_SIDE,
+            dock_tabs: dock_tabs(chosen.dock, Mode::Arrange),
+            dock_open: chosen.dock_open,
+            sweep: SweepButton::stopped(false, None),
+            reset_pose: false,
+            dock: NO_MODEL_DOCK,
+        })
     }
 }

@@ -109,7 +109,7 @@ impl Workbench {
         let active = self.active();
         let open = active.is_some();
         let replica = active.and_then(|s| self.replica(s));
-        let workspace = replica.map(Replica::workspace);
+        let workspace = active.and_then(|s| self.workspace(s));
         let mode = replica.map(Replica::mode);
         let viewing = replica.is_some_and(Replica::viewing_version);
         let unsent = replica.map_or(0, |r| Counts::of(&r.review()).unsent);

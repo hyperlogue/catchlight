@@ -197,9 +197,8 @@ fn an_open_model_shows_its_tab_save_state_selection_and_tools() {
             .all(|c| c.enabled || c.action == WindowAction::Redo)
     );
 
-    let replica = wb.replica_mut(session).unwrap();
-    replica.choose_left_tab(LeftTab::Artwork);
-    let tabs = replica.workspace().left_tabs;
+    wb.choose_left_tab(LeftTab::Artwork);
+    let tabs = wb.workspace(session).unwrap().left_tabs;
     assert!(tabs[1].active && !tabs[0].active);
 }
 
@@ -418,15 +417,13 @@ fn focus_mode_hides_the_side_panels_until_review_is_asked_for() {
     assert_eq!(focus.pressed, Some(false));
     assert_eq!(focus.shortcut.unwrap().text(true), "⇧ F");
 
-    let replica = wb.replica_mut(session).unwrap();
-    replica.toggle_focus();
-    let workspace = replica.workspace();
+    wb.toggle_focus();
+    let workspace = wb.workspace(session).unwrap();
     assert!(workspace.focus && workspace.dock_open, "the dock stays");
     assert_eq!(wb.canvas_chrome().focus.pressed, Some(true));
 
-    let replica = wb.replica_mut(session).unwrap();
-    replica.show_review();
-    let workspace = replica.workspace();
+    wb.show_review();
+    let workspace = wb.workspace(session).unwrap();
     assert!(!workspace.focus);
     assert_eq!(workspace.side, SidePanel::Review);
 }

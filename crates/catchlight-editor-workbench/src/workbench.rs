@@ -126,6 +126,10 @@ pub struct Workbench {
     pub(crate) importer: crate::panels::import::Importer,
     /// The command palette is open.
     pub(crate) palette: bool,
+    /// The window's tabs and focus mode.
+    pub(crate) chosen: crate::modes::workspace::Chosen,
+    /// The shown mode the dock last followed.
+    pub(crate) followed: crate::Mode,
     next_request: u64,
 }
 
@@ -167,6 +171,8 @@ impl Workbench {
             jobs: Jobs::default(),
             prompts: Prompts::default(),
             palette: false,
+            chosen: crate::modes::workspace::Chosen::default(),
+            followed: crate::Mode::Arrange,
             notices: Notices::default(),
             warned: HashSet::new(),
             resumed: None,
@@ -229,6 +235,7 @@ impl Workbench {
         self.post_recording_stops();
         self.publish_due_presence();
         self.poll_review();
+        self.follow_mode();
         self.changes.get() != before
     }
 
@@ -356,6 +363,7 @@ impl Workbench {
         if self.active != Some(session) {
             self.active = Some(session);
             self.changes.bump();
+            self.follow_mode();
         }
         Ok(())
     }
@@ -429,6 +437,7 @@ impl Workbench {
             .retain_sessions(|session| open.contains(&session));
         if self.active.is_some_and(|active| !open.contains(&active)) {
             self.active = None;
+            self.follow_mode();
         }
         if self.active.is_none() && !self.tabs.is_empty() {
             let at = was_at.unwrap_or(0).min(self.tabs.len() - 1);

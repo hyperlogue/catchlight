@@ -122,7 +122,7 @@ fn running_a_command_closes_the_palette_and_goes_through_the_windows_action() {
         .next()
         .unwrap();
     assert_eq!(wb.run_palette(&focus.run), Ok(Ran::Done));
-    assert!(wb.replica(session).unwrap().workspace().focus);
+    assert!(wb.workspace(session).unwrap().focus);
     assert!(!wb.palette_open());
 
     wb.window_action(WindowAction::CommandPalette).unwrap();

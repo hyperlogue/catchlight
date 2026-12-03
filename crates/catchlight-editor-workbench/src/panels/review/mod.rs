@@ -426,8 +426,8 @@ impl Workbench {
     /// Aiming the composer or focusing a thread asks for the review tab
     /// (`onAttention` in `review.tsx`).
     fn show_review_tab(&mut self, session: SessionId) {
-        if let Some(replica) = self.replica_mut(session) {
-            replica.show_review();
+        if self.replica(session).is_some() {
+            self.show_review();
         }
     }
 

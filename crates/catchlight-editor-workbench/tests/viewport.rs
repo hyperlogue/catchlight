@@ -546,7 +546,7 @@ fn the_keys_zoom_by_a_step_fit_the_posed_bounds_and_toggle_the_grid() {
     assert_eq!(rig.replica().zoom_percent(), 100);
     let camera = rig.replica().camera().height;
     assert!(rig.key(Key::Char('f'), Modifiers::SHIFT), "focus mode");
-    assert!(rig.replica().workspace().focus);
+    assert!(rig.bench.workbench.workspace(rig.session).unwrap().focus);
     assert!(close(rig.replica().camera().height, camera), "no fit");
 
     assert_eq!(rig.replica().scene().lock().background(), Background::Dots);

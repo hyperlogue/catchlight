@@ -293,12 +293,12 @@ impl Workbench {
                 Ok(true)
             }
             Key::Char('f' | 'F') if modifiers.shift => {
-                replica.toggle_focus();
+                self.toggle_focus();
                 Ok(true)
             }
             Key::Char('c' | 'C') => {
                 self.comment_on_selection(session)?;
-                self.viewport(session)?.show_review();
+                self.show_review();
                 Ok(true)
             }
             Key::Char('?') => {

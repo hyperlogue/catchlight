@@ -132,7 +132,6 @@ impl Replica {
         }
         let editing = next != Mode::Arrange;
         self.with_scene(|scene| scene.view_mut().set_editing(editing));
-        self.workspace_mode_changed();
         self.sync_gizmo();
         self.changed();
     }
@@ -191,13 +190,16 @@ impl Workbench {
         let replica = self.editing(session)?;
         if mode != Mode::Mesh {
             replica.switch_mode(mode);
+            self.follow_mode();
             return Ok(());
         }
         if replica.mode() == Mode::Mesh {
             return Ok(());
         }
-        replica.enter_mesh().inspect_err(|refusal| {
+        let entered = replica.enter_mesh().inspect_err(|refusal| {
             self.notify(NoticeLevel::Error, Some(session), refusal.message.clone());
-        })
+        });
+        self.follow_mode();
+        entered
     }
 }

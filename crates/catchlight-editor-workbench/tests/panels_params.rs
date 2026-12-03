@@ -91,7 +91,7 @@ fn view(wb: &Workbench, session: SessionId) -> ParamsView {
 }
 
 fn dock(wb: &Workbench, session: SessionId) -> Workspace {
-    wb.replica(session).unwrap().workspace()
+    wb.workspace(session).unwrap()
 }
 
 fn names(cards: &[params::ParamCard]) -> Vec<&str> {

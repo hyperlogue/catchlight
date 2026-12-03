@@ -50,10 +50,10 @@ fn the_web_editors_plain_keys_all_land_in_the_workbench() {
     let wb = &mut bench.workbench;
 
     assert!(key(wb, session, Key::Char('F'), Modifiers::SHIFT));
-    assert!(wb.replica(session).unwrap().workspace().focus, "Shift F");
+    assert!(wb.workspace(session).unwrap().focus, "Shift F");
 
     assert!(key(wb, session, Key::Char('c'), Modifiers::NONE));
-    let workspace = wb.replica(session).unwrap().workspace();
+    let workspace = wb.workspace(session).unwrap();
     assert!(!workspace.focus && workspace.side == SidePanel::Review);
     assert!(wb.review_panel(session).unwrap().composer.is_some());
 

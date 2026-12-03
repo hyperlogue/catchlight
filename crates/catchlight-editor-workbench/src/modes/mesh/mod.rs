@@ -599,6 +599,7 @@ impl Workbench {
         };
         if !mesh.dirty() {
             replica.leave_mesh(Vec::new());
+            self.follow_mode();
             return Ok(());
         }
         let edit = match finished(mesh) {
@@ -622,6 +623,7 @@ impl Workbench {
                 };
                 let text = applied_notice(emptied.len());
                 self.editing(session)?.leave_mesh(emptied);
+                self.follow_mode();
                 self.notify(NoticeLevel::Info, Some(session), text);
                 Ok(())
             }
@@ -643,6 +645,7 @@ impl Workbench {
             return Err(not_in_mesh_mode());
         }
         replica.leave_mesh(Vec::new());
+        self.follow_mode();
         Ok(())
     }
 

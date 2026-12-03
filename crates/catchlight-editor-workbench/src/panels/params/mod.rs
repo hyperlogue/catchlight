@@ -232,6 +232,19 @@ pub struct SweepButton {
     pub title: Option<&'static str>,
 }
 
+impl SweepButton {
+    /// The button while no sweep plays.
+    pub(crate) const fn stopped(enabled: bool, title: Option<&'static str>) -> Self {
+        Self {
+            enabled,
+            playing: false,
+            label: "Play sweep",
+            icon: "play",
+            title,
+        }
+    }
+}
+
 /// The dock's motion toggle, among its actions while some param is driven
 /// (`DrivenMotionToggle` in `CatchlightEditor.tsx`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -408,13 +421,17 @@ impl Replica {
         let held = selected
             .as_ref()
             .is_some_and(|p| running && p.driven_by.is_some());
-        let playing = self.panels.params.sweep.is_some();
-        SweepButton {
-            enabled: selected.is_some() && !held && self.mode() == Mode::Arrange,
-            playing,
-            label: if playing { "Stop sweep" } else { "Play sweep" },
-            icon: if playing { "pause" } else { "play" },
-            title: held.then_some("A motion response moves this param. Pause motion to sweep it."),
+        let enabled = selected.is_some() && !held && self.mode() == Mode::Arrange;
+        let title = held.then_some("A motion response moves this param. Pause motion to sweep it.");
+        if self.panels.params.sweep.is_some() {
+            SweepButton {
+                playing: true,
+                label: "Stop sweep",
+                icon: "pause",
+                ..SweepButton::stopped(enabled, title)
+            }
+        } else {
+            SweepButton::stopped(enabled, title)
         }
     }
 

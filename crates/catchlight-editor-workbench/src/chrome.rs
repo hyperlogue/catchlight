@@ -103,7 +103,7 @@ pub enum WindowAction {
     HandTool,
     /// Shows the review tab of the right-hand panel.
     ShowReview,
-    /// [`Replica::toggle_focus`].
+    /// [`Workbench::toggle_focus`].
     FocusMode,
     /// The guarded [`Workbench::close`] of the active tab.
     CloseTab,
@@ -287,7 +287,7 @@ pub struct Control {
 }
 
 impl Control {
-    fn new(action: WindowAction, label: &'static str, icon: &'static str) -> Self {
+    pub(crate) fn new(action: WindowAction, label: &'static str, icon: &'static str) -> Self {
         Self {
             action,
             label,
@@ -298,7 +298,7 @@ impl Control {
         }
     }
 
-    const fn enabled(self, enabled: bool) -> Self {
+    pub(crate) const fn enabled(self, enabled: bool) -> Self {
         Self { enabled, ..self }
     }
 
@@ -620,7 +620,7 @@ impl Workbench {
             undo,
             redo,
             versions: active
-                .filter(|&s| self.replica(s).is_some_and(|r| r.workspace().versions))
+                .filter(|&s| self.workspace(s).is_some_and(|w| w.versions))
                 .and_then(|s| self.versions_view(s, 0))
                 .map(|view| view.trigger),
             review: active.map(|s| self.review_status(s)),
@@ -654,7 +654,7 @@ impl Workbench {
     pub fn menus(&self) -> Menus {
         let active = self.active();
         let replica = active.and_then(|s| self.replica(s));
-        let workspace = replica.map(Replica::workspace);
+        let workspace = active.and_then(|s| self.workspace(s));
         let open = active.is_some();
         let (undo, redo) = self.undo_control(active);
         let export = active.map(|s| self.export_view(s));
@@ -807,7 +807,7 @@ impl Workbench {
                 .pressed(shown.is_none_or(Replica::grid_shown))
                 .enabled(!mesh),
             focus: Control::new(WindowAction::FocusMode, "Focus mode", "panel")
-                .pressed(replica.is_some_and(|r| r.workspace().focus))
+                .pressed(replica.is_some() && self.chosen.focus)
                 .enabled(replica.is_some()),
             zoom: ZoomTools {
                 zoom_out: Control::new(WindowAction::ZoomOut, "Zoom out", "minus"),
@@ -971,6 +971,11 @@ impl Workbench {
             }
             Ok(Ran::Done)
         };
+        let window = |wb: &mut Self, change: fn(&mut Self)| -> Result<Ran, Refusal> {
+            active.ok_or_else(needs)?;
+            change(wb);
+            Ok(Ran::Done)
+        };
         let live = |wb: &mut Self, change: fn(&mut Replica)| -> Result<Ran, Refusal> {
             let session = active.ok_or_else(needs)?;
             if let Some(replica) = wb.replica_mut(session) {
@@ -1001,13 +1006,13 @@ impl Workbench {
             WindowAction::ToggleGrid => shown(self, Replica::toggle_grid),
             WindowAction::SelectTool => shown(self, |r| r.set_tool(Tool::Select)),
             WindowAction::HandTool => shown(self, |r| r.set_tool(Tool::Hand)),
-            WindowAction::ShowReview => live(self, Replica::show_review),
-            WindowAction::FocusMode => live(self, Replica::toggle_focus),
+            WindowAction::ShowReview => window(self, Self::show_review),
+            WindowAction::FocusMode => window(self, Self::toggle_focus),
             WindowAction::ResetPose => live(self, Replica::reset_pose),
             WindowAction::Comment => {
                 let session = session?;
                 self.comment_on_selection(session)?;
-                live(self, Replica::show_review)
+                window(self, Self::show_review)
             }
             WindowAction::ShowShortcuts => {
                 self.ask(session?, Question::Shortcuts);
