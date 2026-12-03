@@ -47,6 +47,13 @@ impl Node {
         self.children.iter_mut().find_map(|child| child.find(id))
     }
 
+    fn is_part(&self, id: &str) -> bool {
+        if self.id == id {
+            return self.part;
+        }
+        self.children.iter().any(|child| child.is_part(id))
+    }
+
     fn take(&mut self, id: &str) -> Option<Self> {
         if let Some(at) = self.children.iter().position(|child| child.id == id) {
             return Some(self.children.remove(at));
@@ -227,7 +234,7 @@ impl Gallery {
             collect(&s.root, &mut hidden, |node| node.hidden);
             (out, hidden)
         };
-        let kinds = parts.clone();
+        let kinds = parts;
         let tree = Tree::new("tree", &s.tree)
             .rows(s.rows())
             .selected(s.selected.clone())
@@ -264,9 +271,15 @@ impl Gallery {
                 }
             })
             // Parts take no children; the root takes no siblings.
-            .can_drop(move |_, target, zone| {
-                !(zone == DropZone::Into && parts.contains(target))
-                    && !(zone != DropZone::Into && target == "root")
+            // Parts take no children; the root takes no siblings. The
+            // gallery asks its own model, as it stands during the drag.
+            .can_drop({
+                let entity = cx.entity();
+                move |_, target, zone, cx| {
+                    let part = entity.read(cx).lists.root.is_part(target);
+                    !(zone == DropZone::Into && part)
+                        && !(zone != DropZone::Into && target == "root")
+                }
             })
             .on_event(cx.listener(|this, event: &TreeEvent, _, cx| {
                 let what = this.lists.heard(event);

@@ -141,7 +141,7 @@ pub fn next_row(count: usize, from: Option<usize>, down: bool) -> Option<usize> 
 }
 
 type Leading = Rc<dyn Fn(&SharedString, &mut Window, &mut App) -> AnyElement>;
-type CanDrop = Rc<dyn Fn(&SharedString, &SharedString, DropZone) -> bool>;
+type CanDrop = Rc<dyn Fn(&SharedString, &SharedString, DropZone, &App) -> bool>;
 
 /// What a [`Tree`] keeps between renders: its scroll position, focus, the
 /// rename in progress and the drop the pointer is over. Clones share it.
@@ -365,11 +365,11 @@ impl Tree {
     }
 
     /// Which drops to allow: the dragged row, the row under the pointer
-    /// and the zone. A row never lands in itself or below itself, and
-    /// without this nothing drops.
+    /// and the zone, with the app to read its own state from. A row never
+    /// lands in itself or below itself, and without this nothing drops.
     pub fn can_drop(
         mut self,
-        allowed: impl Fn(&SharedString, &SharedString, DropZone) -> bool + 'static,
+        allowed: impl Fn(&SharedString, &SharedString, DropZone, &App) -> bool + 'static,
     ) -> Self {
         self.can_drop = Some(Rc::new(allowed));
         self
@@ -418,13 +418,19 @@ impl Shared {
     }
 
     /// The drop at `position` over row `target`, if allowed.
-    fn drop_at(&self, dragged: usize, target: usize, fraction: f32) -> Option<(usize, DropZone)> {
+    fn drop_at(
+        &self,
+        dragged: usize,
+        target: usize,
+        fraction: f32,
+        cx: &App,
+    ) -> Option<(usize, DropZone)> {
         let zone = DropZone::at(fraction);
         if inside(&self.depths, dragged, target) {
             return None;
         }
         let allowed = self.can_drop.as_ref()?;
-        allowed(&self.rows[dragged].id, &self.rows[target].id, zone).then_some((target, zone))
+        allowed(&self.rows[dragged].id, &self.rows[target].id, zone, cx).then_some((target, zone))
     }
 }
 
@@ -604,7 +610,7 @@ fn row(shared: &Rc<Shared>, index: usize, window: &mut Window, cx: &mut App) -> 
                 return;
             }
             let fraction = (position.y - bounds.top()) / bounds.size.height;
-            let over = moved.drop_at(dragged.row, index, fraction);
+            let over = moved.drop_at(dragged.row, index, fraction, cx);
             moved.state.hover_drop(over, cx);
         })
         .on_drop::<Dragged>(move |dragged, window, cx| {
