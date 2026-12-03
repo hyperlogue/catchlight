@@ -101,6 +101,8 @@ pub enum KeyView {
     /// A password field and its button.
     Missing {
         label: &'static str,
+        /// Shown in the empty field; never a key.
+        placeholder: &'static str,
         save: &'static str,
         place: String,
     },
@@ -132,6 +134,8 @@ pub struct ImportView {
     pub submit_enabled: bool,
     /// While an import runs.
     pub cancel: Option<&'static str>,
+    /// Closes the panel; an import keeps running.
+    pub close: &'static str,
     /// The import's job, while one runs.
     pub job: Option<crate::JobId>,
 }
@@ -349,6 +353,7 @@ impl Importer {
                         },
                         ApiKeySource::Missing => KeyView::Missing {
                             label: "OpenAI API key",
+                            placeholder: "sk-…",
                             save: "Save key",
                             place: format!("Kept {KEY_PLACE}."),
                         },
@@ -366,6 +371,7 @@ impl Importer {
             } else {
                 "Import"
             },
+            close: "Close",
             submit_enabled: self.layers.is_some() && !busy && !self.key_missing(),
             cancel: self.run.is_some().then_some("Cancel import"),
             job: self.run.as_ref().map(|run| run.job),

@@ -221,7 +221,13 @@ fn the_panel_shows_the_layers_the_steps_and_what_will_be_drawn() {
     let model = shown.image_model.clone().unwrap();
     assert_eq!(model.label, "OpenAI image model");
     if !key_in_environment() {
-        assert!(matches!(model.key, KeyView::Missing { .. }));
+        assert!(matches!(
+            model.key,
+            KeyView::Missing {
+                placeholder: "sk-…",
+                ..
+            }
+        ));
         assert_eq!(
             shown.hint.as_deref(),
             Some("Save an OpenAI API key to draw, or turn drawing off.")

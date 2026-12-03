@@ -338,7 +338,7 @@ impl Dialog {
                         })),
                 )
                 .into_any_element(),
-            KeyView::Missing { label, save, place } => {
+            KeyView::Missing { label, save, place, .. } => {
                 let field = self.key.clone();
                 column()
                     .gap(px(4.0))
