@@ -82,6 +82,7 @@ impl HitTester {
             radius: glam::Vec2::new(radius_x, radius_y) * extent,
             spacing: glam::Vec2::new(spacing_x, spacing_y) * extent,
         };
-        self.tester.borrow_mut().hit(scene.scene.playback(), area)
+        let (model, puppet) = scene.scene.playback().model_and_puppet();
+        self.tester.borrow_mut().hit(model, puppet, area)
     }
 }

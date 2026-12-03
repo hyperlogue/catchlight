@@ -15,8 +15,6 @@ use catchlight_core::{
     Puppet, TexId, Vec2, Vec3,
 };
 
-use crate::Playback;
-
 /// A radius query samples at most this many points along each axis; a wider
 /// one spaces them further apart.
 const MAX_SAMPLES_PER_AXIS: usize = 65;
@@ -57,7 +55,16 @@ pub struct HitTester {
     /// Indexed as the model's textures are.
     planes: Vec<Option<(TexId, Plane)>>,
     budget: LoadBudget,
+    /// By node slot: where each part's vertices lie before its matrix.
+    kept: Vec<Kept>,
+    /// The model's identity and generation `kept` is of.
+    of: (u64, u64),
     posed: Posed,
+    grid: Grid,
+    /// The part that decided the last query, asked first in the next: a
+    /// pointer mostly stays over what it was over.
+    decider: Option<NodeIdx>,
+    scratch: Scratch,
 }
 
 impl HitTester {
@@ -71,7 +78,12 @@ impl HitTester {
             detail: detail.clamp(1, 8),
             planes: Vec::new(),
             budget: LoadBudget::default(),
+            kept: Vec::new(),
+            of: (0, 0),
             posed: Posed::default(),
+            grid: Grid::default(),
+            decider: None,
+            scratch: Scratch::default(),
         }
     }
 
@@ -90,7 +102,6 @@ impl HitTester {
         {
             return;
         }
-        self.posed.of = None;
         self.planes[index] = model
             .texture(id)
             .and_then(|texture| self.decode(&EncodedTexture::from(texture)))
@@ -124,23 +135,40 @@ impl HitTester {
             .sum()
     }
 
-    /// Whether `playback`'s puppet, as posed, draws alpha at or above the
-    /// threshold anywhere `area` samples.
-    pub fn hit(&mut self, playback: &Playback, area: HitArea) -> bool {
-        let (model, puppet) = playback.model_and_puppet();
-        let of = (model.identity(), model.generation(), playback.pose());
-        if self.posed.of != Some(of) {
-            self.posed = Posed::new(self, model, puppet);
-            self.posed.of = Some(of);
+    /// Whether the puppet, as posed, draws alpha at or above the threshold
+    /// anywhere `area` samples.
+    pub fn hit(&mut self, model: &Model, puppet: &Puppet, area: HitArea) -> bool {
+        let of = (model.identity(), model.generation());
+        if self.of != of {
+            self.of = of;
+            self.kept.clear();
         }
-        Query::new(self, model, puppet, Grid::of(area)).run()
+        self.kept.resize(puppet.len(), Kept::default());
+        self.place(model, puppet);
+        self.grid.place(area);
+        let mut query = Query {
+            planes: &self.planes,
+            posed: &self.posed,
+            kept: &mut self.kept,
+            scratch: &mut self.scratch,
+            decider: &mut self.decider,
+            model,
+            puppet,
+            grid: &self.grid,
+            least: (f32::from(self.threshold) - 0.5) / 255.0,
+        };
+        query.run()
     }
+}
 
-    fn plane(&self, model: &Model, part: &PartData) -> Option<&Plane> {
-        let index = part.albedo_texture?.0 as usize;
-        let (held, plane) = self.planes.get(index)?.as_ref()?;
-        (model.texture_ids().get(index) == Some(held)).then_some(plane)
-    }
+fn plane_of<'a>(
+    planes: &'a [Option<(TexId, Plane)>],
+    model: &Model,
+    part: &PartData,
+) -> Option<&'a Plane> {
+    let index = part.albedo_texture?.0 as usize;
+    let (held, plane) = planes.get(index)?.as_ref()?;
+    (model.texture_ids().get(index) == Some(held)).then_some(plane)
 }
 
 /// Bits kept of each alpha value. Most of a texture is clear or solid, and
@@ -224,7 +252,10 @@ impl Plane {
 }
 
 /// The sample points: a lattice about the centre, kept to the ellipse.
+#[derive(Debug, Default)]
 struct Grid {
+    /// The radius and spacing `inside` was laid out for.
+    shape: Option<(Vec2, Vec2)>,
     /// The point of column 0, row 0.
     origin: Vec2,
     step: Vec2,
@@ -237,7 +268,9 @@ struct Grid {
 }
 
 impl Grid {
-    fn of(area: HitArea) -> Self {
+    /// Moves the lattice to `area`, laying it out again only for another
+    /// radius or spacing: a pointer asks with the same ones every time.
+    fn place(&mut self, area: HitArea) {
         let axis = |radius: f32, spacing: f32| -> (usize, f32) {
             if !radius.is_finite() || radius <= 0.0 {
                 return (0, 1.0);
@@ -252,34 +285,47 @@ impl Grid {
         };
         let (nx, sx) = axis(area.radius.x, area.spacing.x);
         let (ny, sy) = axis(area.radius.y, area.spacing.y);
-        let (cols, rows) = (2 * nx + 1, 2 * ny + 1);
-        let mut inside = Vec::with_capacity(cols * rows);
-        for row in 0..rows {
-            for col in 0..cols {
-                let x = (col as f32 - nx as f32) * sx / area.radius.x.max(f32::MIN_POSITIVE);
-                let y = (row as f32 - ny as f32) * sy / area.radius.y.max(f32::MIN_POSITIVE);
-                inside.push((col == nx && row == ny) || x * x + y * y <= 1.0);
+        if self.shape != Some((area.radius, area.spacing)) {
+            self.shape = Some((area.radius, area.spacing));
+            (self.cols, self.rows) = (2 * nx + 1, 2 * ny + 1);
+            self.step = Vec2::new(sx, sy);
+            self.inside.clear();
+            for row in 0..self.rows {
+                for col in 0..self.cols {
+                    let x = (col as f32 - nx as f32) * sx / area.radius.x.max(f32::MIN_POSITIVE);
+                    let y = (row as f32 - ny as f32) * sy / area.radius.y.max(f32::MIN_POSITIVE);
+                    self.inside
+                        .push((col == nx && row == ny) || x * x + y * y <= 1.0);
+                }
             }
         }
-        let step = Vec2::new(sx, sy);
-        let reach = Vec2::new(nx as f32, ny as f32) * step;
-        Self {
-            origin: area.center - reach,
-            step,
-            cols,
-            rows,
-            inside,
-            min: area.center - reach,
-            max: area.center + reach,
-        }
+        let reach = Vec2::new(nx as f32, ny as f32) * self.step;
+        self.origin = area.center - reach;
+        self.min = area.center - reach;
+        self.max = area.center + reach;
     }
 
     const fn cells(&self) -> usize {
         self.cols * self.rows
     }
 
-    fn misses(&self, min: Vec2, max: Vec2) -> bool {
-        max.x < self.min.x || max.y < self.min.y || min.x > self.max.x || min.y > self.max.y
+    /// Whether the box `min..max`, placed by `place`, holds no sample. The
+    /// box of the placed box's corners is tested: looser than the vertices'
+    /// own under a rotation, and never tighter.
+    fn misses_all(&self, (min, max): (Vec2, Vec2), place: &Placement) -> bool {
+        if min.x > max.x || min.y > max.y {
+            return true;
+        }
+        let corners = [
+            place.world(min),
+            place.world(max),
+            place.world(Vec2::new(min.x, max.y)),
+            place.world(Vec2::new(max.x, min.y)),
+        ];
+        corners.iter().all(|at| at.x < self.min.x)
+            || corners.iter().all(|at| at.x > self.max.x)
+            || corners.iter().all(|at| at.y < self.min.y)
+            || corners.iter().all(|at| at.y > self.max.y)
     }
 
     /// The inclusive run of lattice indices along one axis within `lo..=hi`.
@@ -291,7 +337,7 @@ impl Grid {
 }
 
 /// A part or an isolating composite, drawn in its scope back to front.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Drawable {
     /// The slot of the isolating composite it is drawn into; `None` for the
     /// picture.
@@ -300,45 +346,101 @@ struct Drawable {
     node: NodeIdx,
 }
 
-/// What of a pose every query needs, kept until the pose changes.
+/// The boxes of a part's vertices in its own space, before its matrix.
+#[derive(Debug, Clone, Copy, Default)]
+struct Kept {
+    /// The mesh's address; zero for none. Good only within one generation of
+    /// the model, past which the address may be another mesh's.
+    mesh: usize,
+    /// Of `v - origin`.
+    rest: (Vec2, Vec2),
+    /// The generation of the deform `posed` is of, which every recombination
+    /// renews; zero for none.
+    deform: u64,
+    /// Of `v - origin + deform`.
+    posed: (Vec2, Vec2),
+}
+
+impl Kept {
+    /// Whether no vertex of `part`, as `place` has it, can be at a sample.
+    fn misses(&mut self, part: &PartData, place: &Placement, grid: &Grid) -> bool {
+        let mesh = std::sync::Arc::as_ptr(&part.mesh) as usize;
+        if self.mesh != mesh {
+            *self = Self {
+                mesh,
+                rest: place.span(&[]),
+                ..Self::default()
+            };
+        }
+        let Some(deform) = place.deform else {
+            return grid.misses_all(self.rest, place);
+        };
+        let generation = part.deform_stack.generation();
+        if self.deform != generation || generation == 0 {
+            // Every frame renews most deforms, and a pointer is near few
+            // parts: the box the stack keeps of its offsets rules out the
+            // rest without reading a vertex.
+            let (least, most) = part.deform_stack.span();
+            if deform.len() == part.mesh.vertices.len()
+                && grid.misses_all((self.rest.0 + least, self.rest.1 + most), place)
+            {
+                return true;
+            }
+            self.posed = place.span(deform);
+            self.deform = generation;
+        }
+        grid.misses_all(self.posed, place)
+    }
+}
+
+/// Buffers a query fills and leaves for the next.
+#[derive(Debug, Default)]
+struct Scratch {
+    vertices: Vec<Vec2>,
+    /// Per vertex: which sides of the samples' box it is beyond.
+    beyond: Vec<u8>,
+    picture: Vec<f32>,
+}
+
+/// What draws, rebuilt for each query: the buffers are kept.
 #[derive(Debug, Default)]
 struct Posed {
-    /// The model's identity and generation and the playback's pose this is
-    /// of; `None` when it is of nothing.
-    of: Option<(u64, u64, u64)>,
     /// As the renderer's collector lists them: sorted by scope, then back to
     /// front.
     drawables: Vec<Drawable>,
-    /// By node slot: the world box of a part's vertices, which is inverted
-    /// for anything else.
-    bounds: Vec<(Vec2, Vec2)>,
+    /// The same, as the tree lists them: while a query finds these as the
+    /// last did, the order it sorted them into still stands.
+    listed: Vec<Drawable>,
+    found: Vec<Drawable>,
+    enabled: Vec<bool>,
+    scope: Vec<Option<NodeIdx>>,
+    isolates: Vec<bool>,
 }
 
-impl Posed {
-    fn new(tester: &HitTester, model: &Model, puppet: &Puppet) -> Self {
+impl HitTester {
+    fn place(&mut self, model: &Model, puppet: &Puppet) {
         let tree = puppet.tree();
         let count = puppet.len();
-        let nowhere = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
-        let mut bounds = vec![nowhere; count];
-        let mut drawables = Vec::new();
-        let mut enabled = vec![true; count];
-        let mut scope: Vec<Option<NodeIdx>> = vec![None; count];
-        let mut isolates = vec![false; count];
+        let Posed {
+            drawables,
+            listed,
+            found,
+            enabled,
+            scope,
+            isolates,
+        } = &mut self.posed;
+        found.clear();
+        enabled.clear();
+        enabled.resize(count, true);
+        scope.clear();
+        scope.resize(count, None);
+        isolates.clear();
+        isolates.resize(count, false);
         for slot in 0..count {
             let idx = NodeIdx(slot as u32);
             let Some(node) = puppet.get(idx) else {
                 continue;
             };
-            // Whether drawn or not: a hidden part may still be a mask.
-            if let NodeKind::Part(part) = &node.kind {
-                let place = Placement::of(part, &puppet.transforms().get(idx));
-                let (min, max) = &mut bounds[slot];
-                for index in 0..part.mesh.vertices.len() {
-                    let at = place.vertex(index);
-                    *min = min.min(at);
-                    *max = max.max(at);
-                }
-            }
             let parent = tree.get_parent(idx);
             enabled[slot] = node.enabled && parent.is_none_or(|p| enabled[p.0 as usize]);
             let within = parent.and_then(|p| {
@@ -365,24 +467,24 @@ impl Posed {
                     }
                 }
                 NodeKind::Part(part) => {
-                    if part.blend_mode.hides_at(part.opacity) || tester.plane(model, part).is_none()
+                    if part.blend_mode.hides_at(part.opacity)
+                        || plane_of(&self.planes, model, part).is_none()
                     {
                         continue;
                     }
                 }
                 _ => continue,
             }
-            drawables.push(Drawable {
+            found.push(Drawable {
                 scope: within.map(|scope| scope.0),
                 z: puppet.accumulated_z(idx),
                 node: idx,
             });
         }
-        drawables.sort_by(|a, b| a.scope.cmp(&b.scope).then(a.z.total_cmp(&b.z)));
-        Self {
-            of: None,
-            drawables,
-            bounds,
+        if found != listed {
+            std::mem::swap(found, listed);
+            drawables.clone_from(listed);
+            drawables.sort_by(|a, b| a.scope.cmp(&b.scope).then(a.z.total_cmp(&b.z)));
         }
     }
 }
@@ -406,30 +508,26 @@ fn passes_through(puppet: &Puppet, idx: NodeIdx, composite: &CompositeData) -> b
 }
 
 struct Query<'a> {
-    tester: &'a HitTester,
+    planes: &'a [Option<(TexId, Plane)>],
+    posed: &'a Posed,
+    kept: &'a mut [Kept],
+    scratch: &'a mut Scratch,
+    decider: &'a mut Option<NodeIdx>,
     model: &'a Model,
     puppet: &'a Puppet,
-    grid: Grid,
-    vertices: Vec<Vec2>,
+    grid: &'a Grid,
     /// The least coverage, 0..=1, that rounds to the threshold.
     least: f32,
 }
 
-impl<'a> Query<'a> {
-    fn new(tester: &'a HitTester, model: &'a Model, puppet: &'a Puppet, grid: Grid) -> Self {
-        Self {
-            tester,
-            model,
-            puppet,
-            grid,
-            vertices: Vec::new(),
-            least: (f32::from(tester.threshold) - 0.5) / 255.0,
-        }
-    }
-
+impl Query<'_> {
     fn run(&mut self) -> bool {
-        let mut picture = vec![0.0; self.grid.cells()];
-        self.draw(None, &mut picture) || self.reached(&picture)
+        let mut picture = std::mem::take(&mut self.scratch.picture);
+        picture.clear();
+        picture.resize(self.grid.cells(), 0.0);
+        let hit = self.draw(None, &mut picture) || self.reached(&picture);
+        self.scratch.picture = picture;
+        hit
     }
 
     fn reached(&self, coverage: &[f32]) -> bool {
@@ -442,7 +540,7 @@ impl<'a> Query<'a> {
     /// Draws `scope`'s drawables into `target`. True once the picture has
     /// reached the threshold and nothing still to draw can take it away.
     fn draw(&mut self, scope: Option<u32>, target: &mut [f32]) -> bool {
-        let drawables = &self.tester.posed.drawables;
+        let drawables = &self.posed.drawables;
         let start = drawables.partition_point(|d| d.scope < scope);
         let end = drawables.partition_point(|d| d.scope <= scope);
         // A drawable that can lower what is under it makes an early answer
@@ -451,6 +549,20 @@ impl<'a> Query<'a> {
             .rev()
             .find(|&at| self.blend_of(drawables[at].node).is_some_and(lowers))
             .map_or(start, |at| at + 1);
+        let least = self.least;
+        // Any part that could give the answer in its turn below gives the
+        // same one out of turn.
+        if let Some(again) = self.decider.filter(|_| scope.is_none()) {
+            let listed = (settled.max(start + 1) - 1..end).any(|at| drawables[at].node == again);
+            if listed
+                && let Some(NodeKind::Part(part)) = self.puppet.get(again).map(|n| &n.kind)
+                && part.masks.is_empty()
+                && raises(part.blend_mode)
+                && self.raster(again, part, |_, alpha| alpha * part.opacity >= least)
+            {
+                return true;
+            }
+        }
         let mut fragments = Vec::new();
         for (at, drawable) in drawables.iter().enumerate().take(end).skip(start) {
             let node = drawable.node;
@@ -463,13 +575,14 @@ impl<'a> Query<'a> {
             fragments.clear();
             let (blend, opacity, masks) = match kind {
                 NodeKind::Part(part) => {
-                    let (opacity, least) = (part.opacity, self.least);
+                    let opacity = part.opacity;
                     let decides = last_word && part.masks.is_empty() && raises(part.blend_mode);
                     let decided = self.raster(node, part, |cell, alpha| {
                         fragments.push((cell, alpha));
                         decides && alpha * opacity >= least
                     });
                     if decided {
+                        *self.decider = Some(node);
                         return true;
                     }
                     (part.blend_mode, part.opacity, &part.masks)
@@ -564,30 +677,46 @@ impl<'a> Query<'a> {
         part: &PartData,
         mut fragment: impl FnMut(usize, f32) -> bool,
     ) -> bool {
-        let Some(plane) = self.tester.plane(self.model, part) else {
+        let Some(plane) = plane_of(self.planes, self.model, part) else {
             return false;
         };
-        let reach = self.tester.posed.bounds.get(idx.0 as usize);
-        if reach.is_none_or(|&(min, max)| self.grid.misses(min, max)) {
+        let place = Placement::of(part, &self.puppet.transforms().get(idx));
+        let grid = &self.grid;
+        let Some(kept) = self.kept.get_mut(idx.0 as usize) else {
+            return false;
+        };
+        if kept.misses(part, &place, grid) {
             return false;
         }
-        let place = Placement::of(part, &self.puppet.transforms().get(idx));
         let mesh = &part.mesh;
-        self.vertices.clear();
-        self.vertices
-            .extend((0..mesh.vertices.len()).map(|index| place.vertex(index)));
-        let grid = &self.grid;
-        let vertices = &self.vertices;
+        let Scratch {
+            vertices, beyond, ..
+        } = &mut *self.scratch;
+        vertices.clear();
+        beyond.clear();
+        for local in place.locals(place.deform.unwrap_or(&[])) {
+            let at = place.world(local);
+            vertices.push(at);
+            beyond.push(
+                u8::from(at.x < grid.min.x)
+                    | u8::from(at.x > grid.max.x) << 1
+                    | u8::from(at.y < grid.min.y) << 2
+                    | u8::from(at.y > grid.max.y) << 3,
+            );
+        }
+        let (vertices, beyond) = (&*vertices, &*beyond);
         let mut triangle = |ia: usize, ib: usize, ic: usize| {
-            let (Some(&a), Some(&b), Some(&c)) =
-                (vertices.get(ia), vertices.get(ib), vertices.get(ic))
+            let (Some(&ka), Some(&kb), Some(&kc)) =
+                (beyond.get(ia), beyond.get(ib), beyond.get(ic))
             else {
                 return false;
             };
-            let (min, max) = (a.min(b).min(c), a.max(b).max(c));
-            if grid.misses(min, max) {
+            // All three beyond one side of the samples.
+            if ka & kb & kc != 0 {
                 return false;
             }
+            let (a, b, c) = (vertices[ia], vertices[ib], vertices[ic]);
+            let (min, max) = (a.min(b).min(c), a.max(b).max(c));
             let area = cross(b - a, c - a);
             if area.abs() <= f32::EPSILON {
                 return false;
@@ -668,13 +797,41 @@ impl<'a> Placement<'a> {
         }
     }
 
-    fn vertex(&self, index: usize) -> Vec2 {
+    /// Each vertex before the matrix, in the mesh's order, moved by its
+    /// offset in `deform`.
+    fn locals(&self, deform: &'a [Vec2]) -> impl Iterator<Item = Vec2> {
         let mesh = &self.part.mesh;
-        let offset = self
-            .deform
-            .and_then(|deform| deform.get(index).copied())
-            .unwrap_or(Vec2::ZERO);
-        let local = mesh.vertices[index] - mesh.origin + offset;
+        mesh.vertices
+            .iter()
+            .enumerate()
+            .map(move |(index, vertex)| {
+                *vertex - mesh.origin + deform.get(index).copied().unwrap_or(Vec2::ZERO)
+            })
+    }
+
+    /// The box of every [`Self::locals`].
+    fn span(&self, deform: &'a [Vec2]) -> (Vec2, Vec2) {
+        let (mut min, mut max) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+        for at in self.locals(deform) {
+            // Not `Vec2::min`: a comparison is cheaper than a minimum that
+            // orders NaN, and this runs over every vertex.
+            if at.x < min.x {
+                min.x = at.x;
+            }
+            if at.y < min.y {
+                min.y = at.y;
+            }
+            if at.x > max.x {
+                max.x = at.x;
+            }
+            if at.y > max.y {
+                max.y = at.y;
+            }
+        }
+        (min, max)
+    }
+
+    fn world(&self, local: Vec2) -> Vec2 {
         self.x * local.x + self.y * local.y + self.translation
     }
 }
@@ -835,14 +992,14 @@ mod tests {
                 .expect("add composite")
         }
 
-        fn playback(&self) -> Playback {
-            let mut playback = Playback::of(self.model.clone());
-            playback.tick(0.0);
-            playback
+        fn puppet(&self) -> Puppet {
+            let mut puppet = Puppet::new(&self.model);
+            puppet.compute_transforms();
+            puppet
         }
 
         fn hits(&self, tester: &mut HitTester, area: HitArea) -> bool {
-            tester.hit(&self.playback(), area)
+            tester.hit(&self.model, &self.puppet(), area)
         }
 
         fn hit(&self, x: f32, y: f32) -> bool {
@@ -927,12 +1084,12 @@ mod tests {
         let mut twice = HitTester::new(FAINT + 1, 1);
         once.prepare_all(&fixture.model);
         twice.prepare_all(&fixture.model);
-        let playback = fixture.playback();
+        let puppet = fixture.puppet();
         // Short of the corners, where the texture's edge fades the alpha.
         for step in 100..900 {
             let on_seam = HitArea::point(min + (max - min) * (step as f32 / 1000.0));
-            assert!(once.hit(&playback, on_seam), "{step}");
-            assert!(!twice.hit(&playback, on_seam), "{step}");
+            assert!(once.hit(&fixture.model, &puppet, on_seam), "{step}");
+            assert!(!twice.hit(&fixture.model, &puppet, on_seam), "{step}");
         }
     }
 
@@ -987,20 +1144,60 @@ mod tests {
         let part = fixture.part(&root, UNIT, flat(255), plain);
         let mut tester = HitTester::new(10, 1);
         tester.prepare_all(&fixture.model);
-        let mut playback = fixture.playback();
+        let mut puppet = fixture.puppet();
         let (centre, moved) = (Vec2::splat(5.0), Vec2::new(105.0, 5.0));
-        assert!(tester.hit(&playback, HitArea::point(centre)));
-        assert!(!tester.hit(&playback, HitArea::point(moved)));
+        let model = &fixture.model;
+        assert!(tester.hit(model, &puppet, HitArea::point(centre)));
+        assert!(!tester.hit(model, &puppet, HitArea::point(moved)));
 
-        let model = playback.model().clone();
         let aside = Mat4::from_translation(Vec3::new(100.0, 0.0, 0.0));
-        playback.puppet_mut().tick_with_root(&model, aside, 0.0);
-        assert!(!tester.hit(&playback, HitArea::point(centre)), "moved away");
-        assert!(tester.hit(&playback, HitArea::point(moved)), "moved to");
+        puppet.tick_with_root(model, aside, 0.0);
+        assert!(
+            !tester.hit(model, &puppet, HitArea::point(centre)),
+            "moved away"
+        );
+        assert!(
+            tester.hit(model, &puppet, HitArea::point(moved)),
+            "moved to"
+        );
 
-        playback.update_model(|model| model.delete_node(&part).expect("delete the part"));
-        playback.tick(0.0);
-        assert!(!tester.hit(&playback, HitArea::point(moved)), "deleted");
+        fixture.model.delete_node(&part).expect("delete the part");
+        let puppet = fixture.puppet();
+        assert!(
+            !tester.hit(&fixture.model, &puppet, HitArea::point(moved)),
+            "deleted"
+        );
+    }
+
+    #[test]
+    fn an_answer_follows_each_deform() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root.clone();
+        fixture.part(&root, (Vec2::ZERO, Vec2::splat(10.0)), flat(255), |_, _| {});
+        let mut tester = HitTester::new(10, 1);
+        tester.prepare_all(&fixture.model);
+        let mut puppet = fixture.puppet();
+        let part = puppet
+            .iter()
+            .find_map(|(idx, node)| matches!(node.kind, NodeKind::Part(_)).then_some(idx))
+            .expect("the part");
+        let model = &fixture.model;
+        let mut at = Vec2::splat(5.0);
+        assert!(tester.hit(model, &puppet, HitArea::point(at)));
+        for by in [Vec2::new(100.0, 0.0), Vec2::new(0.0, -40.0), Vec2::ZERO] {
+            let was = at;
+            at = Vec2::splat(5.0) + by;
+            assert!(puppet.set_scratch_deform(part, &[by; 4]));
+            puppet.tick(model, 0.0);
+            assert!(
+                !tester.hit(model, &puppet, HitArea::point(was)),
+                "{by}: left"
+            );
+            assert!(
+                tester.hit(model, &puppet, HitArea::point(at)),
+                "{by}: reached"
+            );
+        }
     }
 
     #[test]
