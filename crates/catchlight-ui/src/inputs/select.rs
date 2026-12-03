@@ -206,7 +206,7 @@ impl RenderOnce for Select {
         let toggled = state.clone();
         let keyed = state.clone();
         let key_pick = pick.clone();
-        let keyed_enabled = enabled.clone();
+        let keyed_enabled = enabled;
         select = select
             .track_focus(&focus)
             .on_click(move |_, window, cx| {
