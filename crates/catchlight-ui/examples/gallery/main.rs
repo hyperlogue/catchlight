@@ -434,7 +434,7 @@ fn swatch(name: &'static str, color: Rgba) -> impl IntoElement {
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.timing.start();
+        self.timing.start(window);
         let content = match SECTIONS[self.section] {
             "Basics" => self.basics(cx),
             "Buttons" => self.buttons(cx),

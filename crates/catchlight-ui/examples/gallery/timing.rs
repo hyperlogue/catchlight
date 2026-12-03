@@ -1,11 +1,12 @@
 //! Frame times for the scale section, printed when `GALLERY_TIMING` is set:
 //! from the window's render to its last paint, which leaves out the GPU.
+//! While timing, the window redraws every frame.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use catchlight_ui::gpui::{IntoElement, Styled as _, canvas};
+use catchlight_ui::gpui::{IntoElement, Styled as _, Window, canvas};
 
 /// Frames counted before each line printed.
 const BATCH: usize = 60;
@@ -25,9 +26,12 @@ impl Timing {
         }
     }
 
-    pub fn start(&self) {
+    /// Marks the frame's start and, while timing, asks for the next one,
+    /// so every frame redraws the whole window.
+    pub fn start(&self, window: &mut Window) {
         if self.on {
             self.started.set(Some(Instant::now()));
+            window.request_animation_frame();
         }
     }
 
