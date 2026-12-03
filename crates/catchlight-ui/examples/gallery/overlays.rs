@@ -393,7 +393,19 @@ fn palette(query: &str, cx: &mut Context<Gallery>) -> AnyElement {
                 Some(shortcut) => command.shortcut(shortcut.to_owned()),
                 None => command,
             }
-        });
+        })
+        // A big model's nodes: the results draw only the lines in view.
+        .chain(
+            (1..=1000)
+                .map(|n| format!("strand_{n:04}"))
+                .filter(|name| format!("{name} hair").contains(&query))
+                .map(|name| {
+                    PaletteCommand::new(name.clone(), name)
+                        .detail("Hair")
+                        .icon(Icon::Part)
+                        .group("Nodes")
+                }),
+        );
     CommandPalette::new("palette")
         .placeholder("Search commands, tools, and nodes…")
         .commands(shown)

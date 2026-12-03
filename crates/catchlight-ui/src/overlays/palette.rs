@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui_kit::{
     AnyElement, App, DismissEvent, ElementId, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, RenderOnce, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::dialog::Modal;
@@ -14,7 +14,7 @@ use crate::basics::Keycap;
 use crate::basics::{Icon, Label};
 use crate::common::{DISABLED_OPACITY, ValueHandler, into_element};
 use crate::inputs::{SearchField, TextFieldState};
-use crate::lists::EmptyState;
+use crate::lists::{EmptyState, VirtualList, VirtualScroll};
 use crate::theme::TOKENS;
 
 into_element!(CommandPalette);
@@ -186,7 +186,42 @@ struct Open {
     query: TextFieldState,
     /// The highlighted command's id, which survives the list changing.
     highlighted: Option<SharedString>,
-    scroll: ScrollHandle,
+    scroll: VirtualScroll,
+}
+
+/// The results' greatest height, past which they scroll.
+const RESULTS_HEIGHT: Pixels = px(350.0);
+
+/// A line of the results: a group's heading, or command `n`.
+#[derive(Clone, Copy)]
+enum Entry {
+    Heading(usize),
+    Command(usize),
+}
+
+impl Entry {
+    /// Fixed, so the list can place lines it has not drawn: the web's 48 px
+    /// least, which a detail line makes 54.
+    const fn height(self, commands: &[PaletteCommand]) -> Pixels {
+        match self {
+            Self::Heading(0) => px(20.0),
+            Self::Heading(_) => px(30.0),
+            Self::Command(n) if commands[n].detail.is_some() => px(54.0),
+            Self::Command(_) => px(48.0),
+        }
+    }
+}
+
+/// The results' lines: each group's heading before its first command.
+fn entries(commands: &[PaletteCommand]) -> Vec<Entry> {
+    let mut entries = Vec::with_capacity(commands.len());
+    for index in 0..commands.len() {
+        if starts_group(commands, index) {
+            entries.push(Entry::Heading(index));
+        }
+        entries.push(Entry::Command(index));
+    }
+    entries
 }
 
 /// Where up or down from `at` lands among the commands that can be
@@ -218,7 +253,7 @@ impl RenderOnce for CommandPalette {
         let state: Entity<Open> = window.use_keyed_state(key, cx, move |window, cx| Open {
             query: TextFieldState::new(placeholder, window, cx),
             highlighted: None,
-            scroll: ScrollHandle::new(),
+            scroll: VirtualScroll::new(),
         });
         let (query, highlighted, scroll) = {
             let open = state.read(cx);
@@ -252,6 +287,7 @@ impl RenderOnce for CommandPalette {
                             cx.notify();
                         });
                         scroll.scroll_to_item(row_index(&commands, next));
+                        window.refresh();
                     }
                 }
                 Key::Choose => {
@@ -289,26 +325,10 @@ impl RenderOnce for CommandPalette {
                 ),
             );
 
-        let mut rows: Vec<AnyElement> = Vec::new();
-        for (index, command) in commands.iter().enumerate() {
-            if starts_group(&commands, index) {
-                rows.push(
-                    div()
-                        .px(px(10.0))
-                        .pt(px(if index == 0 { 0.0 } else { 10.0 }))
-                        .pb(px(4.0))
-                        .child(Label::heading(command.group.clone().unwrap_or_default()))
-                        .into_any_element(),
-                );
-            }
-            rows.push(row(
-                command,
-                at == Some(index),
-                &state,
-                self.on_choose.as_ref(),
-            ));
-        }
-        let list = if rows.is_empty() {
+        // Every node is a command, so the results draw only the lines in
+        // view.
+        let lines: Rc<[Entry]> = entries(&commands).into();
+        let list = if lines.is_empty() {
             let (title, body) = self.empty.clone();
             let empty = EmptyState::new(Icon::Search, title);
             match body {
@@ -316,13 +336,33 @@ impl RenderOnce for CommandPalette {
                 None => empty.into_any_element(),
             }
         } else {
-            div()
-                .id("palette-results")
-                .max_h(px(350.0))
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
-                .children(rows)
-                .into_any_element()
+            let total: Pixels = lines.iter().map(|line| line.height(&commands)).sum();
+            let (sized, drawn) = (commands.clone(), commands);
+            let heights = lines.clone();
+            let on_choose = self.on_choose.clone();
+            VirtualList::new(
+                "palette-results",
+                lines.len(),
+                move |line, _, _| match lines[line] {
+                    Entry::Heading(index) => div()
+                        .size_full()
+                        .flex()
+                        .items_end()
+                        .px(px(10.0))
+                        .pb(px(4.0))
+                        .child(Label::heading(
+                            drawn[index].group.clone().unwrap_or_default(),
+                        ))
+                        .into_any_element(),
+                    Entry::Command(index) => {
+                        row(&drawn[index], at == Some(index), &state, on_choose.as_ref())
+                    }
+                },
+            )
+            .heights(move |line| heights[line].height(&sized))
+            .scroll(&scroll)
+            .h(total.min(RESULTS_HEIGHT))
+            .into_any_element()
         };
         let hint = div()
             .flex()
@@ -393,8 +433,7 @@ fn row(
         .flex()
         .items_center()
         .gap(px(12.0))
-        .w_full()
-        .min_h(px(48.0))
+        .size_full()
         .py(px(8.0))
         .px(px(10.0))
         .rounded(t.radius);
