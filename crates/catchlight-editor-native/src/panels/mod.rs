@@ -143,6 +143,7 @@ hosted! {
     Structure => structure,
     Artwork => artwork,
     Properties => properties,
+    Params => params,
     Controls => controls,
     Expressions => expressions,
     Animations => animations,
