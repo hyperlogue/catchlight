@@ -134,7 +134,7 @@ impl Replica {
         self.changed();
     }
 
-    /// A texture's preview, at most [`THUMBNAIL_SIZE`] pixels a side.
+    /// A texture's preview, at most 128 pixels a side.
     /// `None` until it is decoded: the first ask queues one decode on a
     /// job, the next pump starts it, and the replica redraws when it
     /// lands. Also `None` for a texture the model lacks or that will not
