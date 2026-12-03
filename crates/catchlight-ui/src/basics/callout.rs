@@ -4,9 +4,9 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Transformation, Window, div, px, radians, relative,
+    App, ClickEvent, ElementId, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Transformation, Window, div, px, radians, relative,
 };
 
 use super::{Button, Icon};
@@ -105,12 +105,14 @@ impl RenderOnce for WarningBox {
 }
 
 /// A quiet line beside a control, an icon then 11 px dim text, as the
-/// web's `data-catchlight-pair-note` ("Paired with Blink").
+/// web's `data-catchlight-pair-note` ("Paired with **Blink**"), with an
+/// emphasised part after the text when given.
 #[must_use]
 #[derive(Debug)]
 pub struct Notice {
     icon: Option<Icon>,
     text: SharedString,
+    emphasis: Option<SharedString>,
 }
 
 impl Notice {
@@ -118,7 +120,15 @@ impl Notice {
         Self {
             icon: None,
             text: text.into(),
+            emphasis: None,
         }
+    }
+
+    /// Said after the text in the secondary colour and a medium weight, as
+    /// the name in "Paired with **Blink**".
+    pub fn emphasis(mut self, emphasis: impl Into<SharedString>) -> Self {
+        self.emphasis = Some(emphasis.into());
+        self
     }
 
     pub const fn icon(mut self, icon: Icon) -> Self {
@@ -137,7 +147,25 @@ impl RenderOnce for Notice {
         if let Some(icon) = self.icon {
             notice = notice.child(icon.sized(px(13.0)).text_color(t.text_dim));
         }
-        notice.child(div().min_w_0().child(self.text))
+        let text = match self.emphasis {
+            Some(emphasis) => {
+                let lead = self.text.len() + 1;
+                let whole = format!("{} {emphasis}", self.text);
+                let end = whole.len();
+                StyledText::new(whole)
+                    .with_highlights([(
+                        lead..end,
+                        HighlightStyle {
+                            color: Some(t.text_secondary.into()),
+                            font_weight: Some(FontWeight::MEDIUM),
+                            ..HighlightStyle::default()
+                        },
+                    )])
+                    .into_any_element()
+            }
+            None => self.text.into_any_element(),
+        };
+        notice.child(div().min_w_0().child(text))
     }
 }
 

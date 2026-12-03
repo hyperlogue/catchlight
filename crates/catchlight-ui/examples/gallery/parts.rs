@@ -155,7 +155,11 @@ impl Gallery {
                         Self::report("reload mesh", cx),
                     ),
             )
-            .child(Notice::new("Paired with Blink").icon(Icon::Link))
+            .child(
+                Notice::new("Paired with")
+                    .emphasis("Blink")
+                    .icon(Icon::Link),
+            )
             .child(Notice::new("Plays in this tab only"));
         let width = match self.parts.grid_width.as_ref() {
             "narrow" => px(260.0),
