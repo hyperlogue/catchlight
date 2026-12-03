@@ -6,8 +6,7 @@ use catchlight_editor_protocol::{
     WeldDeleteArgs, WeldInfo, WeldSetArgs,
 };
 
-use crate::panels::controls::EmptyState;
-use crate::panels::controls::official::{TreeEntry, no_session, tree_entries};
+use crate::panels::official::{EmptyState, TreeEntry, no_session, tree_entries};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 

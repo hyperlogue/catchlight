@@ -14,8 +14,7 @@ use catchlight_editor_protocol::{
 use catchlight_extension_expressions::{Expressions, LIP_SYNC_VISEMES};
 
 use super::Question;
-use super::controls::official::{Warned, plural, read_official};
-use super::controls::{ExtensionWarnings, Unread};
+use super::official::{ExtensionWarnings, Unread, Warned, no_session, plural, read_official};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -283,9 +282,7 @@ impl Workbench {
     /// Adds the standard visemes at once to a model with none; otherwise
     /// asks whether to keep or replace those of a standard name.
     pub fn add_standard_visemes(&mut self, session: SessionId) -> Result<(), Refusal> {
-        let replica = self
-            .replica(session)
-            .ok_or_else(|| super::controls::official::no_session(session))?;
+        let replica = self.replica(session).ok_or_else(|| no_session(session))?;
         let visemes = members(replica).map_or(0, |m| m.visemes.len());
         if visemes == 0 {
             return self.send_standard_visemes(session, false);

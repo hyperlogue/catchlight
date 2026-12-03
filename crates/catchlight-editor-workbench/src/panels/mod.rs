@@ -11,6 +11,7 @@ pub mod controls;
 pub mod expressions;
 pub mod import;
 pub mod model;
+pub mod official;
 pub mod params;
 pub mod properties;
 pub mod review;
@@ -37,7 +38,7 @@ pub struct PanelState {
 /// answer goes on to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Question {
-    Nonstandard(controls::Nonstandard),
+    Nonstandard(official::Nonstandard),
     StandardVisemes(expressions::StandardVisemes),
 }
 

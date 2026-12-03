@@ -9,7 +9,7 @@ mod welds;
 
 use catchlight_editor_protocol::{Command, ResponseBody, SessionId};
 
-use super::controls::official::{param_options, plural};
+use super::official::{param_options, plural};
 use crate::workbench::Workbench;
 
 pub use extensions::{

@@ -7,7 +7,7 @@ use catchlight_editor_protocol::{
 use catchlight_extension_humanoid::{CONTROLS, clamp_control, control};
 
 use super::{Members, members, noun};
-use crate::panels::controls::official::{ParamOption, Resend, Sent, no_session, param_options};
+use crate::panels::official::{ParamOption, Resend, Sent, no_session, param_options};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 

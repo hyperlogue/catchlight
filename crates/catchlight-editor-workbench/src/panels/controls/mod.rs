@@ -5,7 +5,6 @@
 //! does.
 
 mod marks;
-pub mod official;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,15 +18,14 @@ use catchlight_extension_humanoid::control;
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
+use super::official::{
+    EmptyState, ExtensionWarnings, ParamOption, Resend, Sent, Unread, Warned, param_options,
+    read_official, tree_entries,
+};
 pub use marks::{
     AddKeyProblem, LANDMARK_KEY_EXAMPLE, LANDMARKS_HINT, LandmarkPart, LandmarkPin, LandmarkRow,
     MarkKind, VertexProblem, ZONE_KEY_EXAMPLE, ZONES_HINT, ZoneRow,
 };
-pub use official::{
-    EmptyState, ExtensionWarnings, NodeChip, Nonstandard, ParamOption, Sent, Unread,
-};
-
-use official::{Resend, Warned, param_options, read_official};
 
 /// Headings in order, each with the name prefixes it collects; any other
 /// control goes under [`OTHER_GROUP`].
@@ -244,7 +242,7 @@ impl Replica {
             })
             .filter(|g| !g.cards.is_empty())
             .collect();
-        let entries = official::tree_entries(self);
+        let entries = tree_entries(self);
         let (landmark_rows, landmark_part) = marks::landmarks(self, &entries, landmarks);
         Controls {
             mapped_only: state.mapped_only,

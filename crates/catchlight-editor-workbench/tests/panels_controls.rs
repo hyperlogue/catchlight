@@ -15,8 +15,9 @@ use catchlight_core::formats::clm::{self, ClmExtension, ClmPayload};
 use catchlight_core::{ExtensionKey, Model};
 use catchlight_editor_protocol::{Command, NodeId, SessionId};
 use catchlight_editor_workbench::panels::controls::{
-    AddKeyProblem, Controls, ControlsView, LandmarkPin, MarkKind, Nonstandard, Sent, VertexProblem,
+    AddKeyProblem, Controls, ControlsView, LandmarkPin, MarkKind, VertexProblem,
 };
+use catchlight_editor_workbench::panels::official::{Nonstandard, Sent};
 use catchlight_editor_workbench::{Answer, NoticeLevel, PromptKind, Workbench, panels::Question};
 
 use common::{Bench, add_param, gated, granted};

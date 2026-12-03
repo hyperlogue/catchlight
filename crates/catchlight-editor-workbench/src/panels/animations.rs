@@ -7,8 +7,7 @@ use catchlight_core::extension::Extension;
 use catchlight_editor_protocol::{ClipInfo, Command, LaneTargetInfo, ResponseBody, SessionId};
 use catchlight_extension_animations::Animations;
 
-use super::controls::official::{Warned, plural, read_official};
-use super::controls::{EmptyState, ExtensionWarnings, Unread};
+use super::official::{EmptyState, ExtensionWarnings, Unread, Warned, plural, read_official};
 use crate::notices::NoticeLevel;
 use crate::replica::Replica;
 use crate::workbench::Workbench;

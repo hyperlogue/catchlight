@@ -11,10 +11,10 @@ mod common;
 
 use catchlight_editor_protocol::{ExpressionGroup, SessionId};
 use catchlight_editor_workbench::panels::Question;
-use catchlight_editor_workbench::panels::controls::Sent;
 use catchlight_editor_workbench::panels::expressions::{
     ExpressionsPanel, ExpressionsView, LipSyncEntry, NameProblem, SettingKind, SettingTarget,
 };
+use catchlight_editor_workbench::panels::official::Sent;
 use catchlight_editor_workbench::{Answer, PromptId, PromptKind, Workbench};
 use catchlight_extension_expressions::{LIP_SYNC_VISEMES, VISEMES};
 

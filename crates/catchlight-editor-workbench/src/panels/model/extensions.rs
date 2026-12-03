@@ -7,7 +7,7 @@ use catchlight_editor_protocol::{
     ResponseBody, SessionId,
 };
 
-use crate::panels::controls::official::{no_session, plural};
+use crate::panels::official::{no_session, plural};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 

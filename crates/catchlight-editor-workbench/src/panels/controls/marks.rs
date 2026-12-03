@@ -5,7 +5,9 @@ use catchlight_editor_protocol::{
     Command, LandmarkInfo, NodeId, NodeKind, ResponseBody, SessionId, ZoneInfo,
 };
 
-use super::official::{NodeChip, Resend, Sent, TreeEntry, chip, no_session};
+use crate::panels::official::{
+    NodeChip, Resend, Sent, TreeEntry, capitalize, chip, no_session, tree_entries,
+};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -22,7 +24,7 @@ pub const LANDMARK_KEY_EXAMPLE: &str = "mystudio.tail_tip";
 
 /// `full_body` reads as "Full body".
 fn name_label(name: &str) -> String {
-    super::official::capitalize(&name.replace('_', " "))
+    capitalize(&name.replace('_', " "))
 }
 
 fn key_label(name: &str, standard: bool) -> String {
@@ -369,7 +371,7 @@ impl Workbench {
         vertex: u32,
     ) -> Result<Sent, Refusal> {
         let replica = self.replica(session).ok_or_else(|| no_session(session))?;
-        let entries = super::official::tree_entries(replica);
+        let entries = tree_entries(replica);
         let part = selected_part(replica, &entries).ok_or_else(|| {
             Refusal::new(
                 catchlight_editor_protocol::ErrorCode::BadRequest,
