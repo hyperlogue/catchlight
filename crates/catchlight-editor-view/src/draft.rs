@@ -1,7 +1,7 @@
 //! Setting up a mesh draft from a part. The draft owns its geometry, never a
 //! reference into the model.
 
-use catchlight_core::{Model, ModelNodeKind, NodeId, TexId};
+use catchlight_core::{Model, ModelNodeKind, NodeId, TexId, Vec2};
 use catchlight_editor_core::{AlphaMask, MeshDraft, MeshError};
 use thiserror::Error;
 
@@ -43,5 +43,17 @@ impl PartMeshDraft {
             draft: MeshDraft::new(part.mesh(), alpha)?,
             texture: texture.clone(),
         })
+    }
+
+    /// Where the texture's top-left and bottom-right corners are in the
+    /// part's local space, Y up. Signed: a flipped mapping puts the top-left
+    /// corner right of or below the bottom-right one.
+    #[must_use]
+    pub fn texture_rect(&self) -> [Vec2; 2] {
+        let uv = self.draft.uv_map();
+        [
+            Vec2::from_array(uv.local([0.0, 0.0])),
+            Vec2::from_array(uv.local([1.0, 1.0])),
+        ]
     }
 }
