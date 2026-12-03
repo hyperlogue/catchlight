@@ -17,9 +17,10 @@ use catchlight_editor_server::{Attachments, Editor, Storage};
 
 pub mod authoring;
 mod replica;
+pub use catchlight_editor_view::{EditorView, TextureImage};
 #[cfg(target_arch = "wasm32")]
 pub use replica::Replica;
-pub use replica::{ReplicaState, TextureImage};
+pub use replica::ReplicaState;
 
 pub use catchlight_player::{HeardVoice, LiveInputValues, Playing};
 #[cfg(target_arch = "wasm32")]

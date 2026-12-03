@@ -4,7 +4,7 @@
 //! pristine replica: its revision is absent, since a never-edited session is
 //! at rev `0`. Textures are fetched by Id (immutable) and byte extensions by
 //! hash (their bytes change under a stable key). Pose and scratch live on the
-//! puppet, never in the model, so they survive a rebake.
+//! [`EditorView`], never in the model, so they survive a rebake.
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
@@ -13,15 +13,11 @@ use std::sync::Arc;
 use catchlight_core::formats::clm::{
     ClmError, ClmTextureRef, TextureAlpha, TextureEncoding, decode_structure, extension_hash,
 };
-use catchlight_core::{
-    ExtensionKey, LoadError, Mat4, ModelTexture, NodeId, NodeKind, ParamId, ScratchTransform,
-    TexId, Vec2, Vec3,
-};
+use catchlight_core::{ExtensionKey, LoadError, ModelTexture, TexId};
 use catchlight_editor_protocol::{ErrorCode, Reply, Request, RequestId, SessionId};
 use catchlight_editor_server::{Editor, replica_reply};
-use catchlight_player::Playback;
+use catchlight_editor_view::EditorView;
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 /// What a structure names that the replica has yet to fetch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,29 +35,10 @@ pub struct ExtensionNeed {
     pub hash: String,
 }
 
-/// Straight-alpha sRGB artwork, tightly packed (`4 * width` bytes per row).
-#[derive(Clone, PartialEq, Eq)]
-pub struct TextureImage {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
-impl std::fmt::Debug for TextureImage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TextureImage")
-            .field("width", &self.width)
-            .field("height", &self.height)
-            .finish_non_exhaustive()
-    }
-}
-
-/// One session's model and pose, in the tab. No GPU, so it tests natively.
-///
-/// Live inputs and the playing clip are the tab's own, like its pose:
-/// never written to the model.
+/// One session's model and pose, in the tab: an [`EditorView`] fed from the
+/// host. No GPU, so it tests natively.
 pub struct ReplicaState {
-    playback: Playback,
+    view: EditorView,
     /// Shared with the model, so a rebuild is a pointer copy.
     textures: HashMap<TexId, Arc<[u8]>>,
     /// The hash rides along so deciding what to fetch costs no re-hashing.
@@ -74,7 +51,7 @@ pub struct ReplicaState {
 impl std::fmt::Debug for ReplicaState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReplicaState")
-            .field("playback", &self.playback)
+            .field("view", &self.view)
             .field("textures", &self.textures.len())
             .field("extensions", &self.extension_bytes.len())
             .field("rev", &self.rev)
@@ -88,29 +65,29 @@ impl Default for ReplicaState {
     }
 }
 
-/// A replica plays as any player does; what it adds is the feed and editing.
+/// A replica is a view of its model; what it adds is the feed.
 impl Deref for ReplicaState {
-    type Target = Playback;
+    type Target = EditorView;
 
-    fn deref(&self) -> &Playback {
-        &self.playback
+    fn deref(&self) -> &EditorView {
+        &self.view
     }
 }
 
 impl DerefMut for ReplicaState {
-    fn deref_mut(&mut self) -> &mut Playback {
-        &mut self.playback
+    fn deref_mut(&mut self) -> &mut EditorView {
+        &mut self.view
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 impl catchlight_player_wasm::Scene for ReplicaState {
-    fn playback(&self) -> &Playback {
-        &self.playback
+    fn playback(&self) -> &catchlight_player::Playback {
+        self.view.playback()
     }
 
-    fn playback_mut(&mut self) -> &mut Playback {
-        &mut self.playback
+    fn playback_mut(&mut self) -> &mut catchlight_player::Playback {
+        self.view.playback_mut()
     }
 }
 
@@ -118,7 +95,7 @@ impl ReplicaState {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            playback: Playback::new(),
+            view: EditorView::new(),
             textures: HashMap::new(),
             extension_bytes: HashMap::new(),
             rev: None,
@@ -188,7 +165,7 @@ impl ReplicaState {
         }
         let textures = &self.textures;
         let extension_bytes = &self.extension_bytes;
-        self.playback.update_model(|model| {
+        self.view.update_model(|model| {
             model.replace_structure(
                 structure,
                 |id| {
@@ -219,9 +196,7 @@ impl ReplicaState {
             return self.rev();
         }
         if editor
-            .with_model(session, |model| {
-                self.playback.update_model(|held| held.replace_from(model));
-            })
+            .with_model(session, |model| self.view.replace_model(model))
             .is_ok()
         {
             self.accept(rev);
@@ -271,299 +246,64 @@ impl ReplicaState {
                 .to_string()
         })
     }
+}
 
-    /// Write a node's scratch deform from a flat `[dx, dy, ...]` array, the cheap
-    /// shape for a per-pointer-move call. A trailing odd value is dropped.
-    pub fn set_scratch_deform(&mut self, node: &str, offsets: &[f32]) -> bool {
-        let Some(idx) = self.node_idx(node) else {
-            return false;
-        };
-        let (pairs, _odd) = offsets.as_chunks::<2>();
-        let pairs: Vec<Vec2> = pairs.iter().map(|p| Vec2::new(p[0], p[1])).collect();
-        if !self.playback.puppet_mut().set_scratch_deform(idx, &pairs) {
-            return false;
-        }
-        self.combine_scratch_deforms();
-        true
+/// Reads the page's scratch-transform fields.
+#[cfg(any(target_arch = "wasm32", test))]
+mod scratch_fields {
+    use catchlight_core::{ScratchTransform, Vec2, Vec3};
+    use thiserror::Error;
+
+    /// A scratch-transform field from the page that is not a usable value.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+    pub enum ScratchFieldError {
+        #[error("scratch {field} needs {expected} numbers, not {got}")]
+        Length {
+            field: &'static str,
+            expected: usize,
+            got: usize,
+        },
+        #[error("scratch {field} holds a number that is not finite")]
+        NotFinite { field: &'static str },
     }
 
-    pub fn clear_scratch_deform(&mut self, node: &str) -> bool {
-        let Some(idx) = self.node_idx(node) else {
-            return false;
-        };
-        if !self.playback.puppet_mut().clear_scratch_deform(idx) {
-            return false;
-        }
-        self.combine_scratch_deforms();
-        true
-    }
-
-    /// Every given field is absolute; an absent one keeps what the fold
-    /// produced. `Ok(false)` for a node the replica lacks; on `Err` the node
-    /// is left as it was.
-    pub fn set_scratch_transform(
-        &mut self,
-        node: &str,
+    pub fn scratch_transform(
         translate: Option<&[f32]>,
         rotate: Option<&[f32]>,
         scale: Option<&[f32]>,
         z_order: Option<f32>,
         opacity: Option<f32>,
-    ) -> Result<bool, ScratchFieldError> {
-        let scratch = scratch_transform(translate, rotate, scale, z_order, opacity)?;
-        let Some(idx) = self.node_idx(node) else {
-            return Ok(false);
-        };
-        Ok(self
-            .playback
-            .puppet_mut()
-            .set_scratch_transform(idx, scratch))
-    }
-
-    pub fn clear_scratch_transform(&mut self, node: &str) -> bool {
-        let Some(idx) = self.node_idx(node) else {
-            return false;
-        };
-        self.playback.puppet_mut().clear_scratch_transform(idx)
-    }
-
-    /// End every edit in progress, without the caller tracking which nodes.
-    pub fn clear_all_scratch(&mut self) {
-        self.playback.puppet_mut().clear_all_scratch();
-        self.combine_scratch_deforms();
-    }
-
-    /// Sum every deform stack's active sources. A scratch deform only sets a dirty
-    /// flag, and a still session's tick never folds, so every scratch-deform
-    /// write must end with this or the drag never reaches [`Playback::bounds`] or the
-    /// render cache.
-    fn combine_scratch_deforms(&mut self) {
-        self.playback.puppet_mut().combine_deforms();
-    }
-
-    /// Pick evaluated mesh triangles, front to back. Hidden ancestors and culled
-    /// drawables do not hit.
-    pub fn pick_node(&self, x: f32, y: f32) -> Option<String> {
-        let hit =
-            catchlight_editor_core::picking::pick_all(self.model(), self.puppet(), Vec2::new(x, y))
-                .into_iter()
-                .next()?;
-        self.puppet()
-            .node_id(catchlight_core::NodeIdx(hit))
-            .map(ToString::to_string)
-    }
-
-    /// Evaluated part vertices in world coordinates, as the GPU draws them.
-    pub fn node_vertices(&self, node: &str) -> Option<Vec<f32>> {
-        let id = NodeId::new(node).ok()?;
-        let idx = self.puppet().node_idx(&id)?;
-        let NodeKind::Part(part) = &self.puppet().get(idx)?.kind else {
-            let mut vertices = Vec::new();
-            let mut pending = self.puppet().tree().get_children(idx);
-            while let Some(child) = pending.pop() {
-                let Some(node) = self.puppet().get(child) else {
-                    continue;
-                };
-                if !node.enabled {
-                    continue;
-                }
-                if let NodeKind::Part(part) = &node.kind {
-                    let transform = self.puppet().transforms().get(child);
-                    for i in 0..part.mesh.vertices.len() {
-                        vertices.extend(
-                            catchlight_editor_core::picking::part_world_vertex(part, &transform, i)
-                                .to_array(),
-                        );
-                    }
-                }
-                pending.extend(self.puppet().tree().get_children(child));
+    ) -> Result<ScratchTransform, ScratchFieldError> {
+        fn values<const N: usize>(
+            field: &'static str,
+            v: Option<&[f32]>,
+        ) -> Result<Option<[f32; N]>, ScratchFieldError> {
+            let Some(v) = v else { return Ok(None) };
+            let v: [f32; N] = v.try_into().map_err(|_| ScratchFieldError::Length {
+                field,
+                expected: N,
+                got: v.len(),
+            })?;
+            if v.iter().all(|x| x.is_finite()) {
+                Ok(Some(v))
+            } else {
+                Err(ScratchFieldError::NotFinite { field })
             }
-            return Some(vertices);
-        };
-        let transform = self.puppet().transforms().get(idx);
-        Some(
-            (0..part.mesh.vertices.len())
-                .flat_map(|i| {
-                    catchlight_editor_core::picking::part_world_vertex(part, &transform, i)
-                        .to_array()
-                })
-                .collect(),
-        )
-    }
-
-    /// Bounded artwork preview in straight-alpha sRGB, for a browser `ImageData`.
-    pub fn texture_thumbnail(&self, texture: &str) -> Option<TextureImage> {
-        self.texture_image(texture, 128)
-    }
-
-    pub fn texture_image(&self, texture: &str, limit: u32) -> Option<TextureImage> {
-        let id = TexId::new(texture).ok()?;
-        let encoded = catchlight_core::texture::EncodedTexture::from(self.model().texture(&id)?);
-        let mut decoded = encoded.decode().ok()?;
-        while limit > 0 && decoded.width.max(decoded.height) > limit {
-            decoded = decoded.halved();
         }
-        let mut rgba = decoded.rgba.to_vec();
-        catchlight_core::texture::unpremultiply_linear_from_srgb_inplace(&mut rgba);
-        Some(TextureImage {
-            width: decoded.width,
-            height: decoded.height,
-            rgba,
+        let scalar = |field, v: Option<f32>| {
+            values::<1>(field, v.as_ref().map(std::slice::from_ref)).map(|v| v.map(|[x]| x))
+        };
+        Ok(ScratchTransform {
+            translation: values::<3>("translate", translate)?.map(Vec3::from_array),
+            rotation: values::<3>("rotate", rotate)?.map(Vec3::from_array),
+            scale: values::<2>("scale", scale)?.map(Vec2::from_array),
+            z_order: scalar("z_order", z_order)?,
+            opacity: scalar("opacity", opacity)?,
         })
     }
-
-    /// Editing pauses motion responses in this tab and stops the playing
-    /// clip. Live inputs stay.
-    pub fn set_editing(&mut self, editing: bool) {
-        self.playback.set_held(editing);
-    }
-
-    pub fn mesh_draft(
-        &self,
-        node: &str,
-    ) -> Result<crate::authoring::MeshDraftState, crate::authoring::AuthoringError> {
-        crate::authoring::MeshDraftState::new(self.model(), node)
-    }
-
-    pub fn recording_pairs(&self, node: &str, param: &str) -> Vec<[String; 2]> {
-        let (Ok(node), Ok(param)) = (NodeId::new(node), ParamId::new(param)) else {
-            return Vec::new();
-        };
-        let mut pairs = Vec::new();
-        for b in self
-            .model()
-            .bindings_of_node(&node)
-            .chain(self.model().bindings_of_param(&param))
-        {
-            if b.params().contains(&param)
-                && let Some(y) = b.params().y()
-            {
-                let pair = [b.params().x().to_string(), y.to_string()];
-                if !pairs.contains(&pair) {
-                    pairs.push(pair);
-                }
-            }
-        }
-        pairs
-    }
-
-    pub fn recording(
-        &mut self,
-        node: &str,
-        param: &str,
-        param_y: Option<&str>,
-        position: [f32; 2],
-    ) -> Result<catchlight_editor_core::Recording, crate::authoring::AuthoringError> {
-        self.tick(0.0);
-        crate::authoring::capture(self.model(), self.puppet(), node, param, param_y, position)
-    }
-
-    /// A gesture captures these once, keeping the posed contribution while it
-    /// edits the base.
-    pub fn node_local_transform(&self, node: &str) -> Option<Vec<f32>> {
-        let transform = &self.puppet().get(self.node_idx(node)?)?.transform;
-        Some(
-            transform
-                .translation
-                .to_array()
-                .into_iter()
-                .chain(transform.rotation.to_array())
-                .chain(transform.scale.to_array())
-                .collect(),
-        )
-    }
-
-    /// A world-space direction expressed in the selected mesh's frame.
-    /// Collapsed transforms refuse a drag rather than producing NaNs.
-    pub fn node_delta_from_world(&self, node: &str, dx: f32, dy: f32) -> Option<Vec<f32>> {
-        let transform = self.puppet().transforms().get(self.node_idx(node)?);
-        let local = transform
-            .inverse()
-            .transform_vector3(Vec3::new(dx, dy, 0.0));
-        local.is_finite().then(|| vec![local.x, local.y])
-    }
-
-    /// The node's evaluated world transform after the last tick: 16 floats,
-    /// column-major. A never-ticked puppet reports the identity.
-    pub fn node_world_transform(&self, node: &str) -> Option<[f32; 16]> {
-        let idx = self.node_idx(node)?;
-        Some(self.puppet().transforms().get(idx).to_cols_array())
-    }
-
-    /// The node's **authored** local translation moved by a world-space delta,
-    /// as `[x, y, z]`. The delta maps through the parent's inverse world
-    /// transform as a direction; Z is untouched. Starting from the authored
-    /// value makes preview and commit agree. A collapsed parent scale leaves the
-    /// node where it is rather than at NaN.
-    pub fn translation_after_world_delta(&self, node: &str, dx: f32, dy: f32) -> Option<[f32; 3]> {
-        let id = node.parse::<NodeId>().ok()?;
-        let authored = self.model().node(&id)?.properties.transform.translation;
-        let parent = self
-            .model()
-            .node(&id)
-            .and_then(|n| n.parent())
-            .and_then(|p| self.puppet().node_idx(p))
-            .map_or(Mat4::IDENTITY, |idx| self.puppet().transforms().get(idx));
-        let local = parent.inverse().transform_vector3(Vec3::new(dx, dy, 0.0));
-        if !local.is_finite() {
-            return Some(authored);
-        }
-        Some([authored[0] + local.x, authored[1] + local.y, authored[2]])
-    }
-
-    fn node_idx(&self, node: &str) -> Option<catchlight_core::components::NodeIdx> {
-        let id = node.parse::<NodeId>().ok()?;
-        self.puppet().node_idx(&id)
-    }
 }
-
-/// A scratch-transform field from the page that is not a usable value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub enum ScratchFieldError {
-    #[error("scratch {field} needs {expected} numbers, not {got}")]
-    Length {
-        field: &'static str,
-        expected: usize,
-        got: usize,
-    },
-    #[error("scratch {field} holds a number that is not finite")]
-    NotFinite { field: &'static str },
-}
-
-fn scratch_transform(
-    translate: Option<&[f32]>,
-    rotate: Option<&[f32]>,
-    scale: Option<&[f32]>,
-    z_order: Option<f32>,
-    opacity: Option<f32>,
-) -> Result<ScratchTransform, ScratchFieldError> {
-    fn values<const N: usize>(
-        field: &'static str,
-        v: Option<&[f32]>,
-    ) -> Result<Option<[f32; N]>, ScratchFieldError> {
-        let Some(v) = v else { return Ok(None) };
-        let v: [f32; N] = v.try_into().map_err(|_| ScratchFieldError::Length {
-            field,
-            expected: N,
-            got: v.len(),
-        })?;
-        if v.iter().all(|x| x.is_finite()) {
-            Ok(Some(v))
-        } else {
-            Err(ScratchFieldError::NotFinite { field })
-        }
-    }
-    let scalar = |field, v: Option<f32>| {
-        values::<1>(field, v.as_ref().map(std::slice::from_ref)).map(|v| v.map(|[x]| x))
-    };
-    Ok(ScratchTransform {
-        translation: values::<3>("translate", translate)?.map(Vec3::from_array),
-        rotation: values::<3>("rotate", rotate)?.map(Vec3::from_array),
-        scale: values::<2>("scale", scale)?.map(Vec2::from_array),
-        z_order: scalar("z_order", z_order)?,
-        opacity: scalar("opacity", opacity)?,
-    })
-}
+#[cfg(any(target_arch = "wasm32", test))]
+use scratch_fields::scratch_transform;
 
 /// [`ReplicaState`] with the GPU half attached: what JavaScript holds.
 ///
@@ -574,7 +314,9 @@ pub mod browser {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use catchlight_core::{NodeId, ParamId, TexId, Vec2};
     use catchlight_editor_protocol::SessionId;
+    use catchlight_editor_view::TextureImage;
     use catchlight_player_wasm::{Drawn, Player};
     use wasm_bindgen::prelude::*;
 
@@ -606,8 +348,8 @@ pub mod browser {
         }
     }
 
-    impl From<super::TextureImage> for TextureThumbnail {
-        fn from(image: super::TextureImage) -> Self {
+    impl From<TextureImage> for TextureThumbnail {
+        fn from(image: TextureImage) -> Self {
             Self {
                 width: image.width,
                 height: image.height,
@@ -719,20 +461,29 @@ pub mod browser {
             self.inner.borrow().scene.query(request_json)
         }
 
-        /// Per-vertex offsets as pairs `[dx0, dy0, dx1, dy1, ...]`.
+        /// Per-vertex offsets as pairs `[dx0, dy0, dx1, dy1, ...]`. A trailing
+        /// odd value is dropped.
         #[wasm_bindgen(js_name = scratchDeform)]
         #[must_use]
         pub fn scratch_deform(&self, node: &str, offsets: &[f32]) -> bool {
+            let Ok(node) = node.parse::<NodeId>() else {
+                return false;
+            };
+            let (pairs, _odd) = offsets.as_chunks::<2>();
+            let pairs: Vec<Vec2> = pairs.iter().map(|p| Vec2::new(p[0], p[1])).collect();
             self.inner
                 .borrow_mut()
                 .scene
-                .set_scratch_deform(node, offsets)
+                .set_scratch_deform(&node, &pairs)
         }
 
         #[wasm_bindgen(js_name = clearScratchDeform)]
         #[must_use]
         pub fn clear_scratch_deform(&self, node: &str) -> bool {
-            self.inner.borrow_mut().scene.clear_scratch_deform(node)
+            let Ok(node) = node.parse::<NodeId>() else {
+                return false;
+            };
+            self.inner.borrow_mut().scene.clear_scratch_deform(&node)
         }
 
         /// Absolute values, the ones a `node_set` patch will commit. NaN means
@@ -749,24 +500,31 @@ pub mod browser {
             z_order: Option<f32>,
             opacity: Option<f32>,
         ) -> Result<bool, JsValue> {
-            self.inner
+            let scratch = super::scratch_transform(
+                translate.as_deref(),
+                rotate.as_deref(),
+                scale.as_deref(),
+                z_order,
+                opacity,
+            )
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            let Ok(node) = node.parse::<NodeId>() else {
+                return Ok(false);
+            };
+            Ok(self
+                .inner
                 .borrow_mut()
                 .scene
-                .set_scratch_transform(
-                    node,
-                    translate.as_deref(),
-                    rotate.as_deref(),
-                    scale.as_deref(),
-                    z_order,
-                    opacity,
-                )
-                .map_err(|e| JsValue::from_str(&e.to_string()))
+                .set_scratch_transform(&node, scratch))
         }
 
         #[wasm_bindgen(js_name = clearScratchTransform)]
         #[must_use]
         pub fn clear_scratch_transform(&self, node: &str) -> bool {
-            self.inner.borrow_mut().scene.clear_scratch_transform(node)
+            let Ok(node) = node.parse::<NodeId>() else {
+                return false;
+            };
+            self.inner.borrow_mut().scene.clear_scratch_transform(&node)
         }
 
         #[wasm_bindgen(js_name = clearAllScratch)]
@@ -777,13 +535,17 @@ pub mod browser {
         #[wasm_bindgen(js_name = pickNode)]
         #[must_use]
         pub fn pick_node(&self, x: f32, y: f32) -> Option<String> {
-            self.inner.borrow().scene.pick_node(x, y)
+            let hit = self.inner.borrow().scene.pick_node(Vec2::new(x, y))?;
+            Some(hit.to_string())
         }
 
+        /// World-space `[x0, y0, x1, y1, ...]`.
         #[wasm_bindgen(js_name = nodeVertices)]
         #[must_use]
         pub fn node_vertices(&self, node: &str) -> Option<Vec<f32>> {
-            self.inner.borrow().scene.node_vertices(node)
+            let node = node.parse::<NodeId>().ok()?;
+            let vertices = self.inner.borrow().scene.node_vertices(&node)?;
+            Some(vertices.iter().flat_map(Vec2::to_array).collect())
         }
 
         #[wasm_bindgen(js_name = meshDraft)]
@@ -791,19 +553,33 @@ pub mod browser {
             &self,
             node: &str,
         ) -> Result<crate::authoring::browser::MeshEditDraft, JsValue> {
+            let node = node
+                .parse::<NodeId>()
+                .map_err(|e| JsValue::from_str(&e.to_string()))?;
             self.inner
                 .borrow()
                 .scene
-                .mesh_draft(node)
+                .mesh_draft(&node)
                 .map(|state| crate::authoring::browser::MeshEditDraft { state })
                 .map_err(|e| JsValue::from_str(&e.to_string()))
         }
 
+        /// As JSON `[[x, y], ...]`.
         #[wasm_bindgen(js_name = recordingPairs)]
         #[must_use]
         pub fn recording_pairs(&self, node: &str, param: &str) -> String {
-            serde_json::to_string(&self.inner.borrow().scene.recording_pairs(node, param))
-                .unwrap_or_default()
+            let pairs: Vec<[String; 2]> = match (node.parse::<NodeId>(), param.parse::<ParamId>()) {
+                (Ok(node), Ok(param)) => self
+                    .inner
+                    .borrow()
+                    .scene
+                    .recording_pairs(&node, &param)
+                    .into_iter()
+                    .map(|(x, y)| [x.to_string(), y.to_string()])
+                    .collect(),
+                _ => Vec::new(),
+            };
+            serde_json::to_string(&pairs).unwrap_or_default()
         }
 
         pub fn recording(
@@ -814,12 +590,22 @@ pub mod browser {
             x: f32,
             y: f32,
         ) -> Result<crate::authoring::browser::RecordingGesture, JsValue> {
-            self.inner
-                .borrow_mut()
+            let js = |e: &dyn std::fmt::Display| JsValue::from_str(&e.to_string());
+            let mut replica = self.inner.borrow_mut();
+            // A refused Id ticks too, as an accepted one does before capture.
+            let ids = crate::authoring::recording_ids(node, param, param_y.as_deref());
+            let (node, params) = match ids {
+                Ok(ids) => ids,
+                Err(e) => {
+                    replica.scene.tick(0.0);
+                    return Err(js(&e));
+                }
+            };
+            replica
                 .scene
-                .recording(node, param, param_y.as_deref(), [x, y])
+                .recording(&node, params, [x, y])
                 .map(|state| crate::authoring::browser::RecordingGesture { state })
-                .map_err(|e| JsValue::from_str(&e.to_string()))
+                .map_err(|e| js(&e))
         }
 
         #[wasm_bindgen(js_name = setEditing)]
@@ -830,42 +616,58 @@ pub mod browser {
         #[wasm_bindgen(js_name = textureImage)]
         #[must_use]
         pub fn texture_image(&self, texture: &str) -> Option<TextureThumbnail> {
-            let image = self.inner.borrow().scene.texture_image(texture, 0)?;
+            let texture = texture.parse::<TexId>().ok()?;
+            let image = self.inner.borrow().scene.texture_image(&texture, 0)?;
             Some(image.into())
         }
 
         #[wasm_bindgen(js_name = textureThumbnail)]
         #[must_use]
         pub fn texture_thumbnail(&self, texture: &str) -> Option<TextureThumbnail> {
-            let image = self.inner.borrow().scene.texture_thumbnail(texture)?;
+            let texture = texture.parse::<TexId>().ok()?;
+            let image = self.inner.borrow().scene.texture_thumbnail(&texture)?;
             Some(image.into())
         }
 
+        /// 16 floats, column-major.
         #[wasm_bindgen(js_name = nodeWorldTransform)]
         #[must_use]
         pub fn node_world_transform(&self, node: &str) -> Option<Vec<f32>> {
-            self.inner
-                .borrow()
-                .scene
-                .node_world_transform(node)
-                .map(|m| m.to_vec())
+            let node = node.parse::<NodeId>().ok()?;
+            let transform = self.inner.borrow().scene.node_world_transform(&node)?;
+            Some(transform.to_cols_array().to_vec())
         }
 
+        /// `[tx, ty, tz, rx, ry, rz, sx, sy]`.
         #[wasm_bindgen(js_name = nodeLocalTransform)]
         #[must_use]
         pub fn node_local_transform(&self, node: &str) -> Option<Vec<f32>> {
-            self.inner.borrow().scene.node_local_transform(node)
+            let node = node.parse::<NodeId>().ok()?;
+            let transform = self.inner.borrow().scene.node_local_transform(&node)?;
+            Some(
+                transform
+                    .translation
+                    .to_array()
+                    .into_iter()
+                    .chain(transform.rotation.to_array())
+                    .chain(transform.scale.to_array())
+                    .collect(),
+            )
         }
 
         #[wasm_bindgen(js_name = nodeDeltaFromWorld)]
         #[must_use]
         pub fn node_delta_from_world(&self, node: &str, dx: f32, dy: f32) -> Option<Vec<f32>> {
-            self.inner
+            let node = node.parse::<NodeId>().ok()?;
+            let local = self
+                .inner
                 .borrow()
                 .scene
-                .node_delta_from_world(node, dx, dy)
+                .node_delta_from_world(&node, Vec2::new(dx, dy))?;
+            Some(local.to_array().to_vec())
         }
 
+        /// `[x, y, z]`.
         #[wasm_bindgen(js_name = translationAfterWorldDelta)]
         #[must_use]
         pub fn translation_after_world_delta(
@@ -874,11 +676,13 @@ pub mod browser {
             dx: f32,
             dy: f32,
         ) -> Option<Vec<f32>> {
-            self.inner
+            let node = node.parse::<NodeId>().ok()?;
+            let translation = self
+                .inner
                 .borrow()
                 .scene
-                .translation_after_world_delta(node, dx, dy)
-                .map(|t| t.to_vec())
+                .translation_after_world_delta(&node, Vec2::new(dx, dy))?;
+            Some(translation.to_array().to_vec())
         }
     }
 }
@@ -898,15 +702,16 @@ fn wire_u64(value: f64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
 
+    use super::scratch_fields::ScratchFieldError;
     use super::*;
     use crate::CatchlightEditor;
-    use catchlight_core::Model;
+    use catchlight_core::{Model, NodeId, NodeKind, ParamId, Vec2, Vec3};
     use catchlight_editor_server::Attachments;
     use serde_json::{Value, json};
 
     #[test]
     fn a_texture_image_prints_its_size_not_its_pixels() {
-        let image = TextureImage {
+        let image = crate::TextureImage {
             width: 512,
             height: 512,
             rgba: vec![0xAB; 512 * 512 * 4],
@@ -915,6 +720,10 @@ mod tests {
     }
 
     const ROOT: &str = "root";
+
+    fn nid(id: &str) -> NodeId {
+        id.parse().unwrap()
+    }
 
     fn call(editor: &CatchlightEditor, value: Value) -> Value {
         serde_json::from_str(&editor.handle(&value.to_string())).unwrap()
@@ -1242,37 +1051,34 @@ mod tests {
         let mut replica = ReplicaState::new();
         replica.sync_from_editor(editor.editor(), session);
 
-        assert!(
-            replica
-                .set_scratch_transform(&node, Some(&[1.0, 2.0, 3.0]), None, None, None, Some(0.5))
-                .unwrap()
-        );
-        let idx = replica.node_idx(&node).unwrap();
-        let scratch = *replica.puppet().scratch_transform(idx).unwrap();
-        assert_eq!(scratch.translation, Some(Vec3::new(1.0, 2.0, 3.0)));
-        assert_eq!(scratch.rotation, None);
-        assert_eq!(scratch.scale, None);
-        assert_eq!(scratch.z_order, None);
-        assert_eq!(scratch.opacity, Some(0.5));
+        let scratch = |translate: Option<&[f32]>, z_order: Option<f32>, opacity: Option<f32>| {
+            scratch_transform(translate, None, None, z_order, opacity)
+        };
+        let node = nid(&node);
+        assert!(replica.set_scratch_transform(
+            &node,
+            scratch(Some(&[1.0, 2.0, 3.0]), None, Some(0.5)).unwrap()
+        ));
+        let idx = replica.puppet().node_idx(&node).unwrap();
+        let held = *replica.puppet().scratch_transform(idx).unwrap();
+        assert_eq!(held.translation, Some(Vec3::new(1.0, 2.0, 3.0)));
+        assert_eq!(held.rotation, None);
+        assert_eq!(held.scale, None);
+        assert_eq!(held.z_order, None);
+        assert_eq!(held.opacity, Some(0.5));
 
         assert!(replica.clear_scratch_transform(&node));
         assert!(!replica.clear_scratch_transform(&node));
         assert!(
-            !replica
-                .set_scratch_transform("root/part-deadbeef", None, None, None, None, None)
-                .unwrap(),
+            !replica.set_scratch_transform(
+                &nid("root/part-deadbeef"),
+                scratch(None, None, None).unwrap()
+            ),
             "an unknown node is false, not a panic",
         );
 
         assert_eq!(
-            replica.set_scratch_transform(
-                &node,
-                Some(&[9.0, 9.0, 9.0]),
-                None,
-                None,
-                Some(f32::NAN),
-                None
-            ),
+            scratch(Some(&[9.0, 9.0, 9.0]), Some(f32::NAN), None),
             Err(ScratchFieldError::NotFinite { field: "z_order" })
         );
         assert!(
@@ -1317,11 +1123,13 @@ mod tests {
         replica.sync_from_editor(editor.editor(), session);
         replica.tick(0.0);
 
-        let m = replica.node_world_transform(&node).unwrap();
-        assert_eq!(m.len(), 16);
-        // Column-major: the translation is the last column.
-        assert_eq!((m[12], m[13]), (4.0, 5.0), "matrix was {m:?}");
-        assert!(replica.node_world_transform("root/part-deadbeef").is_none());
+        let m = replica.node_world_transform(&nid(&node)).unwrap();
+        assert_eq!((m.w_axis.x, m.w_axis.y), (4.0, 5.0), "matrix was {m:?}");
+        assert!(
+            replica
+                .node_world_transform(&nid("root/part-deadbeef"))
+                .is_none()
+        );
     }
 
     #[test]
@@ -1346,20 +1154,20 @@ mod tests {
         replica.tick(0.0);
 
         let t = replica
-            .translation_after_world_delta(&child, 2.0, 4.0)
+            .translation_after_world_delta(&nid(&child), Vec2::new(2.0, 4.0))
             .unwrap();
         assert_eq!(t[0], 2.0, "x moved by half the world delta, got {t:?}");
         assert_eq!(t[1], 2.0, "y moved by half the world delta, got {t:?}");
         assert_eq!(t[2], 7.0, "a drag never touches the authored depth");
 
         let root = replica
-            .translation_after_world_delta(ROOT, 3.0, 0.0)
+            .translation_after_world_delta(&nid(ROOT), Vec2::new(3.0, 0.0))
             .unwrap();
         assert_eq!(root[0], 3.0, "root moved by the world delta, got {root:?}");
 
         assert!(
             replica
-                .translation_after_world_delta("root/part-deadbeef", 1.0, 1.0)
+                .translation_after_world_delta(&nid("root/part-deadbeef"), Vec2::ONE)
                 .is_none()
         );
     }
@@ -1388,31 +1196,38 @@ mod tests {
         let mut replica = ReplicaState::new();
         replica.sync_from_editor(editor.editor(), session);
         replica.tick(0.0);
-        assert_eq!(replica.pick_node(0.0, 0.0), Some(front.clone()));
+        let (back, front) = (nid(&back), nid(&front));
+        assert_eq!(replica.pick_node(Vec2::ZERO), Some(front.clone()));
         assert_eq!(
             replica.node_vertices(&front).unwrap(),
-            vec![-1.0, -2.0, 3.0, -2.0, 3.0, 2.0, -1.0, 2.0]
+            [[-1.0, -2.0], [3.0, -2.0], [3.0, 2.0], [-1.0, 2.0]].map(Vec2::from_array)
         );
-        assert_eq!(replica.node_vertices(ROOT).unwrap().len(), 16);
+        assert_eq!(replica.node_vertices(&nid(ROOT)).unwrap().len(), 8);
         assert_eq!(
-            replica.node_delta_from_world(&front, 4.0, 2.0),
-            Some(vec![2.0, 1.0])
+            replica.node_delta_from_world(&front, Vec2::new(4.0, 2.0)),
+            Some(Vec2::new(2.0, 1.0))
         );
+        let local = replica.node_local_transform(&front).unwrap();
         assert_eq!(
-            replica.node_local_transform(&front).unwrap(),
-            vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0]
+            (local.translation, local.rotation, local.scale),
+            (Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO, Vec2::new(2.0, 2.0))
         );
-        node_set(&editor, session, &front, json!({"enabled": false}));
+        node_set(&editor, session, front.as_str(), json!({"enabled": false}));
         replica.sync_from_editor(editor.editor(), session);
         replica.tick(0.0);
-        assert_eq!(replica.pick_node(0.0, 0.0), Some(back));
-        assert_eq!(replica.node_vertices(ROOT).unwrap().len(), 8);
-        assert!(replica.pick_node(100.0, 100.0).is_none());
-        assert!(replica.node_vertices("missing").is_none());
-        node_set(&editor, session, &front, json!({"scale": [0.0, 0.0]}));
+        assert_eq!(replica.pick_node(Vec2::ZERO), Some(back));
+        assert_eq!(replica.node_vertices(&nid(ROOT)).unwrap().len(), 4);
+        assert!(replica.pick_node(Vec2::splat(100.0)).is_none());
+        assert!(replica.node_vertices(&nid("missing")).is_none());
+        node_set(
+            &editor,
+            session,
+            front.as_str(),
+            json!({"scale": [0.0, 0.0]}),
+        );
         replica.sync_from_editor(editor.editor(), session);
         replica.tick(0.0);
-        assert!(replica.node_delta_from_world(&front, 1.0, 1.0).is_none());
+        assert!(replica.node_delta_from_world(&front, Vec2::ONE).is_none());
     }
 
     #[test]
@@ -1433,10 +1248,10 @@ mod tests {
             let (reply, _) = editor.dispatch_with(&json!({"id": 10, "cmd": "texture_add", "session": session.0, "node": part, "encoding": encoding}).to_string(), attachments);
             let reply: Value = serde_json::from_str(&reply).unwrap();
             assert_eq!(reply["reply"], "ok", "{reply}");
-            let texture = reply["body"]["texture"].as_str().unwrap();
+            let texture: TexId = reply["body"]["texture"].as_str().unwrap().parse().unwrap();
             let mut replica = ReplicaState::new();
             replica.sync_from_editor(editor.editor(), session);
-            let thumbnail = replica.texture_thumbnail(texture).unwrap();
+            let thumbnail = replica.texture_thumbnail(&texture).unwrap();
             assert_eq!((thumbnail.width, thumbnail.height), (128, 64));
             for (actual, expected) in thumbnail.rgba[..4].iter().zip([200u8, 80, 40, 128]) {
                 assert!(
@@ -1445,7 +1260,11 @@ mod tests {
                     &thumbnail.rgba[..4]
                 );
             }
-            assert!(replica.texture_thumbnail("missing").is_none());
+            assert!(
+                replica
+                    .texture_thumbnail(&"missing".parse().unwrap())
+                    .is_none()
+            );
             let listed = call(
                 &editor,
                 json!({"id": 11, "cmd": "texture_list", "session": session.0}),
@@ -1538,7 +1357,10 @@ mod tests {
     }
 
     fn deform_generation(replica: &ReplicaState, node: &str) -> u64 {
-        let idx = replica.node_idx(node).expect("the node was baked");
+        let idx = replica
+            .puppet()
+            .node_idx(&nid(node))
+            .expect("the node was baked");
         let Some(NodeKind::Part(part)) = replica.puppet().get(idx).map(|n| &n.kind) else {
             panic!("{node} is not a baked part");
         };
@@ -1558,7 +1380,8 @@ mod tests {
         assert_bounds(&replica, [-1.0, -1.0, 1.0, 1.0]);
         let at_rest = deform_generation(&replica, &face);
 
-        assert!(replica.set_scratch_deform(&face, &[0.0, 0.0, 0.0, 0.0, 4.0, 8.0, 0.0, 0.0]));
+        let offsets = [[0.0, 0.0], [0.0, 0.0], [4.0, 8.0], [0.0, 0.0]].map(Vec2::from_array);
+        assert!(replica.set_scratch_deform(&nid(&face), &offsets));
         assert_bounds(&replica, [-1.0, -1.0, 5.0, 9.0]);
         let dragged = deform_generation(&replica, &face);
         assert_ne!(
@@ -1571,7 +1394,7 @@ mod tests {
         assert_bounds(&replica, [-1.0, -1.0, 5.0, 9.0]);
         assert_eq!(deform_generation(&replica, &face), dragged);
 
-        assert!(replica.clear_scratch_deform(&face));
+        assert!(replica.clear_scratch_deform(&nid(&face)));
         assert_bounds(&replica, [-1.0, -1.0, 1.0, 1.0]);
         assert_ne!(deform_generation(&replica, &face), dragged);
     }
@@ -1763,9 +1586,8 @@ mod tests {
             replica.set_param(&ParamId::new(p).unwrap(), 1.0);
         }
         let revision = replica.rev();
-        let recording = replica
-            .recording(&face, "x", Some("y"), [1.0, 1.0])
-            .unwrap();
+        let (node, xy) = crate::authoring::recording_ids(&face, "x", Some("y")).unwrap();
+        let recording = replica.recording(&node, xy.clone(), [1.0, 1.0]).unwrap();
         assert_eq!(replica.rev(), revision, "arming never authors");
         assert_eq!(recording.posed.translate.unwrap()[0], 130.0);
         assert_eq!(recording.posed.scale.unwrap()[0], 12.0);
@@ -1786,16 +1608,10 @@ mod tests {
             .deform(&[5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
             .unwrap();
         assert_eq!(offsets, vec![15.0, 0.0, 10.0, 0.0, 10.0, 0.0, 10.0, 0.0]);
-        assert_eq!(
-            replica.recording_pairs(&face, "y"),
-            vec![["x".to_string(), "y".to_string()]]
-        );
+        let (x, y) = (ParamId::new("x").unwrap(), ParamId::new("y").unwrap());
+        assert_eq!(replica.recording_pairs(&node, &y), vec![(x, y)]);
         replica.set_param(&ParamId::new("y").unwrap(), 0.25);
-        assert!(
-            replica
-                .recording(&face, "x", Some("y"), [1.0, 1.0])
-                .is_err()
-        );
+        assert!(replica.recording(&node, xy, [1.0, 1.0]).is_err());
         send(json!({"cmd":"node_set", "node":face, "name":"renamed"}));
         replica.sync_from_editor(editor.editor(), session);
         assert!(

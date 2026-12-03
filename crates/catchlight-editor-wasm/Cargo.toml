@@ -16,6 +16,7 @@ catchlight-core.workspace = true
 # For `manifest_requirements`: reading a manifest is a pure function, and the
 # tab needs the answer without a session.
 catchlight-editor-core.workspace = true
+catchlight-editor-view.workspace = true
 catchlight-editor-server.workspace = true
 catchlight-editor-protocol.workspace = true
 catchlight-auto-rig.workspace = true

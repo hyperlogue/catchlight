@@ -14,13 +14,27 @@ const CLI: &str = "catchlight-cli";
 
 const PLAYERS: [&str; 2] = ["catchlight-player", "catchlight-player-wasm"];
 
-const NEVER_IN_THE_PLAYER: [&str; 6] = [
+const NEVER_IN_THE_PLAYER: [&str; 7] = [
     "catchlight-auto-rig",
     "catchlight-editor-core",
     "catchlight-editor-protocol",
     "catchlight-editor-server",
+    "catchlight-editor-view",
     "catchlight-editor-wasm",
     "catchlight-importer",
+];
+
+const VIEW: &str = "catchlight-editor-view";
+
+/// The view is shared by the web and native editors, beside the host rather
+/// than over it.
+const NEVER_IN_THE_VIEW: [&str; 6] = [
+    "catchlight-editor-protocol",
+    "catchlight-editor-server",
+    "catchlight-editor-wasm",
+    "catchlight-player-wasm",
+    "catchlight-wgpu",
+    "catchlight-ui",
 ];
 
 const ABOVE_THE_LINE: [&str; 4] = [
@@ -40,6 +54,11 @@ fn the_player_never_depends_on_anything_that_edits() {
     for player in PLAYERS {
         never_depends(player, &NEVER_IN_THE_PLAYER);
     }
+}
+
+#[test]
+fn the_editor_view_never_depends_on_the_host_a_browser_or_a_renderer() {
+    never_depends(VIEW, &NEVER_IN_THE_VIEW);
 }
 
 fn never_depends(from: &str, forbidden: &[&str]) {

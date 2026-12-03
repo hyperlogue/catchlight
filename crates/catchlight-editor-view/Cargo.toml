@@ -1,0 +1,18 @@
+[package]
+name = "catchlight-editor-view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What an editor UI holds beside the editor host: the posed model with scratch, picking, gesture maths and draft setup"
+publish = false
+
+[dependencies]
+catchlight-core.workspace = true
+catchlight-editor-core.workspace = true
+catchlight-player.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
