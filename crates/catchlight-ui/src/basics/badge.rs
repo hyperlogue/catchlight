@@ -1,5 +1,6 @@
-//! Small marks: a count badge and a status dot.
+//! Small marks: a count badge, a tag and a status dot.
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, FontWeight, IntoElement, ParentElement as _, RenderOnce, Rgba, SharedString, Styled as _,
     Window, div, px, rgb,
@@ -8,7 +9,7 @@ use gpui_kit::{
 use crate::common::into_element;
 use crate::theme::TOKENS;
 
-into_element!(CountBadge, StatusDot);
+into_element!(CountBadge, Tag, StatusDot);
 
 /// A count in a pill, as the web's tab and review counts.
 #[must_use]
@@ -56,6 +57,56 @@ impl RenderOnce for CountBadge {
             .font_weight(FontWeight::SEMIBOLD)
             .line_height(px(16.0))
             .child(SharedString::from(self.count.to_string()))
+    }
+}
+
+/// A short tag in a small box, as the web's version badge ("Now", "v3"):
+/// monospace on the raised surface, or the accent while active. It only
+/// labels; [`Chip`](super::Chip) is the framed name that can be clicked.
+#[must_use]
+#[derive(Debug)]
+pub struct Tag {
+    text: SharedString,
+    active: bool,
+}
+
+impl Tag {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            active: false,
+        }
+    }
+
+    /// In the accent, as the version on show.
+    pub const fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+}
+
+impl RenderOnce for Tag {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = &TOKENS;
+        let (bg, fg) = if self.active {
+            (t.accent_soft, t.accent)
+        } else {
+            (t.surface_raised, t.text_secondary)
+        };
+        div()
+            .flex()
+            .flex_none()
+            .justify_center()
+            .min_w(px(26.0))
+            .px(px(5.0))
+            .py(px(1.0))
+            .rounded(px(4.0))
+            .bg(bg)
+            .text_color(fg)
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_size(px(10.5))
+            .font_weight(FontWeight(650.0))
+            .child(self.text)
     }
 }
 

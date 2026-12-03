@@ -10,7 +10,7 @@ mod image;
 mod keycap;
 mod label;
 
-pub use badge::{CountBadge, StatusDot};
+pub use badge::{CountBadge, StatusDot, Tag};
 pub use button::{Button, ButtonVariant, IconButton, RecordButton};
 pub use callout::{Notice, WarningBox, WarningList};
 pub use chip::Chip;

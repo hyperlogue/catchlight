@@ -20,7 +20,8 @@ use catchlight_ui::gpui::{
 };
 use catchlight_ui::{
     Button, ButtonVariant, CountBadge, Icon, IconButton, Image, ImageData, Label, StatusDot,
-    TOKENS, TextField, TextFieldState, Toggle, column, is_typing, open_window, row, run, tooltip,
+    TOKENS, Tag, TextField, TextFieldState, Toggle, column, is_typing, open_window, row, run,
+    tooltip,
 };
 
 /// The surfaces controls sit on, darkest first.
@@ -328,9 +329,12 @@ impl Gallery {
                     .child(Label::mono("node/7f3a2c91 · {\"weight\": 0.5}")),
             ))
             .child(section_panel(
-                "Count badges and status dots",
+                "Count badges, tags and status dots",
                 row()
                     .gap(px(12.0))
+                    .child(Tag::new("Now").active(true))
+                    .child(Tag::new("v1"))
+                    .child(Tag::new("v12"))
                     .child(CountBadge::new(0))
                     .child(CountBadge::new(3))
                     .child(CountBadge::new(128))
