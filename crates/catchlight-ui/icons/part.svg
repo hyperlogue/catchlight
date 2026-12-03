@@ -1,0 +1,2 @@
+<!-- Copied from packages/editor-web/src/lib/controls.tsx; change both. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3h16v18H4ZM4 16l5-5 4 4 3-3 4 4M8 7h.01"/></svg>

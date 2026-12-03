@@ -1,0 +1,50 @@
+//! What the control families share: handler shapes, the web's disabled
+//! looks and the colours the web mixes from its tokens.
+
+use std::rc::Rc;
+
+use gpui_kit::{App, ClickEvent, Rgba, Window};
+
+/// What a disabled control's opacity drops to, as the web's
+/// `button:disabled`.
+pub const DISABLED_OPACITY: f32 = 0.35;
+/// What a disabled field's opacity drops to, as the web's
+/// `fieldset:disabled`.
+pub const DISABLED_FIELD_OPACITY: f32 = 0.6;
+
+pub type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub type ValueHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
+
+/// What `#[derive(IntoElement)]` writes, which cannot name gpui here.
+macro_rules! into_element {
+    ($($control:ty),+ $(,)?) => {$(
+        impl gpui_kit::IntoElement for $control {
+            type Element = gpui_kit::ViewElement<Self>;
+
+            #[track_caller]
+            fn into_element(self) -> Self::Element {
+                gpui_kit::ViewElement::new(self)
+            }
+        }
+    )+};
+}
+pub(crate) use into_element;
+
+/// `color` at `alpha`, as the web's `color-mix(in srgb, color N%,
+/// transparent)`.
+#[must_use]
+pub const fn alpha(color: Rgba, alpha: f32) -> Rgba {
+    Rgba { a: alpha, ..color }
+}
+
+/// `color-mix(in srgb, a N%, b)` with `a`'s share `amount`, both opaque.
+#[must_use]
+pub fn mix(a: Rgba, amount: f32, b: Rgba) -> Rgba {
+    let blend = |x: f32, y: f32| x * amount + y * (1.0 - amount);
+    Rgba {
+        r: blend(a.r, b.r),
+        g: blend(a.g, b.g),
+        b: blend(a.b, b.b),
+        a: 1.0,
+    }
+}

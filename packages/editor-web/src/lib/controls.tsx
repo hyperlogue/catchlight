@@ -1,4 +1,5 @@
 /** Unstyled editor controls. Invalid numeric text never becomes a command. */
+// The native copies of these icons are crates/catchlight-ui/icons/*.svg; change both.
 import { useEffect, useId, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 

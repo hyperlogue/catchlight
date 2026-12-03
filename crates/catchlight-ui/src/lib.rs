@@ -6,12 +6,21 @@
 //! crate: apps never name it.
 
 mod app;
-mod controls;
+mod basics;
+mod common;
+mod inputs;
+mod layout;
+mod overlays;
 mod theme;
 pub mod viewport;
 
 pub use app::{open_window, run};
-pub use controls::{Button, Label, TextField, TextFieldState, Toggle, column, row};
+pub use basics::{
+    Button, ButtonVariant, CountBadge, Icon, IconButton, Image, ImageData, Label, StatusDot,
+};
+pub use inputs::{TextField, TextFieldState, Toggle};
+pub use layout::{column, row};
+pub use overlays::tooltip;
 pub use theme::{TOKENS, Tokens};
 
 /// gpui: elements, contexts, entities, styling and events. gpui-kit's

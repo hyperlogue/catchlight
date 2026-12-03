@@ -2196,6 +2196,7 @@ name = "catchlight-ui"
 version = "0.5.0"
 dependencies = [
  "gpui-kit",
+ "image",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
