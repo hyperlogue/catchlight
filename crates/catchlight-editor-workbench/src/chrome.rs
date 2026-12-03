@@ -227,6 +227,12 @@ fn help_rows() -> Vec<HelpRow> {
         ),
         row(edits, "Duplicate selection", &[WindowAction::Duplicate]),
         row(edits, "Delete selection", &[WindowAction::Delete]),
+        // Mesh mode's canvas takes it (mesh-editor.tsx:358); the web's
+        // dialog does not list it.
+        HelpRow {
+            keys: vec![Shortcut::command("A")],
+            ..keys(edits, "Select every mesh vertex", &[])
+        },
         keys(edits, "Nudge selection on canvas", &["↑", "↓", "←", "→"]),
         HelpRow {
             keys: vec![Shortcut::key("arrow").shift()],

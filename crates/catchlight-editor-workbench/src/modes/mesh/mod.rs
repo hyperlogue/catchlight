@@ -57,6 +57,14 @@ const UNCOVERED: &str =
     "The mesh does not cover any artwork. Add vertices over the image before applying.";
 const DROPPED: &str = "The generated mesh was dropped because the draft changed while it was made.";
 
+mod view;
+
+pub use view::{
+    BarButton, GenerateButton, GenerateField, GenerateForm, GenerateMethod, GenerateView, MeshBar,
+    MeshCanvasView, MeshInspector, MeshNumber, MeshTools, MeshView, OpacitySlider, SelectionView,
+    StaleCard, ToolButton,
+};
+
 /// What a primary press on the mesh canvas does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MeshTool {
@@ -139,6 +147,7 @@ pub struct MeshMode {
     triangles: usize,
     /// The stamp a running generation started from.
     generating: Option<u64>,
+    pub(crate) form: GenerateForm,
     pub(crate) stash: Stash,
 }
 
@@ -385,6 +394,7 @@ impl Replica {
             error: None,
             triangles: 0,
             generating: None,
+            form: GenerateForm::default(),
             stash,
         };
         let mut overlay = MeshOverlay::default();
@@ -451,16 +461,20 @@ impl Replica {
         done
     }
 
-    pub fn set_mesh_tool(&mut self, tool: MeshTool) {
+    /// `false` on a stale draft, whose tools are disabled.
+    pub fn set_mesh_tool(&mut self, tool: MeshTool) -> bool {
         let Some(mesh) = self.mesh_mut() else {
-            return;
+            return false;
         };
-        if mesh.tool == tool {
-            return;
+        if mesh.stale {
+            return false;
         }
-        mesh.tool = tool;
-        self.cancel_gesture();
-        self.sync_mesh(Sync::Marks);
+        if mesh.tool != tool {
+            mesh.tool = tool;
+            self.cancel_gesture();
+            self.sync_mesh(Sync::Marks);
+        }
+        true
     }
 
     /// Clamped to [`OPACITY_MIN`]`..=`[`OPACITY_MAX`].
@@ -497,9 +511,13 @@ impl Replica {
         }
     }
 
-    /// Removes the selected vertices, keeping at least [`MIN_VERTICES`]; the
-    /// selection empties. `false`, with the draft's error set, when refused.
+    /// Removes the selected vertices; the selection empties. `false`, the
+    /// draft untouched, unless [`MeshMode::can_delete`]; `false` with the
+    /// draft's error set when what is left cannot be triangulated.
     pub fn delete_selected_vertices(&mut self) -> bool {
+        if !self.mesh().is_some_and(MeshMode::can_delete) {
+            return false;
+        }
         self.edit_mesh(|mesh| {
             mesh.draft.draft.delete_vertices(&mesh.selection)?;
             mesh.selection.clear();
@@ -628,10 +646,17 @@ impl Workbench {
         Ok(())
     }
 
-    /// Takes the draft again from the part as it is now, dropping its
-    /// changes; how a stale draft becomes usable. The camera and tool stay.
+    /// Takes a stale draft again from the part as it is now, dropping its
+    /// changes. The camera and tool stay. Refused while the draft is not
+    /// stale: the stale card is its only control.
     pub fn reload_mesh(&mut self, session: SessionId) -> Result<(), Refusal> {
         let replica = self.editing(session)?;
+        if !replica.mesh().is_some_and(MeshMode::stale) {
+            return Err(Refusal::new(
+                ErrorCode::BadRequest,
+                "only a stale mesh draft reloads",
+            ));
+        }
         replica.cancel_gesture();
         let rev = replica.rev();
         let Some(node) = replica.mesh().map(|mesh| mesh.node.clone()) else {
@@ -663,13 +688,20 @@ impl Workbench {
     /// Replaces the draft's mesh with a generated one, as one step of the
     /// draft's history, on a job: generation over large artwork takes tens
     /// of milliseconds. The settings are clamped to the web's limits. The
-    /// result is dropped, with a notice, if the draft changed meanwhile; a
-    /// later request supersedes an earlier one.
+    /// result is dropped, with a notice, if the draft changed meanwhile.
+    /// Refused while one runs. The panel's form calls
+    /// [`Self::generate_draft`].
     pub fn generate_mesh(&mut self, session: SessionId, how: Generate) -> Result<JobId, Refusal> {
         let replica = self.editing(session)?;
         let Some(mesh) = replica.mesh_mut() else {
             return Err(not_in_mesh_mode());
         };
+        if mesh.generating() {
+            return Err(Refusal::new(
+                ErrorCode::BadRequest,
+                "a mesh is already being generated",
+            ));
+        }
         if mesh.stale {
             mesh.set_error(Some(STALE.to_owned()));
             replica.changed();
@@ -698,6 +730,17 @@ impl Workbench {
             },
             move |workbench, result| workbench.generated(session, stamp, result),
         ))
+    }
+
+    /// Generates the draft's mesh from the inspector's form.
+    pub fn generate_draft(&mut self, session: SessionId) -> Result<JobId, Refusal> {
+        let how = self
+            .editing(session)?
+            .mesh()
+            .ok_or_else(not_in_mesh_mode)?
+            .form
+            .generate();
+        self.generate_mesh(session, how)
     }
 
     fn generated(

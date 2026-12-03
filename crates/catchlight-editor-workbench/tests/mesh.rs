@@ -21,12 +21,15 @@ use catchlight_editor_protocol::{
 };
 use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::camera;
+use catchlight_editor_workbench::chrome::WindowAction;
 use catchlight_editor_workbench::mesh::{
-    CONTOUR_MARGIN_MAX, CONTOUR_SPACING_MIN, GRID_MAX, GRID_MIN, OPACITY_MIN,
+    CONTOUR_MARGIN_MAX, CONTOUR_SPACING_MIN, GRID_MAX, GRID_MIN, GenerateField, GenerateMethod,
+    MeshView, OPACITY_MIN, SelectionView,
 };
 use catchlight_editor_workbench::vertices::{
     HIT_RADIUS, SELECTED_RADIUS, TRIANGLE_STROKE, VERTEX_RADIUS,
 };
+use catchlight_editor_workbench::workspace::SidePanel;
 use catchlight_editor_workbench::{
     Answer, AnswerError, Background, Content, Cursor, Generate, GestureKind, Guarded, Key,
     KeyEvent, MeshLayout, MeshMode, MeshTool, Mode, Modifiers, NoticeLevel, PointerEvent,
@@ -215,6 +218,10 @@ impl Canvas {
 
     fn mesh(&self) -> &MeshMode {
         self.replica().mesh().expect("in mesh mode")
+    }
+
+    fn view(&self) -> MeshView {
+        self.replica().mesh_view().expect("in mesh mode")
     }
 
     fn select(&mut self, node: &NodeId) {
@@ -678,7 +685,11 @@ fn add_connect_delete_select_all_and_nudge() {
     assert!(!canvas.mesh().can_delete());
     assert!(canvas.key(Key::Backspace, Modifiers::NONE));
     assert_eq!(canvas.mesh().vertex_count(), 3, "refused");
-    assert!(canvas.mesh().error().is_some());
+    assert_eq!(
+        canvas.mesh().selection().len(),
+        1,
+        "as the disabled button leaves it"
+    );
     assert_eq!(canvas.history(), before);
 }
 
@@ -696,7 +707,9 @@ fn a_cancelled_drag_restores_the_draft() {
             let session = c.session;
             c.wb().viewport_cancel(session).unwrap();
         },
-        &|c| c.replica_mut().set_mesh_tool(MeshTool::Add),
+        &|c| {
+            c.replica_mut().set_mesh_tool(MeshTool::Add);
+        },
     ];
     for cancel in cancels {
         canvas.replica_mut().set_mesh_tool(MeshTool::Move);
@@ -1277,15 +1290,17 @@ fn generation_runs_as_a_job_and_is_dropped_if_the_draft_moved_on() {
         canvas.last_notice(),
         "The generated mesh was dropped because the draft changed while it was made."
     );
-    // A later request supersedes an earlier one.
-    canvas
-        .wb()
-        .generate_mesh(session, Generate::Grid { cols: 6, rows: 6 })
-        .unwrap();
+    // One runs at a time.
     canvas
         .wb()
         .generate_mesh(session, Generate::Grid { cols: 2, rows: 2 })
         .unwrap();
+    assert!(
+        canvas
+            .wb()
+            .generate_mesh(session, Generate::Grid { cols: 6, rows: 6 })
+            .is_err()
+    );
     canvas.bench.settle();
     assert_eq!(canvas.mesh().vertex_count(), 9);
     assert_eq!(canvas.history(), before);
@@ -1524,4 +1539,289 @@ fn generation_on_lans_largest_part_is_slow_enough_for_a_job() {
          8x8 grid {grid:.0} us, 128x128 grid {densest:.0} us, finish {finish:.0} us",
         draft.draft.working().vertex_count()
     );
+}
+
+#[test]
+fn the_mesh_view_shows_only_in_mesh_mode_as_the_workspace_says() {
+    let mut canvas = Canvas::new();
+    let square = canvas.square.clone();
+    canvas.select(&square);
+    assert!(canvas.replica().mesh_view().is_none());
+    assert!(!canvas.replica().workspace().mesh_tools);
+    canvas.enter(&square);
+    let workspace = canvas.replica().workspace();
+    assert!(workspace.mesh_tools && workspace.editing_bar);
+    assert_eq!(workspace.side, SidePanel::MeshInspector);
+    assert!(!workspace.canvas_chrome);
+    let chrome = canvas.bench.workbench.canvas_chrome();
+    assert!(chrome.tools.is_none() && chrome.scene_label.is_none());
+    assert!(canvas.replica().record_dock().is_none());
+
+    // Mesh mode's own key is in the shortcuts.
+    canvas
+        .wb()
+        .window_action(WindowAction::ShowShortcuts)
+        .unwrap();
+    let prompt = canvas.bench.workbench.prompts().next().unwrap().clone();
+    let help = canvas.bench.workbench.prompt_wording(&prompt).help;
+    let all = help
+        .iter()
+        .find(|row| row.label == "Select every mesh vertex")
+        .unwrap();
+    assert_eq!(all.keys[0].text(true), "⌘ A");
+    assert!(help.iter().any(|row| row.label == "Edit mesh on artwork"));
+}
+
+#[test]
+fn a_clean_draft_shows_done_and_how_to_select() {
+    let mut canvas = Canvas::new();
+    let square = canvas.square.clone();
+    canvas.enter(&square);
+    let view = canvas.view();
+
+    let bar = &view.bar;
+    assert_eq!((bar.title, bar.node.as_str()), ("Edit mesh", "Square"));
+    assert_eq!(bar.detail, "Original artwork · texture stays fixed");
+    assert_eq!(bar.state, "Mesh draft");
+    assert!(bar.cancel.enabled);
+    assert_eq!((bar.apply.label, bar.apply.enabled), ("Done", true));
+
+    let labels: Vec<_> = view
+        .tools
+        .tools
+        .iter()
+        .map(|t| (t.label, t.icon, t.pressed, t.enabled))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("Move vertices", "select", true, true),
+            ("Add vertex", "plus", false, true),
+            ("Connect vertices", "link", false, true),
+        ]
+    );
+    assert!(!view.tools.delete.enabled, "nothing selected");
+    assert_eq!(view.tools.delete.shortcut.unwrap().text(true), "⌫");
+
+    assert_eq!(view.canvas.subcaption, "Texture space · image stays fixed");
+    let opacity = &view.canvas.opacity;
+    assert_eq!(
+        (opacity.value, opacity.min, opacity.max, opacity.step),
+        (1.0, 0.1, 1.0, 0.05)
+    );
+
+    let inspector = &view.inspector;
+    assert_eq!(
+        (inspector.heading.as_str(), inspector.subtitle),
+        ("Square", "Editing base mesh")
+    );
+    assert_eq!((inspector.vertices, inspector.triangles), (4, 2));
+    assert!(inspector.stale.is_none() && inspector.error.is_none());
+    assert_eq!(
+        inspector.selection,
+        SelectionView::Hint("Click a vertex to select it. Shift-click to select several.".into())
+    );
+    assert_eq!(inspector.draft_state, "No mesh changes");
+    let generate = &inspector.generate;
+    assert!(generate.enabled && generate.button.enabled);
+    assert_eq!(generate.button.label, "Generate draft");
+    assert_eq!(generate.method, GenerateMethod::Contour);
+    assert_eq!(generate.methods[1].1, "Regular grid");
+    let fields: Vec<_> = generate
+        .fields
+        .iter()
+        .map(|(label, field, number)| (*label, *field, number.value, number.unit))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("Spacing", GenerateField::Spacing, 32.0, Some("px")),
+            ("Margin", GenerateField::Margin, 4.0, Some("px")),
+        ]
+    );
+}
+
+#[test]
+fn a_dirty_draft_shows_apply_the_selection_and_the_connect_tool() {
+    let mut canvas = Canvas::new();
+    dirty(&mut canvas);
+    let view = canvas.view();
+    assert_eq!(view.bar.state, "Draft modified");
+    assert_eq!(
+        (view.bar.apply.label, view.bar.apply.enabled),
+        ("Apply mesh", true)
+    );
+    assert_eq!(view.inspector.draft_state, "Unsaved mesh changes");
+    assert!(view.tools.delete.enabled);
+    let SelectionView::One {
+        title,
+        index,
+        position,
+        ..
+    } = &view.inspector.selection
+    else {
+        panic!("one vertex");
+    };
+    assert_eq!((title.as_str(), *index), ("Vertex 3", 2));
+    assert_eq!(
+        (position[0].shown.as_str(), position[1].value),
+        ("36", 32.0)
+    );
+    assert!(position[0].enabled);
+
+    // A field commits one axis; a number already shown commits nothing.
+    assert!(canvas.replica_mut().commit_vertex_position(1, "40"));
+    assert_eq!(canvas.position(2), Vec2::new(36.0, 40.0));
+    assert!(!canvas.replica_mut().commit_vertex_position(1, "40"));
+    assert!(!canvas.replica_mut().commit_vertex_position(0, "east"));
+
+    canvas.shift_click(V1);
+    assert_eq!(
+        canvas.view().inspector.selection,
+        SelectionView::Hint("2 vertices selected".into())
+    );
+    assert!(
+        !canvas.view().tools.delete.enabled,
+        "two of four would leave fewer than three"
+    );
+
+    assert!(canvas.replica_mut().set_mesh_tool(MeshTool::Connect));
+    let view = canvas.view();
+    assert!(view.tools.tools[2].pressed && !view.tools.tools[0].pressed);
+    assert_eq!(
+        view.canvas.subcaption,
+        "Solid edges are pinned · select two vertices to toggle"
+    );
+
+    // An error shows until a change succeeds.
+    canvas.click(V1);
+    assert!(
+        !canvas
+            .replica_mut()
+            .set_vertex_position(1, Vec2::new(-32.0, -32.0))
+    );
+    assert_eq!(
+        canvas.view().inspector.error.as_deref(),
+        Some("a vertex cannot land on another vertex")
+    );
+}
+
+#[test]
+fn a_stale_draft_disables_everything_but_cancel_and_reload() {
+    let mut canvas = Canvas::new();
+    let session = canvas.session;
+    dirty(&mut canvas);
+    let session_rev = canvas.replica().rev();
+    assert!(canvas.wb().reload_mesh(session).is_err(), "not stale");
+    canvas.agent_edit();
+    let view = canvas.view();
+    let card = view.inspector.stale.as_ref().unwrap();
+    assert_eq!(
+        (card.title, card.reload),
+        ("The model changed", "Reload mesh")
+    );
+    assert!(view.bar.cancel.enabled);
+    assert!(!view.bar.apply.enabled, "a stale draft with changes");
+    assert!(view.tools.tools.iter().all(|t| !t.enabled));
+    assert!(!view.tools.delete.enabled);
+    assert!(!view.inspector.generate.enabled && !view.inspector.generate.button.enabled);
+    let SelectionView::One { position, .. } = &view.inspector.selection else {
+        panic!("one vertex");
+    };
+    assert!(!position[0].enabled);
+
+    // The actions refuse what the view disables.
+    assert!(!canvas.replica_mut().set_mesh_tool(MeshTool::Add));
+    assert_eq!(canvas.mesh().tool(), MeshTool::Move);
+    assert!(
+        !canvas
+            .replica_mut()
+            .set_generate_method(GenerateMethod::Grid)
+    );
+    assert!(
+        !canvas
+            .replica_mut()
+            .commit_generate_field(GenerateField::Spacing, "8")
+    );
+    assert!(canvas.wb().generate_draft(session).is_err());
+    assert!(!canvas.replica_mut().delete_selected_vertices());
+    assert!(canvas.wb().apply_mesh(session).is_err());
+
+    canvas.wb().reload_mesh(session).unwrap();
+    let view = canvas.view();
+    assert!(view.inspector.stale.is_none());
+    assert_eq!(
+        (view.bar.apply.label, view.bar.apply.enabled),
+        ("Done", true)
+    );
+    assert!(canvas.replica().rev() > session_rev);
+}
+
+#[test]
+fn the_generate_form_holds_its_fields_and_the_job_disables_it() {
+    let mut canvas = Canvas::new();
+    let session = canvas.session;
+    let square = canvas.square.clone();
+    canvas.enter(&square);
+
+    // Whole numbers within the web's limits.
+    let replica = canvas.replica_mut();
+    assert!(replica.commit_generate_field(GenerateField::Spacing, "8"));
+    assert!(!replica.commit_generate_field(GenerateField::Spacing, "0"));
+    assert!(!replica.commit_generate_field(GenerateField::Margin, "129"));
+    assert!(replica.commit_generate_field(GenerateField::Margin, "0"));
+    assert!(replica.set_generate_method(GenerateMethod::Grid));
+    assert!(!replica.commit_generate_field(GenerateField::Columns, "1"));
+    assert!(!replica.commit_generate_field(GenerateField::Columns, "2.5"));
+    assert!(replica.commit_generate_field(GenerateField::Columns, "4"));
+    assert!(replica.commit_generate_field(GenerateField::Rows, "3"));
+    let generate = canvas.view().inspector.generate;
+    let fields: Vec<_> = generate
+        .fields
+        .iter()
+        .map(|(label, field, number)| (*label, *field, number.prefix, number.value))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("Grid", GenerateField::Columns, Some("C"), 4.0),
+            ("Grid", GenerateField::Rows, Some("R"), 3.0),
+        ]
+    );
+
+    canvas.wb().generate_draft(session).unwrap();
+    let generate = canvas.view().inspector.generate;
+    assert_eq!(generate.button.label, "Generating…");
+    assert!(!generate.enabled && !generate.button.enabled);
+    assert!(generate.fields.iter().all(|(_, _, number)| !number.enabled));
+    assert!(
+        !canvas
+            .replica_mut()
+            .commit_generate_field(GenerateField::Rows, "5")
+    );
+    assert!(canvas.wb().generate_draft(session).is_err());
+    canvas.bench.settle();
+    let view = canvas.view();
+    assert_eq!(view.inspector.generate.button.label, "Generate draft");
+    assert!(view.inspector.generate.enabled);
+    assert_eq!(view.inspector.vertices, 5 * 4);
+
+    // The contour fields were kept while the grid was shown.
+    assert!(
+        canvas
+            .replica_mut()
+            .set_generate_method(GenerateMethod::Contour)
+    );
+    let values: Vec<_> = canvas
+        .view()
+        .inspector
+        .generate
+        .fields
+        .iter()
+        .map(|(_, _, number)| number.value)
+        .collect();
+    assert_eq!(values, [8.0, 0.0]);
+    canvas.wb().generate_draft(session).unwrap();
+    canvas.bench.settle();
+    assert!(canvas.view().inspector.vertices > 4);
 }
