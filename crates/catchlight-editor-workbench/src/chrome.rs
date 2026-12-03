@@ -954,7 +954,7 @@ impl Workbench {
                 self.ask(session?, Question::Shortcuts);
                 Ok(Ran::Done)
             }
-            WindowAction::SendReview => self.send_review(session?).map(|()| Ran::Done),
+            WindowAction::SendReview => self.send_review(session?).map(|_| Ran::Done),
             WindowAction::BackToCurrent => self.back_to_current(session?).map(|()| Ran::Done),
             WindowAction::RestoreVersion => self.restore_version(session?).map(|_| Ran::Done),
             WindowAction::CommandPalette => {
