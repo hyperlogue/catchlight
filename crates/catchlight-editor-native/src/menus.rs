@@ -127,16 +127,25 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-fn item(control: &Control) -> MenuItem {
+/// `toggles` says whether the entry's menu holds a toggle, whose entries
+/// all keep a check's room so their labels line up.
+fn item(control: &Control, toggles: bool) -> MenuItem {
     let mut item = entry(control.label, control.action)
         .disabled(!control.enabled || !controls::offered(control.action));
     if let Some(icon) = controls::icon(control.icon) {
         item = item.icon(icon);
     }
+    if toggles {
+        item = item.checked(control.pressed == Some(true));
+    }
     item
 }
 
 fn menu(name: &'static str, groups: &[Vec<Control>]) -> Menu {
+    let toggles = groups
+        .iter()
+        .flatten()
+        .any(|control| control.pressed.is_some());
     groups
         .iter()
         .enumerate()
@@ -144,7 +153,7 @@ fn menu(name: &'static str, groups: &[Vec<Control>]) -> Menu {
             let menu = if index == 0 { menu } else { menu.separator() };
             group
                 .iter()
-                .fold(menu, |menu, control| menu.item(item(control)))
+                .fold(menu, |menu, control| menu.item(item(control, toggles)))
         })
 }
 
