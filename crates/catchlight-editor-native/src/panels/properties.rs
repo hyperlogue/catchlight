@@ -17,7 +17,7 @@ use catchlight_editor_workbench::panels::properties::{
 use catchlight_editor_workbench::Mode;
 use catchlight_ui::gpui::{
     AnyElement, App, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, div, px,
 };
 use catchlight_ui::{Field, SelectionHeading, 
@@ -30,6 +30,7 @@ use super::compose::{
 };
 use super::official::empty_state;
 use crate::bench::Bench;
+use crate::files::{self, Want};
 use crate::controls::icon;
 
 pub struct View {
@@ -422,7 +423,7 @@ impl View {
 
     /// Composed: the web's dashed replace-artwork box, which opens the file
     /// dialog.
-    fn replace_artwork(&self, node: &NodeProperties) -> AnyElement {
+    fn replace_artwork(&self, node: &NodeProperties, cx: &mut Context<Self>) -> AnyElement {
         let t = &TOKENS;
         let mut drop = div()
             .id("replace-artwork")
@@ -444,11 +445,24 @@ impl View {
         if node.inert {
             return drop.opacity(DISABLED_OPACITY).into_any_element();
         }
-        let (acts, id) = (self.acts.clone(), node.node.clone());
+        let (session, id) = (self.acts.session(), node.node.clone());
         drop = drop
             .cursor_pointer()
             .hover(|style| style.border_color(TOKENS.accent).text_color(TOKENS.accent))
-            .on_click(move |_, _, cx| choose_artwork(&acts, id.clone(), cx));
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let id = id.clone();
+                files::pick(
+                    &this.bench,
+                    Want::File,
+                    words::REPLACE_ARTWORK,
+                    cx,
+                    move |workbench, paths| {
+                        if let Some(file) = paths.into_iter().next() {
+                            workbench.replace_artwork(session, id, file).ok();
+                        }
+                    },
+                );
+            }));
         drop.into_any_element()
     }
 }
@@ -460,41 +474,6 @@ fn mask_value(mode: catchlight_editor_protocol::MaskMode) -> SharedString {
         .unwrap_or(0)
         .to_string()
         .into()
-}
-
-/// Asks for an image file and replaces the part's artwork with it.
-fn choose_artwork(acts: &Acts, node: NodeId, cx: &mut App) {
-    let chosen = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some(words::REPLACE_ARTWORK.into()),
-    });
-    let acts = acts.clone();
-    cx.spawn(async move |cx| {
-        let chosen = match chosen.await {
-            Ok(Ok(chosen)) => chosen,
-            Ok(Err(error)) => {
-                let error = error.to_string();
-                cx.update(|cx| {
-                    acts.bench(cx, |workbench, session| {
-                        workbench.file_dialog_failed(Some(session), &error);
-                    });
-                });
-                return;
-            }
-            Err(_) => return,
-        };
-        let Some(file) = chosen.and_then(|paths| paths.into_iter().next()) else {
-            return;
-        };
-        cx.update(|cx| {
-            acts.bench(cx, |workbench, session| {
-                workbench.replace_artwork(session, node, file).ok();
-            });
-        });
-    })
-    .detach();
 }
 
 impl Render for View {
@@ -528,7 +507,7 @@ impl Render for View {
             ),
         );
         if node.replace_artwork {
-            panel = panel.child(self.replace_artwork(node));
+            panel = panel.child(self.replace_artwork(node, cx));
         }
         if let Some(masks) = &node.masks {
             panel = panel.child(self.masks(masks, node, cx));
