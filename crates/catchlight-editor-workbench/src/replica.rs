@@ -16,6 +16,7 @@ use crate::changes::Changes;
 use crate::clock::Clock;
 use crate::host::timed;
 use crate::modes::ModeState;
+use crate::panels::PanelState;
 use crate::presence::Outgoing;
 use crate::scene::{Scene, SceneHandle};
 use crate::tools::ToolState;
@@ -46,6 +47,8 @@ pub struct Replica {
     pub(crate) tools: ToolState,
     #[expect(dead_code, reason = "the editing modes step fills it in")]
     pub(crate) mode: ModeState,
+    #[expect(dead_code, reason = "each panel's actions step fills in its share")]
+    pub(crate) panels: PanelState,
     scene: SceneHandle,
     pub(crate) presence: Outgoing,
     clock: Arc<dyn Clock>,
@@ -90,6 +93,7 @@ impl Replica {
             selected_param: None,
             tools: ToolState::default(),
             mode: ModeState::default(),
+            panels: PanelState::default(),
             scene: SceneHandle::new(Scene::new(view)),
             presence: Outgoing::default(),
             clock,

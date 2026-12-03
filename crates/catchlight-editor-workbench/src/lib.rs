@@ -24,7 +24,7 @@ mod jobs;
 mod modes;
 mod notices;
 mod overlay;
-mod panels;
+pub mod panels;
 mod presence;
 mod prompts;
 mod replica;
