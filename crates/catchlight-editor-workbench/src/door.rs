@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody, SessionId};
 use catchlight_editor_server::connection::Connection;
-use catchlight_editor_server::launch::{DEFAULT_PORT, Served, hand_over, open_on, post};
+use catchlight_editor_server::launch::{
+    DEFAULT_PORT, Reached, Served, hand_over, open_on, post, told,
+};
 use catchlight_editor_server::{Editor, HttpOptions, OnLaunch, bind_http};
 
 /// Where the door listens and what records it.
@@ -93,37 +95,27 @@ impl Door {
 /// its model there, if it names one, and brings that editor forward.
 /// Returns what to tell the person, or why it could not.
 pub fn hand_over_to(running: &Connection, model: Option<&Path>) -> Result<String, String> {
-    let session = match model {
+    let reached = match model {
         Some(model) => Some(open_there(running, model)?),
         None => None,
     };
+    let session = reached.map(|(_, session)| session);
     let handed = hand_over(running, session)
         .ok_or_else(|| format!("the editor at {} did not answer", running.url))?;
-    // Only a native Editor, which has no page and no root, shows a window.
-    let window = !handed.page && running.root.is_none();
-    Ok(match (model, !window) {
-        (Some(model), false) => {
-            format!("opened {} in the running Editor's window", model.display())
-        }
-        (None, false) => "raised the running Editor's window".to_owned(),
-        (Some(model), true) => format!(
-            "opened {} in the editor already running at {}",
-            model.display(),
-            running.url
-        ),
-        (None, true) => format!("an editor is already running at {}", running.url),
-    })
+    let shown = model.map(|model| model.display().to_string());
+    let model = shown.as_deref().zip(reached.map(|(reached, _)| reached));
+    Ok(told(running, &handed, model))
 }
 
 /// The running editor's session on `model`: the one already open, else a
 /// new one.
-fn open_there(running: &Connection, model: &Path) -> Result<SessionId, String> {
+fn open_there(running: &Connection, model: &Path) -> Result<(Reached, SessionId), String> {
     let shown = model.display();
     let path = std::path::absolute(model)
         .and_then(|path| crate::host::storage_key(&path))
         .map_err(|e| format!("could not open {shown}: {e}"))?;
     if let Some(open) = open_on(running, &path) {
-        return Ok(open);
+        return Ok((Reached::AlreadyOpen(open), open));
     }
     let request = serde_json::to_string(&Request {
         id: 0,
@@ -137,7 +129,7 @@ fn open_there(running: &Connection, model: &Path) -> Result<SessionId, String> {
         Reply::Ok {
             body: ResponseBody::Session { session, .. },
             ..
-        } => Ok(session),
+        } => Ok((Reached::Opened, session)),
         Reply::Err { message, .. } => Err(format!("could not open {shown}: {message}")),
         other => Err(format!(
             "could not open {shown}: the editor answered {other:?}"

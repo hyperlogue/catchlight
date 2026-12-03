@@ -211,7 +211,7 @@ fn serve_beside_a_native_editor_opens_the_model_in_its_window_and_no_browser() {
     assert!(out.status.success(), "{stderr}");
     assert!(
         stderr.contains(&format!(
-            "{key} is already open as session {}",
+            "showed {key}, already open as session {}, in the running Editor's window",
             sessions[0].0.0
         )),
         "{stderr}"
@@ -281,7 +281,10 @@ fn serve_beside_serve_opens_the_model_there_and_its_page() {
         assert!(!opened.contains(&running.token));
     } else {
         assert!(
-            stderr.contains("that editor serves no page to open"),
+            stderr.contains(&format!(
+                "opened {key} in the editor already running at {}",
+                running.url
+            )),
             "{stderr}"
         );
         assert_eq!(scratch.opened(), "");

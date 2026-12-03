@@ -33,7 +33,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use catchlight_editor_cli::Discovery;
 use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody};
 use catchlight_editor_server::connection::{Connection, default_connection_path};
-use catchlight_editor_server::launch::{DEFAULT_PORT, Found, Served, find, hand_over, open_on};
+use catchlight_editor_server::launch::{
+    DEFAULT_PORT, Found, Reached, Served, find, hand_over, open_on, told,
+};
 use catchlight_editor_server::{
     Editor, FileStorage, HttpOptions, ImageModel, KeptStore, SidecarKeptStore, UiFiles,
     UserKeptStore, bind_http, user_kept_dir,
@@ -300,32 +302,39 @@ fn open_in(running: &Connection, model: Option<&str>, options: &Serve) -> Result
             ignored.join(", ")
         );
     }
-    let mut session = None;
+    let mut reached = None;
     if let Some(model) = model {
         reachable(running, model)?;
-        session = open_on(running, model);
-        if let Some(open) = session {
-            eprintln!("{NAME}: {model} is already open as session {}", open.0);
-        } else {
-            let code = open_in_running(running, model)?;
-            if code != ExitCode::SUCCESS {
-                return Ok(code);
+        reached = match open_on(running, model) {
+            Some(open) => Some((Reached::AlreadyOpen(open), Some(open))),
+            None => {
+                let code = open_in_running(running, model)?;
+                if code != ExitCode::SUCCESS {
+                    return Ok(code);
+                }
+                Some((Reached::Opened, open_on(running, model)))
             }
-            session = open_on(running, model);
-        }
+        };
     }
     if options.open {
+        let session = reached.and_then(|(_, session)| session);
         let handed = hand_over(running, session)
             .ok_or_else(|| anyhow!("the editor at {} gave no launch code", running.url))?;
-        // A native Editor has no page and no root: it shows its own window.
-        match (handed.page, running.root.is_none(), model) {
-            (true, _, _) => open_browser(&page_url(&running.url, &handed.code)),
-            (false, true, Some(model)) => {
-                eprintln!("{NAME}: opened {model} in the running Editor's window");
-            }
-            (false, true, None) => eprintln!("{NAME}: raised the running Editor's window"),
-            (false, false, _) => eprintln!("{NAME}: that editor serves no page to open"),
+        let model = model.zip(reached.map(|(reached, _)| reached));
+        match (handed.page, model) {
+            // The client already printed the session it opened, and the
+            // first line named the editor.
+            (true, None | Some((_, Reached::Opened))) => {}
+            (false, None) if running.root.is_some() => {}
+            _ => eprintln!("{NAME}: {}", told(running, &handed, model)),
         }
+        if handed.page {
+            open_browser(&page_url(&running.url, &handed.code));
+        }
+    } else if let Some((model, Reached::AlreadyOpen(session))) =
+        model.zip(reached.map(|(reached, _)| reached))
+    {
+        eprintln!("{NAME}: {model} is already open as session {}", session.0);
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -106,6 +106,44 @@ pub fn open_on(running: &Connection, file: &str) -> Option<SessionId> {
         .min_by_key(|session| session.0)
 }
 
+/// What a launch did with the model it named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reached {
+    /// The running editor opened it.
+    Opened,
+    /// It was already open there, as this session, which is shown instead.
+    AlreadyOpen(SessionId),
+}
+
+/// The line a launch handed over to `running` tells the person. Only a
+/// native Editor, with no page and no root, shows its own window.
+#[must_use]
+pub fn told(running: &Connection, handed: &Handed, model: Option<(&str, Reached)>) -> String {
+    let url = &running.url;
+    if !handed.page && running.root.is_none() {
+        return match model {
+            Some((model, Reached::Opened)) => {
+                format!("opened {model} in the running Editor's window")
+            }
+            Some((model, Reached::AlreadyOpen(session))) => format!(
+                "showed {model}, already open as session {}, in the running Editor's window",
+                session.0
+            ),
+            None => "raised the running Editor's window".to_owned(),
+        };
+    }
+    match model {
+        Some((model, Reached::Opened)) => {
+            format!("opened {model} in the editor already running at {url}")
+        }
+        Some((model, Reached::AlreadyOpen(session))) => format!(
+            "{model} is already open as session {} in the editor running at {url}",
+            session.0
+        ),
+        None => format!("an editor is already running at {url}"),
+    }
+}
+
 /// Tells the running editor a launch came to it, with the session it
 /// opened there, if any. `None` when it gave no answer.
 #[must_use]
@@ -372,5 +410,43 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), written);
         drop(busy);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_handed_over_launch_says_whether_it_opened_or_showed_the_model() {
+        let mut running = Connection {
+            url: "http://127.0.0.1:7323".into(),
+            token: String::new(),
+            pid: 1,
+            version: String::new(),
+            root: None,
+        };
+        let window = Handed {
+            code: String::new(),
+            page: false,
+        };
+        let shown = Some(("a.clm", Reached::AlreadyOpen(SessionId(1))));
+        let opened = Some(("a.clm", Reached::Opened));
+        assert_eq!(
+            told(&running, &window, opened),
+            "opened a.clm in the running Editor's window"
+        );
+        assert_eq!(
+            told(&running, &window, shown),
+            "showed a.clm, already open as session 1, in the running Editor's window"
+        );
+        assert_eq!(
+            told(&running, &window, None),
+            "raised the running Editor's window"
+        );
+        running.root = Some("/models".into());
+        assert_eq!(
+            told(&running, &window, shown),
+            "a.clm is already open as session 1 in the editor running at http://127.0.0.1:7323"
+        );
+        assert_eq!(
+            told(&running, &window, opened),
+            "opened a.clm in the editor already running at http://127.0.0.1:7323"
+        );
     }
 }

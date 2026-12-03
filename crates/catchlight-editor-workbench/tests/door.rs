@@ -213,7 +213,15 @@ fn a_second_launch_of_a_model_already_open_shows_its_tab_instead() {
     assert_ne!(bench.workbench.active(), Some(lan));
     let (_door, record) = door(&bench, dir.path());
 
-    hand_over_to(&record, Some(&first)).unwrap();
+    let said = hand_over_to(&record, Some(&first)).unwrap();
+    assert_eq!(
+        said,
+        format!(
+            "showed {}, already open as session {}, in the running Editor's window",
+            first.display(),
+            lan.0
+        )
+    );
     bench.workbench.pump();
     assert_eq!(
         bench.workbench.tabs().len(),
