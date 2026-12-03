@@ -10,7 +10,7 @@ mod recording;
 pub use history::*;
 pub use manifest::*;
 pub use mesh::*;
-pub use mesh_draft::MeshDraft;
+pub use mesh_draft::{MeshDraft, MeshGenerator};
 pub use recording::{
     RecordProperties, Recording, RecordingCell, RecordingError, RecordingKeyInsert, RecordingValue,
     RecordingWrite,

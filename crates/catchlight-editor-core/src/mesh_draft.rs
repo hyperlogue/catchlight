@@ -2,6 +2,7 @@
 //! once, so moving topology cannot become a texture deform.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use catchlight_core::formats::clm::ClmMesh;
 
@@ -12,7 +13,7 @@ pub struct MeshDraft {
     original: WorkingMesh,
     mesh: WorkingMesh,
     uv: UvMap,
-    alpha: AlphaMask,
+    alpha: Arc<AlphaMask>,
     before: Option<WorkingMesh>,
     /// Oldest first, capped at [`UNDO_DEPTH`].
     undo: VecDeque<WorkingMesh>,
@@ -51,7 +52,7 @@ impl MeshDraft {
             original: mesh.clone(),
             mesh,
             uv,
-            alpha,
+            alpha: Arc::new(alpha),
             before: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -159,37 +160,33 @@ impl MeshDraft {
     }
 
     pub fn generate_contour(&mut self, spacing: u32, margin: u32) -> Result<(), MeshError> {
-        let next = crate::contour_automesh(
-            &self.alpha,
-            &ContourKnobs {
-                spacing: spacing.clamp(1, 4096),
-                margin: margin.min(crate::MAX_CONTOUR_MARGIN),
-                ..Default::default()
-            },
-            &self.uv,
-            self.mesh.origin,
-        )?;
-        self.begin_gesture();
-        self.mesh = next;
-        self.end_gesture(true);
+        let next = self.generator().contour(spacing, margin)?;
+        self.replace(next);
         Ok(())
     }
 
     pub fn generate_grid(&mut self, cols: u32, rows: u32) -> Result<(), MeshError> {
-        let next = crate::grid_automesh(
-            &self.alpha,
-            &GridKnobs {
-                cols: cols.clamp(2, crate::MAX_GRID_DIVISIONS),
-                rows: rows.clamp(2, crate::MAX_GRID_DIVISIONS),
-                ..Default::default()
-            },
-            &self.uv,
-            self.mesh.origin,
-        )?;
+        let next = self.generator().grid(cols, rows)?;
+        self.replace(next);
+        Ok(())
+    }
+
+    /// What generation reads, so a slow generation can run away from the
+    /// draft and hand its result to [`Self::replace`].
+    #[must_use]
+    pub fn generator(&self) -> MeshGenerator {
+        MeshGenerator {
+            alpha: self.alpha.clone(),
+            uv: self.uv,
+            origin: self.mesh.origin,
+        }
+    }
+
+    /// Replaces the working mesh as one undo step, as generation does.
+    pub fn replace(&mut self, next: WorkingMesh) {
         self.begin_gesture();
         self.mesh = next;
         self.end_gesture(true);
-        Ok(())
     }
 
     pub fn undo(&mut self) {
@@ -207,6 +204,44 @@ impl MeshDraft {
 
     pub fn finish(&self) -> Result<ClmMesh, MeshError> {
         self.mesh.to_mesh(&self.uv, Some(&self.alpha))
+    }
+}
+
+/// A draft's artwork mask and texture mapping, detached from the draft.
+#[derive(Debug, Clone)]
+pub struct MeshGenerator {
+    alpha: Arc<AlphaMask>,
+    uv: UvMap,
+    origin: [f32; 2],
+}
+
+impl MeshGenerator {
+    /// Spacing and margin are in texels and clamped to what the tracer takes.
+    pub fn contour(&self, spacing: u32, margin: u32) -> Result<WorkingMesh, MeshError> {
+        crate::contour_automesh(
+            &self.alpha,
+            &ContourKnobs {
+                spacing: spacing.clamp(1, 4096),
+                margin: margin.min(crate::MAX_CONTOUR_MARGIN),
+                ..Default::default()
+            },
+            &self.uv,
+            self.origin,
+        )
+    }
+
+    /// Columns and rows are clamped to `2..=`[`MAX_GRID_DIVISIONS`](crate::MAX_GRID_DIVISIONS).
+    pub fn grid(&self, cols: u32, rows: u32) -> Result<WorkingMesh, MeshError> {
+        crate::grid_automesh(
+            &self.alpha,
+            &GridKnobs {
+                cols: cols.clamp(2, crate::MAX_GRID_DIVISIONS),
+                rows: rows.clamp(2, crate::MAX_GRID_DIVISIONS),
+                ..Default::default()
+            },
+            &self.uv,
+            self.origin,
+        )
     }
 }
 
@@ -300,5 +335,21 @@ mod tests {
             MeshDraft::new(&mesh, AlphaMask::new(40, 40, vec![255; 1600]).unwrap()),
             Err(MeshError::CustomTextureMapping)
         ));
+    }
+
+    #[test]
+    fn a_detached_generation_replaces_the_mesh_as_one_undo_step() {
+        let mut d = draft();
+        let generated = d.generator().grid(4, 4).unwrap();
+        let mut direct = draft();
+        direct.generate_grid(4, 4).unwrap();
+        assert_eq!(&generated, direct.working());
+
+        d.replace(generated.clone());
+        assert_eq!(d.working(), &generated);
+        assert!(d.dirty());
+        d.undo();
+        assert!(!d.dirty());
+        assert!(!d.can_undo());
     }
 }
