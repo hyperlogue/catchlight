@@ -12,6 +12,7 @@ mod common;
 
 use std::io::Cursor;
 use std::path::Path;
+use std::time::Duration;
 
 use catchlight_core::Vec2;
 use catchlight_editor_protocol::{
@@ -22,7 +23,7 @@ use catchlight_editor_workbench::panels::review::markup::{MarkupFrame, MarkupToo
 use catchlight_editor_workbench::panels::review::{
     AgentPhase, DraftAt, ImageState, ReviewPanel, Reviewer,
 };
-use catchlight_editor_workbench::{NoticeLevel, PointerEvent, Workbench};
+use catchlight_editor_workbench::{Clock as _, NoticeLevel, PointerEvent, Workbench};
 
 use common::{Bench, add_group, add_param, body, gated, granted, root};
 
@@ -537,6 +538,31 @@ fn unsent_comments_and_threads_can_be_deleted() {
         "a refusal is also a notice"
     );
     assert_eq!(errors(wb).len(), 1);
+}
+
+#[test]
+fn a_listening_agent_is_read_again_until_it_stops() {
+    let (mut bench, session, _head) = review();
+    assert!(bench.workbench.next_wake().is_none());
+    body(bench.agent(Command::ReviewPoll {
+        session,
+        agent: agent(),
+    }));
+    bench.workbench.pump();
+    let status = bench.workbench.review_status(session);
+    assert_eq!(status.phase, AgentPhase::Listening);
+    assert_eq!(
+        (status.label.as_str(), status.detail.as_str()),
+        ("Fixer", "listening")
+    );
+    assert_eq!(status.title, "Fixer: agent listening");
+    let wake = bench.workbench.next_wake().unwrap();
+    bench.clock.advance(Duration::from_secs(5));
+    assert!(bench.clock.now() >= wake);
+    assert!(
+        bench.workbench.pump(),
+        "a review due to be read again is a change"
+    );
 }
 
 #[test]

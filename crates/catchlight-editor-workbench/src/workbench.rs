@@ -225,6 +225,7 @@ impl Workbench {
         self.start_thumbnails();
         self.post_recording_stops();
         self.publish_due_presence();
+        self.poll_review();
         self.changes.get() != before
     }
 

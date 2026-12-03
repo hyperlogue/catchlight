@@ -237,7 +237,7 @@ impl Workbench {
     }
 
     /// Forgets reviews due to be read again, so the next view reads them.
-    pub fn poll_review(&mut self) {
+    pub(crate) fn poll_review(&mut self) {
         let now = self.clock.now();
         let mut due = false;
         for tab in self.tabs().to_vec() {
