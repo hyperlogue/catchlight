@@ -4,10 +4,10 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, CursorStyle, Div, ElementId, Empty, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, CursorStyle, Div, ElementId, Empty, Entity, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative,
 };
 
 use super::draft::{Commit, NumberRules, commit_number, format_number, parse_number, stepped};
@@ -138,9 +138,16 @@ pub fn number_group(fields: impl IntoIterator<Item = NumberField>) -> Div {
     )
 }
 
-/// A number field's draft, kept while the field is shown.
+/// A number field's draft, kept while the field is shown. Its text input
+/// exists only while the field is hovered, holds the focus, is being edited
+/// or scrubbed: an idle field draws its value as plain text, which costs a
+/// fraction of an input.
 struct Draft {
-    input: Entity<InputState>,
+    input: Option<Input>,
+    /// Holds the field's place in the Tab order while it has no input, and
+    /// hands the focus to the input it makes.
+    focus: FocusHandle,
+    hovered: bool,
     value: f64,
     rules: NumberRules,
     step: f64,
@@ -149,23 +156,88 @@ struct Draft {
     /// Where a drag of the prefix or unit began, and the value then.
     scrub: Option<(Pixels, f64)>,
     on_commit: Option<ValueHandler<f64>>,
+    _focused: Subscription,
+}
+
+/// A draft's text input and what it hears from it.
+struct Input {
+    state: Entity<InputState>,
     _events: Subscription,
 }
 
 impl Draft {
     fn new(value: f64, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(format_number(value)));
+        let focus = cx.focus_handle().tab_stop(true);
+        // Tab reached the plain value: make the input and move into it.
+        let _focused = cx.on_focus(&focus, window, |draft, window, cx| {
+            let input = draft.input(window, cx);
+            input.update(cx, |input, cx| input.focus(window, cx));
+        });
         Self {
-            _events: cx.subscribe_in(&input, window, |draft, _, event, window, cx| {
-                draft.heard(event, window, cx);
-            }),
-            input,
+            input: None,
+            focus,
+            hovered: false,
             value,
             rules: NumberRules::default(),
             step: 1.0,
             editing: false,
             scrub: None,
             on_commit: None,
+            _focused,
+        }
+    }
+
+    /// The text input, made now if there is none.
+    fn input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(input) = &self.input {
+            return input.state.clone();
+        }
+        let text = format_number(self.value);
+        let state = cx.new(|cx| InputState::new(window, cx).default_value(text));
+        let events = cx.subscribe_in(&state, window, |draft, _, event, window, cx| {
+            draft.heard(event, window, cx);
+        });
+        self.input = Some(Input {
+            state: state.clone(),
+            _events: events,
+        });
+        cx.notify();
+        state
+    }
+
+    /// The draft's text: the input's, or the value's while there is none.
+    fn text(&self, cx: &App) -> SharedString {
+        match &self.input {
+            Some(input) => input.state.read(cx).value(),
+            None => format_number(self.value).into(),
+        }
+    }
+
+    fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(|input| input.state.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// Lets the input go once nothing needs it.
+    fn settle(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.input.is_some()
+            && !self.hovered
+            && !self.editing
+            && self.scrub.is_none()
+            && !self.input_focused(window, cx)
+        {
+            self.input = None;
+            cx.notify();
+        }
+    }
+
+    fn hover(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.hovered = hovered;
+        if hovered {
+            self.input(window, cx);
+        } else {
+            self.settle(window, cx);
         }
     }
 
@@ -177,7 +249,10 @@ impl Draft {
                 window.blur(cx);
                 self.commit(window, cx);
             }
-            InputEvent::Blur => self.commit(window, cx),
+            InputEvent::Blur => {
+                self.commit(window, cx);
+                self.settle(window, cx);
+            }
         }
         cx.notify();
     }
@@ -187,7 +262,7 @@ impl Draft {
             return;
         }
         self.editing = false;
-        let draft = self.input.read(cx).value();
+        let draft = self.text(cx);
         match commit_number(&draft, self.value, self.rules) {
             Commit::Report(next) => {
                 if let Some(handler) = self.on_commit.clone() {
@@ -200,7 +275,7 @@ impl Draft {
 
     /// Whether there was an edit to revert.
     fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let edited = self.input.read(cx).value() != format_number(self.value);
+        let edited = self.text(cx) != format_number(self.value);
         self.editing = false;
         self.show_value(window, cx);
         cx.notify();
@@ -208,9 +283,13 @@ impl Draft {
     }
 
     fn show_value(&self, window: &mut Window, cx: &mut App) {
+        let Some(input) = &self.input else {
+            return;
+        };
         let text = format_number(self.value);
-        if self.input.read(cx).value() != text {
-            self.input
+        if input.state.read(cx).value() != text {
+            input
+                .state
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
     }
@@ -218,15 +297,15 @@ impl Draft {
     /// What the draft spells, or the value when it spells no number.
     fn current(&self, cx: &App) -> f64 {
         let any = NumberRules::default();
-        parse_number(&self.input.read(cx).value(), any).unwrap_or(self.value)
+        parse_number(&self.text(cx), any).unwrap_or(self.value)
     }
 
     /// Shows `next` as the user's draft.
     fn show_draft(&mut self, next: f64, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = true;
         let text = format_number(next);
-        self.input
-            .update(cx, |input, cx| input.set_value(text, window, cx));
+        let input = self.input(window, cx);
+        input.update(cx, |input, cx| input.set_value(text, window, cx));
         cx.notify();
     }
 
@@ -249,11 +328,12 @@ impl Draft {
     fn end_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scrub.take().is_some() {
             self.commit(window, cx);
+            self.settle(window, cx);
         }
     }
 
     fn invalid(&self, cx: &App) -> bool {
-        self.editing && parse_number(&self.input.read(cx).value(), self.rules).is_none()
+        self.editing && parse_number(&self.text(cx), self.rules).is_none()
     }
 }
 
@@ -311,9 +391,10 @@ impl RenderOnce for NumberField {
             draft.update(cx, |draft, cx| draft.show_value(window, cx));
         }
         let state = draft.read(cx);
-        let input = state.input.clone();
-        let focused = input.read(cx).focus_handle(cx).is_focused(window) && !self.disabled;
+        let input = state.input.as_ref().map(|input| input.state.clone());
+        let focused = state.input_focused(window, cx) && !self.disabled;
         let invalid = state.invalid(cx);
+        let (place, shown) = (state.focus.clone(), state.text(cx));
         let keyed = draft.clone();
         let side = |text: SharedString| {
             div()
@@ -353,8 +434,19 @@ impl RenderOnce for NumberField {
                     _ => return,
                 }
                 cx.stop_propagation();
-            })
-            .on_mouse_down_out(blur_if_focused(&input));
+            });
+        frame = match &input {
+            Some(input) => frame.on_mouse_down_out(blur_if_focused(input)),
+            // The plain value keeps the field's place in the Tab order.
+            None if !self.disabled => frame.track_focus(&place),
+            None => frame,
+        };
+        if !self.disabled {
+            let hovered = draft.clone();
+            frame = frame.on_hover(move |hovering, window, cx| {
+                hovered.update(cx, |draft, cx| draft.hover(*hovering, window, cx));
+            });
+        }
         if invalid {
             frame = frame
                 .border_color(t.danger)
@@ -377,12 +469,28 @@ impl RenderOnce for NumberField {
             frame = frame.child(handle(label, "prefix"));
         }
         let text = if invalid { t.danger } else { t.text };
-        frame = frame.child(
-            bare_input(&input, px(12.0), self.disabled)
-                .aria_label(self.label)
-                .text_right()
-                .text_color(text),
-        );
+        frame = match &input {
+            Some(input) => frame.child(
+                bare_input(input, px(12.0), self.disabled)
+                    .aria_label(self.label)
+                    .text_right()
+                    .text_color(text),
+            ),
+            None => frame.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(8.0))
+                    .text_right()
+                    .text_size(px(12.0))
+                    .line_height(relative(1.4))
+                    // A disabled input's text is the kit's muted colour.
+                    .text_color(if self.disabled { t.text_dim } else { text })
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(shown),
+            ),
+        };
         if let Some(unit) = self.unit {
             frame = frame.child(handle(side(unit).ml(px(4.0)).mr(px(8.0)), "unit"));
         }
