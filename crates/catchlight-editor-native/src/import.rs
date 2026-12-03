@@ -16,8 +16,8 @@ use catchlight_ui::gpui::{
     Styled as _, Subscription, Window, div, px,
 };
 use catchlight_ui::{
-    Button, ButtonVariant, Checkbox, Image, ImageData, Label, Modal, ScrollArea, Select, TOKENS,
-    TextField, TextFieldState, column, row,
+    Button, ButtonVariant, Checkbox, Image, ImageData, Label, Modal, Select, TOKENS, TextField,
+    TextFieldState, column, row,
 };
 
 use crate::bench::Bench;
@@ -199,6 +199,7 @@ impl Dialog {
         let key = format!("import art {kind:?}");
         let mut select = Select::new(id(format!("{key} source")))
             .compact(true)
+            .width(px(148.0))
             .disabled(!art.source_enabled);
         for (index, (source, label)) in art.sources.iter().enumerate() {
             select = select.option(index.to_string(), *label);
@@ -227,16 +228,7 @@ impl Dialog {
         if let Some(bytes) = &art.picture {
             let data = self.thumbnail(kind, bytes);
             let name = art.save_as;
-            line = line.child(
-                div()
-                    .size(px(48.0))
-                    .rounded(TOKENS.radius)
-                    .border_1()
-                    .border_color(TOKENS.border)
-                    .bg(TOKENS.well)
-                    .overflow_hidden()
-                    .children(data.map(|data| Image::new(&data))),
-            );
+            line = line.children(data.map(|data| Image::thumbnail(&data).size(px(48.0))));
             line = line.child(
                 Button::new(id(format!("{key} save")), art.save)
                     .compact(true)
@@ -410,14 +402,10 @@ impl Dialog {
         if let Some(model) = &view.image_model {
             body = body.child(self.image_model(model, window, cx));
         }
-        // The dialog keeps its actions in view; the sections scroll. Room
-        // left by the dialog's height, its title bar, padding and actions.
-        let dialog = px(720.0).min(window.viewport_size().height - px(64.0));
-        let room = (dialog - px(240.0)).max(px(160.0));
         let mut modal = Modal::new("import", view.title)
             .wide(true)
             .on_close(cx.listener(|this, _, _, cx| this.act(cx, Workbench::close_import)))
-            .child(ScrollArea::new("import-sections").max_h(room).child(body))
+            .child(body)
             .child(
                 column()
                     .pt(px(12.0))
