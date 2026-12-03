@@ -9,4 +9,5 @@ mod shortcut;
 
 pub use app_menu::{Menu, MenuBar, MenuItem, Quit};
 pub use dropdown::{DropdownItem, DropdownMenu};
+pub use panel::kbd;
 pub use shortcut::{Keys, format_shortcut, shortcut_hint};

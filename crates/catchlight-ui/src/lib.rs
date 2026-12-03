@@ -36,7 +36,7 @@ pub use lists::{
 pub use menus::{
     DropdownItem, DropdownMenu, Keys, Menu, MenuBar, MenuItem, Quit, format_shortcut, shortcut_hint,
 };
-pub use overlays::{Modal, Popover, Toast, tooltip};
+pub use overlays::{CommandPalette, Modal, PaletteCommand, Popover, Toast, tooltip};
 pub use theme::{TOKENS, Tokens};
 
 /// gpui: elements, contexts, entities, styling and events. gpui-kit's

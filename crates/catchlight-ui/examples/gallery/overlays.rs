@@ -4,8 +4,8 @@ use catchlight_ui::gpui::{
     AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, px,
 };
 use catchlight_ui::{
-    Button, ButtonVariant, Icon, IconButton, Label, Modal, Popover, TextField, TextFieldState,
-    Toast, column, row,
+    Button, ButtonVariant, CommandPalette, Icon, IconButton, Keys, Label, Modal, PaletteCommand,
+    Popover, TextField, TextFieldState, Toast, column, format_shortcut, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -18,6 +18,8 @@ pub struct Overlays {
     error: Option<SharedString>,
     name: TextFieldState,
     notices: usize,
+    palette: bool,
+    query: SharedString,
 }
 
 impl Overlays {
@@ -31,6 +33,8 @@ impl Overlays {
             error: None,
             name,
             notices: 0,
+            palette: false,
+            query: SharedString::default(),
         }
     }
 }
@@ -91,6 +95,18 @@ impl Gallery {
                             },
                         )),
                     ),
+            ))
+            .child(section_panel(
+                "Command palette",
+                row().child(
+                    Button::new("open-palette", "Command palette…")
+                        .icon(Icon::Search)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.overlays.palette = true;
+                            this.overlays.query = SharedString::default();
+                            cx.notify();
+                        })),
+                ),
             ))
             .child(section_panel("Popover", row().child(popover)))
             .child(section_panel(
@@ -176,6 +192,9 @@ impl Gallery {
                     .into_any_element(),
             );
         }
+        if s.palette {
+            open.push(palette(&s.query, cx));
+        }
         if let Some(notice) = &s.notice {
             open.push(
                 Toast::notice("notice", notice.clone())
@@ -198,4 +217,140 @@ impl Gallery {
         }
         open
     }
+}
+
+/// The gallery's palette, its commands filtered by `query` as an app would:
+/// by name and detail.
+fn palette(query: &str, cx: &mut Context<Gallery>) -> AnyElement {
+    let save = format_shortcut("secondary-s", Keys::native());
+    // Id, name, detail, icon, shortcut, group, disabled.
+    let commands = [
+        (
+            "select",
+            "Select",
+            "Pick and move nodes",
+            Icon::Select,
+            Some("V"),
+            "Tools",
+            false,
+        ),
+        (
+            "hand",
+            "Hand",
+            "Pan the view",
+            Icon::Hand,
+            Some("H"),
+            "Tools",
+            false,
+        ),
+        (
+            "save",
+            "Save model",
+            "Write the open model to its file",
+            Icon::Save,
+            Some(save.as_str()),
+            "File",
+            false,
+        ),
+        (
+            "export",
+            "Export preview…",
+            "Nothing to export yet",
+            Icon::Download,
+            None,
+            "File",
+            true,
+        ),
+        (
+            "grid",
+            "Show grid",
+            "View",
+            Icon::Grid,
+            Some("G"),
+            "View",
+            false,
+        ),
+        (
+            "fit",
+            "Fit model",
+            "View",
+            Icon::Fit,
+            Some("F"),
+            "View",
+            false,
+        ),
+        ("head", "head", "Part", Icon::Part, None, "Nodes", false),
+        (
+            "arm.left",
+            "arm.left",
+            "Part",
+            Icon::Part,
+            None,
+            "Nodes",
+            false,
+        ),
+        (
+            "arm.right",
+            "arm.right",
+            "Part",
+            Icon::Part,
+            None,
+            "Nodes",
+            false,
+        ),
+        ("torso", "torso", "Part", Icon::Part, None, "Nodes", false),
+        (
+            "leg.left",
+            "leg.left",
+            "Part",
+            Icon::Part,
+            None,
+            "Nodes",
+            false,
+        ),
+        (
+            "leg.right",
+            "leg.right",
+            "Part",
+            Icon::Part,
+            None,
+            "Nodes",
+            false,
+        ),
+    ];
+    let query = query.to_lowercase();
+    let shown = commands
+        .into_iter()
+        .filter(|(_, name, detail, ..)| format!("{name} {detail}").to_lowercase().contains(&query))
+        .map(|(id, name, detail, icon, shortcut, group, disabled)| {
+            let command = PaletteCommand::new(id, name)
+                .detail(detail)
+                .icon(icon)
+                .group(group)
+                .disabled(disabled);
+            match shortcut {
+                Some(shortcut) => command.shortcut(shortcut.to_owned()),
+                None => command,
+            }
+        });
+    CommandPalette::new("palette")
+        .placeholder("Search commands, tools, and nodes…")
+        .commands(shown)
+        .empty(
+            "No matches",
+            Some("Try a node name or an action like \u{201c}fit\u{201d}."),
+        )
+        .on_query(cx.listener(|this, query: &SharedString, _, cx| {
+            this.overlays.query = query.clone();
+            cx.notify();
+        }))
+        .on_choose(cx.listener(|this, id: &SharedString, _, cx| {
+            this.overlays.palette = false;
+            this.heard(format!("chose {id}"), cx);
+        }))
+        .on_close(cx.listener(|this, _, _, cx| {
+            this.overlays.palette = false;
+            this.heard("palette closed", cx);
+        }))
+        .into_any_element()
 }
