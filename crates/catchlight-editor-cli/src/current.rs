@@ -8,10 +8,22 @@ use catchlight_editor_protocol::{Command, EDITOR_DIR, Reply, Request, ResponseBo
 use crate::transport;
 
 fn current_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .or_else(|| std::env::var_os("LOCALAPPDATA").filter(|_| cfg!(windows)))
+    current_path_from(&|name| std::env::var_os(name))
+}
+
+/// `CATCHLIGHT_STATE_DIR`, which keeps a test's or an agent's editor off the
+/// person's own state, keeps this with it; else the per-user cache.
+fn current_path_from(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    if let Some(state) = var("CATCHLIGHT_STATE_DIR")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .filter(|dir| dir.is_absolute())
+    {
+        return state.join(EDITOR_DIR).join("current");
+    }
+    let base = var("XDG_CACHE_HOME")
+        .or_else(|| var("LOCALAPPDATA").filter(|_| cfg!(windows)))
+        .map(PathBuf::from)
+        .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
     base.join(EDITOR_DIR).join("current")
 }
@@ -78,5 +90,37 @@ fn instance_of(transport: &mut transport::Transport) -> Result<String> {
             ..
         } => Ok(instance),
         other => bail!("session_list answered {other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::Path;
+
+    use super::*;
+
+    fn path_with(vars: &[(&str, &str)]) -> PathBuf {
+        current_path_from(&|name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(value))
+        })
+    }
+
+    #[test]
+    fn a_state_directory_keeps_the_remembered_session_off_the_users_cache() {
+        let state = if cfg!(windows) { r"C:\state" } else { "/state" };
+        assert_eq!(
+            path_with(&[("XDG_CACHE_HOME", "/c"), ("CATCHLIGHT_STATE_DIR", state)]),
+            Path::new(state).join(EDITOR_DIR).join("current")
+        );
+        assert_eq!(
+            path_with(&[
+                ("XDG_CACHE_HOME", "/c"),
+                ("CATCHLIGHT_STATE_DIR", "relative")
+            ]),
+            Path::new("/c").join(EDITOR_DIR).join("current")
+        );
     }
 }
