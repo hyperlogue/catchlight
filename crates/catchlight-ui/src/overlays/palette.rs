@@ -93,6 +93,7 @@ pub struct CommandPalette {
     placeholder: SharedString,
     commands: Vec<PaletteCommand>,
     empty: (SharedString, Option<SharedString>),
+    hints: Vec<(Vec<SharedString>, SharedString)>,
     on_query: Option<ValueHandler<SharedString>>,
     on_choose: Option<ValueHandler<SharedString>>,
     on_close: Option<ValueHandler<DismissEvent>>,
@@ -106,6 +107,12 @@ impl CommandPalette {
             placeholder: "Search commands…".into(),
             commands: Vec::new(),
             empty: ("No matches".into(), None),
+            hints: [
+                (vec!["↑".into(), "↓".into()], "navigate".into()),
+                (vec!["↵".into()], "choose".into()),
+                (vec!["esc".into()], "close".into()),
+            ]
+            .into(),
             on_query: None,
             on_choose: None,
             on_close: None,
@@ -141,6 +148,19 @@ impl CommandPalette {
         body: Option<impl Into<SharedString>>,
     ) -> Self {
         self.empty = (title.into(), body.map(Into::into));
+        self
+    }
+
+    /// The keys under the list, each group of keycaps followed by what
+    /// they do; "↑ ↓ navigate, ↵ choose, esc close" until set.
+    pub fn hints<K: Into<SharedString>>(
+        mut self,
+        hints: impl IntoIterator<Item = (Vec<K>, impl Into<SharedString>)>,
+    ) -> Self {
+        self.hints = hints
+            .into_iter()
+            .map(|(keys, text)| (keys.into_iter().map(Into::into).collect(), text.into()))
+            .collect();
         self
     }
 
@@ -330,7 +350,7 @@ impl RenderOnce for CommandPalette {
                 .children(rows)
                 .into_any_element()
         };
-        let hint = div()
+        let mut hint = div()
             .flex()
             .items_center()
             .gap(px(5.0))
@@ -339,14 +359,10 @@ impl RenderOnce for CommandPalette {
             .border_t_1()
             .border_color(t.border)
             .text_size(t.font_size_small)
-            .text_color(t.text_dim)
-            .child(Keycap::new("↑"))
-            .child(Keycap::new("↓"))
-            .child("navigate")
-            .child(Keycap::new("↵"))
-            .child("choose")
-            .child(Keycap::new("esc"))
-            .child("close");
+            .text_color(t.text_dim);
+        for (keys, text) in self.hints {
+            hint = hint.children(keys.into_iter().map(Keycap::new)).child(text);
+        }
         Modal::new(self.id, self.title)
             .on_close(move |event, window, cx| close(event, window, cx))
             .child(search)
