@@ -41,11 +41,17 @@ use catchlight_editor_server::launch::{Found, find};
 use catchlight_editor_workbench::{
     Door, DoorOptions, hand_over_to, native_host, native_host_keeping,
 };
+use catchlight_ui::gpui::{Pixels, Size, px, size};
 
 use crate::bench::{Bench, Unshown};
 use crate::shell::Shell;
 
 const NAME: &str = "catchlight-editor-native";
+
+/// The smallest window the layout holds in. Narrower, the web turns to a
+/// drawer, which this Editor does not have; shorter, mesh mode's canvas
+/// tools run into each other.
+const MIN_SIZE: Size<Pixels> = size(px(1000.0), px(600.0));
 
 /// What the Editor is started with.
 #[derive(Debug, Default)]
@@ -229,9 +235,12 @@ impl Started {
             })
             .detach();
             let bench = Bench::over(unshown, cx);
-            let opened = catchlight_ui::open_window("Catchlight Editor", None, cx, |window, cx| {
-                Shell::new(bench, files, window, cx)
-            });
+            let opened = catchlight_ui::open_window(
+                "Catchlight Editor",
+                Some(MIN_SIZE),
+                cx,
+                |window, cx| Shell::new(bench, files, window, cx),
+            );
             let outcome = check::Outcome::default();
             let checked = check.clone();
             match (opened, check) {
