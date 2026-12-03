@@ -63,6 +63,11 @@ pub enum ViewportError {
 
 /// A viewport in one window. Clones share it; the surface leaves the window
 /// once every clone and every element made from it is dropped.
+///
+/// Anything an app draws over it, other than the library's overlays, must
+/// be elements of the view that holds its element, never a separate view:
+/// gpui draws such a view below the viewport when it changes alone, and the
+/// viewport cannot tell its renderer to present again.
 #[derive(Clone)]
 pub struct Viewport {
     attached: Rc<Attached>,
