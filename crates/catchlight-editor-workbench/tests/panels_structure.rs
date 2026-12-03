@@ -530,10 +530,11 @@ fn a_thumbnail_decodes_once_on_a_job_and_redraws_when_it_lands() {
     assert_eq!(bench.workbench.jobs()[0].label, "Previewing artwork");
     let replica = bench.workbench.replica(session).unwrap();
     assert!(replica.texture_thumbnail(&hair).is_none(), "still decoding");
+    // The decode may land in the next pump or in the settle.
+    let changes = bench.workbench.changes();
     bench.workbench.pump();
     assert!(bench.workbench.jobs().len() <= 1, "no second decode");
 
-    let changes = bench.workbench.changes();
     bench.settle();
     assert!(bench.wakes.count() > wakes, "the job's end woke the app");
     assert!(bench.workbench.changes() > changes, "and asks for a redraw");
