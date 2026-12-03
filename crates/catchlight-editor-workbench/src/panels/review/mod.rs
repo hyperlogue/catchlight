@@ -644,6 +644,7 @@ impl Workbench {
             return Err(not_found("that comment"));
         }
         Ok(self.spawn_job(
+            crate::JobKind::ReviewImages,
             "Reading images",
             Some(session),
             move |_| {
@@ -700,6 +701,7 @@ impl Workbench {
         }
         state.images.insert(image, ImageState::Loading);
         Some(self.spawn_job(
+            crate::JobKind::ReviewImages,
             "Reading an image",
             Some(session),
             move |host| {

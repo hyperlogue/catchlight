@@ -5,14 +5,17 @@
 //! The React editor's assembled window is the record of what each shows and
 //! when (packages/editor-web/src/editor/CatchlightEditor.tsx).
 
-use catchlight_editor_protocol::SessionId;
+use catchlight_editor_protocol::{ErrorCode, SessionId};
 
 use crate::modes::record::ModeButton;
 use crate::panels::Question;
 use crate::panels::structure::movable_selection;
 use crate::prompts::{Answer, Prompt, PromptKind};
 use crate::tools::Tool;
-use crate::{Mode, Replica, Workbench};
+use crate::{Mode, Refusal, Replica, Workbench};
+
+/// Why undo and redo wait.
+pub const HISTORY_WAITS: &str = "Undo and redo wait until the artwork import finishes.";
 
 /// A key with its modifiers, printed for the platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,15 +310,26 @@ impl Replica {
 }
 
 impl Workbench {
-    /// A job runs on the session: an open, save, import, artwork decode or
-    /// mesh generation. History and the mode buttons wait for it.
+    /// A job runs that undo and redo wait for, as the web's `actions.busy`
+    /// and `editing.busy` hold them ([`JobKind::holds_history`](crate::JobKind::holds_history)).
     #[must_use]
     pub fn busy(&self, session: SessionId) -> bool {
-        self.jobs().iter().any(|job| job.session == Some(session))
+        self.jobs()
+            .iter()
+            .any(|job| job.session == Some(session) && job.kind.holds_history())
     }
 
-    /// Whether undo is offered: there is something to undo and no job runs
-    /// on the session.
+    /// Refuses history while [`Self::busy`]; the web has no message, its
+    /// buttons being disabled.
+    pub(crate) fn not_busy(&self, session: SessionId) -> Result<(), Refusal> {
+        if self.busy(session) {
+            return Err(Refusal::new(ErrorCode::BadRequest, HISTORY_WAITS));
+        }
+        Ok(())
+    }
+
+    /// Whether undo is offered: there is something to undo and nothing
+    /// holds history.
     #[must_use]
     pub fn can_undo(&self, session: SessionId) -> bool {
         !self.busy(session) && self.replica(session).is_some_and(Replica::can_undo)
@@ -324,17 +338,6 @@ impl Workbench {
     #[must_use]
     pub fn can_redo(&self, session: SessionId) -> bool {
         !self.busy(session) && self.replica(session).is_some_and(Replica::can_redo)
-    }
-
-    /// The mode buttons, none enabled while a job runs on the session.
-    #[must_use]
-    pub fn mode_buttons(&self, session: SessionId) -> Option<[ModeButton; 3]> {
-        let busy = self.busy(session);
-        let mut buttons = self.replica(session)?.mode_buttons();
-        for button in &mut buttons {
-            button.enabled &= !busy;
-        }
-        Some(buttons)
     }
 
     /// The line beside the save button for a session, or none open.
@@ -480,7 +483,7 @@ impl Workbench {
             format!("SCENE / {name}")
         });
         CanvasChrome {
-            modes: active.and_then(|s| self.mode_buttons(s)),
+            modes: replica.map(Replica::mode_buttons),
             scene_label,
             tools: (!covered).then(|| {
                 [

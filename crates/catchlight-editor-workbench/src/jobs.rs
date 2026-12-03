@@ -7,12 +7,49 @@ use catchlight_editor_protocol::SessionId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct JobId(u64);
 
+/// What a job does, set where it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JobKind {
+    /// Opening a model file into a new tab.
+    Open,
+    /// Saving the model to its file.
+    Save,
+    SaveVersion,
+    /// Opening a saved version to show it.
+    OpenVersion,
+    RestoreVersion,
+    /// Adding image files to the model as parts.
+    ImportArtwork,
+    /// Decoding the artwork panel's thumbnails.
+    Thumbnails,
+    /// Adding artwork to a part from the properties panel.
+    Texture,
+    MeshGeneration,
+    /// Writing the preview PNG.
+    Export,
+    /// Reading images for review comments.
+    ReviewImages,
+    /// The layer import's reading, drawing and rigging.
+    LayerImport,
+}
+
+impl JobKind {
+    /// Undo and redo wait for it. The web disables them while a workspace
+    /// action or an edit is in flight; of those, only the artwork import
+    /// runs on a job here.
+    #[must_use]
+    pub const fn holds_history(self) -> bool {
+        matches!(self, Self::ImportArtwork)
+    }
+}
+
 /// A job the UI can show while it runs. It leaves the list when its
 /// completion has run on the UI thread; its outcome is reported there,
 /// usually as a notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
     pub id: JobId,
+    pub kind: JobKind,
     /// For a person: "Saving lan", say.
     pub label: String,
     /// The session it works on, if one.
@@ -28,11 +65,18 @@ pub struct Jobs {
 }
 
 impl Jobs {
-    pub fn start(&mut self, label: String, session: Option<SessionId>, now: Instant) -> JobId {
+    pub fn start(
+        &mut self,
+        kind: JobKind,
+        label: String,
+        session: Option<SessionId>,
+        now: Instant,
+    ) -> JobId {
         self.next += 1;
         let id = JobId(self.next);
         self.running.push(Job {
             id,
+            kind,
             label,
             session,
             started: now,

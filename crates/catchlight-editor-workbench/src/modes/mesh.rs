@@ -685,6 +685,7 @@ impl Workbench {
             Generate::Grid { .. } => "Laying out a mesh grid",
         };
         Ok(self.spawn_job(
+            crate::JobKind::MeshGeneration,
             label,
             Some(session),
             move |_| {

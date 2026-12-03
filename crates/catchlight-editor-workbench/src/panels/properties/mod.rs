@@ -662,6 +662,7 @@ impl Workbench {
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
         );
         Ok(self.spawn_job(
+            crate::JobKind::Texture,
             label,
             Some(session),
             move |host| add_texture(host, session, node, &file),

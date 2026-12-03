@@ -415,9 +415,10 @@ fn plural_properties(n: usize) -> String {
 }
 
 impl Replica {
-    /// The mode buttons, in order.
+    /// The mode buttons, in order. The web disables them while an edit is
+    /// in flight; edits here finish before the call returns.
     #[must_use]
-    pub(crate) fn mode_buttons(&self) -> [ModeButton; 3] {
+    pub fn mode_buttons(&self) -> [ModeButton; 3] {
         let mode = self.mode();
         let artwork = self
             .selection()

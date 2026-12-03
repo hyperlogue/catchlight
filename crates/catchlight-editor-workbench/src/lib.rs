@@ -36,7 +36,7 @@ mod workbench;
 pub use clock::{Clock, SystemClock};
 pub use host::{Grants, native_host};
 pub use inbox::Waker;
-pub use jobs::{Job, JobId};
+pub use jobs::{Job, JobId, JobKind};
 pub use modes::{
     Generate, Guarded, MeshMode, MeshTool, Mode, RecordMode, RecordTarget, RecordTool, mesh,
     record, workspace,

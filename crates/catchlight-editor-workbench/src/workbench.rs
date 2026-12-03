@@ -15,7 +15,7 @@ use crate::changes::Changes;
 use crate::clock::Clock;
 use crate::host::{Grants, grant_file, timed};
 use crate::inbox::{Completion, Inbox, Message, Waker};
-use crate::jobs::{Job, JobId, Jobs};
+use crate::jobs::{Job, JobId, JobKind, Jobs};
 use crate::modes::Guarded;
 use crate::notices::{Notice, NoticeId, NoticeLevel, Notices};
 use crate::prompts::{Answer, AnswerError, Prompt, PromptId, PromptKind, Prompts, Then};
@@ -453,6 +453,7 @@ impl Workbench {
         let label = format!("Opening {}", display_name(&key));
         let id = self.next_request();
         let job = self.spawn_job(
+            JobKind::Open,
             label,
             None,
             move |host| {
@@ -524,6 +525,7 @@ impl Workbench {
         let title = self.title_of(session);
         let id = self.next_request();
         self.spawn_job(
+            JobKind::Save,
             format!("Saving {title}"),
             Some(session),
             move |host| {
@@ -589,6 +591,7 @@ impl Workbench {
     /// untouched.
     pub fn undo(&mut self, session: SessionId) -> Result<(), Refusal> {
         self.not_viewing(session)?;
+        self.not_busy(session)?;
         if let Some(replica) = self.replicas.get_mut(&session)
             && replica.mesh().is_some()
         {
@@ -602,6 +605,7 @@ impl Workbench {
 
     pub fn redo(&mut self, session: SessionId) -> Result<(), Refusal> {
         self.not_viewing(session)?;
+        self.not_busy(session)?;
         if let Some(replica) = self.replicas.get_mut(&session)
             && replica.mesh().is_some()
         {
@@ -650,13 +654,16 @@ impl Workbench {
     /// panics is reported as a notice instead.
     pub fn spawn_job<R: Send + 'static>(
         &mut self,
+        kind: JobKind,
         label: impl Into<String>,
         session: Option<SessionId>,
         work: impl FnOnce(&Editor) -> R + Send + 'static,
         done: impl FnOnce(&mut Self, R) + Send + 'static,
     ) -> JobId {
         let label = label.into();
-        let id = self.jobs.start(label.clone(), session, self.clock.now());
+        let id = self
+            .jobs
+            .start(kind, label.clone(), session, self.clock.now());
         self.changes.bump();
         let host = self.host.clone();
         let inbox = self.inbox.clone();

@@ -205,6 +205,7 @@ impl Workbench {
             key: None,
         };
         Ok(self.spawn_job(
+            crate::JobKind::SaveVersion,
             format!("Saving a version of {title}"),
             Some(session),
             move |host| {
@@ -241,6 +242,7 @@ impl Workbench {
         state.asked += 1;
         let asked = state.asked;
         Ok(self.spawn_job(
+            crate::JobKind::OpenVersion,
             format!("Opening version {version}"),
             Some(session),
             move |host| {
@@ -361,6 +363,7 @@ impl Workbench {
         }
         state.restoring = true;
         Ok(self.spawn_job(
+            crate::JobKind::RestoreVersion,
             format!("Restoring version {version}"),
             Some(session),
             move |host| {

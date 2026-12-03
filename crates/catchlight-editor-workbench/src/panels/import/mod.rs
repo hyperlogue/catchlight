@@ -370,6 +370,7 @@ impl Workbench {
         importer.reads += 1;
         importer.error = None;
         Ok(self.spawn_job(
+            crate::JobKind::LayerImport,
             "Reading layers",
             None,
             move |_| layers::read(&paths),
@@ -429,6 +430,7 @@ impl Workbench {
         };
         self.importer_mut().reads += 1;
         Ok(Some(self.spawn_job(
+            crate::JobKind::LayerImport,
             "Reading a picture",
             None,
             move |_| std::fs::read(&path).map(Some).map_err(|e| e.to_string()),
@@ -476,6 +478,7 @@ impl Workbench {
     pub fn choose_art(&mut self, kind: ExpressionArtKind, path: PathBuf) -> JobId {
         self.importer_mut().reads += 1;
         self.spawn_job(
+            crate::JobKind::LayerImport,
             "Reading a picture",
             None,
             move |_| std::fs::read(&path).map_err(|e| e.to_string()),
@@ -512,6 +515,7 @@ impl Workbench {
         art.drawing = true;
         art.error = None;
         Ok(self.spawn_job(
+            crate::JobKind::LayerImport,
             "Drawing an expression picture",
             None,
             move |host| drawer.draw(host, kind, artwork),
@@ -535,6 +539,7 @@ impl Workbench {
     /// Reads which image model draws, and whether a key is saved, on a job.
     pub fn refresh_image_model(&mut self) -> JobId {
         self.spawn_job(
+            crate::JobKind::LayerImport,
             "Reading the image model",
             None,
             |host| {
@@ -592,6 +597,7 @@ impl Workbench {
         importer.changing = true;
         importer.error = None;
         self.spawn_job(
+            crate::JobKind::LayerImport,
             "Saving the image model",
             None,
             move |host| {
@@ -667,6 +673,7 @@ impl Workbench {
             }
         }
         let job = self.spawn_job(
+            crate::JobKind::LayerImport,
             label,
             None,
             move |host| run_import(host, &*drawer, &layers, plan, options, &at, &stop),

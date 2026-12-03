@@ -167,6 +167,7 @@ impl Workbench {
             .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, "no preview frame was asked for"))?;
         state.writing = true;
         Ok(self.spawn_job(
+            crate::JobKind::Export,
             "Exporting the preview",
             Some(session),
             move |_| write_png(&path, size, rgba),

@@ -166,6 +166,7 @@ impl Workbench {
             _ => format!("Importing {} images", files.len()),
         };
         Ok(self.spawn_job(
+            crate::JobKind::ImportArtwork,
             label,
             Some(session),
             move |host| {

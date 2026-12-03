@@ -14,9 +14,9 @@ use catchlight_editor_protocol::{
     Command, MeshSetArgs, NodeId, NodeKindArg, Request, ResponseBody, SessionId, TextureEncoding,
 };
 use catchlight_editor_server::Attachments;
-use catchlight_editor_workbench::chrome::{Choice, Emphasis, Shortcut, WindowAction};
+use catchlight_editor_workbench::chrome::{self, Choice, Emphasis, Shortcut, WindowAction};
 use catchlight_editor_workbench::workspace::LeftTab;
-use catchlight_editor_workbench::{Answer, Mode, PromptKind, Tool, Workbench};
+use catchlight_editor_workbench::{Answer, JobKind, Mode, PromptKind, Tool, Workbench};
 
 use common::{Bench, add_group, body, gated, root};
 
@@ -174,30 +174,62 @@ fn an_open_model_shows_its_tab_save_state_selection_and_tools() {
     assert!(tabs[1].active && !tabs[0].active);
 }
 
+/// An opaque 4 × 4 TGA.
+fn tga() -> Vec<u8> {
+    let mut artwork = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 4, 0, 32, 0x28];
+    for _ in 0..16 {
+        artwork.extend_from_slice(&[40, 80, 160, 255]);
+    }
+    artwork
+}
+
 #[test]
-fn a_running_job_holds_history_and_the_modes() {
+fn a_save_leaves_history_and_the_modes_offered_as_the_web_does() {
     let (host, storage) = gated();
     let mut bench = Bench::over(host, storage.clone());
     let wb = &mut bench.workbench;
     let session = wb.new_session().unwrap();
     let top = root(wb, session);
     wb.send(add_group(session, top, "Head")).unwrap();
-    assert!(wb.can_undo(session) && !wb.busy(session));
-    assert!(wb.mode_buttons(session).unwrap()[2].enabled);
 
     storage.hold();
     let path = std::env::temp_dir().join("held-chrome").join("slow.clm");
     wb.save_as(session, &path).unwrap();
     storage.wait_for_writer();
-    assert!(wb.busy(session));
-    assert!(!wb.can_undo(session) && !wb.toolbar().undo.enabled);
-    assert!(wb.mode_buttons(session).unwrap().iter().all(|b| !b.enabled));
+    assert_eq!(wb.jobs()[0].kind, JobKind::Save);
+    assert!(!wb.busy(session) && wb.can_undo(session) && wb.toolbar().undo.enabled);
+    let replica = wb.replica(session).unwrap();
+    assert!(replica.mode_buttons()[2].enabled);
+    wb.undo(session).unwrap();
 
     storage.release();
     bench.settle();
+}
+
+#[test]
+fn an_artwork_import_holds_history_until_it_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Hair.tga");
+    std::fs::write(&file, tga()).unwrap();
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    let wb = &mut bench.workbench;
+    let session = wb.new_session().unwrap();
+    let top = root(wb, session);
+    wb.send(add_group(session, top, "Head")).unwrap();
+    assert!(wb.can_undo(session) && !wb.busy(session));
+
+    wb.import_artwork(session, vec![file]).unwrap();
+    assert_eq!(wb.jobs()[0].kind, JobKind::ImportArtwork);
+    assert!(wb.busy(session));
+    assert!(!wb.can_undo(session) && !wb.toolbar().undo.enabled);
+    assert!(!wb.menus().edit[0][0].enabled);
+    let refused = wb.undo(session).unwrap_err();
+    assert_eq!(refused.message, chrome::HISTORY_WAITS);
+
+    bench.settle();
     let wb = &bench.workbench;
     assert!(!wb.busy(session) && wb.can_undo(session));
-    assert!(wb.mode_buttons(session).unwrap()[0].enabled);
 }
 
 #[test]

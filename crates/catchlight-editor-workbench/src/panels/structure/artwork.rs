@@ -226,6 +226,7 @@ impl Workbench {
                 continue;
             }
             self.spawn_job(
+                crate::JobKind::Thumbnails,
                 "Previewing artwork",
                 Some(session),
                 move |_| {
