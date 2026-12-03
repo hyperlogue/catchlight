@@ -66,6 +66,9 @@ const NEVER_IN_THE_FRAME: [&str; 7] = [
     "catchlight-player-wasm",
 ];
 
+/// The native Editor's window is a program: nothing builds on it.
+const NATIVE_EDITOR: &str = "catchlight-editor-native";
+
 const ABOVE_THE_LINE: [&str; 4] = [
     "catchlight-editor-protocol",
     "catchlight-editor-server",
@@ -100,9 +103,36 @@ fn the_editor_frame_never_depends_on_a_ui_toolkit_or_a_browser() {
     never_depends(FRAME, &NEVER_IN_THE_FRAME);
 }
 
-fn never_depends(from: &str, forbidden: &[&str]) {
+#[test]
+fn nothing_depends_on_the_native_editor() {
     let metadata = metadata();
+    let members: Vec<&str> = metadata["workspace_members"]
+        .as_array()
+        .expect("cargo metadata lists the workspace members")
+        .iter()
+        .map(|id| id.as_str().expect("a member id"))
+        .collect();
+    let names: Vec<&str> = metadata["packages"]
+        .as_array()
+        .expect("cargo metadata lists packages")
+        .iter()
+        .filter(|package| members.contains(&package["id"].as_str().unwrap_or_default()))
+        .map(|package| package["name"].as_str().expect("a package name"))
+        .collect();
+    assert!(
+        names.contains(&NATIVE_EDITOR),
+        "{NATIVE_EDITOR} is not in the workspace; fix this test"
+    );
+    for member in names.into_iter().filter(|name| *name != NATIVE_EDITOR) {
+        never_depends_in(&metadata, member, &[NATIVE_EDITOR]);
+    }
+}
 
+fn never_depends(from: &str, forbidden: &[&str]) {
+    never_depends_in(&metadata(), from, forbidden);
+}
+
+fn never_depends_in(metadata: &serde_json::Value, from: &str, forbidden: &[&str]) {
     let names: HashMap<&str, &str> = metadata["packages"]
         .as_array()
         .expect("cargo metadata lists packages")
