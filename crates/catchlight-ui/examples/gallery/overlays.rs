@@ -166,7 +166,17 @@ impl Gallery {
                     .child(Label::hint(
                         "Your .clm file contains the complete model and its artwork.",
                     ))
-                    .child(column().mt(px(12.0)).child(TextField::new(&s.name)))
+                    .child(
+                        column()
+                            .mt(px(12.0))
+                            .child(TextField::new(&s.name).on_commit(
+                                // Reads the field's own state, which the handler may.
+                                cx.listener(|this, _: &SharedString, _, cx| {
+                                    let name = this.overlays.name.value(cx);
+                                    this.heard(format!("file name {name}"), cx);
+                                }),
+                            )),
+                    )
                     .footer(
                         Button::new("show-error", "Fail")
                             .variant(ButtonVariant::Danger)

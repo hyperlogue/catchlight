@@ -41,7 +41,7 @@ impl Field {
             InputEvent::Change => {
                 if let Some(handler) = self.on_change.clone() {
                     let value = self.input.read(cx).value();
-                    handler(&value, window, cx);
+                    hand_over(handler, value, window, cx);
                 }
             }
             InputEvent::PressEnter {
@@ -69,7 +69,7 @@ impl Field {
                 if value != draft {
                     self.set_text(value.clone(), window, cx);
                 }
-                handler(&value, window, cx);
+                hand_over(handler, value, window, cx);
             }
             Commit::Revert => self.revert(window, cx),
         }
@@ -85,6 +85,12 @@ impl Field {
         self.input
             .update(cx, |input, cx| input.set_value(value, window, cx));
     }
+}
+
+/// Calls `handler` once this field is no longer being updated, so it may
+/// read or set the [`TextFieldState`] that called it.
+fn hand_over(handler: TextHandler, value: SharedString, window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| handler(&value, window, cx));
 }
 
 impl TextFieldState {
