@@ -106,8 +106,8 @@ pub struct Workbench {
     grants: Arc<dyn Grants>,
     inbox: Arc<Inbox>,
     _events: Subscription,
-    clock: Arc<dyn Clock>,
-    changes: Changes,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) changes: Changes,
     /// The host's sessions, in the order it lists them, without read-only
     /// version views.
     tabs: Vec<Tab>,
@@ -120,6 +120,10 @@ pub struct Workbench {
     warned: HashSet<SessionId>,
     /// A guarded action the UI runs itself, let through by an answer.
     pub(crate) resumed: Option<Guarded>,
+    /// The person at this Editor, as review comments and versions sign them.
+    pub(crate) reviewer: Option<crate::panels::review::Reviewer>,
+    /// Layer import, which makes a session rather than working in one.
+    pub(crate) importer: crate::panels::import::Importer,
     next_request: u64,
 }
 
@@ -163,6 +167,8 @@ impl Workbench {
             notices: Notices::default(),
             warned: HashSet::new(),
             resumed: None,
+            reviewer: None,
+            importer: crate::panels::import::Importer::default(),
             next_request: 1,
         };
         workbench.refresh_tabs();
@@ -195,7 +201,12 @@ impl Workbench {
                     heard.sessions = true;
                 }
                 Message::Host(Event::SessionsChanged) => heard.sessions = true,
-                Message::Host(Event::ReviewChanged { .. } | Event::VersionsChanged { .. }) => {
+                Message::Host(Event::ReviewChanged { session }) => {
+                    self.review_changed(session);
+                    self.changes.bump();
+                }
+                Message::Host(Event::VersionsChanged { session }) => {
+                    self.versions_changed(session);
                     self.changes.bump();
                 }
                 Message::Job(id, completion) => {
@@ -218,7 +229,8 @@ impl Workbench {
     }
 
     /// When [`Self::pump`] next has timed work: a presence send coming due,
-    /// a param sweep's next step, or thumbnails waiting to be decoded.
+    /// a param sweep's next step, thumbnails waiting to be decoded, or a
+    /// review to read again while an agent listens.
     #[must_use]
     pub fn next_wake(&self) -> Option<Instant> {
         self.replicas
@@ -228,6 +240,7 @@ impl Workbench {
                 [replica.presence.due(), replica.sweep_due(), thumbnails]
             })
             .flatten()
+            .chain(self.review_wake())
             .min()
     }
 

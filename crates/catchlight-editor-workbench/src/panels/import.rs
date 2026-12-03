@@ -1,6 +1,12 @@
 //! Importing artwork and models.
 
-/// The import panel's working state on a replica: a search text, an open
-/// disclosure, an armed action.
+/// Layer import's working state, which belongs to no session.
 #[derive(Debug, Default)]
-pub struct State {}
+pub struct Importer {}
+
+impl crate::workbench::Workbench {
+    #[must_use]
+    pub const fn importer(&self) -> &Importer {
+        &self.importer
+    }
+}

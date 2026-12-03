@@ -8,6 +8,7 @@ use crate::workbench::Workbench;
 pub mod animations;
 pub mod bindings;
 pub mod controls;
+pub mod export;
 pub mod expressions;
 pub mod import;
 pub mod model;
@@ -24,8 +25,8 @@ pub struct PanelState {
     pub animations: animations::State,
     pub bindings: bindings::State,
     pub controls: controls::State,
+    pub export: export::State,
     pub expressions: expressions::State,
-    pub import: import::State,
     pub model: model::State,
     pub params: params::State,
     pub properties: properties::State,
@@ -40,6 +41,7 @@ pub struct PanelState {
 /// answer goes on to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Question {
+    ExportLocation(export::ExportLocation),
     Nonstandard(official::Nonstandard),
     StandardVisemes(expressions::StandardVisemes),
 }
@@ -47,6 +49,7 @@ pub enum Question {
 impl Question {
     pub(crate) const fn takes(&self, answer: &Answer) -> bool {
         match self {
+            Self::ExportLocation(_) => matches!(answer, Answer::Location(_) | Answer::Cancel),
             Self::Nonstandard(_) => matches!(answer, Answer::Keep | Answer::Cancel),
             Self::StandardVisemes(_) => {
                 matches!(answer, Answer::Keep | Answer::Replace | Answer::Cancel)
@@ -60,6 +63,9 @@ impl Workbench {
     pub(crate) fn carry_on(&mut self, session: SessionId, question: Question, answer: Answer) {
         // A failure below is already a notice.
         match (question, answer) {
+            (Question::ExportLocation(question), Answer::Location(path)) => {
+                self.export_to(session, question, path).ok();
+            }
             (Question::Nonstandard(question), Answer::Keep) => {
                 self.keep_nonstandard(session, question);
             }

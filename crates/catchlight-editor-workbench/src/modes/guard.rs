@@ -33,6 +33,11 @@ pub enum Guarded {
     Import,
     /// Exporting the active session; as [`Self::Import`].
     Export,
+    /// Restoring a saved version into its session.
+    Restore {
+        session: SessionId,
+        version: u64,
+    },
 }
 
 impl Guarded {
@@ -42,7 +47,8 @@ impl Guarded {
             Self::Mode { session, .. }
             | Self::Close(session)
             | Self::Save(session)
-            | Self::SaveAs(session, _) => Some(*session),
+            | Self::SaveAs(session, _)
+            | Self::Restore { session, .. } => Some(*session),
             Self::SwitchTab(_) | Self::NewSession | Self::Open(_) | Self::Import | Self::Export => {
                 active
             }
@@ -194,6 +200,9 @@ impl Workbench {
             }
             Guarded::SaveAs(session, path) => {
                 self.save_as_now(session, &path).ok();
+            }
+            Guarded::Restore { session, version } => {
+                self.restore_now(session, version).ok();
             }
             Guarded::Import | Guarded::Export => self.resumed = Some(action),
         }
