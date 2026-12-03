@@ -32,8 +32,8 @@ pub use layout::{
     Split, Tab, TabStrip, auto_columns, column, row,
 };
 pub use lists::{
-    Card, Disclosure, DropZone, EmptyState, ListRow, Tree, TreeEvent, TreeRow, TreeState,
-    VirtualGrid, VirtualList, VirtualScroll,
+    Card, Disclosure, DropZone, EmptyState, GridSection, ListRow, Tree, TreeEvent, TreeRow,
+    TreeState, VirtualGrid, VirtualList, VirtualScroll, VirtualSections,
 };
 pub use menus::{
     DropdownItem, DropdownMenu, Keys, Menu, MenuBar, MenuItem, Modifiers, Quit, format_keys,

@@ -4,12 +4,12 @@
 use std::rc::Rc;
 
 use catchlight_ui::gpui::{
-    AnyElement, App, Context, IntoElement, ParentElement as _, SharedString, Styled as _,
-    WeakEntity, div, px,
+    AnyElement, App, Context, Edges, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, div, px,
 };
 use catchlight_ui::{
-    Button, Icon, Label, NumberField, Segment, Segmented, Select, Slider, TOKENS, VirtualGrid,
-    VirtualList, VirtualScroll, column, row,
+    Button, GridSection, Icon, Label, NumberField, Segment, Segmented, Select, Slider, TOKENS,
+    VirtualGrid, VirtualList, VirtualScroll, VirtualSections, column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -24,6 +24,9 @@ pub struct Scale {
     kinds: Rc<Vec<SharedString>>,
     list: VirtualScroll,
     grid: VirtualScroll,
+    sections: VirtualScroll,
+    /// The sections case's selected item, drawn taller.
+    selected: Option<usize>,
 }
 
 impl Scale {
@@ -36,6 +39,8 @@ impl Scale {
             kinds: Rc::new(vec!["eye".into(); ITEMS]),
             list: VirtualScroll::new(),
             grid: VirtualScroll::new(),
+            sections: VirtualScroll::new(),
+            selected: None,
         }
     }
 }
@@ -81,13 +86,143 @@ fn card(index: usize, value: f64, gallery: &WeakEntity<Gallery>) -> AnyElement {
         .into_any_element()
 }
 
+/// The sections case: posed, driven and held items under headings, as the
+/// Params panel lays them out; every fifth is driven and a line taller, and
+/// the selected one taller again.
+const SECTIONS: [(&str, usize); 3] = [("Posed", 400), ("Driven", 400), ("Held", 200)];
+
+/// A sections-case item's height: a plain card, a line for being driven
+/// and one for being selected.
+fn item_height(global: usize, selected: Option<usize>) -> Pixels {
+    let mut height = 30.0;
+    if global.is_multiple_of(5) {
+        height += 16.0;
+    }
+    if selected == Some(global) {
+        height += 16.0;
+    }
+    px(height)
+}
+
 impl Gallery {
+    fn sections_case(&self, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.scale.selected;
+        let gallery = cx.entity().downgrade();
+        let mut grid =
+            VirtualSections::new("scale-sections", px(260.0)).scroll(&self.scale.sections);
+        // Each heading counts as an item, so the sections' items start
+        // past the headings before them.
+        let mut start = 0;
+        for (index, (name, count)) in SECTIONS.into_iter().enumerate() {
+            if index > 0 {
+                grid = grid.section(GridSection::full(
+                    // The hint wraps below 420 px.
+                    |width| {
+                        if width < px(420.0) {
+                            px(37.0)
+                        } else {
+                            px(21.0)
+                        }
+                    },
+                    move |_, _| {
+                        row()
+                            .gap(px(8.0))
+                            .px(px(10.0))
+                            .child(Label::heading(name))
+                            .child(Label::hint("Set by other params").small(true))
+                            .flex_wrap()
+                            .into_any_element()
+                    },
+                ));
+                start += 1;
+            }
+            let first = start;
+            let gallery = gallery.clone();
+            grid = grid.section(
+                GridSection::items(
+                    count,
+                    move |i| item_height(first + i, selected),
+                    move |i, _, _| {
+                        let global = first + i;
+                        let chosen = gallery.clone();
+                        let mut card = column()
+                            .id(("section-card", global))
+                            .size_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .gap(px(2.0))
+                            .rounded(TOKENS.radius)
+                            .bg(if selected == Some(global) {
+                                TOKENS.accent_soft
+                            } else {
+                                TOKENS.surface
+                            })
+                            .child(Label::new(format!("{name} {i}")).small(true))
+                            .on_click(move |_, _, cx| {
+                                chosen
+                                    .update(cx, |this, cx| {
+                                        this.scale.selected = Some(global);
+                                        this.heard(format!("selected item {global}"), cx);
+                                    })
+                                    .ok();
+                            });
+                        if global.is_multiple_of(5) {
+                            card = card.child(Label::hint("Driven by head_yaw").small(true));
+                        }
+                        if selected == Some(global) {
+                            card = card.child(Label::hint("0 · Reset · 1").small(true));
+                        }
+                        card.into_any_element()
+                    },
+                )
+                .gap(px(10.0))
+                .row_gap(px(1.0))
+                .padding(Edges {
+                    top: px(0.0),
+                    right: px(8.0),
+                    bottom: px(10.0),
+                    left: px(8.0),
+                }),
+            );
+            start += count;
+        }
+        let to = self.scale.sections.clone();
+        let pick = cx.entity().downgrade();
+        column()
+            .gap(px(8.0))
+            .child(
+                row()
+                    .gap(px(8.0))
+                    .child(Button::new("sections-to-700", "Show item 700").on_click(
+                        move |_, window, _| {
+                            to.scroll_to_item(700);
+                            window.refresh();
+                        },
+                    ))
+                    .child(
+                        Button::new("sections-select-700", "Select item 700").on_click(
+                            move |_, _, cx| {
+                                pick.update(cx, |this, cx| {
+                                    this.scale.selected = Some(700);
+                                    this.scale.sections.scroll_to_item(700);
+                                    cx.notify();
+                                })
+                                .ok();
+                            },
+                        ),
+                    ),
+            )
+            .child(grid.h(px(560.0)))
+            .into_any_element()
+    }
+
     pub fn scale(&self, cx: &mut Context<Self>) -> AnyElement {
         let s = &self.scale;
         let gallery = cx.entity().downgrade();
         let cases = Segmented::new("scale-case")
             .segment(Segment::new("list", "List of 1,000"))
             .segment(Segment::new("grid", "Grid of 1,000"))
+            .segment(Segment::new("sections", "1,000 in sections"))
             .segment(Segment::new("numbers", "60 number fields"))
             .segment(Segment::new("sliders", "60 sliders"))
             .segment(Segment::new("cards", "60 cards, all drawn"))
@@ -160,6 +295,7 @@ impl Gallery {
                     .child(list)
                     .into_any_element()
             }
+            "sections" => self.sections_case(cx),
             "grid" => {
                 let values = s.values.clone();
                 let grid = VirtualGrid::new("scale-grid", ITEMS, px(220.0), move |index, _, _| {

@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Scrollbar, ScrollbarAxis};
 use gpui_kit::{
-    AnyElement, App, Bounds, Div, ElementId, Entity, FocusHandle, InteractiveElement as _,
+    AnyElement, App, Bounds, Div, Edges, ElementId, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, ScrollHandle,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Window, canvas, div, point, px,
 };
@@ -15,7 +15,7 @@ use gpui_kit::{
 use crate::common::into_element;
 use crate::layout::fitting;
 
-into_element!(VirtualList, VirtualGrid);
+into_element!(VirtualList, VirtualGrid, VirtualSections);
 
 /// Builds the item at an index.
 type Build = Box<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
@@ -549,6 +549,303 @@ impl RenderOnce for VirtualGrid {
     }
 }
 
+/// One part of a [`VirtualSections`]: items in as many equal columns as
+/// fit, or one item across the whole width.
+#[must_use]
+pub struct GridSection {
+    kind: SectionKind,
+    gap: Pixels,
+    row_gap: Option<Pixels>,
+    padding: Edges<Pixels>,
+}
+
+enum SectionKind {
+    Items {
+        count: usize,
+        height: Rc<dyn Fn(usize) -> Pixels>,
+        build: Rc<BuildItem>,
+    },
+    Full {
+        height: Rc<dyn Fn(Pixels) -> Pixels>,
+        build: Rc<BuildOne>,
+    },
+}
+
+/// Builds a section's item at an index.
+type BuildItem = dyn Fn(usize, &mut Window, &mut App) -> AnyElement;
+/// Builds a section's one full-width item.
+type BuildOne = dyn Fn(&mut Window, &mut App) -> AnyElement;
+
+impl std::fmt::Debug for GridSection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match &self.kind {
+            SectionKind::Items { count, .. } => format!("{count} items"),
+            SectionKind::Full { .. } => "full width".to_owned(),
+        };
+        f.debug_struct("GridSection")
+            .field("kind", &kind)
+            .field("gap", &self.gap)
+            .field("padding", &self.padding)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GridSection {
+    /// `count` items, item `i` of `height(i)` built by `build(i)` when its
+    /// row is drawn; a row is as tall as its tallest item, items top-aligned.
+    pub fn items(
+        count: usize,
+        height: impl Fn(usize) -> Pixels + 'static,
+        build: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        Self::of(SectionKind::Items {
+            count,
+            height: Rc::new(height),
+            build: Rc::new(build),
+        })
+    }
+
+    /// One item across the width, as a heading, `height(width)` tall for
+    /// the width inside the section's padding, so a wrapping hint can say
+    /// how tall it is.
+    pub fn full(
+        height: impl Fn(Pixels) -> Pixels + 'static,
+        build: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        Self::of(SectionKind::Full {
+            height: Rc::new(height),
+            build: Rc::new(build),
+        })
+    }
+
+    fn of(kind: SectionKind) -> Self {
+        Self {
+            kind,
+            gap: px(8.0),
+            row_gap: None,
+            padding: Edges::default(),
+        }
+    }
+
+    /// Space between columns, and between rows unless
+    /// [`GridSection::row_gap`] says otherwise; 8 px until set.
+    pub const fn gap(mut self, gap: Pixels) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    pub const fn row_gap(mut self, gap: Pixels) -> Self {
+        self.row_gap = Some(gap);
+        self
+    }
+
+    /// Space around the section, inside the grid's width.
+    pub const fn padding(mut self, padding: Edges<Pixels>) -> Self {
+        self.padding = padding;
+        self
+    }
+}
+
+/// A drawn row of a [`VirtualSections`]: a row of a section's items, or
+/// its one full-width item.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Slot {
+    section: usize,
+    /// The section's first item in the row, and how many the row holds.
+    first: usize,
+    items: usize,
+    columns: usize,
+    /// The first item's index across all the sections.
+    global: usize,
+    /// Space above and below the row, and the tallest item's height.
+    above: Pixels,
+    below: Pixels,
+    height: Pixels,
+}
+
+impl Slot {
+    fn total(&self) -> Pixels {
+        self.above + self.height + self.below
+    }
+}
+
+/// The rows the sections make at `width`, none drawn before it is known.
+fn slots(sections: &[GridSection], min: Pixels, width: Option<Pixels>) -> Vec<Slot> {
+    let mut slots = Vec::new();
+    let mut global = 0;
+    for (section, part) in sections.iter().enumerate() {
+        let pad = &part.padding;
+        let inside = width.map(|width| (width - pad.left - pad.right).max(px(0.0)));
+        match &part.kind {
+            SectionKind::Items { count, height, .. } => {
+                let count = *count;
+                let columns = inside
+                    .map_or(1, |inside| usize::from(fitting(inside, min, part.gap)))
+                    .max(1);
+                let rows = count.div_ceil(columns);
+                for row in 0..rows {
+                    let first = row * columns;
+                    let items = columns.min(count - first);
+                    let tallest = (first..first + items)
+                        .map(|item| height(item))
+                        .fold(px(0.0), Pixels::max);
+                    slots.push(Slot {
+                        section,
+                        first,
+                        items,
+                        columns,
+                        global: global + first,
+                        above: if row == 0 {
+                            pad.top
+                        } else {
+                            part.row_gap.unwrap_or(part.gap)
+                        },
+                        below: if row + 1 == rows { pad.bottom } else { px(0.0) },
+                        height: tallest,
+                    });
+                }
+                global += count;
+            }
+            SectionKind::Full { height, .. } => {
+                slots.push(Slot {
+                    section,
+                    first: 0,
+                    items: 1,
+                    columns: 1,
+                    global,
+                    above: pad.top,
+                    below: pad.bottom,
+                    height: height(inside.unwrap_or(px(0.0))),
+                });
+                global += 1;
+            }
+        }
+    }
+    slots
+}
+
+/// The row holding item `item`, counted across the sections.
+fn slot_of(slots: &[Slot], item: usize) -> Option<usize> {
+    let at = slots.partition_point(|slot| slot.global <= item);
+    (at > 0).then(|| at - 1)
+}
+
+/// A grid in sections, for content that grows with the model: each section
+/// is items in as many equal columns as fit, each at least a given width,
+/// or one item across the whole width, as a heading. The owner gives every
+/// item's height, so rows of different heights can be placed without
+/// drawing them; a row is as tall as its tallest item. It draws only the
+/// rows in view and a few around them, scrolls itself with the theme's
+/// scrollbar, and keeps a row holding the focus drawn while scrolled out of
+/// view. Items are counted across the sections, a full-width item as one,
+/// for [`VirtualScroll::scroll_to_item`]; each section's builders hear
+/// their own index. Size it with a height to scroll in.
+#[must_use]
+pub struct VirtualSections {
+    frame: Frame,
+    min: Pixels,
+    sections: Vec<GridSection>,
+}
+
+impl VirtualSections {
+    /// Columns at least `min` wide in every section of items.
+    pub fn new(id: impl Into<ElementId>, min: Pixels) -> Self {
+        Self {
+            frame: Frame::new(id.into()),
+            min,
+            sections: Vec::new(),
+        }
+    }
+
+    pub fn section(mut self, section: GridSection) -> Self {
+        self.sections.push(section);
+        self
+    }
+
+    pub fn sections(mut self, sections: impl IntoIterator<Item = GridSection>) -> Self {
+        self.sections.extend(sections);
+        self
+    }
+
+    /// The owner's scroll position, to bring an item into view.
+    pub fn scroll(mut self, scroll: &VirtualScroll) -> Self {
+        self.frame.scroll = Some(scroll.clone());
+        self
+    }
+}
+
+impl std::fmt::Debug for VirtualSections {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VirtualSections")
+            .field("id", &self.frame.id)
+            .field("min", &self.min)
+            .field("sections", &self.sections.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Styled for VirtualSections {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.frame.base.style()
+    }
+}
+
+impl RenderOnce for VirtualSections {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let width = window
+            .use_keyed_state(self.frame.id.clone(), cx, |_, _| Kept::default())
+            .read(cx)
+            .width;
+        let slots: Rc<[Slot]> = slots(&self.sections, self.min, width).into();
+        // The target is an item; the frame scrolls by rows.
+        if let Some(scroll) = &self.frame.scroll
+            && let Some(item) = scroll.target.get()
+        {
+            scroll.target.set(slot_of(&slots, item));
+        }
+        let heights = slots.clone();
+        self.frame.heights = Some(Rc::new(move |row| heights[row].total()));
+        let sections: Rc<[GridSection]> = self.sections.into();
+        let count = slots.len();
+        self.frame.render(
+            |_| count,
+            |row, _, window, cx| {
+                let slot = slots[row];
+                let part = &sections[slot.section];
+                let pad = &part.padding;
+                let frame = div()
+                    .w_full()
+                    .pt(slot.above)
+                    .pb(slot.below)
+                    .pl(pad.left)
+                    .pr(pad.right);
+                match &part.kind {
+                    SectionKind::Items { height, build, .. } => frame
+                        .flex()
+                        .items_start()
+                        .gap(part.gap)
+                        .children((0..slot.columns).map(|column| {
+                            let cell = div().flex_1().min_w_0();
+                            let item = slot.first + column;
+                            if column < slot.items {
+                                cell.h(height(item)).child(build(item, window, cx))
+                            } else {
+                                // Keeps a short row's items as wide as the rest.
+                                cell
+                            }
+                        }))
+                        .into_any_element(),
+                    SectionKind::Full { build, .. } => frame
+                        .child(div().h(slot.height).child(build(window, cx)))
+                        .into_any_element(),
+                }
+            },
+            window,
+            cx,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,5 +892,42 @@ mod tests {
         assert_eq!(rows.total(px(2.0)), px(30.0 + 9.0 * 52.0));
         // A 100 px view at the top shows rows 0 to 2, and 3 more below.
         assert_eq!(visible(px(0.0), px(100.0), &rows), 0..6);
+    }
+
+    #[test]
+    fn sections_lay_out_rows_as_tall_as_their_tallest_item() {
+        // 250 px wide less 8 px padding a side: three 70 px columns with 8 px
+        // gaps. Items: 5 of 30 px, item 4 of 46; a 21 px heading; 2 more.
+        let pad = Edges {
+            top: px(0.0),
+            right: px(8.0),
+            bottom: px(10.0),
+            left: px(8.0),
+        };
+        let cards = |count| {
+            GridSection::items(
+                count,
+                |i| if i == 4 { px(46.0) } else { px(30.0) },
+                |_, _, _| div().into_any_element(),
+            )
+            .gap(px(8.0))
+            .row_gap(px(1.0))
+            .padding(pad)
+        };
+        let sections = [
+            cards(5),
+            GridSection::full(|_| px(21.0), |_, _| div().into_any_element()),
+            cards(2),
+        ];
+        let rows = slots(&sections, px(70.0), Some(px(250.0)));
+        let heights: Vec<f32> = rows.iter().map(|slot| f32::from(slot.total())).collect();
+        // Rows of 3 and 2 items, the heading, then a row of 2.
+        assert_eq!(heights, [30.0, 1.0 + 46.0 + 10.0, 21.0, 30.0 + 10.0]);
+        assert_eq!(slot_of(&rows, 0), Some(0));
+        assert_eq!(slot_of(&rows, 4), Some(1));
+        assert_eq!(slot_of(&rows, 5), Some(2), "the heading counts as an item");
+        assert_eq!(slot_of(&rows, 7), Some(3));
+        // Nothing known of the width yet: one column.
+        assert_eq!(slots(&sections, px(70.0), None).len(), 5 + 1 + 2);
     }
 }
