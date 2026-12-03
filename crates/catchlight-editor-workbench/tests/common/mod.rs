@@ -20,6 +20,11 @@ use catchlight_editor_protocol::{
 use catchlight_editor_server::{Editor, GrantedStorage, NoKeptStore, Storage};
 use catchlight_editor_workbench::{Clock, Grants, Waker, Workbench};
 
+/// How long a helper waits before calling a job hung. Only a guard against
+/// a hang: a loaded machine or a slow CI runner can take many times longer
+/// than an idle one, so it is minutes, never seconds.
+pub const HUNG: Duration = Duration::from_secs(600);
+
 #[derive(Debug)]
 pub struct ManualClock(Mutex<Instant>);
 
@@ -88,16 +93,16 @@ impl Bench {
         }
     }
 
-    /// Pumps until no job runs, however long the jobs take: a loaded
-    /// machine can take many times longer than an idle one, so there is no
-    /// deadline. A job that never finishes hangs the test.
+    /// Pumps until no job runs.
     pub fn settle(&mut self) {
+        let deadline = Instant::now() + HUNG;
         loop {
             let seen = self.wakes.count();
             self.workbench.pump();
             if self.workbench.jobs().is_empty() {
                 return;
             }
+            assert!(Instant::now() < deadline, "jobs never finished");
             self.wakes.wait_past(seen, Duration::from_millis(100));
         }
     }
@@ -189,7 +194,7 @@ impl GatedStorage {
         let gate = self.gate.lock().unwrap();
         let (gate, _) = self
             .changed
-            .wait_timeout_while(gate, Duration::from_secs(20), |g| g.waiting == 0)
+            .wait_timeout_while(gate, HUNG, |g| g.waiting == 0)
             .unwrap();
         assert!(gate.waiting > 0, "no write reached the gate");
     }
