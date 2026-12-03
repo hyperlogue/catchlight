@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, ElementId, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, RenderOnce, SharedString,
+    MouseDownEvent, ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
@@ -124,6 +124,8 @@ struct Open {
     open: bool,
     highlighted: usize,
     trigger: Measured,
+    /// The list's scroll, which follows the highlight.
+    scroll: ScrollHandle,
 }
 
 /// Where up or down from `at` lands: the nearest option that can be
@@ -148,12 +150,13 @@ impl RenderOnce for Select {
             .selected
             .as_ref()
             .and_then(|value| self.options.iter().position(|(v, _, _)| v == value));
-        let (open, highlighted, trigger) = {
+        let (open, highlighted, trigger, scroll) = {
             let state = state.read(cx);
             (
                 state.open && !self.disabled,
                 state.highlighted,
                 state.trigger.clone(),
+                state.scroll.clone(),
             )
         };
         let focused = focus.is_focused(window);
@@ -231,6 +234,7 @@ impl RenderOnce for Select {
                 toggled.update(cx, |state, cx| {
                     state.open = !state.open;
                     state.highlighted = current.unwrap_or(first);
+                    state.scroll.scroll_to_item(state.highlighted);
                     cx.notify();
                 });
             })
@@ -251,11 +255,13 @@ impl RenderOnce for Select {
                     ("up" | "down", true) => keyed.update(cx, |state, cx| {
                         state.highlighted =
                             step(Some(highlighted), &keyed_enabled, key == "down").unwrap_or(0);
+                        state.scroll.scroll_to_item(state.highlighted);
                         cx.notify();
                     }),
                     ("enter" | "space", false) => keyed.update(cx, |state, cx| {
                         state.open = true;
                         state.highlighted = current.unwrap_or(first);
+                        state.scroll.scroll_to_item(state.highlighted);
                         cx.notify();
                     }),
                     ("enter" | "space", true) => key_pick(highlighted, window, cx),
@@ -274,6 +280,7 @@ impl RenderOnce for Select {
                 .max_h(px(320.0))
                 .id("options")
                 .overflow_y_scroll()
+                .track_scroll(&scroll)
                 .occlude()
                 .on_mouse_down_out(move |event: &MouseDownEvent, _, cx| {
                     if bounds.contains(&event.position) {

@@ -19,6 +19,7 @@ pub struct Forms {
     areas: [TextAreaState; 4],
     key: TextFieldState,
     weld: Option<SharedString>,
+    param: SharedString,
     scale: f64,
     name: SharedString,
 }
@@ -36,6 +37,7 @@ impl Forms {
             shape: Some("eye".into()),
             key: TextFieldState::new("catchlight.example", window, cx),
             weld: None,
+            param: "param_01".into(),
             scale: 1.0,
             name: "Smile".into(),
             areas: [
@@ -83,6 +85,22 @@ impl Gallery {
                             .compact(true)
                             .width(px(110.0)),
                     ),
+            )
+            .child(
+                // Longer than its list: the highlight scrolls into view.
+                (1..=40).fold(
+                    Select::new("long-select")
+                        .width(px(200.0))
+                        .selected(Some(s.param.clone()))
+                        .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                            this.forms.param = value.clone();
+                            this.heard(format!("param {value}"), cx);
+                        })),
+                    |select, n| {
+                        let name = format!("param_{n:02}");
+                        select.option(name.clone(), name)
+                    },
+                ),
             );
         let [plain, mono, read, held] = &s.areas;
         let areas = column()
