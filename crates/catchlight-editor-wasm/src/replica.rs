@@ -709,16 +709,6 @@ mod tests {
     use catchlight_editor_server::Attachments;
     use serde_json::{Value, json};
 
-    #[test]
-    fn a_texture_image_prints_its_size_not_its_pixels() {
-        let image = crate::TextureImage {
-            width: 512,
-            height: 512,
-            rgba: vec![0xAB; 512 * 512 * 4],
-        };
-        assert!(format!("{image:?}").len() < 100, "{image:?}");
-    }
-
     const ROOT: &str = "root";
 
     fn nid(id: &str) -> NodeId {

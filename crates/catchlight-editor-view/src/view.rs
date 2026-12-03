@@ -281,3 +281,18 @@ impl EditorView {
         self.puppet().node_idx(node)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_texture_image_prints_its_size_not_its_pixels() {
+        let image = TextureImage {
+            width: 512,
+            height: 512,
+            rgba: vec![0xAB; 512 * 512 * 4],
+        };
+        assert!(format!("{image:?}").len() < 100, "{image:?}");
+    }
+}
