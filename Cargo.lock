@@ -2236,13 +2236,13 @@ dependencies = [
  "gpui-kit",
  "image",
  "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-quartz-core 0.3.2",
  "pollster 1.0.3",
  "raw-window-handle",
+ "raw-window-metal",
  "thiserror 2.0.21",
  "wgpu",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

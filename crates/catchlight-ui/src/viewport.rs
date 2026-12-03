@@ -47,8 +47,9 @@ pub enum ViewportError {
     Platform(String),
     #[error("wgpu could not create the viewport's surface: {0}")]
     Surface(#[from] wgpu::CreateSurfaceError),
-    #[error("the adapter cannot present to the viewport's surface")]
-    Incompatible,
+    /// Names the adapter: its backend, then its device.
+    #[error("the {0} adapter cannot present to the viewport's surface")]
+    Incompatible(String),
     #[error("the viewport was closed")]
     Closed,
 }
@@ -86,7 +87,6 @@ impl Viewport {
         let mut placed = Placed {
             native,
             above: None,
-            host: None,
             shared: Arc::default(),
             window: window.window_handle(),
             cx: cx.to_async(),
@@ -111,8 +111,7 @@ impl Viewport {
             .platform_surface()
             .and_then(gpui_kit::PlatformSurfaceAttachment::platform_handle)
             .map_err(platform_error)?;
-        let (host, raw) = platform::attach(handle, window)?;
-        placed.host = Some(host);
+        let raw = platform::attach(handle, window)?;
         let target = ViewportTarget {
             shared: Arc::clone(&placed.shared),
             raw,
@@ -163,7 +162,6 @@ struct Placed {
     native: WindowCompositionSurface,
     /// The gpui surface the element's content draws on, just above `native`.
     above: Option<WindowCompositionSurface>,
-    host: Option<platform::Host>,
     shared: Arc<Shared>,
     window: AnyWindowHandle,
     cx: AsyncApp,
@@ -177,7 +175,6 @@ impl Drop for Placed {
         }
         let native = self.native.clone();
         let above = self.above.take();
-        let host = self.host.take();
         let shared = Arc::clone(&self.shared);
         let window = self.window;
         let timer = self.cx.background_executor().clone();
@@ -196,9 +193,6 @@ impl Drop for Placed {
                     timer.timer(Duration::from_millis(10)).await;
                 }
                 cx.update_window(window, |_, window, _| {
-                    if let Some(host) = host {
-                        host.detach();
-                    }
                     if let Ok(composition) = window.enable_window_composition() {
                         composition.remove_surface(native.id()).ok();
                         if let Some(above) = &above {
@@ -270,9 +264,6 @@ impl Element for ViewportElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let placed = bounds.to_device_pixels(window.scale_factor());
-        if let Some(host) = &self.attached.placed.host {
-            host.set_scale(window.scale_factor());
-        }
         // gpui expects a hosted surface to be placed from its host's
         // prepaint, every frame.
         if let Ok(surface) = self.attached.placed.native.platform_surface() {
@@ -480,7 +471,10 @@ impl ViewportSurface {
                 )
             })
             .or_else(|| capabilities.formats.first().copied())
-            .ok_or(ViewportError::Incompatible)?;
+            .ok_or_else(|| {
+                let info = adapter.get_info();
+                ViewportError::Incompatible(format!("{} {}", info.backend, info.name))
+            })?;
         let present_mode = [
             wgpu::PresentMode::Mailbox,
             wgpu::PresentMode::Fifo,

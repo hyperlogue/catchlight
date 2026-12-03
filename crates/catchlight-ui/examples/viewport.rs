@@ -345,7 +345,7 @@ fn render(target: &ViewportTarget) -> Result<(), RenderError> {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     surface.prepare(&adapter, &device)?;
     let Some(format) = surface.format() else {
-        return Err(ViewportError::Incompatible.into());
+        return Err(ViewportError::Incompatible(adapter.get_info().name).into());
     };
     eprintln!(
         "viewport: presenting {format:?} with {:?} on {}",
