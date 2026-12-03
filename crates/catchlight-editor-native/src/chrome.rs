@@ -6,7 +6,7 @@
 //! rectangle of the window's own content. Overlays in the picture itself
 //! (the selection box, handles, the mesh) are the frame renderer's.
 
-use catchlight_editor_workbench::chrome::{CanvasChrome, Welcome};
+use catchlight_editor_workbench::chrome::{CanvasChrome, Welcome, WindowAction};
 use catchlight_ui::gpui::{
     AnyElement, Context, DispatchPhase, Div, ElementId, FontWeight, HitboxBehavior,
     InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -137,7 +137,9 @@ impl Shell {
                     .tooltip(button.title)
                     .selected(button.pressed)
                     .disabled(!button.enabled)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)));
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run(WindowAction::SetMode(mode), window, cx);
+                    }));
                 if let Some(icon) = controls::icon(button.icon) {
                     entry = entry.icon(icon);
                 }

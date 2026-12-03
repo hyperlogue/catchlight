@@ -447,7 +447,15 @@ fn the_menu_bar_carries_file_edit_and_view_whole() {
         labels(&menus.view[2]),
         ["Fit model in view", "Zoom in", "Zoom out", "Show grid"]
     );
-    assert_eq!(labels(&menus.view[3]), ["Focus mode", "Show review"]);
+    assert_eq!(
+        labels(&menus.view[3]),
+        [
+            "Focus mode",
+            "Show review",
+            "Comment on the model",
+            "Keyboard shortcuts"
+        ]
+    );
     assert!(menus.view[4][0].enabled, "reset pose");
 
     wb.select(session, Some(panel)).unwrap();

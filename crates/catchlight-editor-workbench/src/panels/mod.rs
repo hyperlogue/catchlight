@@ -44,6 +44,8 @@ pub enum Question {
     ExportLocation(export::ExportLocation),
     Nonstandard(official::Nonstandard),
     StandardVisemes(expressions::StandardVisemes),
+    /// The keyboard shortcuts, shown until closed.
+    Shortcuts,
 }
 
 impl Question {
@@ -51,6 +53,7 @@ impl Question {
         match self {
             Self::ExportLocation(_) => matches!(answer, Answer::Location(_) | Answer::Cancel),
             Self::Nonstandard(_) => matches!(answer, Answer::Keep | Answer::Cancel),
+            Self::Shortcuts => matches!(answer, Answer::Cancel),
             Self::StandardVisemes(_) => {
                 matches!(answer, Answer::Keep | Answer::Replace | Answer::Cancel)
             }

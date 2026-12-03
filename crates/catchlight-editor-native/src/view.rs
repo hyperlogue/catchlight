@@ -5,7 +5,7 @@
 use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::chrome::{CanvasChrome, StatusBar, Toolbar, WindowAction};
 use catchlight_editor_workbench::workspace::{DockTab, LeftTab, TabButton, Workspace};
-use catchlight_editor_workbench::{Cursor, Replica, Tool, Workbench};
+use catchlight_editor_workbench::{Cursor, Replica, Workbench};
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Render, SharedString, Styled as _, Window, div, px,
@@ -161,7 +161,7 @@ impl Render for Shell {
                 .into_any_element()
         };
         let status = status_bar(&seen);
-        column()
+        let editor = column()
             .id("editor")
             .key_context("Editor")
             .track_focus(&self.focus)
@@ -171,50 +171,8 @@ impl Render for Shell {
             .text_color(TOKENS.text)
             .text_size(TOKENS.font_size)
             .on_key_down(cx.listener(Self::key_down))
-            .on_key_up(cx.listener(Self::key_up))
-            .on_action(cx.listener(Self::new_model))
-            .on_action(cx.listener(Self::open_model))
-            .on_action(cx.listener(Self::save))
-            .on_action(cx.listener(Self::save_as))
-            .on_action(cx.listener(Self::close_tab))
-            .on_action(cx.listener(Self::undo))
-            .on_action(cx.listener(Self::redo))
-            .on_action(cx.listener(Self::duplicate))
-            .on_action(cx.listener(Self::delete))
-            .on_action(cx.listener(|this, _: &menus::Arrange, _, cx| {
-                this.set_mode(catchlight_editor_workbench::Mode::Arrange, cx);
-            }))
-            .on_action(cx.listener(|this, _: &menus::EditMesh, _, cx| {
-                this.set_mode(catchlight_editor_workbench::Mode::Mesh, cx);
-            }))
-            .on_action(cx.listener(|this, _: &menus::Record, _, cx| {
-                this.set_mode(catchlight_editor_workbench::Mode::Record, cx);
-            }))
-            .on_action(cx.listener(|this, _: &menus::SelectTool, _, cx| {
-                this.set_tool(Tool::Select, cx);
-            }))
-            .on_action(cx.listener(|this, _: &menus::HandTool, _, cx| {
-                this.set_tool(Tool::Hand, cx);
-            }))
-            .on_action(cx.listener(|this, _: &menus::FitView, _, cx| this.fit(cx)))
-            .on_action(cx.listener(|this, _: &menus::ZoomIn, _, cx| {
-                this.on_shown(cx, Replica::zoom_in);
-            }))
-            .on_action(cx.listener(|this, _: &menus::ZoomOut, _, cx| {
-                this.on_shown(cx, Replica::zoom_out);
-            }))
-            .on_action(cx.listener(|this, _: &menus::ToggleGrid, _, cx| {
-                this.on_shown(cx, Replica::toggle_grid);
-            }))
-            .on_action(cx.listener(|this, _: &menus::ShowReview, window, cx| {
-                this.run(WindowAction::ShowReview, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &menus::ResetPose, _, cx| {
-                this.on_replica(cx, Replica::reset_pose);
-            }))
-            .on_action(cx.listener(|this, _: &menus::FocusMode, window, cx| {
-                this.run(WindowAction::FocusMode, window, cx);
-            }))
+            .on_key_up(cx.listener(Self::key_up));
+        menus::on_actions(editor, cx)
             .child(toolbar)
             .child(div().flex_1().min_h_0().child(body))
             .child(status)

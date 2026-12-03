@@ -22,7 +22,7 @@ use crate::{Mode, Refusal, Replica, Workbench};
 pub const HISTORY_WAITS: &str = "Undo and redo wait until the artwork import finishes.";
 
 /// A key with its modifiers, printed for the platform.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Shortcut {
     /// Command on macOS, Control elsewhere.
     pub command: bool,
@@ -33,7 +33,7 @@ pub struct Shortcut {
 }
 
 impl Shortcut {
-    const fn key(key: &'static str) -> Self {
+    pub(crate) const fn key(key: &'static str) -> Self {
         Self {
             command: false,
             shift: false,
@@ -113,7 +113,107 @@ pub enum WindowAction {
     SetMode(Mode),
     /// [`Replica::reset_pose`].
     ResetPose,
+    /// Opens the review composer on the selection, or on the model.
+    Comment,
+    /// The keyboard shortcuts, as a prompt.
+    ShowShortcuts,
 }
+
+/// Every action's shortcut, fixed for the life of the program. Command
+/// shortcuts are the window's key bindings; plain keys reach
+/// [`Workbench::key_down`], which uses them by mode and gesture.
+pub const SHORTCUTS: [(WindowAction, Shortcut); 20] = [
+    (WindowAction::OpenModel, Shortcut::command("O")),
+    (WindowAction::Save, Shortcut::command("S")),
+    (WindowAction::SaveAs, Shortcut::command("S").shift()),
+    (WindowAction::SaveVersion, Shortcut::command("S").alt()),
+    (WindowAction::CloseTab, Shortcut::command("W")),
+    (WindowAction::Undo, Shortcut::command("Z")),
+    (WindowAction::Redo, Shortcut::command("Z").shift()),
+    (WindowAction::Duplicate, Shortcut::command("D")),
+    (WindowAction::Delete, Shortcut::key("⌫")),
+    (WindowAction::SetMode(Mode::Mesh), Shortcut::key("M")),
+    (WindowAction::SetMode(Mode::Record), Shortcut::key("R")),
+    (WindowAction::SelectTool, Shortcut::key("V")),
+    (WindowAction::HandTool, Shortcut::key("H")),
+    (WindowAction::Fit, Shortcut::key("F")),
+    (WindowAction::FocusMode, Shortcut::key("F").shift()),
+    (WindowAction::ToggleGrid, Shortcut::key("G")),
+    (WindowAction::ZoomIn, Shortcut::key("+")),
+    (WindowAction::ZoomOut, Shortcut::key("-")),
+    (WindowAction::Comment, Shortcut::key("C")),
+    (WindowAction::ShowShortcuts, Shortcut::key("?")),
+];
+
+/// The action's shortcut in [`SHORTCUTS`].
+#[must_use]
+pub fn shortcut(action: WindowAction) -> Option<Shortcut> {
+    SHORTCUTS
+        .iter()
+        .find(|(of, _)| *of == action)
+        .map(|&(_, shortcut)| shortcut)
+}
+
+/// One line of the shortcuts prompt: what, and the keys that do it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelpRow {
+    pub label: &'static str,
+    /// Each printed with [`Shortcut::text`], joined by " / ".
+    pub keys: Vec<Shortcut>,
+}
+
+/// The web's shortcuts dialog, in its order (dialogs.tsx `Shortcuts`).
+fn help_rows() -> Vec<HelpRow> {
+    let of = |action| shortcut(action).into_iter().collect::<Vec<_>>();
+    let text = |keys| vec![Shortcut::key(keys)];
+    let row = |label, keys| HelpRow { label, keys };
+    vec![
+        row("Select and move", of(WindowAction::SelectTool)),
+        row("Hand tool", of(WindowAction::HandTool)),
+        row("Pan temporarily", text("Space + drag")),
+        row("Fit the model", of(WindowAction::Fit)),
+        row("Focus mode", of(WindowAction::FocusMode)),
+        row(
+            "Edit mesh on artwork",
+            of(WindowAction::SetMode(Mode::Mesh)),
+        ),
+        row(
+            "Open / toggle recording",
+            of(WindowAction::SetMode(Mode::Record)),
+        ),
+        row("Grid overlay", of(WindowAction::ToggleGrid)),
+        row("Comment for your agent", of(WindowAction::Comment)),
+        row("Save model", of(WindowAction::Save)),
+        row("Save version", of(WindowAction::SaveVersion)),
+        row("Open model", of(WindowAction::OpenModel)),
+        row(
+            "Undo / redo",
+            [WindowAction::Undo, WindowAction::Redo]
+                .into_iter()
+                .filter_map(shortcut)
+                .collect(),
+        ),
+        row("Duplicate selection", of(WindowAction::Duplicate)),
+        row("Delete selection", of(WindowAction::Delete)),
+        row("Nudge selection on canvas", text("↑ ↓ ← →")),
+        row("Larger nudge", text("Shift + arrow")),
+        row("Cancel / clear selection", text("Escape")),
+    ]
+}
+
+/// What [`Workbench::window_action`] left to the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ran {
+    Done,
+    /// The window asks for a file or shows its own view first: a model to
+    /// open, where to save a copy, artwork to import, or the save field of
+    /// the versions menu.
+    Window,
+}
+
+/// Why nothing else is taken while a prompt waits: the web's dialogs are
+/// modal.
+pub const PROMPT_WAITS: &str = "Answer the open dialog first.";
 
 /// A button or menu item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,14 +228,14 @@ pub struct Control {
 }
 
 impl Control {
-    const fn new(action: WindowAction, label: &'static str, icon: &'static str) -> Self {
+    fn new(action: WindowAction, label: &'static str, icon: &'static str) -> Self {
         Self {
             action,
             label,
             icon,
             enabled: true,
             pressed: None,
-            shortcut: None,
+            shortcut: shortcut(action),
         }
     }
 
@@ -146,13 +246,6 @@ impl Control {
     const fn pressed(self, pressed: bool) -> Self {
         Self {
             pressed: Some(pressed),
-            ..self
-        }
-    }
-
-    const fn shortcut(self, shortcut: Shortcut) -> Self {
-        Self {
-            shortcut: Some(shortcut),
             ..self
         }
     }
@@ -308,6 +401,8 @@ pub struct PromptWording {
     pub file_name: Option<String>,
     /// The file types the save dialog offers, as in "png".
     pub extensions: &'static [&'static str],
+    /// The keyboard shortcuts prompt's rows.
+    pub help: Vec<HelpRow>,
 }
 
 const fn button(choice: Choice, label: &'static str, emphasis: Emphasis) -> AnswerButton {
@@ -424,12 +519,8 @@ impl Workbench {
     fn undo_control(&self, active: Option<SessionId>) -> (Control, Control) {
         let can = |f: fn(&Self, SessionId) -> bool| active.is_some_and(|s| f(self, s));
         (
-            Control::new(WindowAction::Undo, "Undo", "undo")
-                .enabled(can(Self::can_undo))
-                .shortcut(Shortcut::command("Z")),
-            Control::new(WindowAction::Redo, "Redo", "redo")
-                .enabled(can(Self::can_redo))
-                .shortcut(Shortcut::command("Z").shift()),
+            Control::new(WindowAction::Undo, "Undo", "undo").enabled(can(Self::can_undo)),
+            Control::new(WindowAction::Redo, "Redo", "redo").enabled(can(Self::can_redo)),
         )
     }
 
@@ -459,9 +550,7 @@ impl Workbench {
                 .map(|view| view.trigger),
             review: active.map(|s| self.review_status(s)),
             save_state: self.save_state(active),
-            save: Control::new(WindowAction::Save, "Save model", "save")
-                .enabled(self.live(active))
-                .shortcut(Shortcut::command("S")),
+            save: Control::new(WindowAction::Save, "Save model", "save").enabled(self.live(active)),
         }
     }
 
@@ -488,39 +577,26 @@ impl Workbench {
             file: vec![
                 vec![
                     Control::new(WindowAction::NewModel, "New model", "plus"),
-                    Control::new(WindowAction::OpenModel, "Open model…", "group")
-                        .shortcut(Shortcut::command("O")),
+                    Control::new(WindowAction::OpenModel, "Open model…", "group"),
                     Control::new(WindowAction::ImportLayers, "Import from layers…", "spark"),
                     Control::new(WindowAction::ImportArtwork, "Import artwork…", "upload")
                         .enabled(active.is_some_and(|s| editable(self, s).is_ok())),
                 ],
                 vec![
-                    Control::new(WindowAction::Save, "Save", "save")
-                        .enabled(self.live(active))
-                        .shortcut(Shortcut::command("S")),
-                    Control::new(WindowAction::SaveAs, "Save as…", "save")
-                        .enabled(open)
-                        .shortcut(Shortcut::command("S").shift()),
+                    Control::new(WindowAction::Save, "Save", "save").enabled(self.live(active)),
+                    Control::new(WindowAction::SaveAs, "Save as…", "save").enabled(open),
                     Control::new(WindowAction::SaveVersion, "Save version…", "history")
-                        .enabled(workspace.as_ref().is_some_and(|w| w.save_version))
-                        .shortcut(Shortcut::command("S").alt()),
+                        .enabled(workspace.as_ref().is_some_and(|w| w.save_version)),
                     export,
                 ],
-                vec![
-                    Control::new(WindowAction::CloseTab, "Close tab", "close")
-                        .enabled(open)
-                        .shortcut(Shortcut::command("W")),
-                ],
+                vec![Control::new(WindowAction::CloseTab, "Close tab", "close").enabled(open)],
             ],
             edit: vec![
                 vec![undo, redo],
                 vec![
                     Control::new(WindowAction::Duplicate, "Duplicate", "duplicate")
-                        .enabled(movable)
-                        .shortcut(Shortcut::command("D")),
-                    Control::new(WindowAction::Delete, "Delete", "trash")
-                        .enabled(movable)
-                        .shortcut(Shortcut::key("⌫")),
+                        .enabled(movable),
+                    Control::new(WindowAction::Delete, "Delete", "trash").enabled(movable),
                 ],
             ],
             view: self.view_menu(replica, workspace.as_ref()),
@@ -534,42 +610,32 @@ impl Workbench {
     ) -> Vec<Vec<Control>> {
         let chrome = self.canvas_chrome();
         let modes = replica.map(Replica::mode_buttons);
-        let mode = |index: usize, mode, label, key| {
+        let mode = |index: usize, mode, label| {
             let button = modes.as_ref().map(|m| &m[index]);
-            let control = Control::new(
+            Control::new(
                 WindowAction::SetMode(mode),
                 label,
                 button.map_or("", |b| b.icon),
             )
             .enabled(button.is_some_and(|b| b.enabled))
-            .pressed(button.is_some_and(|b| b.pressed));
-            match key {
-                Some(key) => control.shortcut(Shortcut::key(key)),
-                None => control,
-            }
+            .pressed(button.is_some_and(|b| b.pressed))
         };
         let tools = chrome.tools.unwrap_or_else(|| {
             [
-                Control::new(WindowAction::SelectTool, "Select and move", "select")
-                    .enabled(false)
-                    .shortcut(Shortcut::key("V")),
-                Control::new(WindowAction::HandTool, "Pan", "hand")
-                    .enabled(false)
-                    .shortcut(Shortcut::key("H")),
+                Control::new(WindowAction::SelectTool, "Select and move", "select").enabled(false),
+                Control::new(WindowAction::HandTool, "Pan", "hand").enabled(false),
             ]
         });
         let open = replica.is_some();
         vec![
             vec![
-                mode(0, Mode::Arrange, "Arrange the model", None),
-                mode(1, Mode::Mesh, "Edit mesh on artwork", Some("M")),
-                mode(2, Mode::Record, "Record parameter keypoints", Some("R")),
+                mode(0, Mode::Arrange, "Arrange the model"),
+                mode(1, Mode::Mesh, "Edit mesh on artwork"),
+                mode(2, Mode::Record, "Record parameter keypoints"),
             ],
             tools.to_vec(),
             vec![
-                Control::new(WindowAction::Fit, "Fit model in view", "fit")
-                    .enabled(open)
-                    .shortcut(Shortcut::key("F")),
+                Control::new(WindowAction::Fit, "Fit model in view", "fit").enabled(open),
                 chrome.zoom.zoom_in.enabled(open),
                 chrome.zoom.zoom_out.enabled(open),
                 chrome.grid.enabled(open && chrome.grid.enabled),
@@ -577,6 +643,18 @@ impl Workbench {
             vec![
                 chrome.focus,
                 Control::new(WindowAction::ShowReview, "Show review", "comment").enabled(open),
+                Control::new(
+                    WindowAction::Comment,
+                    if replica.and_then(Replica::selection).is_some() {
+                        "Comment on selection"
+                    } else {
+                        "Comment on the model"
+                    },
+                    "comment",
+                )
+                .enabled(open),
+                Control::new(WindowAction::ShowShortcuts, "Keyboard shortcuts", "help")
+                    .enabled(open),
             ],
             vec![
                 Control::new(WindowAction::ResetPose, "Reset pose", "reset")
@@ -627,31 +705,22 @@ impl Workbench {
             tools: (!covered).then(|| {
                 [
                     Control::new(WindowAction::SelectTool, "Select and move", "select")
-                        .pressed(tool == Tool::Select)
-                        .shortcut(Shortcut::key("V")),
-                    Control::new(WindowAction::HandTool, "Pan", "hand")
-                        .pressed(tool == Tool::Hand)
-                        .shortcut(Shortcut::key("H")),
+                        .pressed(tool == Tool::Select),
+                    Control::new(WindowAction::HandTool, "Pan", "hand").pressed(tool == Tool::Hand),
                 ]
             }),
             grid: Control::new(WindowAction::ToggleGrid, "Show grid", "grid")
                 .pressed(shown.is_none_or(Replica::grid_shown))
-                .enabled(!mesh)
-                .shortcut(Shortcut::key("G")),
+                .enabled(!mesh),
             focus: Control::new(WindowAction::FocusMode, "Focus mode", "panel")
                 .pressed(replica.is_some_and(|r| r.workspace().focus))
-                .enabled(replica.is_some())
-                .shortcut(Shortcut::key("F").shift()),
+                .enabled(replica.is_some()),
             zoom: ZoomTools {
-                zoom_out: Control::new(WindowAction::ZoomOut, "Zoom out", "minus")
-                    .shortcut(Shortcut::key("-")),
+                zoom_out: Control::new(WindowAction::ZoomOut, "Zoom out", "minus"),
                 readout: format!("{}%", shown.map_or(100, Replica::zoom_percent)),
                 readout_title: "Fit model in view",
-                zoom_in: Control::new(WindowAction::ZoomIn, "Zoom in", "plus")
-                    .shortcut(Shortcut::key("+")),
-                fit: Control::new(WindowAction::Fit, "Fit model", "fit")
-                    .enabled(replica.is_some())
-                    .shortcut(Shortcut::key("F")),
+                zoom_in: Control::new(WindowAction::ZoomIn, "Zoom in", "plus"),
+                fit: Control::new(WindowAction::Fit, "Fit model", "fit").enabled(replica.is_some()),
             },
             hint: replica.map(|_| CanvasHint {
                 key: "Space",
@@ -691,6 +760,7 @@ impl Workbench {
                 dismiss: Answer::KeepEditing,
                 file_name: None,
                 extensions: &[],
+                help: Vec::new(),
             },
             PromptKind::SaveLocation { session, title } => PromptWording {
                 title: "Save a copy",
@@ -706,6 +776,7 @@ impl Workbench {
                     title,
                 )),
                 extensions: &["clm"],
+                help: Vec::new(),
             },
             PromptKind::MeshDraft { session, .. } => {
                 let stale = self
@@ -731,9 +802,20 @@ impl Workbench {
                     dismiss: Answer::KeepEditing,
                     file_name: None,
                     extensions: &[],
+                    help: Vec::new(),
                 }
             }
             PromptKind::Panel { question, .. } => match question {
+                Question::Shortcuts => PromptWording {
+                    title: "Keyboard shortcuts",
+                    text: "Use Ctrl on Windows and Linux, or ⌘ on macOS.".to_owned(),
+                    warning: None,
+                    answers: vec![button(answer(Answer::Cancel), "Close", Primary)],
+                    dismiss: Answer::Cancel,
+                    file_name: None,
+                    extensions: &[],
+                    help: help_rows(),
+                },
                 Question::ExportLocation(q) => PromptWording {
                     title: q.title,
                     text: "Save the current view as PNG.".to_owned(),
@@ -745,6 +827,7 @@ impl Workbench {
                     dismiss: Answer::Cancel,
                     file_name: Some(q.name.clone()),
                     extensions: q.extensions,
+                    help: Vec::new(),
                 },
                 Question::Nonstandard(q) => PromptWording {
                     title: q.title,
@@ -757,6 +840,7 @@ impl Workbench {
                     dismiss: Answer::Cancel,
                     file_name: None,
                     extensions: &[],
+                    help: Vec::new(),
                 },
                 Question::StandardVisemes(q) => PromptWording {
                     title: q.title,
@@ -770,8 +854,71 @@ impl Workbench {
                     dismiss: Answer::Cancel,
                     file_name: None,
                     extensions: &[],
+                    help: Vec::new(),
                 },
             },
+        }
+    }
+}
+
+impl Workbench {
+    /// Runs a window control on the active tab; refused while a prompt
+    /// waits. A refusal from the action itself is already a notice where
+    /// the action posts one.
+    pub fn window_action(&mut self, action: WindowAction) -> Result<Ran, Refusal> {
+        let active = self.active();
+        self.no_prompt(active)?;
+        let needs = || Refusal::new(ErrorCode::NoSession, "no model is open");
+        let session = active.ok_or_else(needs);
+        let shown = |wb: &mut Self, change: fn(&mut Replica)| -> Result<Ran, Refusal> {
+            let session = active.ok_or_else(needs)?;
+            if let Some(replica) = wb.shown_mut(session) {
+                change(replica);
+            }
+            Ok(Ran::Done)
+        };
+        let live = |wb: &mut Self, change: fn(&mut Replica)| -> Result<Ran, Refusal> {
+            let session = active.ok_or_else(needs)?;
+            if let Some(replica) = wb.replica_mut(session) {
+                change(replica);
+            }
+            Ok(Ran::Done)
+        };
+        match action {
+            WindowAction::OpenModel
+            | WindowAction::SaveAs
+            | WindowAction::ImportArtwork
+            | WindowAction::SaveVersion => Ok(Ran::Window),
+            WindowAction::NewModel => self.new_tab().map(|()| Ran::Done),
+            WindowAction::ImportLayers => self.open_import().map(|()| Ran::Done),
+            WindowAction::Save => self.save(session?).map(|_| Ran::Done),
+            WindowAction::ExportPreview => self.export_preview(session?).map(|()| Ran::Done),
+            WindowAction::CloseTab => self.close(session?).map(|()| Ran::Done),
+            WindowAction::Undo => self.undo(session?).map(|()| Ran::Done),
+            WindowAction::Redo => self.redo(session?).map(|()| Ran::Done),
+            WindowAction::Duplicate => self.duplicate_selected(session?).map(|()| Ran::Done),
+            WindowAction::Delete => self.delete_selected(session?).map(|()| Ran::Done),
+            WindowAction::SetMode(mode) => self.set_mode(session?, mode).map(|()| Ran::Done),
+            WindowAction::ZoomOut => shown(self, Replica::zoom_out),
+            WindowAction::ZoomIn => shown(self, Replica::zoom_in),
+            WindowAction::Fit => shown(self, |r| {
+                r.fit_view();
+            }),
+            WindowAction::ToggleGrid => shown(self, Replica::toggle_grid),
+            WindowAction::SelectTool => shown(self, |r| r.set_tool(Tool::Select)),
+            WindowAction::HandTool => shown(self, |r| r.set_tool(Tool::Hand)),
+            WindowAction::ShowReview => live(self, Replica::show_review),
+            WindowAction::FocusMode => live(self, Replica::toggle_focus),
+            WindowAction::ResetPose => live(self, Replica::reset_pose),
+            WindowAction::Comment => {
+                let session = session?;
+                self.comment_on_selection(session)?;
+                live(self, Replica::show_review)
+            }
+            WindowAction::ShowShortcuts => {
+                self.ask(session?, Question::Shortcuts);
+                Ok(Ran::Done)
+            }
         }
     }
 }

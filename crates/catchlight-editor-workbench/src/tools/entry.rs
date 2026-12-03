@@ -7,6 +7,7 @@ use catchlight_editor_protocol::{EditOp, ErrorCode, NodeId, NodePatch, SessionId
 
 use super::{Button, Gesture, Key, KeyEvent, PointerEvent, Tool, WheelEvent};
 use crate::modes::mesh::{NUDGE_SHIFT_STEP, NUDGE_STEP};
+use crate::panels::Question;
 use crate::{Mode, Refusal, Replica, Workbench};
 
 impl Workbench {
@@ -19,12 +20,29 @@ impl Workbench {
         })
     }
 
+    /// Refuses while a prompt waits, ending any viewport gesture on the
+    /// session without an edit, as a modal dialog taking the pointer does.
+    pub(crate) fn no_prompt(&mut self, session: Option<SessionId>) -> Result<(), Refusal> {
+        if self.prompts().next().is_none() {
+            return Ok(());
+        }
+        if let Some(replica) = session.and_then(|s| self.replica_mut(s)) {
+            replica.cancel_gesture();
+            replica.set_space(false);
+        }
+        Err(Refusal::new(
+            ErrorCode::BadRequest,
+            crate::chrome::PROMPT_WAITS,
+        ))
+    }
+
     /// A button went down over the viewport. A gizmo handle takes a primary
     /// press first; then a pan; then the mode's own press. In arrange mode
     /// that selects the node under the pointer and may start moving it; in
     /// mesh mode it is the mesh tool's; in record mode it starts a recording
     /// gesture while recording.
     pub fn pointer_down(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
+        self.no_prompt(Some(session))?;
         let replica = self.viewport(session)?;
         if !matches!(replica.tools.gesture, Gesture::Idle) {
             return Ok(());
@@ -65,6 +83,7 @@ impl Workbench {
     }
 
     pub fn pointer_move(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
+        self.no_prompt(Some(session))?;
         let replica = self.viewport(session)?;
         match &replica.tools.gesture {
             Gesture::Idle if replica.mesh().is_some() => replica.mesh_hover(event.position),
@@ -82,6 +101,7 @@ impl Workbench {
     /// its scratch, the new revision installed by then; a click commits
     /// nothing.
     pub fn pointer_up(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
+        self.no_prompt(Some(session))?;
         let replica = self.viewport(session)?;
         if replica.tools.gesture.button() != Some(event.button) {
             return Ok(());
@@ -117,6 +137,7 @@ impl Workbench {
     /// The pointer left the viewport with no button held: nothing is
     /// hovered. A gesture carries on, as under pointer capture.
     pub fn pointer_leave(&mut self, session: SessionId) -> Result<(), Refusal> {
+        self.no_prompt(Some(session))?;
         let replica = self.viewport(session)?;
         if !matches!(replica.tools.gesture, Gesture::Idle) {
             return Ok(());
@@ -133,6 +154,7 @@ impl Workbench {
 
     /// The wheel zooms about the pointer.
     pub fn wheel(&mut self, session: SessionId, event: WheelEvent) -> Result<(), Refusal> {
+        self.no_prompt(Some(session))?;
         self.viewport(session)?.wheel_zoom(&event);
         Ok(())
     }
@@ -146,8 +168,6 @@ impl Workbench {
         Ok(())
     }
 
-    /// A key went down with the viewport focused. Returns whether the
-    /// viewport used it.
     /// An undo or redo request during an edit drag only cancels the drag;
     /// `true` when it did.
     pub(crate) fn cancel_drag(&mut self, session: SessionId) -> bool {
@@ -164,7 +184,11 @@ impl Workbench {
         dragging
     }
 
+    /// A key went down with the viewport focused: the web editor's whole
+    /// plain-key map, by mode and gesture, and command Z and A. Returns
+    /// whether the key was used.
     pub fn key_down(&mut self, session: SessionId, event: KeyEvent) -> Result<bool, Refusal> {
+        self.no_prompt(Some(session))?;
         let KeyEvent { key, modifiers } = event;
         let replica = self.viewport(session)?;
         let dragging = matches!(
@@ -262,6 +286,24 @@ impl Workbench {
                 }
                 Ok(selected)
             }
+            Key::Delete | Key::Backspace if replica.mode() == Mode::Arrange => {
+                // A refusal is already a notice.
+                self.delete_selected(session).ok();
+                Ok(true)
+            }
+            Key::Char('f' | 'F') if modifiers.shift => {
+                replica.toggle_focus();
+                Ok(true)
+            }
+            Key::Char('c' | 'C') => {
+                self.comment_on_selection(session)?;
+                self.viewport(session)?.show_review();
+                Ok(true)
+            }
+            Key::Char('?') => {
+                self.ask(session, Question::Shortcuts);
+                Ok(true)
+            }
             Key::Char(c) => {
                 match c.to_ascii_lowercase() {
                     // A refusal is already a notice.
@@ -274,7 +316,7 @@ impl Workbench {
                     'v' => replica.set_tool(Tool::Select),
                     'h' => replica.set_tool(Tool::Hand),
                     'g' => replica.toggle_grid(),
-                    'f' if !modifiers.shift => {
+                    'f' => {
                         replica.fit_view();
                     }
                     '+' | '=' => replica.zoom_in(),
@@ -288,6 +330,7 @@ impl Workbench {
     }
 
     pub fn key_up(&mut self, session: SessionId, event: KeyEvent) -> Result<bool, Refusal> {
+        self.no_prompt(Some(session))?;
         let replica = self.viewport(session)?;
         if event.key == Key::Space {
             replica.set_space(false);

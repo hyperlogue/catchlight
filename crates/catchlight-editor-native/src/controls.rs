@@ -1,11 +1,9 @@
 //! The workbench's [`Control`]s as buttons, and what pressing one does.
 
-use catchlight_editor_workbench::chrome::{Control, WindowAction};
-use catchlight_editor_workbench::{Replica, Tool};
+use catchlight_editor_workbench::chrome::{Control, Ran, WindowAction};
 use catchlight_ui::gpui::{Context, ElementId, Window};
 use catchlight_ui::{Button, Icon, IconButton};
 
-use crate::menus;
 use crate::shell::Shell;
 
 /// The library's icon of the workbench's icon name; the two share names.
@@ -27,37 +25,19 @@ pub const fn offered(action: WindowAction) -> bool {
 }
 
 impl Shell {
-    /// Does what a control asks.
-    pub(crate) fn run(
-        &mut self,
-        action: WindowAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Does what a control asks: the workbench runs it, or hands back
+    /// what needs this window first.
+    pub(crate) fn run(&mut self, action: WindowAction, _: &mut Window, cx: &mut Context<Self>) {
+        if !offered(action) {
+            return;
+        }
+        if self.act(cx, |workbench| workbench.window_action(action)) != Ok(Ran::Window) {
+            return;
+        }
         match action {
-            WindowAction::NewModel => self.new_model(&menus::NewModel, window, cx),
-            WindowAction::OpenModel => self.open_model(&menus::OpenModel, window, cx),
-            WindowAction::Save => self.save(&menus::Save, window, cx),
-            WindowAction::SaveAs => self.save_as(&menus::SaveAs, window, cx),
-            WindowAction::Undo => self.undo(&menus::Undo, window, cx),
-            WindowAction::Redo => self.redo(&menus::Redo, window, cx),
-            WindowAction::Duplicate => self.duplicate(&menus::Duplicate, window, cx),
-            WindowAction::Delete => self.delete(&menus::Delete, window, cx),
-            WindowAction::ZoomOut => self.on_shown(cx, Replica::zoom_out),
-            WindowAction::ZoomIn => self.on_shown(cx, Replica::zoom_in),
-            WindowAction::Fit => self.fit(cx),
-            WindowAction::ToggleGrid => self.on_shown(cx, Replica::toggle_grid),
-            WindowAction::SelectTool => self.set_tool(Tool::Select, cx),
-            WindowAction::HandTool => self.set_tool(Tool::Hand, cx),
-            WindowAction::ShowReview => self.on_replica(cx, Replica::show_review),
-            WindowAction::FocusMode => self.on_replica(cx, Replica::toggle_focus),
-            WindowAction::CloseTab => self.close_tab(&menus::CloseTab, window, cx),
-            WindowAction::SetMode(mode) => self.set_mode(mode, cx),
-            WindowAction::ResetPose => self.on_replica(cx, Replica::reset_pose),
-            WindowAction::ImportLayers
-            | WindowAction::ImportArtwork
-            | WindowAction::ExportPreview
-            | WindowAction::SaveVersion => {}
+            WindowAction::OpenModel => self.open_model(cx),
+            WindowAction::SaveAs => self.save_as(cx),
+            _ => {}
         }
     }
 

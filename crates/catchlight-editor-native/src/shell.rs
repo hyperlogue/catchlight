@@ -8,9 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use catchlight_editor_protocol::SessionId;
-use catchlight_editor_workbench::{
-    Button, Key, Mode, Modifiers, PointerEvent, Replica, Tool, Workbench,
-};
+use catchlight_editor_workbench::{Button, PointerEvent, Replica, Workbench};
 use catchlight_ui::TOKENS;
 use catchlight_ui::gpui::{
     App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, MouseDownEvent,
@@ -21,7 +19,6 @@ use catchlight_ui::viewport::Viewport;
 
 use crate::bench::Bench;
 use crate::input;
-use crate::menus;
 use crate::panels::Panels;
 use crate::render::{RenderThread, Report};
 
@@ -218,16 +215,6 @@ impl Shell {
         });
     }
 
-    /// Changes the replica the viewport shows: the active tab's, or the
-    /// saved version it shows.
-    pub(crate) fn on_shown(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut Replica)) {
-        self.on_active(cx, |workbench, session| {
-            if let Some(replica) = workbench.shown_mut(session) {
-                change(replica);
-            }
-        });
-    }
-
     /// The workbench may have changed: the render thread follows the active
     /// tab and looks for a frame, the active replica learns the viewport's
     /// size, and the window redraws.
@@ -403,11 +390,10 @@ impl Shell {
         });
     }
 
-    /// Plain keys reach the workbench unless a text control takes them or
-    /// a dialog waits for an answer.
-    fn takes_keys(&self, window: &Window, cx: &App) -> bool {
+    /// Plain keys reach the workbench unless a text control takes them; it
+    /// refuses them itself while a prompt waits.
+    fn takes_keys(window: &Window, cx: &App) -> bool {
         !catchlight_ui::is_typing(window, cx)
-            && self.bench.read(cx).workbench().prompts().next().is_none()
     }
 
     pub(crate) fn key_down(
@@ -416,7 +402,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.takes_keys(window, cx) {
+        if !Self::takes_keys(window, cx) {
             return;
         }
         let secondary = event.keystroke.modifiers.secondary(cx);
@@ -431,19 +417,7 @@ impl Shell {
             .unwrap_or(false);
         if used {
             cx.stop_propagation();
-            return;
         }
-        // What the web editor's window does with a key its canvas left.
-        match (key.key, key.modifiers) {
-            (Key::Char('f' | 'F'), Modifiers { shift: true, .. }) => {
-                self.on_replica(cx, Replica::toggle_focus);
-            }
-            (Key::Delete | Key::Backspace, Modifiers { command: false, .. }) => {
-                self.act(cx, |workbench| workbench.delete_selected(session).ok());
-            }
-            _ => return,
-        }
-        cx.stop_propagation();
     }
 
     pub(crate) fn key_up(
@@ -452,7 +426,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.takes_keys(window, cx) {
+        if !Self::takes_keys(window, cx) {
             return;
         }
         let secondary = event.keystroke.modifiers.secondary(cx);
@@ -464,23 +438,9 @@ impl Shell {
     }
 }
 
-/// The menus' actions.
+/// What the menus' actions need of this window.
 impl Shell {
-    pub(crate) fn new_model(
-        &mut self,
-        _: &menus::NewModel,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.act(cx, |workbench| workbench.new_tab().ok());
-    }
-
-    pub(crate) fn open_model(
-        &mut self,
-        _: &menus::OpenModel,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn open_model(&mut self, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -516,13 +476,7 @@ impl Shell {
         });
     }
 
-    pub(crate) fn save(&mut self, _: &menus::Save, _: &mut Window, cx: &mut Context<Self>) {
-        self.on_active(cx, |workbench, session| {
-            workbench.save(session).ok();
-        });
-    }
-
-    pub(crate) fn save_as(&mut self, _: &menus::SaveAs, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn save_as(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.active(cx) else {
             return;
         };
@@ -571,61 +525,5 @@ impl Shell {
             .ok();
         })
         .detach();
-    }
-
-    pub(crate) fn close_tab(
-        &mut self,
-        _: &menus::CloseTab,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.on_active(cx, |workbench, session| {
-            workbench.close(session).ok();
-        });
-    }
-
-    pub(crate) fn undo(&mut self, _: &menus::Undo, _: &mut Window, cx: &mut Context<Self>) {
-        self.on_active(cx, |workbench, session| {
-            workbench.undo(session).ok();
-        });
-    }
-
-    pub(crate) fn redo(&mut self, _: &menus::Redo, _: &mut Window, cx: &mut Context<Self>) {
-        self.on_active(cx, |workbench, session| {
-            workbench.redo(session).ok();
-        });
-    }
-
-    pub(crate) fn duplicate(
-        &mut self,
-        _: &menus::Duplicate,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.on_active(cx, |workbench, session| {
-            workbench.duplicate_selected(session).ok();
-        });
-    }
-
-    pub(crate) fn delete(&mut self, _: &menus::Delete, _: &mut Window, cx: &mut Context<Self>) {
-        self.on_active(cx, |workbench, session| {
-            workbench.delete_selected(session).ok();
-        });
-    }
-
-    pub(crate) fn set_mode(&self, mode: Mode, cx: &mut Context<Self>) {
-        self.on_active(cx, |workbench, session| {
-            workbench.set_mode(session, mode).ok();
-        });
-    }
-
-    pub(crate) fn set_tool(&self, tool: Tool, cx: &mut Context<Self>) {
-        self.on_shown(cx, |replica| replica.set_tool(tool));
-    }
-
-    pub(crate) fn fit(&self, cx: &mut Context<Self>) {
-        self.on_shown(cx, |replica| {
-            replica.fit_view();
-        });
     }
 }

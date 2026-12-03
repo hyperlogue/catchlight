@@ -544,10 +544,10 @@ fn the_keys_zoom_by_a_step_fit_the_posed_bounds_and_toggle_the_grid() {
     assert!(close(fitted.center[0], -65.0) && close(fitted.center[1], 20.0));
     assert!(close(fitted.height, 370.0 * 0.75 * (1.0 + FIT_PADDING)));
     assert_eq!(rig.replica().zoom_percent(), 100);
-    assert!(
-        !rig.key(Key::Char('f'), Modifiers::SHIFT),
-        "focus mode is not the viewport's"
-    );
+    let camera = rig.replica().camera().height;
+    assert!(rig.key(Key::Char('f'), Modifiers::SHIFT), "focus mode");
+    assert!(rig.replica().workspace().focus);
+    assert!(close(rig.replica().camera().height, camera), "no fit");
 
     assert_eq!(rig.replica().scene().lock().background(), Background::Dots);
     assert!(rig.key(Key::Char('g'), Modifiers::NONE));

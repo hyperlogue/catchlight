@@ -1,14 +1,11 @@
-//! The window's menus, as the workbench gives them, and their shortcuts.
-//!
-//! Only shortcuts with the command modifier are key bindings. Plain keys
-//! (V, H, M, R, G, F, +, −, arrows, Delete, Escape, Space) go to the
-//! viewport's own key handling first, which uses them by mode and gesture.
+//! The window's menus and key bindings, as the workbench gives them.
 
-use catchlight_editor_workbench::chrome::{Control, WindowAction};
+use catchlight_editor_workbench::chrome::{Control, SHORTCUTS, WindowAction};
 use catchlight_editor_workbench::{Mode, Workbench};
-use catchlight_ui::gpui::{Action, App, KeyBinding};
+use catchlight_ui::gpui::{Action, App, Context, InteractiveElement, KeyBinding};
 
 use crate::controls;
+use crate::shell::Shell;
 use catchlight_ui::{Menu, MenuBar, MenuItem};
 
 catchlight_ui::actions!(
@@ -39,61 +36,87 @@ catchlight_ui::actions!(
         FocusMode,
         ShowReview,
         SaveVersion,
+        Comment,
+        ShowShortcuts,
     ]
 );
 
-/// Binds the menus' shortcuts, with `secondary` read as the platform's
-/// command modifier.
+/// Pairs each workbench action with its gpui action, once, for the menu
+/// entries, the key bindings and the handlers.
+macro_rules! window_actions {
+    ($([$($action:tt)+] => $gpui:ident),* $(,)?) => {
+        fn entry(label: &'static str, action: WindowAction) -> MenuItem {
+            match action {
+                $(WindowAction::$($action)+ => MenuItem::new(label, $gpui),)*
+            }
+        }
+
+        fn boxed(action: WindowAction) -> Box<dyn Action> {
+            match action {
+                $(WindowAction::$($action)+ => Box::new($gpui),)*
+            }
+        }
+
+        /// Runs each menu and key binding's action through [`Shell::run`].
+        pub fn on_actions<E: InteractiveElement>(element: E, cx: &mut Context<Shell>) -> E {
+            element
+                $(.on_action(cx.listener(|this, _: &$gpui, window, cx| {
+                    this.run(WindowAction::$($action)+, window, cx);
+                })))*
+        }
+    };
+}
+
+window_actions! {
+    [NewModel] => NewModel,
+    [OpenModel] => OpenModel,
+    [ImportLayers] => ImportLayers,
+    [ImportArtwork] => ImportArtwork,
+    [Save] => Save,
+    [SaveAs] => SaveAs,
+    [ExportPreview] => ExportPreview,
+    [CloseTab] => CloseTab,
+    [Undo] => Undo,
+    [Redo] => Redo,
+    [Duplicate] => Duplicate,
+    [Delete] => Delete,
+    [SetMode(Mode::Arrange)] => Arrange,
+    [SetMode(Mode::Mesh)] => EditMesh,
+    [SetMode(Mode::Record)] => Record,
+    [SelectTool] => SelectTool,
+    [HandTool] => HandTool,
+    [Fit] => FitView,
+    [ZoomIn] => ZoomIn,
+    [ZoomOut] => ZoomOut,
+    [ToggleGrid] => ToggleGrid,
+    [ResetPose] => ResetPose,
+    [FocusMode] => FocusMode,
+    [ShowReview] => ShowReview,
+    [SaveVersion] => SaveVersion,
+    [Comment] => Comment,
+    [ShowShortcuts] => ShowShortcuts,
+}
+
+/// Binds the workbench's command shortcuts, with `secondary` read as the
+/// platform's command modifier. Plain keys go to the workbench's own key
+/// handling, which uses them by mode and gesture.
 pub fn bind_keys(cx: &mut App) {
-    let bindings: [(&str, Box<dyn Action>); 7] = [
-        ("secondary-o", Box::new(OpenModel)),
-        ("secondary-s", Box::new(Save)),
-        ("secondary-shift-s", Box::new(SaveAs)),
-        ("secondary-w", Box::new(CloseTab)),
-        ("secondary-z", Box::new(Undo)),
-        ("secondary-shift-z", Box::new(Redo)),
-        ("secondary-d", Box::new(Duplicate)),
-    ];
-    let bindings: Vec<KeyBinding> = bindings
-        .into_iter()
-        .filter_map(|(keys, action)| {
-            KeyBinding::load(keys, action, None, false, None, cx)
+    let bindings: Vec<KeyBinding> = SHORTCUTS
+        .iter()
+        .filter(|(_, shortcut)| shortcut.command)
+        .filter_map(|&(action, shortcut)| {
+            let keys = format!(
+                "secondary-{}{}{}",
+                if shortcut.shift { "shift-" } else { "" },
+                if shortcut.alt { "alt-" } else { "" },
+                shortcut.key.to_lowercase()
+            );
+            KeyBinding::load(&keys, boxed(action), None, false, None, cx)
                 .inspect_err(|error| tracing::warn!("{error}"))
                 .ok()
         })
         .collect();
     cx.bind_keys(bindings);
-}
-
-/// A menu entry running the gpui action for a workbench control's action.
-fn entry(label: &'static str, action: WindowAction) -> MenuItem {
-    match action {
-        WindowAction::NewModel => MenuItem::new(label, NewModel),
-        WindowAction::OpenModel => MenuItem::new(label, OpenModel),
-        WindowAction::ImportLayers => MenuItem::new(label, ImportLayers),
-        WindowAction::ImportArtwork => MenuItem::new(label, ImportArtwork),
-        WindowAction::Save => MenuItem::new(label, Save),
-        WindowAction::SaveAs => MenuItem::new(label, SaveAs),
-        WindowAction::ExportPreview => MenuItem::new(label, ExportPreview),
-        WindowAction::Undo => MenuItem::new(label, Undo),
-        WindowAction::Redo => MenuItem::new(label, Redo),
-        WindowAction::Duplicate => MenuItem::new(label, Duplicate),
-        WindowAction::Delete => MenuItem::new(label, Delete),
-        WindowAction::ZoomOut => MenuItem::new(label, ZoomOut),
-        WindowAction::ZoomIn => MenuItem::new(label, ZoomIn),
-        WindowAction::Fit => MenuItem::new(label, FitView),
-        WindowAction::ToggleGrid => MenuItem::new(label, ToggleGrid),
-        WindowAction::SelectTool => MenuItem::new(label, SelectTool),
-        WindowAction::HandTool => MenuItem::new(label, HandTool),
-        WindowAction::ShowReview => MenuItem::new(label, ShowReview),
-        WindowAction::FocusMode => MenuItem::new(label, FocusMode),
-        WindowAction::CloseTab => MenuItem::new(label, CloseTab),
-        WindowAction::SaveVersion => MenuItem::new(label, SaveVersion),
-        WindowAction::SetMode(Mode::Arrange) => MenuItem::new(label, Arrange),
-        WindowAction::SetMode(Mode::Mesh) => MenuItem::new(label, EditMesh),
-        WindowAction::SetMode(Mode::Record) => MenuItem::new(label, Record),
-        WindowAction::ResetPose => MenuItem::new(label, ResetPose),
-    }
 }
 
 fn item(control: &Control) -> MenuItem {
