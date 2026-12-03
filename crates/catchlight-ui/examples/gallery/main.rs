@@ -8,6 +8,7 @@
 
 mod inputs;
 mod layout;
+mod lists;
 mod menus;
 mod overlays;
 
@@ -27,8 +28,8 @@ const SURFACES: [(&str, Rgba); 3] = [
     ("mantle", TOKENS.mantle),
 ];
 
-const SECTIONS: [&str; 8] = [
-    "Basics", "Buttons", "Text", "Inputs", "Layout", "Menus", "Overlays", "Tokens",
+const SECTIONS: [&str; 9] = [
+    "Basics", "Buttons", "Text", "Inputs", "Layout", "Menus", "Overlays", "Lists", "Tokens",
 ];
 
 struct Gallery {
@@ -38,6 +39,7 @@ struct Gallery {
     picture: Option<ImageData>,
     inputs: inputs::Inputs,
     layout: layout::Layout,
+    lists: lists::Lists,
     overlays: overlays::Overlays,
     /// Holds the focus when nothing else does, so menu actions reach the
     /// gallery's handlers.
@@ -74,6 +76,7 @@ impl Gallery {
             picture: picture(),
             inputs: inputs::Inputs::new(window, cx),
             layout: layout::Layout::new(),
+            lists: lists::Lists::new(cx),
             overlays: overlays::Overlays::new(window, cx),
             focus,
             heard: 0,
@@ -412,6 +415,7 @@ impl Render for Gallery {
             "Layout" => self.layout(cx),
             "Menus" => self.menus(cx),
             "Overlays" => self.overlays(cx),
+            "Lists" => self.lists(cx),
             _ => self.tokens(),
         };
         let side = column()
