@@ -39,7 +39,20 @@ pub fn extension_value_info(value: &ExtensionValue) -> ExtensionValueInfo {
 
 /// Any other command is [`ErrorCode::BadRequest`] naming the tag, never a panic.
 pub fn replica_query(model: &Model, command: &Command) -> Result<ResponseBody, EditorError> {
-    let body = match command {
+    let body = answer(model, command, true)?;
+    check_reply_size(&body)?;
+    Ok(body)
+}
+
+/// [`replica_query`] for a caller in the host's own process, which never
+/// serialises the reply, so it skips the reply-size cap that would cost a
+/// serialisation to check. The item-count caps still apply.
+pub fn model_query(model: &Model, command: &Command) -> Result<ResponseBody, EditorError> {
+    answer(model, command, false)
+}
+
+fn answer(model: &Model, command: &Command, capped: bool) -> Result<ResponseBody, EditorError> {
+    match command {
         Command::MeshGet { node, .. } => {
             let mesh = model.node_mesh(node).ok_or_else(|| {
                 if model.node(node).is_some() {
@@ -57,7 +70,9 @@ pub fn replica_query(model: &Model, command: &Command) -> Result<ResponseBody, E
         }
         Command::ModelGet { .. } => {
             let structure = model.to_clm_structure()?;
-            crate::limits::json_size(&structure, "reply_bytes", MAX_QUERY_BYTES)?;
+            if capped {
+                crate::limits::json_size(&structure, "reply_bytes", MAX_QUERY_BYTES)?;
+            }
             let structure = serde_json::to_value(structure)
                 .map_err(|e| EditorError::BadTarget(e.to_string()))?;
             let textures = model
@@ -159,9 +174,7 @@ pub fn replica_query(model: &Model, command: &Command) -> Result<ResponseBody, E
             "{} is not a model-only query",
             other.tag()
         ))),
-    }?;
-    check_reply_size(&body)?;
-    Ok(body)
+    }
 }
 
 /// `rev` is the replica's own revision; the model does not carry one.

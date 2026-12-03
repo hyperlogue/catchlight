@@ -40,7 +40,7 @@ pub use kept_store::{KeptStore, NoKeptStore};
 pub use kept_store::{SidecarKeptStore, UnusedKept, UserKeptStore, user_kept_dir};
 #[cfg(not(target_arch = "wasm32"))]
 pub use preview::PreviewError;
-pub use query::{extension_value_info, replica_query, replica_reply};
+pub use query::{extension_value_info, model_query, replica_query, replica_reply};
 pub use see_through::{ArtRequests, expression_art_requests};
 pub use session::SessionStatus;
 #[cfg(not(target_arch = "wasm32"))]

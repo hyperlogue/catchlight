@@ -17,7 +17,7 @@ use catchlight_editor_protocol::{
     NodeId, NodeKind, NodeKindArg, NodePatch, ParamId, Presence, Reply, Request, ResponseBody,
     SessionId, SlotFillArgs, SlotId, SlotPair, TextureEncoding, WeldSetArgs,
 };
-use catchlight_editor_server::{Attachments, Editor, replica_query, replica_reply};
+use catchlight_editor_server::{Attachments, Editor, model_query, replica_query, replica_reply};
 
 fn ok(reply: Reply) -> ResponseBody {
     match reply {
@@ -277,8 +277,18 @@ impl Fixture {
             Reply::Err { .. } => self.rev(),
             other => panic!("expected Ok or Err, got {other:?}"),
         };
-        let replica = replica_reply(&self.model(), rev, request);
+        let model = self.model();
+        let uncapped = model_query(&model, &request.command);
+        let replica = replica_reply(&model, rev, request);
         assert_eq!(json(&server), json(&replica), "{tag} disagreed");
+        if let Reply::Ok { body, .. } = &server {
+            let uncapped = uncapped.unwrap_or_else(|e| panic!("{tag} refused uncapped: {e}"));
+            assert_eq!(
+                serde_json::to_value(body).expect("a body serializes"),
+                serde_json::to_value(uncapped).expect("a body serializes"),
+                "{tag} disagreed uncapped"
+            );
+        }
         server
     }
 
