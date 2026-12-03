@@ -20,6 +20,18 @@ pub use theme::{TOKENS, Tokens};
 /// ```compile_fail
 /// use catchlight_ui::gpui::component::button::Button;
 /// ```
+///
+/// ```compile_fail
+/// use catchlight_ui::gpui::base::Root;
+/// ```
+///
+/// ```compile_fail
+/// use catchlight_ui::gpui::assets::Assets;
+/// ```
+///
+/// ```compile_fail
+/// catchlight_ui::gpui::application();
+/// ```
 pub mod gpui {
     pub use gpui_kit::*;
 
