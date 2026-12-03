@@ -59,7 +59,16 @@ pub enum Line {
     /// A line through its `\n`, which it keeps.
     Terminated(Vec<u8>),
     /// The input ended partway through a line.
-    Unterminated(Vec<u8>),
+    Unterminated(
+        #[cfg_attr(
+            not(unix),
+            expect(
+                dead_code,
+                reason = "only the Unix socket door answers a final line with no newline"
+            )
+        )]
+        Vec<u8>,
+    ),
     /// The input ended between lines.
     End,
 }
