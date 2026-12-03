@@ -87,6 +87,10 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
     assert!(toolbar.tabs.is_empty());
     assert_eq!(toolbar.save_state.text, "No model open");
     assert!(!toolbar.save.enabled && !toolbar.undo.enabled);
+    assert!(toolbar.versions.is_none() && toolbar.review.is_none());
+    let file = wb.menus().file;
+    assert!(file[0][2].enabled, "importing layers needs no model");
+    assert!(!file[0][3].enabled && !file[1][2].enabled);
     let status = wb.status_bar();
     assert_eq!(status.title, "No model open");
     assert_eq!(status.selection, "Nothing selected");
@@ -322,6 +326,12 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     wb.select(session, Some(panel)).unwrap();
     assert!(wb.status_bar().selection.starts_with("selected "));
     assert_ne!(wb.canvas_chrome().zoom.readout, "100%");
+    let toolbar = wb.toolbar();
+    assert_eq!(toolbar.versions.unwrap().label.as_deref(), Some("Current"));
+    assert_eq!(toolbar.review.unwrap().label, "Review");
+    let file = wb.menus().file;
+    assert_eq!(file[0][3].action, WindowAction::ImportArtwork);
+    assert!(file[0][3].enabled && file[1][2].enabled);
     wb.save_version(session, "").unwrap();
     bench.settle();
     bench.workbench.open_version(session, 1).unwrap();
@@ -342,7 +352,14 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     let toolbar = wb.toolbar();
     assert_eq!(toolbar.save_state.text, "Viewing a saved version");
     assert!(!toolbar.save.enabled && !toolbar.undo.enabled);
+    assert_eq!(toolbar.versions.unwrap().badge.as_deref(), Some("v1"));
+    assert!(toolbar.review.is_some(), "review stays with the live model");
     let menus = wb.menus();
+    assert!(
+        !menus.file[0][3].enabled,
+        "artwork goes into the live model"
+    );
+    assert!(menus.file[1][2].enabled, "the preview shows the version");
     let [save, save_as, _] = &menus.file[1][..] else {
         panic!("three save entries");
     };

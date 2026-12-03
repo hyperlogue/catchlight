@@ -9,7 +9,9 @@ use catchlight_editor_protocol::{ErrorCode, SessionId};
 
 use crate::modes::record::ModeButton;
 use crate::panels::Question;
-use crate::panels::structure::movable_selection;
+use crate::panels::review::ReviewStatus;
+use crate::panels::structure::{editable, movable_selection};
+use crate::panels::versions::Trigger;
 use crate::panels::versions::VIEWING_STATE;
 use crate::prompts::{Answer, Prompt, PromptKind};
 use crate::tools::Tool;
@@ -87,6 +89,8 @@ pub enum WindowAction {
     ToggleGrid,
     SelectTool,
     HandTool,
+    /// Shows the review tab of the right-hand panel.
+    ShowReview,
 }
 
 /// A button or menu item.
@@ -166,6 +170,12 @@ pub struct Toolbar {
     pub new_model: Control,
     pub undo: Control,
     pub redo: Control,
+    /// The saved-versions menu's trigger; the list is
+    /// [`Workbench::versions_view`]. Only for a live model.
+    pub versions: Option<Trigger>,
+    /// The agent's state and the send button; opening it is
+    /// [`WindowAction::ShowReview`].
+    pub review: Option<ReviewStatus>,
     pub save_state: SaveState,
     pub save: Control,
 }
@@ -412,6 +422,11 @@ impl Workbench {
             new_model: Control::new(WindowAction::NewModel, "New model", "plus"),
             undo,
             redo,
+            versions: active
+                .filter(|&s| self.replica(s).is_some_and(|r| r.workspace().versions))
+                .and_then(|s| self.versions_view(s, 0))
+                .map(|view| view.trigger),
+            review: active.map(|s| self.review_status(s)),
             save_state: self.save_state(active),
             save: Control::new(WindowAction::Save, "Save model", "save")
                 .enabled(self.live(active))
@@ -425,6 +440,13 @@ impl Workbench {
         let active = self.active();
         let open = active.is_some();
         let (undo, redo) = self.undo_control(active);
+        let export = active.map(|s| self.export_view(s));
+        let export = Control::new(
+            WindowAction::ExportPreview,
+            export.as_ref().map_or("Export preview…", |e| e.label),
+            "download",
+        )
+        .enabled(export.is_some_and(|e| e.enabled));
         let movable = active.and_then(|s| self.replica(s)).is_some_and(|r| {
             r.mode() == Mode::Arrange && !r.viewing_version() && movable_selection(r).is_some()
         });
@@ -436,15 +458,14 @@ impl Workbench {
                         .shortcut(Shortcut::command("O")),
                     Control::new(WindowAction::ImportLayers, "Import from layers…", "spark"),
                     Control::new(WindowAction::ImportArtwork, "Import artwork…", "upload")
-                        .enabled(open),
+                        .enabled(active.is_some_and(|s| editable(self, s).is_ok())),
                 ],
                 vec![
                     Control::new(WindowAction::Save, "Save", "save")
                         .enabled(self.live(active))
                         .shortcut(Shortcut::command("S")),
                     Control::new(WindowAction::SaveAs, "Save as…", "save").enabled(open),
-                    Control::new(WindowAction::ExportPreview, "Export preview…", "download")
-                        .enabled(open),
+                    export,
                 ],
             ],
             edit: vec![
