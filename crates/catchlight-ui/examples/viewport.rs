@@ -4,12 +4,18 @@
 //! a toast and a tooltip. Scrolling over the viewport resizes the handle.
 //! Every few seconds the renderer logs its present intervals.
 //!
+//! The renderer can also hold its picture still and present only when the
+//! viewport asks for it (View > Present on demand, or ctrl-p), as an app
+//! that draws on demand does.
+//!
 //! ```text
-//! cargo run -p catchlight-ui --example viewport [menu|popover|dialog|toast]
+//! cargo run -p catchlight-ui --example viewport [menu|popover|dialog|toast|still]
 //! ```
 //!
-//! The argument opens that overlay at the start.
+//! The argument opens that overlay at the start, or starts still.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use catchlight_ui::gpui::{
@@ -23,7 +29,10 @@ use catchlight_ui::{
     MenuItem, Modal, Popover, TOKENS, Toast, column, row,
 };
 
-catchlight_ui::actions!(viewport_example, [ToggleViewport, OpenDialog]);
+catchlight_ui::actions!(
+    viewport_example,
+    [ToggleViewport, OpenDialog, TogglePresenting]
+);
 
 /// How often the renderer draws, and how often it reports.
 const RATE: u32 = 60;
@@ -40,6 +49,8 @@ struct Example {
     dialog: bool,
     toast: bool,
     last: SharedString,
+    /// Whether the renderer presents only when the viewport asks it to.
+    still: Arc<AtomicBool>,
     /// Holds the focus when nothing else does, so the menu's actions reach
     /// the example.
     focus: FocusHandle,
@@ -49,9 +60,11 @@ impl Example {
     fn new(opened: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let still = Arc::new(AtomicBool::new(opened == "still"));
         Self {
             focus,
-            viewport: open(window, cx),
+            viewport: open(&still, window, cx),
+            still,
             handle: point(px(160.0), px(40.0)),
             handle_size: 64.0,
             dragged_from: None,
@@ -65,14 +78,19 @@ impl Example {
 
 /// A viewport in `window` with a renderer drawing into it. The renderer
 /// stops once the viewport closes.
-fn open(window: &mut Window, cx: &mut Context<Example>) -> Result<Viewport, SharedString> {
+fn open(
+    still: &Arc<AtomicBool>,
+    window: &mut Window,
+    cx: &mut Context<Example>,
+) -> Result<Viewport, SharedString> {
     let viewport = Viewport::new(window, cx).map_err(|error| {
         eprintln!("viewport: {error}");
         SharedString::from(error.to_string())
     })?;
     let target = viewport.target();
+    let still = Arc::clone(still);
     std::thread::spawn(move || {
-        if let Err(error) = render(&target) {
+        if let Err(error) = render(&target, &still) {
             eprintln!("viewport: renderer stopped: {error}");
         }
         eprintln!("viewport: renderer let go of the viewport");
@@ -185,7 +203,15 @@ impl Render for Example {
                 MenuBar::new("menu-bar", "Viewport example").menu(
                     Menu::new("View")
                         .item(MenuItem::new("Open dialog", OpenDialog))
-                        .item(MenuItem::new("Toggle the viewport", ToggleViewport)),
+                        .item(MenuItem::new("Toggle the viewport", ToggleViewport))
+                        .item(MenuItem::new(
+                            if self.still.load(Ordering::Relaxed) {
+                                "Present continuously"
+                            } else {
+                                "Present on demand"
+                            },
+                            TogglePresenting,
+                        )),
                 ),
             )
             .child(Label::heading("Left panel"))
@@ -223,7 +249,7 @@ impl Render for Example {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.viewport = match this.viewport {
                         Ok(_) => Err("Removed".into()),
-                        Err(_) => open(window, cx),
+                        Err(_) => open(&this.still, window, cx),
                     };
                     cx.notify();
                 })),
@@ -248,6 +274,10 @@ impl Render for Example {
         let mut root = row()
             .id("example")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &TogglePresenting, _, cx| {
+                this.still.fetch_xor(true, Ordering::Relaxed);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &OpenDialog, _, cx| {
                 this.dialog = true;
                 cx.notify();
@@ -255,7 +285,7 @@ impl Render for Example {
             .on_action(cx.listener(|this, _: &ToggleViewport, window, cx| {
                 this.viewport = match this.viewport {
                     Ok(_) => Err("Removed".into()),
-                    Err(_) => open(window, cx),
+                    Err(_) => open(&this.still, window, cx),
                 };
                 cx.notify();
             }))
@@ -331,8 +361,9 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
 }
 ";
 
-/// Draws into the viewport until it closes.
-fn render(target: &ViewportTarget) -> Result<(), RenderError> {
+/// Draws into the viewport until it closes: continuously, or while `still`
+/// only when the viewport asks for its picture again.
+fn render(target: &ViewportTarget, still: &AtomicBool) -> Result<(), RenderError> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::PRIMARY,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -411,14 +442,21 @@ fn render(target: &ViewportTarget) -> Result<(), RenderError> {
         cache: None,
     });
 
-    let start = Instant::now();
     let period = Duration::from_secs(1) / RATE;
     let mut due = Instant::now();
     let mut intervals = Intervals::default();
+    let mut time = 0.0;
+    let mut presented = false;
     while !surface.is_closed() {
-        if let Some(frame) = surface.acquire(&device) {
+        let still = still.load(Ordering::Relaxed);
+        if !still {
+            time += period.as_secs_f32();
+        }
+        if (!still || !presented || surface.is_stale())
+            && let Some(frame) = surface.acquire(&device)
+        {
+            presented = true;
             let (width, height) = surface.size();
-            let time = start.elapsed().as_secs_f32();
             let bytes: Vec<u8> = [width as f32, height as f32, time, 0.0]
                 .iter()
                 .flat_map(|value| value.to_ne_bytes())
@@ -530,6 +568,7 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new(secondary("cmd-d", "ctrl-d"), OpenDialog, None),
             KeyBinding::new(secondary("cmd-t", "ctrl-t"), ToggleViewport, None),
+            KeyBinding::new(secondary("cmd-p", "ctrl-p"), TogglePresenting, None),
         ]);
         let window = catchlight_ui::open_window("Catchlight viewport example", cx, |window, cx| {
             Example::new(&opened, window, cx)

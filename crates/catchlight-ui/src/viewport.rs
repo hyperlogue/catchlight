@@ -22,7 +22,7 @@
 
 mod platform;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -136,6 +136,7 @@ impl Viewport {
                 placed,
                 target,
                 misplaced: RefCell::new(None),
+                covering: Cell::new(false),
             }),
         })
     }
@@ -168,6 +169,8 @@ struct Attached {
     target: ViewportTarget,
     /// The last error placing the surface, printed once.
     misplaced: RefCell<Option<String>>,
+    /// Whether a frame drawn over the viewport is yet to be reported.
+    covering: Cell<bool>,
 }
 
 /// The surfaces a viewport put in its window. Dropping them closes the
@@ -298,12 +301,27 @@ impl Element for ViewportElement {
             u32::try_from(placed.size.width.0).unwrap_or(0),
             u32::try_from(placed.size.height.0).unwrap_or(0),
         );
-        self.attached.target.shared.update(|state| {
-            if state.size != size {
+        if self.attached.target.shared.state().size != size {
+            self.attached.target.shared.stale(|state| {
                 state.size = size;
                 state.generation += 1;
-            }
-        });
+            });
+        }
+        // The window shows this frame once gpui presents it, and with it
+        // whatever now covers the viewport. Where the platform cuts that
+        // content out of the viewport's surface (X11), what it uncovers holds
+        // no picture until the renderer presents again, so the renderer is
+        // asked to once the frame is out: gpui runs next-frame callbacks
+        // after presenting the frame before.
+        if !self.attached.covering.replace(true) {
+            let attached = Rc::downgrade(&self.attached);
+            window.on_next_frame(move |_, _| {
+                if let Some(attached) = attached.upgrade() {
+                    attached.covering.set(false);
+                    attached.target.shared.stale(|state| state.covers += 1);
+                }
+            });
+        }
         above(&self.attached, window, |window| {
             self.div
                 .prepaint(id, inspector_id, bounds, request_layout, window, cx)
@@ -369,7 +387,9 @@ impl ViewportTarget {
         instance: &wgpu::Instance,
     ) -> Result<ViewportSurface, ViewportError> {
         let lease = Lease::take(&self.shared)?;
-        let attachment = self.shared.state().attachment;
+        let State {
+            attachment, covers, ..
+        } = self.shared.state();
         let surface = self.raw().create_surface(instance)?;
         Ok(ViewportSurface {
             surface,
@@ -378,6 +398,7 @@ impl ViewportTarget {
             config: None,
             configured: None,
             attachment,
+            covered: covers,
             lost: false,
             _lease: lease,
         })
@@ -395,7 +416,7 @@ impl ViewportTarget {
     fn retarget(&self, handle: Box<dyn std::any::Any>) -> Result<(), ViewportError> {
         let raw = self.raw().retarget(handle)?;
         *self.raw.lock().unwrap_or_else(PoisonError::into_inner) = raw;
-        self.shared.update(|state| state.attachment += 1);
+        self.shared.stale(|state| state.attachment += 1);
         Ok(())
     }
 
@@ -416,6 +437,17 @@ impl ViewportTarget {
 #[derive(Debug, Default)]
 struct Shared {
     state: Mutex<State>,
+    waker: Mutex<Waker>,
+}
+
+/// What [`ViewportSurface::on_stale`] was given.
+#[derive(Default)]
+struct Waker(Option<Arc<dyn Fn() + Send + Sync>>);
+
+impl std::fmt::Debug for Waker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Waker").field(&self.0.is_some()).finish()
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -426,6 +458,8 @@ struct State {
     generation: u64,
     /// Counts replacements of the native surface.
     attachment: u64,
+    /// Counts the frames gpui drew over the viewport.
+    covers: u64,
     closed: bool,
     /// Surfaces alive on the viewport's platform surface.
     surfaces: usize,
@@ -438,6 +472,20 @@ impl Shared {
 
     fn update<R>(&self, change: impl FnOnce(&mut State) -> R) -> R {
         change(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Makes a change that surfaces must present again for, and says so.
+    fn stale(&self, change: impl FnOnce(&mut State)) {
+        self.update(change);
+        let waker = self
+            .waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .clone();
+        if let Some(waker) = waker {
+            waker();
+        }
     }
 }
 
@@ -466,6 +514,15 @@ impl Drop for Lease {
 /// A wgpu surface presenting to a viewport. It keeps itself configured to
 /// the viewport's size and recovers when the surface goes out of date or is
 /// lost.
+///
+/// A renderer that presents only when its picture changes must also present
+/// whenever [`is_stale`](Self::is_stale) turns true, and
+/// [`on_stale`](Self::on_stale) says when that may have happened. Then it
+/// presents the same picture again. Besides a new size, that happens after
+/// every frame gpui draws over the viewport: where the platform cuts gpui's
+/// content out of the viewport's surface, as X11 does, the part a closed
+/// menu or a shortened label uncovers shows nothing of the viewport until
+/// the next present. A renderer that presents continuously needs neither.
 #[derive(Debug)]
 pub struct ViewportSurface {
     surface: wgpu::Surface<'static>,
@@ -476,6 +533,8 @@ pub struct ViewportSurface {
     configured: Option<u64>,
     /// The native surface's replacement count `surface` was made for.
     attachment: u64,
+    /// The frames drawn over the viewport by the last acquire.
+    covered: u64,
     lost: bool,
     /// Dropped after `surface`, by field order.
     _lease: Lease,
@@ -576,14 +635,28 @@ impl ViewportSurface {
         self.target.size()
     }
 
-    /// Whether the viewport changed since the last frame was acquired, so
-    /// the next one should be drawn even if nothing else changed.
+    /// Whether the viewport changed since the last frame was acquired, or
+    /// gpui drew over it, so the next one should be presented even if the
+    /// picture did not change.
     #[must_use]
     pub fn is_stale(&self) -> bool {
         let state = self.target.shared.state();
         self.lost
             || self.attachment != state.attachment
             || self.configured != Some(state.generation)
+            || self.covered != state.covers
+    }
+
+    /// Calls `waker`, on the UI thread, each time [`is_stale`](Self::is_stale)
+    /// may have turned true, in place of any earlier waker. It should only
+    /// wake the renderer, which then presents.
+    pub fn on_stale(&self, waker: impl Fn() + Send + Sync + 'static) {
+        self.target
+            .shared
+            .waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0 = Some(Arc::new(waker));
     }
 
     /// Whether the viewport was dropped. Drop this surface too.
@@ -617,7 +690,7 @@ impl ViewportSurface {
             self.surface.configure(device, config);
             self.configured = Some(state.generation);
         }
-        match self.surface.get_current_texture() {
+        let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
             wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
                 self.configured = None;
@@ -634,7 +707,11 @@ impl ViewportSurface {
             wgpu::CurrentSurfaceTexture::Timeout
             | wgpu::CurrentSurfaceTexture::Occluded
             | wgpu::CurrentSurfaceTexture::Validation => None,
+        };
+        if texture.is_some() {
+            self.covered = state.covers;
         }
+        texture
     }
 }
 
