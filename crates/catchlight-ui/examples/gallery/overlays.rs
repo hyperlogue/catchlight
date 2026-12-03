@@ -17,6 +17,7 @@ pub struct Overlays {
     notice: Option<SharedString>,
     error: Option<SharedString>,
     name: TextFieldState,
+    version_name: TextFieldState,
     notices: usize,
     palette: bool,
     query: SharedString,
@@ -32,6 +33,7 @@ impl Overlays {
             notice: None,
             error: None,
             name,
+            version_name: TextFieldState::new("Version name", window, cx),
             notices: 0,
             palette: false,
             query: SharedString::default(),
@@ -44,35 +46,44 @@ impl Gallery {
     /// [`Gallery::open_overlays`].
     pub fn overlays(&self, cx: &mut Context<Self>) -> AnyElement {
         let s = &self.overlays;
-        let popover = Popover::new("version-popover", s.popover)
-            .trigger(
-                Button::new("open-popover", "Versions")
-                    .icon(Icon::History)
-                    .selected(s.popover)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.overlays.popover = !this.overlays.popover;
-                        cx.notify();
-                    })),
-            )
-            .on_dismiss(cx.listener(|this, _, _, cx| {
-                this.overlays.popover = false;
-                this.heard("popover dismissed", cx);
-            }))
-            .child(
-                column()
-                    .gap(px(6.0))
-                    .p(px(8.0))
-                    .child(Label::new("Version 12 · today"))
-                    .child(Label::hint("Saved by you, 3 changes"))
-                    .child(
-                        Button::new("restore", "Restore")
-                            .variant(ButtonVariant::Primary)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.overlays.popover = false;
-                                this.heard("restore from popover", cx);
-                            })),
-                    ),
-            );
+        let popover =
+            Popover::new("version-popover", s.popover)
+                .trigger(
+                    Button::new("open-popover", "Versions")
+                        .icon(Icon::History)
+                        .selected(s.popover)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.overlays.popover = !this.overlays.popover;
+                            cx.notify();
+                        })),
+                )
+                .initial_focus(&s.version_name.focus_handle(cx))
+                .on_dismiss(cx.listener(|this, _, _, cx| {
+                    this.overlays.popover = false;
+                    this.heard("popover dismissed", cx);
+                }))
+                .child(
+                    column()
+                        .gap(px(6.0))
+                        .p(px(8.0))
+                        .child(TextField::new(&s.version_name).compact(true).on_commit(
+                            cx.listener(|this, name: &SharedString, window, cx| {
+                                // Sets the field's own state, which the handler may.
+                                this.overlays.version_name.set_value("", window, cx);
+                                this.heard(format!("saved version {name}"), cx);
+                            }),
+                        ))
+                        .child(Label::new("Version 12 · today"))
+                        .child(Label::hint("Saved by you, 3 changes"))
+                        .child(
+                            Button::new("restore", "Restore")
+                                .variant(ButtonVariant::Primary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.overlays.popover = false;
+                                    this.heard("restore from popover", cx);
+                                })),
+                        ),
+                );
         column()
             .gap(px(16.0))
             .child(section_panel(
@@ -162,6 +173,7 @@ impl Gallery {
             open.push(
                 Modal::new("dialog", title)
                     .wide(wide)
+                    .initial_focus(&s.name.focus_handle(cx))
                     .on_close(close)
                     .child(Label::hint(
                         "Your .clm file contains the complete model and its artwork.",

@@ -6,9 +6,10 @@ use std::sync::Arc;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, BoxShadow, Context, Div, ElementId, Entity, Focusable as _,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
-    RenderOnce, Rgba, SharedString, Styled as _, Subscription, Window, div, point, px, relative,
+    AnyElement, App, AppContext as _, BoxShadow, Context, Div, ElementId, Entity, FocusHandle,
+    Focusable as _, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    Pixels, RenderOnce, Rgba, SharedString, Styled as _, Subscription, Window, div, point, px,
+    relative,
 };
 
 use super::draft::{Commit, commit_text};
@@ -129,6 +130,12 @@ impl TextFieldState {
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         let input = self.0.read(cx).input.clone();
         input.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// The handle that focuses the field, as a dialog's first focus.
+    #[must_use]
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input(cx).read(cx).focus_handle(cx)
     }
 
     fn input(&self, cx: &App) -> Entity<InputState> {

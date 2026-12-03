@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
-    AnyElement, App, DismissEvent, ElementId, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseDownEvent, ParentElement, RenderOnce, Styled as _, Window, div, px,
+    AnyElement, App, DismissEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseDownEvent, ParentElement, RenderOnce, Styled as _, Window, div, px,
 };
 
 use super::dialog::Held;
@@ -24,6 +24,7 @@ pub struct Popover {
     open: bool,
     trigger: Option<AnyElement>,
     content: Vec<AnyElement>,
+    initial_focus: Option<FocusHandle>,
     on_dismiss: Option<ValueHandler<DismissEvent>>,
 }
 
@@ -34,6 +35,7 @@ impl Popover {
             open,
             trigger: None,
             content: Vec::new(),
+            initial_focus: None,
             on_dismiss: None,
         }
     }
@@ -41,6 +43,13 @@ impl Popover {
     /// What it opens from; the popover opens below it.
     pub fn trigger(mut self, trigger: impl IntoElement) -> Self {
         self.trigger = Some(trigger.into_any_element());
+        self
+    }
+
+    /// What takes the focus as it opens, as a field to type in, in place
+    /// of the panel itself. The focus goes back where it was as it closes.
+    pub fn initial_focus(mut self, focus: &FocusHandle) -> Self {
+        self.initial_focus = Some(focus.clone());
         self
     }
 
@@ -96,7 +105,7 @@ impl RenderOnce for Popover {
         let held = window.use_keyed_state(
             ElementId::NamedChild(Arc::new(self.id), "focus".into()),
             cx,
-            Held::new,
+            Held::taking(self.initial_focus),
         );
         let focus = held.read(cx).focus();
         let dismiss = self.on_dismiss.unwrap_or_else(|| Rc::new(|_, _, _| {}));

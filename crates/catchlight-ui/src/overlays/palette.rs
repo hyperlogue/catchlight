@@ -235,16 +235,10 @@ impl RenderOnce for CommandPalette {
         let t = &TOKENS;
         let key = ElementId::NamedChild(Arc::new(self.id.clone()), "palette".into());
         let placeholder = self.placeholder.clone();
-        let state: Entity<Open> = window.use_keyed_state(key, cx, move |window, cx| {
-            let query = TextFieldState::new(placeholder, window, cx);
-            let focused = query.clone();
-            // After the dialog has taken the focus as it opens.
-            window.on_next_frame(move |window, cx| focused.focus(window, cx));
-            Open {
-                query,
-                highlighted: None,
-                scroll: ScrollHandle::new(),
-            }
+        let state: Entity<Open> = window.use_keyed_state(key, cx, move |window, cx| Open {
+            query: TextFieldState::new(placeholder, window, cx),
+            highlighted: None,
+            scroll: ScrollHandle::new(),
         });
         let (query, highlighted, scroll) = {
             let open = state.read(cx);
@@ -364,6 +358,7 @@ impl RenderOnce for CommandPalette {
             hint = hint.children(keys.into_iter().map(Keycap::new)).child(text);
         }
         Modal::new(self.id, self.title)
+            .initial_focus(&query.focus_handle(cx))
             .on_close(move |event, window, cx| close(event, window, cx))
             .child(search)
             .child(list)

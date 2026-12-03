@@ -28,6 +28,7 @@ pub struct Modal {
     wide: bool,
     body: Vec<AnyElement>,
     footer: Vec<AnyElement>,
+    initial_focus: Option<FocusHandle>,
     on_close: Option<ValueHandler<DismissEvent>>,
 }
 
@@ -39,6 +40,7 @@ impl Modal {
             wide: false,
             body: Vec::new(),
             footer: Vec::new(),
+            initial_focus: None,
             on_close: None,
         }
     }
@@ -53,6 +55,13 @@ impl Modal {
     /// `data-catchlight-dialog-actions`.
     pub fn footer(mut self, action: impl IntoElement) -> Self {
         self.footer.push(action.into_any_element());
+        self
+    }
+
+    /// What takes the focus as it opens, as a field to type in, in place
+    /// of the dialog itself. The focus goes back where it was as it closes.
+    pub fn initial_focus(mut self, focus: &FocusHandle) -> Self {
+        self.initial_focus = Some(focus.clone());
         self
     }
 
@@ -88,9 +97,16 @@ pub struct Held {
 }
 
 impl Held {
-    /// Takes the focus for `focus` once this frame is drawn, and gives it
-    /// back to what had it when this state is released.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Takes the focus for `target`, or for its own handle without one,
+    /// once this frame is drawn, and gives it back to what had it when
+    /// this state is released.
+    pub fn taking(
+        target: Option<FocusHandle>,
+    ) -> impl FnOnce(&mut Window, &mut Context<Self>) -> Self {
+        move |window, cx| Self::new(target, window, cx)
+    }
+
+    fn new(target: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let before = window.focused(cx);
         let handle: AnyWindowHandle = window.window_handle();
@@ -104,7 +120,7 @@ impl Held {
             }
         })
         .detach();
-        let taken = focus.clone();
+        let taken = target.unwrap_or_else(|| focus.clone());
         window.defer(cx, move |window, cx| window.focus(&taken, cx));
         Self { focus }
     }
@@ -132,7 +148,7 @@ pub fn cover(window: &Window, priority: usize, content: impl IntoElement) -> imp
 impl RenderOnce for Modal {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
-        let held = window.use_keyed_state(self.id.clone(), cx, Held::new);
+        let held = window.use_keyed_state(self.id.clone(), cx, Held::taking(self.initial_focus));
         let focus = held.read(cx).focus();
         let viewport = window.viewport_size();
         let width = px(if self.wide { 720.0 } else { 480.0 }).min(viewport.width - px(32.0));
