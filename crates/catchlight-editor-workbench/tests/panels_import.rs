@@ -420,6 +420,33 @@ fn drawing_one_picture_and_new_artwork_forgets_it() {
 }
 
 #[test]
+fn a_picture_shown_is_saved_where_asked() {
+    let mut import = Import::chosen(false);
+    assert!(
+        import
+            .wb()
+            .save_art(ExpressionArtKind::ClosedEyes, PathBuf::from("unused.png"))
+            .is_err(),
+        "nothing drawn yet"
+    );
+    let mine = import.dir.path().join("mine.png");
+    let bytes = png(8, 8, [4, 5, 6]);
+    std::fs::write(&mine, &bytes).unwrap();
+    import
+        .wb()
+        .set_art_source(ExpressionArtKind::ClosedEyes, ArtSource::File);
+    import.wb().choose_art(ExpressionArtKind::ClosedEyes, mine);
+    import.bench.settle();
+    let kept = import.dir.path().join("kept.png");
+    import
+        .wb()
+        .save_art(ExpressionArtKind::ClosedEyes, kept.clone())
+        .unwrap();
+    import.bench.settle();
+    assert_eq!(std::fs::read(kept).unwrap(), bytes);
+}
+
+#[test]
 fn the_key_is_saved_and_never_shown() {
     const SECRET: &str = "WORKBENCH-SECRET";
     let mut import = Import::new(false);

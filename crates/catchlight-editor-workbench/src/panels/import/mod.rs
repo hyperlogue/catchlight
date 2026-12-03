@@ -497,6 +497,33 @@ impl Workbench {
         )
     }
 
+    /// Writes the picture shown for an expression to `path`, on a job, as
+    /// the web's link to keep it: a drawing paid for outlives the panel.
+    pub fn save_art(&mut self, kind: ExpressionArtKind, path: PathBuf) -> Result<JobId, Refusal> {
+        let art = &self.importer.art[slot(kind)];
+        let bytes = match art.source {
+            ArtSource::Draw => art.drawn.clone(),
+            ArtSource::File => art.picked.clone(),
+            ArtSource::None => None,
+        }
+        .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, "no picture to save"))?;
+        Ok(self.spawn_job(
+            crate::JobKind::LayerImport,
+            "Saving a picture",
+            None,
+            move |_| std::fs::write(&path, &bytes).map_err(|e| e.to_string()),
+            move |workbench, written| {
+                if let Err(error) = written {
+                    workbench.notify(
+                        NoticeLevel::Error,
+                        None,
+                        format!("The picture could not be saved: {error}"),
+                    );
+                }
+            },
+        ))
+    }
+
     /// Draws one expression picture now, on a job; every drawing costs
     /// money. A drawing from artwork chosen since is dropped.
     pub fn draw_art(&mut self, kind: ExpressionArtKind) -> Result<JobId, Refusal> {
