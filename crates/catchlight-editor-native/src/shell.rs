@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::{
-    Button, Key, KeyEvent, Mode, Modifiers, PointerEvent, Replica, Tool, Workbench,
+    Button, Key, Mode, Modifiers, PointerEvent, Replica, Tool, Workbench,
 };
 use catchlight_ui::TOKENS;
 use catchlight_ui::gpui::{
@@ -468,22 +468,6 @@ impl Shell {
             return;
         };
         self.act(cx, |workbench| workbench.key_up(session, key).ok());
-    }
-
-    /// An undo or redo asked for with the viewport focused goes through its
-    /// keys, so one during a drag only cancels the drag.
-    pub(crate) fn history_key(&mut self, redo: bool, cx: &mut Context<Self>) {
-        let key = KeyEvent::new(
-            Key::Char('z'),
-            Modifiers {
-                shift: redo,
-                alt: false,
-                command: true,
-            },
-        );
-        self.on_active(cx, |workbench, session| {
-            workbench.key_down(session, key).ok();
-        });
     }
 }
 

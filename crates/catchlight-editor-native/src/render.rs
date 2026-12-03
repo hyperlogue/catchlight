@@ -156,7 +156,7 @@ fn open(target: &ViewportTarget) -> Result<Gpu, String> {
 }
 
 fn run(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     target: &ViewportTarget,
     background: [f64; 3],
     reports: &async_channel::Sender<Report>,
@@ -168,6 +168,10 @@ fn run(
     surface
         .prepare(&context.adapter, &context.device)
         .map_err(|error| error.to_string())?;
+    surface.on_stale({
+        let shared = Arc::clone(shared);
+        move || shared.update(|_| ())
+    });
     let format = surface
         .format()
         .ok_or_else(|| "the viewport offers no format".to_owned())?;

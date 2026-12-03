@@ -16,7 +16,6 @@ use catchlight_ui::{Button, ButtonVariant, Icon, IconButton, Label, TOKENS, colu
 
 use crate::controls;
 use crate::input;
-use crate::menus;
 use crate::shell::{Placed, Shell};
 use crate::view::Seen;
 
@@ -121,8 +120,6 @@ impl Shell {
             .w_full()
             .track_focus(&self.viewport_focus)
             .key_context("Viewport")
-            .on_action(cx.listener(|this, _: &menus::Undo, _, cx| this.history_key(false, cx)))
-            .on_action(cx.listener(|this, _: &menus::Redo, _, cx| this.history_key(true, cx)))
             .child(surface);
         element = element.children(self.chrome(&seen.canvas, cx));
         if let Some(welcome) = &seen.canvas.welcome {
