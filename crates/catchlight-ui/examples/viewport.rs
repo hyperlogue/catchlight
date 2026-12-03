@@ -13,15 +13,17 @@
 use std::time::{Duration, Instant};
 
 use catchlight_ui::gpui::{
-    Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString,
-    Styled as _, Window, div, point, px, rgb,
+    Context, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    ScrollEvent, SharedString, Styled as _, Window, div, point, px, rgb,
 };
 use catchlight_ui::viewport::{Viewport, ViewportError, ViewportTarget};
 use catchlight_ui::{
-    Button, ButtonVariant, DropdownItem, DropdownMenu, Icon, IconButton, Label, Modal, Popover,
-    TOKENS, Toast, column, row,
+    Button, ButtonVariant, DropdownItem, DropdownMenu, Icon, IconButton, Label, Menu, MenuBar,
+    MenuItem, Modal, Popover, TOKENS, Toast, column, row,
 };
+
+catchlight_ui::actions!(viewport_example, [ToggleViewport, OpenDialog]);
 
 /// How often the renderer draws, and how often it reports.
 const RATE: u32 = 60;
@@ -38,11 +40,17 @@ struct Example {
     dialog: bool,
     toast: bool,
     last: SharedString,
+    /// Holds the focus when nothing else does, so the menu's actions reach
+    /// the example.
+    focus: FocusHandle,
 }
 
 impl Example {
     fn new(opened: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         Self {
+            focus,
             viewport: open(window, cx),
             handle: point(px(160.0), px(40.0)),
             handle_size: 64.0,
@@ -173,6 +181,13 @@ impl Render for Example {
             .gap(px(12.0))
             .border_r_1()
             .border_color(TOKENS.border)
+            .child(
+                MenuBar::new("menu-bar", "Viewport example").menu(
+                    Menu::new("View")
+                        .item(MenuItem::new("Open dialog", OpenDialog))
+                        .item(MenuItem::new("Toggle the viewport", ToggleViewport)),
+                ),
+            )
             .child(Label::heading("Left panel"))
             .child(row().gap(px(8.0)).child(menu).child(IconButton::new(
                 "tip",
@@ -231,6 +246,19 @@ impl Render for Example {
             .child(Label::hint(format!("Last: {}", self.last)));
 
         let mut root = row()
+            .id("example")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &OpenDialog, _, cx| {
+                this.dialog = true;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleViewport, window, cx| {
+                this.viewport = match this.viewport {
+                    Ok(_) => Err("Removed".into()),
+                    Err(_) => open(window, cx),
+                };
+                cx.notify();
+            }))
             .size_full()
             .bg(TOKENS.bg)
             .child(left)
@@ -494,6 +522,15 @@ fn main() {
     log::set_max_level(log::LevelFilter::Warn);
     let opened = std::env::args().nth(1).unwrap_or_default();
     catchlight_ui::run(move |cx| {
+        // gpui's bindings name the platform's modifier.
+        let mac = cfg!(target_os = "macos");
+        let secondary = |on_mac: &'static str, elsewhere: &'static str| {
+            if mac { on_mac } else { elsewhere }
+        };
+        cx.bind_keys([
+            KeyBinding::new(secondary("cmd-d", "ctrl-d"), OpenDialog, None),
+            KeyBinding::new(secondary("cmd-t", "ctrl-t"), ToggleViewport, None),
+        ]);
         let window = catchlight_ui::open_window("Catchlight viewport example", cx, |window, cx| {
             Example::new(&opened, window, cx)
         });

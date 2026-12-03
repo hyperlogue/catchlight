@@ -11,18 +11,10 @@ use catchlight_ui::{
 
 use crate::{Gallery, section_panel};
 
-mod actions {
-    #![expect(
-        clippy::derive_partial_eq_without_eq,
-        reason = "gpui's actions! derives PartialEq alone"
-    )]
-    catchlight_ui::gpui::actions!(
-        gallery,
-        [NewModel, OpenModel, Save, Undo, Redo, Duplicate, Delete]
-    );
-}
-
-use actions::{Delete, Duplicate, NewModel, OpenModel, Redo, Save, Undo};
+catchlight_ui::actions!(
+    gallery,
+    [NewModel, OpenModel, Save, Undo, Redo, Duplicate, Delete]
+);
 
 /// Binds the gallery's menu actions to their keys.
 pub fn bind(cx: &mut App) {

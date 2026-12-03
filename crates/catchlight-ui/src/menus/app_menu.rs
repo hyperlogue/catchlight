@@ -8,21 +8,43 @@ use crate::common::into_element;
 
 into_element!(MenuBar);
 
-mod quit {
-    #![expect(
-        clippy::derive_partial_eq_without_eq,
-        reason = "gpui's actions! derives PartialEq alone"
-    )]
-    gpui_kit::actions!(
-        catchlight,
-        [
-            /// Quits the app: Cmd+Q on macOS, Ctrl+Q elsewhere.
-            Quit
-        ]
-    );
+/// Declares gpui actions, unit structs that key bindings and menu items
+/// name, in `namespace`, which also names a module the macro adds beside
+/// them:
+///
+/// ```
+/// catchlight_ui::actions!(editor, [
+///     /// Saves the open model.
+///     Save,
+///     Undo,
+/// ]);
+///
+/// let item = catchlight_ui::MenuItem::new("Save", Save);
+/// ```
+#[macro_export]
+macro_rules! actions {
+    ($namespace:ident, [$($(#[$attr:meta])* $name:ident),* $(,)?]) => {
+        #[doc(hidden)]
+        #[allow(
+            clippy::derive_partial_eq_without_eq,
+            reason = "gpui's actions! derives PartialEq alone"
+        )]
+        mod $namespace {
+            // The derive's output names gpui's items through `gpui::`.
+            use $crate::gpui;
+            gpui::actions!($namespace, [$($(#[$attr])* $name),*]);
+        }
+        pub use $namespace::{$($name),*};
+    };
 }
 
-pub use quit::Quit;
+crate::actions!(
+    catchlight,
+    [
+        /// Quits the app: Cmd+Q on macOS, Ctrl+Q elsewhere.
+        Quit
+    ]
+);
 
 /// An entry of an application [`Menu`]: a gpui action under a label. Its
 /// shortcut hint is the action's key binding.
