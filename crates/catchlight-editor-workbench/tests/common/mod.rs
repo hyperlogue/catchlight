@@ -250,3 +250,11 @@ pub fn granted(root: &Path) -> (Arc<Editor>, Arc<GrantedStorage>) {
     let host = Editor::with_storage(storage.clone()).with_kept_store(Arc::new(NoKeptStore));
     (Arc::new(host), storage)
 }
+
+/// A host with no root, as the native Editor runs one: it reads only what
+/// is granted.
+pub fn unrooted() -> (Arc<Editor>, Arc<GrantedStorage>) {
+    let storage = Arc::new(GrantedStorage::unrooted());
+    let host = Editor::with_storage(storage.clone()).with_kept_store(Arc::new(NoKeptStore));
+    (Arc::new(host), storage)
+}

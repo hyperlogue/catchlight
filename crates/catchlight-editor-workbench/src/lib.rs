@@ -19,6 +19,7 @@
 mod changes;
 pub mod chrome;
 mod clock;
+mod door;
 mod host;
 mod inbox;
 mod jobs;
@@ -35,6 +36,7 @@ mod tools;
 mod workbench;
 
 pub use clock::{Clock, SystemClock};
+pub use door::{Door, DoorOptions};
 pub use host::{Grants, native_host};
 pub use inbox::Waker;
 pub use jobs::{Job, JobId, JobKind};
