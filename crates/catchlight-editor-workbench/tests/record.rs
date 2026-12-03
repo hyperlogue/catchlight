@@ -405,6 +405,40 @@ fn a_shape_drag_records_one_keypoint_that_undo_reverts() {
 }
 
 #[test]
+fn undo_and_redo_called_directly_during_a_record_drag_only_cancel_it() {
+    let mut rig = Rig::armed(RecordTool::Shape);
+    let session = rig.session;
+    let (rev, steps) = (rig.replica().rev(), rig.replica().undo_steps());
+    assert!(steps > 0, "there is something to undo");
+    let corner = screen(Vec2::new(50.0, 50.0));
+    for redo in [false, true] {
+        rig.down(corner);
+        rig.drag(corner + Vec2::new(20.0, 0.0));
+        assert!(near(rig.vertex(2), Vec2::new(70.0, 50.0)), "scratch");
+        if redo {
+            rig.wb().redo(session).unwrap();
+        } else {
+            rig.wb().undo(session).unwrap();
+        }
+        assert_eq!(
+            rig.replica().gesture(),
+            catchlight_editor_workbench::GestureKind::Idle
+        );
+        assert!(near(rig.vertex(2), Vec2::new(50.0, 50.0)), "scratch gone");
+        assert!(rig.replica().recording(), "only the drag ended");
+        rig.up(corner + Vec2::new(20.0, 0.0));
+        assert_eq!(
+            (rig.replica().rev(), rig.replica().undo_steps()),
+            (rev, steps)
+        );
+    }
+
+    rig.wb().undo(session).unwrap();
+    assert_eq!(rig.replica().undo_steps(), steps - 1, "then it undoes");
+    assert!(!rig.replica().recording(), "and stops recording");
+}
+
+#[test]
 fn a_transform_drag_records_the_pose_and_leaves_the_base_value() {
     let mut rig = Rig::armed(RecordTool::Transform);
     let steps = rig.replica().undo_steps();

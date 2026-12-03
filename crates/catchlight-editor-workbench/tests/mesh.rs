@@ -465,6 +465,44 @@ fn mesh_mode_holds_the_pose_and_swaps_the_canvas_until_it_is_left() {
 }
 
 #[test]
+fn undo_and_redo_called_directly_during_a_vertex_drag_only_cancel_it() {
+    let mut canvas = Canvas::new();
+    let square = canvas.square.clone();
+    canvas.enter(&square);
+    let session = canvas.session;
+    let before = canvas.history();
+    canvas.press(PointerEvent::primary(V2));
+    canvas.drag(V2 + Vec2::new(10.0, 0.0));
+    canvas.up(V2 + Vec2::new(10.0, 0.0));
+    let committed = canvas.positions();
+
+    for redo in [false, true] {
+        canvas.press(PointerEvent::primary(V2 + Vec2::new(10.0, 0.0)));
+        canvas.drag(V2 + Vec2::new(20.0, -5.0));
+        assert_eq!(canvas.replica().gesture(), GestureKind::Moving);
+        if redo {
+            canvas.wb().redo(session).unwrap();
+        } else {
+            canvas.wb().undo(session).unwrap();
+        }
+        assert_eq!(canvas.replica().gesture(), GestureKind::Idle);
+        assert_eq!(canvas.positions(), committed, "the drag is dropped");
+        assert!(canvas.mesh().can_undo(), "the draft's step stays");
+        canvas.up(V2 + Vec2::new(20.0, -5.0));
+        assert_eq!(canvas.positions(), committed);
+    }
+
+    canvas.wb().undo(session).unwrap();
+    assert!(!canvas.mesh().can_undo(), "then it steps the draft");
+    assert_ne!(canvas.positions(), committed);
+    assert_eq!(
+        canvas.history(),
+        before,
+        "the session's history is untouched"
+    );
+}
+
+#[test]
 fn the_move_tool_selects_and_drags_vertices_as_one_step_of_the_draft() {
     let mut canvas = Canvas::new();
     let square = canvas.square.clone();

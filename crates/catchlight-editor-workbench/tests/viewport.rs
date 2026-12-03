@@ -743,6 +743,24 @@ fn an_undo_request_during_a_drag_only_cancels_it() {
 }
 
 #[test]
+fn undo_and_redo_called_directly_during_a_drag_only_cancel_it() {
+    let mut rig = Rig::new();
+    let session = rig.session;
+    let before = rig.history();
+    moving(&mut rig);
+    rig.wb().undo(session).unwrap();
+    assert_cancelled(&mut rig, before);
+    moving(&mut rig);
+    rig.wb().redo(session).unwrap();
+    assert_cancelled(&mut rig, before);
+
+    rig.wb().undo(session).unwrap();
+    assert_eq!(rig.replica().undo_steps(), before.1 - 1, "then it undoes");
+    rig.wb().redo(session).unwrap();
+    assert_eq!(rig.history(), (before.0 + 2, before.1, before.2));
+}
+
+#[test]
 fn losing_focus_cancels_a_drag_and_releases_space() {
     let mut rig = Rig::new();
     let session = rig.session;

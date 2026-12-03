@@ -588,8 +588,12 @@ impl Workbench {
     /// Asks the host to undo the session's last edit, at the revision the
     /// replica holds; refused if the session has moved past it. In mesh
     /// mode it steps the draft's own history instead, and the session's is
-    /// untouched.
+    /// untouched. During a viewport drag it only cancels the drag, as does
+    /// [`Self::redo`].
     pub fn undo(&mut self, session: SessionId) -> Result<(), Refusal> {
+        if self.cancel_drag(session) {
+            return Ok(());
+        }
         self.not_viewing(session)?;
         self.not_busy(session)?;
         if let Some(replica) = self.replicas.get_mut(&session)
@@ -604,6 +608,9 @@ impl Workbench {
     }
 
     pub fn redo(&mut self, session: SessionId) -> Result<(), Refusal> {
+        if self.cancel_drag(session) {
+            return Ok(());
+        }
         self.not_viewing(session)?;
         self.not_busy(session)?;
         if let Some(replica) = self.replicas.get_mut(&session)

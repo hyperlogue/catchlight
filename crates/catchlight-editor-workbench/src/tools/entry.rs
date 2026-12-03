@@ -148,6 +148,22 @@ impl Workbench {
 
     /// A key went down with the viewport focused. Returns whether the
     /// viewport used it.
+    /// An undo or redo request during an edit drag only cancels the drag;
+    /// `true` when it did.
+    pub(crate) fn cancel_drag(&mut self, session: SessionId) -> bool {
+        let Some(replica) = self.replica_mut(session) else {
+            return false;
+        };
+        let dragging = matches!(
+            replica.tools.gesture,
+            Gesture::Arrange(_) | Gesture::Mesh(_) | Gesture::Record(_)
+        );
+        if dragging {
+            replica.cancel_gesture();
+        }
+        dragging
+    }
+
     pub fn key_down(&mut self, session: SessionId, event: KeyEvent) -> Result<bool, Refusal> {
         let KeyEvent { key, modifiers } = event;
         let replica = self.viewport(session)?;
@@ -159,11 +175,6 @@ impl Workbench {
         let record = replica.mode() == Mode::Record;
         if modifiers.command {
             return Ok(match key {
-                // An undo or redo request during a drag only cancels the drag.
-                Key::Char('z' | 'Z') if dragging => {
-                    replica.cancel_gesture();
-                    true
-                }
                 Key::Char('z' | 'Z') => {
                     // A refusal is already a notice.
                     if modifiers.shift {
