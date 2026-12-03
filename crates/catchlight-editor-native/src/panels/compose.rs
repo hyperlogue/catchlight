@@ -3,14 +3,14 @@
 //! from library controls where the library has no part of its own. Each
 //! composed part says so.
 
-use catchlight_editor_protocol::SessionId;
-use catchlight_editor_workbench::panels::review::ReviewBadge;
+use catchlight_editor_protocol::{ReviewTarget, SessionId};
+use catchlight_editor_workbench::panels::review::{CommentButton, ReviewBadge};
 use catchlight_editor_workbench::{Replica, Workbench};
 use catchlight_ui::gpui::{
     AnyElement, App, Div, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use catchlight_ui::{CountBadge, Icon, TOKENS, tooltip};
+use catchlight_ui::{CountBadge, Field, Icon, IconButton, TOKENS, row, tooltip};
 
 use crate::bench::Bench;
 
@@ -60,6 +60,13 @@ impl Acts {
             .map(read)
     }
 
+    /// Starts a comment on `target`, in the review.
+    pub fn comment(&self, cx: &mut App, target: ReviewTarget) {
+        self.bench(cx, |workbench, session| {
+            workbench.compose(session, Some(target)).ok();
+        });
+    }
+
     /// Shows the newest thread a badge counts, in the review.
     pub fn read_thread(&self, cx: &mut App, badge: &ReviewBadge) {
         let thread = badge.newest;
@@ -100,4 +107,30 @@ pub fn clipped(text: impl Into<SharedString>) -> Div {
         .text_ellipsis()
         .whitespace_nowrap()
         .child(text.into())
+}
+
+/// What a disabled control's opacity drops to, as the library's.
+pub const DISABLED_OPACITY: f32 = 0.35;
+
+/// A labelled row of one or more controls.
+pub fn field(
+    label: impl Into<SharedString>,
+    controls: impl IntoIterator<Item = AnyElement>,
+) -> Field {
+    Field::new(label, row().w_full().gap(px(6.0)).children(controls))
+}
+
+/// The web's `ReviewCommentButton`.
+pub fn comment_button(
+    id: impl Into<ElementId>,
+    comment: &CommentButton,
+    acts: &Acts,
+) -> IconButton {
+    let (acts, target) = (acts.clone(), comment.target.clone());
+    IconButton::new(id, Icon::Comment, comment.label.clone())
+        .compact(true)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            acts.comment(cx, target.clone());
+        })
 }
