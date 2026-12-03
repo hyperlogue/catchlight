@@ -51,6 +51,23 @@ pub fn commit_number(draft: &str, value: f64, rules: NumberRules) -> Commit<f64>
     }
 }
 
+/// `from` moved `steps` steps of `step`, onto a multiple of `step` from
+/// the minimum, or from zero without one, and within the bounds, as an
+/// HTML number input's `stepUp`.
+pub fn stepped(from: f64, steps: f64, step: f64, rules: NumberRules) -> f64 {
+    let base = rules.min.unwrap_or(0.0);
+    let next = base + ((from + steps * step - base) / step).round() * step;
+    let next = rules.max.map_or(next, |max| {
+        if next > max {
+            // The largest multiple at or below the maximum.
+            base + ((max - base) / step).floor() * step
+        } else {
+            next
+        }
+    });
+    rules.min.map_or(next, |min| next.max(min))
+}
+
 /// How a number field shows `value`: three decimals at most, as the web's
 /// `round`.
 pub fn format_number(value: f64) -> String {
@@ -111,6 +128,31 @@ mod tests {
         assert_eq!(commit_number("2", 2.0, ANY), Commit::Revert);
         assert_eq!(commit_number("2.000", 2.0, ANY), Commit::Revert);
         assert_eq!(commit_number("x", 2.0, ANY), Commit::Revert);
+    }
+
+    #[test]
+    fn a_step_lands_on_its_multiples_within_the_bounds() {
+        assert_eq!(stepped(0.5, 1.0, 0.25, ANY), 0.75);
+        assert_eq!(stepped(0.6, 1.0, 0.25, ANY), 0.75, "off the grid snaps");
+        assert_eq!(stepped(0.5, -3.0, 0.25, ANY), -0.25);
+        let weight = NumberRules {
+            min: Some(0.0),
+            max: Some(1.0),
+            integer: false,
+        };
+        assert_eq!(stepped(0.9, 10.0, 0.1, weight), 1.0);
+        assert_eq!(stepped(0.1, -10.0, 0.1, weight), 0.0);
+        let odd = NumberRules {
+            min: Some(1.0),
+            max: Some(10.0),
+            integer: true,
+        };
+        assert_eq!(
+            stepped(1.0, 1.0, 2.0, odd),
+            3.0,
+            "multiples count from the minimum"
+        );
+        assert_eq!(stepped(9.0, 1.0, 2.0, odd), 9.0, "11 is past the maximum");
     }
 
     #[test]

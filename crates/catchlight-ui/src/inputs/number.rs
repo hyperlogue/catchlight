@@ -4,12 +4,13 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Div, ElementId, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, SharedString, Styled as _,
-    Subscription, Window, div, px,
+    App, AppContext as _, Context, CursorStyle, Div, ElementId, Empty, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px,
 };
 
-use super::draft::{Commit, NumberRules, commit_number, format_number, parse_number};
+use super::draft::{Commit, NumberRules, commit_number, format_number, parse_number, stepped};
 use super::field::{bare_input, blur_if_focused, ring};
 use crate::common::{DISABLED_FIELD_OPACITY, Density, ValueHandler, alpha, into_element};
 use crate::layout::row;
@@ -20,7 +21,9 @@ into_element!(NumberField);
 /// A number input whose owner keeps the value. What is typed is a draft:
 /// Enter or leaving the field commits it if it is a valid number that
 /// differs from the value; Escape reverts it. An invalid draft shows while
-/// it is being typed.
+/// it is being typed. Up and Down step the draft, ten steps with Shift,
+/// and dragging the prefix or unit sideways steps it as the pointer moves,
+/// committing on release.
 #[must_use]
 pub struct NumberField {
     id: ElementId,
@@ -29,6 +32,7 @@ pub struct NumberField {
     prefix: Option<SharedString>,
     unit: Option<SharedString>,
     rules: NumberRules,
+    step: f64,
     disabled: bool,
     compact: bool,
     on_commit: Option<ValueHandler<f64>>,
@@ -44,6 +48,7 @@ impl NumberField {
             prefix: None,
             unit: None,
             rules: NumberRules::default(),
+            step: 1.0,
             disabled: false,
             compact: false,
             on_commit: None,
@@ -78,8 +83,18 @@ impl NumberField {
         self
     }
 
-    /// The dock rows' denser size: 24 px tall ; the web's number text is 12 px
-    /// at either size.
+    /// How far a key or a drag moves the value, 1 until set, as the web's
+    /// `step`; the value lands on its multiples from the minimum. A step
+    /// that is not positive is ignored.
+    pub fn step(mut self, step: f64) -> Self {
+        if step > 0.0 && step.is_finite() {
+            self.step = step;
+        }
+        self
+    }
+
+    /// The dock rows' denser size, 24 px tall; the text stays at the web's
+    /// 12 px.
     pub const fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
@@ -105,6 +120,7 @@ impl std::fmt::Debug for NumberField {
             .field("prefix", &self.prefix)
             .field("unit", &self.unit)
             .field("rules", &self.rules)
+            .field("step", &self.step)
             .field("disabled", &self.disabled)
             .finish_non_exhaustive()
     }
@@ -126,8 +142,11 @@ struct Draft {
     input: Entity<InputState>,
     value: f64,
     rules: NumberRules,
+    step: f64,
     /// Whether the text is the user's rather than the owner's value.
     editing: bool,
+    /// Where a drag of the prefix or unit began, and the value then.
+    scrub: Option<(Pixels, f64)>,
     on_commit: Option<ValueHandler<f64>>,
     _events: Subscription,
 }
@@ -142,7 +161,9 @@ impl Draft {
             input,
             value,
             rules: NumberRules::default(),
+            step: 1.0,
             editing: false,
+            scrub: None,
             on_commit: None,
         }
     }
@@ -190,9 +211,83 @@ impl Draft {
         }
     }
 
+    /// What the draft spells, or the value when it spells no number.
+    fn current(&self, cx: &App) -> f64 {
+        let any = NumberRules::default();
+        parse_number(&self.input.read(cx).value(), any).unwrap_or(self.value)
+    }
+
+    /// Shows `next` as the user's draft.
+    fn show_draft(&mut self, next: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = true;
+        let text = format_number(next);
+        self.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        cx.notify();
+    }
+
+    fn step_by(&mut self, steps: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let next = stepped(self.current(cx), steps, self.step, self.rules);
+        self.show_draft(next, window, cx);
+    }
+
+    fn scrub_to(&mut self, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((from, start)) = self.scrub else {
+            return;
+        };
+        let steps = ((x - from) / SCRUB_STEP).round();
+        let next = stepped(start, f64::from(steps), self.step, self.rules);
+        if self.current(cx) != next {
+            self.show_draft(next, window, cx);
+        }
+    }
+
+    fn end_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scrub.take().is_some() {
+            self.commit(window, cx);
+        }
+    }
+
     fn invalid(&self, cx: &App) -> bool {
         self.editing && parse_number(&self.input.read(cx).value(), self.rules).is_none()
     }
+}
+
+/// How far the pointer moves for one step while a prefix or unit is
+/// dragged.
+const SCRUB_STEP: Pixels = px(4.0);
+
+/// What a drag of a number field's prefix or unit carries: which field,
+/// since every field hears every drag of this type.
+struct Scrubbed(ElementId);
+
+/// Makes `label` a handle that steps `draft` as it is dragged sideways.
+fn scrub_handle(label: Div, id: ElementId, draft: &Entity<Draft>) -> impl IntoElement {
+    let (pressed, moved, up, up_out) = (draft.clone(), draft.clone(), draft.clone(), draft.clone());
+    let dragged = id.clone();
+    label
+        .id(id.clone())
+        .cursor(CursorStyle::ResizeLeftRight)
+        .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
+            pressed.update(cx, |draft, cx| {
+                let start = draft.current(cx);
+                draft.scrub = Some((event.position.x, start));
+            });
+        })
+        .on_drag(Scrubbed(id), |_, _, _, cx| cx.new(|_| Empty))
+        .on_drag_move::<Scrubbed>(move |event, window, cx| {
+            if event.drag(cx).0 != dragged {
+                return;
+            }
+            let x = event.event.position.x;
+            moved.update(cx, |draft, cx| draft.scrub_to(x, window, cx));
+        })
+        .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+            up.update(cx, |draft, cx| draft.end_scrub(window, cx));
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+            up_out.update(cx, |draft, cx| draft.end_scrub(window, cx));
+        })
 }
 
 impl RenderOnce for NumberField {
@@ -205,6 +300,7 @@ impl RenderOnce for NumberField {
         draft.update(cx, |draft, _| {
             draft.value = self.value;
             draft.rules = self.rules;
+            draft.step = self.step;
             draft.on_commit = self.on_commit;
         });
         if !draft.read(cx).editing {
@@ -214,7 +310,7 @@ impl RenderOnce for NumberField {
         let input = state.input.clone();
         let focused = input.read(cx).focus_handle(cx).is_focused(window) && !self.disabled;
         let invalid = state.invalid(cx);
-        let escaped = draft.clone();
+        let keyed = draft.clone();
         let side = |text: SharedString| {
             div()
                 .flex_none()
@@ -223,7 +319,7 @@ impl RenderOnce for NumberField {
                 .child(text)
         };
         let mut frame = div()
-            .id(self.id)
+            .id(self.id.clone())
             .flex()
             .items_center()
             .flex_1()
@@ -236,10 +332,15 @@ impl RenderOnce for NumberField {
             .hover(|style| style.bg(t.surface_raised))
             .key_context(super::TEXT_ENTRY)
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    escaped.update(cx, |draft, cx| draft.revert(window, cx));
-                    cx.stop_propagation();
+                let shift = event.keystroke.modifiers.shift;
+                let steps = if shift { 10.0 } else { 1.0 };
+                match event.keystroke.key.as_str() {
+                    "escape" => keyed.update(cx, |draft, cx| draft.revert(window, cx)),
+                    "up" => keyed.update(cx, |draft, cx| draft.step_by(steps, window, cx)),
+                    "down" => keyed.update(cx, |draft, cx| draft.step_by(-steps, window, cx)),
+                    _ => return,
                 }
+                cx.stop_propagation();
             })
             .on_mouse_down_out(blur_if_focused(&input));
         if invalid {
@@ -251,8 +352,17 @@ impl RenderOnce for NumberField {
                 .border_color(t.accent_hover)
                 .shadow(ring(alpha(t.accent, 0.35)));
         }
+        let handle = |label: Div, part: &str| {
+            let id = ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), part.into());
+            if self.disabled {
+                label.into_any_element()
+            } else {
+                scrub_handle(label, id, &draft).into_any_element()
+            }
+        };
         if let Some(prefix) = self.prefix {
-            frame = frame.child(side(SharedString::from(prefix.to_uppercase())).ml(px(8.0)));
+            let label = side(SharedString::from(prefix.to_uppercase())).ml(px(8.0));
+            frame = frame.child(handle(label, "prefix"));
         }
         let text = if invalid { t.danger } else { t.text };
         frame = frame.child(
@@ -262,7 +372,7 @@ impl RenderOnce for NumberField {
                 .text_color(text),
         );
         if let Some(unit) = self.unit {
-            frame = frame.child(side(unit).ml(px(4.0)).mr(px(8.0)));
+            frame = frame.child(handle(side(unit).ml(px(4.0)).mr(px(8.0)), "unit"));
         }
         if self.disabled {
             frame = frame.opacity(DISABLED_FIELD_OPACITY);

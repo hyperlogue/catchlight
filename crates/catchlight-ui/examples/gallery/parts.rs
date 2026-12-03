@@ -20,6 +20,8 @@ pub struct Parts {
     modes: [SharedString; 2],
     chosen: Option<SharedString>,
     playing: Option<usize>,
+    angle: f64,
+    weight: f64,
 }
 
 impl Parts {
@@ -36,6 +38,8 @@ impl Parts {
             modes: ["loop".into(), "loop".into()],
             chosen: Some("arm.left".into()),
             playing: Some(1),
+            angle: 30.0,
+            weight: 0.5,
         }
     }
 }
@@ -99,6 +103,38 @@ impl Gallery {
             .gap(px(10.0))
             .child(self.sized_row(false, cx))
             .child(self.sized_row(true, cx));
+        let stepped = column()
+            .gap(px(8.0))
+            .child(
+                div().w(px(120.0)).child(
+                    NumberField::new("step-angle", "Angle", self.parts.angle)
+                        .prefix("r")
+                        .unit("°")
+                        .step(15.0)
+                        .on_commit(cx.listener(|this, value: &f64, _, cx| {
+                            this.parts.angle = *value;
+                            this.heard(format!("angle {value}"), cx);
+                        })),
+                ),
+            )
+            .child(
+                div().w(px(120.0)).child(
+                    NumberField::new("step-weight", "Weight", self.parts.weight)
+                        .prefix("w")
+                        .min(0.0)
+                        .max(1.0)
+                        .step(0.05)
+                        .compact(true)
+                        .on_commit(cx.listener(|this, value: &f64, _, cx| {
+                            this.parts.weight = *value;
+                            this.heard(format!("weight {value}"), cx);
+                        })),
+                ),
+            )
+            .child(
+                Label::hint("Up and Down step, Shift ten steps; drag R, ° or W sideways")
+                    .small(true),
+            );
         let labels = column()
             .gap(px(8.0))
             .child(Label::heading("Inspector heading"))
@@ -205,6 +241,7 @@ impl Gallery {
             .gap(px(16.0))
             .child(
                 row()
+                    .flex_wrap()
                     .items_start()
                     .gap(px(16.0))
                     .child(section_panel("Chips", chips))
@@ -213,9 +250,11 @@ impl Gallery {
             )
             .child(
                 row()
+                    .flex_wrap()
                     .items_start()
                     .gap(px(16.0))
                     .child(section_panel("Regular and compact", sizes))
+                    .child(section_panel("Stepped number fields", stepped))
                     .child(section_panel("Label sizes, colours and case", labels)),
             )
             .into_any_element()
