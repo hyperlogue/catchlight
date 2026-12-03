@@ -17,9 +17,8 @@ pub fn too_many() -> String {
     format!("A comment holds up to {MAX_COMMENT_IMAGES} images.")
 }
 
-/// A comment's image as straight-alpha RGBA, for the app to draw. `None`
-/// for what will not decode, WebP among it: this build decodes PNG and
-/// JPEG only.
+/// A comment's image, PNG, JPEG or WebP, as straight-alpha RGBA for the
+/// app to draw. `None` for what will not decode.
 #[must_use]
 pub fn picture(bytes: &[u8]) -> Option<TextureImage> {
     let decoded = image::load_from_memory(bytes).ok()?.into_rgba8();

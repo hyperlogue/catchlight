@@ -19,7 +19,8 @@ catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
 catchlight-player.workspace = true
-image.workspace = true
+# The web shows WebP review images; the lock already holds its decoder.
+image = { workspace = true, features = ["webp"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

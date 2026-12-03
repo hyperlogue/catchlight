@@ -307,6 +307,24 @@ fn a_thread_goes_from_written_to_resolved() {
 }
 
 #[test]
+fn a_webp_image_is_attached_and_drawn() {
+    let (mut bench, session, _head) = review();
+    let wb = &mut bench.workbench;
+    let image = image::RgbaImage::from_pixel(6, 4, image::Rgba([10, 200, 30, 255]));
+    let mut webp = Cursor::new(Vec::new());
+    image.write_to(&mut webp, image::ImageFormat::WebP).unwrap();
+    wb.compose(session, Some(ReviewTarget::Model)).unwrap();
+    wb.attach_image(session, DraftAt::Composer, webp.into_inner())
+        .unwrap();
+    let strip = panel(wb, session).composer.unwrap().attachments;
+    let attached = &strip.images[0].image;
+    assert_eq!((attached.media_type, attached.size), ("image/webp", [6, 4]));
+    let drawn = picture(&attached.bytes).unwrap();
+    assert_eq!((drawn.width, drawn.height), (6, 4));
+    assert_eq!(drawn.rgba[..4], [10, 200, 30, 255]);
+}
+
+#[test]
 fn a_capture_of_the_canvas_lands_on_the_comment() {
     let (mut bench, session, _head) = review();
     let wb = &mut bench.workbench;
