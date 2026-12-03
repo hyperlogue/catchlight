@@ -5,8 +5,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
-    Action, App, ElementId, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Action, App, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
+    px,
 };
 
 use super::app_menu::{Entry, MenuBar};
@@ -34,19 +35,31 @@ pub fn render(menu_bar: MenuBar, window: &mut Window, cx: &mut App) -> impl Into
         |_, _| Opened::default(),
     );
     let bar = menu_bar.id.clone();
+    // Every menu's button and state first, so Left and Right can open a
+    // neighbour.
+    let parts: Rc<Vec<(ElementId, FocusHandle, Entity<MenuState>)>> = Rc::new(
+        menu_bar
+            .menus
+            .iter()
+            .map(|menu| {
+                let id = ElementId::NamedChild(Arc::new(bar.clone()), menu.name.clone());
+                let button = tab_stop(&id, window, cx);
+                let state = window.use_keyed_state(
+                    ElementId::NamedChild(Arc::new(id.clone()), "menu".into()),
+                    cx,
+                    |_, cx| MenuState::new(cx),
+                );
+                (id, button, state)
+            })
+            .collect(),
+    );
     let menus: Vec<_> = menu_bar
         .menus
         .into_iter()
         .enumerate()
         .map(|(index, menu)| {
-            let id = ElementId::NamedChild(Arc::new(bar.clone()), menu.name.clone());
-            let button = tab_stop(&id, window, cx);
-            let state = window.use_keyed_state(
-                ElementId::NamedChild(Arc::new(id.clone()), "menu".into()),
-                cx,
-                |_, cx| MenuState::new(cx),
-            );
-            let (open, highlighted, measured, list) = {
+            let (id, button, state) = parts[index].clone();
+            let (mut open, highlighted, measured, list) = {
                 let state = state.read(cx);
                 (
                     state.open,
@@ -55,10 +68,17 @@ pub fn render(menu_bar: MenuBar, window: &mut Window, cx: &mut App) -> impl Into
                     state.list.clone(),
                 )
             };
+            if open && opened.read(cx).menu != Some(index) {
+                // Another menu of the bar opened; this one gives way, and
+                // draws closed now rather than on the next frame.
+                state.update(cx, |state, _| state.open = false);
+                open = false;
+            }
             let before = opened.read(cx).before.clone();
             let (clicked, hovered) = (state.clone(), state.clone());
             let (click_bar, hover_bar) = (opened.clone(), opened.clone());
             let (click_button, hover_button) = (button.clone(), button.clone());
+            let (sides, side_bar) = (parts.clone(), opened.clone());
             let mut trigger = trigger(id, open)
                 .track_focus(&button)
                 .child(measured.probe())
@@ -86,12 +106,28 @@ pub fn render(menu_bar: MenuBar, window: &mut Window, cx: &mut App) -> impl Into
                         });
                         set_open(&hovered, true, &hover_button, window, cx);
                     }
+                })
+                // Unhandled by the open menu's list: Left and Right open
+                // the menu beside it, as a menu bar does.
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    let right = match event.keystroke.key.as_str() {
+                        "right" => true,
+                        "left" => false,
+                        _ => return,
+                    };
+                    if side_bar.read(cx).menu != Some(index) {
+                        return;
+                    }
+                    let next = beside(index, sides.len(), right);
+                    let (_, button, state) = &sides[next];
+                    side_bar.update(cx, |bar, cx| {
+                        bar.menu = Some(next);
+                        cx.notify();
+                    });
+                    set_open(state, true, button, window, cx);
+                    cx.stop_propagation();
                 });
-            let shown = opened.read(cx).menu == Some(index);
-            if open && !shown {
-                // Another menu of the bar opened; this one gives way.
-                state.update(cx, |state, _| state.open = false);
-            } else if open && let Some(bounds) = measured.get() {
+            if open && let Some(bounds) = measured.get() {
                 let lines = menu
                     .entries
                     .into_iter()
@@ -157,4 +193,26 @@ pub fn render(menu_bar: MenuBar, window: &mut Window, cx: &mut App) -> impl Into
         .items_center()
         .gap(px(2.0))
         .children(menus)
+}
+
+/// The menu beside `index` of `count`, wrapping at either end.
+const fn beside(index: usize, count: usize, right: bool) -> usize {
+    if right {
+        (index + 1) % count
+    } else {
+        (index + count - 1) % count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::beside;
+
+    #[test]
+    fn left_and_right_wrap_across_the_bar() {
+        assert_eq!(beside(0, 3, true), 1);
+        assert_eq!(beside(2, 3, true), 0);
+        assert_eq!(beside(0, 3, false), 2);
+        assert_eq!(beside(1, 3, false), 0);
+    }
 }
