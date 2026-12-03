@@ -50,7 +50,32 @@ fn the_model_draws_as_the_renderer_draws_it_over_the_canvas() {
     let size = [240, 360];
     let target = Offscreen::new(size);
     let mut renderer = renderer();
+
+    // The first frame copies the model under the lock and builds its GPU
+    // copy unlocked, so it shows the background only and asks for another.
+    {
+        let mut locked = scene.lock();
+        renderer.prepare(&mut locked, Duration::ZERO).unwrap();
+        assert!(locked.moving(), "the model's first frame is still to come");
+    }
+    assert_eq!(
+        renderer.stats().texture_uploads,
+        0,
+        "nothing is uploaded with the scene locked"
+    );
+    renderer.draw(&target.target(1.0)).unwrap();
+    assert!(renderer.stats().texture_uploads > 0);
+    let first = target.read();
+    assert!(
+        first.rgba.chunks(4).all(|pixel| pixel == canvas()),
+        "the first frame is the background alone"
+    );
+
     let drawn = frame(&mut renderer, &scene, &target, 1.0);
+    assert!(
+        !scene.lock().moving(),
+        "the model is drawn and nothing moves"
+    );
 
     let reference = {
         let gpu = gpu();
@@ -589,8 +614,10 @@ fn switching_scenes_keeps_each_models_textures() {
     let target = Offscreen::new([120, 160]);
     let mut renderer = renderer();
 
+    frame(&mut renderer, &a, &target, 1.0);
     let first = frame(&mut renderer, &a, &target, 1.0);
     let after_a = renderer.stats().texture_uploads;
+    frame(&mut renderer, &b, &target, 1.0);
     let other = frame(&mut renderer, &b, &target, 1.0);
     let after_b = renderer.stats().texture_uploads;
     let again = frame(&mut renderer, &a, &target, 1.0);
@@ -607,6 +634,7 @@ fn switching_scenes_keeps_each_models_textures() {
 
     // With room for one scene, going back re-uploads.
     renderer.set_kept_scenes(1);
+    frame(&mut renderer, &b, &target, 1.0);
     let back = frame(&mut renderer, &b, &target, 1.0);
     assert_eq!(back, other);
     assert!(renderer.stats().texture_uploads > after_b);
@@ -618,6 +646,7 @@ fn a_model_edit_between_frames_is_drawn_and_keeps_the_textures() {
     let (session, scene) = bench.open("lan.clm");
     let target = Offscreen::new([120, 160]);
     let mut renderer = renderer();
+    frame(&mut renderer, &scene, &target, 1.0);
     let before = frame(&mut renderer, &scene, &target, 1.0);
     let uploads = renderer.stats().texture_uploads;
 
@@ -682,7 +711,10 @@ fn a_playing_clip_keeps_the_scene_moving_and_a_still_one_does_not() {
         scene.lock().moving()
     };
 
-    assert!(!at(0, &mut renderer), "nothing plays");
+    assert!(
+        at(0, &mut renderer),
+        "the model's first frame is still to come"
+    );
     assert!(!at(16, &mut renderer), "nothing plays");
     assert!(bench.workbench.replica_mut(session).unwrap().play("wave"));
     assert!(at(32, &mut renderer), "the clip plays");

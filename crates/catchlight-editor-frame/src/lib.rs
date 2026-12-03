@@ -26,11 +26,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use catchlight_core::{EncodedTexture, TexId, Vec2};
+use catchlight_core::{EncodedTexture, Model, TexId, Vec2};
 use catchlight_editor_workbench::{Background, Content, OverlayStyle, Primitive, Scene};
 use catchlight_wgpu::{
-    FrameTargets, PipelineOptions, RenderCache, RenderList, RenderTarget, RendererError,
-    WgpuRenderer, create_orthographic_camera_at,
+    FrameTargets, PipelineOptions, PrepareOptions, RenderCache, RenderList, RenderTarget,
+    RendererError, WgpuRenderer, create_orthographic_camera_at,
 };
 
 use gpu::{FrameUniform, Growing, Pipelines, STAGE_FORMAT, Shared, Stage};
@@ -111,6 +111,12 @@ struct SceneState {
     /// Each scene has its own: a renderer holds one model's textures.
     renderer: WgpuRenderer,
     cache: Option<RenderCache>,
+    /// A copy of the model, sharing its texture bytes, for phase two to
+    /// build the cache from with the scene unlocked.
+    waiting: Option<Box<Model>>,
+    /// The generation whose cache could not be built; not tried again until
+    /// the model changes.
+    failed: Option<u64>,
     list: RenderList,
     images: HashMap<TexId, Image>,
     used: u64,
@@ -220,8 +226,11 @@ impl FrameRenderer {
     /// the model's GPU copy up to date and collects what it draws, and
     /// copies out the background, style and overlay primitives.
     ///
-    /// The first frame of a model decodes and uploads its textures here, and
-    /// a model edit uploads what changed; other frames upload only the
+    /// A model's first frame only copies the model, sharing its texture
+    /// bytes: [`Self::draw`] decodes and uploads its textures with the scene
+    /// unlocked and draws that frame without the model, and the scene is
+    /// left moving so the next frame comes at once and shows it. A model
+    /// edit uploads what changed here; other frames upload only the
     /// puppet's deformation. A failure leaves the frame without the model.
     pub fn prepare(&mut self, scene: &mut Scene, now: Duration) -> Result<(), FrameError> {
         self.prepare_with(scene, now, Scene::overlay)
@@ -279,13 +288,20 @@ impl FrameRenderer {
             return Ok(());
         }
         let (model, puppet) = scene.view().model_and_puppet();
-        let cache = match &mut state.cache {
-            Some(cache) => cache,
-            empty => empty.insert(RenderCache::prepare(
-                &mut state.renderer,
-                model,
-                catchlight_wgpu::PrepareOptions::default(),
-            )?),
+        let Some(cache) = &mut state.cache else {
+            let generation = model.generation();
+            if state.failed == Some(generation) {
+                return Ok(());
+            }
+            if state
+                .waiting
+                .as_ref()
+                .is_none_or(|waiting| waiting.generation() != generation)
+            {
+                state.waiting = Some(Box::new(model.clone()));
+            }
+            scene.set_moving(true);
+            return Ok(());
         };
         // Rebuilds the cache when the model moved, keeping every texture
         // whose payload it already holds.
@@ -302,20 +318,21 @@ impl FrameRenderer {
         &mut self,
         target: &Target<'_>,
     ) -> Result<Option<wgpu::SubmissionIndex>, FrameError> {
-        let texture = target.view.texture();
-        let size = [
-            target.size[0].min(texture.width()),
-            target.size[1].min(texture.height()),
-        ];
-        if size[0] == 0 || size[1] == 0 {
-            return Ok(None);
-        }
         let Some(key) = self.prepared.scene else {
             return Ok(None);
         };
         let Some(state) = self.scenes.iter_mut().find(|state| state.key == key) else {
             return Ok(None);
         };
+        let built = build_cache(state);
+        let texture = target.view.texture();
+        let size = [
+            target.size[0].min(texture.width()),
+            target.size[1].min(texture.height()),
+        ];
+        if size[0] == 0 || size[1] == 0 {
+            return built.map(|()| None);
+        }
         let scale = if target.scale.is_finite() && target.scale > 0.0 {
             target.scale
         } else {
@@ -450,7 +467,7 @@ impl FrameRenderer {
         if prepared.model {
             state.renderer.end_gpu_frame();
         }
-        Ok(Some(index))
+        built.map(|()| Some(index))
     }
 
     /// The index of the state kept for the scene at `key`, made if there is
@@ -476,6 +493,8 @@ impl FrameRenderer {
             identity,
             renderer,
             cache: None,
+            waiting: None,
+            failed: None,
             list: RenderList::default(),
             images: HashMap::new(),
             used: self.clock,
@@ -504,6 +523,25 @@ impl FrameRenderer {
         }
         if self.prepared.scene == Some(state.key) {
             self.prepared.scene = None;
+        }
+    }
+}
+
+/// Builds the cache from the copy phase one left, decoding and uploading
+/// the model's textures. The frame being drawn goes without the model
+/// either way; the next one shows it.
+fn build_cache(state: &mut SceneState) -> Result<(), FrameError> {
+    let Some(model) = state.waiting.take() else {
+        return Ok(());
+    };
+    match RenderCache::prepare(&mut state.renderer, &model, PrepareOptions::default()) {
+        Ok(cache) => {
+            state.cache = Some(cache);
+            Ok(())
+        }
+        Err(error) => {
+            state.failed = Some(model.generation());
+            Err(error.into())
         }
     }
 }

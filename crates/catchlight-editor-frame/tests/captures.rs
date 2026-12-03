@@ -176,6 +176,10 @@ fn lan_captures() {
         renderer.prepare(&mut scene, Duration::ZERO).unwrap();
     }
     let cold = started.elapsed();
+    let probe = Offscreen::new([8, 8]);
+    let started = Instant::now();
+    renderer.draw(&probe.target(1.0)).unwrap();
+    let built = started.elapsed();
     let started = Instant::now();
     {
         let mut scene = scene.lock();
@@ -185,8 +189,8 @@ fn lan_captures() {
     }
     let warm = started.elapsed();
     eprintln!(
-        "phase one for lan: {cold:?} on its first frame (textures decoded and uploaded), \
-         {warm:?} after"
+        "phase one for lan: {cold:?} on its first frame (the model copied), {warm:?} after; \
+         phase two built the GPU copy unlocked in {built:?}"
     );
 
     for scale in [1u32, 2] {
