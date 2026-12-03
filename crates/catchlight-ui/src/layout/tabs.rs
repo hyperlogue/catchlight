@@ -10,7 +10,7 @@ use gpui_kit::{
     Window, div, px,
 };
 
-use crate::basics::{CountBadge, Icon, IconButton};
+use crate::basics::{CountBadge, Icon, IconButton, Reveal};
 use crate::common::{ClickHandler, DISABLED_OPACITY, ValueHandler, alpha, into_element};
 use crate::theme::TOKENS;
 
@@ -300,11 +300,18 @@ impl std::fmt::Debug for DocumentTabs {
 }
 
 impl RenderOnce for DocumentTabs {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
-        let tabs = self.tabs.into_iter().map(|tab| {
+        let mut tabs = Vec::with_capacity(self.tabs.len());
+        for tab in self.tabs {
             let current = self.current.as_ref() == Some(&tab.value);
-            let group = SharedString::from(format!("document-{}", tab.value));
+            // Another tab's close button is built only while it is hovered.
+            let reveal = Reveal::new(
+                ElementId::Name(format!("{} close {}", self.id, tab.value).into()),
+                window,
+                cx,
+            )
+            .show(current);
             let mut title = div()
                 .id("title")
                 .flex()
@@ -323,27 +330,26 @@ impl RenderOnce for DocumentTabs {
                 let value = tab.value.clone();
                 title = title.on_click(move |_, window, cx| handler(&value, window, cx));
             }
-            let mut button = IconButton::new(
-                ElementId::Name(format!("close-{}", tab.value).into()),
-                Icon::Close,
-                tab.close_label
-                    .clone()
-                    .unwrap_or_else(|| format!("Close {}", tab.title).into()),
-            )
-            .compact(true);
-            if let Some(handler) = self.on_close.clone() {
-                let value = tab.value.clone();
-                button = button.on_click(move |_, window, cx| handler(&value, window, cx));
-            }
-            let mut close = div().flex().flex_none().child(button);
-            if !current {
-                close = close
-                    .opacity(0.0)
-                    .group_hover(group.clone(), |style| style.opacity(1.0));
-            }
-            let mut tab_box = div()
-                .id(ElementId::Name(tab.value))
-                .group(group)
+            let on_close = self.on_close.clone();
+            let button = reveal.build(window, cx, |_, _| {
+                let mut button = IconButton::new(
+                    ElementId::Name(format!("close-{}", tab.value).into()),
+                    Icon::Close,
+                    tab.close_label
+                        .clone()
+                        .unwrap_or_else(|| format!("Close {}", tab.title).into()),
+                )
+                .compact(true);
+                if let Some(handler) = on_close {
+                    let value = tab.value.clone();
+                    button = button.on_click(move |_, window, cx| handler(&value, window, cx));
+                }
+                button
+            });
+            // The compact icon button's size, kept while it is not built.
+            let close = div().flex().flex_none().size(px(22.0)).children(button);
+            let mut tab_box = reveal
+                .host(div().id(ElementId::Name(tab.value)))
                 .flex()
                 .items_center()
                 .gap(px(4.0))
@@ -360,8 +366,8 @@ impl RenderOnce for DocumentTabs {
             if current {
                 tab_box = tab_box.bg(t.surface).border_color(t.border_strong);
             }
-            tab_box
-        });
+            tabs.push(tab_box);
+        }
         let mut row = div()
             .id(self.id)
             .flex()
