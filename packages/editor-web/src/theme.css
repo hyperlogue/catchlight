@@ -35,6 +35,7 @@
     --cl-border: #20262d;
     --cl-border-strong: #333d48;
     --cl-divider: #1e242b;
+    --cl-row-hover: #ffffff05;
     --cl-text: #e7ebef;
     --cl-text-secondary: #b3bcc6;
     --cl-text-dim: #8491a0;
@@ -754,7 +755,7 @@
     border: 1px solid transparent;
   }
   .catchlight [data-catchlight-node-row]:hover {
-    background: #ffffff05;
+    background: var(--cl-row-hover);
   }
   .catchlight
     [data-catchlight-node][data-selected]
@@ -1099,7 +1100,7 @@
     border: 1px solid transparent;
   }
   .catchlight [data-catchlight-param-card]:hover {
-    background: #ffffff05;
+    background: var(--cl-row-hover);
   }
   .catchlight [data-catchlight-param-card][data-selected] {
     background: var(--cl-accent-soft);
@@ -3850,7 +3851,7 @@
     border: 1px solid transparent;
   }
   .catchlight [data-catchlight-control-card]:hover {
-    background: #ffffff05;
+    background: var(--cl-row-hover);
   }
   .catchlight [data-catchlight-control-card][data-live] {
     background: var(--cl-accent-soft);
@@ -3950,7 +3951,7 @@
     border-radius: 6px;
   }
   .catchlight [data-catchlight-body-mark]:hover {
-    background: #ffffff05;
+    background: var(--cl-row-hover);
   }
   .catchlight [data-catchlight-body-mark-name] {
     flex: 0 0 76px;
@@ -4082,7 +4083,7 @@
     border: 1px solid transparent;
   }
   .catchlight [data-catchlight-expression-row]:hover {
-    background: #ffffff05;
+    background: var(--cl-row-hover);
   }
   .catchlight [data-catchlight-expression-row][data-live] {
     background: var(--cl-accent-soft);
@@ -4235,7 +4236,7 @@
     border: 1px solid transparent;
   }
   .catchlight [data-catchlight-clip]:hover {
-    background: #ffffff05;
+    background: var(--cl-row-hover);
   }
   .catchlight [data-catchlight-clip][data-playing] {
     background: var(--cl-accent-soft);

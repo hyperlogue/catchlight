@@ -21,6 +21,7 @@ pub use basics::{
     Button, ButtonVariant, Chip, CountBadge, Icon, IconButton, Image, ImageData, Label, Notice,
     StatusDot, TippedIcon, WarningBox,
 };
+pub use common::{alpha, mix};
 pub use inputs::{
     Checkbox, NumberField, SearchField, Select, Slider, TextArea, TextAreaState, TextField,
     TextFieldState, Toggle, ToggleChip, is_typing, number_group,

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px, relative, rgba,
+    div, px, relative,
 };
 
 use crate::basics::Icon;
@@ -100,7 +100,7 @@ impl RenderOnce for ListRow {
         row = if self.selected {
             row.bg(t.accent_soft)
         } else {
-            row.hover(|style| style.bg(rgba(0xffff_ff05)))
+            row.hover(|style| style.bg(TOKENS.row_hover))
         };
         if self.warned {
             row = row.border_color(alpha(t.warn, 0.35));

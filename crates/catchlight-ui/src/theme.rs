@@ -36,6 +36,8 @@ pub struct Tokens {
     pub border: Rgba,
     pub border_strong: Rgba,
     pub divider: Rgba,
+    /// The faint white wash on a hovered row or card.
+    pub row_hover: Rgba,
     pub text: Rgba,
     pub text_secondary: Rgba,
     pub text_dim: Rgba,
@@ -47,6 +49,8 @@ pub struct Tokens {
     pub control_height: Pixels,
     /// The dock's denser rows.
     pub control_height_compact: Pixels,
+    /// The width of a field row's label.
+    pub label_width: Pixels,
     pub row_height: Pixels,
 }
 
@@ -77,6 +81,12 @@ pub const TOKENS: Tokens = Tokens {
     border: hex(0x20262d),
     border_strong: hex(0x333d48),
     divider: hex(0x1e242b),
+    row_hover: Rgba {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 5.0 / 255.0,
+    },
     text: hex(0xe7ebef),
     text_secondary: hex(0xb3bcc6),
     text_dim: hex(0x8491a0),
@@ -87,6 +97,7 @@ pub const TOKENS: Tokens = Tokens {
     font_size_small: px(11.0),
     control_height: px(28.0),
     control_height_compact: px(24.0),
+    label_width: px(70.0),
     row_height: px(28.0),
 };
 
@@ -103,7 +114,7 @@ const fn hex(rgb: u32) -> Rgba {
 impl Tokens {
     /// Each colour with its name in `theme.css`, less the `--cl-` prefix.
     #[must_use]
-    pub const fn colors(&self) -> [(&'static str, Rgba); 29] {
+    pub const fn colors(&self) -> [(&'static str, Rgba); 30] {
         [
             ("accent", self.accent),
             ("accent-hover", self.accent_hover),
@@ -131,6 +142,7 @@ impl Tokens {
             ("border", self.border),
             ("border-strong", self.border_strong),
             ("divider", self.divider),
+            ("row-hover", self.row_hover),
             ("text", self.text),
             ("text-secondary", self.text_secondary),
             ("text-dim", self.text_dim),
@@ -139,7 +151,7 @@ impl Tokens {
 
     /// Each length with its name in `theme.css`, less the `--cl-` prefix.
     #[must_use]
-    pub const fn lengths(&self) -> [(&'static str, Pixels); 8] {
+    pub const fn lengths(&self) -> [(&'static str, Pixels); 9] {
         [
             ("radius", self.radius),
             ("radius-large", self.radius_large),
@@ -148,6 +160,7 @@ impl Tokens {
             ("font-size-small", self.font_size_small),
             ("control-height", self.control_height),
             ("control-height-compact", self.control_height_compact),
+            ("label-width", self.label_width),
             ("row-height", self.row_height),
         ]
     }
@@ -282,12 +295,13 @@ mod tests {
         let web = web_tokens();
         assert!(!web.is_empty(), "theme.css has no --cl- tokens");
         for (name, color) in TOKENS.colors() {
-            let rgb = u32::from(color) >> 8;
-            assert_eq!(
-                web_token(&web, name),
-                Some(format!("#{rgb:06x}")),
-                "--cl-{name}"
-            );
+            let rgba = u32::from(color);
+            let written = if color.a < 1.0 {
+                format!("#{rgba:08x}")
+            } else {
+                format!("#{:06x}", rgba >> 8)
+            };
+            assert_eq!(web_token(&web, name), Some(written), "--cl-{name}");
         }
         for (name, length) in TOKENS.lengths() {
             assert_eq!(

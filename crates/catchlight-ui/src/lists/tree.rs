@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
     RenderOnce, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window, div, px, rgba, uniform_list,
+    Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
 use crate::basics::Icon;
@@ -463,7 +463,7 @@ fn row(shared: &Rc<Shared>, index: usize, window: &mut Window, cx: &mut App) -> 
     row = if selected {
         row.bg(t.accent_soft)
     } else {
-        row.hover(|style| style.bg(rgba(0xffff_ff05)))
+        row.hover(|style| style.bg(TOKENS.row_hover))
     };
     // The web colours one side of the row's border; gpui colours all four,
     // so a line stands in for a side.
