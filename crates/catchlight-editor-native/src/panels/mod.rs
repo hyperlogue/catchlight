@@ -141,6 +141,7 @@ hosted! {
     Controls => controls,
     Expressions => expressions,
     Animations => animations,
+    Model => model,
 }
 
 /// Every panel view made so far, by slot and tab.
