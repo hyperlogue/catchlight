@@ -1,10 +1,10 @@
+#![cfg(unix)]
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
     reason = "a test aborts on a broken fixture"
 )]
-#![cfg(unix)]
 
 //! The Unix socket's own glue: `files` in, `out` out.
 //!

@@ -1,5 +1,5 @@
-#![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
 #![cfg(unix)]
+#![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
 
 //! The session a command remembers belongs to the editor that numbered it:
 //! every editor numbers from 1, so another one's session 1 is not it.

@@ -1,5 +1,5 @@
-#![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
 #![cfg(unix)]
+#![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
 
 //! `review listen` end to end: a real editor, the real binary and its
 //! detached worker, and the test-only harness that appends each notice to a

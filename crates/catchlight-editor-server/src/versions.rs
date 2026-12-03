@@ -1504,12 +1504,14 @@ mod tests {
                 );
             }
 
-            let mut reopened = vec![key];
             #[cfg(unix)]
-            {
-                std::os::unix::fs::symlink(&picked, dir.join("alias")).unwrap();
-                reopened.push(dir.join("alias/m.clm").display().to_string());
-            }
+            std::os::unix::fs::symlink(&picked, dir.join("alias")).unwrap();
+            let alias = dir.join("alias/m.clm").display().to_string();
+            let reopened = if cfg!(unix) {
+                vec![key, alias]
+            } else {
+                vec![key]
+            };
             for path in reopened {
                 let mut g = Fixture::on(editor(), Command::SessionOpen { path });
                 assert_eq!(g.list(), (vec![v1.clone()], Kept::Stored));
