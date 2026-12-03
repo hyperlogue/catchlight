@@ -268,6 +268,7 @@ pub struct IconButton {
     selected: bool,
     disabled: bool,
     compact: bool,
+    round: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -280,6 +281,7 @@ impl IconButton {
             selected: false,
             disabled: false,
             compact: false,
+            round: false,
             on_click: None,
         }
     }
@@ -302,6 +304,14 @@ impl IconButton {
         self
     }
 
+    /// A 26 px filled circle with a 13 px icon, as the web's clip play
+    /// button; selected, it is filled in the accent, as a playing clip's
+    /// stop button.
+    pub const fn round(mut self, round: bool) -> Self {
+        self.round = round;
+        self
+    }
+
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -320,12 +330,16 @@ impl std::fmt::Debug for IconButton {
             .field("selected", &self.selected)
             .field("disabled", &self.disabled)
             .field("compact", &self.compact)
+            .field("round", &self.round)
             .finish_non_exhaustive()
     }
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.round {
+            return self.render_round(window, cx);
+        }
         let t = &TOKENS;
         let (size, icon_size, padding): (Pixels, Pixels, Pixels) = if self.compact {
             (px(22.0), px(13.0), px(3.0))
@@ -363,6 +377,48 @@ impl RenderOnce for IconButton {
         if self.selected {
             button = button.bg(t.accent_soft);
         }
+        if self.disabled {
+            button = button.opacity(DISABLED_OPACITY);
+        }
+        if let Some(handler) = self.on_click {
+            button = button.on_click(move |event, window, cx| handler(event, window, cx));
+        }
+        with_tooltip(&self.id, button, Some(self.label), false)
+    }
+}
+
+impl IconButton {
+    fn render_round(self, _: &mut Window, cx: &mut App) -> AnyElement {
+        let t = &TOKENS;
+        let (rest, hover, color) = if self.selected {
+            (t.accent, t.accent_hover, t.on_accent)
+        } else {
+            (t.surface, t.surface_raised, t.text_secondary)
+        };
+        let hovered = if self.selected { t.on_accent } else { t.text };
+        let mut button = KitButton::new(self.id.clone())
+            .accessibility_label(self.label.clone())
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .foreground(color.into())
+                    .hover(hover.into())
+                    .active(hover.into()),
+            )
+            .selected(self.selected)
+            .disabled(self.disabled)
+            .group(HOVER_GROUP)
+            .child(
+                self.icon
+                    .sized(px(13.0))
+                    .text_color(color)
+                    .group_hover(HOVER_GROUP, move |style| style.text_color(hovered)),
+            )
+            .size(px(26.0))
+            .flex_none()
+            .p_0()
+            .rounded_full()
+            .bg(rest)
+            .text_color(color);
         if self.disabled {
             button = button.opacity(DISABLED_OPACITY);
         }

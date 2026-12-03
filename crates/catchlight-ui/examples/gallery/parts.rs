@@ -6,8 +6,8 @@ use catchlight_ui::gpui::{
     px,
 };
 use catchlight_ui::{
-    Button, Chip, Icon, Label, NumberField, Segment, Segmented, Select, TOKENS, TextField,
-    TextFieldState, column, row,
+    Button, Chip, Icon, IconButton, Label, NumberField, Segment, Segmented, Select, TOKENS,
+    TextField, TextFieldState, column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -19,6 +19,7 @@ pub struct Parts {
     values: [f64; 2],
     modes: [SharedString; 2],
     chosen: Option<SharedString>,
+    playing: Option<usize>,
 }
 
 impl Parts {
@@ -34,6 +35,7 @@ impl Parts {
             values: [0.5, 0.5],
             modes: ["loop".into(), "loop".into()],
             chosen: Some("arm.left".into()),
+            playing: Some(1),
         }
     }
 }
@@ -140,6 +142,52 @@ impl Gallery {
                     .on_remove(Self::report("chip Mouth removed", cx)),
             );
         let chips = column().gap(px(10.0)).child(chips).child(still);
+        let playing = self.parts.playing;
+        let clips = column()
+            .gap(px(6.0))
+            .children(
+                ["idle", "wave", "nod"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, clip)| {
+                        let on = playing == Some(index);
+                        row()
+                            .gap(px(8.0))
+                            .child(
+                                IconButton::new(
+                                    SharedString::from(format!("play-{clip}")),
+                                    if on { Icon::Stop } else { Icon::Play },
+                                    if on {
+                                        format!("Stop {clip}")
+                                    } else {
+                                        format!("Play {clip}")
+                                    },
+                                )
+                                .round(true)
+                                .selected(on)
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.parts.playing = (!on).then_some(index);
+                                        this.heard(
+                                            format!("{} {clip}", if on { "stop" } else { "play" }),
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            )
+                            .child(Label::new(clip).small(true))
+                    }),
+            )
+            .child(
+                row()
+                    .gap(px(8.0))
+                    .child(
+                        IconButton::new("play-held", Icon::Play, "Play held")
+                            .round(true)
+                            .disabled(true),
+                    )
+                    .child(Label::hint("disabled").small(true)),
+            );
         let marks = row()
             .gap(px(10.0))
             .child(Label::new("Arm swing").small(true))
@@ -160,7 +208,8 @@ impl Gallery {
                     .items_start()
                     .gap(px(16.0))
                     .child(section_panel("Chips", chips))
-                    .child(section_panel("Icons with tooltips", marks)),
+                    .child(section_panel("Icons with tooltips", marks))
+                    .child(section_panel("Round play buttons", clips)),
             )
             .child(
                 row()
