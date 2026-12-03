@@ -395,10 +395,7 @@ impl Shell {
                 let view = self
                     .panels
                     .view(slot, shown.session, &self.bench, window, cx);
-                // The tree writes its own state as it draws, which would draw
-                // the panel again with every frame the window draws; cached, it
-                // draws only when notified. It fills the panel, as a cached
-                // view must.
+                // Cached until the library's tree stops writing its entity in render.
                 let view = if slot == Slot::Structure {
                     view.cached(StyleRefinement::default().size_full())
                         .into_any_element()

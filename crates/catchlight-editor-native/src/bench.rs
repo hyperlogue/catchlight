@@ -8,15 +8,18 @@ use catchlight_editor_workbench::{SystemClock, Workbench, native_host};
 use catchlight_ui::gpui::{App, AppContext as _, Context, Entity, Task};
 
 use crate::wake::WakeTimer;
+use crate::watch::Shown;
 
-/// Views read the workbench through [`Bench::workbench`] while they render
-/// and change it through [`Bench::act`]. Observers of the entity are
+/// Views read the workbench through [`Bench::workbench`] when it notifies,
+/// never while they render (see [`crate::watch`]), and change it through
+/// [`Bench::act`]. Observers of the entity are
 /// notified whenever [`Workbench::changes`] moved.
 pub struct Bench {
     workbench: Workbench,
     seen: u64,
     timer: WakeTimer,
     timer_task: Option<Task<()>>,
+    shown: Shown,
     _waking: Task<()>,
 }
 
@@ -58,6 +61,7 @@ impl Bench {
                 workbench,
                 timer: WakeTimer::default(),
                 timer_task: None,
+                shown: Shown::default(),
                 _waking: waking,
             }
         }))
@@ -78,6 +82,13 @@ impl Bench {
         let result = action(&mut self.workbench);
         self.pump(cx);
         result
+    }
+
+    /// The panel views the window shows, shared by the window and the
+    /// panels' watches.
+    #[must_use]
+    pub fn shown(&self) -> Shown {
+        self.shown.clone()
     }
 
     pub fn pump(&mut self, cx: &mut Context<Self>) {

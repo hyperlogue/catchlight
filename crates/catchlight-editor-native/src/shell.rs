@@ -180,6 +180,7 @@ impl Shell {
         window.focus(&focus, cx);
         let versions = cx.new(|cx| crate::versions::Menu::new(bench.clone(), window, cx));
         let import = cx.new(|cx| crate::import::Dialog::new(bench.clone(), window, cx));
+        let panels = Panels::new(bench.read(cx).shown());
         let mut shell = Self {
             bench,
             render,
@@ -192,7 +193,7 @@ impl Shell {
             exporting: Vec::new(),
             focus,
             layout: Layout::default(),
-            panels: Panels::default(),
+            panels,
             versions,
             import,
             palette_query: SharedString::default(),

@@ -132,9 +132,9 @@ hosted! {
 }
 
 /// Every panel view made so far, by slot and tab.
-#[derive(Default)]
 pub struct Panels {
     views: HashMap<(Slot, SessionId), AnyView>,
+    shown: crate::watch::Shown,
 }
 
 impl std::fmt::Debug for Panels {
@@ -146,10 +146,18 @@ impl std::fmt::Debug for Panels {
 }
 
 impl Panels {
+    /// `shown` is the bench's [`Bench::shown`].
+    pub fn new(shown: crate::watch::Shown) -> Self {
+        Self {
+            views: HashMap::new(),
+            shown,
+        }
+    }
+
     /// Forgets which views show, before the window says again by asking
     /// for each through [`Panels::view`].
     pub fn begin(&mut self) {
-        crate::watch::forget_shown();
+        self.shown.forget();
     }
 
     /// The slot's view on the session's tab, made on first use, which
@@ -167,7 +175,7 @@ impl Panels {
             .entry((slot, session))
             .or_insert_with(|| make(slot, session, bench, window, cx))
             .clone();
-        crate::watch::shown(view.entity_id());
+        self.shown.insert(view.entity_id());
         view
     }
 

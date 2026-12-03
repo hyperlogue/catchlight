@@ -18,19 +18,25 @@ use catchlight_ui::gpui::{App, Context, Entity, EntityId, Subscription};
 
 use crate::bench::Bench;
 
-thread_local! {
-    /// The panel views the window shows; other panel views read nothing.
-    static SHOWN: RefCell<HashSet<EntityId>> = RefCell::new(HashSet::new());
-}
+/// The panel views the window shows, which the window fills as it draws
+/// and each panel's [`Watch`] reads; other panel views read nothing.
+#[derive(Debug, Clone, Default)]
+pub struct Shown(Rc<RefCell<HashSet<EntityId>>>);
 
-/// Forgets which panel views show, before the window says again.
-pub fn forget_shown() {
-    SHOWN.with_borrow_mut(HashSet::clear);
-}
+impl Shown {
+    /// Forgets which panel views show, before the window says again.
+    pub fn forget(&self) {
+        self.0.borrow_mut().clear();
+    }
 
-/// The panel view `view` shows.
-pub fn shown(view: EntityId) {
-    SHOWN.with_borrow_mut(|shown| shown.insert(view));
+    /// The panel view `view` shows.
+    pub fn insert(&self, view: EntityId) {
+        self.0.borrow_mut().insert(view);
+    }
+
+    fn contains(&self, view: EntityId) -> bool {
+        self.0.borrow().contains(&view)
+    }
 }
 
 type Read<T> = Box<dyn Fn(&Workbench) -> Option<T>>;
@@ -39,6 +45,8 @@ struct State<T> {
     read: Read<T>,
     /// Read whether or not the view is among the panels shown.
     always: bool,
+    /// The panels shown, from the bench once observed.
+    shown: Shown,
     data: Option<Rc<T>>,
     /// The workbench may have changed while the view did not show.
     stale: bool,
@@ -46,7 +54,7 @@ struct State<T> {
 
 impl<T: PartialEq> State<T> {
     fn heard(&mut self, view: EntityId, workbench: &Workbench) -> bool {
-        if !self.always && !SHOWN.with_borrow(|shown| shown.contains(&view)) {
+        if !self.always && !self.shown.contains(view) {
             self.stale = true;
             return false;
         }
@@ -83,6 +91,7 @@ impl<T: PartialEq + 'static> Watch<T> {
             state: Rc::new(RefCell::new(State {
                 read,
                 always,
+                shown: Shown::default(),
                 data: None,
                 stale: true,
             })),
@@ -94,6 +103,7 @@ impl<T: PartialEq + 'static> Watch<T> {
     /// again when it changed.
     #[must_use]
     pub fn observe<V: 'static>(mut self, bench: &Entity<Bench>, cx: &mut Context<V>) -> Self {
+        self.state.borrow_mut().shown = bench.read(cx).shown();
         let (id, view, state) = (cx.entity_id(), cx.weak_entity(), self.state.clone());
         let observing = App::observe(cx, bench, move |bench, cx| {
             let changed = state.borrow_mut().heard(id, bench.read(cx).workbench());
