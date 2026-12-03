@@ -2,6 +2,7 @@
 
 mod badge;
 mod button;
+mod callout;
 mod chip;
 mod icon;
 mod image;
@@ -9,6 +10,7 @@ mod label;
 
 pub use badge::{CountBadge, StatusDot};
 pub use button::{Button, ButtonVariant, IconButton};
+pub use callout::{Notice, WarningBox};
 pub use chip::Chip;
 pub use icon::{Icon, TippedIcon};
 pub use image::{Image, ImageData};

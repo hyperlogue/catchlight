@@ -6,8 +6,8 @@ use catchlight_ui::gpui::{
     px,
 };
 use catchlight_ui::{
-    Button, Chip, Icon, IconButton, Label, NumberField, Segment, Segmented, Select, TOKENS,
-    TextField, TextFieldState, column, row,
+    Button, Chip, Icon, IconButton, Label, Notice, NumberField, Segment, Segmented, Select, TOKENS,
+    TextField, TextFieldState, WarningBox, column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -135,6 +135,23 @@ impl Gallery {
                 Label::hint("Up and Down step, Shift ten steps; drag R, ° or W sideways")
                     .small(true),
             );
+        let callouts = column()
+            .w(px(300.0))
+            .gap(px(10.0))
+            .child(WarningBox::new(
+                "Two parameters map onto Turn; only the first drives it.",
+            ))
+            .child(
+                WarningBox::new("This draft is preserved, but it can't overwrite newer edits.")
+                    .title("The model changed")
+                    .action(
+                        "callout-reload",
+                        "Reload mesh",
+                        Self::report("reload mesh", cx),
+                    ),
+            )
+            .child(Notice::new("Paired with Blink").icon(Icon::Link))
+            .child(Notice::new("Plays in this tab only"));
         let labels = column()
             .gap(px(8.0))
             .child(Label::heading("Inspector heading"))
@@ -246,7 +263,8 @@ impl Gallery {
                     .gap(px(16.0))
                     .child(section_panel("Chips", chips))
                     .child(section_panel("Icons with tooltips", marks))
-                    .child(section_panel("Round play buttons", clips)),
+                    .child(section_panel("Round play buttons", clips))
+                    .child(section_panel("Warnings and notices", callouts)),
             )
             .child(
                 row()
