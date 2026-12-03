@@ -12,6 +12,7 @@ use catchlight_editor_protocol::{ErrorCode, SessionId};
 
 use super::Question;
 use super::official::no_session;
+use super::review::DraftAt;
 use crate::jobs::JobId;
 use crate::modes::Guarded;
 use crate::notices::NoticeLevel;
@@ -25,8 +26,16 @@ pub const EXPORTED: &str = "Preview exported as PNG";
 #[derive(Debug, Default)]
 pub struct State {
     /// Where the frame the app is asked for goes.
-    wanted: Option<PathBuf>,
+    wanted: Option<Wanted>,
     writing: bool,
+}
+
+/// Where a frame asked of the app goes.
+#[derive(Debug, Clone)]
+enum Wanted {
+    File(PathBuf),
+    /// Onto a comment being written, as the web's canvas capture.
+    Review(DraftAt),
 }
 
 /// "Where should the preview go?": [`Answer::Location`] from the system's
@@ -132,12 +141,29 @@ impl Workbench {
         let replica = self
             .replica_mut(session)
             .ok_or_else(|| no_session(session))?;
-        replica.panels_mut().export.wanted = Some(path);
+        replica.panels_mut().export.wanted = Some(Wanted::File(path));
+        Ok(())
+    }
+
+    /// Attaches what the viewport shows to a comment being written: the app
+    /// renders the frame as for an export, and it lands on the comment.
+    pub fn capture_for_review(&mut self, session: SessionId, at: DraftAt) -> Result<(), Refusal> {
+        let replica = self
+            .replica_mut(session)
+            .ok_or_else(|| no_session(session))?;
+        if replica.panels.export.wanted.is_some() {
+            return Err(Refusal::new(
+                ErrorCode::BadRequest,
+                "a frame is being drawn",
+            ));
+        }
+        replica.panels_mut().export.wanted = Some(Wanted::Review(at));
         Ok(())
     }
 
     /// The frame the app is to render and hand to
-    /// [`Self::deliver_export_frame`], while one is wanted.
+    /// [`Self::deliver_export_frame`], while one is wanted for an export or a
+    /// capture.
     #[must_use]
     pub fn export_frame(&self, session: SessionId) -> Option<FrameRequest> {
         let replica = self.replica(session)?;
@@ -176,10 +202,29 @@ impl Workbench {
             .ok_or_else(|| no_session(session))?
             .panels_mut()
             .export;
-        let path = state
+        let wanted = state
             .wanted
             .take()
             .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, "no preview frame was asked for"))?;
+        let path = match wanted {
+            Wanted::File(path) => path,
+            Wanted::Review(at) => {
+                return Ok(self.spawn_job(
+                    crate::JobKind::ReviewImages,
+                    "Capturing the canvas",
+                    Some(session),
+                    move |_| encode_png(size, rgba),
+                    move |workbench, png| match png {
+                        Ok(png) => drop(workbench.attach_image(session, at, png)),
+                        Err(error) => drop(workbench.notify(
+                            NoticeLevel::Error,
+                            Some(session),
+                            format!("The canvas could not be captured: {error}"),
+                        )),
+                    },
+                ));
+            }
+        };
         state.writing = true;
         Ok(self.spawn_job(
             crate::JobKind::Export,
@@ -208,6 +253,16 @@ impl Workbench {
             replica.panels_mut().export.wanted = None;
         }
     }
+}
+
+fn encode_png([width, height]: [u32; 2], rgba: Vec<u8>) -> Result<Vec<u8>, String> {
+    let image = image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| format!("a {width} by {height} frame is short of bytes"))?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(png.into_inner())
 }
 
 fn write_png(

@@ -368,7 +368,7 @@ impl Markup {
     }
 
     /// The finished image: the crop's part of it, or all of it, with every
-    /// mark kept.
+    /// mark kept; [`Bake::render`] draws it.
     #[must_use]
     pub fn bake(&self) -> Bake {
         let stroke = self.stroke_width();
@@ -389,6 +389,87 @@ impl Markup {
             offset,
             strokes: self.shapes.iter().flat_map(|s| s.strokes(stroke)).collect(),
             stroke_width: stroke,
+        }
+    }
+}
+
+impl Bake {
+    /// Draws the marks into the crop of `source`, the image being marked
+    /// up, as the web's canvas does: round caps and joins in [`INK`]. A
+    /// PNG; `None` when `source` will not decode.
+    #[must_use]
+    pub fn render(&self, source: &[u8]) -> Option<Vec<u8>> {
+        let source = image::load_from_memory(source).ok()?.into_rgba8();
+        let [width, height] = self.size;
+        let (left, top) = (self.offset.x.round() as i64, self.offset.y.round() as i64);
+        let mut out = image::RgbaImage::from_fn(width, height, |x, y| {
+            let (sx, sy) = (i64::from(x) + left, i64::from(y) + top);
+            u32::try_from(sx)
+                .ok()
+                .zip(u32::try_from(sy).ok())
+                .filter(|&(sx, sy)| sx < source.width() && sy < source.height())
+                .map_or(image::Rgba([0, 0, 0, 0]), |(sx, sy)| {
+                    *source.get_pixel(sx, sy)
+                })
+        });
+        // How much ink covers each pixel: the most any segment gives, so
+        // where segments meet is not inked twice.
+        let mut cover = vec![0.0_f32; width as usize * height as usize];
+        let radius = self.stroke_width / 2.0;
+        let shift = Vec2::new(left as f32, top as f32);
+        for line in &self.strokes {
+            let points: Vec<Vec2> = line.points.iter().map(|p| *p - shift).collect();
+            let closing = line
+                .closed
+                .then(|| (points.last().copied(), points.first().copied()));
+            let segments = points
+                .windows(2)
+                .map(|pair| (pair[0], pair[1]))
+                .chain(closing.and_then(|(a, b)| a.zip(b)))
+                .chain((points.len() == 1).then(|| (points[0], points[0])));
+            for (a, b) in segments {
+                ink_segment(&mut cover, [width, height], a, b, radius);
+            }
+        }
+        for (pixel, &cover) in out.pixels_mut().zip(&cover) {
+            if cover > 0.0 {
+                let ink = [INK.r, INK.g, INK.b];
+                for (channel, ink) in pixel.0.iter_mut().zip(ink) {
+                    let mixed = f32::from(ink).mul_add(cover, f32::from(*channel) * (1.0 - cover));
+                    *channel = mixed.round().clamp(0.0, 255.0) as u8;
+                }
+                let alpha = f32::from(pixel.0[3]);
+                pixel.0[3] = 255.0_f32.mul_add(cover, alpha * (1.0 - cover)).round() as u8;
+            }
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        out.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        Some(png.into_inner())
+    }
+}
+
+/// Covers the pixels within `radius` of the segment from `a` to `b`, a
+/// half pixel of falloff at the edge. Pixel centres are at half steps.
+fn ink_segment(cover: &mut [f32], [width, height]: [u32; 2], a: Vec2, b: Vec2, radius: f32) {
+    let reach = radius + 1.0;
+    let low = a.min(b) - Vec2::splat(reach);
+    let high = a.max(b) + Vec2::splat(reach);
+    let first = |v: f32| v.floor().max(0.0) as u32;
+    let last = |v: f32, size: u32| (v.ceil().max(0.0) as u32).min(size);
+    let along = b - a;
+    let length = along.length_squared();
+    for y in first(low.y)..last(high.y, height) {
+        for x in first(low.x)..last(high.x, width) {
+            let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+            let t = if length > 0.0 {
+                ((p - a).dot(along) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let distance = (p - (a + along * t)).length();
+            let amount = (radius + 0.5 - distance).clamp(0.0, 1.0);
+            let at = y as usize * width as usize + x as usize;
+            cover[at] = cover[at].max(amount);
         }
     }
 }

@@ -31,7 +31,7 @@ use crate::tools::PointerEvent;
 use crate::workbench::{Done, Refusal, Workbench};
 
 pub use draft::{
-    Attachment, Draft, IMAGE_EXTENSIONS, MAX_COMMENT_IMAGES, NOT_AN_IMAGE, sniff, too_many,
+    Attachment, Draft, IMAGE_EXTENSIONS, MAX_COMMENT_IMAGES, NOT_AN_IMAGE, picture, sniff, too_many,
 };
 pub use view::{
     AgentLine, AgentPhase, AttachmentStrip, AttachmentView, CommentButton, CommentRow,
@@ -48,6 +48,8 @@ pub const LISTENING_POLL: Duration = Duration::from_secs(4);
 /// The request id of commands this panel sends itself; replies are matched
 /// by call, not by id.
 const REQUEST: u64 = 0;
+
+const MARKUP_UNSAVED: &str = "The marked-up image could not be saved.";
 
 /// Why Send waits: the last send is still on its way.
 pub const SENDING: &str = "The review is still being sent.";
@@ -759,11 +761,31 @@ impl Workbench {
         ))
     }
 
+    /// Bakes the markup into a new PNG on a job, then puts it in place of
+    /// the attachment as [`Self::finish_markup`] does.
+    pub fn bake_markup(&mut self, session: SessionId) -> Result<JobId, Refusal> {
+        let replica = self
+            .replica(session)
+            .ok_or_else(|| Refusal::new(ErrorCode::NoSession, "the session is not open"))?;
+        let (image, _) = replica.markup().ok_or_else(|| not_found("a markup"))?;
+        let bake = replica.markup_bake().ok_or_else(|| not_found("a markup"))?;
+        Ok(self.spawn_job(
+            JobKind::ReviewImages,
+            "Saving the marked-up image",
+            Some(session),
+            move |_| bake.render(&image.bytes),
+            move |workbench, png| match png {
+                Some(png) => drop(workbench.finish_markup(session, png)),
+                None => drop(workbench.refuse(session, MARKUP_UNSAVED)),
+            },
+        ))
+    }
+
     /// Replaces the attachment being marked up with the app's baked PNG of
     /// [`Replica::markup_bake`], and closes the markup.
     pub fn finish_markup(&mut self, session: SessionId, png: Vec<u8>) -> Result<(), Refusal> {
         let Some(image) = Attachment::read(png) else {
-            return Err(self.refuse(session, "The marked-up image could not be saved."));
+            return Err(self.refuse(session, MARKUP_UNSAVED));
         };
         let state = self.review_state(session)?;
         let marking = state.marking.take().ok_or_else(|| not_found("a markup"))?;

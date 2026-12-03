@@ -21,7 +21,7 @@ use catchlight_editor_protocol::{
 };
 use catchlight_editor_workbench::panels::review::markup::{MarkupFrame, MarkupTool};
 use catchlight_editor_workbench::panels::review::{
-    AgentPhase, DraftAt, ImageState, ReviewPanel, Reviewer, SENDING,
+    AgentPhase, DraftAt, ImageState, ReviewPanel, Reviewer, SENDING, picture,
 };
 use catchlight_editor_workbench::{Clock as _, NoticeLevel, PointerEvent, Workbench};
 
@@ -304,6 +304,75 @@ fn a_thread_goes_from_written_to_resolved() {
     assert!(panel(wb, session).threads.is_empty(), "the tab stays put");
     wb.set_review_tab(session, ThreadStatus::Open).unwrap();
     assert_eq!(panel(wb, session).threads.len(), 1);
+}
+
+#[test]
+fn a_capture_of_the_canvas_lands_on_the_comment() {
+    let (mut bench, session, _head) = review();
+    let wb = &mut bench.workbench;
+    wb.compose(session, Some(ReviewTarget::Model)).unwrap();
+    wb.capture_for_review(session, DraftAt::Composer).unwrap();
+    assert!(
+        wb.export_frame(session).is_some(),
+        "the app is asked to draw"
+    );
+    assert!(wb.capture_for_review(session, DraftAt::Composer).is_err());
+    wb.deliver_export_frame(session, [4, 2], vec![9; 4 * 2 * 4])
+        .unwrap();
+    assert!(wb.export_frame(session).is_none());
+    bench.settle();
+    let strip = panel(&bench.workbench, session)
+        .composer
+        .unwrap()
+        .attachments;
+    assert_eq!(strip.images[0].image.size, [4, 2]);
+    assert_eq!(strip.images[0].image.media_type, "image/png");
+}
+
+#[test]
+fn the_workbench_bakes_the_marks_into_the_crop() {
+    let (mut bench, session, _head) = review();
+    let wb = &mut bench.workbench;
+    wb.compose(session, Some(ReviewTarget::Model)).unwrap();
+    wb.attach_image(session, DraftAt::Composer, png(600, 300))
+        .unwrap();
+    let replica = wb.replica_mut(session).unwrap();
+    replica.open_markup(DraftAt::Composer, 0);
+    let frame = MarkupFrame {
+        min: Vec2::ZERO,
+        size: Vec2::new(600.0, 300.0),
+    };
+    let at = |x: f32, y: f32| PointerEvent::primary(Vec2::new(x, y));
+    replica.markup_pointer_down(&frame, &at(40.0, 40.0));
+    replica.markup_pointer_move(&frame, &at(120.0, 80.0));
+    replica.markup_pointer_up();
+    replica.set_markup_tool(MarkupTool::Crop);
+    replica.markup_pointer_down(&frame, &at(20.0, 20.0));
+    replica.markup_pointer_move(&frame, &at(320.0, 220.0));
+    replica.markup_pointer_up();
+    wb.bake_markup(session).unwrap();
+    bench.settle();
+
+    let wb = &bench.workbench;
+    assert!(wb.replica(session).unwrap().markup().is_none());
+    let strip = panel(wb, session).composer.unwrap().attachments;
+    let image = &strip.images[0].image;
+    assert_eq!(image.size, [300, 200]);
+    let baked = picture(&image.bytes).unwrap();
+    let pixel = |x: u32, y: u32| {
+        let at = ((y * baked.width + x) * 4) as usize;
+        baked.rgba[at..at + 4].to_vec()
+    };
+    assert_eq!(
+        pixel(20, 40),
+        [0xff, 0x4d, 0x5e, 255],
+        "the box's edge, inked"
+    );
+    assert_eq!(
+        pixel(60, 40),
+        [200, 40, 40, 255],
+        "inside the box, untouched"
+    );
 }
 
 #[test]

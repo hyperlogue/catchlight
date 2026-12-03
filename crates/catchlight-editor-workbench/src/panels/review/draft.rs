@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use catchlight_editor_view::TextureImage;
+
 pub use catchlight_editor_server::MAX_COMMENT_IMAGES;
 /// What the host stores; the file dialog offers these extensions.
 pub const IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
@@ -13,6 +15,19 @@ pub const NOT_AN_IMAGE: &str = "Attach PNG, JPEG or WebP images.";
 #[must_use]
 pub fn too_many() -> String {
     format!("A comment holds up to {MAX_COMMENT_IMAGES} images.")
+}
+
+/// A comment's image as straight-alpha RGBA, for the app to draw. `None`
+/// for what will not decode, WebP among it: this build decodes PNG and
+/// JPEG only.
+#[must_use]
+pub fn picture(bytes: &[u8]) -> Option<TextureImage> {
+    let decoded = image::load_from_memory(bytes).ok()?.into_rgba8();
+    Some(TextureImage {
+        width: decoded.width(),
+        height: decoded.height(),
+        rgba: decoded.into_raw(),
+    })
 }
 
 /// An image attached to a comment not yet written.
