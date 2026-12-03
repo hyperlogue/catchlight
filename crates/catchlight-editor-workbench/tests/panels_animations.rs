@@ -129,8 +129,8 @@ fn a_clip_plays_advances_through_the_scene_and_stops() {
     assert_eq!((talk.playing, talk.action.as_str()), (true, "Stop talk"));
     let stop = replica.workspace().clip_stop.unwrap();
     assert_eq!(
-        (stop.label.as_str(), stop.title.as_str()),
-        ("Stop talk", "Stop the animation “talk”")
+        (stop.label.as_str(), stop.icon, stop.title.as_str()),
+        ("Stop talk", "stop", "Stop the animation “talk”")
     );
 
     // As the render thread does: the scene ticks with the time it was given.

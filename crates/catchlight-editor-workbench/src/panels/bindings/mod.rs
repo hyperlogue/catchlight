@@ -36,6 +36,41 @@ pub const NO_PARAMS: EmptyState = EmptyState {
     text: "Create a param first to bind node properties or motion responses.",
 };
 
+// The panel's head and add row (`BindingsPanel` in `posing-panel.tsx`,
+// `binding-grid.tsx`).
+/// The label of the driving param's select.
+pub const DRIVEN_BY: &str = "Driven by";
+pub const BIND: &str = "Bind";
+pub const INVERT: &str = "Invert";
+pub const INVERT_TITLE: &str = "Negate every authored value";
+
+// A binding's key strip (`param-slider.tsx`).
+pub const ADD_KEY_TITLE: &str = "Add a key at the current value";
+pub const DELETE_KEY_TITLE: &str = "Delete the key at the current value";
+
+// The selected cell's actions; the copy's label is
+// [`CellActions::copy_label`].
+pub const RESET_CELL: &str = "Reset";
+pub const RESET_CELL_TITLE: &str = "Author the identity value here";
+pub const UNSET_CELL: &str = "Unset";
+pub const UNSET_CELL_TITLE: &str = "Un-author this cell";
+pub const COPY_CELL_TITLE: &str = "Copy this cell's value into the next cell clicked";
+
+// Mesh deform authoring (`DeformPanel` in `posing-panel.tsx`).
+pub const DEFORM_HEADING: &str = "Author a mesh deform";
+pub const KEY_POSITION_LABEL: &str = "Key position";
+pub const MOVE_LABEL: &str = "Move";
+pub const DEFORM_X_LABEL: &str = "Deform X";
+pub const DEFORM_Y_LABEL: &str = "Deform Y";
+pub const X_PREFIX: &str = "X";
+pub const Y_PREFIX: &str = "Y";
+pub const ROTATE_LABEL: &str = "Rotate";
+pub const DEFORM_ROTATION_LABEL: &str = "Deform rotation";
+pub const DEGREES_UNIT: &str = "°";
+pub const SCALE_LABEL: &str = "Scale";
+pub const DEFORM_SCALE_LABEL: &str = "Deform scale";
+pub const SET_DEFORM_KEY: &str = "Set deform key";
+
 /// The targets a binding can be added for, in the add select's order;
 /// deform has its own authoring (`BINDING_TARGETS` in `bindings.ts`).
 pub const BINDING_TARGETS: [ScalarTarget; 16] = [

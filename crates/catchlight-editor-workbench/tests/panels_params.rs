@@ -130,8 +130,8 @@ fn params_fall_in_two_groups_and_a_search_filters_both() {
     );
     let motion = dock(wb, session).motion.unwrap();
     assert_eq!(
-        (motion.label, motion.enabled, motion.active),
-        ("Pause motion", true, false)
+        (motion.label, motion.icon, motion.enabled, motion.active),
+        ("Pause motion", "response", true, false)
     );
 
     let replica = wb.replica_mut(session).unwrap();

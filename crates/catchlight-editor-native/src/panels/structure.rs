@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use catchlight_editor_protocol::{NodeId, NodeKind, SessionId};
+use catchlight_editor_workbench::panels::structure as words;
 use catchlight_editor_workbench::Replica;
 use catchlight_editor_workbench::panels::review::ReviewBadge;
 use catchlight_editor_workbench::panels::structure::{ADD_KINDS, Disclosure, DropAt, StructureView};
@@ -89,7 +90,7 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = TextFieldState::new("Find a node…", window, cx);
+        let search = TextFieldState::new(words::NODE_SEARCH_PLACEHOLDER, window, cx);
         if let Some(view) = bench
             .read(cx)
             .workbench()
@@ -211,14 +212,14 @@ impl Render for View {
         let inert = view.inert;
         let acts = self.acts.clone();
 
-        let search = SearchField::new("tree-search", &self.search, "Search nodes").on_change({
+        let search = SearchField::new("tree-search", &self.search, words::NODE_SEARCH_LABEL).on_change({
             let acts = acts.clone();
             move |text: &SharedString, _, cx| {
                 let text = text.to_string();
                 acts.shown(cx, |replica| replica.set_tree_search(text));
             }
         });
-        let mut add = DropdownMenu::icon("add-node", Icon::Plus, "Add node").disabled(inert);
+        let mut add = DropdownMenu::icon("add-node", Icon::Plus, words::ADD_NODE).disabled(inert);
         for choice in ADD_KINDS {
             let (acts, kind) = (acts.clone(), choice.kind);
             let mut item = DropdownItem::new(choice.label);
@@ -358,7 +359,7 @@ impl Render for View {
             .border_t_1()
             .border_color(t.divider)
             .child(
-                IconButton::new("duplicate-node", Icon::Duplicate, "Duplicate selected node")
+                IconButton::new("duplicate-node", Icon::Duplicate, words::DUPLICATE_NODE)
                     .disabled(inert || !view.can_duplicate)
                     .on_click(move |_, _, cx| {
                         duplicate.bench(cx, |workbench, session| {
@@ -367,7 +368,7 @@ impl Render for View {
                     }),
             )
             .child(
-                IconButton::new("delete-node", Icon::Trash, "Delete selected node")
+                IconButton::new("delete-node", Icon::Trash, words::DELETE_NODE)
                     .disabled(inert || !view.can_delete)
                     .on_click(move |_, _, cx| {
                         delete.bench(cx, |workbench, session| {

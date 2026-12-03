@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use catchlight_editor_protocol::{SessionId, TexId};
+use catchlight_editor_workbench::panels::structure as words;
 use catchlight_editor_workbench::panels::structure::ArtworkView;
 use catchlight_ui::gpui::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -42,7 +43,7 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = TextFieldState::new("Find artwork…", window, cx);
+        let search = TextFieldState::new(words::ARTWORK_SEARCH_PLACEHOLDER, window, cx);
         if let Some(replica) = bench.read(cx).workbench().shown(session) {
             search.set_value(replica.artwork_panel().search, window, cx);
         }
@@ -144,7 +145,7 @@ impl Render for View {
         };
         self.thumbnails(&view, cx);
         let acts = self.acts.clone();
-        let search = SearchField::new("artwork-search", &self.search, "Search textures")
+        let search = SearchField::new("artwork-search", &self.search, words::ARTWORK_SEARCH_LABEL)
             .on_change({
                 let acts = acts.clone();
                 move |text: &SharedString, _, cx| {

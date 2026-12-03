@@ -24,6 +24,9 @@ pub const NO_MODEL_ARTWORK: EmptyState = EmptyState {
     text: "Open a model or create a new one to import your images.",
 };
 
+/// The dock's line with no model open.
+pub const NO_MODEL_DOCK: &str = "Open a model to edit params, bindings, and controls.";
+
 /// The right-hand panel with no model open; the web draws its default
 /// icon, "select".
 pub const NO_MODEL_SIDE: EmptyState = EmptyState {
@@ -131,6 +134,7 @@ pub enum DockPanel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipStop {
     pub label: String,
+    pub icon: &'static str,
     pub title: String,
 }
 
@@ -279,6 +283,7 @@ impl Replica {
             focus: chosen.focus,
             sweep: self.sweep_button(),
             clip_stop: self.playing().map(|clip| ClipStop {
+                icon: "stop",
                 label: format!("Stop {}", clip.name),
                 title: format!("Stop the animation “{}”", clip.name),
             }),

@@ -6,7 +6,7 @@ use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::chrome::{CanvasChrome, StatusBar, Toolbar, WindowAction};
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
 use catchlight_editor_workbench::workspace::{
-    DockTab, LeftTab, NO_MODEL_SIDE, NO_MODEL_STRUCTURE, TabButton, Workspace,
+    DockTab, LeftTab, NO_MODEL_DOCK, NO_MODEL_SIDE, NO_MODEL_STRUCTURE, TabButton, Workspace,
 };
 use catchlight_editor_workbench::{Cursor, Replica, Workbench};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
@@ -467,9 +467,7 @@ impl Shell {
 
     fn dock(&mut self, seen: &Seen, window: &mut Window, cx: &mut Context<Self>) -> Dock {
         let Some(shown) = &seen.session else {
-            return Dock::new("dock").body(div().p(px(14.0)).child(Label::hint(
-                "Open a model to edit params, bindings, and controls.",
-            )));
+            return Dock::new("dock").body(div().p(px(14.0)).child(Label::hint(NO_MODEL_DOCK)));
         };
         let workspace = &shown.workspace;
         let open = workspace.dock_open;
@@ -516,24 +514,31 @@ impl Shell {
             sweep_button = sweep_button.tooltip(title);
         }
         let clip_stop = workspace.clip_stop.as_ref().map(|stop| {
-            Button::new("clip-stop", stop.label.clone())
+            let mut button = Button::new("clip-stop", stop.label.clone())
                 .compact(true)
-                .icon(Icon::Stop)
                 .tooltip(stop.title.clone())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.on_replica(cx, Replica::stop);
-                }))
+                }));
+            if let Some(icon) = controls::icon(stop.icon) {
+                button = button.icon(icon);
+            }
+            button
         });
         let motion = workspace.motion.as_ref().map(|motion| {
             let pause = !motion.active;
-            Button::new("motion", motion.label)
+            let mut button = Button::new("motion", motion.label)
                 .compact(true)
                 .selected(motion.active)
                 .disabled(!motion.enabled)
                 .tooltip(motion.title)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.on_replica(cx, |replica| replica.pause_motion(pause));
-                }))
+                }));
+            if let Some(icon) = controls::icon(motion.icon) {
+                button = button.icon(icon);
+            }
+            button
         });
         Dock::new("dock")
             .open(open)

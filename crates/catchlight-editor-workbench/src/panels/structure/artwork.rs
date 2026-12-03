@@ -28,6 +28,10 @@ pub const NO_MATCHING_ARTWORK: EmptyState = EmptyState {
     text: "Try a part name or clear the search to see all artwork.",
 };
 
+// `AssetsPanel`'s search field.
+pub const ARTWORK_SEARCH_LABEL: &str = "Search textures";
+pub const ARTWORK_SEARCH_PLACEHOLDER: &str = "Find artwork…";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtworkView {
     pub search: String,

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use catchlight_editor_protocol::{Interpolate, ParamId, ScalarTarget, SessionId};
+use catchlight_editor_workbench::panels::bindings as words;
 use catchlight_editor_workbench::Replica;
 use catchlight_editor_workbench::panels::bindings::{
     AddBinding, BindingKey, BindingView, BindingsPanel, BindingsView, CellView, DeformField,
@@ -129,7 +130,7 @@ fn add_row(add: &AddBinding, inert: bool, acts: &Acts) -> AnyElement {
         .child(div().flex_1().min_w_0().child(target))
         .child(div().flex_1().min_w_0().child(second))
         .child(
-            Button::new("add-binding", "Bind")
+            Button::new("add-binding", words::BIND)
                 .disabled(inert)
                 .on_click(move |_, _, cx| {
                     bind_acts.bench(cx, |workbench, session| {
@@ -182,9 +183,9 @@ fn head(binding: &BindingView, index: usize, inert: bool, acts: &Acts) -> AnyEle
                 .child(interpolate),
         )
         .child(
-            Button::new(("binding-invert", index), "Invert")
+            Button::new(("binding-invert", index), words::INVERT)
                 .disabled(inert)
-                .tooltip("Negate every authored value")
+                .tooltip(words::INVERT_TITLE)
                 .on_click(move |_, _, cx| {
                     let key = invert_key.clone();
                     invert_acts.bench(cx, |workbench, session| {
@@ -254,7 +255,7 @@ fn strip(
             IconButton::new(
                 ("key-insert", id.0 * 2 + id.1),
                 Icon::Plus,
-                "Add a key at the current value",
+                words::ADD_KEY_TITLE,
             )
             .disabled(inert || !strip.can_insert)
             .on_click(move |_, _, cx| {
@@ -268,7 +269,7 @@ fn strip(
             IconButton::new(
                 ("key-delete", id.0 * 2 + id.1),
                 Icon::Minus,
-                "Delete the key at the current value",
+                words::DELETE_KEY_TITLE,
             )
             .disabled(inert || !strip.can_delete)
             .on_click(move |_, _, cx| {
@@ -433,9 +434,9 @@ impl View {
                     .gap(px(6.0))
                     .my(px(7.0))
                     .child(
-                        Button::new(("cell-reset", index), "Reset")
+                        Button::new(("cell-reset", index), words::RESET_CELL)
                             .disabled(inert)
-                            .tooltip("Author the identity value here")
+                            .tooltip(words::RESET_CELL_TITLE)
                             .on_click(move |_, _, cx| {
                                 reset.bench(cx, |workbench, session| {
                                     workbench.reset_cell(session).ok();
@@ -443,9 +444,9 @@ impl View {
                             }),
                     )
                     .child(
-                        Button::new(("cell-unset", index), "Unset")
+                        Button::new(("cell-unset", index), words::UNSET_CELL)
                             .disabled(inert)
-                            .tooltip("Un-author this cell")
+                            .tooltip(words::UNSET_CELL_TITLE)
                             .on_click(move |_, _, cx| {
                                 unset.bench(cx, |workbench, session| {
                                     workbench.unset_cell(session).ok();
@@ -456,7 +457,7 @@ impl View {
                         Button::new(("cell-copy", index), actions.copy_label)
                             .selected(actions.copy_armed)
                             .disabled(inert)
-                            .tooltip("Copy this cell's value into the next cell clicked")
+                            .tooltip(words::COPY_CELL_TITLE)
                             .on_click(move |_, _, cx| {
                                 copy.shown(cx, Replica::toggle_cell_copy);
                             }),
@@ -490,45 +491,45 @@ impl View {
             }
         });
         let set_acts = acts.clone();
-        Disclosure::new("deform", "Author a mesh deform", self.deform_open)
+        Disclosure::new("deform", words::DEFORM_HEADING, self.deform_open)
             .on_toggle(cx.listener(|this: &mut Self, open: &bool, _, cx| {
                 this.deform_open = *open;
                 cx.notify();
             }))
             .child(Label::hint(deform.hint))
             .child(field(
-                "Key position",
+                words::KEY_POSITION_LABEL,
                 [div().flex_1().min_w_0().child(key).into_any_element()],
             ))
             .child(field(
-                "Move",
+                words::MOVE_LABEL,
                 [
-                    number("deform-x", "Deform X", deform.x, DeformField::X)
-                        .prefix("X")
+                    number("deform-x", words::DEFORM_X_LABEL, deform.x, DeformField::X)
+                        .prefix(words::X_PREFIX)
                         .into_any_element(),
-                    number("deform-y", "Deform Y", deform.y, DeformField::Y)
-                        .prefix("Y")
-                        .into_any_element(),
-                ],
-            ))
-            .child(field(
-                "Rotate",
-                [
-                    number("deform-rotate", "Deform rotation", deform.rotate, DeformField::Rotate)
-                        .unit("°")
+                    number("deform-y", words::DEFORM_Y_LABEL, deform.y, DeformField::Y)
+                        .prefix(words::Y_PREFIX)
                         .into_any_element(),
                 ],
             ))
             .child(field(
-                "Scale",
+                words::ROTATE_LABEL,
                 [
-                    number("deform-scale", "Deform scale", deform.scale, DeformField::Scale)
+                    number("deform-rotate", words::DEFORM_ROTATION_LABEL, deform.rotate, DeformField::Rotate)
+                        .unit(words::DEGREES_UNIT)
+                        .into_any_element(),
+                ],
+            ))
+            .child(field(
+                words::SCALE_LABEL,
+                [
+                    number("deform-scale", words::DEFORM_SCALE_LABEL, deform.scale, DeformField::Scale)
                         .into_any_element(),
                 ],
             ))
             .child(
                 row().mt(px(6.0)).child(
-                    Button::new("set-deform", "Set deform key")
+                    Button::new("set-deform", words::SET_DEFORM_KEY)
                         .variant(ButtonVariant::Primary)
                         .disabled(inert)
                         .on_click(move |_, _, cx| {
@@ -571,7 +572,7 @@ impl View {
             .py(px(12.0))
             .px(px(16.0))
             .child(div().max_w(px(300.0)).child(field(
-                "Driven by",
+                words::DRIVEN_BY,
                 [
                     div().flex_1().min_w_0().child(param).into_any_element(),
                     div()

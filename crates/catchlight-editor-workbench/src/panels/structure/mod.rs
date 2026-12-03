@@ -16,7 +16,10 @@ use catchlight_editor_protocol::{
 };
 
 pub(crate) use artwork::textures_of;
-pub use artwork::{ArtworkRow, ArtworkView, NO_MATCHING_ARTWORK, NO_TEXTURES};
+pub use artwork::{
+    ARTWORK_SEARCH_LABEL, ARTWORK_SEARCH_PLACEHOLDER, ArtworkRow, ArtworkView, NO_MATCHING_ARTWORK,
+    NO_TEXTURES,
+};
 pub(crate) use import::{add_texture, artwork_encoding, refuse_non_artwork};
 
 use crate::modes::Mode;
@@ -28,6 +31,13 @@ use crate::workbench::{Refusal, Workbench};
 /// What the tree says in place of its rows when a search matches nothing:
 /// a line of the list, not an empty state (`node-tree.tsx`).
 pub const NO_MATCHING_NODES: &str = "No matching nodes.";
+
+// The left panel's tree tools and footer (`CatchlightEditor.tsx`).
+pub const NODE_SEARCH_LABEL: &str = "Search nodes";
+pub const NODE_SEARCH_PLACEHOLDER: &str = "Find a node…";
+pub const ADD_NODE: &str = "Add node";
+pub const DUPLICATE_NODE: &str = "Duplicate selected node";
+pub const DELETE_NODE: &str = "Delete selected node";
 
 /// A kind as the editor names it to a person (`kindLabels` in
 /// `authoring.ts`).

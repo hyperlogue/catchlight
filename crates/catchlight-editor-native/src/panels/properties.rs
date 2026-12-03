@@ -9,11 +9,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use catchlight_editor_protocol::{NodeId, SessionId};
+use catchlight_editor_workbench::panels::properties as words;
 use catchlight_editor_workbench::panels::properties::{
     Control, MASK_MODES, MasksView, MeshSummary, NodeProperties, NumberInput, NumberRule,
     PropertiesView, Row, Section,
 };
-use catchlight_editor_workbench::{Mode, NoticeLevel};
+use catchlight_editor_workbench::Mode;
 use catchlight_ui::gpui::{
     AnyElement, App, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
@@ -64,7 +65,7 @@ impl View {
             bench,
             shown: None,
             node: None,
-            name: TextFieldState::new("Name", window, cx),
+            name: TextFieldState::new(words::NAME_LABEL, window, cx),
             named: String::new(),
             open: HashMap::new(),
         }
@@ -280,7 +281,7 @@ impl View {
         let t = &TOKENS;
         let held = node.inert;
         let mut section = self
-            .disclosure("masks", "Masks", masks.open_by_default, cx)
+            .disclosure("masks", words::MASKS_HEADING, masks.open_by_default, cx)
             .badge(masks.rows.len().to_string());
         for mask in &masks.rows {
             let mut mode = Select::new(("mask-mode", mask.index as usize))
@@ -332,7 +333,7 @@ impl View {
             );
         }
         let mut source = Select::new("mask-source")
-            .placeholder("Choose a source part…")
+            .placeholder(words::MASK_SOURCE_PLACEHOLDER)
             .selected(masks.chosen.as_ref().map(|id| id.to_string().into()))
             .disabled(held);
         for (id, name) in &masks.sources {
@@ -358,7 +359,7 @@ impl View {
                 .my(px(6.0))
                 .child(div().flex_1().min_w_0().child(source))
                 .child(
-                    IconButton::new("add-mask", Icon::Plus, "Add mask")
+                    IconButton::new("add-mask", Icon::Plus, words::ADD_MASK)
                         .disabled(held || !masks.can_add)
                         .on_click(move |_, _, cx| {
                             let node = node_id.clone();
@@ -388,7 +389,7 @@ impl View {
                 .child(what)
         };
         let mut section = self
-            .disclosure("mesh", "Mesh", true, cx)
+            .disclosure("mesh", words::MESH_HEADING, true, cx)
             .badge(mesh.badge.clone())
             .child(
                 row()
@@ -396,13 +397,13 @@ impl View {
                     .pb(px(10.0))
                     .text_size(px(11.0))
                     .text_color(t.text_dim)
-                    .child(metric(mesh.vertices, "vertices"))
-                    .child(metric(mesh.triangles, "triangles")),
+                    .child(metric(mesh.vertices, words::VERTICES_WORD))
+                    .child(metric(mesh.triangles, words::TRIANGLES_WORD)),
             );
         if let Some(enabled) = mesh.edit_on_artwork {
             let acts = self.acts.clone();
             section = section.child(
-                Button::new("edit-mesh", "Edit mesh on artwork…")
+                Button::new("edit-mesh", words::EDIT_MESH_ON_ARTWORK)
                     .icon(Icon::Mesh)
                     .full_width(true)
                     .disabled(node.inert || !enabled)
@@ -439,7 +440,7 @@ impl View {
             .text_size(px(12.0))
             .text_color(t.text_secondary)
             .child(Icon::Upload.sized(px(18.0)).text_color(t.text_secondary))
-            .child("Replace artwork");
+            .child(words::REPLACE_ARTWORK);
         if node.inert {
             return drop.opacity(DISABLED_OPACITY).into_any_element();
         }
@@ -467,17 +468,17 @@ fn choose_artwork(acts: &Acts, node: NodeId, cx: &mut App) {
         files: true,
         directories: false,
         multiple: false,
-        prompt: Some("Replace artwork".into()),
+        prompt: Some(words::REPLACE_ARTWORK.into()),
     });
     let acts = acts.clone();
     cx.spawn(async move |cx| {
         let chosen = match chosen.await {
             Ok(Ok(chosen)) => chosen,
             Ok(Err(error)) => {
-                let text = format!("The file dialog could not open: {error}");
+                let error = error.to_string();
                 cx.update(|cx| {
-                    acts.bench(cx, |workbench, _| {
-                        workbench.notify(NoticeLevel::Error, None, text);
+                    acts.bench(cx, |workbench, session| {
+                        workbench.file_dialog_failed(Some(session), &error);
                     });
                 });
                 return;
@@ -541,7 +542,7 @@ impl Render for View {
         if let Some(slots) = &node.slots {
             panel = panel.child(rigging::slots(self, slots, node, cx));
         }
-        let mut identity = self.disclosure("identity", "Identity", false, cx);
+        let mut identity = self.disclosure("identity", words::IDENTITY_HEADING, false, cx);
         for (label, value) in &node.identity {
             identity = identity
                 .child(Label::hint(*label))

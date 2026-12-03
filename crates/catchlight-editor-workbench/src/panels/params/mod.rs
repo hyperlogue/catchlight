@@ -43,6 +43,36 @@ pub const NEW_PARAM_HINT: &str =
 pub const SETTINGS_HINT: &str =
     "Preview the range and default value. Edit key positions on each binding.";
 
+// The panel's tools and groups (`ParamsPanel` in `posing-panel.tsx`).
+pub const PARAM_SEARCH_LABEL: &str = "Search params";
+pub const PARAM_SEARCH_PLACEHOLDER: &str = "Find a param…";
+pub const NEW_PARAM: &str = "New param";
+pub const DRIVEN_HEADING: &str = "Driven by motion";
+/// Before the driving response's name on a driven card.
+pub const DRIVEN_BY: &str = "Driven by";
+/// The tooltip of a selected card's reset.
+pub const RESET_TITLE: &str = "Restore default pose";
+
+// The new-param form (`NewParamDialog`), whose fields the settings repeat.
+pub const NEW_PARAM_TITLE: &str = "Create a param";
+pub const NAME_LABEL: &str = "Name";
+pub const NAME_PLACEHOLDER: &str = "e.g. Head turn";
+pub const RANGE_LABEL: &str = "Range";
+pub const MINIMUM_LABEL: &str = "Minimum";
+pub const MAXIMUM_LABEL: &str = "Maximum";
+pub const MINIMUM_UNIT: &str = "Min";
+pub const MAXIMUM_UNIT: &str = "Max";
+pub const DEFAULT_LABEL: &str = "Default";
+pub const DEFAULT_VALUE_LABEL: &str = "Default value";
+pub const CANCEL: &str = "Cancel";
+pub const CREATE_PARAM: &str = "Create param";
+
+// A param's settings. The web's `ParamFieldsRoot` is a bare row whose
+// delete is "×" with [`ParamSettings::delete_title`]; the native dialog
+// lays its fields out as the new-param form does and names the button.
+pub const SETTINGS_TITLE: &str = "Param settings";
+pub const DELETE_PARAM: &str = "Delete param";
+
 /// A pose this close to the default counts as the default, in param units
 /// (`ParamCard`).
 const AT_DEFAULT: f32 = 1e-4;
@@ -207,6 +237,7 @@ pub struct SweepButton {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MotionToggle {
     pub label: &'static str,
+    pub icon: &'static str,
     /// Shown pressed.
     pub active: bool,
     pub enabled: bool,
@@ -399,6 +430,7 @@ impl Replica {
         // An editing mode holds motion without the person pausing it.
         let hold = self.mode() != Mode::Arrange || (!paused && !running);
         Some(MotionToggle {
+            icon: "response",
             label: if hold {
                 "Motion paused"
             } else if paused {

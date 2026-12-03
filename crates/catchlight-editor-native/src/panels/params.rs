@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use catchlight_editor_protocol::{ParamId, SessionId};
+use catchlight_editor_workbench::panels::params as words;
 use catchlight_editor_workbench::Replica;
 use catchlight_editor_workbench::panels::params::{
     NewParamField, NewParamView, ParamBound, ParamCard, ParamSettings,
@@ -48,7 +49,7 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = TextFieldState::new("Find a param…", window, cx);
+        let search = TextFieldState::new(words::PARAM_SEARCH_PLACEHOLDER, window, cx);
         if let Some(replica) = bench.read(cx).workbench().shown(session) {
             search.set_value(replica.params_panel().search, window, cx);
         }
@@ -59,9 +60,9 @@ impl View {
             _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
             bench,
             search,
-            new_name: TextFieldState::new("e.g. Head turn", window, cx),
+            new_name: TextFieldState::new(words::NAME_PLACEHOLDER, window, cx),
             new_open: false,
-            settings_name: TextFieldState::new("Name", window, cx),
+            settings_name: TextFieldState::new(words::NAME_LABEL, window, cx),
             settings_for: None,
         }
     }
@@ -191,7 +192,7 @@ fn card(card: &ParamCard, index: usize, inert: bool, acts: &Acts) -> AnyElement 
                         });
                     })
                     .child(Icon::Response.sized(px(12.0)).text_color(t.text_dim))
-                    .child("Driven by")
+                    .child(words::DRIVEN_BY)
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -225,7 +226,7 @@ fn card(card: &ParamCard, index: usize, inert: bool, acts: &Acts) -> AnyElement 
                                     });
                                 }
                             })
-                            .tooltip(tooltip("Restore default pose")),
+                            .tooltip(tooltip(words::RESET_TITLE)),
                         )
                         .child(card.max_shown.clone()),
                 ),
@@ -276,14 +277,14 @@ impl View {
             })
         };
         let (close_acts, create_acts) = (acts.clone(), acts.clone());
-        let mut modal = Modal::new("new-param", "Create a param")
+        let mut modal = Modal::new("new-param", words::NEW_PARAM_TITLE)
             .initial_focus(&self.new_name.focus_handle(cx))
             .on_close(move |_, _, cx| close_acts.shown(cx, Replica::close_new_param))
             .child(
                 column()
                     .gap(px(6.0))
                     .mb(px(8.0))
-                    .child(Label::new("Name"))
+                    .child(Label::new(words::NAME_LABEL))
                     .child(TextField::new(&self.new_name).on_change({
                         let acts = acts.clone();
                         move |name: &SharedString, _, cx| {
@@ -293,21 +294,21 @@ impl View {
                     })),
             )
             .child(field(
-                "Range",
+                words::RANGE_LABEL,
                 [
                     div()
                         .flex_1()
-                        .child(bound("new-min", "Minimum", form.form.min, NewParamField::Min).unit("Min"))
+                        .child(bound("new-min", words::MINIMUM_LABEL, form.form.min, NewParamField::Min).unit(words::MINIMUM_UNIT))
                         .into_any_element(),
                     div()
                         .flex_1()
-                        .child(bound("new-max", "Maximum", form.form.max, NewParamField::Max).unit("Max"))
+                        .child(bound("new-max", words::MAXIMUM_LABEL, form.form.max, NewParamField::Max).unit(words::MAXIMUM_UNIT))
                         .into_any_element(),
                 ],
             ))
             .child(field(
-                "Default",
-                [number("new-default", "Default value", form.form.default, form.default_rule, false)
+                words::DEFAULT_LABEL,
+                [number("new-default", words::DEFAULT_VALUE_LABEL, form.form.default, form.default_rule, false)
                     .on_commit({
                         let acts = acts.clone();
                         move |value: &f64, _, cx| {
@@ -319,17 +320,17 @@ impl View {
                     })
                     .into_any_element()],
             ))
-            .child(Label::hint(catchlight_editor_workbench::panels::params::NEW_PARAM_HINT));
+            .child(Label::hint(words::NEW_PARAM_HINT));
         if let Some(problem) = form.problem {
             modal = modal.child(Label::error(problem));
         }
         let cancel_acts = acts.clone();
         modal = modal
-            .footer(Button::new("new-cancel", "Cancel").on_click(move |_, _, cx| {
+            .footer(Button::new("new-cancel", words::CANCEL).on_click(move |_, _, cx| {
                 cancel_acts.shown(cx, Replica::close_new_param);
             }))
             .footer(
-                Button::new("new-create", "Create param")
+                Button::new("new-create", words::CREATE_PARAM)
                     .variant(ButtonVariant::Primary)
                     .disabled(!form.can_create)
                     .on_click(move |_, _, cx| {
@@ -408,30 +409,30 @@ impl View {
         });
         let keys = key_track("settings-keys", &settings.keys, pose, None, window, cx);
         let close_acts = acts.clone();
-        let modal = Modal::new("param-settings", "Param settings")
+        let modal = Modal::new("param-settings", words::SETTINGS_TITLE)
             .on_close(move |_, _, cx| close_acts.shown(cx, Replica::close_param_settings))
-            .child(field("Name", [name.into_any_element()]))
+            .child(field(words::NAME_LABEL, [name.into_any_element()]))
             .child(field(
-                "Range",
+                words::RANGE_LABEL,
                 [
                     div()
                         .flex_1()
-                        .child(bound("settings-min", "Minimum", card.min, ParamBound::Min).unit("Min"))
+                        .child(bound("settings-min", words::MINIMUM_LABEL, card.min, ParamBound::Min).unit(words::MINIMUM_UNIT))
                         .into_any_element(),
                     div()
                         .flex_1()
-                        .child(bound("settings-max", "Maximum", card.max, ParamBound::Max).unit("Max"))
+                        .child(bound("settings-max", words::MAXIMUM_LABEL, card.max, ParamBound::Max).unit(words::MAXIMUM_UNIT))
                         .into_any_element(),
                 ],
             ))
             .child(field(
-                "Default",
-                [bound("settings-default", "Default value", settings.default, ParamBound::Default)
+                words::DEFAULT_LABEL,
+                [bound("settings-default", words::DEFAULT_VALUE_LABEL, settings.default, ParamBound::Default)
                     .into_any_element()],
             ))
             .child(
                 row().mt(px(8.0)).child(
-                    Button::new("delete-param", "Delete param")
+                    Button::new("delete-param", words::DELETE_PARAM)
                         .icon(Icon::Trash)
                         .variant(ButtonVariant::Danger)
                         .disabled(inert)
@@ -448,7 +449,7 @@ impl View {
                 column()
                     .mt(px(20.0))
                     .gap(px(4.0))
-                    .child(Label::hint(catchlight_editor_workbench::panels::params::SETTINGS_HINT))
+                    .child(Label::hint(words::SETTINGS_HINT))
                     .child(slider)
                     .child(div().mt(px(12.0)).mb(px(12.0)).child(keys)),
             );
@@ -471,7 +472,7 @@ impl Render for View {
         let acts = self.acts.clone();
         let inert = view.inert;
 
-        let search = SearchField::new("param-search", &self.search, "Search params").on_change({
+        let search = SearchField::new("param-search", &self.search, words::PARAM_SEARCH_LABEL).on_change({
             let acts = acts.clone();
             move |text: &SharedString, _, cx| {
                 let text = text.to_string();
@@ -479,7 +480,7 @@ impl Render for View {
             }
         });
         let new_acts = acts.clone();
-        let actions = Button::new("new-param", "New param")
+        let actions = Button::new("new-param", words::NEW_PARAM)
             .icon(Icon::Plus)
             .disabled(inert)
             .on_click(move |_, _, cx| new_acts.shown(cx, Replica::open_new_param));
@@ -523,7 +524,7 @@ impl Render for View {
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_dim)
-                        .child("Driven by motion"),
+                        .child(words::DRIVEN_HEADING),
                 );
                 if let Some(hint) = view.driven_hint {
                     head = head.child(

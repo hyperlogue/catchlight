@@ -3,6 +3,7 @@
 //! `model-panels.tsx`).
 
 use catchlight_editor_protocol::ParamId;
+use catchlight_editor_workbench::panels::properties as words;
 use catchlight_editor_workbench::panels::properties::{
     NodeProperties, ResponseNumber, ResponseView, SlotsView, SourceChoice,
 };
@@ -53,21 +54,21 @@ pub(super) fn response(
     let acts = &view.acts;
     let id = &node.node;
     let mut section = view
-        .disclosure("response", "Motion response", true, cx)
+        .disclosure("response", words::RESPONSE_HEADING, true, cx)
         .child(field(
-            "Period",
+            words::PERIOD_LABEL,
             [
-                number("response-period", "Period", response.period_s, response.rule, held)
-                    .unit("s")
+                number("response-period", words::PERIOD_LABEL, response.period_s, response.rule, held)
+                    .unit(words::PERIOD_UNIT)
                     .on_commit(commit(acts, id, ResponseNumber::Period))
                     .into_any_element(),
             ],
         ))
         .child(field(
-            "Damping ratio",
+            words::DAMPING_LABEL,
             [number(
                 "response-damping",
-                "Damping ratio",
+                words::DAMPING_LABEL,
                 response.damping_ratio,
                 response.rule,
                 held,
@@ -98,7 +99,7 @@ pub(super) fn response(
             workbench.set_response_output(session, node, param).ok();
         });
     });
-    section = section.child(field("Output", [div().flex_1().min_w_0().child(output).into_any_element()]));
+    section = section.child(field(words::OUTPUT_LABEL, [div().flex_1().min_w_0().child(output).into_any_element()]));
 
     for (index, input) in response.inputs.iter().enumerate() {
         let chosen = input.chosen;
@@ -120,9 +121,9 @@ pub(super) fn response(
                 });
             });
         let mut input_part = column()
-            .child(field("Input", [div().flex_1().min_w_0().child(source).into_any_element()]))
+            .child(field(words::INPUT_LABEL, [div().flex_1().min_w_0().child(source).into_any_element()]))
             .child(field(
-                "Gain",
+                words::GAIN_LABEL,
                 [number(
                     ("response-gain", index),
                     input.gain_label.clone(),
@@ -136,23 +137,23 @@ pub(super) fn response(
         if let Some((angle, length)) = input.slot {
             input_part = input_part
                 .child(field(
-                    "Angle",
+                    words::ANGLE_LABEL,
                     [number(
                         ("response-angle", index),
-                        "Projection angle",
+                        words::PROJECTION_ANGLE_LABEL,
                         angle,
                         catchlight_editor_workbench::panels::properties::NumberRule::ANY,
                         held,
                     )
-                    .unit("°")
+                    .unit(words::DEGREES_UNIT)
                     .on_commit(commit(acts, id, ResponseNumber::Angle(index)))
                     .into_any_element()],
                 ))
                 .child(field(
-                    "Reference length",
+                    words::REFERENCE_LENGTH_LABEL,
                     [number(
                         ("response-length", index),
-                        "Reference length",
+                        words::REFERENCE_LENGTH_LABEL,
                         length,
                         response.rule,
                         held,
@@ -164,7 +165,7 @@ pub(super) fn response(
         let (remove_acts, remove_node) = (acts.clone(), id.clone());
         input_part = input_part.child(
             row().my(px(4.0)).child(
-                Button::new(("remove-input", index), "Remove input")
+                Button::new(("remove-input", index), words::REMOVE_INPUT)
                     .disabled(held)
                     .on_click(move |_, _, cx| {
                         let node = remove_node.clone();
@@ -179,7 +180,7 @@ pub(super) fn response(
 
     let (add_acts, add_node, choices) = (acts.clone(), id.clone(), response.choices.clone());
     let add = source_select("add-response-input", &response.choices, held)
-        .placeholder("Add input…")
+        .placeholder(words::ADD_INPUT_PLACEHOLDER)
         .selected(None)
         .on_change(move |picked: &SharedString, _, cx| {
             let Some(choice) = picked.parse::<usize>().ok().and_then(|at| choices.get(at)) else {
@@ -203,7 +204,7 @@ pub(super) fn slots(
     let held = node.inert;
     let acts = &view.acts;
     let mut section = view
-        .disclosure("slots", "Vertex slots", slots.open_by_default, cx)
+        .disclosure("slots", words::SLOTS_HEADING, slots.open_by_default, cx)
         .badge(slots.rows.len().to_string())
         .child(Label::hint(slots.hint));
     for (index, slot) in slots.rows.iter().enumerate() {
@@ -245,7 +246,7 @@ pub(super) fn slots(
             (acts.clone(), node.node.clone(), slot.slot.clone());
         line = match slot.can_fill {
             Some(can_fill) => line.child(
-                Button::new(("slot-fill", index), "Fill")
+                Button::new(("slot-fill", index), words::FILL_SLOT)
                     .disabled(held || !can_fill)
                     .on_click(move |_, _, cx| {
                         let (node, slot) = (fill_node.clone(), fill_slot.clone());
@@ -282,7 +283,7 @@ pub(super) fn slots(
     let (add_acts, add_node) = (acts.clone(), node.node.clone());
     section.child(
         div().mt(px(8.0)).child(
-            Button::new("add-slot", "Add slot")
+            Button::new("add-slot", words::ADD_SLOT)
                 .icon(Icon::Plus)
                 .full_width(true)
                 .disabled(held)

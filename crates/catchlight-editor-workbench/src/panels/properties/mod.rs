@@ -44,6 +44,45 @@ pub const NO_NODE_SELECTED: EmptyState = EmptyState {
 /// The texture option that draws none.
 pub const NO_TEXTURE_LABEL: &str = "none";
 
+// The panel's own wording (`properties-panel.tsx`, `inspector.tsx`).
+/// The name field's label.
+pub const NAME_LABEL: &str = "Name";
+/// The drop zone under a part's inspector, and its file dialog's title.
+pub const REPLACE_ARTWORK: &str = "Replace artwork";
+pub const IDENTITY_HEADING: &str = "Identity";
+
+// Masks (`MasksPanel` in `model-panels.tsx`).
+pub const MASKS_HEADING: &str = "Masks";
+pub const MASK_SOURCE_PLACEHOLDER: &str = "Choose a source part…";
+pub const ADD_MASK: &str = "Add mask";
+
+// The mesh summary (`MeshPanel` in `rigging.tsx`): a count, then its word.
+pub const MESH_HEADING: &str = "Mesh";
+pub const VERTICES_WORD: &str = "vertices";
+pub const TRIANGLES_WORD: &str = "triangles";
+pub const EDIT_MESH_ON_ARTWORK: &str = "Edit mesh on artwork…";
+
+// The motion response (`MotionResponsePanel` in `rigging.tsx`).
+pub const RESPONSE_HEADING: &str = "Motion response";
+pub const PERIOD_LABEL: &str = "Period";
+pub const PERIOD_UNIT: &str = "s";
+pub const DAMPING_LABEL: &str = "Damping ratio";
+pub const OUTPUT_LABEL: &str = "Output";
+pub const INPUT_LABEL: &str = "Input";
+pub const GAIN_LABEL: &str = "Gain";
+/// The field label of a slot input's projection angle, and its input's.
+pub const ANGLE_LABEL: &str = "Angle";
+pub const PROJECTION_ANGLE_LABEL: &str = "Projection angle";
+pub const DEGREES_UNIT: &str = "°";
+pub const REFERENCE_LENGTH_LABEL: &str = "Reference length";
+pub const REMOVE_INPUT: &str = "Remove input";
+pub const ADD_INPUT_PLACEHOLDER: &str = "Add input…";
+
+// Vertex slots (`SlotsPanel` in `model-panels.tsx`).
+pub const SLOTS_HEADING: &str = "Vertex slots";
+pub const FILL_SLOT: &str = "Fill";
+pub const ADD_SLOT: &str = "Add slot";
+
 /// The properties panel's working state on a replica.
 #[derive(Debug, Default)]
 pub struct State {
