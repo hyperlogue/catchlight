@@ -19,12 +19,12 @@ catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
 catchlight-player.workspace = true
+image.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-image.workspace = true
 tempfile.workspace = true
 
 [lints]
