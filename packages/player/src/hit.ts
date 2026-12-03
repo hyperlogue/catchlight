@@ -1,7 +1,6 @@
 /** What a pointer finds on a player's canvas. */
 
-import type { Viewport } from "./viewport.js";
-import type { WasmHitTester } from "./wasm.js";
+import type { WasmHitTester, WasmViewport } from "./wasm.js";
 
 export interface HitTesterOptions {
   /** The least alpha, 1..255, a point needs to count. 10 when unset. */
@@ -29,19 +28,22 @@ const SLICE_MS = 8;
  */
 export class HitTester {
   #wasm: WasmHitTester | undefined;
-  #viewport: Viewport;
+  #view: WasmViewport;
+  #canvas: HTMLCanvasElement;
   #spacing: number;
   #released: (tester: HitTester) => void;
 
   /** @internal */
   constructor(
     wasm: WasmHitTester,
-    viewport: Viewport,
+    view: WasmViewport,
+    canvas: HTMLCanvasElement,
     spacing: number,
     released: (tester: HitTester) => void,
   ) {
     this.#wasm = wasm;
-    this.#viewport = viewport;
+    this.#view = view;
+    this.#canvas = canvas;
     this.#spacing = spacing;
     this.#released = released;
   }
@@ -52,11 +54,22 @@ export class HitTester {
    * are. Whatever the background, only the model counts. Computed from the
    * model's meshes and textures rather than read from the picture, so it
    * waits on no frame and is cheap enough to call per pointer move; soft
-   * edges may differ from the picture by a pixel or two. False once disposed.
+   * edges may differ from the picture by a pixel or two. False once disposed,
+   * and on a canvas with no box.
    */
   hit(x: number, y: number, radius = 0): boolean {
-    if (!this.#wasm) return false;
-    return this.#viewport.hit(this.#wasm, x, y, Math.max(0, radius), this.#spacing);
+    const { clientWidth, clientHeight } = this.#canvas;
+    if (!this.#wasm || !(clientWidth > 0 && clientHeight > 0)) return false;
+    const reach = Math.max(0, radius);
+    return this.#wasm.hit(
+      this.#view,
+      x / clientWidth,
+      y / clientHeight,
+      reach / clientWidth,
+      reach / clientHeight,
+      this.#spacing / clientWidth,
+      this.#spacing / clientHeight,
+    );
   }
 
   /** Frees the alpha it holds. Disposing the player does this too. */

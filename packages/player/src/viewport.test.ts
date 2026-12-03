@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { FakeHitTester, FakePlayback, FakePlayer, FakeViewport } from "./fakes.js";
+import { FakePlayback, FakeViewport } from "./fakes.js";
 import { READBACK, Viewport, devicePixelSize } from "./viewport.js";
 
 function entry(parts: {
@@ -190,33 +190,6 @@ describe("the backing store", () => {
 
     viewport.stop();
     browser.restore();
-  });
-});
-
-describe("a hit test", () => {
-  test("is asked in fractions of the canvas box, whatever the backing store", () => {
-    const browser = stubBrowser(400, 100, 2);
-    const view = new FakeViewport();
-    const viewport = new Viewport(view, browser.canvas, undefined, 400);
-    viewport.start();
-    expect(view.size).toEqual([400, 200]);
-
-    const tester = new FakeHitTester(new FakePlayer(new Uint8Array()), 10, 2);
-    tester.answer = true;
-    expect(viewport.hit(tester, 100, 50, 20, 4)).toBe(true);
-    expect(tester.asked).toEqual([view, 0.25, 0.5, 0.05, 0.2, 0.01, 0.04]);
-
-    viewport.stop();
-    browser.restore();
-  });
-
-  test("misses on a canvas with no box", () => {
-    const view = new FakeViewport();
-    const tester = new FakeHitTester(new FakePlayer(new Uint8Array()), 10, 2);
-    tester.answer = true;
-    const canvas = { clientWidth: 0, clientHeight: 0 } as HTMLCanvasElement;
-    expect(new Viewport(view, canvas).hit(tester, 0, 0, 25, 2)).toBe(false);
-    expect(tester.asked).toBeUndefined();
   });
 });
 

@@ -7,7 +7,7 @@ import type { Bounds, Camera } from "./camera.js";
 import { Playback } from "./playback.js";
 import type { Param } from "./playback.js";
 import { Viewport } from "./viewport.js";
-import type { PlayerModule, WasmGpu, WasmPlayer } from "./wasm.js";
+import type { PlayerModule, WasmGpu, WasmPlayer, WasmViewport } from "./wasm.js";
 
 /**
  * An opaque sRGB colour, each channel 0..1, or `"transparent"` to show the
@@ -27,6 +27,9 @@ export class Player extends Playback {
   #wasm: PlayerModule;
   #gpu: WasmGpu;
   #viewport: Viewport;
+  /** What a hit tester asks about: the viewport's drawing half and its element. */
+  #view: WasmViewport;
+  #canvas: HTMLCanvasElement;
   #testers = new Set<HitTester>();
   /** Fits the camera again when the canvas changes shape. */
   #refit: (() => boolean) | undefined;
@@ -37,9 +40,13 @@ export class Player extends Playback {
     player: WasmPlayer,
     gpu: WasmGpu,
     viewport: Viewport,
+    view: WasmViewport,
+    canvas: HTMLCanvasElement,
   ) {
     super(player);
     this.#wasm = wasm;
+    this.#view = view;
+    this.#canvas = canvas;
     this.#gpu = gpu;
     this.#viewport = viewport;
     this.loadWarnings = player.loadWarnings();
@@ -67,7 +74,7 @@ export class Player extends Playback {
       const view = asError(() => new wasm.Viewport(device, model, canvas));
       const viewport = new Viewport(view, canvas, undefined, device.maxSize());
       if (background) setBackground(viewport, background);
-      const player = new Player(wasm, model, device, viewport);
+      const player = new Player(wasm, model, device, viewport, view, canvas);
       viewport.start();
       player.frame();
       return player;
@@ -159,7 +166,7 @@ export class Player extends Playback {
       if (!ready || this.#closed) wasm.free();
     }
     if (!ready || this.#closed) throw new Error("this player is disposed");
-    const tester = new HitTester(wasm, this.#viewport, spacing, (released) => {
+    const tester = new HitTester(wasm, this.#view, this.#canvas, spacing, (released) => {
       this.#testers.delete(released);
     });
     this.#testers.add(tester);

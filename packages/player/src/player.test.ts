@@ -122,6 +122,22 @@ describe("a player", () => {
     expect(made.asked?.slice(1, 5)).toEqual([0.5, 0.5, 0, 0]);
   });
 
+  test("a hit tester scales each axis by the canvas's own, and misses with no box", async () => {
+    const { player, wasm, canvas } = await open();
+    const tester = await player.hitTester();
+    const made = wasm.testers[0]!;
+    made.answer = true;
+    canvas.clientWidth = 400;
+    canvas.clientHeight = 100;
+    expect(tester.hit(100, 50, 20)).toBe(true);
+    expect(made.asked?.slice(1)).toEqual([0.25, 0.5, 0.05, 0.2, 0.005, 0.02]);
+
+    made.asked = undefined;
+    canvas.clientWidth = 0;
+    expect(tester.hit(0, 0, 25)).toBe(false);
+    expect(made.asked).toBeUndefined();
+  });
+
   test("a hit tester takes its threshold, spacing and detail", async () => {
     const { player, wasm } = await open();
     const tester = await player.hitTester({ threshold: 128, spacing: 8, detail: 4 });

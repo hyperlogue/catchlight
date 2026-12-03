@@ -8,7 +8,7 @@
 
 import type { Playback, Unsubscribe } from "./playback.js";
 import type { Size } from "./camera.js";
-import type { WasmFrame, WasmHitTester, WasmViewport } from "./wasm.js";
+import type { WasmFrame, WasmViewport } from "./wasm.js";
 
 /**
  * Fallback backing-store ceiling: the floor of `max_texture_dimension_2d`
@@ -71,25 +71,6 @@ export class Viewport {
   async capture(): Promise<ImageData> {
     const { width, height, rgba } = await this.#wasm.readback();
     return new ImageData(new Uint8ClampedArray(rgba), width, height);
-  }
-
-  /**
-   * Whether `tester` finds the model within `radius` CSS pixels of `(x, y)`,
-   * measured from the canvas's top-left as `offsetX` and `offsetY` are,
-   * sampling every `spacing` CSS pixels. False on a canvas with no box.
-   */
-  hit(tester: WasmHitTester, x: number, y: number, radius: number, spacing: number): boolean {
-    const { clientWidth, clientHeight } = this.#canvas;
-    if (!(clientWidth > 0 && clientHeight > 0)) return false;
-    return tester.hit(
-      this.#wasm,
-      x / clientWidth,
-      y / clientHeight,
-      radius / clientWidth,
-      radius / clientHeight,
-      spacing / clientWidth,
-      spacing / clientHeight,
-    );
   }
 
   /** Idempotent, and restartable after `stop` (React StrictMode remounts). */
