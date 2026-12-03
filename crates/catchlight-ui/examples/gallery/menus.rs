@@ -102,12 +102,29 @@ impl Gallery {
                     .item(MenuItem::new("Delete (unhandled)", Delete).icon(Icon::Trash)),
             )
             .menu(
+                // Plain-key shortcuts the app handles itself, given as text.
                 Menu::new("View")
-                    .item(MenuItem::new("Select", SelectTool).checked(!self.hand_tool))
-                    .item(MenuItem::new("Hand", HandTool).checked(self.hand_tool))
+                    .item(
+                        MenuItem::new("Select", SelectTool)
+                            .checked(!self.hand_tool)
+                            .shortcut_text("V"),
+                    )
+                    .item(
+                        MenuItem::new("Hand", HandTool)
+                            .checked(self.hand_tool)
+                            .shortcut_text("H"),
+                    )
                     .separator()
-                    .item(MenuItem::new("Grid", ToggleGrid).checked(self.grid_shown))
-                    .item(MenuItem::new("Focus mode", FocusMode).checked(self.focus_mode)),
+                    .item(
+                        MenuItem::new("Grid", ToggleGrid)
+                            .checked(self.grid_shown)
+                            .shortcut_text("G"),
+                    )
+                    .item(
+                        MenuItem::new("Focus mode", FocusMode)
+                            .checked(self.focus_mode)
+                            .shortcut_text(format_shortcut("shift-f", Keys::native())),
+                    ),
             );
         let kinds = [
             ("Group", Icon::Group, false),

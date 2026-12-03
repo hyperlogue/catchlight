@@ -47,7 +47,8 @@ crate::actions!(
 );
 
 /// An entry of an application [`Menu`]: a gpui action under a label. Its
-/// shortcut hint is the action's key binding.
+/// shortcut hint is the action's key binding, or the text
+/// [`MenuItem::shortcut_text`] gives.
 #[must_use]
 pub struct MenuItem {
     pub(super) label: SharedString,
@@ -55,6 +56,7 @@ pub struct MenuItem {
     pub(super) action: Box<dyn Action>,
     pub(super) disabled: bool,
     pub(super) checked: Option<bool>,
+    pub(super) shortcut: Option<SharedString>,
 }
 
 impl MenuItem {
@@ -65,6 +67,7 @@ impl MenuItem {
             action: Box::new(action),
             disabled: false,
             checked: None,
+            shortcut: None,
         }
     }
 
@@ -88,6 +91,15 @@ impl MenuItem {
         self.checked = Some(checked);
         self
     }
+
+    /// The shortcut hint as text, as "V" or "⇧ F", for a shortcut the app
+    /// handles itself rather than through a key binding. It shows where a
+    /// binding's hint would, and in its place. macOS's system menus show
+    /// only key bindings, so it shows inside the window alone.
+    pub fn shortcut_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.shortcut = Some(text.into());
+        self
+    }
 }
 
 impl std::fmt::Debug for MenuItem {
@@ -98,6 +110,7 @@ impl std::fmt::Debug for MenuItem {
             .field("action", &self.action.name())
             .field("disabled", &self.disabled)
             .field("checked", &self.checked)
+            .field("shortcut", &self.shortcut)
             .finish()
     }
 }

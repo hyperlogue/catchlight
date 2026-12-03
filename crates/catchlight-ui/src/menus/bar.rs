@@ -103,9 +103,11 @@ pub fn render(menu_bar: MenuBar, window: &mut Window, cx: &mut App) -> impl Into
                                 || window.is_action_available(action.as_ref(), cx),
                                 |before| window.is_action_available_in(action.as_ref(), before),
                             );
-                            let hint = window
-                                .highest_precedence_binding_for_action(action.as_ref())
-                                .map(|binding| binding_hint(binding.keystrokes()));
+                            let hint = item.shortcut.or_else(|| {
+                                window
+                                    .highest_precedence_binding_for_action(action.as_ref())
+                                    .map(|binding| binding_hint(binding.keystrokes()))
+                            });
                             let before = before.clone();
                             let run: Run = Rc::new(move |window, cx| {
                                 if let Some(before) = &before {
