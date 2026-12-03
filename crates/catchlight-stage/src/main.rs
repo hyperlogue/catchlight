@@ -9,7 +9,7 @@ use catchlight_stage::tracking::{Status, Tracking};
 use catchlight_ui::gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    SharedString, Size, StatefulInteractiveElement, Styled, Task, Window, div, px, size,
 };
 use catchlight_ui::viewport::Viewport;
 use catchlight_ui::{Button, Label, TOKENS, TextField, TextFieldState, Toggle, column, row};
@@ -469,6 +469,10 @@ impl Render for StageWindow {
     }
 }
 
+/// Keeps the preview beside the fixed-width panel wide enough to see the
+/// puppet in; the panel scrolls, so any height above this holds.
+const MIN_SIZE: Size<Pixels> = size(px(640.0), px(480.0));
+
 fn main() {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -480,9 +484,10 @@ fn main() {
         .init();
     let model = std::env::args_os().nth(1).map(PathBuf::from);
     catchlight_ui::run(move |cx| {
-        let opened = catchlight_ui::open_window("Catchlight Stage", None, cx, |window, cx| {
-            StageWindow::new(model, window, cx)
-        });
+        let opened =
+            catchlight_ui::open_window("Catchlight Stage", Some(MIN_SIZE), cx, |window, cx| {
+                StageWindow::new(model, window, cx)
+            });
         if let Err(error) = opened {
             eprintln!("catchlight-stage: {error}");
             cx.quit();
