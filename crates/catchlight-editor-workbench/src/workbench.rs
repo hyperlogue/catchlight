@@ -297,7 +297,9 @@ impl Workbench {
         timed(command.tag(), move || host.handle(Request { id, command }))
     }
 
-    /// Starts a new, empty session in a new tab and shows it.
+    /// Starts a new, empty session in a new tab and shows it, without asking
+    /// about a mesh draft in the active tab, which stays in its tab. The UI
+    /// calls [`Self::new_tab`], which asks first.
     pub fn new_session(&mut self) -> Result<SessionId, Refusal> {
         let done = self.send(Command::SessionNew {
             name: None,
@@ -309,12 +311,14 @@ impl Workbench {
                 "the host did not answer with a session",
             ));
         };
-        self.switch_to(session)?;
+        self.show(session)?;
         Ok(session)
     }
 
-    /// Shows the tab, attaching its session first if it is not yet.
-    pub fn switch_to(&mut self, session: SessionId) -> Result<(), Refusal> {
+    /// Shows the tab, attaching its session first if it is not yet, without
+    /// asking about a mesh draft; the UI calls the guarded
+    /// [`Self::switch_to`].
+    pub(crate) fn show(&mut self, session: SessionId) -> Result<(), Refusal> {
         if !self.tabs.iter().any(|tab| tab.session == session) {
             return Err(Refusal::new(
                 ErrorCode::NoSession,
@@ -401,7 +405,7 @@ impl Workbench {
         if self.active.is_none() && !self.tabs.is_empty() {
             let at = was_at.unwrap_or(0).min(self.tabs.len() - 1);
             let next = self.tabs[at].session;
-            if let Err(refusal) = self.switch_to(next) {
+            if let Err(refusal) = self.show(next) {
                 tracing::debug!(session = next.0, %refusal, "could not show the next tab");
             }
         }
@@ -409,7 +413,8 @@ impl Workbench {
 
     /// Opens a model file the person handed over, granting its folder, on a
     /// job. A file already open in a tab is shown instead; then no job runs.
-    pub fn open_file(&mut self, path: &Path) -> Result<Option<JobId>, Refusal> {
+    /// Unguarded; the UI calls [`Self::open_file`].
+    pub(crate) fn open_now(&mut self, path: &Path) -> Result<Option<JobId>, Refusal> {
         let key = self.grant(None, path)?;
         if let Some(tab) = self
             .tabs
@@ -417,7 +422,7 @@ impl Workbench {
             .find(|tab| tab.file.as_deref() == Some(key.as_str()))
         {
             let session = tab.session;
-            self.switch_to(session)?;
+            self.show(session)?;
             return Ok(None);
         }
         let label = format!("Opening {}", display_name(&key));
@@ -442,7 +447,7 @@ impl Workbench {
                 body: ResponseBody::Session { session, .. },
                 ..
             } => {
-                if let Err(refusal) = self.switch_to(session) {
+                if let Err(refusal) = self.show(session) {
                     self.notices
                         .post(NoticeLevel::Error, Some(session), refusal.message);
                 }
@@ -456,13 +461,19 @@ impl Workbench {
 
     /// Saves to the session's own file on a job, or asks where to save it
     /// first if it has none; then no job runs yet.
-    pub fn save(&mut self, session: SessionId) -> Result<Option<JobId>, Refusal> {
+    /// Unguarded; the UI calls [`Self::save`].
+    pub(crate) fn save_now(&mut self, session: SessionId) -> Result<Option<JobId>, Refusal> {
         self.save_then(session, Then::Nothing)
     }
 
     /// Saves to `path`, granting its folder, on a job. The session saves
     /// there from now on.
-    pub fn save_as(&mut self, session: SessionId, path: &Path) -> Result<JobId, Refusal> {
+    /// Unguarded; the UI calls [`Self::save_as`].
+    pub(crate) fn save_as_now(
+        &mut self,
+        session: SessionId,
+        path: &Path,
+    ) -> Result<JobId, Refusal> {
         self.save_to(session, path, Then::Nothing)
     }
 
@@ -529,8 +540,9 @@ impl Workbench {
     }
 
     /// Closes the tab's session, first asking what to do with unsaved
-    /// changes, if it has any.
-    pub fn close(&mut self, session: SessionId) -> Result<(), Refusal> {
+    /// changes, if it has any, but not about a mesh draft; the UI calls the
+    /// guarded [`Self::close`].
+    pub(crate) fn close_now(&mut self, session: SessionId) -> Result<(), Refusal> {
         let tab = self.tab(session)?;
         let dirty = self
             .replicas
@@ -738,7 +750,7 @@ impl Workbench {
         &mut self.prompts
     }
 
-    fn tab(&self, session: SessionId) -> Result<&Tab, Refusal> {
+    pub(crate) fn tab(&self, session: SessionId) -> Result<&Tab, Refusal> {
         self.tabs
             .iter()
             .find(|tab| tab.session == session)

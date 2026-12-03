@@ -1,13 +1,17 @@
 //! The guard: what would drop a mesh draft with unapplied changes asks
 //! first, as a prompt whose continuation is the action itself.
+//!
+//! The UI calls the guarded entry points here and [`Workbench::set_mode`];
+//! each asks when it must and otherwise acts, and every outcome shows as
+//! state: a prompt, a job, a notice or the active tab.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use catchlight_editor_protocol::SessionId;
 
 use super::Mode;
 use crate::prompts::{Answer, PromptKind, Then};
-use crate::{Refusal, Workbench};
+use crate::{JobId, Refusal, Workbench};
 
 /// An action that would leave a mesh draft, run once the guard lets it
 /// through.
@@ -47,11 +51,76 @@ impl Guarded {
 }
 
 impl Workbench {
-    /// Call before a guarded action. `true`: go ahead now; a mesh draft with
-    /// no changes has been closed. `false`: the draft has unapplied
-    /// changes, so a [`PromptKind::MeshDraft`] now asks whether to keep
-    /// editing, discard the draft, or apply it; the workbench runs the
-    /// action itself once the answer lets it through.
+    /// Shows the tab. Leaving a mesh draft with unapplied changes in the
+    /// active tab asks first.
+    pub fn switch_to(&mut self, session: SessionId) -> Result<(), Refusal> {
+        self.tab(session)?;
+        if self.active() == Some(session) || self.guard(Guarded::SwitchTab(session))? {
+            self.show(session)?;
+        }
+        Ok(())
+    }
+
+    /// Closes the tab, asking first about a mesh draft with unapplied
+    /// changes in it, and then about unsaved changes.
+    pub fn close(&mut self, session: SessionId) -> Result<(), Refusal> {
+        self.tab(session)?;
+        if self.guard(Guarded::Close(session))? {
+            self.close_now(session)?;
+        }
+        Ok(())
+    }
+
+    /// Starts a new, empty session in a new tab and shows it, asking first
+    /// about a mesh draft with unapplied changes in the active tab.
+    pub fn new_tab(&mut self) -> Result<(), Refusal> {
+        if self.guard(Guarded::NewSession)? {
+            self.new_session()?;
+        }
+        Ok(())
+    }
+
+    /// Opens a model file the person handed over, granting its folder, on a
+    /// job; a file already open in a tab is shown instead. A mesh draft with
+    /// unapplied changes in the active tab asks first. The job, when one
+    /// starts now.
+    pub fn open_file(&mut self, path: &Path) -> Result<Option<JobId>, Refusal> {
+        if self.guard(Guarded::Open(path.to_path_buf()))? {
+            return self.open_now(path);
+        }
+        Ok(None)
+    }
+
+    /// Saves to the session's own file on a job, or asks where to save it
+    /// first if it has none. A mesh draft with unapplied changes in it asks
+    /// before either. The job, when one starts now.
+    pub fn save(&mut self, session: SessionId) -> Result<Option<JobId>, Refusal> {
+        self.tab(session)?;
+        if self.guard(Guarded::Save(session))? {
+            return self.save_now(session);
+        }
+        Ok(None)
+    }
+
+    /// Saves to `path`, granting its folder, on a job; the session saves
+    /// there from now on. A mesh draft with unapplied changes asks first.
+    /// The job, when one starts now.
+    pub fn save_as(&mut self, session: SessionId, path: &Path) -> Result<Option<JobId>, Refusal> {
+        self.tab(session)?;
+        if self.guard(Guarded::SaveAs(session, path.to_path_buf()))? {
+            return self.save_as_now(session, path).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// The guard itself, for actions with no entry point here yet: import
+    /// and export, which come back through [`Self::take_resumed`].
+    ///
+    /// `true`: go ahead now; a mesh draft with no changes has been closed.
+    /// `false`: the draft has unapplied changes, so a
+    /// [`PromptKind::MeshDraft`] now asks whether to keep editing, discard
+    /// the draft, or apply it; the action runs once the answer lets it
+    /// through.
     pub fn guard(&mut self, action: Guarded) -> Result<bool, Refusal> {
         let Some(session) = action.session(self.active()) else {
             return Ok(true);
@@ -109,22 +178,22 @@ impl Workbench {
                 self.enter_mode(session, mode).ok();
             }
             Guarded::SwitchTab(session) => {
-                self.switch_to(session).ok();
+                self.show(session).ok();
             }
             Guarded::Close(session) => {
-                self.close(session).ok();
+                self.close_now(session).ok();
             }
             Guarded::NewSession => {
                 self.new_session().ok();
             }
             Guarded::Open(path) => {
-                self.open_file(&path).ok();
+                self.open_now(&path).ok();
             }
             Guarded::Save(session) => {
-                self.save(session).ok();
+                self.save_now(session).ok();
             }
             Guarded::SaveAs(session, path) => {
-                self.save_as(session, &path).ok();
+                self.save_as_now(session, &path).ok();
             }
             Guarded::Import | Guarded::Export => self.resumed = Some(action),
         }

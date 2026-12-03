@@ -902,9 +902,62 @@ fn the_guard_asks_before_leaving_unapplied_changes() {
 
     // A clean draft closes without asking.
     canvas.enter(&square);
-    assert!(canvas.wb().guard(Guarded::NewSession).unwrap());
+    let tabs = canvas.bench.workbench.tabs().len();
+    canvas.wb().new_tab().unwrap();
     assert_eq!(canvas.replica().mode(), Mode::Arrange);
     assert!(canvas.bench.workbench.prompts().next().is_none());
+    assert_eq!(canvas.bench.workbench.tabs().len(), tabs + 1);
+}
+
+/// What a guarded action could change, which asking leaves alone.
+fn unasked(canvas: &Canvas) -> (Option<SessionId>, usize, usize, bool) {
+    let wb = &canvas.bench.workbench;
+    (
+        wb.active(),
+        wb.tabs().len(),
+        wb.jobs().len(),
+        wb.replica(canvas.session).is_some(),
+    )
+}
+
+type Action<'a> = dyn Fn(&mut Workbench) + 'a;
+
+#[test]
+fn no_entry_point_drops_a_draft_with_unapplied_changes() {
+    let mut canvas = Canvas::new();
+    let first = canvas.session;
+    let second = canvas.wb().new_session().unwrap();
+    canvas.wb().switch_to(first).unwrap();
+    let actions: [(&str, &Action<'_>); 6] = [
+        ("switch", &|wb| wb.switch_to(second).unwrap()),
+        ("close", &|wb| wb.close(first).unwrap()),
+        ("new", &|wb| wb.new_tab().unwrap()),
+        ("open", &|wb| {
+            assert_eq!(
+                wb.open_file(Path::new("/models/elsewhere.clm")).unwrap(),
+                None
+            );
+        }),
+        ("save", &|wb| assert_eq!(wb.save(first).unwrap(), None)),
+        ("save as", &|wb| {
+            assert_eq!(
+                wb.save_as(first, Path::new("/models/copy.clm")).unwrap(),
+                None
+            );
+        }),
+    ];
+    for (name, action) in actions {
+        dirty(&mut canvas);
+        let before = unasked(&canvas);
+        action(canvas.wb());
+        assert_eq!(unasked(&canvas), before, "{name} waited");
+        let (id, kind) = canvas.the_prompt();
+        assert!(matches!(kind, PromptKind::MeshDraft { .. }), "{name} asked");
+        canvas.wb().answer(id, Answer::KeepEditing).unwrap();
+        assert_eq!(canvas.replica().mode(), Mode::Mesh, "{name}");
+        assert!(canvas.mesh().dirty(), "{name} kept the draft");
+        canvas.wb().cancel_mesh(first).unwrap();
+    }
 }
 
 #[test]
@@ -916,17 +969,20 @@ fn the_guard_runs_each_action_once_it_is_let_through() {
     let second = canvas.wb().new_session().unwrap();
     canvas.wb().switch_to(first).unwrap();
     dirty(&mut canvas);
-    assert!(!canvas.wb().guard(Guarded::SwitchTab(second)).unwrap());
-    let (id, _) = canvas.the_prompt();
+    canvas.wb().switch_to(second).unwrap();
+    let (id, kind) = canvas.the_prompt();
+    assert!(
+        matches!(kind, PromptKind::MeshDraft { action: Guarded::SwitchTab(to), .. } if to == second)
+    );
     canvas.wb().answer(id, Answer::Discard).unwrap();
     assert_eq!(canvas.bench.workbench.active(), Some(second));
     assert_eq!(canvas.replica().mode(), Mode::Arrange);
     canvas.wb().switch_to(first).unwrap();
 
-    // A new session.
+    // A new tab.
     dirty(&mut canvas);
     let tabs = canvas.bench.workbench.tabs().len();
-    assert!(!canvas.wb().guard(Guarded::NewSession).unwrap());
+    canvas.wb().new_tab().unwrap();
     let (id, _) = canvas.the_prompt();
     canvas.wb().answer(id, Answer::Discard).unwrap();
     assert_eq!(canvas.bench.workbench.tabs().len(), tabs + 1);
@@ -934,12 +990,10 @@ fn the_guard_runs_each_action_once_it_is_let_through() {
 
     // Opening a file starts its job.
     dirty(&mut canvas);
-    assert!(
-        !canvas
-            .wb()
-            .guard(Guarded::Open("/models/elsewhere.clm".into()))
-            .unwrap()
-    );
+    canvas
+        .wb()
+        .open_file(Path::new("/models/elsewhere.clm"))
+        .unwrap();
     let (id, _) = canvas.the_prompt();
     canvas.wb().answer(id, Answer::Discard).unwrap();
     assert_eq!(canvas.bench.workbench.jobs().len(), 1);
@@ -952,12 +1006,23 @@ fn the_guard_runs_each_action_once_it_is_let_through() {
 
     // Saving: this session has no file, so it asks where.
     dirty(&mut canvas);
-    assert!(!canvas.wb().guard(Guarded::Save(first)).unwrap());
+    canvas.wb().save(first).unwrap();
     let (id, _) = canvas.the_prompt();
     canvas.wb().answer(id, Answer::Apply).unwrap();
     let (id, kind) = canvas.the_prompt();
     assert!(matches!(kind, PromptKind::SaveLocation { .. }));
     canvas.wb().answer(id, Answer::Cancel).unwrap();
+
+    // Saving as starts its job.
+    dirty(&mut canvas);
+    canvas
+        .wb()
+        .save_as(first, Path::new("/models/copy.clm"))
+        .unwrap();
+    let (id, _) = canvas.the_prompt();
+    canvas.wb().answer(id, Answer::Discard).unwrap();
+    assert!(canvas.bench.workbench.jobs()[0].label.starts_with("Saving"));
+    canvas.bench.settle();
 
     // Import and export come back to the UI.
     for action in [Guarded::Import, Guarded::Export] {
@@ -971,7 +1036,7 @@ fn the_guard_runs_each_action_once_it_is_let_through() {
 
     // Closing, after applying, asks about the unsaved model in turn.
     dirty(&mut canvas);
-    assert!(!canvas.wb().guard(Guarded::Close(first)).unwrap());
+    canvas.wb().close(first).unwrap();
     let (id, _) = canvas.the_prompt();
     canvas.wb().answer(id, Answer::Apply).unwrap();
     let (id, kind) = canvas.the_prompt();
