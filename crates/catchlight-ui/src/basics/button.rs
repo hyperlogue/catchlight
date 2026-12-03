@@ -156,6 +156,9 @@ fn base(id: ElementId, label: SharedString) -> KitButton {
         .px(px(10.0))
         .gap(px(7.0))
         .rounded(t.radius)
+        // The web's transparent 1 px border, which widens the button.
+        .border_1()
+        .border_color(alpha(t.surface, 0.0))
         .text_size(t.font_size)
 }
 
@@ -194,9 +197,11 @@ impl RenderOnce for Button {
             ButtonVariant::Danger => (alpha(t.danger, 0.06), t.danger),
             ButtonVariant::Text => (alpha(t.surface, 0.0), t.accent),
         };
+        // The kit sizes its own text; the label's size outranks it.
         let mut content = div()
             .min_w_0()
             .text_ellipsis()
+            .text_size(t.font_size)
             .line_height(relative(1.4))
             .child(label);
         if self.variant == ButtonVariant::Primary {
