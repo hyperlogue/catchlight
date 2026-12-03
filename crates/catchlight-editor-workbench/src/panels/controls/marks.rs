@@ -5,7 +5,7 @@ use catchlight_editor_protocol::{
     Command, LandmarkInfo, NodeId, NodeKind, ResponseBody, SessionId, ZoneInfo,
 };
 
-use super::official::{NodeChip, Resend, Sent, TreeEntry, chip};
+use super::official::{NodeChip, Resend, Sent, TreeEntry, chip, no_session};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
@@ -414,11 +414,4 @@ fn zone_row(replica: &Replica, zone: &str) -> Option<ZoneRow> {
         super::ControlsView::Read(c) => c.zones.into_iter().find(|z| z.key == zone),
         super::ControlsView::Unread(_) => None,
     }
-}
-
-fn no_session(session: SessionId) -> Refusal {
-    Refusal::new(
-        catchlight_editor_protocol::ErrorCode::NoSession,
-        format!("session {} is not open in the workbench", session.0),
-    )
 }

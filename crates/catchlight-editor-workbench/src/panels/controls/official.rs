@@ -8,7 +8,8 @@
 use std::collections::HashMap;
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, ExtensionRef, NodeId, NodeKind, ParamId, ResponseBody, SessionId, TreeNode,
+    Command, ErrorCode, ExpressionGroup, ExpressionSetting, ExtensionRef, NodeId, NodeKind,
+    ParamId, ResponseBody, SessionId, TreeNode,
 };
 
 use crate::notices::NoticeLevel;
@@ -244,6 +245,11 @@ pub(crate) enum Resend {
         part: NodeId,
         vertex: u32,
     },
+    Expression {
+        group: ExpressionGroup,
+        name: String,
+        settings: Vec<ExpressionSetting>,
+    },
 }
 
 impl Resend {
@@ -277,16 +283,29 @@ impl Resend {
                 vertex,
                 nonstandard,
             },
+            Self::Expression {
+                group,
+                name,
+                settings,
+            } => Command::ExpressionSet {
+                session,
+                group,
+                name,
+                settings,
+                nonstandard,
+            },
         }
     }
 
     /// How the controls panel remembers a kept name: the control, or the
-    /// zone or landmark key after its kind.
+    /// zone or landmark key after its kind. An expression's control names are
+    /// asked about each time, as on the web.
     fn kept_name(&self) -> Option<String> {
         match self {
             Self::Map { control, .. } => Some(control.clone()),
             Self::Zone { zone, .. } => Some(format!("zone {zone}")),
             Self::Landmark { landmark, .. } => Some(format!("landmark {landmark}")),
+            Self::Expression { .. } => None,
         }
     }
 }
@@ -379,6 +398,17 @@ impl Workbench {
             replica.panels_mut().controls.kept.insert(name);
         }
         // A refusal is already a notice.
-        self.send(resend.command(session, true)).ok();
+        if self.send(resend.command(session, true)).is_ok()
+            && let Resend::Expression { group, name, .. } = &resend
+        {
+            self.expression_saved(session, *group, name);
+        }
     }
+}
+
+pub(crate) fn no_session(session: SessionId) -> Refusal {
+    Refusal::new(
+        ErrorCode::NoSession,
+        format!("session {} is not open in the workbench", session.0),
+    )
 }

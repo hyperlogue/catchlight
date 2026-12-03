@@ -38,12 +38,16 @@ pub struct PanelState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Question {
     Nonstandard(controls::Nonstandard),
+    StandardVisemes(expressions::StandardVisemes),
 }
 
 impl Question {
     pub(crate) const fn takes(&self, answer: &Answer) -> bool {
         match self {
             Self::Nonstandard(_) => matches!(answer, Answer::Keep | Answer::Cancel),
+            Self::StandardVisemes(_) => {
+                matches!(answer, Answer::Keep | Answer::Replace | Answer::Cancel)
+            }
         }
     }
 }
@@ -51,9 +55,18 @@ impl Question {
 impl Workbench {
     /// Carries on with a panel's question once the person answered it.
     pub(crate) fn carry_on(&mut self, session: SessionId, question: Question, answer: Answer) {
-        let Question::Nonstandard(question) = question;
-        if answer == Answer::Keep {
-            self.keep_nonstandard(session, question);
+        // A failure below is already a notice.
+        match (question, answer) {
+            (Question::Nonstandard(question), Answer::Keep) => {
+                self.keep_nonstandard(session, question);
+            }
+            (Question::StandardVisemes(_), Answer::Keep) => {
+                self.send_standard_visemes(session, false).ok();
+            }
+            (Question::StandardVisemes(_), Answer::Replace) => {
+                self.send_standard_visemes(session, true).ok();
+            }
+            _ => {}
         }
     }
 }

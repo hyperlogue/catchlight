@@ -180,8 +180,10 @@ fn only_question(wb: &Workbench) -> (catchlight_editor_workbench::PromptId, Ques
 }
 
 fn nonstandard(question: Question) -> Nonstandard {
-    let Question::Nonstandard(question) = question;
-    question
+    match question {
+        Question::Nonstandard(question) => question,
+        other => panic!("expected the nonstandard question, got {other:?}"),
+    }
 }
 
 #[test]
@@ -239,11 +241,7 @@ fn deleting_a_mapped_param_drops_its_card_mapping() {
     let param = add_param(wb, session);
     wb.choose_control_param(session, "head_yaw", Some(param.clone()))
         .unwrap();
-    wb.send(Command::ParamDelete {
-        session,
-        param,
-    })
-    .unwrap();
+    wb.send(Command::ParamDelete { session, param }).unwrap();
     let controls = read(wb, session);
     assert!(card(&controls, "head_yaw").mapping.is_none());
     assert_eq!(controls.mapped, 0);
