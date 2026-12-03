@@ -139,9 +139,9 @@ macro_rules! hosted {
 
 hosted! {
     Controls => controls,
+    Expressions => expressions,
     Animations => animations,
 }
-
 
 /// Every panel view made so far, by slot and tab.
 #[derive(Default)]
