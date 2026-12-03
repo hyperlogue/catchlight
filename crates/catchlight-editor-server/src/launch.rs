@@ -12,8 +12,10 @@ use std::time::Duration;
 /// Tried first so a bookmark keeps working; any free port when it is taken.
 pub const DEFAULT_PORT: u16 = 7323;
 
+use catchlight_editor_protocol::SessionId;
+
 use crate::HttpServer;
-use crate::connection::{Connection, ConnectionFile};
+use crate::connection::{Connection, ConnectionFile, read_connection};
 
 /// Held from the liveness check until the new record is written, so two
 /// launches at once cannot both start. The OS drops it with the process.
@@ -41,6 +43,44 @@ impl LaunchLock {
             .map_err(|e| context(e, format!("locking {}", path.display())))?;
         Ok(Self(file))
     }
+}
+
+/// What a launch finds at the connection file.
+#[derive(Debug)]
+pub enum Found {
+    /// No editor answers there. The lock is held until the new editor's
+    /// record is written, so no other launch starts one meanwhile.
+    Nothing(LaunchLock),
+    /// An editor answers; the launch hands over to it.
+    Running(Connection),
+}
+
+/// The one check every launch makes before starting an editor.
+pub fn find(connection: &Path) -> io::Result<Found> {
+    let lock = LaunchLock::take(connection)?;
+    Ok(match read_connection(connection).filter(live) {
+        Some(running) => Found::Running(running),
+        None => Found::Nothing(lock),
+    })
+}
+
+/// A running editor's answer to a launch handed over to it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Handed {
+    /// Opens the editor's page once, in a browser.
+    pub code: String,
+    /// Whether the editor has a page; one without shows its own window.
+    pub page: bool,
+}
+
+/// Tells the running editor a launch came to it, with the session it
+/// opened there, if any. `None` when it gave no answer.
+#[must_use]
+pub fn hand_over(running: &Connection, session: Option<SessionId>) -> Option<Handed> {
+    let body = session.map_or_else(String::new, |session| {
+        serde_json::json!({ "session": session }).to_string()
+    });
+    serde_json::from_slice(&post(running, "/launch", &body)?).ok()
 }
 
 fn context(error: io::Error, what: String) -> io::Error {
@@ -190,5 +230,72 @@ mod tests {
         drop(served);
         assert!(!path.exists());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_launch_finds_a_live_editor_and_starts_past_a_dead_ones_record() {
+        let dir = std::env::temp_dir().join(format!("catchlight-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("connection.json");
+        assert!(matches!(find(&path).unwrap(), Found::Nothing(_)));
+
+        let dead = Connection {
+            url: "http://127.0.0.1:1".into(),
+            token: "t".into(),
+            pid: 1,
+            version: String::new(),
+            root: None,
+        };
+        std::fs::write(&path, serde_json::to_vec(&dead).unwrap()).unwrap();
+        assert!(matches!(find(&path).unwrap(), Found::Nothing(_)));
+
+        let server = bind_http(
+            Arc::new(Editor::new()),
+            "127.0.0.1:0".parse().unwrap(),
+            HttpOptions::default(),
+        )
+        .unwrap();
+        let served = Served::write(&path, &server, None).unwrap();
+        std::thread::spawn(move || server.serve());
+        match find(&path).unwrap() {
+            Found::Running(running) => assert_eq!(running, read_connection(&path).unwrap()),
+            Found::Nothing(_) => panic!("the live editor was not found"),
+        }
+        drop(served);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_handed_over_launch_reaches_the_hook_and_says_whether_there_is_a_page() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let hook = heard.clone();
+        let server = bind_http(
+            Arc::new(Editor::new()),
+            "127.0.0.1:0".parse().unwrap(),
+            HttpOptions {
+                on_launch: Some(crate::OnLaunch(Arc::new(move |session| {
+                    hook.lock().unwrap().push(session);
+                }))),
+                ..HttpOptions::default()
+            },
+        )
+        .unwrap();
+        let record = Connection {
+            url: format!("http://{}", server.addr),
+            token: server.token.clone(),
+            pid: 1,
+            version: String::new(),
+            root: None,
+        };
+        std::thread::spawn(move || server.serve());
+        let handed = hand_over(&record, Some(SessionId(4))).unwrap();
+        assert!(!handed.page);
+        assert!(!handed.code.is_empty());
+        assert!(hand_over(&record, None).is_some());
+        assert_eq!(*heard.lock().unwrap(), [Some(SessionId(4)), None]);
+        assert!(
+            post(&record, "/launch", "{").is_none(),
+            "a malformed body is refused"
+        );
     }
 }

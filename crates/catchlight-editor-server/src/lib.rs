@@ -34,7 +34,7 @@ mod versions;
 pub use editor::{Attachments, Editor, Observer, Payload, Subscription};
 pub use error::EditorError;
 #[cfg(not(target_arch = "wasm32"))]
-pub use http::{HttpOptions, HttpServer, UiFiles, bind_http, serve_http};
+pub use http::{HttpOptions, HttpServer, OnLaunch, UiFiles, bind_http, serve_http};
 #[cfg(not(target_arch = "wasm32"))]
 pub use image_model::{ImageModel, ImageModelChange};
 pub use kept_store::{KeptStore, NoKeptStore};

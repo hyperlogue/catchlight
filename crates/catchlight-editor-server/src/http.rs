@@ -7,7 +7,8 @@
 //!   loopback (421 otherwise) to defeat DNS rebinding.
 //! - **A launch link carries a code, not the token.** `POST /launch` (with
 //!   the token) mints a code; `POST /token` trades it for the token once,
-//!   within a minute.
+//!   within a minute. Its reply says whether there is a page to open it in,
+//!   and its optional `{"session": n}` reaches [`HttpOptions::on_launch`].
 //! - **Another machine is opted into.** Only a loopback address binds, and
 //!   only a loopback peer is served, unless [`HttpOptions::allow_remote`] is
 //!   set; then the token is never served and the operator hands it over.
@@ -69,6 +70,20 @@ pub struct HttpOptions {
     /// Bind a non-loopback address and serve any peer. `serve_token` is then
     /// ignored: the token is never served.
     pub allow_remote: bool,
+    /// Called on each `POST /launch`: another launch of the editor handed
+    /// over to this one, with the session it opened, if any.
+    pub on_launch: Option<OnLaunch>,
+}
+
+/// What an editor does when a later launch hands over to it, on the thread
+/// serving that request.
+#[derive(Clone)]
+pub struct OnLaunch(pub Arc<dyn Fn(Option<SessionId>) + Send + Sync>);
+
+impl std::fmt::Debug for OnLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OnLaunch")
+    }
 }
 
 pub type UiFiles = &'static [(&'static str, &'static [u8])];
@@ -83,6 +98,7 @@ impl Default for HttpOptions {
             ui: None,
             serve_token: true,
             allow_remote: false,
+            on_launch: None,
         }
     }
 }
@@ -115,6 +131,7 @@ struct ServerState {
     allow_remote: bool,
     /// Minted and not yet traded for the token, with when each was minted.
     launch_codes: Mutex<Vec<(String, Instant)>>,
+    on_launch: Option<OnLaunch>,
 }
 
 /// The allowlist includes the server's own loopback origins, so it can only be
@@ -156,6 +173,7 @@ pub fn bind_http(
             serve_token: options.serve_token && !options.allow_remote,
             allow_remote: options.allow_remote,
             launch_codes: Mutex::new(Vec::new()),
+            on_launch: options.on_launch,
         }),
     })
 }
@@ -381,7 +399,7 @@ fn route(state: &ServerState, request: &mut HttpRequest, allowed: Option<&str>) 
 
     let response = match (request.method.as_str(), segments.as_slice()) {
         ("POST", ["request"]) => command(state, request),
-        ("POST", ["launch"]) => launch(state),
+        ("POST", ["launch"]) => launch(state, request),
         ("POST", ["token"]) => redeem(state, request),
         ("GET", ["sessions", id, "structure"]) => structure(state, id),
         ("GET", ["sessions", id, "clm"]) => clm(state, id),
@@ -442,14 +460,32 @@ fn ui_response(path: &str, bytes: &'static [u8]) -> Response {
         .body(Body::Static(bytes))
 }
 
-fn launch(state: &ServerState) -> Response {
-    match state.mint_launch_code() {
-        Ok(code) => Response::new(200, "OK")
-            .with("Content-Type", "application/json")
-            .with("Cache-Control", "no-store")
-            .body(format!("{{\"code\":\"{code}\"}}").into_bytes()),
-        Err(e) => Response::text(500, "Internal Server Error", &e.to_string()),
+/// An empty body is a launch that opened nothing.
+fn launch(state: &ServerState, request: &HttpRequest) -> Response {
+    #[derive(serde::Deserialize)]
+    struct Launch {
+        session: Option<SessionId>,
     }
+    let session = if request.body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<Launch>(&request.body) {
+            Ok(launch) => launch.session,
+            Err(e) => return Response::text(400, "Bad Request", &e.to_string()),
+        }
+    };
+    let code = match state.mint_launch_code() {
+        Ok(code) => code,
+        Err(e) => return Response::text(500, "Internal Server Error", &e.to_string()),
+    };
+    if let Some(OnLaunch(on_launch)) = &state.on_launch {
+        on_launch(session);
+    }
+    let reply = serde_json::json!({ "code": code, "page": state.ui.is_some() });
+    Response::new(200, "OK")
+        .with("Content-Type", "application/json")
+        .with("Cache-Control", "no-store")
+        .body(reply.to_string().into_bytes())
 }
 
 fn redeem(state: &ServerState, request: &HttpRequest) -> Response {

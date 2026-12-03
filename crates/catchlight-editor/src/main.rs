@@ -31,9 +31,9 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use catchlight_editor_cli::Discovery;
-use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody};
-use catchlight_editor_server::connection::{Connection, default_connection_path, read_connection};
-use catchlight_editor_server::launch::{DEFAULT_PORT, LaunchLock, Served, live, post};
+use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody, SessionId};
+use catchlight_editor_server::connection::{Connection, default_connection_path};
+use catchlight_editor_server::launch::{DEFAULT_PORT, Found, Served, find, hand_over, post};
 use catchlight_editor_server::{
     Editor, FileStorage, HttpOptions, ImageModel, KeptStore, SidecarKeptStore, UiFiles,
     UserKeptStore, bind_http, user_kept_dir,
@@ -198,30 +198,10 @@ fn serve(options: Serve) -> Result<ExitCode> {
     let connection_path = default_connection_path()
         .ok_or_else(|| anyhow!("no per-user directory for the connection file; set HOME"))?;
 
-    let lock = LaunchLock::take(&connection_path)?;
-    if let Some(running) = read_connection(&connection_path).filter(live) {
-        drop(lock);
-        eprintln!("{NAME}: an editor is already running at {}", running.url);
-        let ignored = options.server_flags();
-        if !ignored.is_empty() {
-            eprintln!(
-                "{NAME}: ignoring {} because that editor is already running; stop it to change them",
-                ignored.join(", ")
-            );
-        }
-        if let Some(model) = model {
-            reachable(&running, &model)?;
-            let code = open_in_running(&running, &model)?;
-            if code != ExitCode::SUCCESS {
-                return Ok(code);
-            }
-        }
-        if options.open {
-            let code = launch_code(&running)?;
-            open_browser(&page_url(&running.url, &code));
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
+    let lock = match find(&connection_path)? {
+        Found::Nothing(lock) => lock,
+        Found::Running(running) => return open_in(&running, model.as_deref(), &options),
+    };
 
     let root = match (options.root, &model) {
         (Some(root), _) => root,
@@ -307,6 +287,59 @@ fn serve(options: Serve) -> Result<ExitCode> {
     drop(served);
     result.context("serving the editor")?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Opens the model, if any, in the editor already running, and shows it:
+/// the browser opens its page, or a native Editor raises its window.
+fn open_in(running: &Connection, model: Option<&str>, options: &Serve) -> Result<ExitCode> {
+    eprintln!("{NAME}: an editor is already running at {}", running.url);
+    let ignored = options.server_flags();
+    if !ignored.is_empty() {
+        eprintln!(
+            "{NAME}: ignoring {} because that editor is already running; stop it to change them",
+            ignored.join(", ")
+        );
+    }
+    let mut session = None;
+    if let Some(model) = model {
+        reachable(running, model)?;
+        let code = open_in_running(running, model)?;
+        if code != ExitCode::SUCCESS {
+            return Ok(code);
+        }
+        session = session_of(running, model);
+    }
+    if options.open {
+        let handed = hand_over(running, session)
+            .ok_or_else(|| anyhow!("the editor at {} gave no launch code", running.url))?;
+        // A native Editor has no page and no root: it shows its own window.
+        match (handed.page, running.root.is_none(), model) {
+            (true, _, _) => open_browser(&page_url(&running.url, &handed.code)),
+            (false, true, Some(model)) => {
+                eprintln!("{NAME}: opened {model} in the running Editor's window");
+            }
+            (false, true, None) => eprintln!("{NAME}: raised the running Editor's window"),
+            (false, false, _) => eprintln!("{NAME}: that editor serves no page to open"),
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The newest session open on `model`, so a native Editor shows that tab.
+fn session_of(running: &Connection, model: &str) -> Option<SessionId> {
+    let listed = post(running, "/request", r#"{"id":0,"cmd":"session_list"}"#)?;
+    let Reply::Ok {
+        body: ResponseBody::Sessions { sessions, .. },
+        ..
+    } = serde_json::from_slice(&listed).ok()?
+    else {
+        return None;
+    };
+    sessions
+        .into_iter()
+        .filter(|info| info.file.as_deref() == Some(model))
+        .map(|info| info.session)
+        .max_by_key(|session| session.0)
 }
 
 /// Where reviews and versions are kept, from `--keep` or `CATCHLIGHT_KEEP`.
@@ -489,18 +522,6 @@ fn size(bytes: u64) -> String {
 /// the code as it loads.
 fn page_url(url: &str, code: &str) -> String {
     format!("{url}/#code={code}")
-}
-
-/// A fresh single-use code from the running editor, asked for with its token.
-fn launch_code(connection: &Connection) -> Result<String> {
-    let body = post(connection, "/launch", "")
-        .ok_or_else(|| anyhow!("the editor at {} gave no launch code", connection.url))?;
-    let reply: serde_json::Value =
-        serde_json::from_slice(&body).context("reading the launch code")?;
-    reply["code"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| anyhow!("the editor at {} gave no launch code", connection.url))
 }
 
 /// The running editor reads nothing outside its root.
@@ -776,11 +797,11 @@ mod tests {
         };
         let first = server.launch_code().unwrap();
         std::thread::spawn(move || server.serve());
-        let second = launch_code(&record).unwrap();
+        let second = hand_over(&record, None).unwrap().code;
         assert_ne!(first, second);
         assert_ne!(second, record.token);
         assert!(!page_url(&record.url, &second).contains(&record.token));
         record.token = "someone-else".into();
-        assert!(launch_code(&record).is_err());
+        assert!(hand_over(&record, None).is_none());
     }
 }
