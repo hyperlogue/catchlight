@@ -1092,8 +1092,8 @@ fn the_gizmo_covers_a_groups_enabled_parts_and_hides_without_a_selection() {
     assert!(close2(layout.min, Vec2::new(480.0, 210.0)), "only Arm");
 }
 
-#[test]
-fn lan_picks_and_moves_a_real_part() {
+/// lan.clm open in a workbench; the folder lives as long as the bench.
+fn open_lan() -> (Bench, SessionId, tempfile::TempDir) {
     let bytes = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/models/lan.clm"
@@ -1107,6 +1107,12 @@ fn lan_picks_and_moves_a_real_part() {
     bench.workbench.open_file(&path).unwrap();
     bench.settle();
     let session = bench.workbench.active().unwrap();
+    (bench, session, dir)
+}
+
+#[test]
+fn lan_picks_and_moves_a_real_part() {
+    let (mut bench, session, _dir) = open_lan();
     let replica = bench.workbench.replica_mut(session).unwrap();
     replica.set_viewport([800, 1000]);
     let fitted = replica.camera();
@@ -1146,4 +1152,41 @@ fn lan_picks_and_moves_a_real_part() {
             .scratch_transform(puppet.node_idx(&picked).unwrap())
             .is_none()
     );
+}
+
+/// At the rest pose lan's pitch variants are faded to a residue of
+/// opacity; a press on the skirt or the chest must select what is drawn
+/// there instead.
+#[test]
+fn lan_picks_the_drawn_part_over_a_faded_variant() {
+    let (mut bench, session, _dir) = open_lan();
+    let replica = bench.workbench.replica_mut(session).unwrap();
+    replica.set_viewport([822, 610]);
+    replica.set_scale_factor(1.0);
+    replica.scene().lock().view_mut().tick(0.0);
+    for at in [Vec2::new(411.0, 270.0), Vec2::new(411.0, 160.0)] {
+        bench
+            .workbench
+            .pointer_down(session, PointerEvent::primary(at))
+            .unwrap();
+        bench
+            .workbench
+            .pointer_up(session, PointerEvent::primary(at))
+            .unwrap();
+        let replica = bench.workbench.replica(session).unwrap();
+        let picked = replica.selection().cloned().unwrap();
+        let scene = replica.scene().lock();
+        let puppet = scene.view().puppet();
+        let node = puppet.get(puppet.node_idx(&picked).unwrap()).unwrap();
+        let catchlight_core::NodeKind::Part(part) = &node.kind else {
+            panic!("{picked} at {at} is not a part");
+        };
+        // Judged apart from the culling rule under test: the garment
+        // itself is drawn opaque.
+        assert!(
+            part.opacity > 0.5,
+            "{picked} at {at} barely draws: opacity {}",
+            part.opacity
+        );
+    }
 }
