@@ -299,6 +299,7 @@ impl Gallery {
                 .items_start()
                 .gap(px(16.0))
                 .child(Image::thumbnail(picture))
+                .child(Image::thumbnail(picture).size(px(80.0)))
                 .child(
                     div()
                         .w(px(240.0))

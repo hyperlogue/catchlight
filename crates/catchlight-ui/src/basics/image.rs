@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, ImageSource, IntoElement, ObjectFit, ParentElement as _, RenderImage, RenderOnce,
+    App, ImageSource, IntoElement, ObjectFit, ParentElement as _, Pixels, RenderImage, RenderOnce,
     Styled as _, StyledImage as _, Window, div, img, px,
 };
 
@@ -56,7 +56,8 @@ impl std::fmt::Debug for ImageData {
 #[derive(Debug)]
 pub struct Image {
     data: ImageData,
-    thumbnail: bool,
+    /// The framed well's side, for a thumbnail.
+    thumbnail: Option<Pixels>,
 }
 
 impl Image {
@@ -64,16 +65,23 @@ impl Image {
     pub fn new(data: &ImageData) -> Self {
         Self {
             data: data.clone(),
-            thumbnail: false,
+            thumbnail: None,
         }
     }
 
-    /// The web's 46 px artwork thumbnail, in a framed well.
+    /// The web's 46 px artwork thumbnail, in a framed well;
+    /// [`Image::size`] sets another size.
     pub fn thumbnail(data: &ImageData) -> Self {
         Self {
             data: data.clone(),
-            thumbnail: true,
+            thumbnail: Some(px(46.0)),
         }
+    }
+
+    /// Makes it a thumbnail `size` square, in the framed well.
+    pub const fn size(mut self, size: Pixels) -> Self {
+        self.thumbnail = Some(size);
+        self
     }
 }
 
@@ -88,11 +96,11 @@ impl RenderOnce for Image {
             .left_0()
             .size_full()
             .object_fit(ObjectFit::Contain);
-        if self.thumbnail {
+        if let Some(size) = self.thumbnail {
             div()
                 .relative()
                 .flex_none()
-                .size(px(46.0))
+                .size(size)
                 .rounded(px(7.0))
                 .border_1()
                 .border_color(t.border)
