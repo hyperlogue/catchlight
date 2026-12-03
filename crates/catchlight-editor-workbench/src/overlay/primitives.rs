@@ -95,6 +95,13 @@ pub struct OverlayStyle {
     pub text_dim: Color,
     pub surface: Color,
     pub danger: Color,
+    /// Behind the model: [`Background::Plain`], and under the dots.
+    pub canvas: Color,
+    /// The dot grid's dots, drawn over [`Self::canvas`].
+    pub dots: Color,
+    /// [`Background::Checker`]'s ground and its alternate squares.
+    pub checker: Color,
+    pub checker_alt: Color,
 }
 
 /// The native UI's dark theme.
@@ -107,6 +114,16 @@ impl Default for OverlayStyle {
             text_dim: Color::hex(0x8491a0),
             surface: Color::hex(0x1d232a),
             danger: Color::hex(0xf5a6a6),
+            canvas: Color::hex(0x171d22),
+            // The web's `#ffffff40` dots under its grid layer's 0.32 opacity.
+            dots: Color {
+                r: 0xff,
+                g: 0xff,
+                b: 0xff,
+                a: 20,
+            },
+            checker: Color::hex(0x14171b),
+            checker_alt: Color::hex(0x191d22),
         }
     }
 }
