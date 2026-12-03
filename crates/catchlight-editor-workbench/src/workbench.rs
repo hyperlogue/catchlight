@@ -111,7 +111,7 @@ pub struct Workbench {
     /// The host's sessions, in the order it lists them, without read-only
     /// version views.
     tabs: Vec<Tab>,
-    replicas: HashMap<SessionId, Replica>,
+    pub(crate) replicas: HashMap<SessionId, Replica>,
     active: Option<SessionId>,
     jobs: Jobs,
     prompts: Prompts,
@@ -130,6 +130,9 @@ pub struct Workbench {
     pub(crate) chosen: crate::modes::workspace::Chosen,
     /// The shown mode the dock last followed.
     pub(crate) followed: crate::Mode,
+    /// The canvas tool and the grid, the window's as the tabs are.
+    pub(crate) tool: crate::Tool,
+    pub(crate) grid: bool,
     next_request: u64,
 }
 
@@ -173,6 +176,8 @@ impl Workbench {
             palette: false,
             chosen: crate::modes::workspace::Chosen::default(),
             followed: crate::Mode::Arrange,
+            tool: crate::Tool::Select,
+            grid: true,
             notices: Notices::default(),
             warned: HashSet::new(),
             resumed: None,
@@ -236,6 +241,7 @@ impl Workbench {
         self.publish_due_presence();
         self.poll_review();
         self.follow_mode();
+        self.apply_view();
         self.changes.get() != before
     }
 
@@ -388,6 +394,7 @@ impl Workbench {
             replica.adopt(presence);
         }
         self.replicas.insert(session, replica);
+        self.apply_view();
         self.review_changed(session);
         if let Some(tab) = self.tabs.iter().find(|tab| tab.session == session)
             && !tab.warnings.is_empty()

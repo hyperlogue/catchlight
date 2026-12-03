@@ -56,7 +56,7 @@ pub struct Viewing {
     pub version: VersionInfo,
     /// The read-only session the host opened for it.
     pub session: SessionId,
-    replica: Box<Replica>,
+    pub(crate) replica: Box<Replica>,
 }
 
 impl Viewing {
@@ -315,6 +315,7 @@ impl Workbench {
         {
             self.close_viewer(was.session);
         }
+        self.apply_view();
     }
 
     fn close_viewer(&mut self, viewer: SessionId) {

@@ -22,7 +22,7 @@ use catchlight_editor_protocol::NodeId;
 
 use crate::modes::mesh::Sync;
 use crate::modes::record::{RecordChoices, RecordTool};
-use crate::{Mode, Replica};
+use crate::{Mode, Replica, Workbench};
 
 pub use navigate::Fitting;
 
@@ -126,8 +126,9 @@ impl Replica {
         self.tools.tool
     }
 
-    /// Switching tools cancels any gesture.
-    pub fn set_tool(&mut self, tool: Tool) {
+    /// Switching tools cancels any gesture. The window's choice
+    /// ([`Workbench::set_tool`]) reaches every replica this way.
+    pub(crate) fn set_tool(&mut self, tool: Tool) {
         if self.tools.tool == tool {
             return;
         }
@@ -288,5 +289,48 @@ impl Replica {
     /// A recording gesture holds scratch.
     pub(crate) const fn record_gesture(&self) -> bool {
         matches!(self.tools.gesture, Gesture::Record(_))
+    }
+}
+
+/// The tool and the grid are the window's, as the web keeps them in its
+/// `Workspace` component: switching model tabs keeps both. Each replica
+/// holds a copy, which its gestures and its backdrop read.
+impl Workbench {
+    #[must_use]
+    pub const fn tool(&self) -> Tool {
+        self.tool
+    }
+
+    /// Whether the dot grid is on; mesh mode covers it with its
+    /// checkerboard and returns to it.
+    #[must_use]
+    pub const fn grid_shown(&self) -> bool {
+        self.grid
+    }
+
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.apply_view();
+    }
+
+    pub fn toggle_grid(&mut self) {
+        self.grid = !self.grid;
+        self.apply_view();
+        self.changes.bump();
+    }
+
+    /// Gives every replica, and every version on show, the window's tool
+    /// and grid. Run after either changes, after a replica is made, and in
+    /// each pump.
+    pub(crate) fn apply_view(&mut self) {
+        let (tool, grid) = (self.tool, self.grid);
+        for replica in self.replicas.values_mut() {
+            replica.set_tool(tool);
+            replica.set_grid(grid);
+            if let Some(viewing) = replica.panels.versions.viewing.as_mut() {
+                viewing.replica.set_tool(tool);
+                viewing.replica.set_grid(grid);
+            }
+        }
     }
 }

@@ -23,7 +23,7 @@ use catchlight_editor_workbench::workspace::{
     DockPanel, DockTab, LeftTab, NO_MODEL_ARTWORK, NO_MODEL_DOCK, NO_MODEL_SIDE,
     NO_MODEL_STRUCTURE, NoModelLeft, SidePanel, SideTab, Workspace,
 };
-use catchlight_editor_workbench::{Mode, Workbench};
+use catchlight_editor_workbench::{Mode, Tool, Workbench};
 
 use common::{Bench, add_param, body, gated, root};
 
@@ -528,4 +528,41 @@ fn a_modes_panel_gives_way_to_the_chosen_tab_when_it_ends() {
     assert_eq!(workspace(wb, session).side, SidePanel::RecordInspector);
     wb.set_mode(session, Mode::Arrange).unwrap();
     assert_eq!(workspace(wb, session).side, SidePanel::Model);
+}
+
+#[test]
+fn the_tool_and_grid_are_the_windows_across_models() {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    let wb = &mut bench.workbench;
+    let first = wb.new_session().unwrap();
+    let second = wb.new_session().unwrap();
+    assert_eq!(wb.active(), Some(second));
+    wb.set_tool(Tool::Hand);
+    wb.toggle_grid();
+    let shown = |wb: &Workbench, session| {
+        let replica = wb.replica(session).unwrap();
+        (replica.tool(), replica.grid_shown())
+    };
+    assert_eq!(shown(wb, second), (Tool::Hand, false));
+
+    wb.switch_to(first).unwrap();
+    assert_eq!(
+        shown(wb, first),
+        (Tool::Hand, false),
+        "the switch keeps both"
+    );
+    let canvas = wb.canvas_chrome();
+    assert_eq!(canvas.tools.unwrap()[1].pressed, Some(true));
+    assert_eq!(canvas.grid.pressed, Some(false));
+
+    let third = wb.new_session().unwrap();
+    assert_eq!(
+        shown(wb, third),
+        (Tool::Hand, false),
+        "a new model takes them"
+    );
+    wb.set_tool(Tool::Select);
+    wb.toggle_grid();
+    assert_eq!(shown(wb, first), (Tool::Select, true));
 }

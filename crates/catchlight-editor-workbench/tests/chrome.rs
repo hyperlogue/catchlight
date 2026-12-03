@@ -189,7 +189,7 @@ fn an_open_model_shows_its_tab_save_state_selection_and_tools() {
     assert_eq!(canvas.grid.pressed, Some(true), "the dots show at first");
     assert_eq!(canvas.zoom.readout, "100%");
 
-    wb.replica_mut(session).unwrap().set_tool(Tool::Hand);
+    wb.set_tool(Tool::Hand);
     assert_eq!(wb.canvas_chrome().tools.unwrap()[1].pressed, Some(true));
     let edit = wb.menus().edit.concat();
     assert!(
@@ -283,7 +283,7 @@ fn mesh_mode_covers_the_canvas_tools_and_keeps_the_grid_stashed() {
     assert_eq!(hint.key_text, "+ drag to pan");
     assert!(!canvas.grid.enabled);
     assert_eq!(canvas.grid.pressed, Some(true));
-    wb.replica_mut(session).unwrap().toggle_grid();
+    wb.toggle_grid();
     assert_eq!(wb.canvas_chrome().grid.pressed, Some(false), "the stash");
 
     let replica = wb.replica_mut(session).unwrap();

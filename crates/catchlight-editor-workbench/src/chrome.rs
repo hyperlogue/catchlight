@@ -785,7 +785,7 @@ impl Workbench {
         let shown = active.and_then(|s| self.shown(s));
         let mesh = replica.is_some_and(|r| r.mode() == Mode::Mesh);
         let covered = replica.is_none() || mesh;
-        let tool = shown.map_or(Tool::Select, Replica::tool);
+        let tool = self.tool;
         let scene_label = shown.filter(|_| !covered).map(|r| {
             let name = r
                 .selection()
@@ -804,7 +804,7 @@ impl Workbench {
                 ]
             }),
             grid: Control::new(WindowAction::ToggleGrid, "Show grid", "grid")
-                .pressed(shown.is_none_or(Replica::grid_shown))
+                .pressed(self.grid)
                 .enabled(!mesh),
             focus: Control::new(WindowAction::FocusMode, "Focus mode", "panel")
                 .pressed(replica.is_some() && self.chosen.focus)
@@ -1003,9 +1003,9 @@ impl Workbench {
             WindowAction::Fit => shown(self, |r| {
                 r.fit_view();
             }),
-            WindowAction::ToggleGrid => shown(self, Replica::toggle_grid),
-            WindowAction::SelectTool => shown(self, |r| r.set_tool(Tool::Select)),
-            WindowAction::HandTool => shown(self, |r| r.set_tool(Tool::Hand)),
+            WindowAction::ToggleGrid => window(self, Self::toggle_grid),
+            WindowAction::SelectTool => window(self, |wb| wb.set_tool(Tool::Select)),
+            WindowAction::HandTool => window(self, |wb| wb.set_tool(Tool::Hand)),
             WindowAction::ShowReview => window(self, Self::show_review),
             WindowAction::FocusMode => window(self, Self::toggle_focus),
             WindowAction::ResetPose => live(self, Replica::reset_pose),

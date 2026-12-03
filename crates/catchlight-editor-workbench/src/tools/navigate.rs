@@ -120,18 +120,23 @@ impl Replica {
     }
 
     /// The grid shows the dots behind the model, or a plain backdrop. Mesh
-    /// mode keeps its checkerboard and toggles the backdrop it returns to.
-    pub fn toggle_grid(&mut self) {
-        let flip = |background| match background {
-            Background::Plain => Background::Dots,
-            Background::Dots | Background::Checker => Background::Plain,
+    /// mode keeps its checkerboard and sets the backdrop it returns to.
+    pub(crate) fn set_grid(&mut self, on: bool) {
+        let background = if on {
+            Background::Dots
+        } else {
+            Background::Plain
         };
         if let Some(mesh) = self.mesh_mut() {
-            mesh.stash.background = flip(mesh.stash.background);
-            self.changed();
+            if mesh.stash.background != background {
+                mesh.stash.background = background;
+                self.changed();
+            }
             return;
         }
-        self.with_scene(|scene| scene.set_background(flip(scene.background())));
+        if self.scene().lock().background() != background {
+            self.with_scene(|scene| scene.set_background(background));
+        }
     }
 
     /// A press that pans: the middle button, or the primary one with Space

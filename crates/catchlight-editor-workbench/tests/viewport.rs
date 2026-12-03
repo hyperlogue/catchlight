@@ -793,7 +793,7 @@ fn a_selection_change_cancels_a_drag_on_another_node() {
     moving(&mut rig);
     assert!(!rig.key(Key::Char('h'), Modifiers::NONE));
     assert_eq!(rig.replica().gesture(), GestureKind::Moving);
-    rig.replica_mut().set_tool(Tool::Hand);
+    rig.wb().set_tool(Tool::Hand);
     assert_cancelled(&mut rig, before);
 }
 

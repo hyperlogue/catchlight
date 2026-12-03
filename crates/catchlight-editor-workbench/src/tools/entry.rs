@@ -314,9 +314,9 @@ impl Workbench {
                     'r' => {
                         self.toggle_record(session).ok();
                     }
-                    'v' => replica.set_tool(Tool::Select),
-                    'h' => replica.set_tool(Tool::Hand),
-                    'g' => replica.toggle_grid(),
+                    'v' => self.set_tool(Tool::Select),
+                    'h' => self.set_tool(Tool::Hand),
+                    'g' => self.toggle_grid(),
                     'f' => {
                         replica.fit_view();
                     }
