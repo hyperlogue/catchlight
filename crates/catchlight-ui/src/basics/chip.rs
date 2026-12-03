@@ -20,11 +20,14 @@ into_element!(Chip);
 /// A framed pill naming a node, a parameter or another named thing, as
 /// the web's `data-catchlight-body-mark-node`. A click handler makes it a
 /// button; a remove handler adds a small close button at its end.
+/// [`Chip::outlined`] gives the web's name choices instead: a larger pill
+/// drawn as an outline.
 #[must_use]
 pub struct Chip {
     id: ElementId,
     label: SharedString,
     selected: bool,
+    outlined: bool,
     tooltip: Option<SharedString>,
     remove_label: Option<SharedString>,
     on_click: Option<ClickHandler>,
@@ -37,6 +40,7 @@ impl Chip {
             id: id.into(),
             label: label.into(),
             selected: false,
+            outlined: false,
             tooltip: None,
             remove_label: None,
             on_click: None,
@@ -47,6 +51,13 @@ impl Chip {
     /// Framed in the accent, as the selected node's chip.
     pub const fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// An outline on no fill, 24 px tall with 12 px text, as the web's
+    /// `data-catchlight-name-choices` offered when naming something.
+    pub const fn outlined(mut self, outlined: bool) -> Self {
+        self.outlined = outlined;
         self
     }
 
@@ -108,13 +119,9 @@ impl RenderOnce for Chip {
             .id(self.id.clone())
             .flex_none()
             .max_w(px(160.0))
-            .h(px(22.0))
-            .pl(px(8.0))
-            .pr(px(if self.on_remove.is_some() { 3.0 } else { 8.0 }))
             .gap(px(2.0))
-            .rounded(px(11.0))
+            .rounded_full()
             .border_1()
-            .text_size(t.font_size_small)
             .text_color(t.text)
             .child(
                 div()
@@ -124,10 +131,27 @@ impl RenderOnce for Chip {
                     .text_ellipsis()
                     .child(self.label.clone()),
             );
-        chip = if self.selected {
-            chip.bg(t.accent_soft).border_color(t.accent)
+        let (height, inset, size) = if self.outlined {
+            (px(24.0), px(9.0), px(12.0))
         } else {
-            chip.bg(t.surface).border_color(alpha(t.surface, 0.0))
+            (px(22.0), px(8.0), t.font_size_small)
+        };
+        chip = chip
+            .h(height)
+            .pl(inset)
+            .pr(if self.on_remove.is_some() {
+                px(3.0)
+            } else {
+                inset
+            })
+            .text_size(size);
+        chip = match (self.selected, self.outlined) {
+            (true, _) => chip.bg(t.accent_soft).border_color(t.accent),
+            (false, false) => chip.bg(t.surface).border_color(alpha(t.surface, 0.0)),
+            (false, true) => chip
+                .bg(alpha(t.surface, 0.0))
+                .border_color(t.border_strong)
+                .text_color(t.text_secondary),
         };
         if let Some(text) = self.tooltip {
             chip = chip.tooltip(tooltip(text));

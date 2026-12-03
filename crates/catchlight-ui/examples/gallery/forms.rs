@@ -6,7 +6,7 @@ use catchlight_ui::gpui::{
     px,
 };
 use catchlight_ui::{
-    Field, Label, NumberField, Select, TextArea, TextAreaState, TextField, TextFieldState,
+    Chip, Field, Label, NumberField, Select, TextArea, TextAreaState, TextField, TextFieldState,
     WarningList, column, row,
 };
 
@@ -20,6 +20,7 @@ pub struct Forms {
     key: TextFieldState,
     weld: Option<SharedString>,
     scale: f64,
+    name: SharedString,
 }
 
 const JSON: &str = "{\n  \"blink\": 0.4,\n  \"smile\": [0, 1]\n}";
@@ -36,6 +37,7 @@ impl Forms {
             key: TextFieldState::new("catchlight.example", window, cx),
             weld: None,
             scale: 1.0,
+            name: "Smile".into(),
             areas: [
                 area("", window, cx),
                 area(JSON, window, cx),
@@ -133,6 +135,17 @@ impl Gallery {
                 Vec::<String>::new(),
             ))
             .child(Label::hint("A list with no messages shows nothing above."));
+        let names = row().flex_wrap().w(px(300.0)).gap(px(6.0)).children(
+            ["Smile", "Frown", "Surprised", "Angry", "Blink"].map(|name| {
+                Chip::new(SharedString::from(format!("name-{name}")), name)
+                    .outlined(true)
+                    .selected(s.name == name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.forms.name = name.into();
+                        this.heard(format!("name {name}"), cx);
+                    }))
+            }),
+        );
         column()
             .gap(px(16.0))
             .child(
@@ -143,7 +156,8 @@ impl Gallery {
                     .child(section_panel("Disabled options", options))
                     .child(section_panel("Text areas", areas))
                     .child(section_panel("Field rows", rows))
-                    .child(section_panel("Folded warnings", lists)),
+                    .child(section_panel("Folded warnings", lists))
+                    .child(section_panel("Outlined chips", names)),
             )
             .into_any_element()
     }
