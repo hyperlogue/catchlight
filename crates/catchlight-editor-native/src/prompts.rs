@@ -2,7 +2,7 @@
 //! as toasts.
 
 use catchlight_editor_workbench::chrome::{Choice, Emphasis};
-use catchlight_editor_workbench::{Answer, Notice, NoticeLevel, PromptId};
+use catchlight_editor_workbench::{Answer, Guarded, Notice, NoticeLevel, PromptId};
 use catchlight_ui::gpui::{
     AnyElement, Context, ElementId, IntoElement as _, ParentElement as _, Styled as _,
 };
@@ -68,9 +68,13 @@ impl Shell {
         self.act(cx, |workbench| {
             // An answer to a prompt that went meanwhile does nothing.
             workbench.answer(prompt, answer).ok();
-            // Only import and export come back here for the UI to run, and
-            // this window offers neither yet.
-            drop(workbench.take_resumed());
+            // Only import and export come back here for the UI to run; this
+            // window offers no import yet.
+            if let Some(Guarded::Export) = workbench.take_resumed()
+                && let Some(session) = workbench.active()
+            {
+                workbench.export_preview(session).ok();
+            }
         });
     }
 

@@ -9,10 +9,12 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use catchlight_editor_frame::{FrameRenderer, Target};
+use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::SceneHandle;
 use catchlight_ui::viewport::{ViewportSurface, ViewportTarget};
 use catchlight_wgpu::GpuContext;
 
+use crate::export::{self, Wanted};
 use crate::schedule::{Asked, Next, Pacing};
 use crate::timings::Timings;
 
@@ -21,7 +23,7 @@ use crate::timings::Timings;
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// What the render thread tells the UI thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Report {
     /// The first frame was presented.
     Presenting {
@@ -33,6 +35,13 @@ pub enum Report {
     Unavailable(String),
     /// A frame was drawn while the puppet moves, so live values changed.
     Drawn,
+    /// The frame [`RenderThread::export`] asked for, as straight-alpha RGBA
+    /// rows, or why there is none.
+    Exported {
+        session: SessionId,
+        size: [u32; 2],
+        rgba: Result<Vec<u8>, String>,
+    },
 }
 
 /// What the UI thread asks the render thread to draw.
@@ -43,6 +52,7 @@ struct Shown {
     generation: u64,
     /// Counts pokes, so one that comes before the thread sleeps wakes it.
     pokes: u64,
+    export: Option<Wanted>,
     stop: bool,
 }
 
@@ -105,6 +115,12 @@ impl RenderThread {
             shown.scene = scene;
             shown.generation += 1;
         });
+    }
+
+    /// Draws `wanted` once, without the overlay, and reports it as
+    /// [`Report::Exported`].
+    pub fn export(&self, wanted: Wanted) {
+        self.shared.update(|shown| shown.export = Some(wanted));
     }
 
     /// Wakes the thread to look whether the scene asked for a frame.
@@ -192,13 +208,32 @@ fn run(
     let mut drawn_generation = None;
     let mut timings = Timings::new();
     loop {
-        let (scene, generation, pokes) = {
-            let shown = shared.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        let (scene, generation, pokes, wanted) = {
+            let mut shown = shared.shown.lock().unwrap_or_else(PoisonError::into_inner);
             if shown.stop {
                 return Ok(());
             }
-            (shown.scene.clone(), shown.generation, shown.pokes)
+            (
+                shown.scene.clone(),
+                shown.generation,
+                shown.pokes,
+                shown.export.take(),
+            )
         };
+        if let Some(wanted) = wanted {
+            let rgba = export::render(&context, &mut renderer, &wanted, format, started.elapsed());
+            // Blocks rather than drop the frame on a full channel.
+            reports
+                .send_blocking(Report::Exported {
+                    session: wanted.session,
+                    size: wanted.size,
+                    rgba,
+                })
+                .ok();
+            // The viewport's next frame prepares its own scene again.
+            drawn_generation = None;
+            continue;
+        }
         if surface.is_closed() {
             return Ok(());
         }

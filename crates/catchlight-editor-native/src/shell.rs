@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use catchlight_editor_protocol::SessionId;
-use catchlight_editor_workbench::{Button, PointerEvent, Replica, Workbench};
+use catchlight_editor_workbench::{Button, NoticeLevel, PointerEvent, Replica, Workbench};
 use catchlight_ui::TOKENS;
 use catchlight_ui::gpui::{
     App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, MouseDownEvent,
@@ -18,6 +18,7 @@ use catchlight_ui::gpui::{
 use catchlight_ui::viewport::Viewport;
 
 use crate::bench::Bench;
+use crate::export::Wanted;
 use crate::input;
 use crate::panels::Panels;
 use crate::render::{RenderThread, Report};
@@ -89,6 +90,8 @@ pub struct Shell {
     /// What the shown tab's replica was last told of the viewport.
     applied: Option<(SessionId, [u32; 2], f32)>,
     pointer: Pointer,
+    /// Sessions whose export frame the render thread is drawing.
+    exporting: Vec<SessionId>,
     pub(crate) focus: FocusHandle,
     pub(crate) layout: Layout,
     pub(crate) panels: Panels,
@@ -169,6 +172,7 @@ impl Shell {
             placed: Rc::default(),
             applied: None,
             pointer: Pointer::default(),
+            exporting: Vec::new(),
             focus,
             layout: Layout::default(),
             panels: Panels::default(),
@@ -236,6 +240,7 @@ impl Shell {
             }
         }
         self.panels.retain(|session| open.contains(&session));
+        self.ask_export(&open, cx);
         self.sync_viewport(cx);
         if let Some(render) = &self.render {
             render.poke();
@@ -281,6 +286,43 @@ impl Shell {
                 cx.notify();
             }
             Report::Drawn => self.bench.update(cx, Bench::frame_drawn),
+            Report::Exported {
+                session,
+                size,
+                rgba,
+            } => {
+                self.exporting.retain(|&s| s != session);
+                self.act(cx, |workbench| match rgba {
+                    Ok(rgba) => drop(workbench.deliver_export_frame(session, size, rgba)),
+                    Err(why) => export_failed(workbench, session, &why),
+                });
+            }
+        }
+    }
+
+    /// Hands the render thread each frame the workbench wants exported.
+    fn ask_export(&mut self, open: &[SessionId], cx: &mut Context<Self>) {
+        let wanted: Vec<_> = {
+            let workbench = self.bench.read(cx).workbench();
+            open.iter()
+                .filter(|session| !self.exporting.contains(session))
+                .filter_map(|&session| workbench.export_frame(session))
+                .collect()
+        };
+        for request in wanted {
+            let session = request.session;
+            if let Some(render) = &self.render {
+                self.exporting.push(session);
+                render.export(Wanted {
+                    session,
+                    scene: request.scene,
+                    size: request.size,
+                });
+            } else {
+                self.act(cx, |workbench| {
+                    export_failed(workbench, session, "the viewport is unavailable");
+                });
+            }
         }
     }
 
@@ -290,6 +332,15 @@ impl Shell {
             workbench.viewport_cancel(session).ok();
         });
     }
+}
+
+fn export_failed(workbench: &mut Workbench, session: SessionId, why: &str) {
+    workbench.cancel_export(session);
+    workbench.notify(
+        NoticeLevel::Error,
+        Some(session),
+        format!("The preview could not be exported: {why}"),
+    );
 }
 
 /// Prints why there is no viewport, for whoever started the Editor from a
@@ -472,7 +523,7 @@ impl Shell {
     pub(crate) fn could_not_ask(&self, error: &dyn std::fmt::Display, cx: &mut Context<Self>) {
         let text = format!("The file dialog could not open: {error}");
         self.act(cx, |workbench| {
-            workbench.notify(catchlight_editor_workbench::NoticeLevel::Error, None, text);
+            workbench.notify(NoticeLevel::Error, None, text);
         });
     }
 

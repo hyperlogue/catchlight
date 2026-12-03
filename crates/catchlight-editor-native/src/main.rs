@@ -11,6 +11,7 @@
 mod bench;
 mod chrome;
 mod controls;
+mod export;
 mod input;
 mod menus;
 mod panels;
