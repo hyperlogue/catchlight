@@ -13,6 +13,8 @@ description = "Catchlight's native user interface: gpui, and wgpu viewports insi
 [dependencies]
 # Pinned exactly: each release is built against one weekly snapshot of gpui.
 gpui-kit = { version = "=0.11.0", features = ["gpui-fast"] }
+async-channel = "2"
+ctrlc = { workspace = true, features = ["termination"] }
 wgpu.workspace = true
 thiserror.workspace = true
 image.workspace = true

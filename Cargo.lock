@@ -2254,6 +2254,8 @@ dependencies = [
 name = "catchlight-ui"
 version = "0.5.0"
 dependencies = [
+ "async-channel",
+ "ctrlc",
  "gpui-kit",
  "image",
  "log",

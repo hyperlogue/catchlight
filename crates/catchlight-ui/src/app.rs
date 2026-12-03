@@ -6,15 +6,34 @@ use gpui_kit::{
 
 use crate::menus::Quit;
 
+mod stop;
+
 /// Runs the app: starts gpui with Catchlight's theme, calls `launch`, and
 /// quits once the last window closes or [`Quit`] runs, which Cmd+Q on macOS
-/// and Ctrl+Q elsewhere do. Returns when the app quits.
+/// and Ctrl+Q elsewhere do, or at a SIGINT, SIGTERM or SIGHUP (on Windows,
+/// Ctrl+C or the console closing). Returns when the app quits.
 pub fn run(launch: impl FnOnce(&mut App) + 'static) {
+    run_with_signal_hook(|| {}, launch);
+}
+
+/// As [`run`], with `on_signal` run on the signal's own thread before the
+/// app hears of the first signal: for what must be undone even when the
+/// quit does not finish, such as a file other processes read. A second
+/// signal, or a quit that takes longer than 5 s, exits at once with code 1.
+pub fn run_with_signal_hook(
+    on_signal: impl FnOnce() + Send + 'static,
+    launch: impl FnOnce(&mut App) + 'static,
+) {
+    // Before gpui starts, so that a signal while it does is not lost.
+    let asked = stop::on_signal(on_signal);
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             crate::theme::install(cx);
+            if let Some(asked) = asked {
+                asked.quit_when_asked(cx);
+            }
             cx.on_action(|_: &Quit, cx| cx.quit());
             let quit = if cfg!(target_os = "macos") {
                 "cmd-q"
