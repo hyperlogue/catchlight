@@ -1,5 +1,8 @@
 /* Catchlight's default theme. Hosts override tokens or compose the unstyled
  * React parts; every rule stays inside this layer and the .catchlight root. */
+/* The native apps' palette in crates/catchlight-ui/src/theme.rs must match
+ * the colours, radii, gutter, font sizes and control and row heights here.
+ * Nothing generates either file; change both together. */
 @layer catchlight {
   .catchlight {
     /* The blues are the gradient stops in assets/logo.svg. */
