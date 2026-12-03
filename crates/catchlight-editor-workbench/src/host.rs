@@ -66,6 +66,11 @@ pub fn grant_file(grants: &dyn Grants, path: &Path) -> io::Result<String> {
         )
     })?;
     grants.grant(dir)?;
+    storage_key(&path)
+}
+
+/// The host's key for an absolute path.
+pub fn storage_key(path: &Path) -> io::Result<String> {
     let key = path.to_str().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,

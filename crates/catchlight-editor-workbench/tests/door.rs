@@ -1,17 +1,22 @@
 #![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
 
 //! The agents' door: a client over HTTP drives the same host the workbench
-//! shows, and what it does shows there.
+//! shows, and what it does shows there; a later launch hands over to the
+//! editor already running. None keeps reviews or versions.
 
 mod common;
 
 use std::path::Path;
+use std::sync::Arc;
 
-use catchlight_editor_protocol::{Command, Connection, ErrorCode, Reply, Request, ReviewIdentity};
-use catchlight_editor_server::connection::read_connection;
+use catchlight_editor_protocol::{
+    Command, Connection, ErrorCode, Reply, Request, ResponseBody, ReviewIdentity,
+};
+use catchlight_editor_server::connection::{ConnectionFile, read_connection};
 use catchlight_editor_server::launch::post;
+use catchlight_editor_server::{Editor, FileStorage, HttpOptions, NoKeptStore, bind_http};
 use catchlight_editor_workbench::panels::review::AgentPhase;
-use catchlight_editor_workbench::{Door, DoorOptions};
+use catchlight_editor_workbench::{Door, DoorOptions, hand_over_to};
 
 use common::{Bench, add_group, body, model_file, root, unrooted};
 
@@ -22,7 +27,12 @@ fn door(bench: &Bench, dir: &Path) -> (Door, Connection) {
         connection: dir.join("connection.json"),
         port: Some(0),
     };
-    let door = Door::open(bench.host.clone(), &options).unwrap();
+    let door = Door::open(
+        bench.host.clone(),
+        &options,
+        Some(bench.workbench.on_launch()),
+    )
+    .unwrap();
     let record = read_connection(door.connection()).unwrap();
     (door, record)
 }
@@ -146,4 +156,119 @@ fn an_agent_joining_through_the_door_shows_in_review() {
     let status = bench.workbench.review_status(session);
     assert_eq!(status.phase, AgentPhase::Listening);
     assert_eq!(status.label, "Fixer");
+}
+
+#[test]
+fn a_second_native_launch_shows_its_model_and_raises_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("lan.clm");
+    let second = dir.path().join("mei.clm");
+    model_file(&first);
+    model_file(&second);
+    let (host, grants) = unrooted();
+    let mut bench = Bench::over(host, grants);
+    bench.workbench.open_file(&first).unwrap();
+    bench.settle();
+    let (_door, record) = door(&bench, dir.path());
+
+    let said = hand_over_to(&record, Some(&second)).unwrap();
+    assert_eq!(
+        said,
+        format!("opened {} in the running Editor's window", second.display())
+    );
+    bench.workbench.pump();
+    let shown = bench.workbench.active().unwrap();
+    let titles: Vec<&str> = bench
+        .workbench
+        .tabs()
+        .iter()
+        .map(|t| t.title.as_str())
+        .collect();
+    assert_eq!(titles, ["lan", "mei"]);
+    assert_eq!(bench.workbench.tabs()[1].session, shown);
+    assert!(bench.workbench.take_raise());
+    assert!(!bench.workbench.take_raise(), "a raise is asked for once");
+
+    let said = hand_over_to(&record, None).unwrap();
+    assert_eq!(said, "raised the running Editor's window");
+    bench.workbench.pump();
+    assert_eq!(bench.workbench.active(), Some(shown));
+    assert!(bench.workbench.take_raise());
+}
+
+#[test]
+fn a_second_native_launch_outside_the_granted_folders_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let outside = elsewhere.path().join("mei.clm");
+    model_file(&outside);
+    let (host, grants) = unrooted();
+    let mut bench = Bench::over(host, grants);
+    let (_door, record) = door(&bench, dir.path());
+
+    let why = hand_over_to(&record, Some(&outside)).unwrap_err();
+    assert!(
+        why.starts_with(&format!("could not open {}", outside.display())),
+        "{why}"
+    );
+    assert!(
+        why.contains("drop it on the Editor's window or choose File > Open"),
+        "{why}"
+    );
+    bench.workbench.pump();
+    assert!(bench.workbench.tabs().is_empty());
+    assert!(
+        !bench.workbench.take_raise(),
+        "a refused launch raises nothing"
+    );
+}
+
+/// `catchlight-editor serve` as the running editor: a root, and a page.
+#[test]
+fn a_native_launch_beside_serve_opens_its_model_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("lan.clm");
+    let outside = elsewhere.path().join("mei.clm");
+    model_file(&inside);
+    model_file(&outside);
+    let storage = FileStorage::new(dir.path()).unwrap();
+    let root = storage.root().to_path_buf();
+    let host =
+        Arc::new(Editor::with_storage(Arc::new(storage)).with_kept_store(Arc::new(NoKeptStore)));
+    let server = bind_http(
+        host.clone(),
+        "127.0.0.1:0".parse().unwrap(),
+        HttpOptions {
+            ui: Some(&[("index.html", b"<!doctype html>")]),
+            serve_token: false,
+            ..HttpOptions::default()
+        },
+    )
+    .unwrap();
+    let path = dir.path().join("connection.json");
+    let _file = ConnectionFile::write(&path, &server, Some(&root)).unwrap();
+    let record = read_connection(&path).unwrap();
+    std::thread::spawn(move || server.serve());
+
+    let said = hand_over_to(&record, Some(&inside)).unwrap();
+    assert_eq!(
+        said,
+        format!(
+            "opened {} in the editor already running at {}",
+            inside.display(),
+            record.url
+        )
+    );
+    let listed = body(host.handle(Request {
+        id: 1,
+        command: Command::SessionList,
+    }));
+    let ResponseBody::Sessions { sessions, .. } = listed else {
+        panic!("not a session list: {listed:?}");
+    };
+    assert_eq!(sessions.len(), 1);
+
+    let why = hand_over_to(&record, Some(&outside)).unwrap_err();
+    assert!(why.contains("outside the editor's root"), "{why}");
 }

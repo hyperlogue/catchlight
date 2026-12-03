@@ -32,10 +32,18 @@ impl std::fmt::Debug for Bench {
     }
 }
 
-impl Bench {
+/// A workbench made before the window, so the agents' door can open on it
+/// first, and what wakes it.
+#[derive(Debug)]
+pub struct Unshown {
+    pub workbench: Workbench,
+    woken: async_channel::Receiver<()>,
+}
+
+impl Unshown {
     /// A workbench over `host`, which reaches the files the person hands
     /// over through `grants`.
-    pub fn over(host: Arc<Editor>, grants: Arc<dyn Grants>, cx: &mut App) -> Entity<Self> {
+    pub fn new(host: Arc<Editor>, grants: Arc<dyn Grants>) -> Self {
         // One wake waiting is enough: a pump drains everything that came.
         let (wake, woken) = async_channel::bounded::<()>(1);
         let workbench = Workbench::new(
@@ -46,6 +54,13 @@ impl Bench {
                 wake.try_send(()).ok();
             }),
         );
+        Self { workbench, woken }
+    }
+}
+
+impl Bench {
+    pub fn over(unshown: Unshown, cx: &mut App) -> Entity<Self> {
+        let Unshown { workbench, woken } = unshown;
         cx.new(|cx| {
             let waking = cx.spawn(async move |this, cx| {
                 while woken.recv().await.is_ok() {
@@ -96,6 +111,16 @@ impl Bench {
         {
             let _timed = crate::frames::timed("pump");
             self.workbench.pump();
+        }
+        if self.workbench.take_raise() {
+            cx.defer(|cx| {
+                cx.activate(true);
+                for window in cx.windows() {
+                    window
+                        .update(cx, |_, window, _| window.activate_window())
+                        .ok();
+                }
+            });
         }
         let changes = self.workbench.changes();
         if changes != self.seen {

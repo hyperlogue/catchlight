@@ -30,16 +30,14 @@ mod view;
 mod wake;
 mod watch;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 
-use catchlight_editor_server::connection::default_connection_path;
-use catchlight_editor_server::launch::LaunchLock;
-use catchlight_editor_server::{Editor, GrantedStorage};
-use catchlight_editor_workbench::{Door, DoorOptions, native_host};
+use catchlight_editor_server::connection::{Connection, default_connection_path};
+use catchlight_editor_server::launch::{Found, find};
+use catchlight_editor_workbench::{Door, DoorOptions, hand_over_to, native_host};
 
-use crate::bench::Bench;
+use crate::bench::{Bench, Unshown};
 use crate::shell::Shell;
 
 const NAME: &str = "catchlight-editor-native";
@@ -52,15 +50,17 @@ pub struct Options {
 }
 
 /// Runs the Editor until it quits: zero, or non-zero with the reason on
-/// stderr when it could not start.
+/// stderr when it could not start. With an editor already running, opens
+/// the model there instead and exits.
 #[must_use]
 pub fn run(options: Options) -> ExitCode {
     log();
-    match Started::new() {
-        Ok(started) => {
+    match Started::new(&options.files) {
+        Ok(Some(started)) => {
             started.show(options.files);
             ExitCode::SUCCESS
         }
+        Ok(None) => ExitCode::SUCCESS,
         Err(reason) => {
             eprintln!("{NAME}: {reason}");
             ExitCode::FAILURE
@@ -90,22 +90,53 @@ fn log() {
 /// A host with the agents' door open on it, recorded where clients look.
 struct Started {
     door: Door,
-    host: Arc<Editor>,
-    grants: Arc<GrantedStorage>,
+    unshown: Unshown,
+}
+
+/// The model a launch hands to the editor already running: layers go to
+/// the import, which only the window takes.
+fn handed_model<'a>(
+    files: &'a [PathBuf],
+    running: &Connection,
+) -> Result<Option<&'a Path>, String> {
+    match files {
+        [] => Ok(None),
+        [model]
+            if model
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("clm")) =>
+        {
+            Ok(Some(model))
+        }
+        _ => Err(format!(
+            "an editor is already running at {}; drop these files on its window",
+            running.url
+        )),
+    }
 }
 
 impl Started {
-    fn new() -> Result<Self, String> {
+    /// `None` when an editor was already running and took the launch over.
+    fn new(files: &[PathBuf]) -> Result<Option<Self>, String> {
         let connection = default_connection_path()
             .ok_or("no per-user directory for the connection file; set HOME")?;
-        let lock = LaunchLock::take(&connection).map_err(|e| e.to_string())?;
+        let lock = match find(&connection).map_err(|e| e.to_string())? {
+            Found::Nothing(lock) => lock,
+            Found::Running(running) => {
+                let model = handed_model(files, &running)?;
+                eprintln!("{NAME}: {}", hand_over_to(&running, model)?);
+                return Ok(None);
+            }
+        };
         let (host, grants) = native_host(None).map_err(|e| e.to_string())?;
+        let unshown = Unshown::new(host.clone(), grants);
         let door = Door::open(
-            host.clone(),
+            host,
             &DoorOptions {
                 connection,
                 port: None,
             },
+            Some(unshown.workbench.on_launch()),
         )
         .map_err(|e| format!("listening on 127.0.0.1: {e}"))?;
         drop(lock);
@@ -116,11 +147,11 @@ impl Started {
             "{NAME}: connection recorded in {}",
             door.connection().display()
         );
-        Ok(Self { door, host, grants })
+        Ok(Some(Self { door, unshown }))
     }
 
     fn show(self, files: Vec<PathBuf>) {
-        let Self { door, host, grants } = self;
+        let Self { door, unshown } = self;
         catchlight_ui::run(move |cx| {
             menus::bind_keys(cx);
             // The process can exit as soon as quit handlers return, skipping
@@ -131,7 +162,7 @@ impl Started {
                 async {}
             })
             .detach();
-            let bench = Bench::over(host, grants, cx);
+            let bench = Bench::over(unshown, cx);
             let opened = catchlight_ui::open_window("Catchlight Editor", cx, |window, cx| {
                 Shell::new(bench, files, window, cx)
             });

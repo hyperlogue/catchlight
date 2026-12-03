@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use catchlight_editor_protocol::Event;
+use catchlight_editor_protocol::{Event, SessionId};
 
 use crate::jobs::JobId;
 use crate::workbench::Workbench;
@@ -19,6 +19,8 @@ pub type Completion = Box<dyn FnOnce(&mut Workbench) + Send>;
 pub enum Message {
     Host(Event),
     Job(JobId, Completion),
+    /// Another launch of the Editor handed over to this one.
+    Launched(Option<SessionId>),
 }
 
 /// Pushed to by any thread, drained only by the UI thread. The lock is held

@@ -9,7 +9,7 @@ use std::time::Instant;
 use catchlight_editor_protocol::{
     Command, ErrorCode, Event, NodeId, Reply, Request, ResponseBody, SessionId, SessionInfo,
 };
-use catchlight_editor_server::{Editor, EditorError, Subscription};
+use catchlight_editor_server::{Editor, EditorError, OnLaunch, Subscription};
 
 use crate::changes::Changes;
 use crate::clock::Clock;
@@ -134,6 +134,8 @@ pub struct Workbench {
     pub(crate) tool: crate::Tool,
     pub(crate) grid: bool,
     next_request: u64,
+    /// A later launch asked for the window to come to the front.
+    raise: bool,
 }
 
 impl std::fmt::Debug for Workbench {
@@ -184,6 +186,7 @@ impl Workbench {
             reviewer: None,
             importer: crate::panels::import::Importer::default(),
             next_request: 1,
+            raise: false,
         };
         workbench.refresh_tabs();
         workbench
@@ -193,6 +196,32 @@ impl Workbench {
     #[must_use]
     pub const fn host(&self) -> &Arc<Editor> {
         &self.host
+    }
+
+    /// What the agents' door calls when a later launch hands over to this
+    /// Editor, from the thread serving it.
+    #[must_use]
+    pub fn on_launch(&self) -> OnLaunch {
+        let inbox = self.inbox.clone();
+        OnLaunch(Arc::new(move |session| {
+            inbox.push(Message::Launched(session));
+        }))
+    }
+
+    /// Whether a later launch asked for the window to come to the front
+    /// since this was last asked.
+    pub const fn take_raise(&mut self) -> bool {
+        std::mem::replace(&mut self.raise, false)
+    }
+
+    fn launched(&mut self, session: Option<SessionId>) {
+        if let Some(session) = session
+            && let Err(refusal) = self.switch_to(session)
+        {
+            tracing::debug!(session = session.0, %refusal, "could not show the launched tab");
+        }
+        self.raise = true;
+        self.changes.bump();
     }
 
     /// Moves whenever something a view shows may have changed.
@@ -229,6 +258,11 @@ impl Workbench {
                     self.jobs.finish(id);
                     self.changes.bump();
                     completion(self);
+                }
+                Message::Launched(session) => {
+                    // The launch opened its session before handing over.
+                    self.apply(&mut heard);
+                    self.launched(session);
                 }
             }
         }

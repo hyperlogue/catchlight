@@ -8,8 +8,10 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use catchlight_editor_server::launch::{DEFAULT_PORT, Served};
-use catchlight_editor_server::{Editor, HttpOptions, bind_http};
+use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody};
+use catchlight_editor_server::connection::Connection;
+use catchlight_editor_server::launch::{DEFAULT_PORT, Served, hand_over, post};
+use catchlight_editor_server::{Editor, HttpOptions, OnLaunch, bind_http};
 
 /// Where the door listens and what records it.
 #[derive(Debug, Clone)]
@@ -30,15 +32,21 @@ pub struct Door {
 }
 
 impl Door {
-    /// Listens on loopback and records the door. The host has no root, so
+    /// Listens on loopback and records the door. `on_launch` hears later
+    /// launches handing over to this Editor. The host has no root, so
     /// the record names none. A launch holds the
     /// [`LaunchLock`](catchlight_editor_server::launch::LaunchLock) across
     /// this so that no other editor starts meanwhile.
-    pub fn open(host: Arc<Editor>, options: &DoorOptions) -> io::Result<Self> {
+    pub fn open(
+        host: Arc<Editor>,
+        options: &DoorOptions,
+        on_launch: Option<OnLaunch>,
+    ) -> io::Result<Self> {
         // `GET /token`, which any local process can read, stays off: clients
         // read the token from the connection file.
         let http = || HttpOptions {
             serve_token: false,
+            on_launch: on_launch.clone(),
             ..HttpOptions::default()
         };
         let loopback = |port| SocketAddr::from(([127, 0, 0, 1], port));
@@ -79,4 +87,52 @@ impl Door {
     pub fn remove_on_termination(&self) -> io::Result<()> {
         self.served.remove_on_termination()
     }
+}
+
+/// A launch that found an editor already running hands over to it: opens
+/// its model there, if it names one, and brings that editor forward.
+/// Returns what to tell the person, or why it could not.
+pub fn hand_over_to(running: &Connection, model: Option<&Path>) -> Result<String, String> {
+    let mut session = None;
+    if let Some(model) = model {
+        let shown = model.display();
+        let path = std::path::absolute(model)
+            .and_then(|path| crate::host::storage_key(&path))
+            .map_err(|e| format!("could not open {shown}: {e}"))?;
+        let request = serde_json::to_string(&Request {
+            id: 0,
+            command: Command::SessionOpen { path },
+        })
+        .map_err(|e| e.to_string())?;
+        let reply = post(running, "/request", &request)
+            .and_then(|reply| serde_json::from_slice::<Reply>(&reply).ok())
+            .ok_or_else(|| format!("the editor at {} did not answer", running.url))?;
+        match reply {
+            Reply::Ok {
+                body:
+                    ResponseBody::Session {
+                        session: opened, ..
+                    },
+                ..
+            } => session = Some(opened),
+            Reply::Err { message, .. } => return Err(format!("could not open {shown}: {message}")),
+            Reply::Ok { .. } | Reply::Event(_) => {}
+        }
+    }
+    let handed = hand_over(running, session)
+        .ok_or_else(|| format!("the editor at {} did not answer", running.url))?;
+    // Only a native Editor, which has no page and no root, shows a window.
+    let window = !handed.page && running.root.is_none();
+    Ok(match (model, !window) {
+        (Some(model), false) => {
+            format!("opened {} in the running Editor's window", model.display())
+        }
+        (None, false) => "raised the running Editor's window".to_owned(),
+        (Some(model), true) => format!(
+            "opened {} in the editor already running at {}",
+            model.display(),
+            running.url
+        ),
+        (None, true) => format!("an editor is already running at {}", running.url),
+    })
 }
