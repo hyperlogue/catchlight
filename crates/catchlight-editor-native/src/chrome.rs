@@ -73,8 +73,14 @@ impl Shell {
                 let now = Placed::of(bounds, window.scale_factor());
                 if placed.get() != Some(now) {
                     placed.set(Some(now));
+                    // Chrome that depends on the viewport's width was laid
+                    // out against the old one.
                     cx.defer(move |cx| {
-                        this.update(cx, Self::sync_viewport).ok();
+                        this.update(cx, |this, cx| {
+                            this.sync_viewport(cx);
+                            cx.notify();
+                        })
+                        .ok();
                     });
                 }
                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
@@ -232,22 +238,20 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        if let Some(hint) = &canvas.hint {
-            let placed = if hint.over_mesh {
-                island("hint")
-                    .top(px(INSET))
-                    .left(px(INSET))
-                    .h(px(24.0))
-                    .text_size(px(10.0))
-            } else {
+        // theme.css hides the hint in a viewport narrower than this.
+        let narrow = self
+            .placed
+            .get()
+            .is_some_and(|placed| (placed.size[0] as f32) < 730.0 * placed.scale);
+        if let Some(hint) = canvas.hint.as_ref().filter(|_| !narrow) {
+            // Mesh mode has no canvas tools to the hint's left.
+            let left = if hint.over_mesh { INSET } else { 92.0 };
+            chrome.push(
                 island("hint")
                     .bottom(px(INSET))
-                    .left(px(92.0))
+                    .left(px(left))
                     .h(px(30.0))
                     .text_size(px(11.0))
-            };
-            chrome.push(
-                placed
                     .px(px(8.0))
                     .gap(px(6.0))
                     .text_color(TOKENS.text_dim)
