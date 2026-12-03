@@ -479,7 +479,7 @@ impl Versions {
         Ok(Some(unwritten))
     }
 
-    /// Takes in `adding` and what [`write`] stored. A failed write commits
+    /// Takes in `adding` and what [`write()`] stored. A failed write commits
     /// nothing: its chunks are named by their content and its records are
     /// checked against what is there, so the next write repeats it safely.
     pub(crate) fn commit(&mut self, adding: Option<NewVersion>, written: Option<Unwritten>) {
