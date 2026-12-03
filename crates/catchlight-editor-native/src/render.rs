@@ -31,6 +31,9 @@ pub enum Report {
         present_mode: wgpu::PresentMode,
         adapter: String,
     },
+    /// No hardware adapter can present to the viewport, for this reason, so
+    /// a CPU one draws.
+    OnCpu(String),
     /// The viewport cannot be drawn to, for this reason; the thread ended.
     Unavailable(String),
     /// A frame was drawn while the puppet moves, so live values changed.
@@ -145,6 +148,8 @@ impl Drop for RenderThread {
 struct Gpu {
     context: GpuContext,
     surface: ViewportSurface,
+    /// Why drawing fell to a CPU adapter, when it did.
+    on_cpu: Option<String>,
 }
 
 fn open(target: &ViewportTarget) -> Result<Gpu, String> {
@@ -153,31 +158,48 @@ fn open(target: &ViewportTarget) -> Result<Gpu, String> {
     let surface = target
         .create_surface(&instance)
         .map_err(|error| error.to_string())?;
-    // A viewport may take only one backend, or only some drivers: prefer an
-    // adapter that presents to it, unless it would put drawing on the CPU.
+    // A viewport may take only one backend, or only some drivers: then any
+    // adapter that presents to it draws, the CPU's last.
+    let mut on_cpu = None;
     let adapter = if adapter.is_surface_supported(surface.surface()) {
         adapter
     } else {
-        let presenting =
+        let presenting = |force_fallback_adapter| {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(surface.surface()),
-                force_fallback_adapter: false,
+                force_fallback_adapter,
                 apply_limit_buckets: false,
             }))
-            .map_err(|error| error.to_string())?;
-        let cpu = |adapter: &wgpu::Adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        };
+        let presenting = presenting(false)
+            .or_else(|_| presenting(true))
+            .map_err(|_| {
+                format!(
+                    "no adapter can present to this window; {} cannot",
+                    name(&adapter)
+                )
+            })?;
         if cpu(&presenting) && !cpu(&adapter) {
-            return Err(format!(
-                "{} cannot present to this window",
-                adapter.get_info().name
-            ));
+            on_cpu = Some(format!("{} cannot present to this window", name(&adapter)));
         }
         presenting
     };
     let context = pollster::block_on(GpuContext::from_adapter(instance, adapter))
         .map_err(|error| error.to_string())?;
-    Ok(Gpu { context, surface })
+    Ok(Gpu {
+        context,
+        surface,
+        on_cpu,
+    })
+}
+
+fn cpu(adapter: &wgpu::Adapter) -> bool {
+    adapter.get_info().device_type == wgpu::DeviceType::Cpu
+}
+
+fn name(adapter: &wgpu::Adapter) -> String {
+    adapter.get_info().name
 }
 
 fn run(
@@ -189,7 +211,11 @@ fn run(
     let Gpu {
         context,
         mut surface,
+        on_cpu,
     } = open(target)?;
+    if let Some(why) = on_cpu {
+        reports.try_send(Report::OnCpu(why)).ok();
+    }
     surface
         .prepare(&context.adapter, &context.device)
         .map_err(|error| error.to_string())?;

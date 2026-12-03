@@ -279,6 +279,13 @@ impl Shell {
             } => eprintln!(
                 "catchlight-editor-native: viewport presenting {format:?} with {present_mode:?} on {adapter}"
             ),
+            Report::OnCpu(why) => {
+                let text = format!("Drawing on the CPU: {why}");
+                eprintln!("catchlight-editor-native: {text}");
+                self.act(cx, |workbench| {
+                    workbench.notify(NoticeLevel::Warning, None, text);
+                });
+            }
             Report::Unavailable(why) => {
                 self.render = None;
                 self.viewport = None;
