@@ -22,7 +22,7 @@ pub use basics::{
     Keycap, Label, Notice, RecordButton, SelectionHeading, StatusDot, Tag, TippedIcon, WarningBox,
     WarningList,
 };
-pub use common::{alpha, mix};
+pub use common::{DISABLED_FIELD_OPACITY, DISABLED_OPACITY, alpha, mix};
 pub use inputs::{
     Checkbox, Field, NumberField, SearchField, Select, Slider, TextArea, TextAreaState, TextField,
     TextFieldState, Toggle, ToggleChip, is_typing, number_group,
