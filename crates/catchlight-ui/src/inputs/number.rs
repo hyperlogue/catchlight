@@ -13,7 +13,7 @@ use gpui_kit::{
 use super::draft::{Commit, NumberRules, commit_number, format_number, parse_number, stepped};
 use super::field::{bare_input, blur_if_focused, ring};
 use super::in_overlay;
-use crate::common::{DISABLED_FIELD_OPACITY, Density, ValueHandler, alpha, into_element};
+use crate::common::{DISABLED_FIELD_OPACITY, Density, Latest, ValueHandler, alpha, into_element};
 use crate::layout::row;
 use crate::theme::TOKENS;
 
@@ -155,7 +155,7 @@ struct Draft {
     editing: bool,
     /// Where a drag of the prefix or unit began, and the value then.
     scrub: Option<(Pixels, f64)>,
-    on_commit: Option<ValueHandler<f64>>,
+    on_commit: Latest<ValueHandler<f64>>,
     _focused: Subscription,
 }
 
@@ -182,7 +182,7 @@ impl Draft {
             step: 1.0,
             editing: false,
             scrub: None,
-            on_commit: None,
+            on_commit: Latest::new(),
             _focused,
         }
     }
@@ -265,7 +265,7 @@ impl Draft {
         let draft = self.text(cx);
         match commit_number(&draft, self.value, self.rules) {
             Commit::Report(next) => {
-                if let Some(handler) = self.on_commit.clone() {
+                if let Some(handler) = self.on_commit.get() {
                     handler(&next, window, cx);
                 }
             }
@@ -381,13 +381,19 @@ impl RenderOnce for NumberField {
         let draft = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
             Draft::new(value, window, cx)
         });
-        draft.update(cx, |draft, _| {
-            draft.value = self.value;
-            draft.rules = self.rules;
-            draft.step = self.step;
-            draft.on_commit = self.on_commit;
-        });
-        if !draft.read(cx).editing {
+        // Written only when they change: a write while drawing builds again
+        // whatever read the draft.
+        let kept = draft.read(cx);
+        kept.on_commit.set(self.on_commit);
+        if (kept.value, kept.rules, kept.step) != (self.value, self.rules, self.step) {
+            draft.update(cx, |draft, _| {
+                draft.value = self.value;
+                draft.rules = self.rules;
+                draft.step = self.step;
+            });
+        }
+        let kept = draft.read(cx);
+        if !kept.editing && kept.text(cx).as_ref() != format_number(self.value) {
             draft.update(cx, |draft, cx| draft.show_value(window, cx));
         }
         let state = draft.read(cx);

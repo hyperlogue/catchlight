@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::field::{ring, watch};
-use crate::common::{DISABLED_FIELD_OPACITY, ValueHandler, alpha, into_element};
+use crate::common::{DISABLED_FIELD_OPACITY, Latest, ValueHandler, alpha, into_element};
 use crate::theme::TOKENS;
 
 into_element!(TextArea);
@@ -25,7 +25,7 @@ struct Area {
     input: Entity<TextareaState>,
     /// The fewest and most lines it shows as it grows with its text.
     rows: (usize, usize),
-    on_submit: Option<ValueHandler<SharedString>>,
+    on_submit: Latest<ValueHandler<SharedString>>,
     _events: Subscription,
 }
 
@@ -45,7 +45,7 @@ impl TextAreaState {
             _events: cx.subscribe_in(&input, window, Area::heard),
             input,
             rows: DEFAULT_ROWS,
-            on_submit: None,
+            on_submit: Latest::new(),
         }))
     }
 
@@ -91,7 +91,7 @@ impl Area {
         if let InputEvent::PressEnter {
             secondary: true, ..
         } = event
-            && let Some(handler) = self.on_submit.clone()
+            && let Some(handler) = self.on_submit.get()
         {
             let value = self.input.read(cx).value();
             // Once this area is no longer being updated, so the handler may
@@ -188,14 +188,15 @@ impl RenderOnce for TextArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
         let rows = self.rows;
-        self.state.0.update(cx, |area, cx| {
-            area.on_submit = self.on_submit;
-            if area.rows != rows {
+        let area = self.state.0.read(cx);
+        area.on_submit.set(self.on_submit);
+        if area.rows != rows {
+            self.state.0.update(cx, |area, cx| {
                 area.rows = rows;
                 area.input
                     .update(cx, |input, cx| input.set_auto_grow(rows.0, rows.1, cx));
-            }
-        });
+            });
+        }
         watch(&self.state.0, window, cx);
         let input = self.state.0.read(cx).input.clone();
         let focused = input.read(cx).focus_handle(cx).is_focused(window) && !self.disabled;

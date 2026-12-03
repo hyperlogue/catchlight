@@ -262,7 +262,15 @@ impl Frame {
                 })
                 .collect()
         };
-        kept.update(cx, |kept, _| kept.rows.clone_from(&handles));
+        // Written only when the rows drawn change: a write while drawing
+        // builds again whatever read the kept state.
+        let same = {
+            let rows = &kept.read(cx).rows;
+            rows.len() == handles.len() && handles.keys().all(|index| rows.contains_key(index))
+        };
+        if !same {
+            kept.update(cx, |kept, _| kept.rows.clone_from(&handles));
+        }
 
         let first = drawn.first().copied();
         let mut content = div().relative().w_full().h(layout.total(self.row_gap));

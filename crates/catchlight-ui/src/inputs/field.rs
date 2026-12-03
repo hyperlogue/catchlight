@@ -15,7 +15,7 @@ use gpui_kit::{
 use super::draft::{Commit, commit_text};
 use super::in_overlay;
 use crate::basics::{Icon, IconButton};
-use crate::common::{DISABLED_FIELD_OPACITY, Density, ValueHandler, alpha, into_element};
+use crate::common::{DISABLED_FIELD_OPACITY, Density, Latest, ValueHandler, alpha, into_element};
 use crate::theme::TOKENS;
 
 into_element!(TextField, SearchField);
@@ -32,8 +32,8 @@ struct Field {
     /// What Escape reverts to: the text last set or committed.
     committed: SharedString,
     /// Set by the element each render, so the latest closure answers.
-    on_commit: Option<TextHandler>,
-    on_change: Option<TextHandler>,
+    on_commit: Latest<TextHandler>,
+    on_change: Latest<TextHandler>,
     _events: Subscription,
 }
 
@@ -41,14 +41,14 @@ impl Field {
     fn heard(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             InputEvent::Change => {
-                if let Some(handler) = self.on_change.clone() {
+                if let Some(handler) = self.on_change.get() {
                     let value = self.input.read(cx).value();
                     hand_over(handler, value, window, cx);
                 }
             }
             InputEvent::PressEnter {
                 secondary: false, ..
-            } if self.on_commit.is_some() => {
+            } if self.on_commit.is_set() => {
                 // The web field commits as its Enter blurs it.
                 window.blur(cx);
                 self.commit(window, cx);
@@ -60,7 +60,7 @@ impl Field {
     }
 
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handler) = self.on_commit.clone() else {
+        let Some(handler) = self.on_commit.get() else {
             return;
         };
         let draft = self.input.read(cx).value();
@@ -114,8 +114,8 @@ impl TextFieldState {
             ),
             input,
             committed: SharedString::default(),
-            on_commit: None,
-            on_change: None,
+            on_commit: Latest::new(),
+            on_change: Latest::new(),
         }))
     }
 
@@ -334,10 +334,9 @@ impl RenderOnce for TextField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
         let commits = self.on_commit.is_some();
-        self.state.0.update(cx, |field, _| {
-            field.on_commit = self.on_commit;
-            field.on_change = self.on_change;
-        });
+        let field = self.state.0.read(cx);
+        field.on_commit.set(self.on_commit);
+        field.on_change.set(self.on_change);
         watch(&self.state.0, window, cx);
         let input = self.state.input(cx);
         if input.read(cx).presentation().is_masked() != self.password {
@@ -441,7 +440,7 @@ impl std::fmt::Debug for SearchField {
 fn clear(state: &TextFieldState, window: &mut Window, cx: &mut App) {
     state.set_value("", window, cx);
     state.focus(window, cx);
-    if let Some(handler) = state.0.read(cx).on_change.clone() {
+    if let Some(handler) = state.0.read(cx).on_change.get() {
         handler(&SharedString::default(), window, cx);
     }
 }
@@ -449,9 +448,7 @@ fn clear(state: &TextFieldState, window: &mut Window, cx: &mut App) {
 impl RenderOnce for SearchField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
-        self.state
-            .0
-            .update(cx, |field, _| field.on_change = self.on_change);
+        self.state.0.read(cx).on_change.set(self.on_change);
         watch(&self.state.0, window, cx);
         let input = self.state.input(cx);
         let focused = self.state.is_focused(window, cx);

@@ -1,6 +1,7 @@
 //! What the control families share: handler shapes, the web's disabled
 //! looks and the colours the web mixes from its tokens.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{App, ClickEvent, ElementId, FocusHandle, Pixels, Rgba, Window, px};
@@ -14,6 +15,31 @@ pub const DISABLED_FIELD_OPACITY: f32 = 0.6;
 
 pub type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub type ValueHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
+
+/// The latest of what an element hands its kept state on each render, as
+/// its handlers, held beside the state rather than in it. gpui-fast builds
+/// again every subtree that read an entity written while the window drew,
+/// so a part that wrote its handlers into its own entity each render
+/// rebuilt whatever read that entity, every frame.
+pub struct Latest<T>(RefCell<Option<T>>);
+
+impl<T: Clone> Latest<T> {
+    pub const fn new() -> Self {
+        Self(RefCell::new(None))
+    }
+
+    pub fn set(&self, value: Option<T>) {
+        *self.0.borrow_mut() = value;
+    }
+
+    pub fn get(&self) -> Option<T> {
+        self.0.borrow().clone()
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+}
 
 /// What `#[derive(IntoElement)]` writes, which cannot name gpui here.
 macro_rules! into_element {

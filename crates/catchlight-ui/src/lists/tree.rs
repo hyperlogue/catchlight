@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use crate::basics::{Icon, Reveal};
-use crate::common::{ValueHandler, alpha, into_element};
+use crate::common::{Latest, ValueHandler, alpha, into_element};
 use crate::theme::TOKENS;
 
 into_element!(Tree);
@@ -167,7 +167,7 @@ struct Inner {
     renaming: Option<Rename>,
     over: Option<(usize, DropZone)>,
     /// Set by the element each render, so the latest closure answers.
-    on_event: Option<ValueHandler<TreeEvent>>,
+    on_event: Latest<ValueHandler<TreeEvent>>,
 }
 
 struct Rename {
@@ -179,7 +179,7 @@ struct Rename {
 
 impl Inner {
     fn emit(&self, event: &TreeEvent, window: &mut Window, cx: &mut App) {
-        if let Some(handler) = self.on_event.clone() {
+        if let Some(handler) = self.on_event.get() {
             handler(event, window, cx);
         }
     }
@@ -216,7 +216,7 @@ impl TreeState {
             scroll: UniformListScrollHandle::new(),
             renaming: None,
             over: None,
-            on_event: None,
+            on_event: Latest::new(),
         }))
     }
 
@@ -441,7 +441,7 @@ struct Shared {
 impl Shared {
     fn emit(&self, event: &TreeEvent, window: &mut Window, cx: &mut App) {
         let inner = self.state.0.read(cx);
-        if let Some(handler) = inner.on_event.clone() {
+        if let Some(handler) = inner.on_event.get() {
             handler(event, window, cx);
         }
     }
@@ -688,18 +688,17 @@ fn row(shared: &Rc<Shared>, index: usize, window: &mut Window, cx: &mut App) -> 
 impl RenderOnce for Tree {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tree = self.state.0.entity_id();
-        let (focus, scroll, over, renaming) = self.state.0.update(cx, |inner, _| {
-            inner.on_event = self.on_event;
-            (
-                inner.focus.clone(),
-                inner.scroll.clone(),
-                inner.over,
-                inner
-                    .renaming
-                    .as_ref()
-                    .map(|rename| (rename.id.clone(), rename.input.clone())),
-            )
-        });
+        let inner = self.state.0.read(cx);
+        inner.on_event.set(self.on_event);
+        let (focus, scroll, over, renaming) = (
+            inner.focus.clone(),
+            inner.scroll.clone(),
+            inner.over,
+            inner
+                .renaming
+                .as_ref()
+                .map(|rename| (rename.id.clone(), rename.input.clone())),
+        );
         let selected = self
             .selected
             .as_ref()

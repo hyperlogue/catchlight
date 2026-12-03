@@ -16,8 +16,8 @@ use catchlight_editor_workbench::{Cursor, Notice, Prompt, Replica, Workbench};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, App, ClickEvent, Context, Div, ExternalPaths, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Window, div, px,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px,
 };
 use catchlight_ui::{
     Button, ButtonVariant, CountBadge, Dock, DocumentTab, DocumentTabs, Edge, Icon, IconButton,
@@ -391,14 +391,8 @@ impl Shell {
                 let slot = Slot::left(chosen);
                 let view = self
                     .panels
-                    .view(slot, shown.session, &self.bench, window, cx);
-                // Cached until the library's tree stops writing its entity in render.
-                let view = if slot == Slot::Structure {
-                    view.cached(StyleRefinement::default().size_full())
-                        .into_any_element()
-                } else {
-                    view.into_any_element()
-                };
+                    .view(slot, shown.session, &self.bench, window, cx)
+                    .into_any_element();
                 let view = if slot.scrolls_itself() {
                     div().size_full().child(view).into_any_element()
                 } else {
