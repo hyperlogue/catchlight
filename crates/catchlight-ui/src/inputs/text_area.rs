@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::{
@@ -22,9 +23,14 @@ pub struct TextAreaState(Entity<Area>);
 
 struct Area {
     input: Entity<TextareaState>,
+    /// The fewest and most lines it shows as it grows with its text.
+    rows: (usize, usize),
     on_submit: Option<ValueHandler<SharedString>>,
     _events: Subscription,
 }
+
+/// Three lines tall, growing to eight with the text.
+const DEFAULT_ROWS: (usize, usize) = (3, 8);
 
 impl TextAreaState {
     /// An empty text area three lines tall that grows to eight with its text.
@@ -38,6 +44,7 @@ impl TextAreaState {
         Self(cx.new(|cx| Area {
             _events: cx.subscribe_in(&input, window, Area::heard),
             input,
+            rows: DEFAULT_ROWS,
             on_submit: None,
         }))
     }
@@ -93,6 +100,9 @@ impl std::fmt::Debug for TextAreaState {
 pub struct TextArea {
     state: TextAreaState,
     disabled: bool,
+    read_only: bool,
+    mono: bool,
+    rows: (usize, usize),
     on_submit: Option<ValueHandler<SharedString>>,
 }
 
@@ -101,8 +111,34 @@ impl TextArea {
         Self {
             state: state.clone(),
             disabled: false,
+            read_only: false,
+            mono: false,
+            rows: DEFAULT_ROWS,
             on_submit: None,
         }
+    }
+
+    /// At least `min` lines tall, growing with the text to `max`; three to
+    /// eight until set.
+    pub fn rows(mut self, min: usize, max: usize) -> Self {
+        let min = min.max(1);
+        self.rows = (min, max.max(min));
+        self
+    }
+
+    /// Ids, JSON and code in the monospace face at 12 px, as the web's
+    /// extension editor.
+    pub const fn mono(mut self, mono: bool) -> Self {
+        self.mono = mono;
+        self
+    }
+
+    /// Text that can be read, selected and copied but not changed: it keeps
+    /// full strength on the panel's darker ground rather than dimming as
+    /// [`Self::disabled`] does.
+    pub const fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
     }
 
     pub const fn disabled(mut self, disabled: bool) -> Self {
@@ -125,6 +161,9 @@ impl std::fmt::Debug for TextArea {
         f.debug_struct("TextArea")
             .field("state", &self.state)
             .field("disabled", &self.disabled)
+            .field("read_only", &self.read_only)
+            .field("mono", &self.mono)
+            .field("rows", &self.rows)
             .finish_non_exhaustive()
     }
 }
@@ -132,12 +171,33 @@ impl std::fmt::Debug for TextArea {
 impl RenderOnce for TextArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
-        self.state
-            .0
-            .update(cx, |area, _| area.on_submit = self.on_submit);
+        let rows = self.rows;
+        self.state.0.update(cx, |area, cx| {
+            area.on_submit = self.on_submit;
+            if area.rows != rows {
+                area.rows = rows;
+                area.input
+                    .update(cx, |input, cx| input.set_auto_grow(rows.0, rows.1, cx));
+            }
+        });
         watch(&self.state.0, window, cx);
         let input = self.state.0.read(cx).input.clone();
         let focused = input.read(cx).focus_handle(cx).is_focused(window) && !self.disabled;
+        let mut area = Textarea::new(&input)
+            .appearance(false)
+            .disabled(self.disabled)
+            .readonly(self.read_only)
+            .small()
+            .w_full()
+            .px(px(8.0))
+            .text_color(t.text);
+        area = if self.mono {
+            area.font_family(cx.theme().mono_font_family.clone())
+                .text_size(px(12.0))
+                .line_height(relative(1.8))
+        } else {
+            area.text_size(t.font_size).line_height(relative(1.5))
+        };
         let mut frame = div()
             .key_context(super::TEXT_ENTRY)
             .w_full()
@@ -147,17 +207,10 @@ impl RenderOnce for TextArea {
             .border_1()
             .border_color(alpha(t.surface, 0.0))
             .bg(t.surface)
-            .child(
-                Textarea::new(&input)
-                    .appearance(false)
-                    .disabled(self.disabled)
-                    .small()
-                    .w_full()
-                    .px(px(8.0))
-                    .text_size(t.font_size)
-                    .line_height(relative(1.5))
-                    .text_color(t.text),
-            );
+            .child(area);
+        if self.read_only {
+            frame = frame.bg(t.mantle).border_color(t.border);
+        }
         if focused {
             frame = frame.shadow(ring(t.accent));
         }

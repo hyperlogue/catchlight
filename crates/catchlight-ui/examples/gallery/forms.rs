@@ -5,19 +5,34 @@ use catchlight_ui::gpui::{
     AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
     px,
 };
-use catchlight_ui::{Select, column, row};
+use catchlight_ui::{Label, Select, TextArea, TextAreaState, column, row};
 
 use crate::{Gallery, section_panel};
 
 /// What the forms section shows and its owner keeps.
 pub struct Forms {
     shape: Option<SharedString>,
+    /// Plain, monospace, read-only and disabled.
+    areas: [TextAreaState; 4],
 }
 
+const JSON: &str = "{\n  \"blink\": 0.4,\n  \"smile\": [0, 1]\n}";
+
 impl Forms {
-    pub fn new(_: &mut Window, _: &mut Context<Gallery>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Gallery>) -> Self {
+        let area = |text: &str, window: &mut Window, cx: &mut Context<Gallery>| {
+            let state = TextAreaState::new("What should change?", window, cx);
+            state.set_value(text.to_owned(), window, cx);
+            state
+        };
         Self {
             shape: Some("eye".into()),
+            areas: [
+                area("", window, cx),
+                area(JSON, window, cx),
+                area(JSON, window, cx),
+                area(JSON, window, cx),
+            ],
         }
     }
 }
@@ -37,6 +52,18 @@ impl Gallery {
                     this.heard(format!("shape {value}"), cx);
                 })),
         );
+        let [plain, mono, read, held] = &s.areas;
+        let areas = column()
+            .w(px(320.0))
+            .gap(px(6.0))
+            .child(Label::hint("Three to eight lines, the default"))
+            .child(TextArea::new(plain))
+            .child(Label::hint("Monospace, two to four lines"))
+            .child(TextArea::new(mono).mono(true).rows(2, 4))
+            .child(Label::hint("Read-only: selectable, not dimmed"))
+            .child(TextArea::new(read).mono(true).rows(4, 4).read_only(true))
+            .child(Label::hint("Disabled"))
+            .child(TextArea::new(held).mono(true).rows(4, 4).disabled(true));
         column()
             .gap(px(16.0))
             .child(
@@ -44,7 +71,8 @@ impl Gallery {
                     .flex_wrap()
                     .items_start()
                     .gap(px(16.0))
-                    .child(section_panel("Disabled options", options)),
+                    .child(section_panel("Disabled options", options))
+                    .child(section_panel("Text areas", areas)),
             )
             .into_any_element()
     }
