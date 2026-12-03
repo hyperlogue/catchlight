@@ -55,8 +55,6 @@ pub struct Layout {
     pub left: Pixels,
     pub right: Pixels,
     pub dock: Pixels,
-    /// Shift+F: the side panels give the canvas their room.
-    pub focus_mode: bool,
 }
 
 impl Default for Layout {
@@ -66,7 +64,6 @@ impl Default for Layout {
             left: px(248.0),
             right: px(304.0),
             dock: px(220.0),
-            focus_mode: false,
         }
     }
 }
@@ -96,7 +93,6 @@ pub struct Shell {
     applied: Option<(SessionId, [u32; 2], f32)>,
     pointer: Pointer,
     pub(crate) focus: FocusHandle,
-    pub(crate) viewport_focus: FocusHandle,
     pub(crate) layout: Layout,
     pub(crate) panels: Panels,
     _tasks: Vec<Task<()>>,
@@ -121,7 +117,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        let viewport_focus = cx.focus_handle();
         let mut tasks = Vec::new();
         let (viewport, unavailable) = match Viewport::new(window, cx) {
             Ok(viewport) => (Some(viewport), None),
@@ -167,12 +162,7 @@ impl Shell {
             async {}
         })
         .detach();
-        let taken = if viewport.is_some() {
-            viewport_focus.clone()
-        } else {
-            focus.clone()
-        };
-        window.focus(&taken, cx);
+        window.focus(&focus, cx);
         let mut shell = Self {
             bench,
             render,
@@ -183,7 +173,6 @@ impl Shell {
             applied: None,
             pointer: Pointer::default(),
             focus,
-            viewport_focus,
             layout: Layout::default(),
             panels: Panels::default(),
             _tasks: tasks,
@@ -325,13 +314,19 @@ fn unavailable(why: &str) -> SharedString {
 
 /// Pointer and keys over the viewport.
 impl Shell {
+    /// A press over the viewport is held.
+    pub(crate) const fn pressed(&self) -> bool {
+        self.pointer.pressed.is_some()
+    }
+
     pub(crate) fn pointer_down(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.viewport_focus, cx);
+        // A press on the canvas takes the keys back from a field.
+        window.focus(&self.focus, cx);
         let (Some(button), Some(placed)) = (input::button(event.button), self.placed.get()) else {
             return;
         };
@@ -408,12 +403,11 @@ impl Shell {
         });
     }
 
-    /// Plain keys reach the viewport while it, or nothing in particular,
-    /// has the focus; not while a field or a dialog has it.
+    /// Plain keys reach the workbench unless a text control takes them or
+    /// a dialog waits for an answer.
     fn takes_keys(&self, window: &Window, cx: &App) -> bool {
-        window
-            .focused(cx)
-            .is_none_or(|focused| focused == self.focus || focused == self.viewport_focus)
+        !catchlight_ui::is_typing(window, cx)
+            && self.bench.read(cx).workbench().prompts().next().is_none()
     }
 
     pub(crate) fn key_down(
@@ -442,8 +436,7 @@ impl Shell {
         // What the web editor's window does with a key its canvas left.
         match (key.key, key.modifiers) {
             (Key::Char('f' | 'F'), Modifiers { shift: true, .. }) => {
-                self.layout.focus_mode = !self.layout.focus_mode;
-                cx.notify();
+                self.on_replica(cx, Replica::toggle_focus);
             }
             (Key::Delete | Key::Backspace, Modifiers { command: false, .. }) => {
                 self.act(cx, |workbench| workbench.delete_selected(session).ok());

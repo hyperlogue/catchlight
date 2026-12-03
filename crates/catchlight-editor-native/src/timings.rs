@@ -1,6 +1,5 @@
 //! How long the render thread holds a scene's lock, and how long drawing
-//! and presenting take without it, printed every few seconds when
-//! `CATCHLIGHT_EDITOR_TIMINGS` is set.
+//! and presenting take without it, logged every few seconds at debug level.
 
 use std::time::{Duration, Instant};
 
@@ -16,9 +15,9 @@ pub struct Timings {
 
 impl Timings {
     #[must_use]
-    pub fn from_env() -> Self {
+    pub fn new() -> Self {
         Self {
-            on: std::env::var_os("CATCHLIGHT_EDITOR_TIMINGS").is_some(),
+            on: tracing::enabled!(tracing::Level::DEBUG),
             ..Self::default()
         }
     }
@@ -41,8 +40,8 @@ impl Timings {
         if now - since < EVERY {
             return;
         }
-        eprintln!(
-            "catchlight-editor-native: {} frames in {:.1} s; scene locked {}; drawn and presented unlocked {}",
+        tracing::debug!(
+            "{} frames in {:.1} s; scene locked {}; drawn and presented unlocked {}",
             self.drawn.len(),
             (now - since).as_secs_f64(),
             summary(&mut self.locked),

@@ -125,6 +125,12 @@ anyhow = "1.0"
 
 # Logging
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = [
+    "ansi",
+    "env-filter",
+    "fmt",
+    "std",
+] }
 wgpu-profiler = "0.28"
 
 # Blocking on wgpu futures

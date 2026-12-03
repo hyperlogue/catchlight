@@ -81,15 +81,17 @@ pub fn position(point: Point<Pixels>, origin: Point<Pixels>) -> Vec2 {
     Vec2::new(f32::from(point.x - origin.x), f32::from(point.y - origin.y))
 }
 
-/// gpui has no four-way move cursor; the pointing hand stands in for it.
+/// gpui has no four-way move cursor: the open hand stands in for it, and
+/// the closed one while `pressed`, a move in progress.
 #[must_use]
-pub const fn cursor(cursor: Cursor) -> CursorStyle {
+pub const fn cursor(cursor: Cursor, pressed: bool) -> CursorStyle {
     match cursor {
         Cursor::Default => CursorStyle::Arrow,
         Cursor::Grab => CursorStyle::OpenHand,
         Cursor::Grabbing => CursorStyle::ClosedHand,
         Cursor::ResizeNwse => CursorStyle::ResizeUpLeftDownRight,
-        Cursor::Move => CursorStyle::PointingHand,
+        Cursor::Move if pressed => CursorStyle::ClosedHand,
+        Cursor::Move => CursorStyle::OpenHand,
         Cursor::Crosshair => CursorStyle::Crosshair,
     }
 }
@@ -106,6 +108,12 @@ mod tests {
             key: key.into(),
             key_char: key_char.map(Into::into),
         }
+    }
+
+    #[test]
+    fn a_move_closes_the_hand_while_pressed() {
+        assert_eq!(cursor(Cursor::Move, false), CursorStyle::OpenHand);
+        assert_eq!(cursor(Cursor::Move, true), CursorStyle::ClosedHand);
     }
 
     #[test]

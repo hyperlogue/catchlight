@@ -16,7 +16,7 @@ pub fn icon(name: &str) -> Option<Icon> {
 
 /// Whether this window can run the action yet. Layer import, artwork
 /// import, export and saving a version come with their own views.
-const fn offered(action: WindowAction) -> bool {
+pub const fn offered(action: WindowAction) -> bool {
     !matches!(
         action,
         WindowAction::ImportLayers
@@ -94,10 +94,7 @@ impl Shell {
         )
         .disabled(!control.enabled || !offered(action))
         .selected(control.pressed == Some(true))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.run(action, window, cx);
-            window.focus(&this.viewport_focus, cx);
-        }))
+        .on_click(cx.listener(move |this, _, window, cx| this.run(action, window, cx)))
     }
 }
 

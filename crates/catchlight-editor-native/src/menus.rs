@@ -58,7 +58,7 @@ pub fn bind_keys(cx: &mut App) {
         .into_iter()
         .filter_map(|(keys, action)| {
             KeyBinding::load(keys, action, None, false, None, cx)
-                .inspect_err(|error| eprintln!("catchlight-editor-native: {error}"))
+                .inspect_err(|error| tracing::warn!("{error}"))
                 .ok()
         })
         .collect();
@@ -97,7 +97,8 @@ fn entry(label: &'static str, action: WindowAction) -> MenuItem {
 }
 
 fn item(control: &Control) -> MenuItem {
-    let mut item = entry(control.label, control.action).disabled(!control.enabled);
+    let mut item = entry(control.label, control.action)
+        .disabled(!control.enabled || !controls::offered(control.action));
     if let Some(icon) = controls::icon(control.icon) {
         item = item.icon(icon);
     }

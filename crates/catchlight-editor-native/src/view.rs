@@ -128,7 +128,11 @@ impl Render for Shell {
         let mut seen = Seen::of(self.bench.read(cx).workbench());
         let toolbar = self.toolbar(&mut seen, cx);
         let center = self.center(&seen, window, cx);
-        let body = if self.layout.focus_mode {
+        let focus = seen
+            .session
+            .as_ref()
+            .is_some_and(|shown| shown.workspace.focus);
+        let body = if focus {
             center
         } else {
             let left = self.left_panel(&seen, window, cx);
@@ -208,9 +212,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &menus::ResetPose, _, cx| {
                 this.on_replica(cx, Replica::reset_pose);
             }))
-            .on_action(cx.listener(|this, _: &menus::FocusMode, _, cx| {
-                this.layout.focus_mode = !this.layout.focus_mode;
-                cx.notify();
+            .on_action(cx.listener(|this, _: &menus::FocusMode, window, cx| {
+                this.run(WindowAction::FocusMode, window, cx);
             }))
             .child(toolbar)
             .child(div().flex_1().min_h_0().child(body))
@@ -229,6 +232,7 @@ impl Shell {
             .fold(DocumentTabs::new("model-tabs"), |tabs, tab| {
                 tabs.tab(
                     DocumentTab::new(session_value(tab.session), tab.title.clone())
+                        .close_label(tab.close_label.clone())
                         .dirty(tab.dirty),
                 )
             })

@@ -19,6 +19,8 @@ catchlight-ui = { path = "../catchlight-ui" }
 catchlight-wgpu.workspace = true
 async-channel = "2"
 pollster.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 wgpu.workspace = true
 
 [lints]

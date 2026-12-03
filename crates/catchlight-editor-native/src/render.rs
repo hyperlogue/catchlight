@@ -142,13 +142,22 @@ fn open(target: &ViewportTarget) -> Result<Gpu, String> {
     let adapter = if adapter.is_surface_supported(surface.surface()) {
         adapter
     } else {
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(surface.surface()),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|error| error.to_string())?
+        let presenting =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(surface.surface()),
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+            .map_err(|error| error.to_string())?;
+        let cpu = |adapter: &wgpu::Adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        if cpu(&presenting) && !cpu(&adapter) {
+            return Err(format!(
+                "{} cannot present to this window",
+                adapter.get_info().name
+            ));
+        }
+        presenting
     };
     let context = pollster::block_on(GpuContext::from_adapter(instance, adapter))
         .map_err(|error| error.to_string())?;
@@ -181,7 +190,7 @@ fn run(
     let mut presented = false;
     let mut missed = false;
     let mut drawn_generation = None;
-    let mut timings = Timings::from_env();
+    let mut timings = Timings::new();
     loop {
         let (scene, generation, pokes) = {
             let shown = shared.shown.lock().unwrap_or_else(PoisonError::into_inner);
@@ -225,7 +234,7 @@ fn run(
             drop(held);
             timings.locked(locked.elapsed());
             if let Err(error) = prepared {
-                eprintln!("catchlight-editor-native: preparing a frame: {error}");
+                tracing::warn!("preparing a frame: {error}");
             }
         }
         drawn_generation = Some(generation);
@@ -248,7 +257,7 @@ fn run(
                     scale,
                 });
                 if let Err(error) = drawn {
-                    eprintln!("catchlight-editor-native: drawing a frame: {error}");
+                    tracing::warn!("drawing a frame: {error}");
                 }
             }
             context.queue.present(frame);

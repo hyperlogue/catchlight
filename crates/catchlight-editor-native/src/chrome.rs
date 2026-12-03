@@ -12,7 +12,7 @@ use catchlight_ui::gpui::{
     InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, ScrollEvent, Stateful, Styled as _, canvas, div, px,
 };
-use catchlight_ui::{Button, ButtonVariant, Icon, IconButton, Label, TOKENS, column, row};
+use catchlight_ui::{Button, ButtonVariant, Label, TOKENS, column, row};
 
 use crate::controls;
 use crate::input;
@@ -60,6 +60,7 @@ impl Shell {
                 .map_or(catchlight_editor_workbench::Cursor::Default, |shown| {
                     shown.cursor
                 }),
+            self.pressed(),
         );
         let placed = self.placed.clone();
         let this = cx.entity().downgrade();
@@ -118,8 +119,6 @@ impl Shell {
             .flex_1()
             .min_h_0()
             .w_full()
-            .track_focus(&self.viewport_focus)
-            .key_context("Viewport")
             .child(surface);
         element = element.children(self.chrome(&seen.canvas, cx));
         if let Some(welcome) = &seen.canvas.welcome {
@@ -138,10 +137,7 @@ impl Shell {
                     .tooltip(button.title)
                     .selected(button.pressed)
                     .disabled(!button.enabled)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_mode(mode, cx);
-                        window.focus(&this.viewport_focus, cx);
-                    }));
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)));
                 if let Some(icon) = controls::icon(button.icon) {
                     entry = entry.icon(icon);
                 }
@@ -167,15 +163,7 @@ impl Shell {
                 .top(px(INSET))
                 .right(px(INSET))
                 .child(self.icon_button("grid", &canvas.grid, cx))
-                .child(
-                    IconButton::new("focus-mode", Icon::Panel, "Focus mode (Shift F)")
-                        .selected(self.layout.focus_mode)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.layout.focus_mode = !this.layout.focus_mode;
-                            window.focus(&this.viewport_focus, cx);
-                            cx.notify();
-                        })),
-                )
+                .child(self.icon_button("focus-mode", &canvas.focus, cx))
                 .into_any_element(),
         );
         let zoom = &canvas.zoom;
@@ -221,14 +209,23 @@ impl Shell {
             );
         }
         if let Some(hint) = &canvas.hint {
-            chrome.push(
+            let placed = if hint.over_mesh {
+                island("hint")
+                    .top(px(INSET))
+                    .left(px(INSET))
+                    .h(px(24.0))
+                    .text_size(px(10.0))
+            } else {
                 island("hint")
                     .bottom(px(INSET))
                     .left(px(92.0))
-                    .px(px(8.0))
                     .h(px(30.0))
-                    .gap(px(6.0))
                     .text_size(px(11.0))
+            };
+            chrome.push(
+                placed
+                    .px(px(8.0))
+                    .gap(px(6.0))
                     .text_color(TOKENS.text_dim)
                     .child(
                         div()
