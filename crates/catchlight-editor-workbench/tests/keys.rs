@@ -78,6 +78,21 @@ fn the_web_editors_plain_keys_all_land_in_the_workbench() {
         .find(|row| row.label == "Save version")
         .unwrap();
     assert_eq!(save.keys[0].text(true), "⌥ ⌘ S");
+    for (action, shortcut) in SHORTCUTS {
+        assert!(
+            wording.help.iter().any(|row| row.keys.contains(&shortcut)),
+            "{action:?} is listed"
+        );
+    }
+    let rename = wording
+        .help
+        .iter()
+        .find(|row| row.label == "Rename a tree node")
+        .unwrap();
+    assert_eq!(
+        (rename.keys[0].text(true), rename.then),
+        ("F2".to_owned(), Some("/ double-click"))
+    );
     wb.answer(prompt.id, Answer::Cancel).unwrap();
     assert!(wb.prompts().next().is_none());
 }

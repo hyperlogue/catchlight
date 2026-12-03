@@ -176,7 +176,8 @@ pub struct HelpRow {
 }
 
 /// The web's shortcuts dialog (dialogs.tsx `Shortcuts`), its rows under
-/// headings of their own. The web's F2 rename has no counterpart here.
+/// headings of their own, with a row for every other key the workbench and
+/// the structure tree take.
 fn help_rows() -> Vec<HelpRow> {
     let row = |group, label, actions: &[WindowAction]| HelpRow {
         group,
@@ -199,6 +200,11 @@ fn help_rows() -> Vec<HelpRow> {
             ..keys(tools, "Pan temporarily", &["Space"])
         },
         row(tools, "Fit the model", &[WindowAction::Fit]),
+        row(
+            tools,
+            "Zoom in / out",
+            &[WindowAction::ZoomIn, WindowAction::ZoomOut],
+        ),
         row(tools, "Focus mode", &[WindowAction::FocusMode]),
         row(tools, "Grid overlay", &[WindowAction::ToggleGrid]),
         row(
@@ -206,6 +212,7 @@ fn help_rows() -> Vec<HelpRow> {
             "Find a command or node",
             &[WindowAction::CommandPalette],
         ),
+        row(tools, "Keyboard shortcuts", &[WindowAction::ShowShortcuts]),
         row(
             modes,
             "Edit mesh on artwork",
@@ -216,10 +223,13 @@ fn help_rows() -> Vec<HelpRow> {
             "Open / toggle recording",
             &[WindowAction::SetMode(Mode::Record)],
         ),
+        keys(modes, "Leave mesh mode / stop recording", &["Escape"]),
         row(review, "Comment for your agent", &[WindowAction::Comment]),
         row(files, "Save model", &[WindowAction::Save]),
         row(files, "Save version", &[WindowAction::SaveVersion]),
+        row(files, "Save as", &[WindowAction::SaveAs]),
         row(files, "Open model", &[WindowAction::OpenModel]),
+        row(files, "Close tab", &[WindowAction::CloseTab]),
         row(
             edits,
             "Undo / redo",
@@ -237,6 +247,15 @@ fn help_rows() -> Vec<HelpRow> {
         HelpRow {
             keys: vec![Shortcut::key("arrow").shift()],
             ..keys(edits, "Larger nudge", &[])
+        },
+        HelpRow {
+            keys: vec![Shortcut::key("Tab"), Shortcut::key("Tab").shift()],
+            ..keys(edits, "Next / previous gizmo handle", &[])
+        },
+        // The structure tree takes it (catchlight-ui's tree).
+        HelpRow {
+            then: Some("/ double-click"),
+            ..keys(edits, "Rename a tree node", &["F2"])
         },
         keys(edits, "Cancel / clear selection", &["Escape"]),
     ]
