@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use catchlight_core::ParamId;
+use catchlight_core::geometry::Bounds2;
 use catchlight_extension_expressions::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
 use catchlight_wgpu::{Pipelines, PrepareOptions, RenderCache, RenderList, WgpuRenderer};
 use wasm_bindgen::prelude::*;
@@ -225,23 +227,27 @@ impl Player {
     #[wasm_bindgen(js_name = zoneBounds)]
     pub fn zone_bounds(&self, zone: &str) -> Option<Vec<f32>> {
         let scene = self.scene.borrow();
-        scene.scene.playback().zone_bounds(zone).map(|b| b.to_vec())
+        scene.scene.playback().zone_bounds(zone).map(flat_bounds)
     }
 
     #[wasm_bindgen(js_name = setParam)]
     #[must_use]
     pub fn set_param(&self, id: &str, value: f32) -> bool {
+        let Ok(id) = id.parse::<ParamId>() else {
+            return false;
+        };
         self.scene
             .borrow_mut()
             .scene
             .playback_mut()
-            .set_param(id, value)
+            .set_param(&id, value)
     }
 
     #[wasm_bindgen(js_name = paramValue)]
     #[must_use]
     pub fn param_value(&self, id: &str) -> Option<f32> {
-        self.scene.borrow().scene.playback().param_value(id)
+        let id = id.parse::<ParamId>().ok()?;
+        self.scene.borrow().scene.playback().param_value(&id)
     }
 
     /// `undefined` clears the control's live value.
@@ -376,6 +382,10 @@ impl Player {
             .scene
             .playback()
             .bounds()
-            .map(|b| b.to_vec())
+            .map(flat_bounds)
     }
+}
+
+fn flat_bounds(bounds: Bounds2) -> Vec<f32> {
+    vec![bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y]
 }

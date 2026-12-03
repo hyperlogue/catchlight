@@ -142,7 +142,7 @@ fn close(a: f32, b: f32) -> bool {
 #[test]
 fn a_control_value_moves_its_param_through_the_mapping_until_cleared() {
     let mut replica = replica_of(&rig());
-    replica.set_param("jaw", 0.2);
+    replica.set_param(&pid("jaw"), 0.2);
     replica.set_control("mouth_open", Some(0.7));
     assert_eq!(value(&replica, "jaw"), 0.7, "applied before the next frame");
     replica.frame(0.0);
@@ -158,7 +158,7 @@ fn a_control_value_moves_its_param_through_the_mapping_until_cleared() {
 #[test]
 fn expression_and_viseme_weights_blend_and_clear_back() {
     let mut replica = replica_of(&rig());
-    replica.set_param("blush", 0.2);
+    replica.set_param(&pid("blush"), 0.2);
     replica.set_expression_weight("happy", Some(0.5));
     assert!(close(value(&replica, "blush"), 0.6), "0.2 halfway to 1");
     replica.set_viseme_weight("aa", Some(0.5));
@@ -193,7 +193,7 @@ fn setting_a_param_clears_only_the_controls_mapped_onto_it() {
     replica.set_control("eye_left_open", Some(-0.5));
     replica.set_control("mouth_open", Some(0.5));
 
-    assert!(replica.set_param("brow", -0.25));
+    assert!(replica.set_param(&pid("brow"), -0.25));
     let controls = replica.inputs().controls;
     assert_eq!(
         controls.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -371,7 +371,7 @@ fn with_no_inputs_and_no_clip_frames_are_the_puppets_own() {
     let model = rig();
     let mut replica = replica_of(&model);
     let mut puppet = Puppet::new(replica.model());
-    replica.set_param("wave", 0.5);
+    replica.set_param(&pid("wave"), 0.5);
     puppet.set_param_value(&pid("wave"), 0.5);
     for step in 0..5 {
         replica.frame(f64::from(step) * DT_MS);
@@ -444,16 +444,16 @@ fn pausing_motion_hands_a_driven_param_to_the_pose_and_resuming_takes_it_back() 
     assert!(replica.motion_paused());
     assert!(!replica.motion_running());
     assert!(!driven(&replica, "sway"));
-    assert!(replica.set_param("sway", 0.3));
+    assert!(replica.set_param(&pid("sway"), 0.3));
     replica.frame(DT_MS);
-    assert_eq!(replica.param_value("sway"), Some(0.3));
+    assert_eq!(replica.param_value(&pid("sway")), Some(0.3));
 
     replica.set_motion_paused(false);
     assert!(replica.motion_running());
     assert!(driven(&replica, "sway"));
-    replica.set_param("brow", 1.0);
+    replica.set_param(&pid("brow"), 1.0);
     replica.frame(2.0 * DT_MS);
-    let written = replica.param_value("sway").unwrap();
+    let written = replica.param_value(&pid("sway")).unwrap();
     assert!(
         written != 0.3 && written != 0.0,
         "the response writes its lag again, got {written}"

@@ -2,8 +2,7 @@
 //! `@catchlight/player/wasm`. The editor's module links this crate, so it
 //! exports the same classes over the model being edited.
 
-mod playback;
-pub use playback::{LiveInputsJson, ParamJson, Playback, Playing, VoiceJson};
+pub use catchlight_player::{HeardVoice, LiveInputValues, ParamInfo, Playback, Playing};
 
 #[cfg(target_arch = "wasm32")]
 mod gpu;

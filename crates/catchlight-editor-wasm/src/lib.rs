@@ -21,9 +21,9 @@ mod replica;
 pub use replica::Replica;
 pub use replica::{ReplicaState, TextureImage};
 
+pub use catchlight_player::{HeardVoice, LiveInputValues, Playing};
 #[cfg(target_arch = "wasm32")]
 pub use catchlight_player_wasm::{Gpu, Player, Viewport};
-pub use catchlight_player_wasm::{LiveInputsJson, Playing, VoiceJson};
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;

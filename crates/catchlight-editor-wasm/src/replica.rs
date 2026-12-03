@@ -19,7 +19,7 @@ use catchlight_core::{
 };
 use catchlight_editor_protocol::{ErrorCode, Reply, Request, RequestId, SessionId};
 use catchlight_editor_server::{Editor, replica_reply};
-use catchlight_player_wasm::Playback;
+use catchlight_player::Playback;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -1488,7 +1488,11 @@ mod tests {
 
     /// Bounds compare as exact floats: every number below is a sum of small
     /// powers of two, so the transform walk reproduces it bit for bit.
-    fn assert_bounds(replica: &ReplicaState, expected: [f32; 4]) {
+    fn assert_bounds(replica: &ReplicaState, [min_x, min_y, max_x, max_y]: [f32; 4]) {
+        let expected = catchlight_core::geometry::Bounds2 {
+            min: Vec2::new(min_x, min_y),
+            max: Vec2::new(max_x, max_y),
+        };
         assert_eq!(replica.bounds(), Some(expected));
     }
 
@@ -1606,7 +1610,8 @@ mod tests {
         )["body"]["param"]
             .as_str()
             .unwrap()
-            .to_string();
+            .parse::<ParamId>()
+            .unwrap();
         let drive = call(
             &editor,
             json!({"id":31, "cmd":"param_add","session":session.0,"name":"drive","min":-1,"max":1}),
@@ -1755,7 +1760,7 @@ mod tests {
         replica.sync_from_editor(editor.editor(), session);
         replica.set_editing(true);
         for p in ["x", "y", "other"] {
-            replica.set_param(p, 1.0);
+            replica.set_param(&ParamId::new(p).unwrap(), 1.0);
         }
         let revision = replica.rev();
         let recording = replica
@@ -1785,7 +1790,7 @@ mod tests {
             replica.recording_pairs(&face, "y"),
             vec![["x".to_string(), "y".to_string()]]
         );
-        replica.set_param("y", 0.25);
+        replica.set_param(&ParamId::new("y").unwrap(), 0.25);
         assert!(
             replica
                 .recording(&face, "x", Some("y"), [1.0, 1.0])

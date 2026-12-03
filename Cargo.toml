@@ -15,6 +15,7 @@ members = [
     "crates/catchlight-editor-cli",
     "crates/catchlight-editor",
     "crates/catchlight-editor-wasm",
+    "crates/catchlight-player",
     "crates/catchlight-player-wasm",
     "crates/catchlight-wgpu",
     "crates/visual-tests",
@@ -46,6 +47,7 @@ catchlight-extension-humanoid = { path = "crates/catchlight-extension-humanoid",
 catchlight-extension-expressions = { path = "crates/catchlight-extension-expressions", version = "0.5.0" }
 catchlight-importer = { path = "crates/catchlight-importer", version = "0.5.0" }
 catchlight-auto-rig = { path = "crates/catchlight-auto-rig", version = "0.5.0" }
+catchlight-player = { path = "crates/catchlight-player", version = "0.5.0" }
 catchlight-player-wasm = { path = "crates/catchlight-player-wasm", version = "0.5.0" }
 catchlight-editor-core = { path = "crates/catchlight-editor-core", version = "0.5.0" }
 catchlight-editor-protocol = { path = "crates/catchlight-editor-protocol", version = "0.5.0" }

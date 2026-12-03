@@ -12,7 +12,7 @@ use std::process::Command;
 
 const CLI: &str = "catchlight-cli";
 
-const PLAYER: &str = "catchlight-player-wasm";
+const PLAYERS: [&str; 2] = ["catchlight-player", "catchlight-player-wasm"];
 
 const NEVER_IN_THE_PLAYER: [&str; 6] = [
     "catchlight-auto-rig",
@@ -37,7 +37,9 @@ fn the_cli_never_depends_on_the_editor_server_its_protocol_or_a_client() {
 
 #[test]
 fn the_player_never_depends_on_anything_that_edits() {
-    never_depends(PLAYER, &NEVER_IN_THE_PLAYER);
+    for player in PLAYERS {
+        never_depends(player, &NEVER_IN_THE_PLAYER);
+    }
 }
 
 fn never_depends(from: &str, forbidden: &[&str]) {

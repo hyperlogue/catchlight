@@ -13,10 +13,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 catchlight-core.workspace = true
-catchlight-extension-animations.workspace = true
+catchlight-player.workspace = true
 catchlight-extension-expressions.workspace = true
-catchlight-extension-humanoid.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

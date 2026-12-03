@@ -2023,6 +2023,7 @@ dependencies = [
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
+ "catchlight-player",
  "catchlight-player-wasm",
  "console_error_panic_hook",
  "image",
@@ -2114,18 +2115,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "catchlight-player-wasm"
+name = "catchlight-player"
 version = "0.5.0"
 dependencies = [
  "catchlight-core",
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
+ "serde",
+]
+
+[[package]]
+name = "catchlight-player-wasm"
+version = "0.5.0"
+dependencies = [
+ "catchlight-core",
+ "catchlight-extension-expressions",
+ "catchlight-player",
  "catchlight-wgpu",
  "console_error_panic_hook",
  "glam",
  "js-sys",
- "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",

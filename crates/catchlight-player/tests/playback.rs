@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use catchlight_extension_animations::{Animations, Clip};
-use catchlight_player_wasm::Playback;
+use catchlight_player::Playback;
 
 fn lan() -> Playback {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/models/lan.clm");
@@ -13,15 +13,15 @@ fn lan() -> Playback {
 #[test]
 fn a_file_is_posed_and_measured_without_an_editor() {
     let mut playback = lan();
-    let [min_x, min_y, max_x, max_y] = playback.bounds().unwrap();
-    assert!(min_x < max_x && min_y < max_y);
+    let bounds = playback.bounds().unwrap();
+    assert!(bounds.min.x < bounds.max.x && bounds.min.y < bounds.max.y);
     assert!(playback.zone_bounds("full_body").is_some());
     assert!(playback.zone_bounds("no such zone").is_none());
 
     let params = playback.params();
     let param = params.iter().find(|p| p.min < p.max).unwrap();
-    assert!(playback.set_param(param.id.as_str(), param.max));
-    assert_eq!(playback.param_value(param.id.as_str()), Some(param.max));
+    assert!(playback.set_param(&param.id, param.max));
+    assert_eq!(playback.param_value(&param.id), Some(param.max));
     assert!(!playback.play("no such clip"));
 }
 

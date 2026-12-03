@@ -1,9 +1,8 @@
-//! One model posed by live inputs, a clip and a voice. No GPU, so it tests
-//! natively.
+//! One model posed by live inputs, a clip and a voice.
 
 use std::collections::BTreeMap;
 
-use catchlight_core::geometry::EvaluatedGeometry;
+use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
 use catchlight_core::{
     BlendMode, LoadError, Model, ModelFormat, NodeKind, ParamId, Puppet, Vec2, load_model,
 };
@@ -24,7 +23,7 @@ pub struct Playing {
 
 /// What the heard voice gives its mouth.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct VoiceJson {
+pub struct HeardVoice {
     /// How loud the voice is, 0..1, against the room and the speaker.
     pub level: f32,
     /// The weight lip sync gives each viseme it plays.
@@ -33,7 +32,7 @@ pub struct VoiceJson {
 
 /// The live inputs a puppet is posed with, by name.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct LiveInputsJson {
+pub struct LiveInputValues {
     pub controls: BTreeMap<String, f32>,
     pub expressions: BTreeMap<String, f32>,
     pub visemes: BTreeMap<String, f32>,
@@ -41,7 +40,7 @@ pub struct LiveInputsJson {
 
 /// A param a page can set, and the values it takes.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ParamJson {
+pub struct ParamInfo {
     pub id: ParamId,
     pub name: String,
     pub min: f32,
@@ -190,10 +189,10 @@ impl Playback {
             .unwrap_or_default()
     }
 
-    pub fn params(&self) -> Vec<ParamJson> {
+    pub fn params(&self) -> Vec<ParamInfo> {
         let param = |id: &ParamId| {
             let param = self.model.param(id)?;
-            Some(ParamJson {
+            Some(ParamInfo {
                 id: id.clone(),
                 name: param.name.to_string(),
                 min: param.min,
@@ -212,12 +211,11 @@ impl Playback {
             .unwrap_or_default()
     }
 
-    /// Where a zone is in the pose of the last tick, as `[min_x, min_y,
-    /// max_x, max_y]`; `None` when it is unmarked or draws nothing.
-    pub fn zone_bounds(&self, zone: &str) -> Option<[f32; 4]> {
+    /// Where a zone is in the pose of the last tick; `None` when it is
+    /// unmarked or draws nothing.
+    pub fn zone_bounds(&self, zone: &str) -> Option<Bounds2> {
         let geometry = EvaluatedGeometry::new(&self.model, &self.puppet).ok()?;
-        let bounds = Body::zone_named(&self.model, &geometry, zone).ok()??;
-        Some([bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y])
+        Body::zone_named(&self.model, &geometry, zone).ok()?
     }
 
     /// Holds motion responses still and stops the playing clip, apart from
@@ -230,17 +228,14 @@ impl Playback {
         self.apply_motion();
     }
 
-    pub fn set_param(&mut self, id: &str, value: f32) -> bool {
-        let Ok(id) = id.parse::<ParamId>() else {
-            return false;
-        };
-        if !self.puppet.param_ids().any(|p| *p == id) {
+    pub fn set_param(&mut self, id: &ParamId, value: f32) -> bool {
+        if !self.puppet.param_ids().any(|p| p == id) {
             return false;
         }
-        self.puppet.set_param_value(&id, value);
+        self.puppet.set_param_value(id, value);
         // The slider wins over a live control mapped onto the same param.
         if let Ok(humanoid) = self.model.extension::<Humanoid>() {
-            for control in humanoid.controls_for(&id) {
+            for control in humanoid.controls_for(id) {
                 self.inputs.controls.remove(control);
             }
         }
@@ -304,9 +299,9 @@ impl Playback {
     }
 
     /// What the voice gives the mouth now; `None` with no voice.
-    pub fn voice(&self) -> Option<VoiceJson> {
+    pub fn voice(&self) -> Option<HeardVoice> {
         let voice = self.voice.as_ref()?;
-        Some(VoiceJson {
+        Some(HeardVoice {
             level: voice.level(),
             visemes: voice.visemes().map(|(n, w)| (n.into(), w)).collect(),
         })
@@ -318,9 +313,9 @@ impl Playback {
         self.tick(0.0);
     }
 
-    pub fn inputs(&self) -> LiveInputsJson {
+    pub fn inputs(&self) -> LiveInputValues {
         let inputs = &self.inputs;
-        LiveInputsJson {
+        LiveInputValues {
             controls: inputs.controls.iter().map(|(n, v)| (n.into(), v)).collect(),
             expressions: inputs
                 .expressions
@@ -356,9 +351,8 @@ impl Playback {
     }
 
     /// `None` when nothing posed it and no driver claims it, or it does not exist.
-    pub fn param_value(&self, id: &str) -> Option<f32> {
-        let id = id.parse::<ParamId>().ok()?;
-        self.puppet.param_value(&id)
+    pub fn param_value(&self, id: &ParamId) -> Option<f32> {
+        self.puppet.param_value(id)
     }
 
     /// The person's own pause, apart from editing. A playing clip keeps
@@ -418,10 +412,10 @@ impl Playback {
         self.moving
     }
 
-    /// Posed world-space bounds of the drawn geometry after the last tick, as
-    /// `[min_x, min_y, max_x, max_y]`; `None` when nothing is drawn. Drawn means
-    /// what the render list counts, ignoring upload state.
-    pub fn bounds(&self) -> Option<[f32; 4]> {
+    /// Posed world-space bounds of the drawn geometry after the last tick;
+    /// `None` when nothing is drawn. Drawn means what the render list counts,
+    /// ignoring upload state.
+    pub fn bounds(&self) -> Option<Bounds2> {
         let tree = self.puppet.tree();
         let transforms = self.puppet.transforms();
         // `enabled` is ANDed down the tree; depth-first visits parents first.
@@ -476,7 +470,7 @@ impl Playback {
         // Only an empty sweep leaves the seeds untouched; a NaN vertex would
         // also poison the box, and a camera fitted to NaN shows nothing at all.
         (min.x <= max.x && min.y <= max.y && min.is_finite() && max.is_finite())
-            .then_some([min.x, min.y, max.x, max.y])
+            .then_some(Bounds2 { min, max })
     }
 }
 
