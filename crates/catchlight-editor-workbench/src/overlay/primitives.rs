@@ -97,6 +97,8 @@ pub struct OverlayStyle {
     pub text_dim: Color,
     pub surface: Color,
     pub danger: Color,
+    /// What a recording draws in: the gizmo and the mesh's lines.
+    pub record: Color,
     /// Behind the model: [`Background::Plain`], and under the dots.
     pub canvas: Color,
     /// The dot grid's dots, drawn over [`Self::canvas`].
@@ -118,6 +120,8 @@ impl Default for OverlayStyle {
             text_dim: Color::hex(0x8491a0),
             surface: Color::hex(0x1d232a),
             danger: Color::hex(0xf5a6a6),
+            // The web's `--cl-record`.
+            record: Color::hex(0xdc3345),
             canvas: Color::hex(0x171d22),
             // The web's `#ffffff40` dots under its grid layer's 0.32 opacity.
             dots: Color {

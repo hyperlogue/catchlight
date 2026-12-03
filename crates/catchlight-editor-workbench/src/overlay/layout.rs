@@ -6,9 +6,9 @@ use super::{Color, Primitive, Stroke};
 use crate::Scene;
 use crate::tools::gizmo::{
     BOX_STROKE, FOCUS_OFFSET, FOCUS_OUTLINE, GizmoLayout, HANDLE_STROKE, HOVER_STROKE, Handle,
-    MESH_LINE_OPACITY, MESH_LINE_STROKE, RECORD_COLOR, STEM_STROKE, VERTEX_DOT_FILL,
-    VERTEX_DOT_LIT_FILL, VERTEX_DOT_LIT_RADIUS, VERTEX_DOT_LIT_STROKE, VERTEX_DOT_RADIUS,
-    VERTEX_DOT_STROKE, VERTEX_DOT_STROKE_COLOR, VertexHandles, VertexLayout,
+    MESH_LINE_OPACITY, MESH_LINE_STROKE, STEM_STROKE, VERTEX_DOT_FILL, VERTEX_DOT_LIT_FILL,
+    VERTEX_DOT_LIT_RADIUS, VERTEX_DOT_LIT_STROKE, VERTEX_DOT_RADIUS, VERTEX_DOT_STROKE,
+    VERTEX_DOT_STROKE_COLOR, VertexHandles, VertexLayout,
 };
 use crate::tools::vertices::{
     CONNECT_TRIANGLE_OPACITY, CONSTRAINT_STROKE, MeshLayout, TRIANGLE_COLOR, TRIANGLE_STROKE,
@@ -94,7 +94,7 @@ fn gizmo(scene: &Scene, out: &mut Vec<Primitive>) {
     let style = scene.style();
     let state = scene.gizmo();
     let accent = if state.recording {
-        RECORD_COLOR
+        style.record
     } else {
         style.accent
     };

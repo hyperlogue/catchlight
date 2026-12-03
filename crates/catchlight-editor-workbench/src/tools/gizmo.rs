@@ -34,8 +34,6 @@ pub const FOCUS_OFFSET: f32 = 2.0;
 /// stroke, so a handle reaches half its resting stroke past its edge.
 pub const HIT_SLOP: f32 = HANDLE_STROKE / 2.0;
 
-/// Record mode draws in `--cl-record` (theme.css:21, 2770-2779, 2948-2957).
-pub const RECORD_COLOR: Color = Color::hex(0xdc3345);
 /// `[data-catchlight-mesh-lines]`'s `stroke-width: 0.6` (theme.css:1007).
 pub const MESH_LINE_STROKE: f32 = 0.6;
 /// The lines' group is at `opacity: 0.75` and each recording triangle at
@@ -50,8 +48,8 @@ pub const VERTEX_DOT_LIT_RADIUS: f32 = 5.0;
 /// `stroke-width: 1.25`, `2` hovered or focused (theme.css:3006, 3015).
 pub const VERTEX_DOT_STROKE: f32 = 1.25;
 pub const VERTEX_DOT_LIT_STROKE: f32 = 2.0;
-/// The dots' colours are fixed in the web's theme (theme.css:3004-3005,
-/// 3013).
+/// The dots' colours are fixed in the web's theme rather than theme
+/// variables, as mesh mode's are (theme.css:3004-3005, 3013).
 pub const VERTEX_DOT_FILL: Color = Color::hex(0x703d40);
 pub const VERTEX_DOT_STROKE_COLOR: Color = Color::hex(0xffccc9);
 pub const VERTEX_DOT_LIT_FILL: Color = Color::hex(0xfff1f0);
@@ -92,7 +90,7 @@ pub struct Gizmo {
     pub focused: Option<Handle>,
     /// The handle a drag holds; drawn as hovered.
     pub active: Option<Handle>,
-    /// A recording is armed: drawn in [`RECORD_COLOR`].
+    /// A recording is armed: drawn in the style's record colour.
     pub recording: bool,
     /// Recording a mesh shape: the node's vertices are the handles, in
     /// place of the corners and rotation.

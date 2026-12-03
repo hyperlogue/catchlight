@@ -19,14 +19,14 @@ use catchlight_editor_protocol::{
     SessionId, TextureEncoding,
 };
 use catchlight_editor_server::Attachments;
-use catchlight_editor_workbench::gizmo::{RECORD_COLOR, VERTEX_DOT_FILL, VERTEX_DOT_LIT_FILL};
+use catchlight_editor_workbench::gizmo::{VERTEX_DOT_FILL, VERTEX_DOT_LIT_FILL};
 use catchlight_editor_workbench::record::{
     Axis, Channel, InspectorBody, InspectorView, KeyLayout, KeysView, MOVED, NO_NODE, NO_PARAM,
     NO_VERTICES, RecordDock, RecordInspector, RecordedField, STOPPED, Step, display,
 };
 use catchlight_editor_workbench::{
-    Gizmo, Key, KeyEvent, Mode, Modifiers, NoticeLevel, PointerEvent, Primitive, RecordTool,
-    Replica, Stroke, VertexLayout, Workbench,
+    Color, Gizmo, Key, KeyEvent, Mode, Modifiers, NoticeLevel, OverlayStyle, PointerEvent,
+    Primitive, RecordTool, Replica, Stroke, VertexLayout, Workbench,
 };
 
 use common::{Bench, add_group, body, gated, granted, root};
@@ -867,9 +867,22 @@ fn many_key_positions_show_steppers() {
     assert!(rig.wb().step_key(session, Axis::Y, Step::Next).is_err());
 }
 
+/// A theme's record colour, unlike the default.
+const RECORD: Color = Color::hex(0x00ff00);
+
+fn themed(rig: &mut Rig) {
+    rig.replica_mut().with_scene(|scene| {
+        scene.set_style(OverlayStyle {
+            record: RECORD,
+            ..OverlayStyle::default()
+        });
+    });
+}
+
 #[test]
-fn the_overlay_draws_a_recording_in_its_colour() {
-    let rig = Rig::armed(RecordTool::Shape);
+fn the_overlay_draws_a_recording_in_the_styles_record_colour() {
+    let mut rig = Rig::armed(RecordTool::Shape);
+    themed(&mut rig);
     let out = rig.frame();
     let dots = out
         .iter()
@@ -878,12 +891,12 @@ fn the_overlay_draws_a_recording_in_its_colour() {
     assert_eq!(dots, 4);
     let lines = out
         .iter()
-        .filter(|p| matches!(p, Primitive::Line { color, .. } if color.r == RECORD_COLOR.r))
+        .filter(|p| matches!(p, Primitive::Line { color, .. } if color.g == RECORD.g && color.r == RECORD.r))
         .count();
     assert_eq!(lines, 5, "each edge of two triangles once");
     assert!(out.iter().any(|p| matches!(
         p,
-        Primitive::Rect { stroke: Some(Stroke { color, .. }), .. } if *color == RECORD_COLOR
+        Primitive::Rect { stroke: Some(Stroke { color, .. }), .. } if *color == RECORD
     )));
     let layout = VertexLayout::of(&rig.replica().scene().lock()).unwrap();
     assert_eq!(
@@ -898,14 +911,15 @@ fn the_overlay_draws_a_recording_in_its_colour() {
         |p| matches!(p, Primitive::Circle { fill: Some(c), .. } if *c == VERTEX_DOT_LIT_FILL)
     ));
 
-    let rig = Rig::armed(RecordTool::Transform);
+    let mut rig = Rig::armed(RecordTool::Transform);
+    themed(&mut rig);
     let out = rig.frame();
     let red = out
         .iter()
         .filter(|p| {
             matches!(
                 p,
-                Primitive::Rect { stroke: Some(Stroke { color, .. }), .. } if *color == RECORD_COLOR
+                Primitive::Rect { stroke: Some(Stroke { color, .. }), .. } if *color == RECORD
             )
         })
         .count();
