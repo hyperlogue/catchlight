@@ -120,6 +120,12 @@ impl Presenter {
             }),
             changed: Condvar::new(),
         });
+        // While the show is still, the window still asks for the frame again
+        // when its own content over the viewport changes.
+        surface.on_stale({
+            let shared = Arc::clone(&shared);
+            move || shared.update(|_| ())
+        });
         let (done, finished) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("catchlight-preview".into())
