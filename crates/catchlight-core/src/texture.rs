@@ -78,6 +78,18 @@ impl EncodedTexture {
             rgba: rgba.into(),
         })
     }
+
+    /// The size and the alpha channel alone, a byte per texel, top row first;
+    /// `None` for an image that stores no alpha, which is opaque throughout.
+    pub fn decode_alpha(&self) -> Result<(u32, u32, Option<Vec<u8>>), image::ImageError> {
+        let img = image::load_from_memory_with_format(&self.data, self.format.to_image_format())?;
+        let (width, height) = (img.width(), img.height());
+        if !img.color().has_alpha() {
+            return Ok((width, height, None));
+        }
+        let alpha = img.into_rgba8().pixels().map(|pixel| pixel.0[3]).collect();
+        Ok((width, height, Some(alpha)))
+    }
 }
 
 /// Indexed `alpha * 256 + channel`.

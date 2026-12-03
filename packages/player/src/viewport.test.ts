@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { FakePlayback, FakeViewport } from "./fakes.js";
+import { FakeHitTester, FakePlayback, FakePlayer, FakeViewport } from "./fakes.js";
 import { READBACK, Viewport, devicePixelSize } from "./viewport.js";
 
 function entry(parts: {
@@ -193,41 +193,30 @@ describe("the backing store", () => {
   });
 });
 
-describe("the alpha under a point", () => {
-  test("is asked for in device pixels, whatever the screen's ratio", () => {
-    const browser = stubBrowser(400, 300, 2);
-    const view = new FakeViewport();
-    view.alpha = 77;
-    const viewport = new Viewport(view, browser.canvas, undefined, 8192);
-    viewport.start();
-
-    expect(viewport.alphaAt(100, 30, 25)).toBe(77);
-    expect(view.asked).toEqual([200, 60, 50, 50]);
-
-    viewport.stop();
-    browser.restore();
-  });
-
-  test("scales each axis by its own ratio when the backing store was capped", () => {
+describe("a hit test", () => {
+  test("is asked in fractions of the canvas box, whatever the backing store", () => {
     const browser = stubBrowser(400, 100, 2);
     const view = new FakeViewport();
     const viewport = new Viewport(view, browser.canvas, undefined, 400);
     viewport.start();
     expect(view.size).toEqual([400, 200]);
 
-    viewport.alphaAt(100, 50, 10);
-    expect(view.asked).toEqual([100, 100, 10, 20]);
+    const tester = new FakeHitTester(new FakePlayer(new Uint8Array()), 10, 2);
+    tester.answer = true;
+    expect(viewport.hit(tester, 100, 50, 20, 4)).toBe(true);
+    expect(tester.asked).toEqual([view, 0.25, 0.5, 0.05, 0.2, 0.01, 0.04]);
 
     viewport.stop();
     browser.restore();
   });
 
-  test("is nothing on a canvas with no box", () => {
+  test("misses on a canvas with no box", () => {
     const view = new FakeViewport();
-    view.alpha = 255;
+    const tester = new FakeHitTester(new FakePlayer(new Uint8Array()), 10, 2);
+    tester.answer = true;
     const canvas = { clientWidth: 0, clientHeight: 0 } as HTMLCanvasElement;
-    expect(new Viewport(view, canvas).alphaAt(0, 0, 25)).toBe(0);
-    expect(view.asked).toBeUndefined();
+    expect(new Viewport(view, canvas).hit(tester, 0, 0, 25, 2)).toBe(false);
+    expect(tester.asked).toBeUndefined();
   });
 });
 

@@ -23,8 +23,8 @@ button.onclick = () => startLipSync(player); // the microphone
 
 Give the canvas a CSS size; the player matches its resolution to the screen.
 The background is an opaque color, or `'transparent'` to show the page behind
-the character; `player.alphaAt(x, y)` then tells a pointer on the character
-from one beside it. Call `player.dispose()` when the canvas goes away.
+the character. `await player.hitTester()` gives a `hit(x, y)` that tells a
+pointer on the character from one beside it. Call `player.dispose()` when the canvas goes away.
 
 Importing the package root does not load the WASM runtime. `init` loads the
 adjacent `catchlight_bg.wasm`, which bundlers such as Vite emit with the

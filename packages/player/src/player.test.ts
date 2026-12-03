@@ -108,13 +108,74 @@ describe("a player", () => {
     expect(view.background).toBe("transparent");
   });
 
-  test("answers the alpha under a pointer in CSS pixels", async () => {
-    const { player, view } = await open();
-    view.alpha = 200;
-    expect(player.alphaAt(50, 150, 25)).toBe(200);
-    expect(view.asked).toEqual([50, 150, 25, 25]);
-    expect(player.alphaAt(1, 2)).toBe(200);
-    expect(view.asked).toEqual([1, 2, 0, 0]);
+  test("a hit tester prepares every texture, then asks in fractions of the canvas", async () => {
+    const { player, view, wasm, fake } = await open();
+    const tester = await player.hitTester();
+    const made = wasm.testers[0]!;
+    expect([made.player, made.threshold, made.detail]).toEqual([fake, 10, 2]);
+    expect(made.prepared).toEqual([0, 1]);
+
+    expect(tester.hit(50, 150, 25)).toBe(false);
+    expect(made.asked).toEqual([view, 0.25, 0.75, 0.125, 0.125, 0.01, 0.01]);
+    made.answer = true;
+    expect(tester.hit(100, 100)).toBe(true);
+    expect(made.asked?.slice(1, 5)).toEqual([0.5, 0.5, 0, 0]);
+  });
+
+  test("a hit tester takes its threshold, spacing and detail", async () => {
+    const { player, wasm } = await open();
+    const tester = await player.hitTester({ threshold: 128, spacing: 8, detail: 4 });
+    const made = wasm.testers[0]!;
+    expect([made.threshold, made.detail]).toEqual([128, 4]);
+    tester.hit(0, 0, 10);
+    expect(made.asked?.slice(5)).toEqual([0.04, 0.04]);
+
+    await player.hitTester({ threshold: 0, spacing: -1, detail: 3 as 1 });
+    const defaulted = wasm.testers[1]!;
+    expect([defaulted.threshold, defaulted.detail]).toEqual([1, 2]);
+  });
+
+  test("a disposed hit tester is freed once and hits nothing", async () => {
+    const { player, wasm } = await open();
+    const tester = await player.hitTester();
+    const made = wasm.testers[0]!;
+    made.answer = true;
+    tester.dispose();
+    tester.dispose();
+    expect(made.freed).toBe(1);
+    expect(tester.hit(100, 100)).toBe(false);
+    player.dispose();
+    expect(made.freed).toBe(1);
+  });
+
+  test("a player disposed while a hit tester is being prepared makes none", async () => {
+    const { player, wasm } = await open();
+    const now = performance.now;
+    let clock = 0;
+    // Every texture overruns its slice, so each is followed by a yield.
+    performance.now = () => (clock += 10);
+    try {
+      const making = player.hitTester();
+      const made = wasm.testers[0]!;
+      expect(made.prepared).toEqual([0]);
+      player.dispose();
+      await expect(making).rejects.toThrow("disposed");
+      expect(made.prepared).toEqual([0]);
+      expect(made.freed).toBe(1);
+    } finally {
+      performance.now = now;
+    }
+  });
+
+  test("disposing the player frees its hit testers, and it makes no more", async () => {
+    const { player, wasm } = await open();
+    const tester = await player.hitTester();
+    wasm.testers[0]!.answer = true;
+    player.dispose();
+    expect(wasm.testers[0]!.freed).toBe(1);
+    expect(tester.hit(100, 100)).toBe(false);
+    await expect(player.hitTester()).rejects.toThrow("disposed");
+    expect(wasm.testers.length).toBe(1);
   });
 
   test("captures the picture as an image", async () => {
@@ -142,12 +203,10 @@ describe("a player", () => {
 
   test("frees everything once, and does nothing afterwards", async () => {
     const { player, fake, view, wasm } = await open();
-    view.alpha = 255;
     player.dispose();
     player.dispose();
     expect([view.freed, fake.freed, wasm.gpu.freed]).toEqual([1, true, true]);
     expect(player.closed).toBe(true);
-    expect(player.alphaAt(10, 10)).toBe(0);
     expect(player.play("wave")).toBe(false);
     expect(player.frame()).toBe(false);
     expect(player.clips()).toEqual([]);

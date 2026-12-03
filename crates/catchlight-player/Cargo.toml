@@ -15,5 +15,8 @@ catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
 serde.workspace = true
 
+[dev-dependencies]
+image.workspace = true
+
 [lints]
 workspace = true

@@ -1,6 +1,8 @@
 /** A `.clm` file playing on a canvas. */
 
 import { fitCamera } from "./camera.js";
+import { HitTester, prepare, resolveOptions } from "./hit.js";
+import type { HitTesterOptions } from "./hit.js";
 import type { Bounds, Camera } from "./camera.js";
 import { Playback } from "./playback.js";
 import type { Param } from "./playback.js";
@@ -22,14 +24,22 @@ export class Player extends Playback {
   /** What reading an older file changed to open it, worded for the user. */
   readonly loadWarnings: readonly string[];
 
+  #wasm: PlayerModule;
   #gpu: WasmGpu;
   #viewport: Viewport;
+  #testers = new Set<HitTester>();
   /** Fits the camera again when the canvas changes shape. */
   #refit: (() => boolean) | undefined;
   #closed = false;
 
-  private constructor(player: WasmPlayer, gpu: WasmGpu, viewport: Viewport) {
+  private constructor(
+    wasm: PlayerModule,
+    player: WasmPlayer,
+    gpu: WasmGpu,
+    viewport: Viewport,
+  ) {
     super(player);
+    this.#wasm = wasm;
     this.#gpu = gpu;
     this.#viewport = viewport;
     this.loadWarnings = player.loadWarnings();
@@ -57,7 +67,7 @@ export class Player extends Playback {
       const view = asError(() => new wasm.Viewport(device, model, canvas));
       const viewport = new Viewport(view, canvas, undefined, device.maxSize());
       if (background) setBackground(viewport, background);
-      const player = new Player(model, device, viewport);
+      const player = new Player(wasm, model, device, viewport);
       viewport.start();
       player.frame();
       return player;
@@ -132,19 +142,28 @@ export class Player extends Playback {
   }
 
   /**
-   * The greatest alpha, 0..255, of the last drawn frame within `radius` CSS
-   * pixels of `(x, y)`, measured from the canvas's top-left as `offsetX` and
-   * `offsetY` are. 0 outside the canvas and before the first frame; 255
-   * anywhere on an opaque background.
-   *
-   * Cheap enough to call per pointer move: it reads a reduced mask of the
-   * frame. Nothing is kept until the first call, which therefore answers 0;
-   * call it once after creating the player to have answers from then on. An
-   * answer trails a moving picture by a frame or two, or by up to half a
-   * second when nothing has asked for a while.
+   * Makes what answers whether the model draws under a pointer. It decodes
+   * the alpha of every texture first, a fraction of a second spread over
+   * tasks, and keeps it until disposed: megabytes for a large model, which
+   * `detail` trades against accuracy. Rejects when the player is disposed
+   * before it is ready.
    */
-  alphaAt(x: number, y: number, radius = 0): number {
-    return this.#closed ? 0 : this.#viewport.alphaAt(x, y, radius);
+  async hitTester(options: HitTesterOptions = {}): Promise<HitTester> {
+    if (this.#closed) throw new Error("this player is disposed");
+    const { threshold, spacing, detail } = resolveOptions(options);
+    const wasm = new this.#wasm.HitTester(this.player, threshold, detail);
+    let ready = false;
+    try {
+      ready = await prepare(wasm, () => this.#closed);
+    } finally {
+      if (!ready || this.#closed) wasm.free();
+    }
+    if (!ready || this.#closed) throw new Error("this player is disposed");
+    const tester = new HitTester(wasm, this.#viewport, spacing, (released) => {
+      this.#testers.delete(released);
+    });
+    this.#testers.add(tester);
+    return tester;
   }
 
   /**
@@ -172,6 +191,7 @@ export class Player extends Playback {
     if (this.#closed) return;
     this.#closed = true;
     this.clearInvalidate();
+    for (const tester of [...this.#testers]) tester.dispose();
     this.#viewport.dispose();
     this.player.free();
     this.#gpu.free();

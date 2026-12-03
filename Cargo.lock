@@ -2191,6 +2191,7 @@ dependencies = [
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
+ "image",
  "serde",
 ]
 

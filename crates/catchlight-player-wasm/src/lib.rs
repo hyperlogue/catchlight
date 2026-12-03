@@ -4,13 +4,15 @@
 
 pub use catchlight_player::{HeardVoice, LiveInputValues, ParamInfo, Playback, Playing};
 
-#[cfg(any(target_arch = "wasm32", test))]
-mod coverage;
-
 #[cfg(target_arch = "wasm32")]
 mod gpu;
 #[cfg(target_arch = "wasm32")]
 pub use gpu::Gpu;
+
+#[cfg(target_arch = "wasm32")]
+mod hit;
+#[cfg(target_arch = "wasm32")]
+pub use hit::HitTester;
 
 #[cfg(target_arch = "wasm32")]
 mod player;

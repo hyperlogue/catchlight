@@ -92,11 +92,6 @@ export interface WasmViewport extends WasmOwned {
   setBackground(red: number, green: number, blue: number): void;
   /** Shows the page wherever the model does not draw, until `setBackground`. */
   setTransparent(): void;
-  /**
-   * The greatest alpha, 0..255, of the last drawn frame within the radii of
-   * `(x, y)`, in device pixels from the canvas's top-left.
-   */
-  alphaAt(x: number, y: number, radiusX: number, radiusY: number): number;
   /** Idempotent. */
   start(): void;
   /** Idempotent; `start` works again afterwards. */
@@ -107,6 +102,27 @@ export interface WasmViewport extends WasmOwned {
    * the canvas, so screenshots are blank.
    */
   readback(): Promise<WasmFrame>;
+}
+
+/** Holds the alpha of a player's textures once each has been prepared. */
+export interface WasmHitTester extends WasmOwned {
+  /** How many textures `prepare` takes. */
+  textures(): number;
+  /** Decodes one texture's alpha; tens of milliseconds for a large one. */
+  prepare(index: number): void;
+  /**
+   * Whether the model, as posed now, draws within the radii of `(x, y)` on
+   * `viewport`, sampling every `spacing`. All are fractions of the canvas.
+   */
+  hit(
+    viewport: WasmViewport,
+    x: number,
+    y: number,
+    radiusX: number,
+    radiusY: number,
+    spacingX: number,
+    spacingY: number,
+  ): boolean;
 }
 
 /**
@@ -122,4 +138,6 @@ export interface PlayerModule {
     player: WasmPlayer,
     canvas: HTMLCanvasElement,
   ) => WasmViewport;
+  /** `threshold` is 1..255; `detail` is texture texels per one kept, per axis. */
+  HitTester: new (player: WasmPlayer, threshold: number, detail: number) => WasmHitTester;
 }

@@ -2,6 +2,7 @@
 
 export { Player } from "./player.js";
 export type { Background, PlayerOptions } from "./player.js";
+export type { HitTester, HitTesterOptions } from "./hit.js";
 export { Playback } from "./playback.js";
 export type {
   LiveInputs,
@@ -20,6 +21,7 @@ export type {
   PlayerModule,
   WasmFrame,
   WasmGpu,
+  WasmHitTester,
   WasmOwned,
   WasmPlayer,
   WasmViewport,

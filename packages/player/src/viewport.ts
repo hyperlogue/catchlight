@@ -8,7 +8,7 @@
 
 import type { Playback, Unsubscribe } from "./playback.js";
 import type { Size } from "./camera.js";
-import type { WasmFrame, WasmViewport } from "./wasm.js";
+import type { WasmFrame, WasmHitTester, WasmViewport } from "./wasm.js";
 
 /**
  * Fallback backing-store ceiling: the floor of `max_texture_dimension_2d`
@@ -74,23 +74,22 @@ export class Viewport {
   }
 
   /**
-   * The greatest alpha, 0..255, of the last drawn frame within `radius` CSS
-   * pixels of `(x, y)`, measured from the canvas's top-left as `offsetX` and
-   * `offsetY` are. 0 outside the canvas and before the first frame; 255
-   * anywhere on an opaque background.
-   *
-   * Cheap enough to call per pointer move: it reads a reduced mask of the
-   * frame. Nothing is kept until the first call, which therefore answers 0;
-   * call it once after creating the player to have answers from then on. An
-   * answer trails a moving picture by a frame or two, or by up to half a
-   * second when nothing has asked for a while.
+   * Whether `tester` finds the model within `radius` CSS pixels of `(x, y)`,
+   * measured from the canvas's top-left as `offsetX` and `offsetY` are,
+   * sampling every `spacing` CSS pixels. False on a canvas with no box.
    */
-  alphaAt(x: number, y: number, radius = 0): number {
+  hit(tester: WasmHitTester, x: number, y: number, radius: number, spacing: number): boolean {
     const { clientWidth, clientHeight } = this.#canvas;
-    if (!(clientWidth > 0 && clientHeight > 0)) return 0;
-    const scaleX = this.#size.width / clientWidth;
-    const scaleY = this.#size.height / clientHeight;
-    return this.#wasm.alphaAt(x * scaleX, y * scaleY, radius * scaleX, radius * scaleY);
+    if (!(clientWidth > 0 && clientHeight > 0)) return false;
+    return tester.hit(
+      this.#wasm,
+      x / clientWidth,
+      y / clientHeight,
+      radius / clientWidth,
+      radius / clientHeight,
+      spacing / clientWidth,
+      spacing / clientHeight,
+    );
   }
 
   /** Idempotent, and restartable after `stop` (React StrictMode remounts). */

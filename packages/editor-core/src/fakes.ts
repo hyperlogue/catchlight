@@ -38,7 +38,7 @@ import type {
 } from "./backend.js";
 import { FeedQueue, ProtocolError } from "./backend.js";
 import type { FetchInit, HttpResponse, SocketLike } from "./connected.js";
-import { FakeGpu, FakePlayer, FakeViewport } from "@catchlight/player/fakes";
+import { FakeGpu, FakeHitTester, FakePlayer, FakeViewport } from "@catchlight/player/fakes";
 import type { WasmGpu, WasmPlayer } from "@catchlight/player";
 import type {
   ArtRequests,
@@ -1532,6 +1532,7 @@ export function fakeWasm(): FakeModule {
         },
       },
       Player: FakePlayer,
+      HitTester: FakeHitTester,
       Replica: TrackedReplica,
       Viewport: TrackedViewport,
     },

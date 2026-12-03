@@ -2,7 +2,13 @@
 
 import { Playback } from "./playback.js";
 import type { LiveInputs, Param, Playing, ShapeReader } from "./playback.js";
-import type { PlayerModule, WasmGpu, WasmPlayer, WasmViewport } from "./wasm.js";
+import type {
+  PlayerModule,
+  WasmGpu,
+  WasmHitTester,
+  WasmPlayer,
+  WasmViewport,
+} from "./wasm.js";
 
 /** Reports a small limit so the clamp is testable. */
 export class FakeGpu implements WasmGpu {
@@ -202,13 +208,6 @@ export class FakeViewport implements WasmViewport {
   setTransparent(): void {
     this.background = "transparent";
   }
-  /** What `alphaAt` answers, and what it was last asked. */
-  alpha = 0;
-  asked: [number, number, number, number] | undefined;
-  alphaAt(x: number, y: number, radiusX: number, radiusY: number): number {
-    this.asked = [x, y, radiusX, radiusY];
-    return this.alpha;
-  }
   free(): void {
     this.freed += 1;
   }
@@ -233,16 +232,58 @@ export interface FakePlayerModule {
   gpu: FakeGpu;
   players: FakePlayer[];
   viewports: FakeViewport[];
+  testers: FakeHitTester[];
+}
+
+export class FakeHitTester implements WasmHitTester {
+  /** How many textures there are to prepare, and which have been. */
+  count = 2;
+  prepared: number[] = [];
+  /** What `hit` answers, and what it was last asked. */
+  answer = false;
+  asked: [WasmViewport, number, number, number, number, number, number] | undefined;
+  freed = 0;
+  constructor(
+    readonly player: WasmPlayer,
+    readonly threshold: number,
+    readonly detail: number,
+  ) {}
+  textures(): number {
+    return this.count;
+  }
+  prepare(index: number): void {
+    this.prepared.push(index);
+  }
+  hit(
+    viewport: WasmViewport,
+    x: number,
+    y: number,
+    radiusX: number,
+    radiusY: number,
+    spacingX: number,
+    spacingY: number,
+  ): boolean {
+    this.asked = [viewport, x, y, radiusX, radiusY, spacingX, spacingY];
+    return this.answer;
+  }
+  free(): void {
+    this.freed += 1;
+  }
+  [Symbol.dispose](): void {
+    this.free();
+  }
 }
 
 export function fakePlayerWasm(setup: (player: FakePlayer) => void = () => {}): FakePlayerModule {
   const gpu = new FakeGpu();
   const players: FakePlayer[] = [];
   const viewports: FakeViewport[] = [];
+  const testers: FakeHitTester[] = [];
   return {
     gpu,
     players,
     viewports,
+    testers,
     module: {
       Gpu: { acquire: () => Promise.resolve(gpu) },
       Player: class extends FakePlayer {
@@ -256,6 +297,12 @@ export function fakePlayerWasm(setup: (player: FakePlayer) => void = () => {}): 
         constructor(_gpu: WasmGpu, _player: WasmPlayer, _canvas: HTMLCanvasElement) {
           super();
           viewports.push(this);
+        }
+      },
+      HitTester: class extends FakeHitTester {
+        constructor(player: WasmPlayer, threshold: number, detail: number) {
+          super(player, threshold, detail);
+          testers.push(this);
         }
       },
     },
