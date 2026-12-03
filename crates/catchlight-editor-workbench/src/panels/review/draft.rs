@@ -1,12 +1,11 @@
 //! The images a comment or reply being written carries.
 //!
-//! Rules from `packages/editor-web/src/lib/review.tsx`; the host holds the
-//! same limits in its `review/images.rs`.
+//! Rules from `packages/editor-web/src/lib/review.tsx`; the limit is the
+//! host's.
 
 use std::sync::Arc;
 
-/// The most images one comment holds.
-pub const MAX_COMMENT_IMAGES: usize = 4;
+pub use catchlight_editor_server::MAX_COMMENT_IMAGES;
 /// What the host stores; the file dialog offers these extensions.
 pub const IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 pub const NOT_AN_IMAGE: &str = "Attach PNG, JPEG or WebP images.";
