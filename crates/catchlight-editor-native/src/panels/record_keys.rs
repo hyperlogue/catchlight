@@ -306,6 +306,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("record_keys");
         match self.data(cx) {
             Some(KeysView::Shelf(shelf)) => self.shelf(&shelf, cx),
             Some(KeysView::Empty(empty)) => column().child(empty_state(&empty)),

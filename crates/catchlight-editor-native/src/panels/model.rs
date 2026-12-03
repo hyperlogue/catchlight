@@ -460,6 +460,7 @@ fn health(health: &Health) -> Div {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("model");
         let Some(data) = self.data(cx) else {
             return div().into_any_element();
         };

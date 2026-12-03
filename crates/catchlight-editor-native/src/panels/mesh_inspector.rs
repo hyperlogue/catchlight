@@ -157,6 +157,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("mesh_inspector");
         let Some(inspector) = self.data(cx) else {
             return column();
         };

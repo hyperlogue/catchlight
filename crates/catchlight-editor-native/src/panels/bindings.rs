@@ -602,6 +602,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("bindings");
         let Some(view) = self
             .bench
             .read(cx)

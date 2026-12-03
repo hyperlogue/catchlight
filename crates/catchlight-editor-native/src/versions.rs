@@ -237,6 +237,7 @@ impl Menu {
 
 impl Render for Menu {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("versions");
         let Some((session, view)) = self.data(cx) else {
             return div().into_any_element();
         };

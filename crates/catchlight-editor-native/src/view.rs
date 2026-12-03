@@ -137,6 +137,7 @@ fn panel_frame() -> Div {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("shell");
         let mut seen = Seen::of(self.bench.read(cx).workbench());
         let toolbar = self.toolbar(&mut seen, cx);
         let center = self.center(&seen, window, cx);

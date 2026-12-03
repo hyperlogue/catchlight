@@ -140,6 +140,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("artwork");
         let t = &TOKENS;
         let Some(view) = self.view(cx) else {
             return column();

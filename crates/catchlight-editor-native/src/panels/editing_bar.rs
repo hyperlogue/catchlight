@@ -137,6 +137,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("editing_bar");
         match self.data(cx) {
             Some(Bar::Mesh(bar)) => self.mesh(&bar, cx),
             Some(Bar::Record(bar)) => self.record(&bar, cx),

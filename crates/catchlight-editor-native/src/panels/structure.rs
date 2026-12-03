@@ -197,6 +197,7 @@ fn trailing(mark: &Mark, inert: bool, acts: &Acts) -> AnyElement {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("structure");
         let t = &TOKENS;
         let Some(view) = self
             .bench

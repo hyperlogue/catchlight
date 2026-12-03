@@ -80,6 +80,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("mesh_tools");
         let Some((tools, canvas)) = self.data(cx) else {
             return div();
         };

@@ -490,6 +490,7 @@ fn mark_row(key: &str, label: &str, marked: bool, standard: bool) -> catchlight_
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("controls");
         let Some(data) = self.data(cx) else {
             return div().into_any_element();
         };

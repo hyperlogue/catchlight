@@ -858,6 +858,7 @@ fn stroke(
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("review");
         let session = self.session;
         let (panel, markup) = {
             let workbench = self.bench.read(cx).workbench();

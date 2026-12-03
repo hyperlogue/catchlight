@@ -134,6 +134,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("animations");
         let Some((data, playhead)) = self.data(cx) else {
             return div().into_any_element();
         };

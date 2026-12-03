@@ -23,6 +23,7 @@ mod palette;
 mod panels;
 mod prompts;
 mod render;
+mod renders;
 mod schedule;
 mod shell;
 mod timings;

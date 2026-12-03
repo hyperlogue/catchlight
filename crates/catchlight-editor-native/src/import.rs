@@ -442,6 +442,7 @@ impl Dialog {
 
 impl Render for Dialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::renders::note("import");
         let Some(view) = self.bench.read(cx).workbench().import_view() else {
             self.pictures.clear();
             return div().into_any_element();
