@@ -29,7 +29,7 @@ use crate::NoStorage;
 use crate::ops::{automesh, default_name, emptied_reply, image_dims, make_kind};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::preview::PreviewRenderer;
-use crate::session::{Captured, Session};
+use crate::session::{Captured, Session, SessionStatus};
 use crate::{
     EditorError, KeptStore, NoKeptStore, Storage, edit, extension_value_info, limits, official,
     query, replica_query, versions,
@@ -368,6 +368,16 @@ impl Editor {
         self.with_session(id, |s| Ok(f(&s.model)))
     }
 
+    /// The live model with its status, read under one acquisition of the
+    /// session's lock, so no edit lands between them.
+    pub fn with_model_status<R>(
+        &self,
+        id: SessionId,
+        f: impl FnOnce(&Model, &SessionStatus) -> R,
+    ) -> Result<R, EditorError> {
+        self.with_session(id, |s| Ok(f(&s.model, &s.status())))
+    }
+
     #[cfg(test)]
     fn add_texture_bytes(
         &self,
@@ -458,16 +468,17 @@ impl Editor {
             Command::Save { session, path } => self.save(session, path),
             Command::ExportManifest { session, path } => self.export_manifest(session, path),
             Command::Status { session } => self.with_session_captured(session, |s| {
+                let status = s.status();
                 Ok(ResponseBody::Status {
                     status: StatusInfo {
-                        title: s.title.clone(),
-                        undo_steps: s.history.depths().0 as u32,
-                        redo_steps: s.history.depths().1 as u32,
+                        title: status.title,
+                        undo_steps: status.undo_steps as u32,
+                        redo_steps: status.redo_steps as u32,
                         node_count: s.model.node_count() as u32,
                         param_count: s.model.param_ids().len() as u32,
                         texture_count: s.model.texture_ids().len() as u32,
-                        dirty: s.dirty(),
-                        rev: s.rev,
+                        dirty: status.dirty,
+                        rev: status.rev,
                     },
                 })
             }),

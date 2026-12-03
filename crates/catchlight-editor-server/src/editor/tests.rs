@@ -766,3 +766,69 @@ fn a_payload_prints_its_byte_count() {
     };
     assert!(format!("{payload:?}").len() < 100, "{payload:?}");
 }
+
+/// Every edit adds one node, so a model read with a revision that some other
+/// edit has moved past would show the wrong count.
+#[test]
+fn the_model_and_its_status_are_read_together() {
+    let ed = Arc::new(Editor::new());
+    let s = session_of(body(ed.handle(req(
+        1,
+        Command::SessionNew {
+            name: Some("puppet".into()),
+            source: None,
+        },
+    ))));
+    let base = ed.with_model(s, Model::node_count).unwrap();
+    let editor = ed.clone();
+    let edits = std::thread::spawn(move || {
+        for id in 0..50 {
+            body(editor.handle(req(
+                id + 2,
+                Command::NodeAdd {
+                    session: s,
+                    parent: NodeId::new("root").unwrap(),
+                    kind: NodeKindArg::Group,
+                    name: None,
+                    node: None,
+                },
+            )));
+        }
+    });
+    while !edits.is_finished() {
+        ed.with_model_status(s, |model, status| {
+            assert_eq!(model.node_count() as u64, base as u64 + status.rev);
+            assert_eq!(status.undo_steps == 0, status.rev == 0);
+            assert_eq!(status.dirty, status.rev != 0);
+        })
+        .unwrap();
+    }
+    edits.join().unwrap();
+
+    body(ed.handle(req(
+        300,
+        Command::Undo {
+            session: s,
+            if_rev: 50,
+        },
+    )));
+    let ResponseBody::Status { status: wire } =
+        body(ed.handle(req(301, Command::Status { session: s })))
+    else {
+        panic!("not a status");
+    };
+    let status = ed.with_model_status(s, |_, status| status.clone()).unwrap();
+    assert_eq!(
+        status,
+        SessionStatus {
+            rev: 51,
+            title: "puppet".into(),
+            file: None,
+            dirty: true,
+            undo_steps: wire.undo_steps as usize,
+            redo_steps: 1,
+            viewing: None,
+        }
+    );
+    assert!(!status.read_only());
+}

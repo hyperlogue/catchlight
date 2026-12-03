@@ -175,6 +175,19 @@ impl Session {
         self.rev != self.saved_rev
     }
 
+    pub(crate) fn status(&self) -> SessionStatus {
+        let (undo_steps, redo_steps) = self.history.depths();
+        SessionStatus {
+            rev: self.rev,
+            title: self.title.clone(),
+            file: self.file.clone(),
+            dirty: self.dirty(),
+            undo_steps,
+            redo_steps,
+            viewing: self.viewing,
+        }
+    }
+
     pub(crate) fn puppet(&mut self) -> (&Model, &mut Puppet) {
         // Destructured so the model and the puppet are two borrows of two
         // fields rather than one of the session.
@@ -206,6 +219,27 @@ impl Session {
         let puppet = self.puppet.take().ok_or(PreviewError::PuppetBuild)?;
         self.pending_preview_pose = Some(puppet.pose());
         Ok(puppet)
+    }
+}
+
+/// What a session says of itself beside its model, as of one revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionStatus {
+    pub rev: u64,
+    pub title: String,
+    /// The storage key it was opened from or last saved to.
+    pub file: Option<String>,
+    pub dirty: bool,
+    pub undo_steps: usize,
+    pub redo_steps: usize,
+    /// Set on a read-only session showing a saved version.
+    pub viewing: Option<VersionViewing>,
+}
+
+impl SessionStatus {
+    #[must_use]
+    pub const fn read_only(&self) -> bool {
+        self.viewing.is_some()
     }
 }
 
