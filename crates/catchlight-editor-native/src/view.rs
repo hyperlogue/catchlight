@@ -4,15 +4,17 @@
 
 use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::chrome::{CanvasChrome, StatusBar, Toolbar, WindowAction};
+use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
 use catchlight_editor_workbench::workspace::{DockTab, LeftTab, TabButton, Workspace};
 use catchlight_editor_workbench::{Cursor, Replica, Workbench};
+use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, SharedString, Styled as _, Window, div, px,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use catchlight_ui::{
-    Button, ButtonVariant, Dock, DocumentTab, DocumentTabs, Edge, EmptyState, Icon, IconButton,
-    Label, MenuBar, ScrollArea, Split, TOKENS, Tab, TabStrip, column, row,
+    Button, ButtonVariant, CountBadge, Dock, DocumentTab, DocumentTabs, Edge, EmptyState, Icon,
+    IconButton, Label, MenuBar, ScrollArea, Split, TOKENS, Tab, TabStrip, column, row,
 };
 
 use crate::menus;
@@ -232,19 +234,7 @@ impl Shell {
             );
         }
         if let Some(review) = &toolbar.review {
-            let label = if review.detail.is_empty() {
-                review.label.clone()
-            } else {
-                format!("{} · {}", review.label, review.detail)
-            };
-            status = status.child(
-                Button::new("review", label)
-                    .icon(Icon::Comment)
-                    .tooltip(review.title.clone())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run(WindowAction::ShowReview, window, cx);
-                    })),
-            );
+            status = status.child(self.review_status(review, cx));
         }
         let save_state = &toolbar.save_state;
         status = status
@@ -282,6 +272,63 @@ impl Shell {
                     .variant(ButtonVariant::Primary),
             )
             .into_any_element()
+    }
+
+    /// The agent's state, as the web's `ReviewStatus`: opening it shows the
+    /// review tab, and its send button sends what waits.
+    fn review_status(&self, review: &ReviewStatus, cx: &mut Context<Self>) -> Div {
+        let working = review.phase == AgentPhase::Working;
+        let dot = match review.phase {
+            AgentPhase::Absent => TOKENS.text_dim,
+            AgentPhase::Away => TOKENS.warn,
+            AgentPhase::Listening => TOKENS.ok,
+            AgentPhase::Working => TOKENS.agent,
+        };
+        let agent = row()
+            .id("review")
+            .h(px(28.0))
+            .px(px(8.0))
+            .gap(px(6.0))
+            .rounded(TOKENS.radius)
+            .border_1()
+            .border_color(if working { TOKENS.agent } else { TOKENS.border })
+            .bg(if working {
+                TOKENS.agent_soft
+            } else {
+                TOKENS.well
+            })
+            .cursor_pointer()
+            .tooltip(catchlight_ui::tooltip(review.title.clone()))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.run(WindowAction::ShowReview, window, cx);
+            }))
+            .child(div().flex_none().size(px(7.0)).rounded_full().bg(dot))
+            .child(review.label.clone())
+            .when(!review.detail.is_empty(), |agent| {
+                agent.child(
+                    div()
+                        .text_size(TOKENS.font_size_small)
+                        .text_color(TOKENS.text_dim)
+                        .child(review.detail.clone()),
+                )
+            })
+            .when(review.replied > 0, |agent| {
+                agent.child(CountBadge::new(review.replied).attention(review.attention))
+            });
+        let mut status = row().flex_none().gap(px(4.0)).child(agent);
+        if let Some(send) = &review.send {
+            status = status.child(
+                Button::new("review-send", send.label.clone())
+                    .icon(Icon::Send)
+                    .variant(ButtonVariant::Primary)
+                    .disabled(!send.enabled)
+                    .tooltip(send.title)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run(WindowAction::SendReview, window, cx);
+                    })),
+            );
+        }
+        status
     }
 
     fn left_panel(&mut self, seen: &Seen, window: &mut Window, cx: &mut Context<Self>) -> Div {
