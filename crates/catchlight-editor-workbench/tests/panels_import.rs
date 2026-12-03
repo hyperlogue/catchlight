@@ -1,0 +1,637 @@
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test aborts on a broken fixture"
+)]
+
+//! Layer import through a stand-in for the paid image model: choosing the
+//! layers, the options, drawing, an import that succeeds, fails and is
+//! cancelled, the key kept out of every message, and where drops go.
+//!
+//! No test here reaches the real image model: every bench draws through
+//! [`StandIn`].
+
+mod common;
+
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+
+use catchlight_editor_protocol::{ExpressionArtKind, SessionId};
+use catchlight_editor_server::{Attachments, Editor, ImageModel, NoKeptStore};
+use catchlight_editor_workbench::panels::import::{
+    ArtAction, ArtDrawer, ArtSource, Dropped, ImportView, KeyView, MISSING_PICTURE, Picture,
+    RigStep, file_key,
+};
+use catchlight_editor_workbench::{Answer, Guarded, NoticeLevel, Workbench};
+
+use common::{Bench, model_file};
+
+/// What the stand-in draws, and whether it holds each drawing until let go.
+#[derive(Debug, Default)]
+struct StandIn {
+    fail: bool,
+    held: Mutex<bool>,
+    let_go: Condvar,
+    calls: Mutex<Vec<ExpressionArtKind>>,
+}
+
+impl StandIn {
+    fn hold(&self) {
+        *self.held.lock().unwrap() = true;
+    }
+
+    fn release(&self) {
+        *self.held.lock().unwrap() = false;
+        self.let_go.notify_all();
+    }
+}
+
+impl ArtDrawer for StandIn {
+    fn draw(
+        &self,
+        _host: &Editor,
+        art: ExpressionArtKind,
+        artwork: Attachments,
+    ) -> Result<Vec<u8>, String> {
+        assert!(artwork.names().contains(&"info"), "drawn from the layers");
+        self.calls.lock().unwrap().push(art);
+        drop(
+            self.let_go
+                .wait_while(self.held.lock().unwrap(), |held| *held)
+                .unwrap(),
+        );
+        if self.fail {
+            Err("the image model refused".to_owned())
+        } else {
+            // Not art a rig accepts: an import with it fails at the rig.
+            Ok(png(300, 260, [250, 226, 214]))
+        }
+    }
+}
+
+fn png(width: u32, height: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
+    let image = image::RgbaImage::from_pixel(width, height, image::Rgba([r, g, b, 255]));
+    let mut out = Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn ellipse([cx, cy, rx, ry]: [f32; 4]) -> impl Fn(f32, f32) -> bool {
+    move |x, y| ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.0
+}
+
+/// A See-through export of a simple face, as the host's own rig test makes
+/// it, written as a folder of layers with its `info.json`.
+fn export(dir: &Path) -> PathBuf {
+    let folder = dir.join("akari");
+    std::fs::create_dir_all(&folder).unwrap();
+    let both = |[cx, cy, rx, ry]: [f32; 4]| {
+        let (a, b) = (ellipse([cx, cy, rx, ry]), ellipse([300.0 - cx, cy, rx, ry]));
+        move |x, y| a(x, y) || b(x, y)
+    };
+    let (white, iris) = (
+        both([95.0, 108.0, 28.0, 12.0]),
+        both([95.0, 108.0, 10.0, 11.0]),
+    );
+    let (outer, inner) = (
+        both([95.0, 108.0, 29.0, 14.0]),
+        both([95.0, 110.0, 27.0, 12.0]),
+    );
+    type Shape = Box<dyn Fn(f32, f32) -> bool>;
+    let parts: [(&str, [u8; 3], Shape); 5] = [
+        (
+            "face",
+            [250, 226, 214],
+            Box::new(ellipse([150.0, 130.0, 130.0, 115.0])),
+        ),
+        ("eyewhite", [246, 244, 242], Box::new(white)),
+        ("irides", [40, 95, 195], Box::new(iris)),
+        (
+            "eyelash",
+            [70, 30, 30],
+            Box::new(move |x, y| y < 108.0 && outer(x, y) && !inner(x, y)),
+        ),
+        (
+            "mouth",
+            [70, 30, 30],
+            Box::new(ellipse([150.0, 175.0, 22.0, 2.0])),
+        ),
+    ];
+    let mut listed = Vec::new();
+    for (index, (name, [r, g, b], covers)) in parts.into_iter().enumerate() {
+        let image = image::RgbaImage::from_fn(300, 260, |x, y| {
+            let alpha = if covers(x as f32, y as f32) { 255 } else { 0 };
+            image::Rgba([r, g, b, alpha])
+        });
+        image.save(folder.join(format!("{name}.png"))).unwrap();
+        let depth = 1.0 - index as f32 / 10.0;
+        listed.push(format!(
+            r#""{name}": {{"xyxy": [0, 0, 300, 260], "depth_median": {depth}}}"#
+        ));
+    }
+    let info = format!(
+        r#"{{"parts": {{{}}}, "frame_size": [260, 300]}}"#,
+        listed.join(", ")
+    );
+    std::fs::write(folder.join("info.json"), info).unwrap();
+    folder
+}
+
+struct Import {
+    bench: Bench,
+    drawer: Arc<StandIn>,
+    dir: tempfile::TempDir,
+}
+
+impl Import {
+    fn new(fail: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(catchlight_editor_server::GrantedStorage::new(dir.path()).unwrap());
+        let host = Editor::with_storage(storage.clone())
+            .with_kept_store(Arc::new(NoKeptStore))
+            .with_image_model(Some(ImageModel::in_dir(dir.path().join("settings"))));
+        let mut bench = Bench::over(Arc::new(host), storage);
+        let drawer = Arc::new(StandIn {
+            fail,
+            ..StandIn::default()
+        });
+        bench.workbench.set_art_drawer(drawer.clone());
+        Self { bench, drawer, dir }
+    }
+
+    const fn wb(&mut self) -> &mut Workbench {
+        &mut self.bench.workbench
+    }
+
+    fn view(&self) -> ImportView {
+        self.bench.workbench.import_view().unwrap()
+    }
+
+    /// The panel open on the export, read.
+    fn chosen(fail: bool) -> Self {
+        let mut import = Self::new(fail);
+        let folder = export(import.dir.path());
+        import.wb().open_import().unwrap();
+        import.wb().choose_layers(vec![folder]).unwrap();
+        import.bench.settle();
+        import
+    }
+
+    fn notices(&self) -> Vec<(NoticeLevel, String)> {
+        self.bench
+            .workbench
+            .notices()
+            .iter()
+            .map(|n| (n.level, n.text.clone()))
+            .collect()
+    }
+}
+
+/// Whether the environment supplies a key, which wins over a saved one.
+fn key_in_environment() -> bool {
+    std::env::var("OPENAI_API_KEY").is_ok_and(|key| !key.trim().is_empty())
+}
+
+#[test]
+fn the_panel_shows_the_layers_the_steps_and_what_will_be_drawn() {
+    let mut import = Import::new(false);
+    assert!(import.bench.workbench.import_view().is_none(), "closed");
+    import.wb().open_import().unwrap();
+    import.bench.settle();
+    let shown = import.view();
+    assert_eq!(shown.title, "Import from layers");
+    assert_eq!(shown.layers.choose_psd, "Choose PSD…");
+    assert!(shown.layers.chosen.is_none());
+    assert!(!shown.layers.pictures[0].enabled, "no layers yet");
+    assert!(!shown.submit_enabled);
+    assert_eq!(shown.steps.len(), 4);
+    assert!(shown.steps.iter().all(|s| s.on && s.enabled));
+    assert_eq!(shown.steps[3].label, "Tune hair motion");
+    let model = shown.image_model.clone().unwrap();
+    assert_eq!(model.label, "OpenAI image model");
+    if !key_in_environment() {
+        assert!(matches!(model.key, KeyView::Missing { .. }));
+        assert_eq!(
+            shown.hint.as_deref(),
+            Some("Save an OpenAI API key to draw, or turn drawing off.")
+        );
+    }
+    assert_eq!(shown.art[0].label, "Mouth shapes");
+    assert_eq!(shown.art[0].source, ArtSource::Draw);
+    assert_eq!(
+        shown.art[0].action,
+        Some(ArtAction::Draw {
+            label: "Draw now",
+            enabled: false
+        })
+    );
+
+    let folder = export(import.dir.path());
+    import.wb().choose_layers(vec![folder]).unwrap();
+    assert_eq!(import.view().submit, "Reading…");
+    assert_eq!(import.view().hint.as_deref(), Some("Reading files."));
+    import.bench.settle();
+    let shown = import.view();
+    assert_eq!(shown.layers.chosen.as_deref(), Some("akari (5 layers)"));
+    assert_eq!(shown.layers.choose_psd, "Choose another PSD…");
+    assert!(shown.layers.pictures[0].enabled);
+    assert_eq!(shown.layers.pictures[0].action, "Choose…");
+
+    // Turning both pictures off leaves nothing to draw.
+    import
+        .wb()
+        .set_art_source(ExpressionArtKind::MouthSheet, ArtSource::None);
+    import
+        .wb()
+        .set_art_source(ExpressionArtKind::ClosedEyes, ArtSource::File);
+    let shown = import.view();
+    assert!(shown.image_model.is_none());
+    assert!(shown.art[0].action.is_none());
+    assert!(matches!(
+        &shown.art[1].action,
+        Some(ArtAction::Pick {
+            label: "Choose image…",
+            ..
+        })
+    ));
+    assert!(shown.hint.is_none());
+    assert!(shown.submit_enabled);
+    import.wb().set_rig_step(RigStep::TuneHair, false);
+    assert!(!import.view().steps[3].on);
+
+    // A picture beside the layers is taken.
+    let drawing = import.dir.path().join("src.png");
+    std::fs::write(&drawing, png(300, 260, [1, 2, 3])).unwrap();
+    import
+        .wb()
+        .choose_picture(Picture::Drawing, Some(drawing))
+        .unwrap();
+    import.bench.settle();
+    assert_eq!(import.view().layers.pictures[0].action, "Remove");
+    import.wb().choose_picture(Picture::Drawing, None).unwrap();
+    assert!(!import.view().layers.pictures[0].attached);
+}
+
+#[test]
+fn an_import_rigs_the_layers_into_a_new_tab() {
+    let mut import = Import::chosen(false);
+    for kind in [ExpressionArtKind::MouthSheet, ExpressionArtKind::ClosedEyes] {
+        import.wb().set_art_source(kind, ArtSource::None);
+    }
+    import.wb().set_rig_step(RigStep::TuneHair, false);
+    assert!(import.bench.workbench.tabs().is_empty());
+    import.wb().start_import().unwrap();
+    let shown = import.view();
+    assert_eq!(shown.cancel, Some("Cancel import"));
+    assert!(shown.job.is_some() && shown.busy && !shown.submit_enabled);
+    import.bench.settle();
+
+    let wb = &import.bench.workbench;
+    assert!(wb.import_view().is_none(), "the panel closes");
+    let tab = &wb.tabs()[0];
+    assert_eq!(tab.title, "akari.clm");
+    assert_eq!(wb.active(), Some(tab.session));
+    let model = wb.replica(tab.session).unwrap().model();
+    assert!(model.param_ids().iter().any(|id| id.as_str() == "head_yaw"));
+    assert!(
+        import.drawer.calls.lock().unwrap().is_empty(),
+        "nothing drawn"
+    );
+}
+
+#[test]
+fn a_drawing_that_fails_imports_nothing_and_keeps_the_layers() {
+    let mut import = Import::chosen(true);
+    import
+        .wb()
+        .set_art_source(ExpressionArtKind::MouthSheet, ArtSource::None);
+    import
+        .wb()
+        .save_image_key("sk-test-WORKBENCH-SECRET".to_owned());
+    import.bench.settle();
+    import.wb().start_import().unwrap();
+    import.bench.settle();
+
+    let shown = import.view();
+    assert_eq!(shown.error.as_deref(), Some(MISSING_PICTURE));
+    assert_eq!(
+        shown.art[1].error.as_deref(),
+        Some("the image model refused")
+    );
+    assert!(shown.layers.chosen.is_some() && shown.submit_enabled);
+    assert!(import.bench.workbench.tabs().is_empty());
+    assert_eq!(
+        import.notices(),
+        [(
+            NoticeLevel::Error,
+            format!("Import failed: {MISSING_PICTURE}")
+        )]
+    );
+    assert_eq!(
+        *import.drawer.calls.lock().unwrap(),
+        [ExpressionArtKind::ClosedEyes]
+    );
+}
+
+#[test]
+fn a_cancelled_import_keeps_what_was_drawn_and_makes_no_model() {
+    let mut import = Import::chosen(false);
+    import
+        .wb()
+        .set_art_source(ExpressionArtKind::MouthSheet, ArtSource::None);
+    import
+        .wb()
+        .save_image_key("sk-test-WORKBENCH-SECRET".to_owned());
+    import.bench.settle();
+    import.drawer.hold();
+    import.wb().start_import().unwrap();
+    let shown = import.view();
+    assert_eq!(shown.submit, "Drawing…");
+    assert_eq!(
+        shown.hint.as_deref(),
+        Some("Drawing. Each picture can take a few minutes; you can close this panel.")
+    );
+    assert!(import.wb().cancel_import());
+    import.drawer.release();
+    import.bench.settle();
+
+    let shown = import.view();
+    assert!(shown.cancel.is_none() && shown.error.is_none());
+    assert!(shown.art[1].picture.is_some(), "paid for, so kept");
+    assert_eq!(
+        shown.art[1].action,
+        Some(ArtAction::Draw {
+            label: "Draw again",
+            enabled: true
+        })
+    );
+    assert!(import.bench.workbench.tabs().is_empty());
+    assert_eq!(
+        import.notices(),
+        [(NoticeLevel::Info, "Import cancelled.".to_owned())]
+    );
+    assert!(!import.wb().cancel_import(), "nothing runs");
+
+    // Importing again draws nothing more.
+    import.wb().set_rig_step(RigStep::TuneHair, false);
+    import.wb().start_import().unwrap();
+    import.bench.settle();
+    assert_eq!(import.drawer.calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn drawing_one_picture_and_new_artwork_forgets_it() {
+    let mut import = Import::chosen(false);
+    import
+        .wb()
+        .save_image_key("sk-test-WORKBENCH-SECRET".to_owned());
+    import.bench.settle();
+    import.wb().draw_art(ExpressionArtKind::MouthSheet).unwrap();
+    assert!(import.wb().draw_art(ExpressionArtKind::MouthSheet).is_err());
+    assert_eq!(
+        import.view().art[0].action,
+        Some(ArtAction::Draw {
+            label: "Drawing…",
+            enabled: false
+        })
+    );
+    import.bench.settle();
+    let shown = import.view();
+    assert!(shown.art[0].picture.is_some());
+    assert_eq!(
+        shown.hint.as_deref(),
+        Some("Draws 1 picture first. OpenAI charges for each.")
+    );
+
+    let folder = import.dir.path().join("akari");
+    import.wb().choose_layers(vec![folder]).unwrap();
+    import.bench.settle();
+    assert!(
+        import.view().art[0].picture.is_none(),
+        "drawn from other artwork"
+    );
+}
+
+#[test]
+fn the_key_is_saved_and_never_shown() {
+    const SECRET: &str = "WORKBENCH-SECRET";
+    let mut import = Import::new(false);
+    import.wb().open_import().unwrap();
+    import.bench.settle();
+
+    // Refused: a key with a space in it. The message does not quote it.
+    import.wb().save_image_key(format!("sk test {SECRET}"));
+    import.bench.settle();
+    let error = import.view().error.unwrap();
+    assert!(error.contains("not an OpenAI API key"), "{error}");
+    assert!(!error.contains(SECRET));
+
+    import.wb().save_image_key(format!("sk-test-{SECRET}"));
+    import.wb().set_image_model("another-model");
+    import.bench.settle();
+    let shown = import.view();
+    assert!(shown.error.is_none());
+    let model = shown.image_model.clone().unwrap();
+    assert_eq!(model.model, "another-model");
+    if !key_in_environment() {
+        assert!(matches!(model.key, KeyView::Saved { .. }));
+    }
+    for notice in import.bench.workbench.notices() {
+        assert!(!notice.text.contains(SECRET), "{notice:?}");
+    }
+    assert!(!format!("{:?}", import.bench.workbench.importer()).contains(SECRET));
+    assert!(!format!("{shown:?}").contains(SECRET));
+
+    import.wb().remove_image_key();
+    import.bench.settle();
+    if !key_in_environment() {
+        let model = import.view().image_model.unwrap();
+        assert!(matches!(model.key, KeyView::Missing { .. }));
+    }
+}
+
+#[test]
+fn drops_go_where_the_web_sends_them() {
+    let mut import = Import::new(false);
+    let dir = import.dir.path().to_path_buf();
+    let art = dir.join("arm.png");
+    std::fs::write(&art, png(4, 4, [9, 9, 9])).unwrap();
+
+    // Artwork with no model open is refused.
+    assert!(import.wb().drop_files(vec![art.clone()]).is_err());
+    assert_eq!(
+        import.notices().last().unwrap().1,
+        "Create a model first, then drop your artwork here."
+    );
+
+    // A model file opens, even beside artwork.
+    let model = dir.join("Hero.CLM");
+    model_file(&model);
+    let dropped = import.wb().drop_files(vec![art.clone(), model]).unwrap();
+    assert!(matches!(dropped, Dropped::Model(Some(_))));
+    import.bench.settle();
+    assert_eq!(import.bench.workbench.tabs().len(), 1);
+
+    // Artwork goes back to the caller for the active model.
+    let dropped = import.wb().drop_files(vec![art.clone()]).unwrap();
+    assert_eq!(dropped, Dropped::Artwork(vec![art]));
+
+    // A folder of layers opens the import panel on it.
+    let folder = export(&dir);
+    let dropped = import.wb().drop_files(vec![folder]).unwrap();
+    assert_eq!(dropped, Dropped::Layers);
+    import.bench.settle();
+    assert_eq!(
+        import.view().layers.chosen.as_deref(),
+        Some("akari (5 layers)")
+    );
+
+    // So does a PSD, which only rigging reads; this one is no PSD at all.
+    let psd = dir.join("bad.psd");
+    std::fs::write(&psd, b"not a psd").unwrap();
+    assert_eq!(import.wb().drop_files(vec![psd]).unwrap(), Dropped::Layers);
+    import.bench.settle();
+    assert_eq!(import.view().layers.chosen.as_deref(), Some("bad"));
+    for kind in [ExpressionArtKind::MouthSheet, ExpressionArtKind::ClosedEyes] {
+        import.wb().set_art_source(kind, ArtSource::None);
+    }
+    import.wb().start_import().unwrap();
+    import.bench.settle();
+    let error = import.view().error.unwrap();
+    assert!(error.contains("PSD"), "{error}");
+}
+
+#[test]
+fn the_guard_holds_an_import_back_until_answered() {
+    let mut import = Import::chosen(false);
+    for kind in [ExpressionArtKind::MouthSheet, ExpressionArtKind::ClosedEyes] {
+        import.wb().set_art_source(kind, ArtSource::None);
+    }
+    import.wb().set_rig_step(RigStep::TuneHair, false);
+    import.wb().start_import().unwrap();
+    import.bench.settle();
+    let first = import.bench.workbench.active().unwrap();
+    dirty_mesh(&mut import.bench, first);
+
+    // Starting asks; the answer lets it through to the UI, which resumes.
+    import.wb().open_import().unwrap();
+    let prompt = import.bench.workbench.prompts().next().unwrap().clone();
+    assert!(matches!(
+        prompt.kind,
+        catchlight_editor_workbench::PromptKind::MeshDraft {
+            action: Guarded::Import,
+            ..
+        }
+    ));
+    assert!(import.bench.workbench.import_view().is_none());
+    import.wb().answer(prompt.id, Answer::Discard).unwrap();
+    assert_eq!(import.wb().take_resumed(), Some(Guarded::Import));
+    import.wb().import_resumed().unwrap();
+    import.bench.settle();
+    assert!(import.bench.workbench.import_view().is_some());
+
+    // Keep editing: nothing starts.
+    redirty(&mut import.bench, first);
+    import.wb().start_import().unwrap();
+    let id = import.bench.workbench.prompts().next().unwrap().id;
+    import.wb().answer(id, Answer::KeepEditing).unwrap();
+    assert_eq!(import.wb().take_resumed(), None);
+    assert!(import.bench.workbench.jobs().is_empty(), "nothing started");
+
+    // Discard, then a change in a new draft while the import runs: the
+    // result waits in its own tab.
+    import.wb().start_import().unwrap();
+    let id = import.bench.workbench.prompts().next().unwrap().id;
+    import.wb().answer(id, Answer::Discard).unwrap();
+    assert_eq!(import.wb().take_resumed(), Some(Guarded::Import));
+    import.wb().import_resumed().unwrap();
+    assert_eq!(import.bench.workbench.jobs().len(), 1);
+    redirty(&mut import.bench, first);
+    import.bench.settle();
+    let wb = &import.bench.workbench;
+    assert_eq!(wb.tabs().len(), 2);
+    assert_eq!(wb.active(), Some(first));
+    assert_eq!(
+        wb.notices().last().unwrap().text,
+        "The import is ready in its own tab."
+    );
+}
+
+fn tga() -> Vec<u8> {
+    let mut bytes = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 16, 0, 32, 0x28];
+    for _ in 0..16 * 16 {
+        bytes.extend_from_slice(&[40, 80, 160, 255]);
+    }
+    bytes
+}
+
+/// A textured square part, selected, in mesh mode with one change.
+fn dirty_mesh(bench: &mut Bench, session: SessionId) {
+    use catchlight_editor_protocol::{
+        Command, MeshSetArgs, NodeKindArg, Request, ResponseBody, TextureEncoding,
+    };
+    let top = common::root(&bench.workbench, session);
+    let wb = &mut bench.workbench;
+    let ResponseBody::Node { node: part, .. } = wb
+        .send(Command::NodeAdd {
+            session,
+            parent: top,
+            kind: NodeKindArg::Part,
+            name: Some("Square".into()),
+            node: None,
+        })
+        .unwrap()
+        .body
+    else {
+        panic!("no part");
+    };
+    wb.send(Command::MeshSet {
+        session,
+        if_rev: None,
+        edit: MeshSetArgs {
+            node: part.clone(),
+            verts: vec![[-8.0, -8.0], [8.0, -8.0], [8.0, 8.0], [-8.0, 8.0]],
+            uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            indices: vec![[0, 1, 2], [0, 2, 3]],
+            origin: [0.0, 0.0],
+            deform_mapping: None,
+        },
+    })
+    .unwrap();
+    let mut attachments = Attachments::none();
+    attachments.insert("texture", tga());
+    let (reply, _) = bench.host.handle_with(
+        Request {
+            id: 7000,
+            command: Command::TextureAdd {
+                session,
+                node: part.clone(),
+                encoding: TextureEncoding::Tga,
+                texture: None,
+            },
+        },
+        attachments,
+    );
+    common::body(reply);
+    bench.workbench.pump();
+    bench.workbench.select(session, Some(part)).unwrap();
+    redirty(bench, session);
+}
+
+fn redirty(bench: &mut Bench, session: SessionId) {
+    let wb = &mut bench.workbench;
+    wb.set_mode(session, catchlight_editor_workbench::Mode::Mesh)
+        .unwrap();
+    let replica = wb.replica_mut(session).unwrap();
+    assert!(replica.select_all_vertices());
+    assert!(replica.nudge_vertices(catchlight_core::Vec2::new(2.0, 0.0)));
+}
+
+#[test]
+fn file_keys_keep_only_a_safe_last_segment() {
+    assert_eq!(file_key("akari.clm"), "akari.clm");
+    assert_eq!(file_key("../x/my model.clm"), "my_model.clm");
+    assert_eq!(file_key("..."), "untitled.clm");
+    assert_eq!(file_key("-.a"), "a");
+}

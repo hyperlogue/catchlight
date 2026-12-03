@@ -9,6 +9,7 @@ description = "The native Editor's behaviour with no UI toolkit: the editor host
 publish = false
 
 [dependencies]
+catchlight-auto-rig.workspace = true
 catchlight-core.workspace = true
 catchlight-editor-core.workspace = true
 catchlight-editor-protocol.workspace = true

@@ -2068,6 +2068,7 @@ dependencies = [
 name = "catchlight-editor-workbench"
 version = "0.5.0"
 dependencies = [
+ "catchlight-auto-rig",
  "catchlight-core",
  "catchlight-editor-core",
  "catchlight-editor-protocol",
