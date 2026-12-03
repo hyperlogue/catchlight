@@ -31,9 +31,9 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use catchlight_editor_cli::Discovery;
-use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody, SessionId};
+use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody};
 use catchlight_editor_server::connection::{Connection, default_connection_path};
-use catchlight_editor_server::launch::{DEFAULT_PORT, Found, Served, find, hand_over, post};
+use catchlight_editor_server::launch::{DEFAULT_PORT, Found, Served, find, hand_over, open_on};
 use catchlight_editor_server::{
     Editor, FileStorage, HttpOptions, ImageModel, KeptStore, SidecarKeptStore, UiFiles,
     UserKeptStore, bind_http, user_kept_dir,
@@ -303,11 +303,16 @@ fn open_in(running: &Connection, model: Option<&str>, options: &Serve) -> Result
     let mut session = None;
     if let Some(model) = model {
         reachable(running, model)?;
-        let code = open_in_running(running, model)?;
-        if code != ExitCode::SUCCESS {
-            return Ok(code);
+        session = open_on(running, model);
+        if let Some(open) = session {
+            eprintln!("{NAME}: {model} is already open as session {}", open.0);
+        } else {
+            let code = open_in_running(running, model)?;
+            if code != ExitCode::SUCCESS {
+                return Ok(code);
+            }
+            session = open_on(running, model);
         }
-        session = session_of(running, model);
     }
     if options.open {
         let handed = hand_over(running, session)
@@ -323,23 +328,6 @@ fn open_in(running: &Connection, model: Option<&str>, options: &Serve) -> Result
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// The newest session open on `model`, so a native Editor shows that tab.
-fn session_of(running: &Connection, model: &str) -> Option<SessionId> {
-    let listed = post(running, "/request", r#"{"id":0,"cmd":"session_list"}"#)?;
-    let Reply::Ok {
-        body: ResponseBody::Sessions { sessions, .. },
-        ..
-    } = serde_json::from_slice(&listed).ok()?
-    else {
-        return None;
-    };
-    sessions
-        .into_iter()
-        .filter(|info| info.file.as_deref() == Some(model))
-        .map(|info| info.session)
-        .max_by_key(|session| session.0)
 }
 
 /// Where reviews and versions are kept, from `--keep` or `CATCHLIGHT_KEEP`.

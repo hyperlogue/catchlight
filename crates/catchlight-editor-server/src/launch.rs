@@ -12,7 +12,7 @@ use std::time::Duration;
 /// Tried first so a bookmark keeps working; any free port when it is taken.
 pub const DEFAULT_PORT: u16 = 7323;
 
-use catchlight_editor_protocol::SessionId;
+use catchlight_editor_protocol::{Reply, ResponseBody, SessionId};
 
 use crate::HttpServer;
 use crate::connection::{Connection, ConnectionFile, read_connection};
@@ -85,6 +85,25 @@ pub struct Handed {
     pub code: String,
     /// Whether the editor has a page; one without shows its own window.
     pub page: bool,
+}
+
+/// The session the running editor already has open on `file`, its storage
+/// key: a launch shows that one rather than opening the file again.
+#[must_use]
+pub fn open_on(running: &Connection, file: &str) -> Option<SessionId> {
+    let listed = post(running, "/request", SESSION_LIST)?;
+    let Reply::Ok {
+        body: ResponseBody::Sessions { sessions, .. },
+        ..
+    } = serde_json::from_slice(&listed).ok()?
+    else {
+        return None;
+    };
+    sessions
+        .into_iter()
+        .filter(|info| info.viewing.is_none() && info.file.as_deref() == Some(file))
+        .map(|info| info.session)
+        .min_by_key(|session| session.0)
 }
 
 /// Tells the running editor a launch came to it, with the session it

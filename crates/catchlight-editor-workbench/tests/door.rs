@@ -197,6 +197,34 @@ fn a_second_native_launch_shows_its_model_and_raises_the_window() {
 }
 
 #[test]
+fn a_second_launch_of_a_model_already_open_shows_its_tab_instead() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("lan.clm");
+    let second = dir.path().join("mei.clm");
+    model_file(&first);
+    model_file(&second);
+    let (host, grants) = unrooted();
+    let mut bench = Bench::over(host, grants);
+    bench.workbench.open_file(&first).unwrap();
+    bench.settle();
+    let lan = bench.workbench.active().unwrap();
+    bench.workbench.open_file(&second).unwrap();
+    bench.settle();
+    assert_ne!(bench.workbench.active(), Some(lan));
+    let (_door, record) = door(&bench, dir.path());
+
+    hand_over_to(&record, Some(&first)).unwrap();
+    bench.workbench.pump();
+    assert_eq!(
+        bench.workbench.tabs().len(),
+        2,
+        "the model was opened again"
+    );
+    assert_eq!(bench.workbench.active(), Some(lan));
+    assert!(bench.workbench.take_raise());
+}
+
+#[test]
 fn a_second_native_launch_outside_the_granted_folders_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();

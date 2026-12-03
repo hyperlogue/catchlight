@@ -8,9 +8,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody};
+use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody, SessionId};
 use catchlight_editor_server::connection::Connection;
-use catchlight_editor_server::launch::{DEFAULT_PORT, Served, hand_over, post};
+use catchlight_editor_server::launch::{DEFAULT_PORT, Served, hand_over, open_on, post};
 use catchlight_editor_server::{Editor, HttpOptions, OnLaunch, bind_http};
 
 /// Where the door listens and what records it.
@@ -93,32 +93,10 @@ impl Door {
 /// its model there, if it names one, and brings that editor forward.
 /// Returns what to tell the person, or why it could not.
 pub fn hand_over_to(running: &Connection, model: Option<&Path>) -> Result<String, String> {
-    let mut session = None;
-    if let Some(model) = model {
-        let shown = model.display();
-        let path = std::path::absolute(model)
-            .and_then(|path| crate::host::storage_key(&path))
-            .map_err(|e| format!("could not open {shown}: {e}"))?;
-        let request = serde_json::to_string(&Request {
-            id: 0,
-            command: Command::SessionOpen { path },
-        })
-        .map_err(|e| e.to_string())?;
-        let reply = post(running, "/request", &request)
-            .and_then(|reply| serde_json::from_slice::<Reply>(&reply).ok())
-            .ok_or_else(|| format!("the editor at {} did not answer", running.url))?;
-        match reply {
-            Reply::Ok {
-                body:
-                    ResponseBody::Session {
-                        session: opened, ..
-                    },
-                ..
-            } => session = Some(opened),
-            Reply::Err { message, .. } => return Err(format!("could not open {shown}: {message}")),
-            Reply::Ok { .. } | Reply::Event(_) => {}
-        }
-    }
+    let session = match model {
+        Some(model) => Some(open_there(running, model)?),
+        None => None,
+    };
     let handed = hand_over(running, session)
         .ok_or_else(|| format!("the editor at {} did not answer", running.url))?;
     // Only a native Editor, which has no page and no root, shows a window.
@@ -135,4 +113,34 @@ pub fn hand_over_to(running: &Connection, model: Option<&Path>) -> Result<String
         ),
         (None, true) => format!("an editor is already running at {}", running.url),
     })
+}
+
+/// The running editor's session on `model`: the one already open, else a
+/// new one.
+fn open_there(running: &Connection, model: &Path) -> Result<SessionId, String> {
+    let shown = model.display();
+    let path = std::path::absolute(model)
+        .and_then(|path| crate::host::storage_key(&path))
+        .map_err(|e| format!("could not open {shown}: {e}"))?;
+    if let Some(open) = open_on(running, &path) {
+        return Ok(open);
+    }
+    let request = serde_json::to_string(&Request {
+        id: 0,
+        command: Command::SessionOpen { path },
+    })
+    .map_err(|e| e.to_string())?;
+    let reply = post(running, "/request", &request)
+        .and_then(|reply| serde_json::from_slice::<Reply>(&reply).ok())
+        .ok_or_else(|| format!("the editor at {} did not answer", running.url))?;
+    match reply {
+        Reply::Ok {
+            body: ResponseBody::Session { session, .. },
+            ..
+        } => Ok(session),
+        Reply::Err { message, .. } => Err(format!("could not open {shown}: {message}")),
+        other => Err(format!(
+            "could not open {shown}: the editor answered {other:?}"
+        )),
+    }
 }

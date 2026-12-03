@@ -205,6 +205,19 @@ fn serve_beside_a_native_editor_opens_the_model_in_its_window_and_no_browser() {
     );
     assert_eq!(native.launches.lock().unwrap().len(), 2);
     assert_eq!(scratch.opened(), "");
+
+    let out = scratch.launch(&[&key]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "{key} is already open as session {}",
+            sessions[0].0.0
+        )),
+        "{stderr}"
+    );
+    assert_eq!(native.sessions(), sessions, "the model was opened again");
+    assert_eq!(native.launches.lock().unwrap()[2], Some(sessions[0].0));
 }
 
 #[test]
