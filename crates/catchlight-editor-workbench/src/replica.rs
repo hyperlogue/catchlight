@@ -15,8 +15,10 @@ use catchlight_player::{LiveInputValues, Playing};
 use crate::changes::Changes;
 use crate::clock::Clock;
 use crate::host::timed;
+use crate::modes::ModeState;
 use crate::presence::Outgoing;
 use crate::scene::{Scene, SceneHandle};
+use crate::tools::ToolState;
 use crate::workbench::Refusal;
 
 type QueryAnswer = Result<Arc<catchlight_editor_protocol::ResponseBody>, Refusal>;
@@ -40,6 +42,10 @@ pub struct Replica {
     queries: RefCell<HashMap<String, QueryAnswer>>,
     selection: Option<NodeId>,
     selected_param: Option<ParamId>,
+    #[expect(dead_code, reason = "the viewport tools step fills it in")]
+    pub(crate) tools: ToolState,
+    #[expect(dead_code, reason = "the editing modes step fills it in")]
+    pub(crate) mode: ModeState,
     scene: SceneHandle,
     pub(crate) presence: Outgoing,
     clock: Arc<dyn Clock>,
@@ -82,6 +88,8 @@ impl Replica {
             queries: RefCell::default(),
             selection: None,
             selected_param: None,
+            tools: ToolState::default(),
+            mode: ModeState::default(),
             scene: SceneHandle::new(Scene::new(view)),
             presence: Outgoing::default(),
             clock,

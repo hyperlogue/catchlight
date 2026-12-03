@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use catchlight_editor_protocol::Camera;
 use catchlight_editor_view::EditorView;
 
+use crate::overlay::{self, Background, Content, OverlayStyle, Primitive};
+
 /// What a camera frames before the model says otherwise: this many world
 /// units tall, centred on the origin, as a host preview frames by default.
 const DEFAULT_CAMERA_HEIGHT: f32 = 2000.0;
@@ -21,6 +23,9 @@ pub struct Scene {
     camera: Camera,
     /// In physical pixels; `[0, 0]` until a viewport reports its size.
     viewport: [u32; 2],
+    content: Content,
+    background: Background,
+    style: OverlayStyle,
     frame_wanted: bool,
     moving: bool,
 }
@@ -32,6 +37,9 @@ impl Scene {
             view,
             camera,
             viewport: [0, 0],
+            content: Content::default(),
+            background: Background::default(),
+            style: OverlayStyle::default(),
             frame_wanted: true,
             moving: false,
         }
@@ -61,6 +69,38 @@ impl Scene {
 
     pub const fn set_viewport(&mut self, size: [u32; 2]) {
         self.viewport = size;
+    }
+
+    pub const fn content(&self) -> Content {
+        self.content
+    }
+
+    pub const fn set_content(&mut self, content: Content) {
+        self.content = content;
+        self.frame_wanted = true;
+    }
+
+    pub const fn background(&self) -> Background {
+        self.background
+    }
+
+    pub const fn set_background(&mut self, background: Background) {
+        self.background = background;
+        self.frame_wanted = true;
+    }
+
+    pub const fn style(&self) -> OverlayStyle {
+        self.style
+    }
+
+    pub const fn set_style(&mut self, style: OverlayStyle) {
+        self.style = style;
+        self.frame_wanted = true;
+    }
+
+    /// The overlays of this frame; see [`overlay::overlay`].
+    pub fn overlay(&self, out: &mut Vec<Primitive>) {
+        overlay::overlay(self, out);
     }
 
     /// Whether the last frame left the puppet moving: a clip playing, a
