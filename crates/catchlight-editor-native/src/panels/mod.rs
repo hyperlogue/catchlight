@@ -139,6 +139,7 @@ macro_rules! hosted {
 
 hosted! {
     Controls => controls,
+    Animations => animations,
 }
 
 
