@@ -12,8 +12,8 @@ use catchlight_editor_workbench::panels::import::{
 use catchlight_editor_workbench::panels::review::picture;
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
-    AnyElement, Context, Div, Entity, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, Context, Div, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div, px,
 };
 use catchlight_ui::{
     Button, ButtonVariant, Checkbox, Image, ImageData, Label, Modal, ScrollArea, Select, TOKENS,
@@ -22,13 +22,7 @@ use catchlight_ui::{
 
 use crate::bench::Bench;
 use crate::composed::{id, small};
-
-/// What a file dialog is asked for.
-#[derive(Debug, Clone, Copy)]
-enum Want {
-    Files,
-    Folder,
-}
+use crate::files::{self, Want};
 
 pub struct Dialog {
     bench: Entity<Bench>,
@@ -60,7 +54,7 @@ impl Dialog {
         self.bench.update(cx, |bench, cx| bench.act(cx, action))
     }
 
-    /// Asks the system for files or a folder, then hands them to `then`.
+    /// Asks the system for one file or a folder, then hands it to `then`.
     fn pick(
         &self,
         want: Want,
@@ -68,25 +62,7 @@ impl Dialog {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Workbench, Vec<PathBuf>) + 'static,
     ) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: matches!(want, Want::Files),
-            directories: matches!(want, Want::Folder),
-            multiple: false,
-            prompt: Some(prompt.into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let chosen = chosen.await;
-            this.update(cx, |this, cx| match chosen {
-                Ok(Ok(Some(paths))) if !paths.is_empty() => this.act(cx, |wb| then(wb, paths)),
-                Ok(Err(error)) => {
-                    let error = error.to_string();
-                    this.act(cx, |wb| wb.file_dialog_failed(None, &error));
-                }
-                _ => {}
-            })
-            .ok();
-        })
-        .detach();
+        files::pick(&self.bench, want, prompt, cx, then);
     }
 
     /// Asks where to keep a picture, then writes it there.
@@ -120,7 +96,7 @@ impl Dialog {
                         Button::new("import psd", layers.choose_psd)
                             .disabled(!layers.enabled)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pick(Want::Files, psd_dialog, cx, |wb, paths| {
+                                this.pick(Want::File, psd_dialog, cx, |wb, paths| {
                                     drop(wb.choose_layers(paths));
                                 });
                             })),
@@ -164,7 +140,7 @@ impl Dialog {
                                 if attached {
                                     this.act(cx, |wb| drop(wb.choose_picture(which, None)));
                                 } else {
-                                    this.pick(Want::Files, dialog, cx, move |wb, paths| {
+                                    this.pick(Want::File, dialog, cx, move |wb, paths| {
                                         drop(wb.choose_picture(which, paths.into_iter().next()));
                                     });
                                 }
@@ -294,7 +270,7 @@ impl Dialog {
                         .disabled(!enabled)
                         .tooltip(aria.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pick(Want::Files, dialog, cx, move |wb, paths| {
+                            this.pick(Want::File, dialog, cx, move |wb, paths| {
                                 if let Some(path) = paths.into_iter().next() {
                                     wb.choose_art(kind, path);
                                 }

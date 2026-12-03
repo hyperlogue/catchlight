@@ -561,14 +561,18 @@ impl Shell {
     /// Files dropped on the window, or named on the command line: a model
     /// opens, layers open the import, artwork joins the active model.
     pub(crate) fn dropped(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.act(cx, |workbench| {
-            if let Ok(catchlight_editor_workbench::panels::import::Dropped::Artwork(paths)) =
-                workbench.drop_files(paths)
-                && let Some(session) = workbench.active()
-            {
-                drop(workbench.import_artwork(session, paths));
-            }
-        });
+        self.act(cx, |workbench| take_files(workbench, paths));
+    }
+
+    /// Asks for artwork, then takes it as dropped files.
+    pub(crate) fn import_artwork(&self, cx: &mut Context<Self>) {
+        crate::files::pick(
+            &self.bench,
+            crate::files::Want::Files,
+            "Import artwork",
+            cx,
+            take_files,
+        );
     }
 
     pub(crate) fn save_as(&mut self, cx: &mut Context<Self>) {
@@ -620,5 +624,16 @@ impl Shell {
             .ok();
         })
         .detach();
+    }
+}
+
+/// Dropped or chosen files: a model opens, layers open the import, artwork
+/// joins the active model.
+fn take_files(workbench: &mut Workbench, paths: Vec<PathBuf>) {
+    if let Ok(catchlight_editor_workbench::panels::import::Dropped::Artwork(paths)) =
+        workbench.drop_files(paths)
+        && let Some(session) = workbench.active()
+    {
+        drop(workbench.import_artwork(session, paths));
     }
 }

@@ -10,18 +10,10 @@ use crate::controls;
 use crate::menus;
 use crate::shell::Shell;
 
-/// Commands this window has no view for yet are listed, dimmed.
-const fn offered(run: &PaletteRun) -> bool {
-    match run {
-        PaletteRun::Action(action) => controls::offered(*action),
-        PaletteRun::Select(_) => true,
-    }
-}
-
 fn command(entry: &PaletteEntry) -> PaletteCommand {
     let mut command = PaletteCommand::new(entry.id.clone(), entry.label.clone())
         .detail(entry.detail.clone())
-        .disabled(!entry.enabled || !offered(&entry.run));
+        .disabled(!entry.enabled);
     if let Some(icon) = controls::icon(entry.icon) {
         command = command.icon(icon);
     }

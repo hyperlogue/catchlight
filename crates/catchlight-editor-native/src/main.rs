@@ -16,6 +16,7 @@ mod chrome;
 mod composed;
 mod controls;
 mod export;
+mod files;
 mod import;
 mod input;
 mod menus;

@@ -144,8 +144,7 @@ fn keystroke(shortcut: Shortcut) -> String {
 /// `toggles` says whether the entry's menu holds a toggle, whose entries
 /// all keep a check's room so their labels line up.
 fn item(control: &Control, toggles: bool) -> MenuItem {
-    let mut item = entry(control.label, control.action)
-        .disabled(!control.enabled || !controls::offered(control.action));
+    let mut item = entry(control.label, control.action).disabled(!control.enabled);
     if let Some(icon) = controls::icon(control.icon) {
         item = item.icon(icon);
     }
