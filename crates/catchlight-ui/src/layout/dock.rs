@@ -1,8 +1,8 @@
 //! The bottom dock: tabs and actions over a body that collapses.
 
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, ElementId, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window,
+    div, px,
 };
 
 use super::{ScrollArea, TabStrip};
@@ -80,17 +80,9 @@ impl RenderOnce for Dock {
             .justify_between()
             .gap(px(8.0))
             .h(px(36.0))
-            // As the web's, the strip scrolls sideways, its scrollbar hidden,
-            // so a narrow dock's tabs pass under nothing.
-            .child(
-                div()
-                    .id(ElementId::Name(format!("{} tabs", self.id).into()))
-                    .flex()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_x_scroll()
-                    .children(tabs),
-            )
+            // The strip scrolls sideways itself, so a narrow dock's tabs
+            // pass under nothing.
+            .child(div().flex().min_w_0().h_full().children(tabs))
             .child(
                 div()
                     .flex()

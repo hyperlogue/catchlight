@@ -1,17 +1,19 @@
 //! Tab strips: a panel's views and the open documents.
 
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button as KitButton, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::{
-    App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement, KeyContext,
+    KeyDownEvent, ParentElement as _, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::basics::{CountBadge, Icon, IconButton, Reveal};
-use crate::common::{ClickHandler, DISABLED_OPACITY, ValueHandler, alpha, into_element};
+use crate::common::{ClickHandler, DISABLED_OPACITY, ValueHandler, alpha, into_element, tab_stop};
 use crate::theme::TOKENS;
 
 into_element!(TabStrip, DocumentTabs);
@@ -124,24 +126,125 @@ impl std::fmt::Debug for TabStrip {
     }
 }
 
+/// What a strip of tabs that scrolls sideways keeps: where it scrolled,
+/// and which tab it last brought into view for the focus and for the
+/// choice. Cells, so noting them while drawing writes no entity.
+#[derive(Default)]
+struct InView {
+    scroll: ScrollHandle,
+    focused: RefCell<Option<SharedString>>,
+    chosen: RefCell<Option<SharedString>>,
+}
+
+/// The key context entry naming a strip's tab, which tells the tab
+/// holding the focus.
+const STRIP: &str = "catchlight-strip";
+const TAB: &str = "catchlight-tab";
+
+/// A strip's scroll position, turned to bring into view the tab that took
+/// the focus, or the chosen tab when the choice changed, and the name its
+/// tabs give in their key contexts.
+fn keep_in_view(
+    id: &ElementId,
+    values: &[SharedString],
+    chosen: Option<&SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (ScrollHandle, SharedString) {
+    let kept = window.use_keyed_state(
+        ElementId::NamedChild(Arc::new(id.clone()), "in view".into()),
+        cx,
+        |_, _| InView::default(),
+    );
+    let strip: SharedString = kept.entity_id().to_string().into();
+    let focused = focused_tab(&strip, window, cx);
+    let kept = kept.read(cx);
+    let mut target = None;
+    if kept.chosen.borrow().as_ref() != chosen {
+        kept.chosen.replace(chosen.cloned());
+        target = chosen.cloned();
+    }
+    if *kept.focused.borrow() != focused {
+        kept.focused.replace(focused.clone());
+        target = focused.or(target);
+    }
+    if let Some(target) = target
+        && let Some(index) = values.iter().position(|value| *value == target)
+    {
+        kept.scroll.scroll_to_item(index);
+    }
+    (kept.scroll.clone(), strip)
+}
+
+/// The tab of `strip` on the focus path, as the window was last drawn.
+fn focused_tab(strip: &SharedString, window: &Window, cx: &App) -> Option<SharedString> {
+    // gpui's context stack panics on a frame without the focused element.
+    let focused = window.focused(cx)?;
+    if !focused.is_rendered(window) {
+        return None;
+    }
+    window.context_stack().iter().find_map(|context| {
+        (context.get(STRIP) == Some(strip))
+            .then(|| context.get(TAB).cloned())
+            .flatten()
+    })
+}
+
+/// A strip's tab, in a slot whose key context names it and whose `margin`
+/// keeps a focus ring drawn outside the tab inside the strip when it is
+/// brought into view.
+fn tab_slot(
+    strip: &SharedString,
+    value: &SharedString,
+    margin: f32,
+    tab: impl IntoElement,
+) -> gpui_kit::Div {
+    let mut context = KeyContext::default();
+    context.set(STRIP, strip.clone());
+    context.set(TAB, value.clone());
+    div()
+        .key_context(context)
+        .flex()
+        .flex_none()
+        .h_full()
+        .px(px(margin))
+        .child(tab)
+}
+
+/// Room around each tab for its 2 px focus ring, so a tab brought into
+/// view shows its ring whole.
+const SLOT_MARGIN: f32 = 2.0;
+
 impl RenderOnce for TabStrip {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
         let height = if self.in_header { px(36.0) } else { px(38.0) };
+        let values: Vec<SharedString> = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.hidden)
+            .map(|tab| tab.value.clone())
+            .collect();
+        let (scroll, strip_name) =
+            keep_in_view(&self.id, &values, self.selected.as_ref(), window, cx);
+        // Narrower than its tabs, it scrolls sideways, its scrollbar hidden
+        // as the web's.
         let mut strip = div()
             .id(self.id)
             .flex()
             .items_stretch()
-            .flex_none()
-            .gap(px(16.0))
+            .gap(px(16.0 - 2.0 * SLOT_MARGIN))
             .h(height)
-            .px(px(14.0))
-            .min_w_0();
+            .px(px(14.0 - SLOT_MARGIN))
+            .min_w_0()
+            .overflow_x_scroll()
+            .track_scroll(&scroll);
         if !self.in_header {
             strip = strip.border_b_1().border_color(t.divider);
         }
         let tabs = self.tabs.into_iter().filter(|tab| !tab.hidden).map(|tab| {
             let active = self.selected.as_ref() == Some(&tab.value);
+            let value = tab.value.clone();
             let color = if active { t.text } else { t.text_dim };
             let mut button = KitButton::new(ElementId::Name(tab.value.clone()))
                 .accessibility_label(tab.label.clone())
@@ -184,7 +287,7 @@ impl RenderOnce for TabStrip {
                 let value = tab.value;
                 button = button.on_click(move |_, window, cx| handler(&value, window, cx));
             }
-            button
+            tab_slot(&strip_name, &value, SLOT_MARGIN, button)
         });
         strip.children(tabs)
     }
@@ -302,9 +405,23 @@ impl std::fmt::Debug for DocumentTabs {
 impl RenderOnce for DocumentTabs {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
+        let values: Vec<SharedString> = self.tabs.iter().map(|tab| tab.value.clone()).collect();
+        let (scroll, strip_name) =
+            keep_in_view(&self.id, &values, self.current.as_ref(), window, cx);
+        // No tab is wider than the strip as last drawn, so the one brought
+        // into view shows whole, its title cut short.
+        let room = scroll.bounds().size.width;
+        let widest = if room > px(0.0) {
+            room.min(px(200.0))
+        } else {
+            px(200.0)
+        };
         let mut tabs = Vec::with_capacity(self.tabs.len());
         for tab in self.tabs {
             let current = self.current.as_ref() == Some(&tab.value);
+            let value = tab.value.clone();
+            let title_id = ElementId::Name(format!("{} title {}", self.id, tab.value).into());
+            let focus = tab_stop(&title_id, window, cx);
             // Another tab's close button is built only while it is hovered.
             let reveal = Reveal::new(
                 ElementId::Name(format!("{} close {}", self.id, tab.value).into()),
@@ -314,6 +431,7 @@ impl RenderOnce for DocumentTabs {
             .show(current);
             let mut title = div()
                 .id("title")
+                .track_focus(&focus)
                 .flex()
                 .items_center()
                 .gap(px(4.0))
@@ -327,8 +445,21 @@ impl RenderOnce for DocumentTabs {
                 title = title.child(div().flex_none().size(px(4.0)).rounded_full().bg(t.warn));
             }
             if let Some(handler) = self.on_select.clone() {
-                let value = tab.value.clone();
-                title = title.on_click(move |_, window, cx| handler(&value, window, cx));
+                let (clicked, keyed) = (tab.value.clone(), tab.value.clone());
+                let by_key = handler.clone();
+                title = title
+                    .on_click(move |event, window, cx| {
+                        // Enter and Space choose as they go down.
+                        if !event.is_keyboard() {
+                            handler(&clicked, window, cx);
+                        }
+                    })
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            by_key(&keyed, window, cx);
+                            cx.stop_propagation();
+                        }
+                    });
             }
             let on_close = self.on_close.clone();
             let button = reveal.build(window, cx, |_, _| {
@@ -354,7 +485,7 @@ impl RenderOnce for DocumentTabs {
                 .items_center()
                 .gap(px(4.0))
                 .min_w_0()
-                .max_w(px(200.0))
+                .max_w(widest)
                 .h(t.control_height)
                 .pl(px(10.0))
                 .pr(px(4.0))
@@ -366,15 +497,33 @@ impl RenderOnce for DocumentTabs {
             if current {
                 tab_box = tab_box.bg(t.surface).border_color(t.border_strong);
             }
-            tabs.push(tab_box);
+            // The title's keyboard focus shows on the tab's own border: a
+            // ring's shadow would fill an unchosen tab, which has no
+            // background.
+            if focus.is_focused(window) && window.last_input_was_keyboard() {
+                tab_box = tab_box.border_color(t.accent);
+            }
+            // A tab keeps its width; where they do not all fit, the strip
+            // scrolls rather than squeeze every title to an ellipsis.
+            // The focus shows on the tab's own border, inside it.
+            tabs.push(tab_slot(&strip_name, &value, 0.0, tab_box));
         }
-        let mut row = div()
-            .id(self.id)
+        // The tabs scroll sideways, the new button beside them staying.
+        let strip = div()
+            .id(self.id.clone())
             .flex()
             .items_center()
             .gap(px(2.0))
             .min_w_0()
+            .overflow_x_scroll()
+            .track_scroll(&scroll)
             .children(tabs);
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .min_w_0()
+            .child(strip);
         if let Some(handler) = self.on_new {
             row = row.child(
                 IconButton::new("new", Icon::Plus, self.new_label)
