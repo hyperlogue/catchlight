@@ -84,7 +84,7 @@ impl Seen {
             menus: workbench.menus(),
             banner,
             prompt,
-            notice: workbench.notices().first().cloned(),
+            notice: workbench.notices().last().cloned(),
             palette: workbench.palette(query),
             no_model: workbench.no_model(),
             canvas: workbench.canvas_chrome(),

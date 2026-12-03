@@ -90,8 +90,9 @@ impl Shell {
         });
     }
 
-    /// The oldest notice as a toast. A notice that went right dismisses
-    /// itself after a while; a warning or an error stays until dismissed.
+    /// The newest notice as a toast, as the web's: an older one shows again
+    /// once it is dismissed. A notice that went right dismisses itself after
+    /// a while; a warning or an error stays until dismissed.
     pub(crate) fn toast(&self, seen: &Seen, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Notice {
             id, level, text, ..
