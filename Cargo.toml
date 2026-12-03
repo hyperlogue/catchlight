@@ -22,6 +22,7 @@ members = [
     "crates/catchlight-bevy",
     "crates/catchlight-tracking",
     "crates/catchlight-stage",
+    "crates/catchlight-ui",
     "crates/catchlight-frame-share",
     "crates/catchlight-obs",
 ]

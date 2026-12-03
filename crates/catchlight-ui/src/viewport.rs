@@ -1,0 +1,630 @@
+//! A viewport: a rectangle of a gpui layout that shows a surface another
+//! thread renders to with wgpu, composed into the window with no copies.
+//!
+//! From bottom to top a window with a viewport stacks gpui's base content,
+//! the viewport's surface, the viewport element's own children, and gpui's
+//! overlays (popovers, menus, tooltips). Pointer and scroll events over the
+//! viewport reach the handlers set on its element.
+//!
+//! [`Viewport::new`] composes the surface on the UI thread. Its
+//! [`ViewportTarget`] goes to the rendering thread, which makes a
+//! [`ViewportSurface`] on its own `wgpu::Instance` and presents to it.
+
+mod platform;
+
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use gpui_kit::{
+    AnyElement, AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, DispatchEventResult, Div,
+    Element, GlobalElementId, InspectorElementId, InteractiveElement, Interactivity, LayoutId,
+    ParentElement, Pixels, StyleRefinement, Styled, Window, WindowCompositionSurface, div,
+};
+use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle, RawWindowHandle};
+
+/// How long a closed viewport waits for its renderer to drop every
+/// [`ViewportSurface`] before it removes the platform surface they present
+/// to. Past it the platform surface is leaked rather than destroyed under a
+/// live swap chain.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, thiserror::Error)]
+pub enum ViewportError {
+    #[error("this window cannot compose a viewport: {0}")]
+    Unsupported(String),
+    #[error("the window could not make the viewport's surface: {0}")]
+    Platform(String),
+    #[error("wgpu could not create the viewport's surface: {0}")]
+    Surface(#[from] wgpu::CreateSurfaceError),
+    #[error("the adapter cannot present to the viewport's surface")]
+    Incompatible,
+    #[error("the viewport was closed")]
+    Closed,
+}
+
+/// A viewport in one window. Clones share it; the surface leaves the window
+/// once every clone and every element made from it is dropped.
+#[derive(Clone)]
+pub struct Viewport {
+    attached: Rc<Attached>,
+}
+
+impl std::fmt::Debug for Viewport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Viewport")
+            .field("target", &self.attached.target)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Viewport {
+    /// Composes a viewport's surface into `window`, below its overlays.
+    /// Fails where the platform cannot compose it.
+    pub fn new(window: &mut Window, cx: &mut App) -> Result<Self, ViewportError> {
+        if let Some(why) = platform::unsupported() {
+            return Err(ViewportError::Unsupported(why.into()));
+        }
+        let display = window
+            .display_handle()
+            .map_err(|error| ViewportError::Platform(error.to_string()))?
+            .as_raw();
+        let composition = window
+            .enable_window_composition()
+            .map_err(|error| ViewportError::Unsupported(format!("{error:#}")))?;
+        let native = composition
+            .create_native_surface()
+            .map_err(|error| ViewportError::Unsupported(format!("{error:#}")))?;
+        // Built before the steps that can still fail, so its drop takes the
+        // surfaces made so far back out of the window.
+        let mut attached = Attached {
+            above: None,
+            target: ViewportTarget {
+                shared: Arc::default(),
+                raw: RawTarget::placeholder(),
+            },
+            native,
+            window: window.window_handle(),
+            cx: cx.to_async(),
+        };
+        let above = composition
+            .create_gpui_surface(None)
+            .map_err(platform_error)?;
+        attached.above = Some(above.clone());
+        composition
+            .place_above(above.id(), attached.native.id())
+            .map_err(platform_error)?;
+        // On X11 the surface is a child window that takes pointer events
+        // from its parent; a consumer makes gpui forward them to the window.
+        composition
+            .on_input(attached.native.id(), |_| DispatchEventResult {
+                propagate: true,
+                default_prevented: false,
+            })
+            .map_err(platform_error)?;
+        let handle = attached
+            .native
+            .platform_surface()
+            .and_then(gpui_kit::PlatformSurfaceAttachment::platform_handle)
+            .map_err(platform_error)?;
+        attached.target.raw = platform::target(handle, display)?;
+        Ok(Self {
+            attached: Rc::new(attached),
+        })
+    }
+
+    /// What the rendering thread needs to present here.
+    #[must_use]
+    pub fn target(&self) -> ViewportTarget {
+        self.attached.target.clone()
+    }
+
+    /// The element that reserves the viewport's place in a layout. It is a
+    /// `div`: it takes styles, children and handlers. Its children are
+    /// drawn above the viewport and its handlers see the pointer over it.
+    /// Its own background, if given one, would cover the viewport.
+    #[must_use]
+    pub fn element(&self) -> ViewportElement {
+        ViewportElement {
+            div: div(),
+            attached: Rc::clone(&self.attached),
+        }
+    }
+}
+
+fn platform_error(error: impl std::fmt::Display) -> ViewportError {
+    ViewportError::Platform(format!("{error:#}"))
+}
+
+struct Attached {
+    native: WindowCompositionSurface,
+    /// The gpui surface the element's content draws on, just above `native`.
+    above: Option<WindowCompositionSurface>,
+    target: ViewportTarget,
+    window: AnyWindowHandle,
+    cx: AsyncApp,
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        self.target.shared.update(|state| state.closed = true);
+        if let Ok(surface) = self.native.platform_surface() {
+            surface.set_visible(false).ok();
+        }
+        let native = self.native.clone();
+        let above = self.above.take();
+        let shared = Arc::clone(&self.target.shared);
+        let window = self.window;
+        let timer = self.cx.background_executor().clone();
+        self.cx
+            .spawn(async move |cx| {
+                let deadline = Instant::now() + RELEASE_TIMEOUT;
+                while shared.state().surfaces > 0 {
+                    if Instant::now() >= deadline {
+                        eprintln!(
+                            "catchlight-ui: a viewport's renderer kept its surface; \
+                             leaking the window surface it presents to"
+                        );
+                        std::mem::forget(native);
+                        return;
+                    }
+                    timer.timer(Duration::from_millis(10)).await;
+                }
+                cx.update_window(window, |_, window, _| {
+                    if let Ok(composition) = window.enable_window_composition() {
+                        composition.remove_surface(native.id()).ok();
+                        if let Some(above) = &above {
+                            composition.remove_surface(above.id()).ok();
+                        }
+                    }
+                })
+                .ok();
+            })
+            .detach();
+    }
+}
+
+/// The element [`Viewport::element`] makes.
+pub struct ViewportElement {
+    div: Div,
+    attached: Rc<Attached>,
+}
+
+impl std::fmt::Debug for ViewportElement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewportElement").finish_non_exhaustive()
+    }
+}
+
+/// Runs `draw` on the gpui surface above the viewport, so whatever it paints
+/// covers the viewport and whatever hitboxes it adds take the pointer before
+/// the viewport does.
+fn above<R>(attached: &Attached, window: &mut Window, mut draw: impl FnMut(&mut Window) -> R) -> R {
+    match &attached.above {
+        // `with_composition_surface` fails only before it calls `draw`.
+        Some(above) => match window.with_composition_surface(above.id(), &mut draw) {
+            Ok(drawn) => drawn,
+            Err(_) => draw(window),
+        },
+        None => draw(window),
+    }
+}
+
+impl Element for ViewportElement {
+    type RequestLayoutState = <Div as Element>::RequestLayoutState;
+    type PrepaintState = <Div as Element>::PrepaintState;
+
+    fn id(&self) -> Option<gpui_kit::ElementId> {
+        Element::id(&self.div)
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        Element::source_location(&self.div)
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.div.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let placed = bounds.to_device_pixels(window.scale_factor());
+        // gpui expects a hosted surface to be placed from its host's
+        // prepaint, every frame.
+        if let Ok(surface) = self.attached.native.platform_surface()
+            && let Err(error) = surface.set_bounds(placed)
+        {
+            eprintln!("catchlight-ui: placing a viewport: {error:#}");
+        }
+        let size = (
+            u32::try_from(placed.size.width.0).unwrap_or(0),
+            u32::try_from(placed.size.height.0).unwrap_or(0),
+        );
+        self.attached.target.shared.update(|state| {
+            if state.size != size {
+                state.size = size;
+                state.generation += 1;
+            }
+        });
+        above(&self.attached, window, |window| {
+            self.div
+                .prepaint(id, inspector_id, bounds, request_layout, window, cx)
+        })
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        above(&self.attached, window, |window| {
+            self.div.paint(
+                id,
+                inspector_id,
+                bounds,
+                request_layout,
+                prepaint,
+                window,
+                cx,
+            );
+        });
+    }
+}
+
+impl Styled for ViewportElement {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.div.style()
+    }
+}
+
+impl InteractiveElement for ViewportElement {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.div.interactivity()
+    }
+}
+
+impl ParentElement for ViewportElement {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.div.extend(elements);
+    }
+}
+
+/// What a rendering thread needs to present to a [`Viewport`]. It can be
+/// sent anywhere; it stays valid while the viewport lives.
+#[derive(Debug, Clone)]
+pub struct ViewportTarget {
+    shared: Arc<Shared>,
+    raw: RawTarget,
+}
+
+impl ViewportTarget {
+    /// A surface for the viewport on `instance`, which must be the instance
+    /// of the adapter that will present to it.
+    pub fn create_surface(
+        &self,
+        instance: &wgpu::Instance,
+    ) -> Result<ViewportSurface, ViewportError> {
+        let lease = Lease::take(&self.shared)?;
+        let surface = self.raw.create_surface(instance)?;
+        Ok(ViewportSurface {
+            surface,
+            instance: instance.clone(),
+            target: self.clone(),
+            config: None,
+            configured: None,
+            lost: false,
+            _lease: lease,
+        })
+    }
+
+    /// The viewport's size in device pixels, as its window last laid it out;
+    /// zero before it is first laid out.
+    #[must_use]
+    pub fn size(&self) -> (u32, u32) {
+        self.shared.state().size
+    }
+
+    /// Whether the viewport was dropped. Its surfaces should be dropped too.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.shared.state().closed
+    }
+}
+
+/// A window's display and the viewport's platform surface, as wgpu takes
+/// them.
+#[derive(Debug, Clone, Copy)]
+struct RawTarget {
+    display: RawDisplayHandle,
+    window: RawWindowHandle,
+}
+
+// SAFETY: the handles are identifiers, never dereferenced here: an X11
+// window id with its xcb connection, or a Wayland surface with its display.
+// libxcb and libwayland-client are thread-safe, and the Vulkan WSI that
+// takes these handles is built for swap chains driven off the UI thread.
+// The objects they name outlive every surface made from them; see
+// `RELEASE_TIMEOUT`.
+#[expect(unsafe_code, reason = "see the SAFETY comment")]
+unsafe impl Send for RawTarget {}
+// SAFETY: as for `Send`; the handles are only ever copied.
+#[expect(unsafe_code, reason = "see the SAFETY comment")]
+unsafe impl Sync for RawTarget {}
+
+impl RawTarget {
+    /// Stands in until `Viewport::new` knows the real handles; never
+    /// handed out.
+    fn placeholder() -> Self {
+        Self {
+            display: RawDisplayHandle::Web(raw_window_handle::WebDisplayHandle::new()),
+            window: RawWindowHandle::Web(raw_window_handle::WebWindowHandle::new(0)),
+        }
+    }
+
+    fn create_surface(
+        &self,
+        instance: &wgpu::Instance,
+    ) -> Result<wgpu::Surface<'static>, ViewportError> {
+        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: Some(self.display),
+            raw_window_handle: self.window,
+        };
+        // SAFETY: the handles name a live window surface: the viewport's
+        // `Attached` only destroys it once every `Lease` on it, held by
+        // each surface made here and dropped after it, is gone.
+        #[expect(unsafe_code, reason = "see the SAFETY comment")]
+        let surface = unsafe { instance.create_surface_unsafe(target) }?;
+        Ok(surface)
+    }
+}
+
+#[derive(Debug, Default)]
+struct Shared {
+    state: Mutex<State>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct State {
+    /// In device pixels.
+    size: (u32, u32),
+    /// Counts changes of `size`.
+    generation: u64,
+    closed: bool,
+    /// Surfaces alive on the viewport's platform surface.
+    surfaces: usize,
+}
+
+impl Shared {
+    fn state(&self) -> State {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn update<R>(&self, change: impl FnOnce(&mut State) -> R) -> R {
+        change(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// Counts one surface on the viewport while it lives.
+#[derive(Debug)]
+struct Lease(Arc<Shared>);
+
+impl Lease {
+    fn take(shared: &Arc<Shared>) -> Result<Self, ViewportError> {
+        shared.update(|state| {
+            if state.closed {
+                return Err(ViewportError::Closed);
+            }
+            state.surfaces += 1;
+            Ok(Self(Arc::clone(shared)))
+        })
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.0.update(|state| state.surfaces -= 1);
+    }
+}
+
+/// A wgpu surface presenting to a viewport. It keeps itself configured to
+/// the viewport's size and recovers when the surface goes out of date or is
+/// lost.
+#[derive(Debug)]
+pub struct ViewportSurface {
+    surface: wgpu::Surface<'static>,
+    instance: wgpu::Instance,
+    target: ViewportTarget,
+    config: Option<wgpu::SurfaceConfiguration>,
+    /// The size generation the surface was last configured for.
+    configured: Option<u64>,
+    lost: bool,
+    /// Dropped after `surface`, by field order.
+    _lease: Lease,
+}
+
+impl ViewportSurface {
+    #[must_use]
+    pub const fn surface(&self) -> &wgpu::Surface<'static> {
+        &self.surface
+    }
+
+    /// Chooses how the surface is presented on `device`, an `adapter`
+    /// device: an 8-bit non-sRGB format where offered, opaque, and a
+    /// present mode that does not wait for the display (mailbox, else
+    /// immediate) where offered.
+    pub fn prepare(
+        &mut self,
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+    ) -> Result<(), ViewportError> {
+        let capabilities = self.surface.get_capabilities(adapter);
+        let format = capabilities
+            .formats
+            .iter()
+            .copied()
+            .find(|format| {
+                matches!(
+                    format,
+                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+                )
+            })
+            .or_else(|| capabilities.formats.first().copied())
+            .ok_or(ViewportError::Incompatible)?;
+        let present_mode = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate]
+            .into_iter()
+            .find(|mode| capabilities.present_modes.contains(mode))
+            .unwrap_or(wgpu::PresentMode::Fifo);
+        let alpha_mode = if capabilities
+            .alpha_modes
+            .contains(&wgpu::CompositeAlphaMode::Opaque)
+        {
+            wgpu::CompositeAlphaMode::Opaque
+        } else {
+            capabilities
+                .alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::CompositeAlphaMode::Auto)
+        };
+        let max = device.limits().max_texture_dimension_2d;
+        let (width, height) = self.target.size();
+        self.config = Some(wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: width.clamp(1, max),
+            height: height.clamp(1, max),
+            present_mode,
+            desired_maximum_frame_latency: 2,
+            alpha_mode,
+            view_formats: Vec::new(),
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        });
+        self.configured = None;
+        Ok(())
+    }
+
+    /// The format [`prepare`](Self::prepare) chose.
+    #[must_use]
+    pub fn format(&self) -> Option<wgpu::TextureFormat> {
+        self.config.as_ref().map(|config| config.format)
+    }
+
+    /// The present mode [`prepare`](Self::prepare) chose.
+    #[must_use]
+    pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
+        self.config.as_ref().map(|config| config.present_mode)
+    }
+
+    /// The size the surface's textures have, in device pixels.
+    #[must_use]
+    pub fn size(&self) -> (u32, u32) {
+        self.config
+            .as_ref()
+            .map_or((0, 0), |config| (config.width, config.height))
+    }
+
+    /// The viewport's size, which the next frame will have.
+    #[must_use]
+    pub fn viewport_size(&self) -> (u32, u32) {
+        self.target.size()
+    }
+
+    /// Whether the viewport changed since the last frame was acquired, so
+    /// the next one should be drawn even if nothing else changed.
+    #[must_use]
+    pub fn is_stale(&self) -> bool {
+        self.lost || self.configured != Some(self.target.shared.state().generation)
+    }
+
+    /// Whether the viewport was dropped. Drop this surface too.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.target.is_closed()
+    }
+
+    /// The texture to draw the next frame into, or `None` when there is
+    /// nothing to draw: the viewport is closed, empty or hidden, or the
+    /// surface needs another try. Call [`prepare`](Self::prepare) first.
+    pub fn acquire(&mut self, device: &wgpu::Device) -> Option<wgpu::SurfaceTexture> {
+        let state = self.target.shared.state();
+        if state.closed || state.size.0 == 0 || state.size.1 == 0 {
+            return None;
+        }
+        if self.lost {
+            match self.target.raw.create_surface(&self.instance) {
+                Ok(surface) => self.surface = surface,
+                Err(_) => return None,
+            }
+            self.lost = false;
+            self.configured = None;
+        }
+        let config = self.config.as_mut()?;
+        if self.configured != Some(state.generation) {
+            let max = device.limits().max_texture_dimension_2d;
+            config.width = state.size.0.min(max);
+            config.height = state.size.1.min(max);
+            self.surface.configure(device, config);
+            self.configured = Some(state.generation);
+        }
+        match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
+            wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
+                self.configured = None;
+                Some(texture)
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.configured = None;
+                None
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                self.lost = true;
+                None
+            }
+            wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Occluded
+            | wgpu::CurrentSurfaceTexture::Validation => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{Lease, Shared, ViewportError};
+
+    /// The platform surface is only destroyed once no surface presents to
+    /// it, and a closed viewport hands out no new ones.
+    #[test]
+    fn leases_count_surfaces_until_closed() {
+        let shared = Arc::<Shared>::default();
+        let first = Lease::take(&shared).unwrap();
+        let second = Lease::take(&shared).unwrap();
+        assert_eq!(shared.state().surfaces, 2);
+
+        shared.update(|state| state.closed = true);
+        assert!(matches!(Lease::take(&shared), Err(ViewportError::Closed)));
+        drop(first);
+        assert_eq!(shared.state().surfaces, 1);
+        drop(second);
+        assert_eq!(shared.state().surfaces, 0);
+    }
+}
