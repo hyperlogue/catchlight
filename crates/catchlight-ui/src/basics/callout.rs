@@ -205,7 +205,12 @@ impl RenderOnce for WarningList {
             .text_color(t.warn)
             .track_focus(&focus)
             .focus_visible(|style| style.shadow(ring(TOKENS.accent)))
-            .on_click(move |_, _, cx| {
+            .on_click(move |event, _, cx| {
+                // Enter and Space act as they go down; gpui's click as
+                // they come up would act a second time.
+                if event.is_keyboard() {
+                    return;
+                }
                 clicked.update(cx, |chosen, cx| {
                     *chosen = Some(!open);
                     cx.notify();

@@ -209,7 +209,12 @@ impl RenderOnce for Select {
         let keyed_enabled = enabled;
         select = select
             .track_focus(&focus)
-            .on_click(move |_, window, cx| {
+            .on_click(move |event, window, cx| {
+                // Enter and Space act as they go down; gpui's click as
+                // they come up would act a second time.
+                if event.is_keyboard() {
+                    return;
+                }
                 window.focus(&focus, cx);
                 toggled.update(cx, |state, cx| {
                     state.open = !state.open;

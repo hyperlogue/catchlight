@@ -111,6 +111,16 @@ fn on_press(handler: ClickHandler) -> impl Fn(&KeyDownEvent, &mut Window, &mut A
     }
 }
 
+/// Runs `handler` on a pointer's click only: [`on_press`] has acted on
+/// the keys already, and gpui's click as they come up would act again.
+fn pointer_only(handler: ClickHandler) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |event, window, cx| {
+        if !event.is_keyboard() {
+            handler(event, window, cx);
+        }
+    }
+}
+
 impl RenderOnce for Chip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
@@ -163,7 +173,7 @@ impl RenderOnce for Chip {
                 .track_focus(&focus)
                 .focus_visible(|style| style.shadow(ring(TOKENS.accent)))
                 .on_key_down(on_press(handler.clone()))
-                .on_click(move |event, window, cx| handler(event, window, cx));
+                .on_click(pointer_only(handler));
             if !self.selected {
                 chip = chip.hover(|style| style.bg(TOKENS.surface_raised));
             }
@@ -196,7 +206,9 @@ impl RenderOnce for Chip {
                     .on_click(move |event, window, cx| {
                         // The chip's own click would select what is removed.
                         cx.stop_propagation();
-                        handler(event, window, cx);
+                        if !event.is_keyboard() {
+                            handler(event, window, cx);
+                        }
                     })
                     .child(Icon::Close.sized(px(10.0))),
             );

@@ -236,7 +236,12 @@ impl RenderOnce for DropdownMenu {
         let (clicked, keyed) = (state.clone(), state.clone());
         let (click_button, key_button) = (button.clone(), button.clone());
         menu = menu
-            .on_click(move |_, window, cx| {
+            .on_click(move |event, window, cx| {
+                // Enter and Space act as they go down; gpui's click as
+                // they come up would act a second time.
+                if event.is_keyboard() {
+                    return;
+                }
                 let open = !clicked.read(cx).open;
                 set_open(&clicked, open, &click_button, window, cx);
             })

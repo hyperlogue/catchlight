@@ -284,7 +284,13 @@ impl RenderOnce for Disclosure {
             let open = !self.open;
             let keyed = handler.clone();
             summary = summary
-                .on_click(move |_, window, cx| handler(&open, window, cx))
+                .on_click(move |event, window, cx| {
+                    // Enter and Space act as they go down; gpui's click as
+                    // they come up would act a second time.
+                    if !event.is_keyboard() {
+                        handler(&open, window, cx);
+                    }
+                })
                 .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                         cx.stop_propagation();

@@ -182,7 +182,14 @@ impl RenderOnce for Checkbox {
             let keyed = handler.clone();
             checkbox = checkbox
                 .cursor_pointer()
-                .on_click(move |_, window, cx| handler(&asked, window, cx))
+                .on_click(move |event, window, cx| {
+                    // Space acts as it goes down; gpui's click as it comes
+                    // up would act a second time, and Enter doesn't tick a
+                    // checkbox.
+                    if !event.is_keyboard() {
+                        handler(&asked, window, cx);
+                    }
+                })
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "space" {
                         keyed(&asked, window, cx);
