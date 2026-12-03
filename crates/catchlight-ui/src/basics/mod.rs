@@ -6,6 +6,7 @@ mod callout;
 mod chip;
 mod icon;
 mod image;
+mod keycap;
 mod label;
 
 pub use badge::{CountBadge, StatusDot};
@@ -14,4 +15,5 @@ pub use callout::{Notice, WarningBox, WarningList};
 pub use chip::Chip;
 pub use icon::{Icon, TippedIcon};
 pub use image::{Image, ImageData};
+pub use keycap::{KeySequence, Keycap};
 pub use label::Label;

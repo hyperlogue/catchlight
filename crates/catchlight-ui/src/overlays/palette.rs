@@ -10,11 +10,11 @@ use gpui_kit::{
 };
 
 use super::dialog::Modal;
+use crate::basics::Keycap;
 use crate::basics::{Icon, Label};
 use crate::common::{DISABLED_OPACITY, ValueHandler, into_element};
 use crate::inputs::{SearchField, TextFieldState};
 use crate::lists::EmptyState;
-use crate::menus::kbd;
 use crate::theme::TOKENS;
 
 into_element!(CommandPalette);
@@ -340,12 +340,12 @@ impl RenderOnce for CommandPalette {
             .border_color(t.border)
             .text_size(t.font_size_small)
             .text_color(t.text_dim)
-            .child(kbd("↑".into()))
-            .child(kbd("↓".into()))
+            .child(Keycap::new("↑"))
+            .child(Keycap::new("↓"))
             .child("navigate")
-            .child(kbd("↵".into()))
+            .child(Keycap::new("↵"))
             .child("choose")
-            .child(kbd("esc".into()))
+            .child(Keycap::new("esc"))
             .child("close");
         Modal::new(self.id, self.title)
             .on_close(move |event, window, cx| close(event, window, cx))
@@ -409,7 +409,7 @@ fn row(
     }
     row = row.child(text);
     if let Some(shortcut) = &command.shortcut {
-        row = row.child(kbd(shortcut.clone()));
+        row = row.child(Keycap::new(shortcut.clone()));
     }
     if command.disabled {
         return row.opacity(DISABLED_OPACITY).into_any_element();

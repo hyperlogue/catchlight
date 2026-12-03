@@ -6,8 +6,9 @@ use catchlight_ui::gpui::{
     px,
 };
 use catchlight_ui::{
-    Button, Chip, Icon, IconButton, Label, Notice, NumberField, Segment, Segmented, Select, TOKENS,
-    TextField, TextFieldState, WarningBox, auto_columns, column, row,
+    Button, Chip, Icon, IconButton, KeySequence, Keycap, Keys, Label, Modifiers, Notice,
+    NumberField, Segment, Segmented, Select, TOKENS, TextField, TextFieldState, WarningBox,
+    auto_columns, column, row,
 };
 
 use crate::{Gallery, section_panel};
@@ -298,6 +299,37 @@ impl Gallery {
                     .color(TOKENS.warn),
             )
             .child(Icon::Help.with_tooltip("mark-help", "Plays in this tab only"));
+        let key_row = |label: &'static str, keys: KeySequence| {
+            row()
+                .justify_between()
+                .gap(px(12.0))
+                .child(Label::new(label).small(true))
+                .child(keys)
+        };
+        let keys = column()
+            .gap(px(8.0))
+            .min_w(px(260.0))
+            .child(key_row("Hand tool", KeySequence::new([Keycap::new("H")])))
+            .child(key_row(
+                "Pan temporarily",
+                KeySequence::new([Keycap::new("Space")]).then("+ drag"),
+            ))
+            .child(key_row(
+                "Undo / redo",
+                KeySequence::new([
+                    Keycap::shortcut(Modifiers::secondary(), "z"),
+                    Keycap::shortcut(Modifiers::secondary().shift(true), "z"),
+                ]),
+            ))
+            .child(key_row(
+                "Larger nudge",
+                KeySequence::new([Keycap::shortcut(Modifiers::default().shift(true), "↑")]),
+            ))
+            .child(Label::hint(if Keys::is_mac() {
+                "This platform writes shortcuts the Mac way."
+            } else {
+                "This platform writes shortcuts in words."
+            }));
         column()
             .gap(px(16.0))
             .child(section_panel("Auto-filled columns, at least 120 px", grid))
@@ -309,7 +341,8 @@ impl Gallery {
                     .child(section_panel("Chips", chips))
                     .child(section_panel("Icons with tooltips", marks))
                     .child(section_panel("Round play buttons", clips))
-                    .child(section_panel("Warnings and notices", callouts)),
+                    .child(section_panel("Warnings and notices", callouts))
+                    .child(section_panel("Keys", keys)),
             )
             .child(
                 row()

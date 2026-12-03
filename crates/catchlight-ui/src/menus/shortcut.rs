@@ -21,6 +21,13 @@ impl Keys {
             Self::Words
         }
     }
+
+    /// Whether this platform writes shortcuts the Mac way, with ⌘ where
+    /// others write Ctrl.
+    #[must_use]
+    pub const fn is_mac() -> bool {
+        matches!(Self::native(), Self::Mac)
+    }
 }
 
 /// A shortcut hint in this platform's spelling from gpui's keystroke
@@ -45,21 +52,64 @@ pub fn binding_hint(keystrokes: &[gpui_kit::KeybindingKeystroke]) -> SharedStrin
                 shift: m.shift,
                 platform: m.platform,
                 function: m.function,
+                secondary: false,
             };
-            format_keystroke(mods, &keystroke.inner().key, keys)
+            format_keys(mods, &keystroke.inner().key, keys)
         })
         .collect::<Vec<_>>()
         .join(" ")
         .into()
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Modifiers {
-    control: bool,
-    alt: bool,
-    shift: bool,
-    platform: bool,
-    function: bool,
+/// The modifiers held with a key. `secondary` is the command key of each
+/// platform: Cmd on macOS and Ctrl elsewhere.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one flag per modifier key, as gpui's own Modifiers"
+)]
+pub struct Modifiers {
+    pub control: bool,
+    /// Option on macOS.
+    pub alt: bool,
+    pub shift: bool,
+    /// Cmd on macOS, the Windows or Super key elsewhere.
+    pub platform: bool,
+    pub function: bool,
+    pub secondary: bool,
+}
+
+impl Modifiers {
+    /// The platform's command key: Cmd on macOS, Ctrl elsewhere.
+    #[must_use]
+    pub const fn secondary() -> Self {
+        Self {
+            control: false,
+            alt: false,
+            shift: false,
+            platform: false,
+            function: false,
+            secondary: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn shift(self, shift: bool) -> Self {
+        Self { shift, ..self }
+    }
+
+    #[must_use]
+    pub const fn alt(self, alt: bool) -> Self {
+        Self { alt, ..self }
+    }
+}
+
+/// `key` held with `mods`, in this platform's spelling: "⇧ ⌘ Z" on macOS,
+/// "Ctrl+Shift+Z" elsewhere. `key` is a gpui key name ("escape", "f2",
+/// "z") or the text of the key itself ("↑", "Space").
+#[must_use]
+pub fn shortcut_text(mods: Modifiers, key: &str) -> SharedString {
+    format_keys(mods, key, Keys::native()).into()
 }
 
 /// `keystrokes` in gpui's syntax, spelled for `keys`.
@@ -68,14 +118,14 @@ pub fn format_shortcut(keystrokes: &str, keys: Keys) -> String {
     keystrokes
         .split_whitespace()
         .map(|stroke| {
-            let (mods, key) = parse(stroke, keys);
-            format_keystroke(mods, key, keys)
+            let (mods, key) = parse(stroke);
+            format_keys(mods, key, keys)
         })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn parse(stroke: &str, keys: Keys) -> (Modifiers, &str) {
+fn parse(stroke: &str) -> (Modifiers, &str) {
     let mut mods = Modifiers::default();
     let mut rest = stroke;
     // The key itself may be "-", as in "cmd--".
@@ -88,10 +138,7 @@ fn parse(stroke: &str, keys: Keys) -> (Modifiers, &str) {
             "shift" => mods.shift = true,
             "cmd" | "super" | "win" | "platform" => mods.platform = true,
             "fn" | "function" => mods.function = true,
-            "secondary" => match keys {
-                Keys::Mac => mods.platform = true,
-                Keys::Words => mods.control = true,
-            },
+            "secondary" => mods.secondary = true,
             _ => break,
         }
         rest = after;
@@ -99,7 +146,15 @@ fn parse(stroke: &str, keys: Keys) -> (Modifiers, &str) {
     (mods, rest)
 }
 
-fn format_keystroke(mods: Modifiers, key: &str, keys: Keys) -> String {
+/// `key` held with `mods`, spelled for `keys`.
+#[must_use]
+pub fn format_keys(mut mods: Modifiers, key: &str, keys: Keys) -> String {
+    if mods.secondary {
+        match keys {
+            Keys::Mac => mods.platform = true,
+            Keys::Words => mods.control = true,
+        }
+    }
     let key = key_name(key, keys);
     match keys {
         // macOS orders its modifier symbols ⌃ ⌥ ⇧ ⌘.
@@ -140,7 +195,9 @@ fn format_keystroke(mods: Modifiers, key: &str, keys: Keys) -> String {
 
 fn key_name(key: &str, keys: Keys) -> String {
     let mac = keys == Keys::Mac;
-    let named = match key {
+    let lower = key.to_lowercase();
+    let named = match lower.as_str() {
+        "esc" => Some(if mac { "⎋" } else { "Esc" }),
         "backspace" => Some(if mac { "⌫" } else { "Backspace" }),
         "delete" => Some(if mac { "⌦" } else { "Del" }),
         "enter" => Some(if mac { "↩" } else { "Enter" }),
@@ -210,5 +267,21 @@ mod tests {
             "Ctrl+K Ctrl+S"
         );
         assert_eq!(format_shortcut("?", Keys::Mac), "?");
+    }
+
+    #[test]
+    fn modifiers_and_a_key_spell_for_each_platform() {
+        let redo = Modifiers::secondary().shift(true);
+        assert_eq!(format_keys(redo, "z", Keys::Mac), "⇧ ⌘ Z");
+        assert_eq!(format_keys(redo, "Z", Keys::Words), "Ctrl+Shift+Z");
+        assert_eq!(format_keys(Modifiers::default(), "Escape", Keys::Mac), "⎋");
+        assert_eq!(
+            format_keys(Modifiers::default().shift(true), "↑", Keys::Words),
+            "Shift+↑"
+        );
+        assert_eq!(
+            format_keys(Modifiers::default(), "Space", Keys::Mac),
+            "Space"
+        );
     }
 }

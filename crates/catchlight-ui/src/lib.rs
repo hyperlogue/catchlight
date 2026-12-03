@@ -18,8 +18,8 @@ pub mod viewport;
 
 pub use app::{open_window, run};
 pub use basics::{
-    Button, ButtonVariant, Chip, CountBadge, Icon, IconButton, Image, ImageData, Label, Notice,
-    StatusDot, TippedIcon, WarningBox, WarningList,
+    Button, ButtonVariant, Chip, CountBadge, Icon, IconButton, Image, ImageData, KeySequence,
+    Keycap, Label, Notice, StatusDot, TippedIcon, WarningBox, WarningList,
 };
 pub use common::{alpha, mix};
 pub use inputs::{
@@ -34,7 +34,8 @@ pub use lists::{
     Card, Disclosure, DropZone, EmptyState, ListRow, Tree, TreeEvent, TreeRow, TreeState,
 };
 pub use menus::{
-    DropdownItem, DropdownMenu, Keys, Menu, MenuBar, MenuItem, Quit, format_shortcut, shortcut_hint,
+    DropdownItem, DropdownMenu, Keys, Menu, MenuBar, MenuItem, Modifiers, Quit, format_keys,
+    format_shortcut, shortcut_hint, shortcut_text,
 };
 pub use overlays::{CommandPalette, Modal, PaletteCommand, Popover, Toast, tooltip};
 pub use theme::{TOKENS, Tokens};

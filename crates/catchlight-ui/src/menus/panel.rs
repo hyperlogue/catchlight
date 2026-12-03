@@ -4,12 +4,12 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Bounds, Div, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    App, Bounds, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use crate::basics::Icon;
+use crate::basics::{Icon, Keycap};
 use crate::common::alpha;
 use crate::overlays::{item, panel};
 use crate::theme::TOKENS;
@@ -58,21 +58,6 @@ pub fn next_entry(enabled: &[bool], from: Option<usize>, down: bool) -> Option<u
         .into_iter()
         .find(|&index| enabled[index])
         .or(from)
-}
-
-/// The web's `kbd`: an 11 px hint in a thin frame.
-pub fn kbd(text: SharedString) -> Div {
-    let t = &TOKENS;
-    div()
-        .flex_none()
-        .px(px(4.0))
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(t.border_strong)
-        .text_size(t.font_size_small)
-        .line_height(relative(1.6))
-        .text_color(t.text_dim)
-        .child(text)
 }
 
 /// The open menu: `lines` in the web menu's panel, focused by `focus` so
@@ -127,7 +112,7 @@ pub fn menu_list(
                 }
                 row = row.child(div().flex_1().min_w_0().text_ellipsis().child(label));
                 if let Some(hint) = hint {
-                    row = row.child(kbd(hint).ml(px(14.0)));
+                    row = row.child(div().ml(px(14.0)).child(Keycap::new(hint)));
                 }
                 if !disabled {
                     let close = close.clone();
