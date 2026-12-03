@@ -7,6 +7,7 @@
 use super::Mode;
 use crate::Replica;
 use crate::panels::official::EmptyState;
+use crate::panels::params::{MotionToggle, SweepButton};
 use crate::panels::structure::MESH_HOLDS;
 
 /// The left-hand panel with no model open.
@@ -119,6 +120,13 @@ pub enum DockPanel {
     Held(&'static str),
 }
 
+/// The dock's stop of the clip playing; [`Replica::stop`] stops it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipStop {
+    pub label: String,
+    pub title: String,
+}
+
 /// The editor around the viewport in the replica's mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
@@ -143,11 +151,15 @@ pub struct Workspace {
     /// takes their width; the toolbar, the canvas's bar and the dock stay
     /// (theme.css `[data-catchlight-workspace][data-focus]`).
     pub focus: bool,
+    /// The dock's actions, in the order of `data-catchlight-dock-actions`
+    /// in `CatchlightEditor.tsx`: the sweep, the stop of a playing clip,
+    /// the motion toggle, reset pose, then the dock's own collapse.
+    pub sweep: SweepButton,
+    pub clip_stop: Option<ClipStop>,
+    /// While some param is driven; it shows motion held by an editing mode.
+    pub motion: Option<MotionToggle>,
     /// The dock's reset-pose button; mesh mode holds the pose.
     pub reset_pose: bool,
-    /// The motion toggle shows motion held by the mode, not offered to
-    /// resume.
-    pub motion_held: bool,
     /// A saved version is on show: the viewport and every panel show
     /// [`Workbench::shown`](crate::Workbench::shown), read-only, under the
     /// versions banner. Posing it is offered; editing is not.
@@ -258,8 +270,13 @@ impl Replica {
             dock_open: chosen.dock_open,
             dock,
             focus: chosen.focus,
+            sweep: self.sweep_button(),
+            clip_stop: self.playing().map(|clip| ClipStop {
+                label: format!("Stop {}", clip.name),
+                title: format!("Stop the animation “{}”", clip.name),
+            }),
+            motion: self.motion_toggle(),
             reset_pose: mode != Mode::Mesh,
-            motion_held: !arrange,
             viewing,
             side_inert: viewing && side != SidePanel::Review,
             versions: !self.read_only(),

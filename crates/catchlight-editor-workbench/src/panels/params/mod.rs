@@ -125,9 +125,6 @@ pub struct ParamsView {
     pub empty: Option<EmptyState>,
     pub new_param: Option<NewParamView>,
     pub settings: Option<ParamSettings>,
-    pub sweep: SweepButton,
-    /// Shown only while some param is driven.
-    pub motion: Option<MotionToggle>,
     /// Mesh mode holds the panel: it shows but takes nothing.
     pub inert: bool,
     /// Said in place of the params while mesh mode holds the pose.
@@ -179,14 +176,21 @@ pub struct ParamSettings {
     pub keys: Vec<KeyMarker>,
 }
 
+/// The dock's sweep of the selected param, among the dock's actions
+/// whatever tab is open (`data-catchlight-dock-actions` in
+/// `CatchlightEditor.tsx`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepButton {
     pub enabled: bool,
     pub playing: bool,
     pub label: &'static str,
+    /// "pause" while it plays, else "play".
+    pub icon: &'static str,
     pub title: Option<&'static str>,
 }
 
+/// The dock's motion toggle, among its actions while some param is driven
+/// (`DrivenMotionToggle` in `CatchlightEditor.tsx`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MotionToggle {
     pub label: &'static str,
@@ -287,10 +291,7 @@ impl Replica {
             root.and_then(|root| find(root, node))
                 .map_or_else(|| node.to_string(), |n| n.name.clone())
         };
-        let (running, paused) = {
-            let scene = self.scene().lock();
-            (scene.view().motion_running(), scene.view().motion_paused())
-        };
+        let running = self.motion_responses_running();
         let needle = state.search.trim().to_lowercase();
         let showing: Vec<&ParamInfo> = params
             .iter()
@@ -321,13 +322,6 @@ impl Replica {
                     keys: keys::markers(param, &positions, self.param_now(param), false, None),
                 }
             });
-        let selected = self
-            .selected_param()
-            .and_then(|id| params.iter().find(|p| &p.id == id));
-        let held = selected.is_some_and(|p| running && p.driven_by.is_some());
-        let playing = state.sweep.is_some();
-        // An editing mode holds motion without the person pausing it.
-        let hold = !paused && !running;
         let mesh = self.mode() == Mode::Mesh;
         ParamsView {
             inert: mesh,
@@ -354,35 +348,55 @@ impl Replica {
                 form: form.clone(),
             }),
             settings,
-            sweep: SweepButton {
-                enabled: selected.is_some() && !held && self.mode() == Mode::Arrange,
-                playing,
-                label: if playing { "Stop sweep" } else { "Play sweep" },
-                title: held
-                    .then_some("A motion response moves this param. Pause motion to sweep it."),
-            },
-            motion: params
-                .iter()
-                .any(|p| p.driven_by.is_some())
-                .then_some(MotionToggle {
-                    label: if hold {
-                        "Motion paused"
-                    } else if paused {
-                        "Resume motion"
-                    } else {
-                        "Pause motion"
-                    },
-                    active: paused || hold,
-                    enabled: !hold,
-                    title: if hold {
-                        "Motion responses are paused while you edit"
-                    } else if paused {
-                        "Let motion responses move their params again"
-                    } else {
-                        "Stop motion responses so you can pose their params by hand"
-                    },
-                }),
         }
+    }
+
+    /// The dock's sweep button for the selected param.
+    pub(crate) fn sweep_button(&self) -> SweepButton {
+        let running = self.motion_responses_running();
+        let selected = self.selected_param().and_then(|id| param_of(self, id));
+        let held = selected
+            .as_ref()
+            .is_some_and(|p| running && p.driven_by.is_some());
+        let playing = self.panels.params.sweep.is_some();
+        SweepButton {
+            enabled: selected.is_some() && !held && self.mode() == Mode::Arrange,
+            playing,
+            label: if playing { "Stop sweep" } else { "Play sweep" },
+            icon: if playing { "pause" } else { "play" },
+            title: held.then_some("A motion response moves this param. Pause motion to sweep it."),
+        }
+    }
+
+    /// The dock's motion toggle; `None` while no param is driven.
+    pub(crate) fn motion_toggle(&self) -> Option<MotionToggle> {
+        if !params_of(self).iter().any(|p| p.driven_by.is_some()) {
+            return None;
+        }
+        let (running, paused) = {
+            let scene = self.scene().lock();
+            (scene.view().motion_running(), scene.view().motion_paused())
+        };
+        // An editing mode holds motion without the person pausing it.
+        let hold = self.mode() != Mode::Arrange || (!paused && !running);
+        Some(MotionToggle {
+            label: if hold {
+                "Motion paused"
+            } else if paused {
+                "Resume motion"
+            } else {
+                "Pause motion"
+            },
+            active: paused || hold,
+            enabled: !hold,
+            title: if hold {
+                "Motion responses are paused while you edit"
+            } else if paused {
+                "Let motion responses move their params again"
+            } else {
+                "Stop motion responses so you can pose their params by hand"
+            },
+        })
     }
 
     pub fn set_param_search(&mut self, text: impl Into<String>) {

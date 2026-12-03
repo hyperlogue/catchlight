@@ -103,7 +103,7 @@ fn arrange_mode_offers_every_panel() {
     let arrange = workspace(wb, session);
     assert_eq!(arrange.mode, Mode::Arrange);
     assert!(!arrange.structure_inert && !arrange.editing_bar && !arrange.mesh_tools);
-    assert!(arrange.canvas_chrome && arrange.reset_pose && !arrange.motion_held);
+    assert!(arrange.canvas_chrome && arrange.reset_pose);
     assert_eq!(
         dock_labels(&arrange),
         [
@@ -138,7 +138,7 @@ fn mesh_mode_holds_the_structure_and_the_dock() {
     wb.set_mode(session, Mode::Mesh).unwrap();
     let mesh = workspace(wb, session);
     assert!(mesh.structure_inert && mesh.editing_bar && mesh.mesh_tools);
-    assert!(!mesh.canvas_chrome && !mesh.reset_pose && mesh.motion_held);
+    assert!(!mesh.canvas_chrome && !mesh.reset_pose);
     assert_eq!(mesh.side, SidePanel::MeshInspector);
     assert_eq!(
         active_side(&mesh),
@@ -175,7 +175,7 @@ fn record_mode_replaces_the_properties_and_the_bindings() {
     wb.set_mode(session, Mode::Record).unwrap();
     let record = workspace(wb, session);
     assert!(!record.structure_inert && record.editing_bar && !record.mesh_tools);
-    assert!(record.canvas_chrome && record.reset_pose && record.motion_held);
+    assert!(record.canvas_chrome && record.reset_pose);
     assert_eq!(record.side, SidePanel::RecordInspector);
     assert_eq!(dock_labels(&record), ["Params", "Keypoints"]);
     assert!(record.dock_open, "record mode opens the dock");

@@ -18,6 +18,7 @@ use catchlight_editor_protocol::{
 use catchlight_editor_workbench::panels::params::{
     self, NewParamField, ParamBound, ParamsView, SWEEP_FRAME, SWEEP_RADIAN,
 };
+use catchlight_editor_workbench::workspace::Workspace;
 use catchlight_editor_workbench::{Clock, Mode, Workbench};
 
 use common::{Bench, gated, root};
@@ -89,6 +90,10 @@ fn view(wb: &Workbench, session: SessionId) -> ParamsView {
     wb.replica(session).unwrap().params_panel()
 }
 
+fn dock(wb: &Workbench, session: SessionId) -> Workspace {
+    wb.replica(session).unwrap().workspace()
+}
+
 fn names(cards: &[params::ParamCard]) -> Vec<&str> {
     cards.iter().map(|card| card.name.as_str()).collect()
 }
@@ -98,7 +103,7 @@ fn params_fall_in_two_groups_and_a_search_filters_both() {
     let (mut bench, session) = bench();
     let wb = &mut bench.workbench;
     assert_eq!(view(wb, session).empty, Some(params::NO_PARAMS));
-    assert!(view(wb, session).motion.is_none());
+    assert!(dock(wb, session).motion.is_none());
 
     let head = param(wb, session, "Head turn", -1.0, 1.0);
     param(wb, session, "Blink", 0.0, 1.0);
@@ -117,7 +122,7 @@ fn params_fall_in_two_groups_and_a_search_filters_both() {
         shown.driven_hint,
         Some("Motion responses move these. Pause motion to pose them by hand.")
     );
-    let motion = shown.motion.unwrap();
+    let motion = dock(wb, session).motion.unwrap();
     assert_eq!(
         (motion.label, motion.enabled, motion.active),
         ("Pause motion", true, false)
@@ -135,14 +140,14 @@ fn params_fall_in_two_groups_and_a_search_filters_both() {
         shown.driven_hint,
         Some("Motion is paused, so these pose like any param.")
     );
-    assert_eq!(shown.motion.unwrap().label, "Resume motion");
+    assert_eq!(dock(wb, session).motion.unwrap().label, "Resume motion");
     assert!(wb.replica_mut(session).unwrap().slide_param(&sway, 0.5));
 
     // An editing mode holds motion without the person pausing it.
     let replica = wb.replica_mut(session).unwrap();
     replica.pause_motion(false);
     replica.with_scene(|scene| scene.view_mut().set_editing(true));
-    let motion = view(wb, session).motion.unwrap();
+    let motion = dock(wb, session).motion.unwrap();
     assert_eq!((motion.label, motion.enabled), ("Motion paused", false));
     wb.replica_mut(session)
         .unwrap()
@@ -321,16 +326,16 @@ fn the_sweep_follows_the_clock_and_puts_the_param_back() {
     let wb = &mut bench.workbench;
     let head = param(wb, session, "Head", -1.0, 1.0);
     let blink = param(wb, session, "Blink", 0.0, 1.0);
-    assert!(!view(wb, session).sweep.enabled, "no param selected");
+    assert!(!dock(wb, session).sweep.enabled, "no param selected");
     let replica = wb.replica_mut(session).unwrap();
     replica.select_param(Some(head.clone()));
     replica.slide_param(&head, 0.25);
     let rev = replica.rev();
-    let sweep = view(wb, session).sweep;
+    let sweep = dock(wb, session).sweep;
     assert_eq!((sweep.enabled, sweep.label), (true, "Play sweep"));
 
     wb.replica_mut(session).unwrap().toggle_sweep();
-    assert_eq!(view(wb, session).sweep.label, "Stop sweep");
+    assert_eq!(dock(wb, session).sweep.label, "Stop sweep");
     assert!(
         value(wb, session, &head).abs() < 1e-6,
         "it starts mid-range"
@@ -366,7 +371,7 @@ fn the_sweep_follows_the_clock_and_puts_the_param_back() {
     let wb = &mut bench.workbench;
     wb.replica_mut(session).unwrap().toggle_sweep();
     assert_eq!(value(wb, session, &head), 0.25, "put back");
-    assert!(!view(wb, session).sweep.playing);
+    assert!(!dock(wb, session).sweep.playing);
     assert_eq!(wb.replica(session).unwrap().rev(), rev, "never an edit");
 
     // Selecting another param stops it too.
@@ -376,7 +381,7 @@ fn the_sweep_follows_the_clock_and_puts_the_param_back() {
     bench.workbench.pump();
     let wb = &bench.workbench;
     assert_eq!(value(wb, session, &head), 0.25);
-    assert!(!view(wb, session).sweep.playing);
+    assert!(!dock(wb, session).sweep.playing);
 }
 
 #[test]
@@ -387,24 +392,24 @@ fn a_param_a_running_response_holds_is_never_swept() {
     driver(wb, session, "Spring", &sway);
     let replica = wb.replica_mut(session).unwrap();
     replica.select_param(Some(sway.clone()));
-    let sweep = view(wb, session).sweep;
+    let sweep = dock(wb, session).sweep;
     assert!(!sweep.enabled);
     assert_eq!(
         sweep.title,
         Some("A motion response moves this param. Pause motion to sweep it.")
     );
     wb.replica_mut(session).unwrap().toggle_sweep();
-    assert!(!view(wb, session).sweep.playing);
+    assert!(!dock(wb, session).sweep.playing);
 
     let replica = wb.replica_mut(session).unwrap();
     replica.pause_motion(true);
     replica.toggle_sweep();
-    assert!(view(wb, session).sweep.playing);
+    assert!(dock(wb, session).sweep.playing);
     wb.replica_mut(session).unwrap().pause_motion(false);
     bench.clock.advance(SWEEP_FRAME);
     bench.workbench.pump();
     assert!(
-        !view(&bench.workbench, session).sweep.playing,
+        !dock(&bench.workbench, session).sweep.playing,
         "motion took it back"
     );
 }
@@ -422,16 +427,16 @@ fn mesh_mode_holds_the_pose_and_only_arrange_sweeps() {
     let replica = wb.replica_mut(session).unwrap();
     replica.select_param(Some(head.clone()));
     replica.toggle_sweep();
-    assert!(view(wb, session).sweep.playing);
+    assert!(dock(wb, session).sweep.playing);
 
     wb.set_mode(session, Mode::Record).unwrap();
     bench.clock.advance(SWEEP_FRAME);
     bench.workbench.pump();
     let wb = &mut bench.workbench;
-    assert!(!view(wb, session).sweep.playing, "leaving arrange stops it");
-    assert!(!view(wb, session).sweep.enabled);
+    assert!(!dock(wb, session).sweep.playing, "leaving arrange stops it");
+    assert!(!dock(wb, session).sweep.enabled);
     wb.replica_mut(session).unwrap().toggle_sweep();
-    assert!(!view(wb, session).sweep.playing);
+    assert!(!dock(wb, session).sweep.playing);
 
     wb.set_mode(session, Mode::Arrange).unwrap();
     wb.set_mode(session, Mode::Mesh).unwrap();
