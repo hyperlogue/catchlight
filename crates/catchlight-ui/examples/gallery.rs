@@ -108,6 +108,7 @@ impl Gallery {
             .child(Label::hint(
                 "Hint: drag the preview to move, scroll to zoom",
             ))
+            .child(Label::error("Error: lan.clm is not a Catchlight model"))
     }
 }
 

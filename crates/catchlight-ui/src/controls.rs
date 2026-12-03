@@ -295,6 +295,7 @@ enum Role {
     Body,
     Heading,
     Hint,
+    Error,
 }
 
 impl Label {
@@ -321,6 +322,14 @@ impl Label {
             role: Role::Hint,
         }
     }
+
+    /// Something that went wrong, as the web's `data-catchlight-import-error`.
+    pub fn error(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            role: Role::Error,
+        }
+    }
 }
 
 impl RenderOnce for Label {
@@ -338,6 +347,11 @@ impl RenderOnce for Label {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.text_dim)
                 .child(SharedString::from(self.text.to_uppercase())),
+            Role::Error => div()
+                .text_size(t.font_size)
+                .line_height(relative(1.5))
+                .text_color(t.danger)
+                .child(self.text),
             Role::Hint => div()
                 .text_size(px(12.0))
                 .line_height(relative(1.55))

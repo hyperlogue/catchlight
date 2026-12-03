@@ -399,7 +399,7 @@ impl Render for StageWindow {
                             },
                         )),
                     )
-                    .children(self.problem.clone().map(Label::new))
+                    .children(self.problem.clone().map(Label::error))
                     .child(Label::heading("Output"))
                     .children(RESOLUTIONS.iter().enumerate().map(|(i, &output)| {
                         Button::new(("output", i), output.name)
