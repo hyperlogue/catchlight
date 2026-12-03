@@ -150,46 +150,7 @@ impl Shell {
     }
 
     fn chrome(&self, canvas: &CanvasChrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut chrome = Vec::new();
-        if let Some(modes) = &canvas.modes {
-            let mut bar = island("modes");
-            for button in modes {
-                let mode = button.mode;
-                let mut entry = Button::new(button.label, button.label)
-                    .tooltip(button.title)
-                    .selected(button.pressed)
-                    .disabled(!button.enabled)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.run(WindowAction::SetMode(mode), window, cx);
-                    }));
-                if let Some(icon) = controls::icon(button.icon) {
-                    entry = entry.icon(icon);
-                }
-                bar = bar.child(entry);
-                if button.recording {
-                    bar = bar.child(div().size(px(8.0)).mx(px(4.0)).bg(TOKENS.record));
-                }
-            }
-            // The row spans the top but paints nothing; only the island does.
-            chrome.push(
-                row()
-                    .absolute()
-                    .top(px(INSET))
-                    .left_0()
-                    .right_0()
-                    .justify_center()
-                    .child(bar.relative())
-                    .into_any_element(),
-            );
-        }
-        chrome.push(
-            island("canvas-actions")
-                .top(px(INSET))
-                .right(px(INSET))
-                .child(self.icon_button("grid", &canvas.grid, cx))
-                .child(self.icon_button("focus-mode", &canvas.focus, cx))
-                .into_any_element(),
-        );
+        let mut chrome = vec![self.top_bar(canvas, cx)];
         let zoom = &canvas.zoom;
         let fit = zoom.fit.action;
         chrome.push(
@@ -209,19 +170,6 @@ impl Shell {
                 .child(self.icon_button("fit", &zoom.fit, cx))
                 .into_any_element(),
         );
-        if let Some(label) = &canvas.scene_label {
-            chrome.push(
-                island("scene-label")
-                    .top(px(INSET))
-                    .left(px(INSET))
-                    .px(px(8.0))
-                    .h(px(28.0))
-                    .text_size(px(11.0))
-                    .text_color(TOKENS.text_dim)
-                    .child(label.clone())
-                    .into_any_element(),
-            );
-        }
         if let Some([select, hand]) = &canvas.tools {
             chrome.push(
                 island("tools")
@@ -264,6 +212,81 @@ impl Shell {
             );
         }
         chrome
+    }
+
+    /// The row atop the viewport, laid out as the web's canvas toolbar: the
+    /// scene label, the mode bar centred and the canvas actions at the
+    /// right. The label gives way to the mode bar, cut short; a viewport
+    /// as narrow as theme.css's 500 px container drops it and stacks the
+    /// actions under the mode bar.
+    fn top_bar(&self, canvas: &CanvasChrome, cx: &mut Context<Self>) -> AnyElement {
+        let narrow = self
+            .placed
+            .get()
+            .is_some_and(|placed| (placed.size[0] as f32) <= 500.0 * placed.scale);
+        let modes = canvas.modes.as_ref().map(|modes| {
+            let mut bar = island("modes").relative().flex_none();
+            for button in modes {
+                let mode = button.mode;
+                let mut entry = Button::new(button.label, button.label)
+                    .tooltip(button.title)
+                    .selected(button.pressed)
+                    .disabled(!button.enabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run(WindowAction::SetMode(mode), window, cx);
+                    }));
+                if let Some(icon) = controls::icon(button.icon) {
+                    entry = entry.icon(icon);
+                }
+                bar = bar.child(entry);
+                if button.recording {
+                    bar = bar.child(div().size(px(8.0)).mx(px(4.0)).bg(TOKENS.record));
+                }
+            }
+            bar
+        });
+        let actions = island("canvas-actions")
+            .relative()
+            .flex_none()
+            .child(self.icon_button("grid", &canvas.grid, cx))
+            .child(self.icon_button("focus-mode", &canvas.focus, cx));
+        // The rows span the top but paint nothing; only the islands do.
+        let bar = div()
+            .absolute()
+            .top(px(INSET))
+            .left(px(INSET))
+            .right(px(INSET))
+            .flex()
+            .gap(px(8.0));
+        if narrow {
+            return bar
+                .flex_col()
+                .children(modes.map(|modes| row().justify_center().child(modes)))
+                .child(row().justify_end().child(actions))
+                .into_any_element();
+        }
+        let label = canvas.scene_label.as_ref().map(|label| {
+            island("scene-label")
+                .relative()
+                .min_w_0()
+                .px(px(8.0))
+                .h(px(28.0))
+                .text_size(px(11.0))
+                .text_color(TOKENS.text_dim)
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label.clone()),
+                )
+        });
+        bar.items_start()
+            .child(row().flex_1().min_w_0().children(label))
+            .children(modes)
+            .child(row().flex_1().min_w_0().justify_end().child(actions))
+            .into_any_element()
     }
 
     fn welcome(&self, welcome: &Welcome, cx: &mut Context<Self>) -> AnyElement {
