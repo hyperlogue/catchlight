@@ -677,6 +677,10 @@ impl Workbench {
             self.answer_guard(session, action, &answer);
             return Ok(());
         }
+        if let PromptKind::Panel { question, .. } = asked.kind {
+            self.carry_on(session, question, answer);
+            return Ok(());
+        }
         // A failure below is already a notice.
         match answer {
             Answer::Save => {
@@ -688,9 +692,24 @@ impl Workbench {
             Answer::Location(path) => {
                 self.save_to(session, &path, then).ok();
             }
-            Answer::KeepEditing | Answer::Cancel | Answer::Apply => {}
+            Answer::KeepEditing
+            | Answer::Cancel
+            | Answer::Apply
+            | Answer::Keep
+            | Answer::Replace => {}
         }
         Ok(())
+    }
+
+    /// Asks the person a panel's question.
+    pub(crate) fn ask(
+        &mut self,
+        session: SessionId,
+        question: crate::panels::Question,
+    ) -> PromptId {
+        self.changes.bump();
+        self.prompts
+            .ask(PromptKind::Panel { session, question }, Then::Nothing)
     }
 
     #[must_use]

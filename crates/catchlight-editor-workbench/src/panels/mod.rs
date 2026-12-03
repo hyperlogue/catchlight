@@ -1,5 +1,10 @@
 //! The actions behind each panel, as `impl Workbench` and `impl Replica` blocks.
 
+use catchlight_editor_protocol::SessionId;
+
+use crate::prompts::Answer;
+use crate::workbench::Workbench;
+
 pub mod animations;
 pub mod bindings;
 pub mod controls;
@@ -26,4 +31,22 @@ pub struct PanelState {
     pub review: review::State,
     pub structure: structure::State,
     pub versions: versions::State,
+}
+
+/// A question a panel asks the person through a prompt, holding what each
+/// answer goes on to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Question {}
+
+impl Question {
+    pub(crate) const fn takes(&self, _answer: &Answer) -> bool {
+        match *self {}
+    }
+}
+
+impl Workbench {
+    /// Carries on with a panel's question once the person answered it.
+    pub(crate) fn carry_on(&mut self, _session: SessionId, question: Question, _answer: Answer) {
+        match question {}
+    }
 }

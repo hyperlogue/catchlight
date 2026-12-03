@@ -5,18 +5,19 @@ use std::path::PathBuf;
 use catchlight_editor_protocol::SessionId;
 
 use crate::modes::Guarded;
+use crate::panels::Question;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PromptId(u64);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Prompt {
     pub id: PromptId,
     pub kind: PromptKind,
 }
 
 /// Each kind names the answers it takes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PromptKind {
     /// A tab with unsaved changes is closing: [`Answer::Save`] then close,
     /// [`Answer::KeepEditing`], or [`Answer::Discard`] the changes and close.
@@ -33,6 +34,12 @@ pub enum PromptKind {
         title: String,
         action: Guarded,
     },
+    /// A panel's question, which names the answers it takes and holds what
+    /// each one does.
+    Panel {
+        session: SessionId,
+        question: Question,
+    },
 }
 
 impl PromptKind {
@@ -41,11 +48,15 @@ impl PromptKind {
         match self {
             Self::UnsavedChanges { session, .. }
             | Self::SaveLocation { session, .. }
-            | Self::MeshDraft { session, .. } => *session,
+            | Self::MeshDraft { session, .. }
+            | Self::Panel { session, .. } => *session,
         }
     }
 
     const fn takes(&self, answer: &Answer) -> bool {
+        if let Self::Panel { question, .. } = self {
+            return question.takes(answer);
+        }
         matches!(
             (self, answer),
             (
@@ -70,6 +81,8 @@ pub enum Answer {
     Location(PathBuf),
     Cancel,
     Apply,
+    Keep,
+    Replace,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

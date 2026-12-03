@@ -45,7 +45,6 @@ pub struct Replica {
     selected_param: Option<ParamId>,
     pub(crate) tools: ToolState,
     pub(crate) mode: ModeState,
-    #[expect(dead_code, reason = "each panel's actions step fills in its share")]
     pub(crate) panels: PanelState,
     scene: SceneHandle,
     pub(crate) presence: Outgoing,
@@ -230,6 +229,12 @@ impl Replica {
     /// Asks the app to redraw.
     pub(crate) fn changed(&self) {
         self.changes.bump();
+    }
+
+    /// The panels' working state, for a change a view shows.
+    pub(crate) fn panels_mut(&mut self) -> &mut PanelState {
+        self.changes.bump();
+        &mut self.panels
     }
 
     /// The render thread's door; see [`SceneHandle`].
