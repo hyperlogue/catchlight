@@ -117,6 +117,7 @@ pub fn render(menu_bar: MenuBar, window: &mut Window, cx: &mut App) -> impl Into
                                 label: item.label,
                                 icon: item.icon,
                                 hint,
+                                checked: item.checked,
                                 disabled: item.disabled || !available,
                                 run,
                             }

@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use crate::basics::Icon;
+use crate::common::alpha;
 use crate::overlays::{item, panel};
 use crate::theme::TOKENS;
 
@@ -22,6 +23,9 @@ pub enum Line {
         label: SharedString,
         icon: Option<Icon>,
         hint: Option<SharedString>,
+        /// Whether a check shows before it: `None` for an entry that is
+        /// never checked, which leaves no room for one.
+        checked: Option<bool>,
         disabled: bool,
         run: Run,
     },
@@ -105,10 +109,19 @@ pub fn menu_list(
                 label,
                 icon,
                 hint,
+                checked,
                 disabled,
                 run,
             } => {
                 let mut row = item(index, highlighted == Some(index), disabled);
+                if let Some(checked) = checked {
+                    let color = if checked {
+                        t.accent
+                    } else {
+                        alpha(t.accent, 0.0)
+                    };
+                    row = row.child(Icon::Check.sized(px(13.0)).text_color(color));
+                }
                 if let Some(icon) = icon {
                     row = row.child(icon.sized(px(15.0)).text_color(t.text_dim));
                 }

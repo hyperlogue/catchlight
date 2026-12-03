@@ -13,7 +13,10 @@ use crate::{Gallery, section_panel};
 
 catchlight_ui::actions!(
     gallery,
-    [NewModel, OpenModel, Save, Undo, Redo, Duplicate, Delete]
+    [
+        NewModel, OpenModel, Save, Undo, Redo, Duplicate, Delete, SelectTool, HandTool, ToggleGrid,
+        FocusMode
+    ]
 );
 
 /// Binds the gallery's menu actions to their keys.
@@ -52,6 +55,28 @@ impl Gallery {
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.heard("Undo", cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.heard("Redo", cx)))
             .on_action(cx.listener(|this, _: &Duplicate, _, cx| this.heard("Duplicate", cx)))
+            .on_action(cx.listener(|this, _: &SelectTool, _, cx| {
+                this.hand_tool = false;
+                this.heard("Select tool", cx);
+            }))
+            .on_action(cx.listener(|this, _: &HandTool, _, cx| {
+                this.hand_tool = true;
+                this.heard("Hand tool", cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleGrid, _, cx| {
+                this.grid_shown = !this.grid_shown;
+                this.heard(
+                    format!("grid {}", if this.grid_shown { "on" } else { "off" }),
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &FocusMode, _, cx| {
+                this.focus_mode = !this.focus_mode;
+                this.heard(
+                    format!("focus mode {}", if this.focus_mode { "on" } else { "off" }),
+                    cx,
+                );
+            }))
     }
 
     pub fn menus(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -75,6 +100,14 @@ impl Gallery {
                     .separator()
                     .item(MenuItem::new("Duplicate", Duplicate).icon(Icon::Duplicate))
                     .item(MenuItem::new("Delete (unhandled)", Delete).icon(Icon::Trash)),
+            )
+            .menu(
+                Menu::new("View")
+                    .item(MenuItem::new("Select", SelectTool).checked(!self.hand_tool))
+                    .item(MenuItem::new("Hand", HandTool).checked(self.hand_tool))
+                    .separator()
+                    .item(MenuItem::new("Grid", ToggleGrid).checked(self.grid_shown))
+                    .item(MenuItem::new("Focus mode", FocusMode).checked(self.focus_mode)),
             );
         let kinds = [
             ("Group", Icon::Group, false),

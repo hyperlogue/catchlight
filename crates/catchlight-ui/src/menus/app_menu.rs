@@ -54,6 +54,7 @@ pub struct MenuItem {
     pub(super) icon: Option<Icon>,
     pub(super) action: Box<dyn Action>,
     pub(super) disabled: bool,
+    pub(super) checked: Option<bool>,
 }
 
 impl MenuItem {
@@ -63,6 +64,7 @@ impl MenuItem {
             icon: None,
             action: Box::new(action),
             disabled: false,
+            checked: None,
         }
     }
 
@@ -78,6 +80,14 @@ impl MenuItem {
         self.disabled = disabled;
         self
     }
+
+    /// Marks an entry that is on, as the grid shown or the tool in use,
+    /// with a check before its label; unchecked, the entry keeps the
+    /// check's room so the labels of a group line up.
+    pub const fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
 }
 
 impl std::fmt::Debug for MenuItem {
@@ -87,6 +97,7 @@ impl std::fmt::Debug for MenuItem {
             .field("icon", &self.icon)
             .field("action", &self.action.name())
             .field("disabled", &self.disabled)
+            .field("checked", &self.checked)
             .finish()
     }
 }
@@ -191,6 +202,7 @@ mod system {
                         item.label.hash(&mut hasher);
                         item.action.name().hash(&mut hasher);
                         item.disabled.hash(&mut hasher);
+                        item.checked.hash(&mut hasher);
                     }
                     Entry::Separator => 0_u8.hash(&mut hasher),
                 }
@@ -216,7 +228,7 @@ mod system {
                         name: item.label.clone(),
                         action: item.action.boxed_clone(),
                         os_action: None,
-                        checked: false,
+                        checked: item.checked.unwrap_or(false),
                         disabled: item.disabled,
                     },
                 },

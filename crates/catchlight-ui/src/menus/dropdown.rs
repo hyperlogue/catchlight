@@ -263,6 +263,7 @@ impl RenderOnce for DropdownMenu {
                             label: item.label,
                             icon: item.icon,
                             hint: item.shortcut,
+                            checked: None,
                             disabled: item.disabled,
                             run,
                         }
