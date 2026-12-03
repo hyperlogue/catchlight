@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use catchlight_editor_protocol::SessionId;
-use catchlight_editor_workbench::{Button, NoticeLevel, PointerEvent, Replica, Workbench};
+use catchlight_editor_workbench::panels::import::Dropped;
+use catchlight_editor_workbench::{Button, JobId, NoticeLevel, PointerEvent, Replica, Workbench};
 use catchlight_ui::TOKENS;
 use catchlight_ui::gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
@@ -99,6 +100,9 @@ pub struct Shell {
     pub(crate) import: Entity<crate::import::Dialog>,
     /// What the person has typed into the command palette while it is open.
     pub(crate) palette_query: SharedString,
+    /// Files named on the command line after models, dropped once the
+    /// jobs opening those models have ended.
+    after_opening: Option<(Vec<JobId>, Vec<PathBuf>)>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -189,20 +193,27 @@ impl Shell {
             versions,
             import,
             palette_query: SharedString::default(),
+            after_opening: None,
             _tasks: tasks,
             _subscriptions: subscriptions,
         };
         // Each model opens in its tab; the rest go together, as one drop
-        // after them.
+        // once those tabs have opened, so artwork has a model to join.
         let (models, rest): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|path| {
             catchlight_editor_workbench::panels::import::opens_model(std::slice::from_ref(path))
                 .is_some()
         });
-        for model in models {
-            shell.dropped(vec![model], cx);
-        }
+        let opening: Vec<JobId> = models
+            .into_iter()
+            .filter_map(|model| {
+                match shell.act(cx, |workbench| workbench.drop_files(vec![model])) {
+                    Ok(Dropped::Model(job)) => job,
+                    _ => None,
+                }
+            })
+            .collect();
         if !rest.is_empty() {
-            shell.dropped(rest, cx);
+            shell.after_opening = Some((opening, rest));
         }
         shell.bench_changed(cx);
         shell
@@ -262,6 +273,13 @@ impl Shell {
             }
         }
         self.panels.retain(|session| open.contains(&session));
+        let opened = self.after_opening.as_ref().is_some_and(|(opening, _)| {
+            let running = self.bench.read(cx).workbench().jobs();
+            !running.iter().any(|job| opening.contains(&job.id))
+        });
+        if opened && let Some((_, files)) = self.after_opening.take() {
+            self.dropped(files, cx);
+        }
         if !self.bench.read(cx).workbench().palette_open() {
             self.palette_query = SharedString::default();
         }
@@ -630,8 +648,7 @@ impl Shell {
 /// Dropped or chosen files: a model opens, layers open the import, artwork
 /// joins the active model.
 fn take_files(workbench: &mut Workbench, paths: Vec<PathBuf>) {
-    if let Ok(catchlight_editor_workbench::panels::import::Dropped::Artwork(paths)) =
-        workbench.drop_files(paths)
+    if let Ok(Dropped::Artwork(paths)) = workbench.drop_files(paths)
         && let Some(session) = workbench.active()
     {
         drop(workbench.import_artwork(session, paths));
