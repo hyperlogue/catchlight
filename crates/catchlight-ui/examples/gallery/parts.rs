@@ -350,28 +350,34 @@ impl Gallery {
                 row()
                     .flex_none()
                     .gap(px(6.0))
-                    .pb(px(8.0))
                     .children((1..=12).map(|n| cell(format!("{n}")))),
             );
         let both = ScrollArea::new("scroll-both")
             .axis(ScrollAxis::Both)
             .w(px(260.0))
             .max_h(px(150.0))
-            .child(
-                column()
+            .child(column().flex_none().gap(px(6.0)).children((0..8).map(|y| {
+                row()
                     .flex_none()
                     .gap(px(6.0))
-                    .pb(px(8.0))
-                    .pr(px(8.0))
-                    .children((0..8).map(|y| {
-                        row()
-                            .flex_none()
-                            .gap(px(6.0))
-                            .children((0..10).map(move |x| cell(format!("{x},{y}"))))
-                    })),
-            );
+                    .children((0..10).map(move |x| cell(format!("{x},{y}"))))
+            })));
+        // Keys at the right edge: the thumb keeps its own room beside them.
+        let keys = ScrollArea::new("scroll-keys")
+            .w(px(260.0))
+            .max_h(px(96.0))
+            .child(column().gap(px(6.0)).children(
+                ["Undo", "Redo", "Save", "Close", "Find", "Escape"].map(|name| {
+                    row()
+                        .justify_between()
+                        .child(Label::new(name).small(true))
+                        .child(Keycap::new(if name == "Escape" { "Esc" } else { "Ctrl+K" }))
+                }),
+            ));
         let scrolling = column()
             .gap(px(10.0))
+            .child(Label::hint("Keys at the edge").small(true))
+            .child(keys)
             .child(Label::hint("Sideways").small(true))
             .child(strip)
             .child(Label::hint("Both ways").small(true))
