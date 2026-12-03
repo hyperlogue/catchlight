@@ -15,7 +15,7 @@ use catchlight_editor_protocol::{
 };
 use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::chrome::{self, Choice, Emphasis, Shortcut, WindowAction};
-use catchlight_editor_workbench::workspace::LeftTab;
+use catchlight_editor_workbench::workspace::{LeftTab, SidePanel};
 use catchlight_editor_workbench::{Answer, JobKind, Mode, PromptKind, Tool, Workbench};
 
 use common::{Bench, add_group, body, gated, root};
@@ -243,9 +243,16 @@ fn mesh_mode_covers_the_canvas_tools_and_keeps_the_grid_stashed() {
     let (session, panel) = with_part(&mut bench);
     let wb = &mut bench.workbench;
     wb.select(session, Some(panel)).unwrap();
+    assert!(!wb.canvas_chrome().hint.unwrap().over_mesh);
     wb.set_mode(session, Mode::Mesh).unwrap();
     let canvas = wb.canvas_chrome();
     assert!(canvas.tools.is_none() && canvas.scene_label.is_none());
+    let hint = canvas.hint.unwrap();
+    assert!(
+        hint.over_mesh,
+        "the web keeps the hint over mesh mode's canvas"
+    );
+    assert_eq!(hint.key_text, "+ drag to pan");
     assert!(!canvas.grid.enabled);
     assert_eq!(canvas.grid.pressed, Some(true));
     wb.replica_mut(session).unwrap().toggle_grid();
@@ -368,4 +375,28 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
         menus.edit[1].iter().all(|c| !c.enabled),
         "nothing to delete"
     );
+}
+
+#[test]
+fn focus_mode_hides_the_side_panels_until_review_is_asked_for() {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    let wb = &mut bench.workbench;
+    assert!(!wb.canvas_chrome().focus.enabled, "no model to focus on");
+    let session = wb.new_session().unwrap();
+    let focus = wb.canvas_chrome().focus;
+    assert_eq!(focus.pressed, Some(false));
+    assert_eq!(focus.shortcut.unwrap().text(true), "⇧ F");
+
+    let replica = wb.replica_mut(session).unwrap();
+    replica.toggle_focus();
+    let workspace = replica.workspace();
+    assert!(workspace.focus && workspace.dock_open, "the dock stays");
+    assert_eq!(wb.canvas_chrome().focus.pressed, Some(true));
+
+    let replica = wb.replica_mut(session).unwrap();
+    replica.show_review();
+    let workspace = replica.workspace();
+    assert!(!workspace.focus);
+    assert_eq!(workspace.side, SidePanel::Review);
 }

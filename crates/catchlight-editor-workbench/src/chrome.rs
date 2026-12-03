@@ -91,6 +91,8 @@ pub enum WindowAction {
     HandTool,
     /// Shows the review tab of the right-hand panel.
     ShowReview,
+    /// [`Replica::toggle_focus`].
+    FocusMode,
 }
 
 /// A button or menu item.
@@ -194,6 +196,10 @@ pub struct CanvasHint {
     pub key: &'static str,
     pub key_text: &'static str,
     pub wheel_text: &'static str,
+    /// Mesh mode's canvas covers the viewport: the hint sits above it at
+    /// the left edge instead, in smaller type. A narrow viewport shows none
+    /// in any mode.
+    pub over_mesh: bool,
 }
 
 /// The card over an empty viewport.
@@ -232,6 +238,8 @@ pub struct CanvasChrome {
     /// Select and Hand; `None` while mesh mode's canvas covers them.
     pub tools: Option<[Control; 2]>,
     pub grid: Control,
+    /// Beside the grid toggle.
+    pub focus: Control,
     pub zoom: ZoomTools,
     pub hint: Option<CanvasHint>,
     /// With no model open.
@@ -535,6 +543,10 @@ impl Workbench {
                 .pressed(shown.is_none_or(Replica::grid_shown))
                 .enabled(!mesh)
                 .shortcut(Shortcut::key("G")),
+            focus: Control::new(WindowAction::FocusMode, "Focus mode", "panel")
+                .pressed(replica.is_some_and(|r| r.workspace().focus))
+                .enabled(replica.is_some())
+                .shortcut(Shortcut::key("F").shift()),
             zoom: ZoomTools {
                 zoom_out: Control::new(WindowAction::ZoomOut, "Zoom out", "minus"),
                 readout: format!("{}%", shown.map_or(100, Replica::zoom_percent)),
@@ -548,6 +560,7 @@ impl Workbench {
                 key: "Space",
                 key_text: "+ drag to pan",
                 wheel_text: "Scroll to zoom",
+                over_mesh: mesh,
             }),
             welcome: replica.is_none().then(|| Welcome {
                 eyebrow: "REAL-TIME 2.5D CHARACTER ENGINE",

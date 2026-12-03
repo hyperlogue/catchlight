@@ -47,6 +47,7 @@ pub struct Chosen {
     pub(crate) side: SideTab,
     pub(crate) dock: DockTab,
     pub(crate) dock_open: bool,
+    pub(crate) focus: bool,
 }
 
 impl Default for Chosen {
@@ -56,6 +57,7 @@ impl Default for Chosen {
             side: SideTab::Properties,
             dock: DockTab::Params,
             dock_open: true,
+            focus: false,
         }
     }
 }
@@ -121,6 +123,10 @@ pub struct Workspace {
     pub dock_tabs: Vec<TabButton<DockTab>>,
     pub dock_open: bool,
     pub dock: DockPanel,
+    /// Focus mode: the left and right panels are hidden and the viewport
+    /// takes their width; the toolbar, the canvas's bar and the dock stay
+    /// (theme.css `[data-catchlight-workspace][data-focus]`).
+    pub focus: bool,
     /// The dock's reset-pose button; mesh mode holds the pose.
     pub reset_pose: bool,
     /// The motion toggle shows motion held by the mode, not offered to
@@ -235,6 +241,7 @@ impl Replica {
             dock_tabs,
             dock_open: chosen.dock_open,
             dock,
+            focus: chosen.focus,
             reset_pose: mode != Mode::Mesh,
             motion_held: !arrange,
             viewing,
@@ -275,6 +282,20 @@ impl Replica {
 
     pub fn set_dock_open(&mut self, open: bool) {
         self.panels_mut().workspace.dock_open = open;
+    }
+
+    /// Shift F.
+    pub fn toggle_focus(&mut self) {
+        let chosen = &mut self.panels_mut().workspace;
+        chosen.focus = !chosen.focus;
+    }
+
+    /// Opens the review tab from outside the panel, as the toolbar's review
+    /// status does; focus mode ends so the panel shows.
+    pub fn show_review(&mut self) {
+        let chosen = &mut self.panels_mut().workspace;
+        chosen.side = SideTab::Review;
+        chosen.focus = false;
     }
 
     /// Record mode opens the dock on its key shelf; arrange mode returns

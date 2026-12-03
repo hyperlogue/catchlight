@@ -86,6 +86,7 @@ fn entry(label: &'static str, action: WindowAction) -> MenuItem {
         WindowAction::SelectTool => MenuItem::new(label, SelectTool),
         WindowAction::HandTool => MenuItem::new(label, HandTool),
         WindowAction::ShowReview => MenuItem::new(label, ShowReview),
+        WindowAction::FocusMode => MenuItem::new(label, FocusMode),
     }
 }
 

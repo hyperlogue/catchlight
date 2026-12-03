@@ -1,7 +1,6 @@
 //! The workbench's [`Control`]s as buttons, and what pressing one does.
 
 use catchlight_editor_workbench::chrome::{Control, WindowAction};
-use catchlight_editor_workbench::workspace::SideTab;
 use catchlight_editor_workbench::{Replica, Tool};
 use catchlight_ui::gpui::{Context, ElementId, Window};
 use catchlight_ui::{Button, Icon, IconButton};
@@ -47,9 +46,8 @@ impl Shell {
             WindowAction::ToggleGrid => self.on_shown(cx, Replica::toggle_grid),
             WindowAction::SelectTool => self.set_tool(Tool::Select, cx),
             WindowAction::HandTool => self.set_tool(Tool::Hand, cx),
-            WindowAction::ShowReview => self.on_replica(cx, |replica| {
-                replica.choose_side_tab(SideTab::Review);
-            }),
+            WindowAction::ShowReview => self.on_replica(cx, Replica::show_review),
+            WindowAction::FocusMode => self.on_replica(cx, Replica::toggle_focus),
             WindowAction::ImportLayers
             | WindowAction::ImportArtwork
             | WindowAction::ExportPreview => {}
