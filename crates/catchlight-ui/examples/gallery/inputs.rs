@@ -32,6 +32,7 @@ pub struct Inputs {
     extra_options: usize,
     slider: f64,
     stepped: f64,
+    address_valid: bool,
 }
 
 impl Inputs {
@@ -62,6 +63,7 @@ impl Inputs {
             extra_options: 0,
             slider: 0.25,
             stepped: 4.0,
+            address_valid: false,
         }
     }
 }
@@ -149,7 +151,13 @@ impl Gallery {
             .child(TextField::new(&s.password).password(true))
             .child(
                 TextField::new(&s.invalid)
-                    .invalid(Some("Use a host and a port, as lan:7300".into())),
+                    .invalid(
+                        (!s.address_valid).then(|| "Use a host and a port, as lan:7300".into()),
+                    )
+                    .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                        this.inputs.address_valid = is_address(value);
+                        this.heard(format!("address changed “{value}”"), cx);
+                    })),
             )
             .child(TextField::new(&s.disabled).disabled(true))
             .child(
@@ -319,4 +327,10 @@ impl Gallery {
             .child(div().h(px(200.0)).bg(TOKENS.crust))
             .into_any_element()
     }
+}
+
+/// Whether `text` is a host and a port, as "lan:7300".
+fn is_address(text: &str) -> bool {
+    text.split_once(':')
+        .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
 }

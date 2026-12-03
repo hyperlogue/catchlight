@@ -226,6 +226,7 @@ pub struct TextField {
     password: bool,
     invalid: Option<SharedString>,
     on_commit: Option<TextHandler>,
+    on_change: Option<TextHandler>,
 }
 
 impl TextField {
@@ -236,6 +237,7 @@ impl TextField {
             password: false,
             invalid: None,
             on_commit: None,
+            on_change: None,
         }
     }
 
@@ -263,6 +265,16 @@ impl TextField {
         self.on_commit = Some(Rc::new(handler));
         self
     }
+
+    /// Hears the draft after each edit, as a form validates while the
+    /// person types.
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
 }
 
 impl std::fmt::Debug for TextField {
@@ -280,9 +292,10 @@ impl RenderOnce for TextField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = &TOKENS;
         let commits = self.on_commit.is_some();
-        self.state
-            .0
-            .update(cx, |field, _| field.on_commit = self.on_commit);
+        self.state.0.update(cx, |field, _| {
+            field.on_commit = self.on_commit;
+            field.on_change = self.on_change;
+        });
         watch(&self.state.0, window, cx);
         let input = self.state.input(cx);
         if input.read(cx).presentation().is_masked() != self.password {
