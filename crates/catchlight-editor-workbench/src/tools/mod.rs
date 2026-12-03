@@ -3,21 +3,26 @@
 //! The UI forwards the viewport's pointer, wheel and key events to the
 //! [`Workbench`](crate::Workbench) entry points in [`entry`]. Panning,
 //! zooming and fitting the camera are shared by every mode ([`navigate`]);
-//! what a primary press does belongs to the mode, which today is always
-//! arrange ([`arrange`]). The UI thread is the only writer of a
-//! [`ToolState`]; what the render thread needs from it is copied into the
-//! scene's [`Gizmo`](gizmo::Gizmo).
+//! what a primary press does belongs to the mode: arrange ([`arrange`]) or
+//! mesh ([`mesh`]). The UI thread is the only writer of a [`ToolState`];
+//! what the render thread needs from it is copied into the scene's
+//! [`Gizmo`](gizmo::Gizmo) and [`MeshOverlay`](vertices::MeshOverlay).
 
 mod arrange;
 pub mod camera;
 mod entry;
 pub mod gizmo;
 mod input;
+mod mesh;
 mod navigate;
+pub mod vertices;
 
 use catchlight_editor_protocol::NodeId;
 
-use crate::Replica;
+use crate::modes::mesh::Sync;
+use crate::{Mode, Replica};
+
+pub use navigate::Fitting;
 
 pub use input::{Button, Cursor, Key, KeyEvent, Modifiers, PointerEvent, WheelEvent, WheelUnit};
 
@@ -52,7 +57,9 @@ pub struct ToolState {
     gesture: Gesture,
     hovered: Option<gizmo::Handle>,
     focused: Option<gizmo::Handle>,
-    fitting: navigate::Fitting,
+    /// The fit of the camera the scene shows: arrange's, or mesh mode's
+    /// while it swaps the camera.
+    pub(crate) fitting: Fitting,
 }
 
 /// At most one gesture runs at a time, from press to release or cancel.
@@ -61,8 +68,8 @@ enum Gesture {
     #[default]
     Idle,
     Pan(navigate::Pan),
-    /// The next step's mesh and record modes add their own variants here.
     Arrange(arrange::Drag),
+    Mesh(mesh::Drag),
 }
 
 impl Gesture {
@@ -70,7 +77,7 @@ impl Gesture {
         match self {
             Self::Idle => None,
             Self::Pan(pan) => Some(pan.button),
-            Self::Arrange(_) => Some(Button::Primary),
+            Self::Arrange(_) | Self::Mesh(_) => Some(Button::Primary),
         }
     }
 
@@ -78,7 +85,7 @@ impl Gesture {
     const fn node(&self) -> Option<&NodeId> {
         match self {
             Self::Arrange(drag) => Some(drag.node()),
-            Self::Idle | Self::Pan(_) => None,
+            Self::Idle | Self::Pan(_) | Self::Mesh(_) => None,
         }
     }
 }
@@ -107,7 +114,13 @@ impl Replica {
             Gesture::Idle => GestureKind::Idle,
             Gesture::Pan(_) => GestureKind::Panning,
             Gesture::Arrange(drag) => drag.kind(),
+            Gesture::Mesh(drag) => drag.kind(),
         }
+    }
+
+    /// A press on the mesh canvas holds the draft in a gesture.
+    pub(crate) const fn mesh_gesture(&self) -> bool {
+        matches!(self.tools.gesture, Gesture::Mesh(_))
     }
 
     /// The gizmo handle under the pointer, while no gesture runs.
@@ -122,10 +135,14 @@ impl Replica {
 
     #[must_use]
     pub fn cursor(&self) -> Cursor {
+        if let Some(mesh) = self.mesh() {
+            return self.mesh_cursor(mesh);
+        }
         match &self.tools.gesture {
             Gesture::Pan(_) => Cursor::Grabbing,
             Gesture::Arrange(drag) if drag.kind() == GestureKind::Pressing => Cursor::Default,
             Gesture::Arrange(_) => Cursor::Grabbing,
+            Gesture::Mesh(_) => Cursor::Move,
             Gesture::Idle => match self.tools.hovered {
                 Some(gizmo::Handle::Corner(_)) => Cursor::ResizeNwse,
                 Some(gizmo::Handle::Rotate) => Cursor::Grab,
@@ -135,9 +152,10 @@ impl Replica {
         }
     }
 
-    /// Whether the selection gizmo is shown: the Select tool has a selection.
+    /// Whether the selection gizmo is shown: the Select tool has a
+    /// selection, outside mesh mode.
     fn gizmo_node(&self) -> Option<&NodeId> {
-        (self.tools.tool == Tool::Select)
+        (self.tools.tool == Tool::Select && self.mode() != Mode::Mesh)
             .then(|| self.selection())
             .flatten()
     }
@@ -151,7 +169,7 @@ impl Replica {
             focused: self.tools.focused,
             active: match &self.tools.gesture {
                 Gesture::Arrange(drag) => drag.handle(),
-                Gesture::Idle | Gesture::Pan(_) => None,
+                Gesture::Idle | Gesture::Pan(_) | Gesture::Mesh(_) => None,
             },
         };
         let scene = self.scene().clone();
@@ -160,12 +178,18 @@ impl Replica {
         }
     }
 
-    /// Ends the gesture, dropping its scratch. The model and its revision
-    /// are untouched.
+    /// Ends the gesture, dropping its scratch or restoring the mesh draft.
+    /// The model and its revision are untouched.
     pub(crate) fn cancel_gesture(&mut self) {
         let gesture = std::mem::take(&mut self.tools.gesture);
         if let Some(node) = gesture.node() {
             self.with_scene(|scene| scene.view_mut().clear_scratch_transform(node));
+        }
+        if let Gesture::Mesh(_) = gesture
+            && let Some(mesh) = self.mesh_mut()
+        {
+            mesh.draft.draft.end_gesture(false);
+            self.sync_mesh(Sync::All);
         }
         if !matches!(gesture, Gesture::Idle) {
             self.sync_gizmo();
@@ -191,6 +215,7 @@ impl Replica {
 
     /// After a new revision is installed.
     pub(crate) fn model_installed(&mut self) {
+        self.mesh_model_installed();
         self.auto_fit();
         self.sync_gizmo();
     }

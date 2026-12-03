@@ -2,17 +2,84 @@
 
 use catchlight_core::Vec2;
 
-use super::{Primitive, Stroke};
+use super::{Color, Primitive, Stroke};
 use crate::Scene;
 use crate::tools::gizmo::{
     BOX_STROKE, FOCUS_OFFSET, FOCUS_OUTLINE, GizmoLayout, HANDLE_STROKE, HOVER_STROKE, Handle,
     STEM_STROKE,
 };
+use crate::tools::vertices::{
+    CONNECT_TRIANGLE_OPACITY, CONSTRAINT_STROKE, MeshLayout, TRIANGLE_COLOR, TRIANGLE_STROKE,
+};
 
 /// Called by the renderer each frame after the puppet has been advanced,
 /// under the scene's lock, so overlays match the frame they are drawn with.
 pub fn overlay(scene: &Scene, out: &mut Vec<Primitive>) {
+    mesh(scene, out);
     gizmo(scene, out);
+}
+
+/// In the SVG's order: artwork, triangles, constraints under the Connect
+/// tool, then each vertex's dot in index order.
+fn mesh(scene: &Scene, out: &mut Vec<Primitive>) {
+    let (Some(layout), Some(mesh)) = (MeshLayout::of(scene), scene.mesh()) else {
+        return;
+    };
+    if let Some(texture) = &mesh.texture {
+        out.push(Primitive::Image {
+            texture: texture.clone(),
+            corners: layout.artwork(mesh),
+            opacity: mesh.opacity,
+        });
+    }
+    let screen: Vec<Vec2> = mesh.vertices.iter().map(|&v| layout.place(v)).collect();
+    let at = |i: u32| screen.get(i as usize).copied();
+    let triangles = if mesh.connecting {
+        faded(TRIANGLE_COLOR, CONNECT_TRIANGLE_OPACITY)
+    } else {
+        TRIANGLE_COLOR
+    };
+    out.reserve(mesh.edges.len() + mesh.vertices.len() + 1);
+    let line = |[a, b]: [u32; 2], width: f32, color: Color, out: &mut Vec<Primitive>| {
+        if let (Some(from), Some(to)) = (at(a), at(b)) {
+            out.push(Primitive::Line {
+                from,
+                to,
+                width,
+                color,
+            });
+        }
+    };
+    for &edge in &mesh.edges {
+        line(edge, TRIANGLE_STROKE, triangles, out);
+    }
+    if mesh.connecting {
+        let accent = scene.style().accent;
+        for &edge in &mesh.constraints {
+            line(edge, CONSTRAINT_STROKE, accent, out);
+        }
+    }
+    for (i, &center) in screen.iter().enumerate() {
+        let dot = MeshLayout::dot(mesh, i);
+        out.push(Primitive::Circle {
+            center,
+            radius: dot.radius,
+            fill: Some(dot.fill),
+            stroke: Some(Stroke {
+                width: dot.width,
+                color: dot.stroke,
+            }),
+        });
+    }
+}
+
+/// The web dims the whole group, so shared edges are not darker; each edge
+/// is drawn once, so fading each line is the same.
+fn faded(color: Color, opacity: f32) -> Color {
+    Color {
+        a: (f32::from(color.a) * opacity).round() as u8,
+        ..color
+    }
 }
 
 /// In the SVG's order: box, corners, stem, rotation handle, then the focus

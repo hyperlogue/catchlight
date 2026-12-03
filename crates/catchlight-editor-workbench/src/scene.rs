@@ -10,6 +10,7 @@ use catchlight_editor_view::EditorView;
 use crate::overlay::{self, Background, Content, OverlayStyle, Primitive};
 use crate::tools::camera;
 use crate::tools::gizmo::Gizmo;
+use crate::tools::vertices::MeshOverlay;
 
 /// One replica's posed puppet, with what a frame of it needs that the UI
 /// decides.
@@ -22,6 +23,8 @@ pub struct Scene {
     /// Physical pixels per logical pixel.
     scale_factor: f32,
     gizmo: Gizmo,
+    /// Mesh mode's draft, as the overlay draws it; `None` in other modes.
+    mesh: Option<MeshOverlay>,
     content: Content,
     background: Background,
     style: OverlayStyle,
@@ -38,6 +41,7 @@ impl Scene {
             viewport: [0, 0],
             scale_factor: 1.0,
             gizmo: Gizmo::default(),
+            mesh: None,
             content: Content::default(),
             background: Background::default(),
             style: OverlayStyle::default(),
@@ -105,6 +109,17 @@ impl Scene {
         self.gizmo = gizmo;
         self.frame_wanted = true;
         true
+    }
+
+    /// What mesh mode tells the overlay about its draft.
+    pub const fn mesh(&self) -> Option<&MeshOverlay> {
+        self.mesh.as_ref()
+    }
+
+    /// The UI thread changes it through [`SceneHandle::change`], which asks
+    /// for a frame.
+    pub(crate) const fn mesh_mut(&mut self) -> &mut Option<MeshOverlay> {
+        &mut self.mesh
     }
 
     pub const fn content(&self) -> Content {

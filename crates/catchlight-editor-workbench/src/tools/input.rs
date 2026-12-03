@@ -86,6 +86,8 @@ pub enum Key {
     Right,
     Up,
     Down,
+    Delete,
+    Backspace,
     /// A printable key as typed, any case.
     Char(char),
 }
@@ -117,4 +119,8 @@ pub enum Cursor {
     Grabbing,
     /// Over a scale handle; every corner uses it, as the web's does.
     ResizeNwse,
+    /// Over a mesh vertex that a press would move, or moving one.
+    Move,
+    /// Where a press adds a vertex, or over a vertex the Connect tool joins.
+    Crosshair,
 }

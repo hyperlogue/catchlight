@@ -16,6 +16,7 @@ use crate::clock::Clock;
 use crate::host::{Grants, grant_file, timed};
 use crate::inbox::{Completion, Inbox, Message, Waker};
 use crate::jobs::{Job, JobId, Jobs};
+use crate::modes::Guarded;
 use crate::notices::{Notice, NoticeId, NoticeLevel, Notices};
 use crate::prompts::{Answer, AnswerError, Prompt, PromptId, PromptKind, Prompts, Then};
 use crate::replica::Replica;
@@ -117,6 +118,8 @@ pub struct Workbench {
     notices: Notices,
     /// Sessions whose migration warnings have been shown.
     warned: HashSet<SessionId>,
+    /// A guarded action the UI runs itself, let through by an answer.
+    pub(crate) resumed: Option<Guarded>,
     next_request: u64,
 }
 
@@ -159,6 +162,7 @@ impl Workbench {
             prompts: Prompts::default(),
             notices: Notices::default(),
             warned: HashSet::new(),
+            resumed: None,
             next_request: 1,
         };
         workbench.refresh_tabs();
@@ -543,13 +547,27 @@ impl Workbench {
     }
 
     /// Asks the host to undo the session's last edit, at the revision the
-    /// replica holds; refused if the session has moved past it.
+    /// replica holds; refused if the session has moved past it. In mesh
+    /// mode it steps the draft's own history instead, and the session's is
+    /// untouched.
     pub fn undo(&mut self, session: SessionId) -> Result<(), Refusal> {
+        if let Some(replica) = self.replicas.get_mut(&session)
+            && replica.mesh().is_some()
+        {
+            replica.undo_mesh();
+            return Ok(());
+        }
         let if_rev = self.held_rev(session)?;
         self.send(Command::Undo { session, if_rev }).map(drop)
     }
 
     pub fn redo(&mut self, session: SessionId) -> Result<(), Refusal> {
+        if let Some(replica) = self.replicas.get_mut(&session)
+            && replica.mesh().is_some()
+        {
+            replica.redo_mesh();
+            return Ok(());
+        }
         let if_rev = self.held_rev(session)?;
         self.send(Command::Redo { session, if_rev }).map(drop)
     }
@@ -642,9 +660,23 @@ impl Workbench {
 
     /// Answers a prompt and carries on with what asked it.
     pub fn answer(&mut self, prompt: PromptId, answer: Answer) -> Result<(), AnswerError> {
+        if answer == Answer::Apply
+            && let Some(asked) = self.prompts.get(prompt)
+            && self
+                .replicas
+                .get(&asked.kind.session())
+                .and_then(Replica::mesh)
+                .is_some_and(crate::MeshMode::stale)
+        {
+            return Err(AnswerError::NotAnAnswer);
+        }
         let (asked, then) = self.prompts.take(prompt, &answer)?;
         self.changes.bump();
         let session = asked.kind.session();
+        if let PromptKind::MeshDraft { action, .. } = asked.kind {
+            self.answer_guard(session, action, &answer);
+            return Ok(());
+        }
         // A failure below is already a notice.
         match answer {
             Answer::Save => {
@@ -656,7 +688,7 @@ impl Workbench {
             Answer::Location(path) => {
                 self.save_to(session, &path, then).ok();
             }
-            Answer::KeepEditing | Answer::Cancel => {}
+            Answer::KeepEditing | Answer::Cancel | Answer::Apply => {}
         }
         Ok(())
     }
@@ -680,6 +712,11 @@ impl Workbench {
     ) -> NoticeId {
         self.changes.bump();
         self.notices.post(level, session, text)
+    }
+
+    pub(crate) fn prompts_mut(&mut self) -> &mut Prompts {
+        self.changes.bump();
+        &mut self.prompts
     }
 
     fn tab(&self, session: SessionId) -> Result<&Tab, Refusal> {

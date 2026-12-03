@@ -4,6 +4,7 @@ use catchlight_core::Vec2;
 use catchlight_core::geometry::Bounds2;
 use catchlight_editor_protocol::Camera;
 
+use super::vertices::MeshOverlay;
 use super::{Button, Gesture, PointerEvent, Tool, WheelEvent, camera};
 use crate::{Background, Replica};
 
@@ -17,7 +18,7 @@ pub(super) struct Pan {
 
 /// The last fit, which a resize keeps and the zoom readout measures from.
 #[derive(Debug, Default)]
-pub(super) struct Fitting {
+pub struct Fitting {
     /// The once-per-session automatic fit has happened.
     auto_done: bool,
     /// The fitted camera and the bounds it framed; a resize while the camera
@@ -56,16 +57,18 @@ impl Replica {
         self.set_camera(next);
     }
 
-    /// Frames the posed model. `false`, the camera untouched, when nothing
+    /// Frames the posed model, or in mesh mode the draft's vertices or,
+    /// with none, its artwork. `false`, the camera untouched, when nothing
     /// is drawn.
     pub fn fit_view(&mut self) -> bool {
-        let Some(bounds) = self.posed_bounds() else {
+        let mesh = self.scene().lock().mesh().map(MeshOverlay::bounds);
+        let Some(bounds) = mesh.or_else(|| self.posed_bounds()) else {
             return false;
         };
         self.fit_to(bounds)
     }
 
-    fn fit_to(&mut self, bounds: Bounds2) -> bool {
+    pub(crate) fn fit_to(&mut self, bounds: Bounds2) -> bool {
         let size = self.scene().lock().logical_size();
         let Some(fitted) = camera::fit(bounds, size) else {
             return false;
@@ -86,9 +89,12 @@ impl Replica {
     }
 
     /// Fits once per session, as soon as the viewport has a size and the
-    /// model draws something.
+    /// model draws something; not while mesh mode has the camera.
     pub(super) fn auto_fit(&mut self) {
-        if self.tools.fitting.auto_done || self.scene().lock().logical_size().y <= 0.0 {
+        if self.tools.fitting.auto_done
+            || self.mesh().is_some()
+            || self.scene().lock().logical_size().y <= 0.0
+        {
             return;
         }
         if let Some(bounds) = self.posed_bounds() {
@@ -113,15 +119,19 @@ impl Replica {
         self.viewport_changed();
     }
 
-    /// The grid shows the dots behind the model, or a plain backdrop.
+    /// The grid shows the dots behind the model, or a plain backdrop. Mesh
+    /// mode keeps its checkerboard and toggles the backdrop it returns to.
     pub fn toggle_grid(&mut self) {
-        self.with_scene(|scene| {
-            let next = match scene.background() {
-                Background::Plain => Background::Dots,
-                Background::Dots | Background::Checker => Background::Plain,
-            };
-            scene.set_background(next);
-        });
+        let flip = |background| match background {
+            Background::Plain => Background::Dots,
+            Background::Dots | Background::Checker => Background::Plain,
+        };
+        if let Some(mesh) = self.mesh_mut() {
+            mesh.stash.background = flip(mesh.stash.background);
+            self.changed();
+            return;
+        }
+        self.with_scene(|scene| scene.set_background(flip(scene.background())));
     }
 
     /// A press that pans: the middle button, or the primary one with Space

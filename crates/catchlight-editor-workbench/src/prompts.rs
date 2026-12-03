@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use catchlight_editor_protocol::SessionId;
 
+use crate::modes::Guarded;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PromptId(u64);
 
@@ -22,13 +24,24 @@ pub enum PromptKind {
     /// A save has no file to go to: [`Answer::Location`], from the system's
     /// save dialog, or [`Answer::Cancel`].
     SaveLocation { session: SessionId, title: String },
+    /// `action` would leave a mesh draft with unapplied changes:
+    /// [`Answer::KeepEditing`], [`Answer::Discard`] the draft and go on, or
+    /// [`Answer::Apply`] it and go on. Apply is not an answer while the
+    /// draft is stale ([`MeshMode::stale`](crate::MeshMode::stale)).
+    MeshDraft {
+        session: SessionId,
+        title: String,
+        action: Guarded,
+    },
 }
 
 impl PromptKind {
     #[must_use]
     pub const fn session(&self) -> SessionId {
         match self {
-            Self::UnsavedChanges { session, .. } | Self::SaveLocation { session, .. } => *session,
+            Self::UnsavedChanges { session, .. }
+            | Self::SaveLocation { session, .. }
+            | Self::MeshDraft { session, .. } => *session,
         }
     }
 
@@ -41,6 +54,9 @@ impl PromptKind {
             ) | (
                 Self::SaveLocation { .. },
                 Answer::Location(_) | Answer::Cancel
+            ) | (
+                Self::MeshDraft { .. },
+                Answer::KeepEditing | Answer::Discard | Answer::Apply
             )
         )
     }
@@ -53,6 +69,7 @@ pub enum Answer {
     Discard,
     Location(PathBuf),
     Cancel,
+    Apply,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -86,6 +103,10 @@ impl Prompts {
         let id = PromptId(self.next);
         self.pending.push((Prompt { id, kind }, then));
         id
+    }
+
+    pub fn get(&self, id: PromptId) -> Option<&Prompt> {
+        self.pending.iter().map(|(p, _)| p).find(|p| p.id == id)
     }
 
     pub fn take(&mut self, id: PromptId, answer: &Answer) -> Result<(Prompt, Then), AnswerError> {

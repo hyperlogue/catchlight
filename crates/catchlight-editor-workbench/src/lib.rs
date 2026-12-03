@@ -36,6 +36,7 @@ pub use clock::{Clock, SystemClock};
 pub use host::{Grants, native_host};
 pub use inbox::Waker;
 pub use jobs::{Job, JobId};
+pub use modes::{Generate, Guarded, MeshMode, MeshTool, Mode, mesh};
 pub use notices::{Notice, NoticeId, NoticeLevel};
 pub use overlay::{Background, Color, Content, OverlayStyle, Primitive, Stroke, overlay};
 pub use presence::POSE_INTERVAL;
@@ -44,6 +45,7 @@ pub use replica::Replica;
 pub use scene::{Scene, SceneHandle};
 pub use tools::camera;
 pub use tools::gizmo::{Corner, Gizmo, GizmoLayout, Handle};
+pub use tools::vertices::{self, Dot, MeshLayout, MeshOverlay};
 pub use tools::{
     Button, Cursor, GestureKind, Key, KeyEvent, Modifiers, PointerEvent, Tool, WheelEvent,
     WheelUnit,

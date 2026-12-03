@@ -29,7 +29,7 @@ type QueryAnswer = Result<Arc<catchlight_editor_protocol::ResponseBody>, Refusal
 /// with the session's status as of that revision, the answers to model
 /// queries at that revision, and the scene a renderer draws. It also carries
 /// the person's working state on that session: the selection and the
-/// selected param, and later the editing mode and tools.
+/// selected param, the editing mode and the viewport's tools.
 ///
 /// Posing goes through here into the scene and is never an edit. Edits go
 /// through [`Workbench`](crate::Workbench), which installs what the host
@@ -44,7 +44,6 @@ pub struct Replica {
     selection: Option<NodeId>,
     selected_param: Option<ParamId>,
     pub(crate) tools: ToolState,
-    #[expect(dead_code, reason = "the editing modes step fills it in")]
     pub(crate) mode: ModeState,
     #[expect(dead_code, reason = "each panel's actions step fills in its share")]
     pub(crate) panels: PanelState,

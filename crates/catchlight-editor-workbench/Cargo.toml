@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 catchlight-core.workspace = true
+catchlight-editor-core.workspace = true
 catchlight-editor-protocol.workspace = true
 catchlight-editor-server.workspace = true
 catchlight-editor-view.workspace = true

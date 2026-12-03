@@ -1,10 +1,13 @@
 //! The viewport's entry points: plain events in, edits out through the
-//! workbench.
+//! workbench. Each dispatches by the gesture running and then by the mode;
+//! the camera's pan, wheel, Space, fit and cancel are shared.
 
+use catchlight_core::Vec2;
 use catchlight_editor_protocol::{EditOp, ErrorCode, NodeId, NodePatch, SessionId};
 
 use super::{Button, Gesture, Key, KeyEvent, PointerEvent, Tool, WheelEvent};
-use crate::{Refusal, Replica, Workbench};
+use crate::modes::mesh::{NUDGE_SHIFT_STEP, NUDGE_STEP};
+use crate::{Mode, Refusal, Replica, Workbench};
 
 impl Workbench {
     fn viewport(&mut self, session: SessionId) -> Result<&mut Replica, Refusal> {
@@ -17,11 +20,20 @@ impl Workbench {
     }
 
     /// A button went down over the viewport. A gizmo handle takes a primary
-    /// press first; then a pan; then the mode's own press, which in arrange
-    /// mode selects the node under the pointer and may start moving it.
+    /// press first; then a pan; then the mode's own press. In arrange mode
+    /// that selects the node under the pointer and may start moving it; in
+    /// mesh mode it is the mesh tool's.
     pub fn pointer_down(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
         let replica = self.viewport(session)?;
         if !matches!(replica.tools.gesture, Gesture::Idle) {
+            return Ok(());
+        }
+        if replica.mesh().is_some() {
+            if replica.pans(&event) {
+                replica.start_pan(&event);
+            } else if event.button == Button::Primary {
+                replica.mesh_press(&event);
+            }
             return Ok(());
         }
         if event.button == Button::Primary
@@ -51,9 +63,11 @@ impl Workbench {
     pub fn pointer_move(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
         let replica = self.viewport(session)?;
         match &replica.tools.gesture {
+            Gesture::Idle if replica.mesh().is_some() => replica.mesh_hover(event.position),
             Gesture::Idle => replica.hover(event.position),
             Gesture::Pan(_) => replica.pan_to(event.position),
             Gesture::Arrange(_) => replica.drag_to(&event),
+            Gesture::Mesh(_) => replica.mesh_drag_to(&event),
         }
         Ok(())
     }
@@ -69,6 +83,10 @@ impl Workbench {
         if let Gesture::Pan(_) = replica.tools.gesture {
             replica.tools.gesture = Gesture::Idle;
             replica.changed();
+            return Ok(());
+        }
+        if let Gesture::Mesh(_) = replica.tools.gesture {
+            replica.mesh_release();
             return Ok(());
         }
         // Edits that arrived during the drag are installed first, so the
@@ -91,7 +109,11 @@ impl Workbench {
     /// hovered. A gesture carries on, as under pointer capture.
     pub fn pointer_leave(&mut self, session: SessionId) -> Result<(), Refusal> {
         let replica = self.viewport(session)?;
-        if matches!(replica.tools.gesture, Gesture::Idle) && replica.tools.hovered.is_some() {
+        if !matches!(replica.tools.gesture, Gesture::Idle) {
+            return Ok(());
+        }
+        replica.set_hovered_vertex(None);
+        if replica.tools.hovered.is_some() {
             replica.tools.hovered = None;
             replica.sync_gizmo();
             replica.changed();
@@ -105,8 +127,8 @@ impl Workbench {
         Ok(())
     }
 
-    /// The window lost focus: any gesture ends without an edit, and Space is
-    /// taken as released.
+    /// The window lost focus: any gesture ends without an edit, a mesh drag
+    /// restoring the draft, and Space is taken as released.
     pub fn viewport_cancel(&mut self, session: SessionId) -> Result<(), Refusal> {
         let replica = self.viewport(session)?;
         replica.cancel_gesture();
@@ -119,21 +141,30 @@ impl Workbench {
     pub fn key_down(&mut self, session: SessionId, event: KeyEvent) -> Result<bool, Refusal> {
         let KeyEvent { key, modifiers } = event;
         let replica = self.viewport(session)?;
-        let dragging = matches!(replica.tools.gesture, Gesture::Arrange(_));
+        let dragging = matches!(
+            replica.tools.gesture,
+            Gesture::Arrange(_) | Gesture::Mesh(_)
+        );
+        let mesh = replica.mode() == Mode::Mesh;
         if modifiers.command {
-            if !matches!(key, Key::Char('z' | 'Z')) {
-                return Ok(false);
-            }
-            // An undo or redo request during a drag only cancels the drag.
-            if dragging {
-                replica.cancel_gesture();
-            } else if modifiers.shift {
-                // A refusal is already a notice.
-                self.redo(session).ok();
-            } else {
-                self.undo(session).ok();
-            }
-            return Ok(true);
+            return Ok(match key {
+                // An undo or redo request during a drag only cancels the drag.
+                Key::Char('z' | 'Z') if dragging => {
+                    replica.cancel_gesture();
+                    true
+                }
+                Key::Char('z' | 'Z') => {
+                    // A refusal is already a notice.
+                    if modifiers.shift {
+                        self.redo(session).ok();
+                    } else {
+                        self.undo(session).ok();
+                    }
+                    true
+                }
+                Key::Char('a' | 'A') if mesh && !dragging => replica.select_all_vertices(),
+                _ => false,
+            });
         }
         match key {
             Key::Space => {
@@ -142,6 +173,12 @@ impl Workbench {
             }
             Key::Escape if dragging => {
                 replica.cancel_gesture();
+                return Ok(true);
+            }
+            // Leaving mesh mode comes first; stopping a recording will come
+            // next; then clearing the selection.
+            Key::Escape if mesh => {
+                self.set_mode(session, Mode::Arrange)?;
                 return Ok(true);
             }
             Key::Escape => {
@@ -157,6 +194,21 @@ impl Workbench {
         }
         match key {
             Key::Tab => Ok(replica.cycle_focus(modifiers.shift)),
+            Key::Left | Key::Right | Key::Up | Key::Down if mesh => {
+                let step = if modifiers.shift {
+                    NUDGE_SHIFT_STEP
+                } else {
+                    NUDGE_STEP
+                };
+                let delta = match key {
+                    Key::Left => Vec2::new(-step, 0.0),
+                    Key::Right => Vec2::new(step, 0.0),
+                    Key::Up => Vec2::new(0.0, step),
+                    _ => Vec2::new(0.0, -step),
+                };
+                replica.nudge_vertices(delta);
+                Ok(true)
+            }
             Key::Left | Key::Right | Key::Up | Key::Down => {
                 let edit = replica
                     .handle_step(key)
@@ -167,8 +219,21 @@ impl Workbench {
                 self.commit(session, node, patch);
                 Ok(true)
             }
+            Key::Delete | Key::Backspace if mesh => {
+                let selected = replica
+                    .mesh()
+                    .is_some_and(|mesh| !mesh.selection().is_empty());
+                if selected {
+                    replica.delete_selected_vertices();
+                }
+                Ok(selected)
+            }
             Key::Char(c) => {
                 match c.to_ascii_lowercase() {
+                    // A refusal is already a notice.
+                    'm' => {
+                        self.toggle_mesh(session).ok();
+                    }
                     'v' => replica.set_tool(Tool::Select),
                     'h' => replica.set_tool(Tool::Hand),
                     'g' => replica.toggle_grid(),
@@ -181,7 +246,7 @@ impl Workbench {
                 }
                 Ok(true)
             }
-            Key::Space | Key::Escape => Ok(false),
+            Key::Space | Key::Escape | Key::Delete | Key::Backspace => Ok(false),
         }
     }
 
