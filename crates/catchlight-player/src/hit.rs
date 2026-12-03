@@ -33,9 +33,9 @@ pub struct HitArea {
     pub spacing: Vec2,
 }
 
+#[cfg(test)]
 impl HitArea {
-    #[must_use]
-    pub const fn point(center: Vec2) -> Self {
+    const fn point(center: Vec2) -> Self {
         Self {
             center,
             radius: Vec2::ZERO,
@@ -97,7 +97,8 @@ impl HitTester {
             .map(|plane| (id.clone(), plane));
     }
 
-    pub fn prepare_all(&mut self, model: &Model) {
+    #[cfg(test)]
+    fn prepare_all(&mut self, model: &Model) {
         for index in 0..model.texture_ids().len() {
             self.prepare(model, index);
         }
@@ -114,8 +115,8 @@ impl HitTester {
     }
 
     /// Bytes of alpha held.
-    #[must_use]
-    pub fn bytes(&self) -> usize {
+    #[cfg(test)]
+    fn bytes(&self) -> usize {
         self.planes
             .iter()
             .flatten()
