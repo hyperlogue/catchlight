@@ -56,7 +56,8 @@
         craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
 
         # Keep shaders, crate Markdown embedded by rustdoc, the render
-        # schema's JSON example and the lip-sync shape network. Git LFS model fixtures stay out, so a plain
+        # schema's JSON example, the lip-sync shape network and the native
+        # icons. Git LFS model fixtures stay out, so a plain
         # clone is enough to build the binaries.
         src = lib.cleanSourceWith {
           src = ./.;
@@ -71,6 +72,7 @@
             || path == toString ./crates/catchlight-extension-expressions/src/lipsync/shapes.bin
             || path == toString ./crates/catchlight-importer/src/livliv/model-v4.json
             || path == toString ./crates/catchlight-importer/src/livliv/keyforms-v1.json
+            || (lib.hasSuffix ".svg" path && lib.hasPrefix "${toString ./crates/catchlight-ui/icons}/" path)
             || craneLib.filterCargoSources path type;
         };
 
