@@ -181,6 +181,12 @@ pub struct MarkupView {
     /// In image pixels.
     pub stroke_width: f32,
     pub title: &'static str,
+    pub undo: &'static str,
+    pub cancel: &'static str,
+    /// Bakes the marks in: [`Workbench::bake_markup`].
+    ///
+    /// [`Workbench::bake_markup`]: crate::Workbench::bake_markup
+    pub done: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,6 +370,9 @@ impl Markup {
             crops,
             stroke_width: stroke,
             title: "Mark up image",
+            undo: "Undo",
+            cancel: "Cancel",
+            done: "Done",
         }
     }
 

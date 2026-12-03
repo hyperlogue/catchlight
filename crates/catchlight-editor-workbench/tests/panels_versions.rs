@@ -132,6 +132,10 @@ fn an_empty_list_offers_to_save_the_first() {
     assert_eq!(shown.trigger.label.as_deref(), Some("Current"));
     assert_eq!(shown.trigger.aria, "Version: Current");
     assert!(shown.trigger.badge.is_none());
+    assert_eq!(
+        (shown.trigger.text.as_str(), shown.trigger.showing),
+        ("Current", false)
+    );
     assert!(shown.current.selected);
     assert_eq!(
         (shown.current.badge, shown.current.detail),
@@ -191,6 +195,8 @@ fn a_version_is_saved_listed_shown_and_restored() {
     let shown = view(wb, session);
     assert_eq!(shown.trigger.badge.as_deref(), Some("v1"));
     assert_eq!(shown.trigger.aria, "Version: v1 · before the arm");
+    assert_eq!(shown.trigger.text, "v1 · before the arm");
+    assert!(shown.trigger.showing);
     assert!(shown.rows[1].selected && !shown.current.selected);
     let banner = shown.banner.unwrap();
     assert_eq!(banner.name, "v1 · before the arm");

@@ -242,6 +242,24 @@ fn help_rows() -> Vec<HelpRow> {
     ]
 }
 
+/// The notice when a system file dialog could not open.
+#[must_use]
+pub fn file_dialog_failed(error: &str) -> String {
+    format!("The file dialog could not open: {error}")
+}
+
+impl Workbench {
+    /// Says a system file dialog could not open, as on Linux without a
+    /// desktop portal; every caller of a dialog posts this one notice.
+    pub fn file_dialog_failed(&mut self, session: Option<SessionId>, error: &str) {
+        self.notify(
+            crate::notices::NoticeLevel::Error,
+            session,
+            file_dialog_failed(error),
+        );
+    }
+}
+
 /// What [`Workbench::window_action`] left to the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ran {

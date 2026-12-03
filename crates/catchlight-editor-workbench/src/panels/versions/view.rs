@@ -10,6 +10,10 @@ use crate::workbench::Workbench;
 /// The button naming what the viewport shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trigger {
+    /// What it reads: "v3 · label", "v3", or "Current".
+    pub text: String,
+    /// A saved version is on show.
+    pub showing: bool,
     /// "v3" while a version is on show.
     pub badge: Option<String>,
     /// The version's label, or "Current" for the live model.
@@ -168,6 +172,8 @@ impl Workbench {
         let reviewer = self.reviewer();
         Some(VersionsView {
             trigger: Trigger {
+                text: shown.map_or_else(|| "Current".to_owned(), version_name),
+                showing: shown.is_some(),
                 badge: shown.map(|v| format!("v{}", v.version)),
                 label: match shown {
                     Some(v) => v.label.clone(),

@@ -182,6 +182,10 @@ pub struct NewComment {
     pub label: &'static str,
     pub name: String,
     pub key: &'static str,
+    /// The button's text, as in "Comment on Head".
+    pub text: String,
+    /// With its key, as in "Comment on Head (C)".
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +215,8 @@ pub struct AttachmentStrip {
     /// Picking images and capturing the viewport are enabled.
     pub can_attach: bool,
     pub attach_label: &'static str,
+    /// The title of the file dialog attaching opens.
+    pub attach_dialog: &'static str,
     pub capture_label: &'static str,
     /// The submit button needs text in the field: there is no image.
     pub needs_text: bool,
@@ -233,6 +239,7 @@ impl AttachmentStrip {
                 .collect(),
             can_attach: !draft.full(),
             attach_label: "Attach an image (or paste one)",
+            attach_dialog: "Attach images",
             capture_label: "Attach a capture of the canvas",
             needs_text: draft.attachments().is_empty(),
         }
@@ -250,6 +257,7 @@ pub struct ComposerView {
     pub placeholder: &'static str,
     pub attachments: AttachmentStrip,
     pub submit: &'static str,
+    pub cancel: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +266,7 @@ pub struct ReplyView {
     pub placeholder: &'static str,
     pub attachments: AttachmentStrip,
     pub submit: &'static str,
+    pub cancel: &'static str,
 }
 
 /// The saved version a comment points at; choosing it opens the version.
@@ -290,6 +299,8 @@ pub struct CommentRow {
     pub delivery: Option<&'static str>,
     /// Only a person's comment not yet sent can be deleted.
     pub deletable: bool,
+    /// The delete button's label.
+    pub delete: &'static str,
     pub body: Option<String>,
     pub version: Option<VersionChip>,
     pub images: Vec<ImageCell>,
@@ -321,6 +332,13 @@ pub struct ThreadCard {
     /// "Resolve" or "Reopen", with its icon.
     pub resolve: &'static str,
     pub resolve_icon: &'static str,
+    /// What resolving or reopening sets.
+    pub resolve_to: ThreadStatus,
+    /// The button that opens the reply form while it is closed.
+    pub open_reply: &'static str,
+    /// The restore-pose button's label, while [`Self::has_pose`].
+    pub pose: &'static str,
+    pub delete: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -639,11 +657,16 @@ impl Workbench {
                 tab(ThreadStatus::Open, "Open"),
                 tab(ThreadStatus::Resolved, "Resolved"),
             ],
-            new_comment: state.composing.is_none().then(|| NewComment {
-                name: names.label(&selected).name,
-                target: selected,
-                label: "Comment on",
-                key: "C",
+            new_comment: state.composing.is_none().then(|| {
+                let name = names.label(&selected).name;
+                NewComment {
+                    text: format!("Comment on {name}"),
+                    title: format!("Comment on {name} (C)"),
+                    name,
+                    target: selected,
+                    label: "Comment on",
+                    key: "C",
+                }
             }),
             composer: state
                 .composing
@@ -724,6 +747,7 @@ fn composer(
         placeholder: "What should change?",
         attachments: AttachmentStrip::of(draft),
         submit: "Comment",
+        cancel: "Cancel",
     }
 }
 
@@ -764,6 +788,7 @@ fn card(
                     author: author_name(&comment.author, reviewer),
                     delivery: (!agent).then(|| delivery_text(comment.delivery)),
                     deletable: is_unsent(comment),
+                    delete: "Delete comment",
                     body: (!comment.body.is_empty()).then(|| comment.body.clone()),
                     version: comment.version.map(|version| VersionChip {
                         version,
@@ -798,7 +823,16 @@ fn card(
                 placeholder: "Reply…",
                 attachments: AttachmentStrip::of(draft),
                 submit: "Reply",
+                cancel: "Cancel",
             }),
+        open_reply: "Reply",
+        pose: "Restore the pose this was written at",
+        delete: "Delete thread",
+        resolve_to: if resolved {
+            ThreadStatus::Open
+        } else {
+            ThreadStatus::Resolved
+        },
         resolve: if resolved { "Reopen" } else { "Resolve" },
         resolve_icon: if resolved { "undo" } else { "check" },
         target: label,

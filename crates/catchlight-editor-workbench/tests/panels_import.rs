@@ -208,6 +208,10 @@ fn the_panel_shows_the_layers_the_steps_and_what_will_be_drawn() {
     let shown = import.view();
     assert_eq!(shown.title, "Import from layers");
     assert_eq!(shown.layers.choose_psd, "Choose PSD…");
+    assert_eq!(
+        (shown.layers.psd_dialog, shown.layers.pictures[0].dialog),
+        ("Choose PSD", "Choose image")
+    );
     assert!(shown.layers.chosen.is_none());
     assert!(!shown.layers.pictures[0].enabled, "no layers yet");
     assert!(!shown.submit_enabled);

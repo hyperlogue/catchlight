@@ -281,6 +281,7 @@ fn a_thread_goes_from_written_to_resolved() {
     assert!(shown.threads[0].reply.is_none(), "the form closes");
     assert_eq!(shown.threads[0].comments.len(), 3);
     assert_eq!(shown.threads[0].resolve, "Resolve");
+    assert_eq!(shown.threads[0].resolve_to, ThreadStatus::Resolved);
 
     wb.set_thread_status(session, thread, ThreadStatus::Resolved)
         .unwrap();

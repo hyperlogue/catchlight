@@ -7,6 +7,9 @@ use catchlight_editor_protocol::{ApiKeySource, ExpressionArtKind};
 use super::{ART, ArtSource, Importer, Phase, Picture, RigStep, slot};
 use crate::workbench::Workbench;
 
+/// The file dialog's title for a picture.
+const CHOOSE_IMAGE: &str = "Choose image";
+
 /// Where the key is kept, as the web says it for an editor on a computer.
 const KEY_PLACE: &str = "in your user settings on the computer running the editor. It is sent \
                          only to its OpenAI service";
@@ -21,14 +24,20 @@ pub struct PictureRow {
     pub action: &'static str,
     pub aria: &'static str,
     pub extensions: &'static [&'static str],
+    /// The title of the file dialog the action opens.
+    pub dialog: &'static str,
     pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayersSection {
+    pub title: &'static str,
     pub hint: &'static str,
     pub choose_psd: &'static str,
+    /// The title of the file dialog [`Self::choose_psd`] opens.
+    pub psd_dialog: &'static str,
     pub choose_folder: &'static str,
+    pub folder_dialog: &'static str,
     pub enabled: bool,
     /// As in "akari (12 layers)".
     pub chosen: Option<String>,
@@ -54,6 +63,8 @@ pub enum ArtAction {
         label: &'static str,
         aria: String,
         extensions: &'static [&'static str],
+        /// The title of the file dialog it opens.
+        dialog: &'static str,
         enabled: bool,
     },
 }
@@ -69,6 +80,8 @@ pub struct ArtRow {
     /// The picture held for the chosen source, with the name to save it as.
     pub picture: Option<Arc<[u8]>>,
     pub save_as: &'static str,
+    /// The button that keeps the picture where the person chooses.
+    pub save: &'static str,
     /// `None` while the picture is off.
     pub action: Option<ArtAction>,
     pub error: Option<String>,
@@ -106,7 +119,9 @@ pub struct ImportView {
     pub title: &'static str,
     pub busy: bool,
     pub layers: LayersSection,
+    pub steps_title: &'static str,
     pub steps: Vec<StepRow>,
+    pub art_title: &'static str,
     pub art: Vec<ArtRow>,
     /// While a picture is to be drawn and the model is known.
     pub image_model: Option<ImageModelView>,
@@ -183,6 +198,7 @@ impl Importer {
             action: if attached { "Remove" } else { "Choose…" },
             aria,
             extensions: &["png"],
+            dialog: CHOOSE_IMAGE,
             enabled: !busy && (attached || self.layers.is_some()),
         }
     }
@@ -218,6 +234,7 @@ impl Importer {
                 ArtSource::None => None,
             },
             save_as,
+            save: "Save image",
             action: match art.source {
                 ArtSource::None => None,
                 ArtSource::Draw => Some(ArtAction::Draw {
@@ -238,6 +255,7 @@ impl Importer {
                     },
                     aria: format!("Choose the {} image", label.to_lowercase()),
                     extensions: &["png", "jpg", "jpeg"],
+                    dialog: CHOOSE_IMAGE,
                     enabled: !busy,
                 }),
             },
@@ -276,6 +294,7 @@ impl Importer {
             title: "Import from layers",
             busy,
             layers: LayersSection {
+                title: "Layers",
                 hint: "The layers See-through splits a character drawing into: its colour PSD, \
                        or its folder of PNGs with info.json.",
                 choose_psd: if self.layers.is_some() {
@@ -283,7 +302,9 @@ impl Importer {
                 } else {
                     "Choose PSD…"
                 },
+                psd_dialog: "Choose PSD",
                 choose_folder: "Choose folder…",
+                folder_dialog: "Choose folder",
                 enabled: !busy,
                 chosen: self.layers.as_ref().map(|layers| match layers.images() {
                     0 => layers.title.clone(),
@@ -294,6 +315,8 @@ impl Importer {
                     self.picture_row(Picture::Head),
                 ],
             },
+            steps_title: "Rigging",
+            art_title: "Expressions",
             steps: RigStep::ALL
                 .into_iter()
                 .map(|step| {

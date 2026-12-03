@@ -471,3 +471,17 @@ fn the_menu_bar_carries_file_edit_and_view_whole() {
         "grid and pose held"
     );
 }
+
+#[test]
+fn a_file_dialog_that_cannot_open_is_one_notice() {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    let wb = &mut bench.workbench;
+    wb.file_dialog_failed(None, "no portal");
+    let notice = wb.notices().last().unwrap();
+    assert_eq!(
+        notice.level,
+        catchlight_editor_workbench::NoticeLevel::Error
+    );
+    assert_eq!(notice.text, "The file dialog could not open: no portal");
+}
