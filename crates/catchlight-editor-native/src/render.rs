@@ -279,8 +279,10 @@ fn run(
             return Ok(());
         }
         let switched = drawn_generation != Some(generation);
+        // A first frame the UI thread was not told of is drawn again.
+        let untold = !presented || (scene.is_some() && !presented_model);
         let asked = Asked {
-            scene: switched || scene.as_ref().is_some_and(SceneHandle::frame_wanted),
+            scene: switched || untold || scene.as_ref().is_some_and(SceneHandle::frame_wanted),
             surface: missed || surface.is_stale(),
         };
         let now = Instant::now();
@@ -350,20 +352,20 @@ fn run(
             }
             context.queue.present(frame);
             timings.drawn(drawing.elapsed());
+            // Each is told once; one that did not fit in the channel is
+            // told with the next frame, which `untold` asks for.
             if !presented {
-                presented = true;
                 let info = context.adapter.get_info();
-                reports
+                presented = reports
                     .try_send(Report::Presenting {
                         format,
                         present_mode: surface.present_mode().unwrap_or(wgpu::PresentMode::Fifo),
                         adapter: format!("{} ({:?})", info.name, info.backend),
                     })
-                    .ok();
+                    .is_ok();
             }
             if !presented_model && scene.is_some() {
-                presented_model = true;
-                reports.try_send(Report::ModelPresented).ok();
+                presented_model = reports.try_send(Report::ModelPresented).is_ok();
             }
         }
         pacing.drawn(Instant::now(), moving);
