@@ -147,6 +147,7 @@ hosted! {
     MeshTools => mesh_tools,
     MeshInspector => mesh_inspector,
     RecordInspector => record_inspector,
+    RecordKeys => record_keys,
 }
 
 /// Every panel view made so far, by slot and tab.
