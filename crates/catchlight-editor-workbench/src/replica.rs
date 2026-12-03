@@ -43,7 +43,6 @@ pub struct Replica {
     queries: RefCell<HashMap<String, QueryAnswer>>,
     selection: Option<NodeId>,
     selected_param: Option<ParamId>,
-    #[expect(dead_code, reason = "the viewport tools step fills it in")]
     pub(crate) tools: ToolState,
     #[expect(dead_code, reason = "the editing modes step fills it in")]
     pub(crate) mode: ModeState,
@@ -116,10 +115,16 @@ impl Replica {
         let mut changed = status != self.status;
         self.status = status;
         if let Some(model) = model {
-            self.scene
-                .change(|scene| scene.view_mut().replace_model(&model));
+            // A tick at no time evaluates the new model's transforms now, so
+            // picking, the gizmo and a gesture's commit read this revision
+            // before the render thread's next frame.
+            self.scene.change(|scene| {
+                scene.view_mut().replace_model(&model);
+                scene.view_mut().tick(0.0);
+            });
             self.model = model;
             self.queries.get_mut().clear();
+            self.model_installed();
             changed = true;
         }
         if changed {
@@ -209,6 +214,7 @@ impl Replica {
 
     pub(crate) fn set_selection(&mut self, node: Option<NodeId>) {
         self.selection = node;
+        self.selection_moved();
         self.presence.selection_changed(self.clock.now());
         self.changes.bump();
     }
@@ -219,6 +225,11 @@ impl Replica {
 
     pub fn select_param(&mut self, param: Option<ParamId>) {
         self.selected_param = param;
+        self.changes.bump();
+    }
+
+    /// Asks the app to redraw.
+    pub(crate) fn changed(&self) {
         self.changes.bump();
     }
 
@@ -316,9 +327,10 @@ impl Replica {
         self.with_scene(|scene| scene.set_camera(camera));
     }
 
-    /// In physical pixels.
+    /// In physical pixels. A camera still fitted refits.
     pub fn set_viewport(&mut self, size: [u32; 2]) {
         self.with_scene(|scene| scene.set_viewport(size));
+        self.viewport_changed();
     }
 
     /// Takes up a presence another client published: its pose, and its
@@ -332,6 +344,7 @@ impl Replica {
         });
         if presence.selection.is_some() {
             self.selection = presence.selection;
+            self.selection_moved();
         }
         self.changes.bump();
     }

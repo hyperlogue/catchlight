@@ -3,17 +3,13 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use catchlight_core::Vec2;
 use catchlight_editor_protocol::Camera;
 use catchlight_editor_view::EditorView;
 
 use crate::overlay::{self, Background, Content, OverlayStyle, Primitive};
-
-/// What a camera frames before the model says otherwise: this many world
-/// units tall, centred on the origin, as a host preview frames by default.
-const DEFAULT_CAMERA_HEIGHT: f32 = 2000.0;
-
-/// The model's bounds fill this share of a fitted camera's height.
-const FIT_MARGIN: f32 = 1.1;
+use crate::tools::camera;
+use crate::tools::gizmo::Gizmo;
 
 /// One replica's posed puppet, with what a frame of it needs that the UI
 /// decides.
@@ -23,6 +19,9 @@ pub struct Scene {
     camera: Camera,
     /// In physical pixels; `[0, 0]` until a viewport reports its size.
     viewport: [u32; 2],
+    /// Physical pixels per logical pixel.
+    scale_factor: f32,
+    gizmo: Gizmo,
     content: Content,
     background: Background,
     style: OverlayStyle,
@@ -37,6 +36,8 @@ impl Scene {
             view,
             camera,
             viewport: [0, 0],
+            scale_factor: 1.0,
+            gizmo: Gizmo::default(),
             content: Content::default(),
             background: Background::default(),
             style: OverlayStyle::default(),
@@ -69,6 +70,41 @@ impl Scene {
 
     pub const fn set_viewport(&mut self, size: [u32; 2]) {
         self.viewport = size;
+    }
+
+    pub const fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    pub const fn set_scale_factor(&mut self, scale_factor: f32) {
+        self.scale_factor = scale_factor;
+    }
+
+    /// The viewport's size in logical pixels, the unit of every pointer
+    /// position and overlay primitive.
+    #[must_use]
+    pub fn logical_size(&self) -> Vec2 {
+        let [width, height] = self.viewport;
+        let scale = if self.scale_factor > 0.0 {
+            self.scale_factor
+        } else {
+            1.0
+        };
+        Vec2::new(width as f32, height as f32) / scale
+    }
+
+    /// What the tools tell the overlay about the selection gizmo.
+    pub const fn gizmo(&self) -> &Gizmo {
+        &self.gizmo
+    }
+
+    pub(crate) fn set_gizmo(&mut self, gizmo: Gizmo) -> bool {
+        if self.gizmo == gizmo {
+            return false;
+        }
+        self.gizmo = gizmo;
+        self.frame_wanted = true;
+        true
     }
 
     pub const fn content(&self) -> Content {
@@ -116,22 +152,16 @@ impl Scene {
     }
 }
 
-/// The camera that shows the whole posed model, or the default framing when
+/// The camera that shows the whole posed model in a square, until the
+/// viewport's size lets the tools fit it properly; the default framing when
 /// nothing is drawn.
 fn fitted_camera(view: &EditorView) -> Camera {
-    match view.bounds() {
-        Some(bounds) if bounds.max.y > bounds.min.y => {
-            let center = (bounds.min + bounds.max) * 0.5;
-            Camera {
-                center: center.to_array(),
-                height: (bounds.max.y - bounds.min.y) * FIT_MARGIN,
-            }
-        }
-        _ => Camera {
+    view.bounds()
+        .and_then(|bounds| camera::fit(bounds, Vec2::ZERO))
+        .unwrap_or(Camera {
             center: [0.0, 0.0],
-            height: DEFAULT_CAMERA_HEIGHT,
-        },
-    }
+            height: camera::DEFAULT_HEIGHT,
+        })
 }
 
 /// One scene, held by the UI thread and a render thread.

@@ -42,4 +42,10 @@ pub use presence::POSE_INTERVAL;
 pub use prompts::{Answer, AnswerError, Prompt, PromptId, PromptKind};
 pub use replica::Replica;
 pub use scene::{Scene, SceneHandle};
+pub use tools::camera;
+pub use tools::gizmo::{Corner, Gizmo, GizmoLayout, Handle};
+pub use tools::{
+    Button, Cursor, GestureKind, Key, KeyEvent, Modifiers, PointerEvent, Tool, WheelEvent,
+    WheelUnit,
+};
 pub use workbench::{Done, Refusal, Tab, Workbench};
