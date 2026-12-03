@@ -230,6 +230,7 @@ impl Replica {
     }
 
     pub fn select_param(&mut self, param: Option<ParamId>) {
+        self.stop_recording_quietly();
         if self.selected_param != param {
             self.panels.bindings.param_selected();
         }
@@ -265,6 +266,7 @@ impl Replica {
         let posed = self.scene.change(|scene| change(scene.view_mut()));
         if posed {
             self.presence.pose_changed(self.clock.now());
+            self.recheck_recording();
             self.changes.bump();
         }
         posed
@@ -361,6 +363,7 @@ impl Replica {
             self.selection = presence.selection;
             self.selection_moved();
         }
+        self.recheck_recording();
         self.changes.bump();
     }
 

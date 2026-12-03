@@ -212,6 +212,7 @@ impl Workbench {
             replica.advance_sweep();
         }
         self.start_thumbnails();
+        self.post_recording_stops();
         self.publish_due_presence();
         self.changes.get() != before
     }
@@ -578,6 +579,7 @@ impl Workbench {
             replica.undo_mesh();
             return Ok(());
         }
+        self.stop_recording_for_history(session);
         let if_rev = self.held_rev(session)?;
         self.send(Command::Undo { session, if_rev }).map(drop)
     }
@@ -589,6 +591,7 @@ impl Workbench {
             replica.redo_mesh();
             return Ok(());
         }
+        self.stop_recording_for_history(session);
         let if_rev = self.held_rev(session)?;
         self.send(Command::Redo { session, if_rev }).map(drop)
     }
