@@ -91,7 +91,10 @@ fn strip<T: Copy + 'static>(
 ) -> TabStrip {
     let mut strip = TabStrip::new(id);
     for (index, button) in tabs.iter().enumerate() {
-        let mut tab = Tab::new(index_value(index), button.label).disabled(!button.enabled);
+        let mut tab = Tab::new(index_value(index), button.label)
+            .disabled(!button.enabled)
+            .count((button.count > 0).then_some(button.count))
+            .attention(button.attention);
         if let Some(icon) = icon(button.tab) {
             tab = tab.icon(icon);
         }

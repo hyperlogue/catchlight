@@ -1,0 +1,946 @@
+//! The Review panel: the agent's state and the send button, the open and
+//! resolved threads with their comments and replies, the composer with its
+//! images, and the markup editor over an image being attached.
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use catchlight_core::Vec2;
+use catchlight_editor_protocol::{ReviewTarget, SessionId, ThreadId, ThreadStatus};
+use catchlight_editor_workbench::panels::review::markup::{
+    MarkupFrame, MarkupView, Polyline,
+};
+use catchlight_editor_workbench::panels::review::{
+    AgentPhase, Attachment, AttachmentStrip, CommentRow, ComposerView, DraftAt, ImageCell,
+    ImageState, ReviewPanel, ThreadCard, picture,
+};
+use catchlight_editor_workbench::{Button as PointerButton, Modifiers, PointerEvent, Workbench};
+
+use catchlight_ui::gpui::prelude::FluentBuilder as _;
+use catchlight_ui::gpui::{
+    AnyElement, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder,
+    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, canvas, div, point, px,
+};
+use catchlight_ui::{
+    Button, ButtonVariant, Chip, CountBadge, Icon, IconButton, Image, ImageData, Label, Modal,
+    TOKENS, Tab, TabStrip, TextArea, TextAreaState, column, row, tooltip,
+};
+
+use crate::bench::Bench;
+use crate::composed::{id, pill, small};
+use crate::controls::icon;
+
+/// Where a picture the panel shows comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PictureKey {
+    /// An image on a comment being written, by its bytes' address: the
+    /// same bytes keep one picture while the draft holds them.
+    Draft(usize),
+    /// An image on a comment, by its id in the review.
+    Stored(u64),
+}
+
+pub struct View {
+    bench: Entity<Bench>,
+    session: SessionId,
+    /// The new comment's field, while the composer is open.
+    composer: Option<TextAreaState>,
+    replies: HashMap<ThreadId, TextAreaState>,
+    /// Decoded once each; `None` for what will not decode.
+    pictures: HashMap<PictureKey, Option<ImageData>>,
+    /// Where the image being marked up was last laid out, in the window.
+    markup_at: Rc<Cell<Option<Bounds<Pixels>>>>,
+    marking: bool,
+    _observing: Subscription,
+}
+
+impl View {
+    pub fn new(
+        bench: Entity<Bench>,
+        session: SessionId,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            _observing: cx.observe(&bench, |_, _, cx| cx.notify()),
+            bench,
+            session,
+            composer: None,
+            replies: HashMap::new(),
+            pictures: HashMap::new(),
+            markup_at: Rc::default(),
+            marking: false,
+        }
+    }
+
+    fn act<R>(&self, cx: &mut Context<Self>, action: impl FnOnce(&mut Workbench) -> R) -> R {
+        self.bench.update(cx, |bench, cx| bench.act(cx, action))
+    }
+
+    /// The decoded picture, made on first sight.
+    fn picture(&mut self, key: PictureKey, bytes: &[u8], seen: &mut HashSet<PictureKey>) -> Option<ImageData> {
+        seen.insert(key);
+        self.pictures
+            .entry(key)
+            .or_insert_with(|| {
+                let decoded = picture(bytes)?;
+                ImageData::from_rgba(decoded.width, decoded.height, decoded.rgba)
+            })
+            .clone()
+    }
+
+    /// A field made as its form opens, focused once drawn.
+    fn field(placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> TextAreaState {
+        let field = TextAreaState::new(placeholder, window, cx);
+        let focus = field.clone();
+        cx.defer_in(window, move |_, window, cx| focus.focus(window, cx));
+        field
+    }
+
+    fn header(&self, panel: &ReviewPanel, cx: &mut Context<Self>) -> Div {
+        let t = &TOKENS;
+        let agent = &panel.agent;
+        let dot = match agent.phase {
+            AgentPhase::Absent => t.text_dim,
+            AgentPhase::Away => t.warn,
+            AgentPhase::Listening => t.ok,
+            AgentPhase::Working => t.agent,
+        };
+        let session = self.session;
+        let send = &panel.send;
+        column()
+            .gap(px(8.0))
+            .child(
+                row()
+                    .gap(px(8.0))
+                    .child(div().flex_none().size(px(8.0)).rounded_full().bg(dot))
+                    .child(
+                        column()
+                            .id("review-agent")
+                            .flex_1()
+                            .min_w_0()
+                            .tooltip(tooltip(agent.title.clone()))
+                            .child(Label::new(agent.name.clone()))
+                            .child(small(agent.detail.clone(), t.text_dim)),
+                    )
+                    .child(
+                        Button::new("review-send-all", send.label.clone())
+                            .icon(Icon::Send)
+                            .variant(ButtonVariant::Primary)
+                            .compact(true)
+                            .disabled(!send.enabled)
+                            .tooltip(send.title)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.act(cx, |workbench| drop(workbench.send_review(session)));
+                            })),
+                    ),
+            )
+            .children(panel.kept.as_ref().map(|kept| {
+                column()
+                    .gap(px(2.0))
+                    .child(Label::hint(kept.text).small(true))
+                    .children(kept.problem.clone().map(Label::warning))
+            }))
+    }
+
+    fn tabs(&self, panel: &ReviewPanel, cx: &mut Context<Self>) -> TabStrip {
+        let mut strip = TabStrip::new("review-tabs");
+        for tab in &panel.tabs {
+            let value = status_value(tab.status);
+            strip = strip.tab(Tab::new(value.clone(), tab.label).count(Some(tab.count)));
+            if tab.active {
+                strip = strip.selected(value);
+            }
+        }
+        let session = self.session;
+        strip.on_select(cx.listener(move |this, value: &SharedString, _, cx| {
+            let status = if value.as_ref() == "resolved" {
+                ThreadStatus::Resolved
+            } else {
+                ThreadStatus::Open
+            };
+            this.act(cx, |workbench| drop(workbench.set_review_tab(session, status)));
+        }))
+    }
+
+    /// The images on a comment being written, with what adds more.
+    fn strip(
+        &mut self,
+        at: DraftAt,
+        strip: &AttachmentStrip,
+        seen: &mut HashSet<PictureKey>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let session = self.session;
+        let key = draft_key(at);
+        let mut images = row().gap(px(6.0)).flex_wrap();
+        for view in &strip.images {
+            let index = view.index;
+            let data = self.picture(
+                PictureKey::Draft(Arc::as_ptr(&view.image.bytes).cast::<u8>() as usize),
+                &view.image.bytes,
+                seen,
+            );
+            let thumb = div()
+                .id(id(format!("{key} image {index}")))
+                .size(px(56.0))
+                .rounded(TOKENS.radius)
+                .border_1()
+                .border_color(TOKENS.border_strong)
+                .bg(TOKENS.well)
+                .overflow_hidden()
+                .cursor_pointer()
+                .tooltip(tooltip(view.title))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(cx, |workbench| {
+                        if let Some(replica) = workbench.replica_mut(session) {
+                            replica.open_markup(at, index);
+                        }
+                    });
+                }))
+                .child(match data {
+                    Some(data) => Image::new(&data).into_any_element(),
+                    None => small(view.image.media_type, TOKENS.text_dim).into_any_element(),
+                });
+            images = images.child(
+                div()
+                    .relative()
+                    .child(thumb)
+                    .child(
+                        div().absolute().top(px(-6.0)).right(px(-6.0)).child(
+                            IconButton::new(
+                                id(format!("{key} remove {index}")),
+                                Icon::Close,
+                                view.remove.clone(),
+                            )
+                            .compact(true)
+                            .round(true)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.act(cx, |workbench| {
+                                    if let Some(replica) = workbench.replica_mut(session) {
+                                        replica.remove_attachment(at, index);
+                                    }
+                                });
+                            })),
+                        ),
+                    ),
+            );
+        }
+        images
+            .child(
+                IconButton::new(id(format!("{key} attach")), Icon::Upload, strip.attach_label)
+                    .compact(true)
+                    .disabled(!strip.can_attach)
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_images(at, cx))),
+            )
+            .child(
+                IconButton::new(id(format!("{key} capture")), Icon::Fit, strip.capture_label)
+                    .compact(true)
+                    .disabled(!strip.can_attach)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |workbench| {
+                            drop(workbench.capture_for_review(session, at));
+                        });
+                    })),
+            )
+    }
+
+    /// Asks the system for image files to attach.
+    fn pick_images(&self, at: DraftAt, cx: &mut Context<Self>) {
+        let session = self.session;
+        let chosen = cx.prompt_for_paths(catchlight_ui::gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let paths = match chosen.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Err(error)) => {
+                    let text = format!("The file dialog could not open: {error}");
+                    this.update(cx, |this, cx| {
+                        this.act(cx, |workbench| {
+                            workbench.notify(
+                                catchlight_editor_workbench::NoticeLevel::Error,
+                                Some(session),
+                                text,
+                            );
+                        });
+                    })
+                    .ok();
+                    return;
+                }
+                _ => return,
+            };
+            this.update(cx, |this, cx| {
+                this.act(cx, |workbench| drop(workbench.attach_files(session, at, paths)));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn composer(
+        &mut self,
+        composer: &ComposerView,
+        seen: &mut HashSet<PictureKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let session = self.session;
+        let mut targets = row().gap(px(4.0)).flex_wrap();
+        for (index, choice) in composer.choices.iter().enumerate() {
+            let target = choice.target.clone();
+            targets = targets.child(
+                Chip::new(id(format!("review target {index}")), choice.name.clone())
+                    .selected(choice.active)
+                    .tooltip(choice.title.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let target = target.clone();
+                        this.act(cx, |workbench| drop(workbench.compose(session, Some(target))));
+                    })),
+            );
+        }
+        let field = match &self.composer {
+            Some(field) => field.clone(),
+            None => {
+                let field = Self::field(composer.placeholder, window, cx);
+                self.composer = Some(field.clone());
+                field
+            }
+        };
+        let needs_text = composer.attachments.needs_text;
+        let empty = field.value(cx).trim().is_empty();
+        column()
+            .gap(px(8.0))
+            .p(px(10.0))
+            .rounded(TOKENS.radius)
+            .border_1()
+            .border_color(TOKENS.border)
+            .bg(TOKENS.mantle)
+            .child(targets)
+            .child(small(composer.field.clone(), TOKENS.text_secondary))
+            .child(
+                TextArea::new(&field).on_submit(cx.listener(
+                    move |this, text: &SharedString, window, cx| {
+                        this.submit_comment(text.to_string(), window, cx);
+                    },
+                )),
+            )
+            .child(self.strip(DraftAt::Composer, &composer.attachments, seen, cx))
+            .child(
+                row()
+                    .justify_end()
+                    .gap(px(6.0))
+                    .child(Button::new("review-compose-cancel", "Cancel").compact(true).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.act(cx, |workbench| drop(workbench.compose(session, None)));
+                        }),
+                    ))
+                    .child(
+                        Button::new("review-compose-submit", composer.submit)
+                            .variant(ButtonVariant::Primary)
+                            .compact(true)
+                            .disabled(needs_text && empty)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let text = field.value(cx).to_string();
+                                this.submit_comment(text, window, cx);
+                            })),
+                    ),
+            )
+    }
+
+    /// The composer closes once the comment is in, and its field with it.
+    fn submit_comment(&mut self, text: String, _: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session;
+        self.act(cx, |workbench| drop(workbench.submit_comment(session, &text)));
+    }
+
+    fn submit_reply(&mut self, thread: ThreadId, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session;
+        let sent = self.act(cx, |workbench| {
+            workbench.submit_reply(session, thread, &text).is_ok()
+        });
+        if sent {
+            cx.defer_in(window, move |this, window, cx| {
+                if let Some(field) = this.replies.get(&thread) {
+                    field.set_value("", window, cx);
+                }
+            });
+        }
+    }
+
+    fn comment(
+        &mut self,
+        thread: ThreadId,
+        comment: &CommentRow,
+        seen: &mut HashSet<PictureKey>,
+        load: &mut Vec<u64>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = &TOKENS;
+        let session = self.session;
+        let number = comment.comment;
+        let mut head = row()
+            .gap(px(6.0))
+            .when(comment.agent, |head| {
+                head.child(Icon::Spark.sized(px(12.0)).text_color(t.agent))
+            })
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(if comment.agent { t.agent } else { t.text })
+                    .child(comment.author.clone()),
+            )
+            .children(comment.delivery.map(|delivery| pill(delivery, false)))
+            .child(div().flex_1());
+        if let Some(chip) = &comment.version {
+            head = head.child(
+                div()
+                    .id(id(format!("comment {number} version")))
+                    .tooltip(tooltip(chip.title.clone()))
+                    .child(pill(chip.label.clone(), true)),
+            );
+        }
+        if comment.deletable {
+            head = head.child(
+                IconButton::new(id(format!("comment {number} delete")), Icon::Trash, "Delete comment")
+                    .compact(true)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |workbench| {
+                            drop(workbench.delete_comment(session, thread, number));
+                        });
+                    })),
+            );
+        }
+        let mut images = row().gap(px(6.0)).flex_wrap();
+        for cell in &comment.images {
+            images = images.child(self.stored(cell, seen, load));
+        }
+        column()
+            .gap(px(4.0))
+            .child(head)
+            .children(comment.body.clone().map(|body| {
+                div()
+                    .text_size(px(12.5))
+                    .text_color(t.text_secondary)
+                    .child(body)
+            }))
+            .when(!comment.images.is_empty(), |c| c.child(images))
+    }
+
+    /// A stored image: drawn once its bytes are here, asked for otherwise.
+    fn stored(&mut self, cell: &ImageCell, seen: &mut HashSet<PictureKey>, load: &mut Vec<u64>) -> AnyElement {
+        let frame = div()
+            .size(px(72.0))
+            .rounded(TOKENS.radius)
+            .border_1()
+            .border_color(TOKENS.border)
+            .bg(TOKENS.well)
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center();
+        let missing = || small(cell.missing, TOKENS.text_dim).into_any_element();
+        match &cell.state {
+            ImageState::NotLoaded => {
+                load.push(cell.image);
+                frame.into_any_element()
+            }
+            ImageState::Loading => frame.into_any_element(),
+            ImageState::Unavailable => frame.child(missing()).into_any_element(),
+            ImageState::Ready(bytes) => {
+                match self.picture(PictureKey::Stored(cell.image), bytes, seen) {
+                    Some(data) => frame.child(Image::new(&data)).into_any_element(),
+                    None => frame.child(missing()).into_any_element(),
+                }
+            }
+        }
+    }
+
+    fn thread(
+        &mut self,
+        card: &ThreadCard,
+        seen: &mut HashSet<PictureKey>,
+        load: &mut Vec<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = &TOKENS;
+        let session = self.session;
+        let thread = card.thread;
+        let key = format!("thread {}", thread.0);
+        let target = &card.target;
+        let mut target_button = Button::new(id(format!("{key} target")), target.name.clone())
+            .compact(true)
+            .tooltip(card.target_title.clone())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.act(cx, |workbench| drop(workbench.locate_thread(session, thread)));
+            }));
+        if let Some(icon) = icon(target.icon) {
+            target_button = target_button.icon(icon);
+        }
+        let mut head = row()
+            .gap(px(4.0))
+            .child(target_button)
+            .child(small(card.target_note, if card.missing { t.warn } else { t.text_dim }))
+            .child(div().flex_1());
+        if card.attention {
+            head = head.child(CountBadge::new(1).attention(true));
+        }
+        if card.has_pose {
+            head = head.child(
+                IconButton::new(id(format!("{key} pose")), Icon::Reset, "Restore the pose it was written at")
+                    .compact(true)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |workbench| drop(workbench.restore_thread_pose(session, thread)));
+                    })),
+            );
+        }
+        let reopen = card.status == ThreadStatus::Resolved;
+        head = head
+            .child(
+                IconButton::new(
+                    id(format!("{key} resolve")),
+                    icon(card.resolve_icon).unwrap_or(Icon::Check),
+                    card.resolve,
+                )
+                .compact(true)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let status = if reopen { ThreadStatus::Open } else { ThreadStatus::Resolved };
+                    this.act(cx, |workbench| drop(workbench.set_thread_status(session, thread, status)));
+                })),
+            )
+            .child(
+                IconButton::new(id(format!("{key} delete")), Icon::Trash, "Delete thread")
+                    .compact(true)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |workbench| drop(workbench.delete_thread(session, thread)));
+                    })),
+            );
+        let mut body = column().gap(px(10.0));
+        for comment in &card.comments {
+            body = body.child(self.comment(thread, comment, seen, load, cx));
+        }
+        if let Some(holder) = &card.holder {
+            body = body.child(small(holder.clone(), t.agent));
+        }
+        let footer = match &card.reply {
+            Some(reply) => {
+                let field = self
+                    .replies
+                    .entry(thread)
+                    .or_insert_with(|| Self::field(reply.placeholder, window, cx))
+                    .clone();
+                let empty = field.value(cx).trim().is_empty();
+                let needs_text = reply.attachments.needs_text;
+                column()
+                    .gap(px(6.0))
+                    .child(small(reply.field.clone(), t.text_secondary))
+                    .child(TextArea::new(&field).on_submit(cx.listener(
+                        move |this, text: &SharedString, window, cx| {
+                            this.submit_reply(thread, text.to_string(), window, cx);
+                        },
+                    )))
+                    .child(self.strip(DraftAt::Reply(thread), &reply.attachments, seen, cx))
+                    .child(
+                        row()
+                            .justify_end()
+                            .gap(px(6.0))
+                            .child(
+                                Button::new(id(format!("{key} reply cancel")), "Cancel")
+                                    .compact(true)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.act(cx, |workbench| drop(workbench.close_reply(session, thread)));
+                                    })),
+                            )
+                            .child(
+                                Button::new(id(format!("{key} reply submit")), reply.submit)
+                                    .variant(ButtonVariant::Primary)
+                                    .compact(true)
+                                    .disabled(needs_text && empty)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let text = this
+                                            .replies
+                                            .get(&thread)
+                                            .map(|field| field.value(cx).to_string())
+                                            .unwrap_or_default();
+                                        this.submit_reply(thread, text, window, cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            None => Button::new(id(format!("{key} reply")), "Reply")
+                .compact(true)
+                .icon(Icon::Comment)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(cx, |workbench| drop(workbench.open_reply(session, thread)));
+                }))
+                .into_any_element(),
+        };
+        let border = if card.focused {
+            t.accent
+        } else if card.working {
+            t.agent
+        } else {
+            t.border
+        };
+        column()
+            .id(id(key))
+            .gap(px(8.0))
+            .p(px(10.0))
+            .rounded(t.radius)
+            .border_1()
+            .border_color(border)
+            .bg(if card.working { t.agent_soft } else { t.surface })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.act(cx, |workbench| drop(workbench.focus_thread(session, Some(thread))));
+            }))
+            .child(head)
+            .child(body)
+            .child(footer)
+            .into_any_element()
+    }
+
+    /// The markup editor over the image being marked up: its tools, the
+    /// image with the marks, then cancel or keep.
+    fn markup(
+        &mut self,
+        image: &Attachment,
+        view: &MarkupView,
+        seen: &mut HashSet<PictureKey>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let session = self.session;
+        let [width, height] = view.size.map(|side| side.max(1) as f32);
+        let room = window.viewport_size();
+        let fit = (f32::from(room.width.min(px(720.0))) - 72.0) / width;
+        let fit = fit.min((f32::from(room.height) - 260.0).max(120.0) / height);
+        let (shown_w, shown_h) = (width * fit, height * fit);
+        let data = self.picture(
+            PictureKey::Draft(Arc::as_ptr(&image.bytes).cast::<u8>() as usize),
+            &image.bytes,
+            seen,
+        );
+        let mut tools = row().gap(px(2.0));
+        for button in &view.tools {
+            let tool = button.tool;
+            tools = tools.child(
+                IconButton::new(
+                    id(format!("markup {}", button.label)),
+                    icon(button.icon).unwrap_or(Icon::Pen),
+                    button.label,
+                )
+                .selected(button.pressed)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(cx, |workbench| {
+                        if let Some(replica) = workbench.replica_mut(session) {
+                            replica.set_markup_tool(tool);
+                        }
+                    });
+                })),
+            );
+        }
+        tools = tools.child(div().w(px(8.0))).child(
+            IconButton::new("markup undo", Icon::Undo, "Undo")
+                .disabled(!view.undo_enabled)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(cx, |workbench| {
+                        if let Some(replica) = workbench.replica_mut(session) {
+                            replica.markup_undo();
+                        }
+                    });
+                })),
+        );
+        let placed = self.markup_at.clone();
+        let painted = Marks {
+            size: [width, height],
+            strokes: view.strokes.clone(),
+            crops: view
+                .crops
+                .iter()
+                .map(|crop| (crop.min, crop.max, crop.edge_width))
+                .collect(),
+            stroke_width: view.stroke_width,
+        };
+        let marks = canvas(
+            move |bounds, _, _| placed.set(Some(bounds)),
+            move |bounds, (), window, _| painted.paint(bounds, window),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let stage = div()
+            .id("markup-stage")
+            .relative()
+            .w(px(shown_w))
+            .h(px(shown_h))
+            .bg(TOKENS.well)
+            .cursor_crosshair()
+            .children(data.map(|data| Image::new(&data)))
+            .child(marks)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let Some(frame) = this.frame() else {
+                        return;
+                    };
+                    let at = PointerEvent::primary(position(event.position));
+                    this.marking = this.act(cx, |workbench| {
+                        workbench
+                            .replica_mut(session)
+                            .is_some_and(|replica| replica.markup_pointer_down(&frame, &at))
+                    });
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let Some(frame) = this.frame().filter(|_| this.marking) else {
+                    return;
+                };
+                let at = PointerEvent {
+                    position: position(event.position),
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::default(),
+                };
+                this.act(cx, |workbench| {
+                    if let Some(replica) = workbench.replica_mut(session) {
+                        replica.markup_pointer_move(&frame, &at);
+                    }
+                });
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                    if std::mem::take(&mut this.marking) {
+                        this.act(cx, |workbench| {
+                            if let Some(replica) = workbench.replica_mut(session) {
+                                replica.markup_pointer_up();
+                            }
+                        });
+                    }
+                }),
+            );
+        Modal::new("markup", view.title)
+            .wide(true)
+            .on_close(cx.listener(move |this, _, _, cx| this.cancel_markup(cx)))
+            .child(
+                column()
+                    .gap(px(10.0))
+                    .items_center()
+                    .child(tools)
+                    .child(stage),
+            )
+            .footer(
+                Button::new("markup cancel", "Cancel")
+                    .on_click(cx.listener(move |this, _, _, cx| this.cancel_markup(cx))),
+            )
+            .footer(
+                Button::new("markup done", "Done")
+                    .variant(ButtonVariant::Primary)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.marking = false;
+                        this.act(cx, |workbench| drop(workbench.bake_markup(session)));
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn cancel_markup(&mut self, cx: &mut Context<Self>) {
+        self.marking = false;
+        let session = self.session;
+        self.act(cx, |workbench| {
+            if let Some(replica) = workbench.replica_mut(session) {
+                replica.cancel_markup();
+            }
+        });
+    }
+
+    /// Where the image being marked up shows, in window pixels.
+    fn frame(&self) -> Option<MarkupFrame> {
+        let bounds = self.markup_at.get()?;
+        Some(MarkupFrame {
+            min: position(bounds.origin),
+            size: Vec2::new(f32::from(bounds.size.width), f32::from(bounds.size.height)),
+        })
+    }
+}
+
+fn position(at: catchlight_ui::gpui::Point<Pixels>) -> Vec2 {
+    Vec2::new(f32::from(at.x), f32::from(at.y))
+}
+
+const fn status_value(status: ThreadStatus) -> SharedString {
+    SharedString::new_static(match status {
+        ThreadStatus::Open => "open",
+        ThreadStatus::Resolved => "resolved",
+    })
+}
+
+fn draft_key(at: DraftAt) -> String {
+    match at {
+        DraftAt::Composer => "composer".to_owned(),
+        DraftAt::Reply(thread) => format!("reply {}", thread.0),
+    }
+}
+
+fn color(color: catchlight_editor_workbench::Color) -> catchlight_ui::gpui::Rgba {
+    let channel = |c: u8| f32::from(c) / 255.0;
+    catchlight_ui::gpui::Rgba {
+        r: channel(color.r),
+        g: channel(color.g),
+        b: channel(color.b),
+        a: channel(color.a),
+    }
+}
+
+/// The marks over the image, in its pixels, drawn scaled to where it shows.
+struct Marks {
+    size: [f32; 2],
+    strokes: Vec<Polyline>,
+    /// Each crop's corners and edge width.
+    crops: Vec<(Vec2, Vec2, f32)>,
+    stroke_width: f32,
+}
+
+impl Marks {
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        use catchlight_editor_workbench::panels::review::markup::{CROP_EDGE, CROP_SHADE, INK};
+        let scale = f32::from(bounds.size.width) / self.size[0];
+        let at = |p: Vec2| {
+            point(
+                bounds.origin.x + px(p.x * scale),
+                bounds.origin.y + px(p.y * scale),
+            )
+        };
+        let [width, height] = self.size;
+        for &(min, max, edge) in &self.crops {
+            let shade = color(CROP_SHADE);
+            for (from, to) in [
+                (Vec2::ZERO, Vec2::new(width, min.y)),
+                (Vec2::new(0.0, max.y), Vec2::new(width, height)),
+                (Vec2::new(0.0, min.y), Vec2::new(min.x, max.y)),
+                (Vec2::new(max.x, min.y), Vec2::new(width, max.y)),
+            ] {
+                if to.x > from.x && to.y > from.y {
+                    window.paint_quad(catchlight_ui::gpui::fill(
+                        Bounds::from_corners(at(from), at(to)),
+                        shade,
+                    ));
+                }
+            }
+            let corners = [min, Vec2::new(max.x, min.y), max, Vec2::new(min.x, max.y)];
+            stroke(window, &corners, true, edge * scale, color(CROP_EDGE), &at);
+        }
+        for line in &self.strokes {
+            stroke(window, &line.points, line.closed, self.stroke_width * scale, color(INK), &at);
+        }
+    }
+}
+
+fn stroke(
+    window: &mut Window,
+    points: &[Vec2],
+    closed: bool,
+    width: f32,
+    ink: catchlight_ui::gpui::Rgba,
+    at: &dyn Fn(Vec2) -> catchlight_ui::gpui::Point<Pixels>,
+) {
+    let Some((first, rest)) = points.split_first() else {
+        return;
+    };
+    let mut path = PathBuilder::stroke(px(width.max(1.0)));
+    path.move_to(at(*first));
+    for p in rest {
+        path.line_to(at(*p));
+    }
+    if closed {
+        path.close();
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, ink);
+    }
+}
+
+impl Render for View {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let session = self.session;
+        let (panel, markup) = {
+            let workbench = self.bench.read(cx).workbench();
+            (
+                workbench.review_panel(session),
+                workbench
+                    .replica(session)
+                    .and_then(catchlight_editor_workbench::Replica::markup),
+            )
+        };
+        let Some(panel) = panel else {
+            return div().into_any_element();
+        };
+        let mut seen = HashSet::new();
+        let mut load = Vec::new();
+        let mut body = column()
+            .gap(px(10.0))
+            .p(px(10.0))
+            .child(self.header(&panel, cx))
+            .child(self.tabs(&panel, cx));
+        if let Some(new) = &panel.new_comment {
+            let target: ReviewTarget = new.target.clone();
+            body = body.child(
+                Button::new("review-new", format!("{} {}", new.label, new.name))
+                    .icon(Icon::Comment)
+                    .full_width(true)
+                    .tooltip(format!("{} {} ({})", new.label, new.name, new.key))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let target = target.clone();
+                        this.act(cx, |workbench| drop(workbench.compose(session, Some(target))));
+                    })),
+            );
+        }
+        if panel.composer.is_none() {
+            self.composer = None;
+        }
+        self.replies
+            .retain(|thread, _| panel.threads.iter().any(|t| t.thread == *thread && t.reply.is_some()));
+        if let Some(composer) = &panel.composer {
+            body = body.child(self.composer(composer, &mut seen, window, cx));
+        }
+        if let Some(empty) = panel.empty {
+            body = body.child(div().py(px(12.0)).child(Label::hint(empty)));
+        }
+        for card in &panel.threads {
+            body = body.child(self.thread(card, &mut seen, &mut load, window, cx));
+        }
+        if let Some((image, view)) = &markup {
+            body = body.child(self.markup(image, view, &mut seen, window, cx));
+        }
+        let gone: Vec<PictureKey> = self
+            .pictures
+            .keys()
+            .filter(|key| !seen.contains(key))
+            .copied()
+            .collect();
+        for key in gone {
+            if let Some(Some(data)) = self.pictures.remove(&key) {
+                data.release(cx);
+            }
+        }
+        if !load.is_empty() {
+            cx.defer_in(window, move |this, _, cx| {
+                this.act(cx, |workbench| {
+                    for image in load {
+                        workbench.load_review_image(session, image);
+                    }
+                });
+            });
+        }
+        body.into_any_element()
+    }
+}
