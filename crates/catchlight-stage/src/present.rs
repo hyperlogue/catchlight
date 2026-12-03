@@ -14,7 +14,8 @@ use crate::obs::Gpu;
 /// looks whether the viewport changed size.
 const IDLE: Duration = Duration::from_millis(100);
 /// How long stopping waits for the presenting thread, which a driver can
-/// hold in a present.
+/// hold in a present: fifo waits for the display, and a hidden window may
+/// not take frames at all.
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Frames arrive premultiplied and linear, as a performance draws them. The
@@ -104,6 +105,11 @@ impl Presenter {
         let format = surface
             .format()
             .ok_or_else(|| "the viewport offers no format".to_owned())?;
+        if let Some(mode) = surface.present_mode() {
+            eprintln!(
+                "catchlight-stage: previewing in a viewport, presenting {format:?} with {mode:?}"
+            );
+        }
         let drawing = Drawing::new(&gpu.device, &gpu.queue, format);
         let shared = Arc::new(Shared {
             pending: Mutex::new(Pending {

@@ -9,9 +9,20 @@
 //! [`Viewport::new`] composes the surface on the UI thread. Its
 //! [`ViewportTarget`] goes to the rendering thread, which makes a
 //! [`ViewportSurface`] on its own `wgpu::Instance` and presents to it.
+//!
+//! Limits of gpui-fast 0.1.19 that the types do not enforce:
+//!
+//! - Make one viewport per window and keep it. Removing one and adding
+//!   another crashes gpui on X11 with a compositing manager on some drivers.
+//! - Do not put the element inside a scroll container or a deferred
+//!   element: gpui then paints its children on the wrong surface, or
+//!   restacks the viewport above them.
+//! - On X11, rounded or translucent content over the viewport shows the
+//!   window's own content at its corners and shadows, not the viewport.
 
 mod platform;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -75,41 +86,45 @@ impl Viewport {
         let native = composition
             .create_native_surface()
             .map_err(|error| ViewportError::Unsupported(format!("{error:#}")))?;
-        // Built before the steps that can still fail, so its drop takes the
-        // surfaces made so far back out of the window.
-        let mut attached = Attached {
-            above: None,
-            target: ViewportTarget {
-                shared: Arc::default(),
-                raw: RawTarget::placeholder(),
-            },
+        // Its drop takes the surfaces made so far back out of the window if
+        // a later step fails.
+        let mut placed = Placed {
             native,
+            above: None,
+            shared: Arc::default(),
             window: window.window_handle(),
             cx: cx.to_async(),
         };
         let above = composition
             .create_gpui_surface(None)
             .map_err(platform_error)?;
-        attached.above = Some(above.clone());
+        placed.above = Some(above.clone());
         composition
-            .place_above(above.id(), attached.native.id())
+            .place_above(above.id(), placed.native.id())
             .map_err(platform_error)?;
         // On X11 the surface is a child window that takes pointer events
         // from its parent; a consumer makes gpui forward them to the window.
         composition
-            .on_input(attached.native.id(), |_| DispatchEventResult {
+            .on_input(placed.native.id(), |_| DispatchEventResult {
                 propagate: true,
                 default_prevented: false,
             })
             .map_err(platform_error)?;
-        let handle = attached
+        let handle = placed
             .native
             .platform_surface()
             .and_then(gpui_kit::PlatformSurfaceAttachment::platform_handle)
             .map_err(platform_error)?;
-        attached.target.raw = platform::target(handle, display)?;
+        let target = ViewportTarget {
+            shared: Arc::clone(&placed.shared),
+            raw: platform::target(handle, display)?,
+        };
         Ok(Self {
-            attached: Rc::new(attached),
+            attached: Rc::new(Attached {
+                placed,
+                target,
+                misplaced: RefCell::new(None),
+            }),
         })
     }
 
@@ -137,23 +152,33 @@ fn platform_error(error: impl std::fmt::Display) -> ViewportError {
 }
 
 struct Attached {
+    placed: Placed,
+    target: ViewportTarget,
+    /// The last error placing the surface, printed once.
+    misplaced: RefCell<Option<String>>,
+}
+
+/// The surfaces a viewport put in its window. Dropping them closes the
+/// viewport, hides its surface at once, and removes both surfaces once its
+/// renderer has let go.
+struct Placed {
     native: WindowCompositionSurface,
     /// The gpui surface the element's content draws on, just above `native`.
     above: Option<WindowCompositionSurface>,
-    target: ViewportTarget,
+    shared: Arc<Shared>,
     window: AnyWindowHandle,
     cx: AsyncApp,
 }
 
-impl Drop for Attached {
+impl Drop for Placed {
     fn drop(&mut self) {
-        self.target.shared.update(|state| state.closed = true);
+        self.shared.update(|state| state.closed = true);
         if let Ok(surface) = self.native.platform_surface() {
             surface.set_visible(false).ok();
         }
         let native = self.native.clone();
         let above = self.above.take();
-        let shared = Arc::clone(&self.target.shared);
+        let shared = Arc::clone(&self.shared);
         let window = self.window;
         let timer = self.cx.background_executor().clone();
         self.cx
@@ -200,7 +225,7 @@ impl std::fmt::Debug for ViewportElement {
 /// covers the viewport and whatever hitboxes it adds take the pointer before
 /// the viewport does.
 fn above<R>(attached: &Attached, window: &mut Window, mut draw: impl FnMut(&mut Window) -> R) -> R {
-    match &attached.above {
+    match &attached.placed.above {
         // `with_composition_surface` fails only before it calls `draw`.
         Some(above) => match window.with_composition_surface(above.id(), &mut draw) {
             Ok(drawn) => drawn,
@@ -244,10 +269,18 @@ impl Element for ViewportElement {
         let placed = bounds.to_device_pixels(window.scale_factor());
         // gpui expects a hosted surface to be placed from its host's
         // prepaint, every frame.
-        if let Ok(surface) = self.attached.native.platform_surface()
-            && let Err(error) = surface.set_bounds(placed)
-        {
-            eprintln!("catchlight-ui: placing a viewport: {error:#}");
+        if let Ok(surface) = self.attached.placed.native.platform_surface() {
+            let failed = surface
+                .set_bounds(placed)
+                .err()
+                .map(|error| format!("{error:#}"));
+            let mut misplaced = self.attached.misplaced.borrow_mut();
+            if let Some(error) = &failed
+                && misplaced.as_ref() != Some(error)
+            {
+                eprintln!("catchlight-ui: placing a viewport: {error}");
+            }
+            *misplaced = failed;
         }
         let size = (
             u32::try_from(placed.size.width.0).unwrap_or(0),
@@ -370,15 +403,6 @@ unsafe impl Send for RawTarget {}
 unsafe impl Sync for RawTarget {}
 
 impl RawTarget {
-    /// Stands in until `Viewport::new` knows the real handles; never
-    /// handed out.
-    fn placeholder() -> Self {
-        Self {
-            display: RawDisplayHandle::Web(raw_window_handle::WebDisplayHandle::new()),
-            window: RawWindowHandle::Web(raw_window_handle::WebWindowHandle::new(0)),
-        }
-    }
-
     fn create_surface(
         &self,
         instance: &wgpu::Instance,
@@ -388,7 +412,7 @@ impl RawTarget {
             raw_window_handle: self.window,
         };
         // SAFETY: the handles name a live window surface: the viewport's
-        // `Attached` only destroys it once every `Lease` on it, held by
+        // `Placed` only destroys it once every `Lease` on it, held by
         // each surface made here and dropped after it, is gone.
         #[expect(unsafe_code, reason = "see the SAFETY comment")]
         let surface = unsafe { instance.create_surface_unsafe(target) }?;
@@ -467,9 +491,10 @@ impl ViewportSurface {
     }
 
     /// Chooses how the surface is presented on `device`, an `adapter`
-    /// device: an 8-bit non-sRGB format where offered, opaque, and a
-    /// present mode that does not wait for the display (mailbox, else
-    /// immediate) where offered.
+    /// device: an 8-bit non-sRGB format where offered, opaque, and mailbox
+    /// where offered, else fifo. Fifo waits for the display in `present`,
+    /// and can wait indefinitely while the window is hidden, so present
+    /// from a thread that nothing else waits on.
     pub fn prepare(
         &mut self,
         adapter: &wgpu::Adapter,
@@ -488,10 +513,14 @@ impl ViewportSurface {
             })
             .or_else(|| capabilities.formats.first().copied())
             .ok_or(ViewportError::Incompatible)?;
-        let present_mode = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate]
-            .into_iter()
-            .find(|mode| capabilities.present_modes.contains(mode))
-            .unwrap_or(wgpu::PresentMode::Fifo);
+        let present_mode = [
+            wgpu::PresentMode::Mailbox,
+            wgpu::PresentMode::Fifo,
+            wgpu::PresentMode::Immediate,
+        ]
+        .into_iter()
+        .find(|mode| capabilities.present_modes.contains(mode))
+        .unwrap_or(wgpu::PresentMode::Fifo);
         let alpha_mode = if capabilities
             .alpha_modes
             .contains(&wgpu::CompositeAlphaMode::Opaque)
