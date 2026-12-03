@@ -285,7 +285,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::renders::note("record_inspector");
+        let _timed = crate::frames::timed("record_inspector");
         match self.data(cx) {
             Some((InspectorView::Ready(inspector), recording)) => {
                 self.ready(&inspector, recording, cx)

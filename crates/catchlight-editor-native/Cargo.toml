@@ -10,6 +10,11 @@ categories.workspace = true
 publish = false
 description = "The native Editor's window: the workbench, its viewport and render thread, and the panels around them"
 
+[features]
+# Times gpui's drawing and presenting of the window in the debug log; gpui
+# and the crates under it then open a tracing span in each profiled call.
+frame-spans = ["dep:profiling", "profiling/profile-with-tracing"]
+
 [dependencies]
 catchlight-core.workspace = true
 catchlight-editor-frame = { path = "../catchlight-editor-frame" }
@@ -19,6 +24,7 @@ catchlight-ui = { path = "../catchlight-ui" }
 catchlight-wgpu.workspace = true
 async-channel = "2"
 pollster.workspace = true
+profiling = { version = "1", optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 wgpu.workspace = true

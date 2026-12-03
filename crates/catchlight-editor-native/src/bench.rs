@@ -81,7 +81,10 @@ impl Bench {
     }
 
     pub fn pump(&mut self, cx: &mut Context<Self>) {
-        self.workbench.pump();
+        {
+            let _timed = crate::frames::timed("pump");
+            self.workbench.pump();
+        }
         let changes = self.workbench.changes();
         if changes != self.seen {
             self.seen = changes;

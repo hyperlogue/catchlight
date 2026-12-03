@@ -464,7 +464,7 @@ fn mask_value(mode: catchlight_editor_protocol::MaskMode) -> SharedString {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::renders::note("properties");
+        let _timed = crate::frames::timed("properties");
         let Some(view) = self.view(cx) else {
             return column();
         };

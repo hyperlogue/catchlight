@@ -50,6 +50,7 @@ impl<T: PartialEq> State<T> {
             self.stale = true;
             return false;
         }
+        let _timed = crate::frames::timed("view data");
         self.stale = false;
         let data = (self.read)(workbench);
         if data.as_ref() == self.data.as_deref() {

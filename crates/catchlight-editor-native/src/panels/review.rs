@@ -858,7 +858,7 @@ fn stroke(
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::renders::note("review");
+        let _timed = crate::frames::timed("review");
         let session = self.session;
         let Some(shown) = self.watch.get(&self.bench, cx) else {
             return div().into_any_element();

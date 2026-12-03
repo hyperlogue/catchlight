@@ -461,7 +461,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::renders::note("params");
+        let _timed = crate::frames::timed("params");
         let t = &TOKENS;
         let Some(view) = self.watch.get(&self.bench, cx) else {
             return column();

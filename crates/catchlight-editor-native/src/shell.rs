@@ -304,7 +304,10 @@ impl Shell {
         if let Some(render) = &self.render {
             render.poke();
         }
-        let seen = Seen::of(self.bench.read(cx).workbench(), &self.palette_query);
+        let seen = {
+            let _timed = crate::frames::timed("shell data");
+            Seen::of(self.bench.read(cx).workbench(), &self.palette_query)
+        };
         if self.seen.as_deref() != Some(&seen) {
             self.seen = Some(Rc::new(seen));
             cx.notify();

@@ -6,8 +6,8 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use catchlight_editor_workbench::chrome::ArtworkImport;
 use catchlight_editor_protocol::{ReviewTarget, SessionId};
+use catchlight_editor_workbench::chrome::ArtworkImport;
 use catchlight_editor_workbench::panels::params::KeyMarker;
 use catchlight_editor_workbench::panels::review::{CommentButton, ReviewBadge};
 use catchlight_editor_workbench::{Replica, Workbench};

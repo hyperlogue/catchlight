@@ -16,6 +16,7 @@ mod chrome;
 mod controls;
 mod export;
 mod files;
+mod frames;
 mod import;
 mod input;
 mod menus;
@@ -23,7 +24,6 @@ mod palette;
 mod panels;
 mod prompts;
 mod render;
-mod renders;
 mod schedule;
 mod shell;
 mod timings;
@@ -38,14 +38,22 @@ use crate::bench::Bench;
 use crate::shell::Shell;
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::builder()
-                .with_default_directive(tracing::Level::WARN.into())
-                .from_env_lossy(),
-        )
-        .init();
+    {
+        use tracing_subscriber::Layer as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+        use tracing_subscriber::util::SubscriberInitExt as _;
+        let filter = tracing_subscriber::EnvFilter::builder()
+            .with_default_directive(tracing::Level::WARN.into())
+            .from_env_lossy();
+        tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(std::io::stderr)
+                    .with_filter(filter),
+            )
+            .with(frames::GpuiSpans::layer())
+            .init();
+    }
     let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     catchlight_ui::run(move |cx| {
         menus::bind_keys(cx);

@@ -163,7 +163,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::renders::note("artwork");
+        let _timed = crate::frames::timed("artwork");
         let t = &TOKENS;
         // A view that did not show reads its thumbnails here, once; after,
         // its observer does.

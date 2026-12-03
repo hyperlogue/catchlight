@@ -443,7 +443,7 @@ impl Dialog {
 
 impl Render for Dialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::renders::note("import");
+        let _timed = crate::frames::timed("import");
         let Some(view) = self.watch.get(&self.bench, cx) else {
             self.pictures.clear();
             return div().into_any_element();
