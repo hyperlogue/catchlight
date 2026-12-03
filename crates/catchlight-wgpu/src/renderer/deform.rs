@@ -180,11 +180,12 @@ impl WgpuRenderer {
 
     /// Meshes that went inactive are zeroed, otherwise the vertex shader keeps
     /// reading a stale config's offsets. Refuses a set another renderer
-    /// issued.
+    /// issued. Each item is a mesh, its deform's generation, the offsets and
+    /// the greatest absolute component among them.
     pub(crate) fn upload_deforms<'a>(
         &mut self,
         set: DeformSet,
-        active: impl Iterator<Item = (u32, u64, &'a [glam::Vec2])>,
+        active: impl Iterator<Item = (u32, u64, &'a [glam::Vec2], f32)>,
     ) -> RendererResult<()> {
         // Coalesce dirty ranges only across gaps this small: below it,
         // one write over the untouched bytes beats a second write_buffer's
@@ -215,7 +216,7 @@ impl WgpuRenderer {
                 ranges.push((base, end));
             }
         }
-        for (mesh_id, generation, combined) in active {
+        for (mesh_id, generation, combined, reach) in active {
             let Some(buf) = self.mesh_buffers.get(mesh_id as usize) else {
                 continue;
             };
@@ -241,10 +242,7 @@ impl WgpuRenderer {
             }
             state.uploaded.insert(mesh_id as usize, Some(generation));
             state.still_active.insert(mesh_id as usize, ());
-            let max_abs = combined
-                .iter()
-                .fold(0.0f32, |m, v| m.max(v.x.abs()).max(v.y.abs()));
-            state.max.insert(mesh_id as usize, max_abs);
+            state.max.insert(mesh_id as usize, reach);
         }
 
         self.deform_inactive_scratch.clear();

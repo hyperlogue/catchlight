@@ -49,6 +49,8 @@ pub struct DeformStack {
     vert_count: usize,
     sources: Sources,
     combined: Vec<Vec2>,
+    // The least and greatest of `combined`, per axis; zero while it is empty.
+    span: (Vec2, Vec2),
     dirty: bool,
     // Active set at the last combine (bit i = sources[i]). Lets combine() notice
     // (de)activations without reset() marking dirty, keeping the generation when
@@ -75,6 +77,7 @@ impl DeformStack {
             vert_count,
             sources: SmallVec::new(),
             combined: vec![Vec2::ZERO; vert_count],
+            span: (Vec2::ZERO, Vec2::ZERO),
             dirty: false,
             last_combined_mask: Some(0),
             generation: 0,
@@ -304,6 +307,7 @@ impl DeformStack {
                 }
             }
         }
+        self.span = span_of(&self.combined);
         self.dirty = false;
         self.last_combined_mask = mask;
         self.generation = next_deform_generation();
@@ -339,6 +343,13 @@ impl DeformStack {
         &self.combined
     }
 
+    /// The least and the greatest offset in [`Self::combined`], per axis: a
+    /// box no vertex is moved out of. Zero for a stack of no vertices.
+    #[must_use]
+    pub const fn span(&self) -> (Vec2, Vec2) {
+        self.span
+    }
+
     #[must_use]
     pub const fn generation(&self) -> u64 {
         self.generation
@@ -370,6 +381,30 @@ impl DeformStack {
     pub fn is_active(&self) -> bool {
         self.sources.iter().any(|s| s.active)
     }
+}
+
+fn span_of(offsets: &[Vec2]) -> (Vec2, Vec2) {
+    let Some(first) = offsets.first() else {
+        return (Vec2::ZERO, Vec2::ZERO);
+    };
+    let (mut min, mut max) = (*first, *first);
+    for at in offsets {
+        // Not `Vec2::min`: a comparison is cheaper than a minimum that orders
+        // NaN, and this runs over every vertex of every recombined stack.
+        if at.x < min.x {
+            min.x = at.x;
+        }
+        if at.y < min.y {
+            min.y = at.y;
+        }
+        if at.x > max.x {
+            max.x = at.x;
+        }
+        if at.y > max.y {
+            max.y = at.y;
+        }
+    }
+    (min, max)
 }
 
 #[cfg(test)]
@@ -417,6 +452,26 @@ mod tests {
         assert_eq!(s.combined()[0], Vec2::new(1.1, 1.0));
         assert_eq!(s.combined()[1], Vec2::new(2.2, 2.0));
         assert_eq!(s.combined()[2], Vec2::new(3.3, 3.0));
+    }
+
+    #[test]
+    fn the_span_boxes_the_combined_offsets() {
+        let mut s = DeformStack::new(3);
+        assert_eq!(s.span(), (Vec2::ZERO, Vec2::ZERO));
+        s.set(
+            DeformSource::Test,
+            vec![
+                Vec2::new(1.0, -4.0),
+                Vec2::new(-2.0, 3.0),
+                Vec2::new(0.5, 0.0),
+            ],
+        )
+        .unwrap();
+        s.combine();
+        assert_eq!(s.span(), (Vec2::new(-2.0, -4.0), Vec2::new(1.0, 3.0)));
+        s.reset();
+        s.combine();
+        assert_eq!(s.span(), (Vec2::ZERO, Vec2::ZERO));
     }
 
     #[test]

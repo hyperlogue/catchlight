@@ -255,7 +255,9 @@ impl RenderCache {
                 return None;
             }
             let slot = mesh_of_node.get(idx.0 as usize).copied().flatten()?;
-            Some((slot.0, stack.generation(), stack.combined()))
+            let (min, max) = stack.span();
+            let reach = min.abs().max(max.abs()).max_element();
+            Some((slot.0, stack.generation(), stack.combined(), reach))
         });
         renderer.upload_deforms(set, active)
     }
