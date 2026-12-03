@@ -36,17 +36,24 @@ pub struct PanelState {
 /// A question a panel asks the person through a prompt, holding what each
 /// answer goes on to do.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Question {}
+pub enum Question {
+    Nonstandard(controls::Nonstandard),
+}
 
 impl Question {
-    pub(crate) const fn takes(&self, _answer: &Answer) -> bool {
-        match *self {}
+    pub(crate) const fn takes(&self, answer: &Answer) -> bool {
+        match self {
+            Self::Nonstandard(_) => matches!(answer, Answer::Keep | Answer::Cancel),
+        }
     }
 }
 
 impl Workbench {
     /// Carries on with a panel's question once the person answered it.
-    pub(crate) fn carry_on(&mut self, _session: SessionId, question: Question, _answer: Answer) {
-        match question {}
+    pub(crate) fn carry_on(&mut self, session: SessionId, question: Question, answer: Answer) {
+        let Question::Nonstandard(question) = question;
+        if answer == Answer::Keep {
+            self.keep_nonstandard(session, question);
+        }
     }
 }
