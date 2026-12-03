@@ -531,9 +531,10 @@ pub fn check_source_attachments(
 }
 
 /// A session installs addons and checks its model, which merge and check the
-/// official extensions through the process-wide registry; registering them
-/// once serves every session.
-fn register_official_extensions() -> Result<(), EditorError> {
+/// official extensions through the process-wide registry, and reading a file
+/// decodes them only once registered; registering them once serves every
+/// session.
+pub fn register_official_extensions() -> Result<(), EditorError> {
     static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
     REGISTERED
         .get_or_init(|| {

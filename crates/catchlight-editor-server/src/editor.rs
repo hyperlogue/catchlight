@@ -251,6 +251,10 @@ impl Editor {
     }
 
     pub fn with_storage(storage: Arc<dyn Storage>) -> Self {
+        // Before any file is read: a file read with them unregistered keeps
+        // their data raw, so a removed param would leave a marker in place
+        // of their own policy. A failure is reported when a session opens.
+        crate::lifecycle::register_official_extensions().ok();
         Self {
             sessions: Mutex::new(HashMap::new()),
             poisoned: Mutex::new(HashSet::new()),

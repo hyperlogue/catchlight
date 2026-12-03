@@ -182,6 +182,17 @@ fn a_lane_over_a_deleted_param_is_warned_about_and_left_out() {
         })
         .unwrap();
     let panel = read(&bench, session);
+    // The extension drops the lane over the deleted param, so no warning
+    // names that param.
+    assert_eq!(
+        panel.warnings.messages,
+        [
+            "Clip \"talk\" has a lane on control \"mouth_open\", which the model maps onto no \
+             param, so the lane does nothing",
+            "Clip \"talk\" has a lane on viseme \"aa\", which the model lacks, so the lane does \
+             nothing",
+        ]
+    );
     assert_eq!(panel.warnings.summary, "2 warnings");
     assert!(panel.warnings.open, "two or fewer start open");
     assert_eq!(panel.clips[0].lanes, "1 control, 1 viseme");
