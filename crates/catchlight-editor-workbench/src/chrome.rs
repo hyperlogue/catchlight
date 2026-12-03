@@ -526,19 +526,6 @@ fn file_name(file: Option<&str>, title: &str) -> String {
         )
 }
 
-impl Replica {
-    /// Whether the dot grid is on: the backdrop, or in mesh mode the
-    /// backdrop it returns to.
-    #[must_use]
-    pub fn grid_shown(&self) -> bool {
-        let background = self.mesh().map_or_else(
-            || self.scene().lock().background(),
-            |mesh| mesh.stash.background,
-        );
-        background == crate::Background::Dots
-    }
-}
-
 impl Workbench {
     /// A job runs that undo and redo wait for, as the web's `actions.busy`
     /// and `editing.busy` hold them ([`JobKind::holds_history`](crate::JobKind::holds_history)).

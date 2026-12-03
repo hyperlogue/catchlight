@@ -147,13 +147,13 @@ impl Replica {
         }
     }
 
-    pub(super) fn mesh_cursor(&self, mesh: &MeshMode) -> Cursor {
+    pub(super) fn mesh_cursor(&self, mesh: &MeshMode, tool: Tool) -> Cursor {
         match &self.tools.gesture {
             Gesture::Pan(_) => return Cursor::Grabbing,
             Gesture::Mesh(_) => return Cursor::Move,
             Gesture::Idle | Gesture::Arrange(_) | Gesture::Record(_) => {}
         }
-        if self.tools.tool == Tool::Hand || self.tools.space {
+        if tool == Tool::Hand || self.tools.space {
             return Cursor::Grab;
         }
         match (mesh.tool(), mesh.hovered().is_some()) {

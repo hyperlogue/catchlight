@@ -68,9 +68,7 @@ impl Seen {
             Some(Shown {
                 session: replica.session(),
                 workspace: workbench.workspace(replica.session())?,
-                cursor: workbench
-                    .shown(replica.session())
-                    .map_or(Cursor::Default, Replica::cursor),
+                cursor: workbench.cursor(replica.session()),
             })
         });
         let banner = workbench

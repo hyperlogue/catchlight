@@ -524,7 +524,7 @@ fn the_move_tool_selects_and_drags_vertices_as_one_step_of_the_draft() {
     canvas.press(PointerEvent::primary(V2));
     assert_eq!(canvas.mesh().selection(), &[2]);
     assert_eq!(canvas.replica().gesture(), GestureKind::Pressing);
-    assert_eq!(canvas.replica().cursor(), Cursor::Move);
+    assert_eq!(canvas.bench.workbench.cursor(canvas.session), Cursor::Move);
     canvas.drag(V2 + Vec2::new(5.0, 0.0));
     canvas.drag(V2 + Vec2::new(10.0, -4.0));
     assert_eq!(canvas.replica().gesture(), GestureKind::Moving);
@@ -585,7 +585,10 @@ fn add_connect_delete_select_all_and_nudge() {
 
     // Add: a click on empty canvas adds a selected vertex there.
     canvas.replica_mut().set_mesh_tool(MeshTool::Add);
-    assert_eq!(canvas.replica().cursor(), Cursor::Crosshair);
+    assert_eq!(
+        canvas.bench.workbench.cursor(canvas.session),
+        Cursor::Crosshair
+    );
     canvas.click(Vec2::new(410.0, 305.0));
     let mesh = canvas.mesh();
     assert_eq!(mesh.vertex_count(), 5);

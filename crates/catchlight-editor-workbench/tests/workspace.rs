@@ -23,7 +23,7 @@ use catchlight_editor_workbench::workspace::{
     DockPanel, DockTab, LeftTab, NO_MODEL_ARTWORK, NO_MODEL_DOCK, NO_MODEL_SIDE,
     NO_MODEL_STRUCTURE, NoModelLeft, SidePanel, SideTab, Workspace,
 };
-use catchlight_editor_workbench::{Mode, Tool, Workbench};
+use catchlight_editor_workbench::{Background, Mode, Tool, Workbench};
 
 use common::{Bench, add_param, body, gated, root};
 
@@ -541,8 +541,8 @@ fn the_tool_and_grid_are_the_windows_across_models() {
     wb.set_tool(Tool::Hand);
     wb.toggle_grid();
     let shown = |wb: &Workbench, session| {
-        let replica = wb.replica(session).unwrap();
-        (replica.tool(), replica.grid_shown())
+        let scene = wb.replica(session).unwrap().scene().lock();
+        (scene.tool(), scene.background() == Background::Dots)
     };
     assert_eq!(shown(wb, second), (Tool::Hand, true));
 

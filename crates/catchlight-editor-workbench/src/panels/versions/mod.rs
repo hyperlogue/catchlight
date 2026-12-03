@@ -290,7 +290,7 @@ impl Workbench {
             self.close_viewer(opened);
             return;
         };
-        let replica = match Replica::attach(
+        let mut replica = match Replica::attach(
             self.host(),
             opened,
             self.clock.clone(),
@@ -302,6 +302,7 @@ impl Workbench {
                 return;
             }
         };
+        self.show_view_on(&mut replica);
         let Ok(state) = self.versions_state(session) else {
             return;
         };
@@ -315,7 +316,6 @@ impl Workbench {
         {
             self.close_viewer(was.session);
         }
-        self.apply_view();
     }
 
     fn close_viewer(&mut self, viewer: SessionId) {

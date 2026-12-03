@@ -476,7 +476,7 @@ fn the_wheel_zooms_about_the_cursor_and_pans_move_by_world_distance() {
     let from = Vec2::new(100.0, 100.0);
     rig.press(PointerEvent::primary(from).with_button(Button::Middle));
     assert_eq!(rig.replica().gesture(), GestureKind::Panning);
-    assert_eq!(rig.replica().cursor(), Cursor::Grabbing);
+    assert_eq!(rig.bench.workbench.cursor(rig.session), Cursor::Grabbing);
     rig.drag(from + Vec2::new(60.0, -20.0));
     assert_eq!(rig.replica().camera().center, [-60.0, -20.0]);
     rig.up(from);
@@ -497,7 +497,7 @@ fn the_wheel_zooms_about_the_cursor_and_pans_move_by_world_distance() {
     // Space turns the primary button into a pan, over a node too.
     rig.pin();
     assert!(rig.key(Key::Space, Modifiers::NONE));
-    assert_eq!(rig.replica().cursor(), Cursor::Grab);
+    assert_eq!(rig.bench.workbench.cursor(rig.session), Cursor::Grab);
     rig.down(ARM_SCREEN);
     rig.drag(ARM_SCREEN + Vec2::new(0.0, 30.0));
     assert_eq!(rig.replica().camera().center, [0.0, 30.0]);
@@ -506,22 +506,22 @@ fn the_wheel_zooms_about_the_cursor_and_pans_move_by_world_distance() {
         .key_up(session, KeyEvent::plain(Key::Space))
         .unwrap();
     assert_eq!(rig.replica().selection(), None);
-    assert_eq!(rig.replica().cursor(), Cursor::Default);
+    assert_eq!(rig.bench.workbench.cursor(rig.session), Cursor::Default);
 
     // So does the Hand tool, which hides the gizmo.
     rig.pin();
     rig.select(&rig.arm.clone());
     assert!(rig.layout().is_some());
     assert!(rig.key(Key::Char('h'), Modifiers::NONE));
-    assert_eq!(rig.replica().tool(), Tool::Hand);
+    assert_eq!(rig.bench.workbench.tool(), Tool::Hand);
     assert!(rig.layout().is_none());
-    assert_eq!(rig.replica().cursor(), Cursor::Grab);
+    assert_eq!(rig.bench.workbench.cursor(rig.session), Cursor::Grab);
     rig.down(ARM_SCREEN);
     rig.drag(ARM_SCREEN + Vec2::new(-10.0, 0.0));
     rig.up(ARM_SCREEN);
     assert_eq!(rig.replica().camera().center, [10.0, 0.0]);
     assert!(rig.key(Key::Char('V'), Modifiers::NONE));
-    assert_eq!(rig.replica().tool(), Tool::Select);
+    assert_eq!(rig.bench.workbench.tool(), Tool::Select);
 }
 
 #[test]
@@ -630,12 +630,12 @@ fn a_drag_previews_as_scratch_and_commits_one_authored_edit_under_a_turned_scale
     rig.down(ARM_SCREEN);
     assert_eq!(rig.replica().selection(), Some(&arm));
     assert_eq!(rig.replica().gesture(), GestureKind::Pressing);
-    assert_eq!(rig.replica().cursor(), Cursor::Default);
+    assert_eq!(rig.bench.workbench.cursor(rig.session), Cursor::Default);
     // 30 px right is 30 world units right; the parent turns that a quarter
     // clockwise, to -y, and halves it.
     rig.drag(ARM_SCREEN + Vec2::new(10.0, 0.0));
     assert_eq!(rig.replica().gesture(), GestureKind::Moving);
-    assert_eq!(rig.replica().cursor(), Cursor::Grabbing);
+    assert_eq!(rig.bench.workbench.cursor(rig.session), Cursor::Grabbing);
     assert!(close3(
         rig.scratch_translation(&arm).unwrap(),
         Vec3::new(10.0, -5.0, 0.0)
@@ -767,7 +767,11 @@ fn losing_focus_cancels_a_drag_and_releases_space() {
     let before = rig.history();
     rig.key(Key::Space, Modifiers::NONE);
     rig.wb().viewport_cancel(session).unwrap();
-    assert_eq!(rig.replica().cursor(), Cursor::Default, "Space is up");
+    assert_eq!(
+        rig.bench.workbench.cursor(rig.session),
+        Cursor::Default,
+        "Space is up"
+    );
     moving(&mut rig);
     rig.wb().viewport_cancel(session).unwrap();
     assert_cancelled(&mut rig, before);
@@ -878,7 +882,7 @@ fn the_rotation_handle_turns_the_posed_node_and_commits_to_the_authored_rotation
         let handle = layout.center(Handle::Rotate);
         rig.drag(handle);
         assert_eq!(rig.replica().hovered_handle(), Some(Handle::Rotate));
-        assert_eq!(rig.replica().cursor(), Cursor::Grab);
+        assert_eq!(rig.bench.workbench.cursor(rig.session), Cursor::Grab);
         rig.down(handle);
         assert_eq!(rig.replica().gesture(), GestureKind::Rotating);
         assert_eq!(
@@ -894,7 +898,7 @@ fn the_rotation_handle_turns_the_posed_node_and_commits_to_the_authored_rotation
             Modifiers::NONE
         };
         rig.drag_with(to, modifiers);
-        assert_eq!(rig.replica().cursor(), Cursor::Grabbing);
+        assert_eq!(rig.bench.workbench.cursor(rig.session), Cursor::Grabbing);
         let scratch = rig.scratch(&front).unwrap().rotation.unwrap();
         assert!(
             close(scratch.z, 0.5 + landed),
@@ -921,7 +925,7 @@ fn a_corner_scales_the_posed_node_and_commits_to_the_authored_scale() {
             .unwrap()
             .center(Handle::Corner(Corner::BottomRight));
         rig.drag(corner);
-        assert_eq!(rig.replica().cursor(), Cursor::ResizeNwse);
+        assert_eq!(rig.bench.workbench.cursor(rig.session), Cursor::ResizeNwse);
         rig.down(corner);
         assert_eq!(rig.replica().gesture(), GestureKind::Scaling);
         let from = rig.replica().world_at(corner);

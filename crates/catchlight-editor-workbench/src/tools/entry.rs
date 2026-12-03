@@ -44,12 +44,13 @@ impl Workbench {
     /// gesture while recording.
     pub fn pointer_down(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
         self.no_prompt(Some(session))?;
+        let tool = self.tool;
         let replica = self.viewport(session)?;
         if !matches!(replica.tools.gesture, Gesture::Idle) {
             return Ok(());
         }
         if replica.mesh().is_some() {
-            if replica.pans(&event) {
+            if replica.pans(&event, tool) {
                 replica.start_pan(&event);
             } else if event.button == Button::Primary {
                 replica.mesh_press(&event);
@@ -67,11 +68,11 @@ impl Workbench {
                 return Ok(());
             }
         }
-        if replica.pans(&event) {
+        if replica.pans(&event, tool) {
             replica.start_pan(&event);
             return Ok(());
         }
-        if event.button != Button::Primary || replica.tool() != Tool::Select {
+        if event.button != Button::Primary || tool != Tool::Select {
             return Ok(());
         }
         let world = replica.world_at(event.position);

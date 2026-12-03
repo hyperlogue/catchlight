@@ -119,32 +119,22 @@ impl Replica {
         self.viewport_changed();
     }
 
-    /// The grid shows the dots behind the model, or a plain backdrop. Mesh
-    /// mode keeps its checkerboard and sets the backdrop it returns to.
+    /// The grid shows the dots behind the model, or a plain backdrop.
     pub(crate) fn set_grid(&mut self, on: bool) {
         let background = if on {
             Background::Dots
         } else {
             Background::Plain
         };
-        if let Some(mesh) = self.mesh_mut() {
-            if mesh.stash.background != background {
-                mesh.stash.background = background;
-                self.changed();
-            }
-            return;
-        }
-        if self.scene().lock().background() != background {
-            self.with_scene(|scene| scene.set_background(background));
-        }
+        self.with_scene(|scene| scene.set_background(background));
     }
 
     /// A press that pans: the middle button, or the primary one with Space
     /// held or the Hand tool.
-    pub(super) const fn pans(&self, event: &PointerEvent) -> bool {
+    pub(super) const fn pans(&self, event: &PointerEvent, tool: Tool) -> bool {
         match event.button {
             Button::Middle => true,
-            Button::Primary => self.tools.space || matches!(self.tools.tool, Tool::Hand),
+            Button::Primary => self.tools.space || matches!(tool, Tool::Hand),
             Button::Secondary => false,
         }
     }

@@ -290,6 +290,7 @@ impl Workbench {
         session: SessionId,
         event: PointerEvent,
     ) -> Result<(), Refusal> {
+        let tool = self.tool;
         let replica = self.viewport(session)?;
         if event.button == Button::Primary {
             let world = replica.world_at(event.position);
@@ -318,11 +319,11 @@ impl Workbench {
                 return Ok(());
             }
         }
-        if replica.pans(&event) {
+        if replica.pans(&event, tool) {
             replica.start_pan(&event);
             return Ok(());
         }
-        if event.button != Button::Primary || replica.tool() != Tool::Select {
+        if event.button != Button::Primary || tool != Tool::Select {
             return Ok(());
         }
         let world = replica.world_at(event.position);

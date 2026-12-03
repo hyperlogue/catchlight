@@ -18,7 +18,7 @@ mod navigate;
 mod record;
 pub mod vertices;
 
-use catchlight_editor_protocol::NodeId;
+use catchlight_editor_protocol::{NodeId, SessionId};
 
 use crate::modes::mesh::Sync;
 use crate::modes::record::{RecordChoices, RecordTool};
@@ -53,7 +53,6 @@ pub enum GestureKind {
 /// Viewport tools and gestures on one replica.
 #[derive(Debug, Default)]
 pub struct ToolState {
-    tool: Tool,
     /// Space is held: a primary press pans.
     space: bool,
     gesture: Gesture,
@@ -122,18 +121,15 @@ impl Gesture {
 }
 
 impl Replica {
-    pub const fn tool(&self) -> Tool {
-        self.tools.tool
-    }
-
     /// Switching tools cancels any gesture. The window's choice
-    /// ([`Workbench::set_tool`]) reaches every replica this way.
+    /// ([`Workbench::set_tool`]) reaches the scene, which draws the gizmo
+    /// for it, this way.
     pub(crate) fn set_tool(&mut self, tool: Tool) {
-        if self.tools.tool == tool {
+        if self.scene().lock().tool() == tool {
             return;
         }
         self.cancel_gesture();
-        self.tools.tool = tool;
+        self.with_scene(|scene| scene.set_tool(tool));
         self.clear_handles();
         self.sync_gizmo();
         self.changed();
@@ -172,10 +168,9 @@ impl Replica {
         self.tools.focused
     }
 
-    #[must_use]
-    pub fn cursor(&self) -> Cursor {
+    fn cursor(&self, tool: Tool) -> Cursor {
         if let Some(mesh) = self.mesh() {
-            return self.mesh_cursor(mesh);
+            return self.mesh_cursor(mesh, tool);
         }
         match &self.tools.gesture {
             Gesture::Pan(_) => Cursor::Grabbing,
@@ -188,7 +183,7 @@ impl Replica {
             Gesture::Idle => match self.tools.hovered {
                 Some(gizmo::Handle::Corner(_)) => Cursor::ResizeNwse,
                 Some(gizmo::Handle::Rotate) => Cursor::Grab,
-                None if self.tools.tool == Tool::Hand || self.tools.space => Cursor::Grab,
+                None if tool == Tool::Hand || self.tools.space => Cursor::Grab,
                 None => Cursor::Default,
             },
         }
@@ -202,7 +197,7 @@ impl Replica {
             Mode::Mesh => false,
             Mode::Record => self.recording(),
         };
-        (self.tools.tool == Tool::Select && shown)
+        (shown && self.scene().lock().tool() == Tool::Select)
             .then(|| self.selection())
             .flatten()
     }
@@ -293,8 +288,9 @@ impl Replica {
 }
 
 /// The tool and the grid are the window's, as the web keeps them in its
-/// `Workspace` component: switching model tabs keeps both. Each replica
-/// holds a copy, which its gestures and its backdrop read.
+/// `Workspace` component: switching model tabs keeps both. Each replica's
+/// scene holds a copy for the render thread: the gizmo the tool shows, and
+/// the backdrop.
 impl Workbench {
     #[must_use]
     pub const fn tool(&self) -> Tool {
@@ -308,29 +304,39 @@ impl Workbench {
         self.grid
     }
 
+    /// The pointer over the session's viewport; the default for a session
+    /// with no replica.
+    #[must_use]
+    pub fn cursor(&self, session: SessionId) -> Cursor {
+        self.shown(session)
+            .map_or(Cursor::Default, |replica| replica.cursor(self.tool))
+    }
+
     pub fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
-        self.apply_view();
+        for replica in self.replicas.values_mut() {
+            replica.set_tool(tool);
+            if let Some(viewing) = replica.panels.versions.viewing.as_mut() {
+                viewing.replica.set_tool(tool);
+            }
+        }
+        self.changes.bump();
     }
 
     pub fn toggle_grid(&mut self) {
         self.grid = !self.grid;
-        self.apply_view();
+        for replica in self.replicas.values_mut() {
+            replica.set_grid(self.grid);
+            if let Some(viewing) = replica.panels.versions.viewing.as_mut() {
+                viewing.replica.set_grid(self.grid);
+            }
+        }
         self.changes.bump();
     }
 
-    /// Gives every replica, and every version on show, the window's tool
-    /// and grid. Run after either changes, after a replica is made, and in
-    /// each pump.
-    pub(crate) fn apply_view(&mut self) {
-        let (tool, grid) = (self.tool, self.grid);
-        for replica in self.replicas.values_mut() {
-            replica.set_tool(tool);
-            replica.set_grid(grid);
-            if let Some(viewing) = replica.panels.versions.viewing.as_mut() {
-                viewing.replica.set_tool(tool);
-                viewing.replica.set_grid(grid);
-            }
-        }
+    /// Gives a replica just made the window's tool and grid.
+    pub(crate) fn show_view_on(&self, replica: &mut Replica) {
+        replica.set_tool(self.tool);
+        replica.set_grid(self.grid);
     }
 }

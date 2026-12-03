@@ -20,7 +20,7 @@ use catchlight_editor_view::PartMeshDraft;
 
 use crate::tools::Fitting;
 use crate::tools::vertices::MeshOverlay;
-use crate::{Background, Content, JobId, NoticeLevel, Refusal, Replica, Workbench};
+use crate::{Content, JobId, NoticeLevel, Refusal, Replica, Workbench};
 
 /// An arrow key nudges the selected vertices by local units, Shift ten
 /// (packages/editor-web/src/lib/mesh-editor.tsx:338).
@@ -125,7 +125,6 @@ fn next_stamp() -> u64 {
 pub(crate) struct Stash {
     pub(crate) camera: Camera,
     pub(crate) fitting: Fitting,
-    pub(crate) background: Background,
 }
 
 /// Mesh mode's state on one replica: the draft, its selection and tools.
@@ -379,7 +378,6 @@ impl Replica {
         let stash = Stash {
             camera: self.camera(),
             fitting: std::mem::take(&mut self.tools.fitting),
-            background: self.scene().lock().background(),
         };
         let mut mesh = MeshMode {
             node,
@@ -404,7 +402,6 @@ impl Replica {
         self.with_scene(|scene| {
             scene.view_mut().set_editing(true);
             scene.set_content(Content::Nothing);
-            scene.set_background(Background::Checker);
             *scene.mesh_mut() = Some(overlay);
         });
         self.fit_to(bounds);
@@ -412,13 +409,12 @@ impl Replica {
         Ok(())
     }
 
-    /// Puts arrange mode's camera, fit and backdrop back.
+    /// Puts arrange mode's camera and fit back.
     pub(crate) fn restore_arrange(&mut self, stash: Stash) {
         self.tools.fitting = stash.fitting;
         self.with_scene(|scene| {
             *scene.mesh_mut() = None;
             scene.set_content(Content::Model);
-            scene.set_background(stash.background);
             scene.set_camera(stash.camera);
         });
         // A resize while away refits a camera that was still fitted.

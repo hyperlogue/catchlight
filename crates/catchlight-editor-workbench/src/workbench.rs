@@ -241,7 +241,6 @@ impl Workbench {
         self.publish_due_presence();
         self.poll_review();
         self.follow_mode();
-        self.apply_view();
         self.changes.get() != before
     }
 
@@ -393,8 +392,8 @@ impl Workbench {
         {
             replica.adopt(presence);
         }
+        self.show_view_on(&mut replica);
         self.replicas.insert(session, replica);
-        self.apply_view();
         self.review_changed(session);
         if let Some(tab) = self.tabs.iter().find(|tab| tab.session == session)
             && !tab.warnings.is_empty()

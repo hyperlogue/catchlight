@@ -23,9 +23,12 @@ pub struct Scene {
     /// Physical pixels per logical pixel.
     scale_factor: f32,
     gizmo: Gizmo,
+    /// The window's tool; the gizmo shows under Select only.
+    tool: crate::Tool,
     /// Mesh mode's draft, as the overlay draws it; `None` in other modes.
     mesh: Option<MeshOverlay>,
     content: Content,
+    /// The window's grid choice. Mesh mode's checkerboard covers it.
     background: Background,
     style: OverlayStyle,
     frame_wanted: bool,
@@ -41,6 +44,7 @@ impl Scene {
             viewport: [0, 0],
             scale_factor: 1.0,
             gizmo: Gizmo::default(),
+            tool: crate::Tool::default(),
             mesh: None,
             content: Content::default(),
             background: Background::default(),
@@ -131,8 +135,21 @@ impl Scene {
         self.frame_wanted = true;
     }
 
+    /// The checkerboard while a mesh draft is shown, else the backdrop set.
     pub const fn background(&self) -> Background {
-        self.background
+        if self.mesh.is_some() {
+            Background::Checker
+        } else {
+            self.background
+        }
+    }
+
+    pub const fn tool(&self) -> crate::Tool {
+        self.tool
+    }
+
+    pub(crate) const fn set_tool(&mut self, tool: crate::Tool) {
+        self.tool = tool;
     }
 
     pub const fn set_background(&mut self, background: Background) {
