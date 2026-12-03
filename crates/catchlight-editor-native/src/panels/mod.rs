@@ -56,7 +56,7 @@ impl Slot {
     /// its place gives it the visible height rather than a scrolling area.
     #[must_use]
     pub const fn scrolls_itself(self) -> bool {
-        false
+        matches!(self, Self::Artwork)
     }
 
     #[must_use]

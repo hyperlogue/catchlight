@@ -8,14 +8,14 @@ use std::rc::Rc;
 use catchlight_editor_protocol::{SessionId, TexId};
 use catchlight_editor_workbench::panels::structure as words;
 use catchlight_editor_workbench::chrome::ArtworkImport;
-use catchlight_editor_workbench::panels::structure::ArtworkView;
+use catchlight_editor_workbench::panels::structure::{ArtworkRow, ArtworkView};
 use catchlight_ui::gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, px,
 };
 use catchlight_ui::{
-    Image, ImageData, SearchField, TOKENS, TextFieldState, column, tooltip,
+    Image, ImageData, SearchField, TOKENS, TextFieldState, VirtualList, column, tooltip,
 };
 
 use super::compose::{Acts, clipped};
@@ -161,19 +161,90 @@ impl View {
     }
 }
 
+/// A row's height: the 46 px thumbnail and 8 px padding around it.
+const ROW_HEIGHT: f32 = 62.0;
+
+fn artwork_row(
+    row: &ArtworkRow,
+    index: usize,
+    thumbnail: Option<&ImageData>,
+    inert: bool,
+    acts: &Acts,
+) -> AnyElement {
+    let t = &TOKENS;
+    let thumbnail: AnyElement = match thumbnail {
+        Some(image) => Image::thumbnail(image).into_any_element(),
+        None => div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(46.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.surface)
+            .children(
+                icon(words::THUMBNAIL_PLACEHOLDER_ICON)
+                    .map(|icon| icon.sized(px(18.0)).text_color(t.text_dim)),
+            )
+            .into_any_element(),
+    };
+    let mut item = div()
+        .id(("artwork", index))
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .w_full()
+        .p(px(8.0))
+        .rounded(t.radius)
+        .tooltip(tooltip(row.tooltip.clone()))
+        .child(thumbnail)
+        .child(
+            column()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    clipped(row.name.clone())
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight(450.0))
+                        .text_color(t.text),
+                )
+                .child(
+                    div()
+                        .mt(px(3.0))
+                        .text_size(t.font_size_small)
+                        .text_color(t.text_dim)
+                        .child(row.size.clone()),
+                ),
+        );
+    item = if row.pressed {
+        item.bg(t.accent_soft)
+    } else {
+        item.hover(|style| style.bg(TOKENS.row_hover))
+    };
+    if !inert {
+        let (acts, texture) = (acts.clone(), row.texture.clone());
+        item = item.cursor_pointer().on_click(move |_, _, cx| {
+            acts.bench(cx, |workbench, session| {
+                workbench.select_artwork_owner(session, &texture).ok();
+            });
+        });
+    }
+    item.into_any_element()
+}
+
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _timed = crate::frames::timed("artwork");
-        let t = &TOKENS;
         // A view that did not show reads its thumbnails here, once; after,
         // its observer does.
         let first = self.watch.stale();
         let Some(shown) = self.view(cx) else {
             return column();
         };
-        let (view, import) = (&shown.0, &shown.1);
         if first {
-            self.thumbnails(view, cx);
+            self.thumbnails(&shown.0, cx);
         }
         let acts = self.acts.clone();
         let search = SearchField::new("artwork-search", &self.search, words::ARTWORK_SEARCH_LABEL)
@@ -185,76 +256,41 @@ impl Render for View {
                 }
             });
         let panel = column()
-            .w_full()
-            .child(div().m(px(14.0)).child(search));
+            .size_full()
+            .child(div().flex_none().m(px(14.0)).child(search));
         let import = div()
+            .flex_none()
             .mx(px(12.0))
             .mb(px(12.0))
-            .child(Acts::import_artwork("artwork-import", import));
-        if let Some(empty) = &view.empty {
+            .child(Acts::import_artwork("artwork-import", &shown.1));
+        if let Some(empty) = &shown.0.empty {
             return panel.child(empty_state(empty)).child(import);
         }
-        let rows = view.rows.iter().enumerate().map(|(index, row)| {
-            let thumbnail: AnyElement = match self.thumbnails.get(&row.texture) {
-                Some(thumbnail) => Image::thumbnail(&thumbnail.image).into_any_element(),
-                None => div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(46.0))
-                    .rounded(px(7.0))
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.surface)
-                    .children(icon(words::THUMBNAIL_PLACEHOLDER_ICON).map(|icon| icon.sized(px(18.0)).text_color(t.text_dim)))
-                    .into_any_element(),
-            };
-            let mut item = div()
-                .id(("artwork", index))
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .w_full()
-                .p(px(8.0))
-                .rounded(t.radius)
-                .tooltip(tooltip(row.tooltip.clone()))
-                .child(thumbnail)
-                .child(
-                    column()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            clipped(row.name.clone())
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight(450.0))
-                                .text_color(t.text),
-                        )
-                        .child(
-                            div()
-                                .mt(px(3.0))
-                                .text_size(t.font_size_small)
-                                .text_color(t.text_dim)
-                                .child(row.size.clone()),
-                        ),
-                );
-            item = if row.pressed {
-                item.bg(t.accent_soft)
-            } else {
-                item.hover(|style| style.bg(TOKENS.row_hover))
-            };
-            if !view.inert {
-                let (acts, texture) = (acts.clone(), row.texture.clone());
-                item = item.cursor_pointer().on_click(move |_, _, cx| {
-                    acts.bench(cx, |workbench, session| {
-                        workbench.select_artwork_owner(session, &texture).ok();
-                    });
-                });
-            }
-            item
-        });
+        let thumbnails: Vec<Option<ImageData>> = shown
+            .0
+            .rows
+            .iter()
+            .map(|row| {
+                self.thumbnails
+                    .get(&row.texture)
+                    .map(|thumbnail| thumbnail.image.clone())
+            })
+            .collect();
+        let count = shown.0.rows.len();
+        let list = VirtualList::new("artwork-list", count, move |index, _, _| {
+            let view = &shown.0;
+            artwork_row(
+                &view.rows[index],
+                index,
+                thumbnails[index].as_ref(),
+                view.inert,
+                &acts,
+            )
+        })
+        .row_height(px(ROW_HEIGHT))
+        .size_full();
         panel
-            .child(column().px(px(12.0)).pb(px(12.0)).children(rows))
+            .child(div().flex_1().min_h_0().px(px(12.0)).pb(px(12.0)).child(list))
             .child(import)
     }
 }
