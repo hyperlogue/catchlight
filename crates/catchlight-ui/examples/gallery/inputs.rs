@@ -20,6 +20,10 @@ pub struct Inputs {
     search: TextFieldState,
     filled_search: TextFieldState,
     comment: TextAreaState,
+    /// A long value and a multi-line note, locked and unlocked together.
+    long: TextFieldState,
+    note: TextAreaState,
+    locked: bool,
     position: [f64; 3],
     color: [f64; 3],
     angle: f64,
@@ -51,6 +55,22 @@ impl Inputs {
             search: field("Find a node…", "", window, cx),
             filled_search: field("Find a node…", "arm", window, cx),
             comment: TextAreaState::new("What should change?", window, cx),
+            long: field(
+                "Part",
+                "arm.left.upper_with_a_long_name_clipped_at_the_end",
+                window,
+                cx,
+            ),
+            note: {
+                let note = TextAreaState::new("A note", window, cx);
+                note.set_value(
+                    "First line\nA second line long enough to wrap onto another\nLast line",
+                    window,
+                    cx,
+                );
+                note
+            },
+            locked: true,
             position: [12.5, -3.0, 0.0],
             color: [1.0, 0.5, 0.25],
             angle: 45.0,
@@ -185,7 +205,18 @@ impl Gallery {
                         cx,
                     );
                 },
-            )));
+            )))
+            .child(
+                Checkbox::new("locked")
+                    .label("Locked")
+                    .checked(s.locked)
+                    .on_change(cx.listener(|this, locked: &bool, _, cx| {
+                        this.inputs.locked = *locked;
+                        this.heard(format!("locked {locked}"), cx);
+                    })),
+            )
+            .child(TextField::new(&s.long).disabled(s.locked))
+            .child(TextArea::new(&s.note).rows(2, 3).disabled(s.locked));
 
         let checkbox =
             |id: &'static str, label: &'static str, checked: bool, cx: &mut Context<Self>| {

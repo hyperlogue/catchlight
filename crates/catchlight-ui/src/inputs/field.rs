@@ -236,6 +236,26 @@ pub(super) fn bare_input(input: &Entity<InputState>, size: Pixels, disabled: boo
         .text_color(TOKENS.text)
 }
 
+/// What a disabled field shows in place of the kit's input, which would
+/// stay a tab stop: its text, masked as the kit masks it, or else its
+/// placeholder, each in the colour the kit dims it to.
+pub(super) fn still_text(
+    value: SharedString,
+    placeholder: &SharedString,
+    masked: bool,
+    color: Rgba,
+) -> (SharedString, Hsla) {
+    // The kit draws a disabled input's text at half its colour's alpha.
+    let dim = |color: Rgba| Hsla::from(color).opacity(0.5);
+    if value.is_empty() {
+        (placeholder.clone(), dim(TOKENS.text_dim))
+    } else if masked {
+        ("•".repeat(value.chars().count()).into(), dim(color))
+    } else {
+        (value, dim(color))
+    }
+}
+
 /// Leaves `input` when the pointer goes down outside it, as a web page
 /// does, where gpui would keep the focus.
 pub(super) fn blur_if_focused<M: 'static>(
@@ -365,8 +385,33 @@ impl RenderOnce for TextField {
                 cx.stop_propagation();
             }
         })
-        .on_mouse_down_out(blur_if_focused(&input))
-        .child(bare_input(&input, density.text, self.disabled));
+        .on_mouse_down_out(blur_if_focused(&input));
+        frame = if self.disabled {
+            let shown = input.read(cx);
+            let (text, color) = still_text(
+                shown.value(),
+                shown.presentation().placeholder(),
+                shown.presentation().is_masked(),
+                TOKENS.text,
+            );
+            frame.child(
+                // Clipped inside the padding, where the kit clips its text.
+                div().flex_1().min_w_0().h_full().px(px(8.0)).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .size_full()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(density.text)
+                        .line_height(relative(1.4))
+                        .text_color(color)
+                        .child(text),
+                ),
+            )
+        } else {
+            frame.child(bare_input(&input, density.text, false))
+        };
         if self.disabled {
             frame = frame.opacity(DISABLED_FIELD_OPACITY);
         }

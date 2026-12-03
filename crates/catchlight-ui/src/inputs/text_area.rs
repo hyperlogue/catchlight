@@ -1,5 +1,6 @@
 //! Multi-line text.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -11,7 +12,7 @@ use gpui_kit::{
     relative,
 };
 
-use super::field::{ring, watch};
+use super::field::{ring, still_text, watch};
 use crate::common::{DISABLED_FIELD_OPACITY, Latest, ValueHandler, alpha, into_element};
 use crate::theme::TOKENS;
 
@@ -26,6 +27,8 @@ struct Area {
     /// The fewest and most lines it shows as it grows with its text.
     rows: (usize, usize),
     on_submit: Latest<ValueHandler<SharedString>>,
+    /// Drawn disabled, without the kit's editor, last time.
+    still: Cell<bool>,
     _events: Subscription,
 }
 
@@ -46,6 +49,7 @@ impl TextAreaState {
             input,
             rows: DEFAULT_ROWS,
             on_submit: Latest::new(),
+            still: Cell::new(false),
         }))
     }
 
@@ -190,6 +194,11 @@ impl RenderOnce for TextArea {
         let rows = self.rows;
         let area = self.state.0.read(cx);
         area.on_submit.set(self.on_submit);
+        // The editor counts its wrapped lines as it lays them out, so one
+        // back after being disabled grows to them on the frame after.
+        if area.still.replace(self.disabled) && !self.disabled {
+            window.request_animation_frame();
+        }
         if area.rows != rows {
             self.state.0.update(cx, |area, cx| {
                 area.rows = rows;
@@ -200,20 +209,54 @@ impl RenderOnce for TextArea {
         watch(&self.state.0, window, cx);
         let input = self.state.0.read(cx).input.clone();
         let focused = input.read(cx).focus_handle(cx).is_focused(window) && !self.disabled;
-        let mut area = Textarea::new(&input)
-            .appearance(false)
-            .disabled(self.disabled)
-            .readonly(self.read_only)
-            .small()
-            .w_full()
-            .px(px(8.0))
-            .text_color(t.text);
-        area = if self.mono {
-            area.font_family(cx.theme().mono_font_family.clone())
-                .text_size(px(12.0))
-                .line_height(relative(1.8))
+        let (size, leading) = if self.mono {
+            (px(12.0), 1.8)
         } else {
-            area.text_size(t.font_size).line_height(relative(1.5))
+            (t.font_size, 1.5)
+        };
+        let area = if self.disabled {
+            // No kit editor, which would stay a tab stop: the text, as many
+            // lines as the editor would grow to.
+            let shown = input.read(cx);
+            let (text, color) = still_text(
+                shown.value(),
+                shown.presentation().placeholder(),
+                false,
+                t.text,
+            );
+            // The kit's editor rounds its line to whole pixels and sits its
+            // text 8 px further in, with 2 px above and below.
+            let line = (size * leading).round();
+            let mut still = div()
+                .w_full()
+                .min_h(line * rows.0 as f32 + px(4.0))
+                .max_h(line * rows.1 as f32 + px(4.0))
+                .px(px(16.0))
+                .pt(px(2.0))
+                .pb(px(2.0))
+                .overflow_hidden()
+                .text_size(size)
+                .line_height(line)
+                .text_color(color)
+                .child(text);
+            if self.mono {
+                still = still.font_family(cx.theme().mono_font_family.clone());
+            }
+            still.into_any_element()
+        } else {
+            let mut area = Textarea::new(&input)
+                .appearance(false)
+                .readonly(self.read_only)
+                .small()
+                .w_full()
+                .px(px(8.0))
+                .text_color(t.text)
+                .text_size(size)
+                .line_height(relative(leading));
+            if self.mono {
+                area = area.font_family(cx.theme().mono_font_family.clone());
+            }
+            area.into_any_element()
         };
         let mut frame = div()
             .key_context(super::TEXT_ENTRY)
