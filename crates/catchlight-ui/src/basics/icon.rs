@@ -1,8 +1,12 @@
 //! The web editor's stroke icons, drawn from the SVG files in `icons/`.
 
-use gpui_kit::{App, IntoElement, Pixels, RenderOnce, Styled as _, Svg, Window, px, svg};
+use gpui_kit::{
+    App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    Rgba, SharedString, StatefulInteractiveElement as _, Styled as _, Svg, Window, div, px, svg,
+};
 
 use crate::common::into_element;
+use crate::overlays::tooltip;
 use crate::theme::TOKENS;
 
 /// One of the web editor's stroke icons, its `IconName`. As an element it
@@ -58,6 +62,7 @@ pub enum Icon {
 }
 
 into_element!(Icon);
+into_element!(TippedIcon);
 
 impl Icon {
     /// Every icon, in the web's order.
@@ -118,6 +123,23 @@ impl Icon {
             .size(size)
             .flex_none()
             .text_color(TOKENS.text)
+    }
+
+    /// The icon alone, not a button, showing `text` on hover, as a warning
+    /// mark on a row. It is 14 px in the secondary text colour until
+    /// [`TippedIcon::size`] and [`TippedIcon::color`] change them.
+    pub fn with_tooltip(
+        self,
+        id: impl Into<ElementId>,
+        text: impl Into<SharedString>,
+    ) -> TippedIcon {
+        TippedIcon {
+            icon: self,
+            id: id.into(),
+            text: text.into(),
+            size: px(14.0),
+            color: TOKENS.text_secondary,
+        }
     }
 
     /// Its name in the web editor.
@@ -222,6 +244,40 @@ impl Icon {
             Self::Film => include_bytes!("../../icons/film.svg"),
             Self::Stop => include_bytes!("../../icons/stop.svg"),
         }
+    }
+}
+
+/// An icon that shows a tooltip, from [`Icon::with_tooltip`].
+#[must_use]
+#[derive(Debug)]
+pub struct TippedIcon {
+    icon: Icon,
+    id: ElementId,
+    text: SharedString,
+    size: Pixels,
+    color: Rgba,
+}
+
+impl TippedIcon {
+    pub const fn size(mut self, size: Pixels) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub const fn color(mut self, color: Rgba) -> Self {
+        self.color = color;
+        self
+    }
+}
+
+impl RenderOnce for TippedIcon {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .id(self.id)
+            .flex()
+            .flex_none()
+            .tooltip(tooltip(self.text))
+            .child(self.icon.sized(self.size).text_color(self.color))
     }
 }
 

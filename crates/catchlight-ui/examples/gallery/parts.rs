@@ -6,7 +6,7 @@ use catchlight_ui::gpui::{
     px,
 };
 use catchlight_ui::{
-    Button, Chip, Label, NumberField, Segment, Segmented, Select, TOKENS, TextField,
+    Button, Chip, Icon, Label, NumberField, Segment, Segmented, Select, TOKENS, TextField,
     TextFieldState, column, row,
 };
 
@@ -140,9 +140,28 @@ impl Gallery {
                     .on_remove(Self::report("chip Mouth removed", cx)),
             );
         let chips = column().gap(px(10.0)).child(chips).child(still);
+        let marks = row()
+            .gap(px(10.0))
+            .child(Label::new("Arm swing").small(true))
+            .child(
+                Icon::Warning
+                    .with_tooltip(
+                        "mark-warning",
+                        "Driven by a missing node.\nIt keeps its last value.",
+                    )
+                    .size(px(13.0))
+                    .color(TOKENS.warn),
+            )
+            .child(Icon::Help.with_tooltip("mark-help", "Plays in this tab only"));
         column()
             .gap(px(16.0))
-            .child(section_panel("Chips", chips))
+            .child(
+                row()
+                    .items_start()
+                    .gap(px(16.0))
+                    .child(section_panel("Chips", chips))
+                    .child(section_panel("Icons with tooltips", marks)),
+            )
             .child(
                 row()
                     .items_start()

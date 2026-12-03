@@ -10,6 +10,6 @@ mod label;
 pub use badge::{CountBadge, StatusDot};
 pub use button::{Button, ButtonVariant, IconButton};
 pub use chip::Chip;
-pub use icon::Icon;
+pub use icon::{Icon, TippedIcon};
 pub use image::{Image, ImageData};
 pub use label::Label;
