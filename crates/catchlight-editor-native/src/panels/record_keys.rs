@@ -19,6 +19,11 @@ use catchlight_ui::{
 use super::official::{empty_state, id};
 use crate::bench::Bench;
 
+/// The narrowest either side of a shelf with a matrix gets before the
+/// matrix wraps below the sliders: the web wraps them in a container
+/// narrower than 500 px, and its 24 px gap leaves 238 px a side.
+const SIDE_MIN: f32 = 238.0;
+
 pub struct View {
     bench: Entity<Bench>,
     session: SessionId,
@@ -63,7 +68,10 @@ impl View {
                         .children(keys.iter().map(|key| self.key(key, false, cx))),
                 );
             }
-            KeyLayout::Matrix(keys) => matrix = Some(self.matrix(keys, cx)),
+            KeyLayout::Matrix(keys) => {
+                controls = controls.min_w(px(SIDE_MIN));
+                matrix = Some(self.matrix(keys, cx));
+            }
             KeyLayout::Steppers { hint, steppers } => {
                 controls = controls
                     .child(pose_hint(hint))
@@ -93,6 +101,7 @@ impl View {
             .child(
                 row()
                     .items_start()
+                    .flex_wrap()
                     .gap(px(24.0))
                     .child(controls.child(pose_hint(shelf.hint)))
                     .children(matrix),
@@ -236,9 +245,11 @@ impl View {
                 .children(matrix_row.keys.iter().map(|key| self.key(key, true, cx)))
         });
         let rows: Vec<Div> = rows.collect();
+        // Half the shelf beside the sliders, as the web's, or all of it
+        // once wrapped below them; the matrix scrolls inside.
         column()
             .flex_1()
-            .max_w(relative(0.55))
+            .min_w(px(SIDE_MIN))
             .child(
                 row()
                     .justify_between()
