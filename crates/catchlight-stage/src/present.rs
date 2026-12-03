@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use catchlight_ui::viewport::{ViewportSurface, ViewportTarget};
+use catchlight_ui::viewport::ViewportSurface;
 
 use crate::obs::Gpu;
 
@@ -18,10 +18,10 @@ const IDLE: Duration = Duration::from_millis(100);
 /// not take frames at all.
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Frames arrive premultiplied and linear, as a performance draws them. The
-/// window composes gpui's images over its background in sRGB-encoded
-/// values, so the frame is composed over the background the same way, to
-/// look as it did as an image.
+/// Frames arrive premultiplied and linear, as a performance draws them.
+/// gpui blends in sRGB-encoded values, so the frame is composed over the
+/// window's background the same way, to sit in the window as gpui's own
+/// content would.
 const SHADER: &str = "
 struct Params {
     background: vec3f,
@@ -93,12 +93,13 @@ struct Pending {
 }
 
 impl Presenter {
-    /// Starts presenting to `target` from `gpu`'s device. `background`, in
+    /// Starts presenting to `surface` from `gpu`'s device. `background`, in
     /// sRGB-encoded values, shows around and through the frame.
-    pub fn start(gpu: &Gpu, target: &ViewportTarget, background: [f32; 3]) -> Result<Self, String> {
-        let mut surface = target
-            .create_surface(&gpu.instance)
-            .map_err(|error| error.to_string())?;
+    pub fn start(
+        gpu: &Gpu,
+        mut surface: ViewportSurface,
+        background: [f32; 3],
+    ) -> Result<Self, String> {
         surface
             .prepare(&gpu.adapter, &gpu.device)
             .map_err(|error| error.to_string())?;

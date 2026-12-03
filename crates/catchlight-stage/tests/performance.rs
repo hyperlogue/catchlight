@@ -7,13 +7,12 @@ use catchlight_extension_expressions::{EMOTIONS, Expressions, Group, LIP_SYNC_VI
 use catchlight_extension_humanoid::{Humanoid, control};
 use catchlight_stage::obs::Gpu;
 use catchlight_stage::performance::Performance;
-use catchlight_stage::preview::Preview;
 use catchlight_stage::shot::{Shot, Subject, Subjects};
 use catchlight_wgpu::Framing;
 use glam::Vec2;
 
 fn gpu() -> Gpu {
-    pollster::block_on(Gpu::open()).unwrap()
+    pollster::block_on(Gpu::open(None)).unwrap().0
 }
 
 fn lan() -> Model {
@@ -149,44 +148,6 @@ fn only_an_authors_own_zones_are_offered_and_one_is_framed_and_followed() {
     let moved = performance.framing();
     assert!(moved.center.distance(rest.center) > rest.height / 64.0);
     assert_eq!(moved.height, rest.height);
-}
-
-#[test]
-fn a_preview_is_the_frame_scaled_down_with_straight_alpha_and_blue_first() {
-    let gpu = gpu();
-    let mut performance = Performance::new(lan(), &gpu.device, &gpu.queue, 256, 384).unwrap();
-    let frame = drawn(&mut performance, &LiveInputs::default());
-    let (device, queue) = performance.gpu();
-    let preview = Preview::new(device, queue, 128, 192);
-    let small = preview.capture(performance.target()).unwrap();
-    assert_eq!(small.len(), 128 * 192 * 4);
-
-    // A flat patch of Lan's lilac cardigan, where scaling changes nothing:
-    // more blue than green, and the same colour four pixels around.
-    let at = |x: usize, y: usize| frame.as_chunks::<4>().0[y * 256 + x];
-    let flat = |x: usize, y: usize| {
-        let [r, g, b, a] = at(x, y);
-        a == 255
-            && b > g.saturating_add(20)
-            && [(4, 0), (0, 4), (4, 4)].iter().all(|&(dx, dy)| {
-                [at(x - dx, y - dy), at(x + dx, y + dy)]
-                    .iter()
-                    .all(|n| n[3] == 255 && n[0].abs_diff(r) < 6 && n[2].abs_diff(b) < 6)
-            })
-    };
-    let (x, y) = (8..376)
-        .flat_map(|y| (8..248).map(move |x| (x, y)))
-        .find(|&(x, y)| flat(x, y))
-        .expect("the cardigan has a flat patch");
-    let [r, _, b, _] = at(x, y);
-    let [first, _, third, alpha] = small.as_chunks::<4>().0[(y / 2) * 128 + x / 2];
-    assert_eq!(alpha, 255);
-    assert!(
-        first.abs_diff(b) < 24 && third.abs_diff(r) < 24,
-        "blue leads: {first} then {third}, from red {r} and blue {b}"
-    );
-    // The frame's corner is clear in both.
-    assert_eq!(small[3], 0);
 }
 
 /// Lan drawn square, framed on her face or on the whole of her, with the

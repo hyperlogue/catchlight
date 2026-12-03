@@ -2211,7 +2211,6 @@ dependencies = [
  "nokhwa-bindings-macos",
  "pollster 1.0.3",
  "serde_json",
- "smallvec",
  "thiserror 2.0.21",
  "wgpu",
 ]

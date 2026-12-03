@@ -14,7 +14,6 @@ use catchlight_ui::viewport::ViewportTarget;
 use crate::obs::{Gpu, Obs, ObsStatus};
 use crate::performance::Performance;
 use crate::present::Presenter;
-use crate::preview::Preview;
 use crate::shot::{Shot, Subjects};
 
 /// Frames drawn each second.
@@ -28,8 +27,6 @@ pub type SharedInputs = Arc<Mutex<LiveInputs>>;
 enum Command {
     Stop,
     Open(PathBuf),
-    /// The room the window has for the preview, in device pixels.
-    PreviewRoom(u32, u32),
     /// sRGB-encoded.
     PreviewBackground([f32; 3]),
     /// The size of the frames handed on, in pixels.
@@ -44,22 +41,11 @@ pub enum Report {
     /// shots it can frame.
     Opened(PathBuf, Subjects),
     Failed(String),
-    /// A frame for the window to show as an image, when the show has no
-    /// viewport to present to.
-    Frame(PreviewFrame),
     /// The viewport the show was given cannot be presented to, for this
-    /// reason; frames come as images instead.
-    NoViewport(String),
+    /// reason. The show runs on without a preview.
+    PreviewUnavailable(String),
     /// [`Show::obs_status`] changed.
     Obs,
-}
-
-/// One frame for the window: tightly packed BGRA with straight alpha.
-#[derive(Debug)]
-pub struct PreviewFrame {
-    pub width: u32,
-    pub height: u32,
-    pub bgra: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -73,14 +59,13 @@ pub struct Show {
 
 impl Show {
     /// Starts a show that draws `width` x `height` frames and presents them
-    /// to `viewport`, or reports them as images without one. It ends when
-    /// the `Show` is stopped or dropped.
+    /// to `viewport`, if it has one. It ends when the `Show` is stopped or
+    /// dropped.
     #[must_use]
     pub fn start(width: u32, height: u32, viewport: Option<ViewportTarget>) -> Self {
         let (commands, received) = mpsc::channel();
-        // Two frames deep: the window always finds the newest, and a slow
-        // window costs the show nothing.
-        let (reporter, reports) = async_channel::bounded(2);
+        // A slow window costs the show nothing.
+        let (reporter, reports) = async_channel::bounded(16);
         let inputs = SharedInputs::default();
         let obs = Arc::new(Mutex::new(ObsStatus::Waiting));
         let stage = Stage {
@@ -89,10 +74,8 @@ impl Show {
             inputs: Arc::clone(&inputs),
             obs_status: Arc::clone(&obs),
             size: (width, height),
-            room: (width, height),
             shot: Shot::default(),
             running: None,
-            images: None,
             viewport,
             presenter: None,
             background: [0.0; 3],
@@ -139,12 +122,6 @@ impl Show {
         self.commands.send(Command::Shot(shot)).ok();
     }
 
-    /// Tells the show how large the window can display the preview, in
-    /// device pixels; frames are scaled to fit inside.
-    pub fn set_preview_room(&self, width: u32, height: u32) {
-        self.commands.send(Command::PreviewRoom(width, height)).ok();
-    }
-
     /// What shows around and through the frame in the viewport, in
     /// sRGB-encoded values.
     pub fn set_preview_background(&self, background: [f32; 3]) {
@@ -185,11 +162,8 @@ struct Stage {
     inputs: SharedInputs,
     obs_status: Arc<Mutex<ObsStatus>>,
     size: (u32, u32),
-    room: (u32, u32),
     shot: Shot,
     running: Option<Performance>,
-    /// Scales frames for the window to show as images, without a viewport.
-    images: Option<Preview>,
     /// The viewport to present to, until the presenter takes it.
     viewport: Option<ViewportTarget>,
     presenter: Option<Presenter>,
@@ -200,7 +174,11 @@ impl Stage {
     fn run(mut self) {
         // One device for the show's whole life, opened so OBS can read its
         // frames; a model opened later draws on it.
-        let gpu = pollster::block_on(Gpu::open());
+        let viewport = self.viewport.take();
+        let (gpu, surface) = match pollster::block_on(Gpu::open(viewport.as_ref())) {
+            Ok((gpu, surface)) => (Ok(gpu), surface),
+            Err(error) => (Err(error), None),
+        };
         let mut obs = match &gpu {
             Ok(gpu) => Some(Obs::listen(gpu)),
             Err(error) => {
@@ -208,14 +186,17 @@ impl Stage {
                 None
             }
         };
-        if let Some(viewport) = self.viewport.take() {
-            match gpu
-                .as_ref()
-                .map_err(|error| format!("no GPU: {error}"))
-                .and_then(|gpu| Presenter::start(gpu, &viewport, self.background))
-            {
+        if viewport.is_some() {
+            let started = match (&gpu, surface) {
+                (Err(error), _) => Err(format!("no GPU: {error}")),
+                (Ok(_), None) => Err("the viewport has no surface".to_owned()),
+                (Ok(gpu), Some(surface)) => surface
+                    .map_err(|error| error.to_string())
+                    .and_then(|surface| Presenter::start(gpu, surface, self.background)),
+            };
+            match started {
                 Ok(presenter) => self.presenter = Some(presenter),
-                Err(why) => self.report(Report::NoViewport(why)),
+                Err(why) => self.report(Report::PreviewUnavailable(why)),
             }
         }
         let frame = Duration::from_secs(1) / RATE;
@@ -227,10 +208,6 @@ impl Stage {
                 match self.commands.try_recv() {
                     Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return,
                     Ok(Command::Open(path)) => self.open(&path, gpu.as_ref()),
-                    Ok(Command::PreviewRoom(width, height)) => {
-                        self.room = (width, height);
-                        self.fit_preview();
-                    }
                     Ok(Command::PreviewBackground(background)) => {
                         self.background = background;
                         if let Some(presenter) = &self.presenter {
@@ -243,7 +220,6 @@ impl Stage {
                             performance.resize(width, height);
                             performance.frame(&self.shot);
                         }
-                        self.fit_preview();
                     }
                     Ok(Command::Shot(shot)) => {
                         self.shot = shot;
@@ -260,26 +236,15 @@ impl Stage {
             last = now;
             if let Some(performance) = &mut self.running {
                 inputs.clone_from(&self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
-                let drawn = performance.draw(dt, &inputs).and_then(|()| {
-                    if let Some(obs) = &mut obs {
-                        obs.send(performance.gpu().1, performance.target());
+                match performance.draw(dt, &inputs) {
+                    Ok(()) => {
+                        if let Some(obs) = &mut obs {
+                            obs.send(performance.gpu().1, performance.target());
+                        }
+                        if let Some(presenter) = &self.presenter {
+                            presenter.show(performance.target());
+                        }
                     }
-                    if let Some(presenter) = &self.presenter {
-                        presenter.show(performance.target());
-                    }
-                    let Some(images) = &self.images else {
-                        return Ok(None);
-                    };
-                    let (width, height) = images.size();
-                    Ok(Some(PreviewFrame {
-                        width,
-                        height,
-                        bgra: images.capture(performance.target())?,
-                    }))
-                });
-                match drawn {
-                    Ok(Some(frame)) => self.report(Report::Frame(frame)),
-                    Ok(None) => {}
                     Err(error) => {
                         self.running = None;
                         self.report(Report::Failed(error.to_string()));
@@ -302,7 +267,6 @@ impl Stage {
     }
 
     fn report(&self, report: Report) {
-        // A full channel drops its oldest report, which is a stale frame.
         self.reporter.force_send(report).ok();
     }
 
@@ -332,27 +296,10 @@ impl Stage {
             Ok(mut performance) => {
                 performance.frame(&self.shot);
                 let subjects = performance.subjects().clone();
-                if self.presenter.is_none() {
-                    let (device, queue) = performance.gpu();
-                    self.images = Some(Preview::new(device, queue, 1, 1));
-                }
                 self.running = Some(performance);
-                self.fit_preview();
                 self.report(Report::Opened(path.to_owned(), subjects));
             }
             Err(error) => self.report(Report::Failed(format!("{}: {error}", path.display()))),
         }
-    }
-
-    /// Sizes the preview to the largest frame-shaped rectangle in the room.
-    fn fit_preview(&mut self) {
-        let Some(preview) = &mut self.images else {
-            return;
-        };
-        let (width, height) = (f64::from(self.size.0), f64::from(self.size.1));
-        let scale = (f64::from(self.room.0) / width)
-            .min(f64::from(self.room.1) / height)
-            .min(1.0);
-        preview.resize((width * scale) as u32, (height * scale) as u32);
     }
 }

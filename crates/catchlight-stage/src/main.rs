@@ -1,23 +1,19 @@
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use catchlight_stage::camera::{Camera, CameraChoice, cameras};
 use catchlight_stage::phone::{Phone, PhoneApp};
 use catchlight_stage::shot::{RESOLUTIONS, Resolution, Shot, Subject, Subjects};
-use catchlight_stage::show::{PreviewFrame, Report, Show};
+use catchlight_stage::show::{Report, Show};
 use catchlight_stage::tracking::{Status, Tracking};
 use catchlight_ui::gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point, Render, RenderImage,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, StyledImage, Task, Window, div,
-    img, px,
+    MouseUpEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use catchlight_ui::viewport::Viewport;
 use catchlight_ui::{Button, Label, TOKENS, TextField, TextFieldState, Toggle, column, row};
 use glam::Vec2;
-use image::{Frame, RgbaImage};
-use smallvec::SmallVec;
 
 /// The sidebar's width, in logical pixels.
 const SIDEBAR: f32 = 280.0;
@@ -26,25 +22,17 @@ const SIDEBAR: f32 = 280.0;
 const SCROLL_ZOOM: f32 = 0.005;
 /// How much closer a zoom button brings the camera.
 const ZOOM_STEP: f32 = 1.25;
-/// Set to `images` to preview through images even where a viewport works.
-const PREVIEW_VAR: &str = "CATCHLIGHT_STAGE_PREVIEW";
 
 struct StageWindow {
     show: Show,
-    /// Where the show presents its frames; without one it sends them as
-    /// images.
+    /// Where the show presents its frames.
     viewport: Option<Viewport>,
+    /// Why there is no viewport, in the performer's words.
+    unavailable: Option<SharedString>,
     /// What the viewport shows around the frame, as last sent to the show.
     background: Option<[f32; 3]>,
     model: Option<PathBuf>,
     problem: Option<SharedString>,
-    /// The newest preview frame, then the two the window last painted: gpui
-    /// keeps a texture per image until told to drop it, and must not be told
-    /// while a frame it painted is still on screen.
-    latest: Option<Arc<RenderImage>>,
-    shown: Option<Arc<RenderImage>>,
-    previous: Option<Arc<RenderImage>>,
-    room: (u32, u32),
     /// The size of the frames handed to streaming software.
     output: Resolution,
     shot: Shot,
@@ -70,12 +58,9 @@ struct StageWindow {
 impl StageWindow {
     fn new(model: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let output = RESOLUTIONS[0];
-        let viewport = if std::env::var_os(PREVIEW_VAR).is_some_and(|value| value == "images") {
-            None
-        } else {
-            Viewport::new(window, cx)
-                .inspect_err(|error| eprintln!("catchlight-stage: previewing as images: {error}"))
-                .ok()
+        let (viewport, unavailable) = match Viewport::new(window, cx) {
+            Ok(viewport) => (Some(viewport), None),
+            Err(error) => (None, Some(unavailable(error.to_string()))),
         };
         let show = Show::start(
             output.width,
@@ -107,13 +92,10 @@ impl StageWindow {
         Self {
             show,
             viewport,
+            unavailable,
             background: None,
             model: None,
             problem: None,
-            latest: None,
-            shown: None,
-            previous: None,
-            room: (0, 0),
             output,
             shot: Shot::default(),
             subjects: None,
@@ -140,22 +122,12 @@ impl StageWindow {
                 self.problem = None;
             }
             Report::Failed(problem) => self.problem = Some(problem.into()),
-            Report::NoViewport(why) => {
-                eprintln!("catchlight-stage: previewing as images: {why}");
+            Report::PreviewUnavailable(why) => {
                 self.viewport = None;
+                self.unavailable = Some(unavailable(why));
             }
             // Read from the show when drawn.
             Report::Obs => {}
-            Report::Frame(PreviewFrame {
-                width,
-                height,
-                bgra,
-            }) => {
-                if let Some(pixels) = RgbaImage::from_raw(width, height, bgra) {
-                    let frames: SmallVec<[Frame; 1]> = SmallVec::from_elem(Frame::new(pixels), 1);
-                    self.latest = Some(Arc::new(RenderImage::new(frames)));
-                }
-            }
         }
     }
 
@@ -215,6 +187,13 @@ impl StageWindow {
         let moved = Vec2::new(f32::from(to.x - from.x), f32::from(from.y - to.y));
         self.set_shot(self.shot.panned(moved / self.shown_height.max(1.0)));
     }
+}
+
+/// `why` for the preview area, also printed for whoever started Stage from
+/// a terminal.
+fn unavailable(why: String) -> SharedString {
+    eprintln!("catchlight-stage: preview unavailable: {why}");
+    why.into()
 }
 
 fn subject_name(subject: &Subject) -> SharedString {
@@ -312,56 +291,32 @@ impl StageWindow {
 
 impl Render for StageWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let scale = window.scale_factor();
         let viewport = window.viewport_size();
-        let room = (
-            ((f32::from(viewport.width) - SIDEBAR).max(1.0) * scale) as u32,
-            (f32::from(viewport.height).max(1.0) * scale) as u32,
-        );
         self.shown_height = (f32::from(viewport.height)).min(
             (f32::from(viewport.width) - SIDEBAR) * self.output.height as f32
                 / self.output.width as f32,
         );
-        if room != self.room {
-            self.room = room;
-            self.show.set_preview_room(room.0, room.1);
-        }
-
-        if let Some(latest) = &self.latest
-            && self.shown.as_ref().map(|shown| shown.id) != Some(latest.id)
-        {
-            if let Some(stale) = self.previous.take() {
-                window.drop_image(stale).ok();
-            }
-            self.previous = self.shown.replace(Arc::clone(latest));
-        }
-
         let background = [TOKENS.bg.r, TOKENS.bg.g, TOKENS.bg.b];
         if self.background != Some(background) {
             self.background = Some(background);
             self.show.set_preview_background(background);
         }
-        let waiting = || {
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Label::hint("Open a model to perform it"))
-        };
-        let preview = match (&self.viewport, &self.shown) {
-            (Some(viewport), _) => Self::preview_area(viewport.element(), cx)
-                .children(self.model.is_none().then(waiting))
-                .into_any_element(),
-            (None, Some(frame)) => Self::preview_area(div(), cx)
-                .child(
-                    img(Arc::clone(frame))
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
+        let centred = || column().size_full().gap_2().items_center().justify_center();
+        let preview = match &self.viewport {
+            Some(viewport) => Self::preview_area(viewport.element(), cx)
+                .children(
+                    self.model
+                        .is_none()
+                        .then(|| centred().child(Label::hint("Open a model to perform it"))),
                 )
                 .into_any_element(),
-            (None, None) => Self::preview_area(div(), cx)
-                .child(waiting())
+            None => Self::preview_area(div(), cx)
+                .child(
+                    centred()
+                        .p_4()
+                        .child(Label::heading("Preview unavailable"))
+                        .children(self.unavailable.clone().map(Label::hint)),
+                )
                 .into_any_element(),
         };
         let model = self

@@ -23,9 +23,8 @@ glam.workspace = true
 pollster.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true
-# What gpui takes a frame to display as.
+# Decodes the JPEG frames some cameras send.
 image.workspace = true
-smallvec.workspace = true
 async-channel = "2"
 # Camera capture. Without `decoding`, which would bring a C JPEG decoder:
 # frames are converted here.

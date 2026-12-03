@@ -2,6 +2,7 @@
 //! the OBS plugin adds.
 
 use catchlight_frame_share::{Sender, Sent, Sharing, Unavailable};
+use catchlight_ui::viewport::{ViewportError, ViewportSurface, ViewportTarget};
 use catchlight_wgpu::GpuContext;
 
 /// Whether frames reach OBS, in the performer's words.
@@ -28,30 +29,53 @@ impl std::fmt::Display for ObsStatus {
 /// the GPU allows.
 #[derive(Debug)]
 pub struct Gpu {
-    /// Kept to make surfaces the adapter can present to.
-    pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub sharing: Result<Sharing, Unavailable>,
 }
 
+/// A surface on the show's device for the viewport, or why there is none.
+pub type PreviewSurface = Result<ViewportSurface, ViewportError>;
+
 impl Gpu {
-    pub async fn open() -> Result<Self, String> {
-        let (instance, adapter) = GpuContext::headless_adapter()
+    /// Opens the show's device, and a surface for `viewport` if given. An
+    /// adapter that can present to the viewport is preferred, unless it
+    /// would put the show on the CPU: a viewport may take only one backend
+    /// (DX12 on Windows), or only some drivers.
+    pub async fn open(
+        viewport: Option<&ViewportTarget>,
+    ) -> Result<(Self, Option<PreviewSurface>), String> {
+        let (instance, mut adapter) = GpuContext::headless_adapter()
             .await
             .map_err(|error| error.to_string())?;
+        let surface = viewport.map(|viewport| viewport.create_surface(&instance));
+        if let Some(Ok(surface)) = &surface
+            && !adapter.is_surface_supported(surface.surface())
+            && let Ok(presenting) = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: Some(surface.surface()),
+                    force_fallback_adapter: false,
+                    apply_limit_buckets: false,
+                })
+                .await
+            && (presenting.get_info().device_type != wgpu::DeviceType::Cpu
+                || adapter.get_info().device_type == wgpu::DeviceType::Cpu)
+        {
+            adapter = presenting;
+        }
         let desc = GpuContext::device_descriptor(&adapter);
         let opened = catchlight_frame_share::request_device(&adapter, &desc)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(Self {
-            instance,
+        let gpu = Self {
             adapter,
             device: opened.device,
             queue: opened.queue,
             sharing: opened.sharing,
-        })
+        };
+        Ok((gpu, surface))
     }
 }
 
