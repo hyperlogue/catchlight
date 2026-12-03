@@ -21,7 +21,9 @@ into_element!(Modal);
 /// A modal dialog, as the web's `Modal`: a title, a body and actions over
 /// a dimmed window. Render it while it is open. Escape, a click outside it
 /// or its close button asks the owner to close it; the focus moves into it
-/// and returns where it was once it is gone. Tab stays inside it.
+/// and returns where it was once it is gone. Tab stays inside it. A body
+/// taller than the dialog scrolls under its title while its actions stay in
+/// view.
 #[must_use]
 pub struct Modal {
     id: ElementId,
@@ -193,23 +195,29 @@ impl RenderOnce for Modal {
                 IconButton::new("close", Icon::Close, "Close dialog")
                     .on_click(move |_, window, cx| clicked(&DismissEvent, window, cx)),
             );
-        let mut body = div()
+        let actions = !self.footer.is_empty();
+        let body = div()
             .flex()
             .flex_col()
-            .p(px(20.0))
+            .px(px(20.0))
+            .pt(px(20.0))
+            .pb(if actions { px(0.0) } else { px(20.0) })
             .text_size(t.font_size)
             .text_color(t.text)
             .children(self.body);
-        if !self.footer.is_empty() {
-            body = body.child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .mt(px(24.0))
-                    .children(self.footer),
-            );
-        }
+        // The actions stay in view below the body, which scrolls when the
+        // dialog meets its greatest height.
+        let footer = actions.then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .justify_end()
+                .gap(px(8.0))
+                .px(px(20.0))
+                .pt(px(24.0))
+                .pb(px(20.0))
+                .children(self.footer)
+        });
         let dialog = div()
             .id("dialog")
             .flex()
@@ -232,6 +240,7 @@ impl RenderOnce for Modal {
             })
             .child(header)
             .child(ScrollArea::new("body").flex_shrink(1.0).child(body))
+            .children(footer)
             .focus_trap("trap", &focus);
         // The web's `::backdrop`, less its blur, which gpui cannot draw.
         let backdrop = div()

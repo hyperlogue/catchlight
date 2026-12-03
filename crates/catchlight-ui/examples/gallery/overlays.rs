@@ -1,5 +1,6 @@
 //! The overlays section: dialogs, popovers, toasts and tooltips.
 
+use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, px,
 };
@@ -220,6 +221,13 @@ impl Gallery {
                                 }),
                             )),
                     )
+                    .when(wide, |modal| {
+                        // Taller than the window: the body scrolls, the
+                        // actions stay.
+                        modal.child(column().mt(px(12.0)).gap(px(6.0)).children(
+                            (1..=40).map(|n| Label::new(format!("Layer {n}: arm_{n}.png"))),
+                        ))
+                    })
                     .footer(
                         Button::new("show-error", "Fail")
                             .variant(ButtonVariant::Danger)
