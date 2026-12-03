@@ -20,6 +20,7 @@ use catchlight_ui::{
     Label, MenuBar, ScrollArea, Split, TOKENS, Tab, TabStrip, column, row,
 };
 
+use crate::controls;
 use crate::menus;
 use crate::panels::Slot;
 use crate::panels::official::empty_state;
@@ -500,9 +501,46 @@ impl Shell {
                     .into_any_element()
             }
         };
+        let sweep = &workspace.sweep;
+        let mut sweep_button = Button::new("sweep", sweep.label)
+            .compact(true)
+            .selected(sweep.playing)
+            .disabled(!sweep.enabled)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.on_replica(cx, Replica::toggle_sweep);
+            }));
+        if let Some(icon) = controls::icon(sweep.icon) {
+            sweep_button = sweep_button.icon(icon);
+        }
+        if let Some(title) = sweep.title {
+            sweep_button = sweep_button.tooltip(title);
+        }
+        let clip_stop = workspace.clip_stop.as_ref().map(|stop| {
+            Button::new("clip-stop", stop.label.clone())
+                .compact(true)
+                .icon(Icon::Stop)
+                .tooltip(stop.title.clone())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.on_replica(cx, Replica::stop);
+                }))
+        });
+        let motion = workspace.motion.as_ref().map(|motion| {
+            let pause = !motion.active;
+            Button::new("motion", motion.label)
+                .compact(true)
+                .selected(motion.active)
+                .disabled(!motion.enabled)
+                .tooltip(motion.title)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.on_replica(cx, |replica| replica.pause_motion(pause));
+                }))
+        });
         Dock::new("dock")
             .open(open)
             .tabs(tabs)
+            .action(sweep_button)
+            .when_some(clip_stop, Dock::action)
+            .when_some(motion, Dock::action)
             .action(
                 IconButton::new("reset-pose", Icon::Reset, "Reset pose")
                     .disabled(!workspace.reset_pose)
