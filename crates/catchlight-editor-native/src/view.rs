@@ -5,7 +5,9 @@
 use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::chrome::{CanvasChrome, StatusBar, Toolbar, WindowAction};
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
-use catchlight_editor_workbench::workspace::{DockTab, LeftTab, TabButton, Workspace};
+use catchlight_editor_workbench::workspace::{
+    DockTab, LeftTab, NO_MODEL_SIDE, NO_MODEL_STRUCTURE, TabButton, Workspace,
+};
 use catchlight_editor_workbench::{Cursor, Replica, Workbench};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
@@ -14,12 +16,13 @@ use catchlight_ui::gpui::{
     Window, div, px,
 };
 use catchlight_ui::{
-    Button, ButtonVariant, CountBadge, Dock, DocumentTab, DocumentTabs, Edge, EmptyState, Icon,
-    IconButton, Label, MenuBar, ScrollArea, Split, TOKENS, Tab, TabStrip, column, row,
+    Button, ButtonVariant, CountBadge, Dock, DocumentTab, DocumentTabs, Edge, Icon, IconButton,
+    Label, MenuBar, ScrollArea, Split, TOKENS, Tab, TabStrip, column, row,
 };
 
 use crate::menus;
 use crate::panels::Slot;
+use crate::panels::official::empty_state;
 use crate::shell::Shell;
 
 /// What one render shows of the workbench, read before anything is built,
@@ -369,19 +372,14 @@ impl Shell {
                 }
                 body.into_any_element()
             }
-            None => EmptyState::new(Icon::Group, "No model open")
-                .body("Open or create a model to inspect its node tree.")
-                .into_any_element(),
+            None => empty_state(&NO_MODEL_STRUCTURE).into_any_element(),
         };
         panel_frame().child(tabs).child(body)
     }
 
     fn right_panel(&mut self, seen: &Seen, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let Some(shown) = &seen.session else {
-            return panel_frame().child(
-                EmptyState::new(Icon::Settings, "No model open")
-                    .body("Node properties and model diagnostics appear here."),
-            );
+            return panel_frame().child(empty_state(&NO_MODEL_SIDE));
         };
         let tabs = strip("side-tabs", &shown.workspace.side_tabs, |_| None).on_select(cx.listener(
             |this, value: &SharedString, _, cx| {

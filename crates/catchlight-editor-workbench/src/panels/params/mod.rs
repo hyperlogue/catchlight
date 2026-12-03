@@ -14,18 +14,21 @@ pub use keys::KeyMarker;
 pub use sweep::{SWEEP_FRAME, SWEEP_RADIAN};
 
 use crate::modes::Mode;
+use crate::panels::official::EmptyState;
 use crate::panels::properties::{NumberRule, shown};
 use crate::panels::review::{CommentButton, ReviewBadge, ReviewMarks};
-use crate::panels::structure::{Empty, MESH_HOLDS, editable, find, root_of, tree_of};
+use crate::panels::structure::{MESH_HOLDS, editable, find, root_of, tree_of};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
-pub const NO_PARAMS: Empty = Empty {
+pub const NO_PARAMS: EmptyState = EmptyState {
+    icon: "settings",
     title: "No params",
     text: "Create a param to drive transforms, opacity, tint, or mesh deform bindings.",
 };
 
-pub const NO_MATCHING_PARAMS: Empty = Empty {
+pub const NO_MATCHING_PARAMS: EmptyState = EmptyState {
+    icon: "search",
     title: "No matching params",
     text: "Try a different name or clear the search to see all params.",
 };
@@ -119,7 +122,7 @@ pub struct ParamsView {
     pub driven: Vec<ParamCard>,
     /// Said over the driven group.
     pub driven_hint: Option<&'static str>,
-    pub empty: Option<Empty>,
+    pub empty: Option<EmptyState>,
     pub new_param: Option<NewParamView>,
     pub settings: Option<ParamSettings>,
     pub sweep: SweepButton,

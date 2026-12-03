@@ -25,15 +25,17 @@ pub use slots::{SLOTS_HINT, SlotRow, SlotsView};
 use crate::jobs::JobId;
 use crate::modes::Mode;
 use crate::notices::NoticeLevel;
+use crate::panels::official::EmptyState;
 use crate::panels::review::{CommentButton, ReviewMarks};
 use crate::panels::structure::{
-    Empty, add_texture, arranging_base, artwork_encoding, kind_label, refuse_non_artwork,
-    textures_of,
+    add_texture, arranging_base, artwork_encoding, kind_label, refuse_non_artwork, textures_of,
 };
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
-pub const NO_NODE_SELECTED: Empty = Empty {
+/// The web's `EmptyState` without an icon draws its default, "select".
+pub const NO_NODE_SELECTED: EmptyState = EmptyState {
+    icon: "select",
     title: "No node selected",
     text: "Select a node on the canvas or in the tree to inspect its properties.",
 };
@@ -59,7 +61,7 @@ impl State {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropertiesView {
-    Empty(Empty),
+    Empty(EmptyState),
     Node(Box<NodeProperties>),
 }
 

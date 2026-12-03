@@ -16,7 +16,7 @@ use catchlight_editor_protocol::{
     Command, NodeId, NodeKind, NodeKindArg, ResponseBody, SessionId, TexId,
 };
 use catchlight_editor_workbench::NoticeLevel;
-use catchlight_editor_workbench::panels::structure::{Disclosure, DropAt, Landing};
+use catchlight_editor_workbench::panels::structure::{self, Disclosure, DropAt, Landing};
 use catchlight_editor_workbench::{Clock, Mode, Workbench};
 
 use common::{Bench, add_group, gated, root};
@@ -137,7 +137,7 @@ fn a_search_keeps_matches_their_ancestors_and_what_lies_under_them() {
     replica.set_tree_search("nothing like it");
     let view = replica.structure_panel();
     assert!(view.rows.is_empty());
-    assert_eq!(view.empty.unwrap().title, "No matching nodes.");
+    assert_eq!(view.empty, Some(structure::NO_MATCHING_NODES));
 
     // Collapsing with no search outlives a search.
     replica.set_tree_search("");
@@ -446,10 +446,8 @@ fn the_artwork_tab_searches_owners_and_selects_one() {
             .replica(session)
             .unwrap()
             .artwork_panel()
-            .empty
-            .unwrap()
-            .title,
-        "No textures"
+            .empty,
+        Some(structure::NO_TEXTURES)
     );
     let files = vec![
         write(dir.path(), "Hair.png", SOLID_PNG),
@@ -467,8 +465,8 @@ fn the_artwork_tab_searches_owners_and_selects_one() {
     assert_eq!(view.rows[0].tooltip, "Hair");
     replica.set_artwork_search("no such art");
     assert_eq!(
-        replica.artwork_panel().empty.unwrap().title,
-        "No matching artwork"
+        replica.artwork_panel().empty,
+        Some(structure::NO_MATCHING_ARTWORK)
     );
     replica.set_artwork_search("");
 

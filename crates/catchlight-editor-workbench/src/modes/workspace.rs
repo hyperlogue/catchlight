@@ -6,7 +6,23 @@
 
 use super::Mode;
 use crate::Replica;
+use crate::panels::official::EmptyState;
 use crate::panels::structure::MESH_HOLDS;
+
+/// The left-hand panel with no model open.
+pub const NO_MODEL_STRUCTURE: EmptyState = EmptyState {
+    icon: "group",
+    title: "No model open",
+    text: "Open or create a model to inspect its node tree.",
+};
+
+/// The right-hand panel with no model open; the web draws its default
+/// icon, "select".
+pub const NO_MODEL_SIDE: EmptyState = EmptyState {
+    icon: "select",
+    title: "No model open",
+    text: "Node properties and model diagnostics appear here.",
+};
 
 /// The left-hand panel's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

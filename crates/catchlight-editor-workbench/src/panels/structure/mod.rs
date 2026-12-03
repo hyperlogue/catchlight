@@ -16,7 +16,7 @@ use catchlight_editor_protocol::{
 };
 
 pub(crate) use artwork::textures_of;
-pub use artwork::{ArtworkRow, ArtworkView};
+pub use artwork::{ArtworkRow, ArtworkView, NO_MATCHING_ARTWORK, NO_TEXTURES};
 pub(crate) use import::{add_texture, artwork_encoding, refuse_non_artwork};
 
 use crate::modes::Mode;
@@ -24,19 +24,9 @@ use crate::panels::review::ReviewBadge;
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
-/// What a panel shows in place of its content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Empty {
-    pub title: &'static str,
-    /// May be empty.
-    pub text: &'static str,
-}
-
-/// What the tree shows when a search matches nothing (`node-tree.tsx`).
-pub const NO_MATCHING_NODES: Empty = Empty {
-    title: "No matching nodes.",
-    text: "",
-};
+/// What the tree says in place of its rows when a search matches nothing:
+/// a line of the list, not an empty state (`node-tree.tsx`).
+pub const NO_MATCHING_NODES: &str = "No matching nodes.";
 
 /// A kind as the editor names it to a person (`kindLabels` in
 /// `authoring.ts`).
@@ -116,8 +106,8 @@ pub struct StructureView {
     /// Depth first, only the rows a person can see: collapsed subtrees and
     /// rows a search hides are left out.
     pub rows: Vec<TreeRow>,
-    /// Shown instead of rows when a search matches nothing.
-    pub empty: Option<Empty>,
+    /// Said instead of rows when a search matches nothing.
+    pub empty: Option<&'static str>,
     pub can_duplicate: bool,
     pub can_delete: bool,
     /// Mesh mode holds the panel, as does a saved version on show: it

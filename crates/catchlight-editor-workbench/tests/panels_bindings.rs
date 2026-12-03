@@ -14,7 +14,7 @@ use catchlight_editor_protocol::{
     ParamId, ResponseBody, ScalarTarget, SessionId,
 };
 use catchlight_editor_workbench::panels::bindings::{
-    BindingKey, BindingView, BindingsPanel, BindingsView, DeformField,
+    self, BindingKey, BindingView, BindingsPanel, BindingsView, DeformField,
 };
 use catchlight_editor_workbench::{Mode, Workbench};
 
@@ -107,13 +107,13 @@ fn the_panel_asks_for_a_node_then_a_param() {
     let (mut bench, session) = bench();
     let wb = &mut bench.workbench;
     let empty = |wb: &Workbench| match wb.replica(session).unwrap().bindings_panel() {
-        BindingsView::Empty(empty) => empty.title,
-        BindingsView::Panel(_) => "a panel",
+        BindingsView::Empty(empty) => Some(empty),
+        BindingsView::Panel(_) => None,
     };
-    assert_eq!(empty(wb), "No node selected");
+    assert_eq!(empty(wb), Some(bindings::NO_NODE_SELECTED));
     let node = group(wb, session, "Head");
     wb.select(session, Some(node)).unwrap();
-    assert_eq!(empty(wb), "No params");
+    assert_eq!(empty(wb), Some(bindings::NO_PARAMS));
 
     let angle = param(wb, session, "Angle", -1.0, 1.0);
     let blink = param(wb, session, "Blink", 0.0, 1.0);

@@ -31,7 +31,7 @@ use catchlight_ui::{Label, column};
 
 use crate::bench::Bench;
 
-mod official;
+pub(crate) mod official;
 
 /// Where a panel shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

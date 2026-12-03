@@ -129,7 +129,7 @@ fn subject_param(subject: &ExtensionRef) -> Option<&ParamId> {
 }
 
 /// A panel's placeholder when it has nothing to list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmptyState {
     /// An icon name from the editor's set.
     pub icon: &'static str,

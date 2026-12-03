@@ -18,17 +18,20 @@ pub use deform::{DeformField, DeformView};
 pub use keys::KeyStrip;
 
 use crate::modes::Mode;
+use crate::panels::official::EmptyState;
 use crate::panels::params::params_of;
-use crate::panels::structure::{Empty, arranging_base, find, root_of, tree_of};
+use crate::panels::structure::{arranging_base, find, root_of, tree_of};
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
-pub const NO_NODE_SELECTED: Empty = Empty {
+pub const NO_NODE_SELECTED: EmptyState = EmptyState {
+    icon: "link",
     title: "No node selected",
     text: "Select a node on the canvas or in the tree to edit its bindings.",
 };
 
-pub const NO_PARAMS: Empty = Empty {
+pub const NO_PARAMS: EmptyState = EmptyState {
+    icon: "key",
     title: "No params",
     text: "Create a param first to bind node properties or motion responses.",
 };
@@ -192,7 +195,7 @@ impl State {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BindingsView {
-    Empty(Empty),
+    Empty(EmptyState),
     Panel(Box<BindingsPanel>),
 }
 

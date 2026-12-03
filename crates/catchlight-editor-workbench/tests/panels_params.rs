@@ -16,7 +16,7 @@ use catchlight_editor_protocol::{
     Command, ErrorCode, NodeId, NodeKindArg, ParamId, ResponseBody, SessionId,
 };
 use catchlight_editor_workbench::panels::params::{
-    NewParamField, ParamBound, ParamsView, SWEEP_FRAME, SWEEP_RADIAN,
+    self, NewParamField, ParamBound, ParamsView, SWEEP_FRAME, SWEEP_RADIAN,
 };
 use catchlight_editor_workbench::{Clock, Mode, Workbench};
 
@@ -89,7 +89,7 @@ fn view(wb: &Workbench, session: SessionId) -> ParamsView {
     wb.replica(session).unwrap().params_panel()
 }
 
-fn names(cards: &[catchlight_editor_workbench::panels::params::ParamCard]) -> Vec<&str> {
+fn names(cards: &[params::ParamCard]) -> Vec<&str> {
     cards.iter().map(|card| card.name.as_str()).collect()
 }
 
@@ -97,7 +97,7 @@ fn names(cards: &[catchlight_editor_workbench::panels::params::ParamCard]) -> Ve
 fn params_fall_in_two_groups_and_a_search_filters_both() {
     let (mut bench, session) = bench();
     let wb = &mut bench.workbench;
-    assert_eq!(view(wb, session).empty.unwrap().title, "No params");
+    assert_eq!(view(wb, session).empty, Some(params::NO_PARAMS));
     assert!(view(wb, session).motion.is_none());
 
     let head = param(wb, session, "Head turn", -1.0, 1.0);
@@ -157,7 +157,7 @@ fn params_fall_in_two_groups_and_a_search_filters_both() {
     assert_eq!(names(&shown.posed), ["Head turn"]);
     assert!(shown.driven.is_empty() && shown.driven_hint.is_none());
     wb.replica_mut(session).unwrap().set_param_search("zzz");
-    assert_eq!(view(wb, session).empty.unwrap().title, "No matching params");
+    assert_eq!(view(wb, session).empty, Some(params::NO_MATCHING_PARAMS));
 
     wb.select_param_driver(session, &sway).unwrap();
     assert_eq!(wb.replica(session).unwrap().selection(), Some(&spring));

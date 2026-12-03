@@ -16,7 +16,8 @@ use catchlight_editor_protocol::{
     BlendMode, Command, MaskMode, NodeId, NodeKindArg, ParamId, ResponseBody, SessionId,
 };
 use catchlight_editor_workbench::panels::properties::{
-    Control, FlagField, NodeProperties, NumberField, PropertiesView, ResponseNumber, SourceKey,
+    self, Control, FlagField, NodeProperties, NumberField, PropertiesView, ResponseNumber,
+    SourceKey,
 };
 use catchlight_editor_workbench::{Generate, Mode, Workbench};
 
@@ -108,7 +109,7 @@ fn rev(wb: &Workbench, session: SessionId) -> u64 {
 fn nothing_selected_shows_the_empty_state() {
     let (bench, session) = bench();
     match bench.workbench.replica(session).unwrap().properties_panel() {
-        PropertiesView::Empty(empty) => assert_eq!(empty.title, "No node selected"),
+        PropertiesView::Empty(empty) => assert_eq!(empty, properties::NO_NODE_SELECTED),
         PropertiesView::Node(_) => panic!("a node is shown"),
     }
 }

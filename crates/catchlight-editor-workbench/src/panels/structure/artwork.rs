@@ -9,18 +9,21 @@ use catchlight_editor_protocol::{
 };
 use catchlight_editor_view::TextureImage;
 
-use super::{Empty, editable, flatten, root_of, tree_of};
+use super::{editable, flatten, root_of, tree_of};
 use crate::modes::Mode;
+use crate::panels::official::EmptyState;
 use crate::panels::properties::node_info;
 use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
-pub const NO_TEXTURES: Empty = Empty {
+pub const NO_TEXTURES: EmptyState = EmptyState {
+    icon: "part",
     title: "No textures",
     text: "Import PNG or TGA images to add part textures.",
 };
 
-pub const NO_MATCHING_ARTWORK: Empty = Empty {
+pub const NO_MATCHING_ARTWORK: EmptyState = EmptyState {
+    icon: "search",
     title: "No matching artwork",
     text: "Try a part name or clear the search to see all artwork.",
 };
@@ -29,7 +32,7 @@ pub const NO_MATCHING_ARTWORK: Empty = Empty {
 pub struct ArtworkView {
     pub search: String,
     pub rows: Vec<ArtworkRow>,
-    pub empty: Option<Empty>,
+    pub empty: Option<EmptyState>,
     /// Mesh mode holds the panel: it shows but takes nothing.
     pub inert: bool,
 }
