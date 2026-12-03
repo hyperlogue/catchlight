@@ -2,11 +2,11 @@
 
 use catchlight_ui::gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
-    Styled as _, div, px,
+    SharedString, Styled as _, div, px,
 };
 use catchlight_ui::{
-    DropdownItem, DropdownMenu, Icon, Keys, Label, Menu, MenuBar, MenuItem, column,
-    format_shortcut, row, shortcut_hint,
+    Button, DropdownItem, DropdownMenu, Icon, IconButton, Keys, Label, Menu, MenuBar, MenuItem,
+    Popover, ScrollArea, Select, column, format_shortcut, row, shortcut_hint,
 };
 
 use crate::{Gallery, section_panel};
@@ -159,6 +159,75 @@ impl Gallery {
                     .child(add)
                     .child(DropdownMenu::new("disabled-dropdown", "Disabled").disabled(true)),
             ))
+            .child(section_panel("Inside a scroll area, below a header", {
+                let kinds = ["Group", "Part", "Composite", "Mesh group"];
+                let scrolled_add = kinds.into_iter().fold(
+                    DropdownMenu::icon("scrolled-add", Icon::Plus, "Add node"),
+                    |menu, label| {
+                        menu.item(DropdownItem::new(label).on_click(cx.listener(
+                            move |this, _, _, cx| this.heard(format!("scrolled add {label}"), cx),
+                        )))
+                    },
+                );
+                let kind = self.scrolled_kind.clone();
+                let select = Select::new("scrolled-select")
+                    .placeholder("Kind")
+                    .option("group", "Group")
+                    .option("part", "Part")
+                    .option("composite", "Composite")
+                    .selected(kind)
+                    .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                        this.scrolled_kind = Some(value.clone());
+                        this.heard(format!("scrolled select {value}"), cx);
+                    }));
+                column()
+                    .w(px(420.0))
+                    .child(
+                        div()
+                            .h(px(36.0))
+                            .flex()
+                            .items_center()
+                            .child(Label::heading("A panel header")),
+                    )
+                    .child(
+                        ScrollArea::new("menus-scroll")
+                            .h(px(260.0))
+                            .children((1..=6).map(|n| Label::new(format!("Line above {n}"))))
+                            .child(
+                                row()
+                                    .gap(px(8.0))
+                                    .child(scrolled_add)
+                                    .child(div().w(px(160.0)).child(select))
+                                    .child(IconButton::new(
+                                        "scrolled-tip",
+                                        Icon::Fit,
+                                        "A tooltip in a scroll area",
+                                    ))
+                                    .child(
+                                        Popover::new("scrolled-popover", self.scrolled_popover)
+                                            .trigger(
+                                                Button::new("scrolled-popover-open", "Popover")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.scrolled_popover =
+                                                            !this.scrolled_popover;
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .on_dismiss(cx.listener(|this, _, _, cx| {
+                                                this.scrolled_popover = false;
+                                                cx.notify();
+                                            }))
+                                            .child(Button::new("scrolled-popover-act", "Act").on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.scrolled_popover = false;
+                                                    this.heard("scrolled popover act", cx);
+                                                }),
+                                            )),
+                                    ),
+                            )
+                            .children((1..=30).map(|n| Label::hint(format!("Line below {n}")))),
+                    )
+            }))
             .child(section_panel(
                 "Shortcut hints: this platform, macOS, elsewhere",
                 column().gap(px(4.0)).children(hints.map(|keys| {

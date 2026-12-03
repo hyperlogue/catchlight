@@ -40,6 +40,8 @@ struct Gallery {
     inputs: inputs::Inputs,
     layout: layout::Layout,
     lists: lists::Lists,
+    scrolled_kind: Option<SharedString>,
+    scrolled_popover: bool,
     overlays: overlays::Overlays,
     /// Holds the focus when nothing else does, so menu actions reach the
     /// gallery's handlers.
@@ -77,6 +79,8 @@ impl Gallery {
             inputs: inputs::Inputs::new(window, cx),
             layout: layout::Layout::new(),
             lists: lists::Lists::new(cx),
+            scrolled_kind: None,
+            scrolled_popover: false,
             overlays: overlays::Overlays::new(window, cx),
             focus,
             heard: 0,
