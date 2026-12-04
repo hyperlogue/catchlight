@@ -5,6 +5,7 @@ export type { Background, FrameOptions, PlayerOptions } from "./player.js";
 export type { HitTester, HitTesterOptions, Touch, TouchedPart } from "./hit.js";
 export { Playback } from "./playback.js";
 export type {
+  ExpressOptions,
   LiveInputs,
   Param,
   Playing,

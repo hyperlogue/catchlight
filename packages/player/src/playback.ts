@@ -37,6 +37,15 @@ export interface Playing {
   frame: number;
 }
 
+export interface ExpressOptions {
+  /** How strongly it shows, 0..1. 1 when unset. */
+  weight?: number;
+  /** Seconds it takes to ease in, and the one before it to ease out. 0.3 when unset. */
+  fade?: number;
+  /** Seconds it stays before easing out again by itself. It stays when unset. */
+  hold?: number;
+}
+
 export interface Param {
   id: string;
   name: string;
@@ -135,6 +144,38 @@ export abstract class Playback {
     this.player.clearVoice();
     this.#voiced = false;
     this.invalidate();
+  }
+
+  /**
+   * Shows `expression`, easing into it as the one shown before eases out;
+   * `undefined` eases back to no expression. It plays over the live
+   * expression weights without being one of `inputs()`, and authors
+   * nothing. False, with nothing changed, when the model has no expression
+   * of that name.
+   */
+  express(
+    expression: string | undefined,
+    { weight = 1, fade = 0.3, hold }: ExpressOptions = {},
+  ): boolean {
+    if (this.closed) return false;
+    const shown = this.player.express(expression, weight, fade, hold);
+    // The puppet keeps the views moving until the ease has arrived.
+    this.invalidate();
+    return shown;
+  }
+
+  /**
+   * Whether the eyes blink by themselves, at uneven intervals. Off until
+   * asked for. An eye a live control holds is left to it.
+   */
+  setBlinking(blinking: boolean): void {
+    if (this.closed) return;
+    this.player.setBlinking(blinking);
+    this.invalidate();
+  }
+
+  blinking(): boolean {
+    return !this.closed && this.player.blinking();
   }
 
   /** This tab's live inputs; the same object until they change. */

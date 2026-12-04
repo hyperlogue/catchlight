@@ -138,6 +138,33 @@ export class FakePlayer implements WasmPlayer {
     this.heard = undefined;
   }
 
+  /** What `express` was last asked, and the names it knows are `names.expressions`. */
+  expressed: [string | undefined, number, number, number | undefined] | undefined;
+  express(
+    name: string | undefined,
+    weight: number,
+    seconds: number,
+    hold: number | undefined,
+  ): boolean {
+    if (name !== undefined && !this.names.expressions.includes(name)) return false;
+    this.expressed = [name, weight, seconds, hold];
+    return true;
+  }
+
+  /** The world point last looked at; `undefined` for ahead. */
+  looking: [number, number] | undefined;
+  lookAt(x: number | undefined, y: number | undefined): void {
+    this.looking = x === undefined || y === undefined ? undefined : [x, y];
+  }
+
+  blinks = false;
+  setBlinking(blinking: boolean): void {
+    this.blinks = blinking;
+  }
+  blinking(): boolean {
+    return this.blinks;
+  }
+
   play(clip: string): boolean {
     if (!this.clips().includes(clip)) return false;
     this.clip = { name: clip, time: 0, frame: 0 };
@@ -200,6 +227,14 @@ export class FakeViewport implements WasmViewport {
   }
   setCamera(x: number, y: number, height: number): void {
     this.camera = [x, y, height];
+  }
+  /** Whether a frame holds the viewport, when `worldAt` answers nothing. */
+  drawing = false;
+  /** The canvas is 2 world units tall and wide about the camera, or about the origin. */
+  worldAt(x: number, y: number): Float32Array | undefined {
+    if (this.drawing) return undefined;
+    const [cx, cy, height] = this.camera ?? [0, 0, 2];
+    return new Float32Array([cx + (x - 0.5) * height, cy + (0.5 - y) * height]);
   }
   background: [number, number, number] | "transparent" | undefined;
   setBackground(red: number, green: number, blue: number): void {

@@ -54,3 +54,132 @@ fn a_held_puppet_stops_its_clip_and_keeps_its_own_pause() {
     playback.set_held(false);
     assert!(playback.motion_paused() && !playback.motion_running());
 }
+
+/// The value of the param the model maps `control` onto.
+fn mapped(playback: &Playback, control: &str) -> f32 {
+    let mapping = playback
+        .model()
+        .extension::<catchlight_extension_humanoid::Humanoid>()
+        .unwrap()
+        .mapping(control)
+        .unwrap();
+    value(playback, &mapping.param)
+}
+
+/// A param's value, which is its default while nothing has posed it.
+fn value(playback: &Playback, id: &catchlight_core::ParamId) -> f32 {
+    let default = || {
+        playback
+            .params()
+            .iter()
+            .find(|p| &p.id == id)
+            .unwrap()
+            .default
+    };
+    playback.param_value(id).unwrap_or_else(default)
+}
+
+/// Ticks at 60 Hz until the puppet stops moving; the seconds that took.
+fn settle(playback: &mut Playback) -> f32 {
+    let mut seconds = 0.0;
+    while playback.tick(1.0 / 60.0) {
+        seconds += 1.0 / 60.0;
+        assert!(seconds < 10.0, "still moving after ten seconds");
+    }
+    seconds
+}
+
+#[test]
+fn an_expression_is_shown_by_easing_into_it_and_out_of_the_last() {
+    let mut playback = lan();
+    playback.set_motion_paused(true);
+    assert!(!playback.express(Some("no such expression"), 1.0, 0.3, None));
+    assert!(!playback.tick(1.0 / 60.0), "nothing to ease");
+
+    let expression = playback.expressions().into_iter().next().unwrap();
+    let pose = |playback: &Playback| -> Vec<f32> {
+        let params = playback.params();
+        params.iter().map(|p| value(playback, &p.id)).collect()
+    };
+    let rest = pose(&playback);
+    assert!(playback.express(Some(&expression), 1.0, 0.3, None));
+    assert_eq!(pose(&playback), rest, "it starts from where the face was");
+    assert!(playback.tick(0.15));
+    let halfway = pose(&playback);
+    assert_ne!(halfway, rest);
+    let took = settle(&mut playback);
+    assert!((0.1..0.2).contains(&took), "{took}");
+    let shown = pose(&playback);
+    assert_ne!(shown, halfway);
+    assert!(playback.inputs().expressions.is_empty(), "not a live input");
+
+    assert!(playback.express(None, 1.0, 0.3, None));
+    settle(&mut playback);
+    assert_eq!(pose(&playback), rest);
+}
+
+#[test]
+fn the_eyes_and_head_turn_toward_a_point_beside_the_head() {
+    let mut playback = lan();
+    playback.set_motion_paused(true);
+    let head = playback.zone_bounds("head").unwrap();
+    let center = (head.min + head.max) * 0.5;
+    let width = head.max.x - head.min.x;
+    let rest = (
+        mapped(&playback, "eye_left_gaze_x"),
+        mapped(&playback, "head_yaw"),
+    );
+
+    let turned = |playback: &mut Playback, x: f32| {
+        playback.look_at(Some(catchlight_core::Vec2::new(center.x + x, center.y)));
+        settle(playback);
+        (
+            mapped(playback, "eye_left_gaze_x"),
+            mapped(playback, "head_yaw"),
+        )
+    };
+    let left = turned(&mut playback, 3.0 * width);
+    let right = turned(&mut playback, -3.0 * width);
+    assert_ne!(left.0, rest.0);
+    assert_ne!(left.1, rest.1);
+    assert!(
+        (left.0 - rest.0) * (right.0 - rest.0) < 0.0
+            && (left.1 - rest.1) * (right.1 - rest.1) < 0.0,
+        "either side of ahead: {left:?} {rest:?} {right:?}"
+    );
+
+    playback.set_control("head_yaw", Some(0.0));
+    assert_eq!(mapped(&playback, "head_yaw"), rest.1, "a live value wins");
+    playback.set_control("head_yaw", None);
+    playback.look_at(None);
+    settle(&mut playback);
+    assert_eq!(
+        (
+            mapped(&playback, "eye_left_gaze_x"),
+            mapped(&playback, "head_yaw")
+        ),
+        rest
+    );
+}
+
+#[test]
+fn eyes_blink_only_when_asked_and_keep_the_puppet_moving() {
+    let mut playback = lan();
+    playback.set_motion_paused(true);
+    let open = mapped(&playback, "eye_left_open");
+    let shut = |playback: &mut Playback| {
+        let mut most = 0.0_f32;
+        for _ in 0..(8 * 60) {
+            playback.tick(1.0 / 60.0);
+            most = most.max((mapped(playback, "eye_left_open") - open).abs());
+        }
+        most
+    };
+    assert_eq!(shut(&mut playback), 0.0);
+    playback.set_blinking(true);
+    assert!(playback.tick(1.0 / 60.0));
+    assert!(shut(&mut playback) > 0.0);
+    playback.set_blinking(false);
+    assert!(!playback.tick(1.0 / 60.0));
+    assert_eq!(mapped(&playback, "eye_left_open"), open);
+}

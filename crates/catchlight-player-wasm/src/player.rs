@@ -328,6 +328,47 @@ impl Player {
         self.scene.borrow_mut().scene.playback_mut().clear_voice();
     }
 
+    /// Shows expression `name`, eased over `seconds` to `weight` as the one
+    /// shown before eases out, and out again after `hold` seconds when
+    /// given; `undefined` eases out whatever is shown. `false` when the model
+    /// has no such expression.
+    #[must_use]
+    pub fn express(
+        &self,
+        name: Option<String>,
+        weight: f32,
+        seconds: f32,
+        hold: Option<f32>,
+    ) -> bool {
+        self.scene
+            .borrow_mut()
+            .scene
+            .playback_mut()
+            .express(name.as_deref(), weight, seconds, hold)
+    }
+
+    /// Turns the eyes and the head toward a world point; with either
+    /// coordinate `undefined`, ahead again.
+    #[wasm_bindgen(js_name = lookAt)]
+    pub fn look_at(&self, x: Option<f32>, y: Option<f32>) {
+        let point = x.zip(y).map(|(x, y)| glam::Vec2::new(x, y));
+        self.scene.borrow_mut().scene.playback_mut().look_at(point);
+    }
+
+    #[wasm_bindgen(js_name = setBlinking)]
+    pub fn set_blinking(&self, blinking: bool) {
+        self.scene
+            .borrow_mut()
+            .scene
+            .playback_mut()
+            .set_blinking(blinking);
+    }
+
+    #[must_use]
+    pub fn blinking(&self) -> bool {
+        self.scene.borrow().scene.playback().blinking()
+    }
+
     /// As JSON `{ controls, expressions, visemes }`, each a map of name to
     /// value.
     #[must_use]

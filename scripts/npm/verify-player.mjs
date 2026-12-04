@@ -67,6 +67,32 @@ window.start = async () => {
     result.posed = Math.max(result.posed, changed(rest, await picture()));
     player.setParam(param.id, param.default);
   }
+
+  // Each eases the face away from rest and back to it.
+  const moved = async () => changed(rest, await picture());
+  result.expressed = [player.express('no such expression'), player.express('happy', { fade: 0.1 })];
+  await sleep(500);
+  result.expressed.push(await moved());
+  player.express(undefined, { fade: 0.1 });
+  await sleep(500);
+  result.expressed.push(await moved());
+
+  player.lookAt(canvas.clientWidth * 2, 0);
+  await sleep(2500);
+  result.looked = [await moved()];
+  player.lookAt();
+  await sleep(2500);
+  result.looked.push(await moved());
+
+  player.setBlinking(true);
+  result.blinked = [0];
+  for (const until = performance.now() + 7000; performance.now() < until;) {
+    result.blinked[0] = Math.max(result.blinked[0], await moved());
+  }
+  player.setBlinking(false);
+  await sleep(200);
+  result.blinked.push(await moved());
+
   result.framed = player.frame('full_body');
   result.unmarked = player.frame('no such zone');
 
@@ -139,6 +165,11 @@ export async function playerDraws(root, output, releases) {
           assert(result.posed > 100, 'A param must move the model');
           assert.equal(result.bounds?.length, 4);
           assert.deepEqual([result.framed, result.unmarked], [true, false]);
+          const [unknown, known, shown, cleared] = result.expressed;
+          assert.deepEqual([unknown, known], [false, true], 'Only an expression the model has is shown');
+          assert(shown > 20 && cleared === 0, 'An expression eases in and out again');
+          assert(result.looked[0] > 20 && result.looked[1] === 0, 'The eyes and head turn to a point and back');
+          assert(result.blinked[0] > 20 && result.blinked[1] === 0, 'The eyes blink only while asked to');
           const { clear } = result;
           assert.deepEqual(clear.size.slice(0, 2), clear.size.slice(2), 'A capture is the canvas in device pixels');
           assert.deepEqual(clear.corner, [0, 0, 0, 0], 'A transparent background leaves the corner clear');

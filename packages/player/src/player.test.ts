@@ -234,6 +234,52 @@ describe("a player", () => {
     expect(wasm.testers.length).toBe(1);
   });
 
+  test("shows an expression the model has, with defaults a page need not give", async () => {
+    const { player, fake, view } = await open();
+    fake.names.expressions = ["happy"];
+    const before = view.invalidated;
+    expect(player.express("happy")).toBe(true);
+    expect(fake.expressed).toEqual(["happy", 1, 0.3, undefined]);
+    expect(view.invalidated).toBeGreaterThan(before);
+    expect(player.express("happy", { weight: 0.5, fade: 1, hold: 2 })).toBe(true);
+    expect(fake.expressed).toEqual(["happy", 0.5, 1, 2]);
+    expect(player.express("smug")).toBe(false);
+    expect(fake.expressed?.[0]).toBe("happy");
+    expect(player.express(undefined, { fade: 0 })).toBe(true);
+    expect(fake.expressed).toEqual([undefined, 1, 0, undefined]);
+
+    player.dispose();
+    expect(player.express("happy")).toBe(false);
+  });
+
+  test("looks at a point on or off the canvas, and ahead again", async () => {
+    const { player, fake, view } = await open();
+    player.setCamera({ center: [1, 2], height: 2 });
+    player.lookAt(150, 50);
+    expect(fake.looking).toEqual([1.5, 2.5]);
+    player.lookAt(-100, 300);
+    expect(fake.looking).toEqual([-1, 0]);
+
+    view.drawing = true;
+    player.lookAt(100, 100);
+    expect(fake.looking).toEqual([-1, 0]);
+    view.drawing = false;
+
+    const before = view.invalidated;
+    player.lookAt();
+    expect(fake.looking).toBeUndefined();
+    expect(view.invalidated).toBeGreaterThan(before);
+  });
+
+  test("blinks only once asked to", async () => {
+    const { player, fake } = await open();
+    expect(player.blinking()).toBe(false);
+    player.setBlinking(true);
+    expect([player.blinking(), fake.blinks]).toEqual([true, true]);
+    player.dispose();
+    expect(player.blinking()).toBe(false);
+  });
+
   test("captures the picture as an image", async () => {
     const saved = globalThis.ImageData;
     globalThis.ImageData = class {

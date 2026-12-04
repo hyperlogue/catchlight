@@ -158,6 +158,28 @@ export class Player extends Playback {
   }
 
   /**
+   * Turns the eyes, and the head a little after them, toward `(x, y)` in CSS
+   * pixels from the canvas's top-left, as `offsetX` and `offsetY` are; the
+   * point may lie outside the canvas. With no point the model looks ahead
+   * again. Eased, so it can be called on every pointer move, and a control
+   * that has a live value is left to it.
+   */
+  lookAt(x?: number, y?: number): void {
+    if (this.#closed) return;
+    if (x === undefined || y === undefined) {
+      this.player.lookAt(undefined, undefined);
+    } else {
+      const { clientWidth, clientHeight } = this.#canvas;
+      if (!(clientWidth > 0 && clientHeight > 0)) return;
+      // A frame in flight holds the viewport; the next move finds it free.
+      const at = this.#view.worldAt(x / clientWidth, y / clientHeight);
+      if (!at) return;
+      this.player.lookAt(at[0], at[1]);
+    }
+    this.invalidate();
+  }
+
+  /**
    * Makes what answers whether the model draws under a pointer. It decodes
    * the alpha of every texture first, a fraction of a second spread over
    * tasks, and keeps it until disposed: megabytes for a large model, which

@@ -57,6 +57,17 @@ export interface WasmPlayer extends WasmOwned {
   /** JSON `Voice`; `undefined` with no voice. */
   voice(): string | undefined;
   clearVoice(): void;
+  /** Eases `name` in over `seconds`, and out after `hold`; `undefined` eases all out. */
+  express(
+    name: string | undefined,
+    weight: number,
+    seconds: number,
+    hold: number | undefined,
+  ): boolean;
+  /** A world point to look at; ahead again with either `undefined`. */
+  lookAt(x: number | undefined, y: number | undefined): void;
+  setBlinking(blinking: boolean): void;
+  blinking(): boolean;
   play(clip: string): boolean;
   stop(): void;
   /** JSON `Playing`; `undefined` when nothing plays. */
@@ -85,6 +96,11 @@ export interface WasmFrame {
 export interface WasmViewport extends WasmOwned {
   /** At most one frame follows. */
   invalidate(): void;
+  /**
+   * The world point `[x, y]`, Y-up, at fractions `(x, y)` of the canvas from
+   * its top-left; `undefined` while a frame is being drawn.
+   */
+  worldAt(x: number, y: number): Float32Array | undefined;
   /** Device pixels; the caller has already resized the canvas. */
   resize(width: number, height: number): void;
   setCamera(centerX: number, centerY: number, height: number): void;

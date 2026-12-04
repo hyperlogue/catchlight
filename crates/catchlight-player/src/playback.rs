@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
 use catchlight_core::{LoadError, Model, ModelFormat, NodeKind, ParamId, Puppet, Vec2, load_model};
 use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
-use catchlight_extension_expressions::{Expressions, Group, LipSync, ShapeReader};
-use catchlight_extension_humanoid::{Body, Humanoid};
+use catchlight_extension_expressions::{Expressions, Fades, Group, LipSync, ShapeReader};
+use catchlight_extension_humanoid::{Blink, Body, Gaze, Humanoid};
 use serde::{Deserialize, Serialize};
 
 /// The clip that plays and where it is.
@@ -46,6 +46,18 @@ pub struct ParamInfo {
     pub default: f32,
 }
 
+/// What a gaze is measured from.
+#[derive(Debug, Clone, Copy)]
+struct Head {
+    center: Vec2,
+    /// How far from `center` a point is that the eyes turn all the way to.
+    reach: f32,
+}
+
+/// A point this many times the head's size from its centre turns the eyes
+/// all the way.
+const GAZE_REACH: f32 = 1.5;
+
 /// A model and its puppet. Live inputs and the playing clip are never
 /// written to the model.
 pub struct Playback {
@@ -60,8 +72,16 @@ pub struct Playback {
     inputs: LiveInputs,
     /// The voice the mouth follows.
     voice: Option<LipSync>,
-    /// `inputs` with the voice's visemes raised over them, for one tick.
-    voiced: LiveInputs,
+    /// The expression shown by [`Self::express`].
+    fades: Fades,
+    gaze: Gaze,
+    blink: Option<Blink>,
+    /// Where the head is at rest, which a gaze is measured from, and the
+    /// model generation it was measured in.
+    head: Option<(u64, Option<Head>)>,
+    /// `inputs` with what the voice, the shown expression, the gaze and the
+    /// blink give raised over them, for one tick.
+    driven: LiveInputs,
     held: bool,
     motion_paused: bool,
 }
@@ -111,7 +131,11 @@ impl Playback {
             player: AnimationPlayer::default(),
             inputs: LiveInputs::default(),
             voice: None,
-            voiced: LiveInputs::default(),
+            fades: Fades::default(),
+            gaze: Gaze::default(),
+            blink: None,
+            head: None,
+            driven: LiveInputs::default(),
             held: false,
             motion_paused: false,
         };
@@ -311,6 +335,99 @@ impl Playback {
         self.tick(0.0);
     }
 
+    /// Shows the expression `name`, eased over `seconds` to `weight` as the
+    /// one shown before it eases out; with `hold` it eases out again after
+    /// that many seconds. `None` eases out whatever is shown. Raised over
+    /// the live weights and never one of [`Self::inputs`]; the puppet keeps
+    /// moving until it has arrived. `false`, with nothing changed, when the
+    /// model has no such expression.
+    pub fn express(
+        &mut self,
+        name: Option<&str>,
+        weight: f32,
+        seconds: f32,
+        hold: Option<f32>,
+    ) -> bool {
+        match name {
+            Some(name) => {
+                let known = self
+                    .model
+                    .extension::<Expressions>()
+                    .is_ok_and(|e| e.contains(Group::Expression, name));
+                if !known {
+                    return false;
+                }
+                self.fades.show(name, weight, seconds, hold);
+            }
+            None => self.fades.clear(seconds),
+        }
+        self.tick(0.0);
+        true
+    }
+
+    /// Turns the eyes, and the head after them, toward the world point
+    /// `point`, measured from where the head is at rest: the marked head, or
+    /// else the top of what the model draws. `None` looks ahead again. A
+    /// control with a live value of its own is left to it.
+    pub fn look_at(&mut self, point: Option<Vec2>) {
+        let offset = point.and_then(|point| {
+            let head = self.head()?;
+            Some((point - head.center) / head.reach)
+        });
+        self.gaze.look(offset);
+        self.tick(0.0);
+    }
+
+    /// Whether the eyes blink by themselves, which keeps the puppet moving.
+    /// An eye with a live value of its own is left to it.
+    pub fn set_blinking(&mut self, blinking: bool) {
+        if blinking == self.blink.is_some() {
+            return;
+        }
+        // Any seed will do; the model's identity keeps two apart.
+        self.blink = blinking.then(|| Blink::new(self.model.identity() as u32));
+        self.tick(0.0);
+    }
+
+    pub const fn blinking(&self) -> bool {
+        self.blink.is_some()
+    }
+
+    fn head(&mut self) -> Option<Head> {
+        let generation = self.model.generation();
+        if let Some((of, head)) = self.head
+            && of == generation
+        {
+            return head;
+        }
+        let head = Body::at_rest(&self.model).ok().and_then(|body| {
+            let head = match (body.head, body.full_body) {
+                (Some(head), _) => {
+                    let size = head.max - head.min;
+                    Head {
+                        center: (head.min + head.max) * 0.5,
+                        reach: size.max_element() * GAZE_REACH,
+                    }
+                }
+                // About where a head is on a standing figure.
+                (None, Some(body)) => {
+                    let size = body.max - body.min;
+                    Head {
+                        center: Vec2::new(
+                            (body.min.x + body.max.x) * 0.5,
+                            body.max.y - size.y * 0.12,
+                        ),
+                        reach: size.y * 0.2 * GAZE_REACH,
+                    }
+                }
+                (None, None) => return None,
+            };
+            (head.reach > 0.0 && head.reach.is_finite()).then_some(head)
+        });
+        self.head = Some((generation, head));
+        head
+    }
+
     pub fn inputs(&self) -> LiveInputValues {
         let inputs = &self.inputs;
         LiveInputValues {
@@ -374,24 +491,45 @@ impl Playback {
         self.tick(0.0);
     }
 
-    /// Evaluate one step of `dt` seconds: the voice, the live inputs and the
-    /// playing clip, then the puppet. Returns whether the puppet is still
-    /// moving: a voice is heard, a clip plays or a motion response has not
-    /// settled. Viewports use [`Self::frame`] so two canvases do not step the
+    /// Evaluate one step of `dt` seconds: the voice, the shown expression,
+    /// the gaze and the blink over the live inputs, and the playing clip,
+    /// then the puppet. Returns whether the puppet is still moving: a voice
+    /// is heard, a clip plays, the eyes blink, or an ease or a motion
+    /// response has not settled. Viewports use [`Self::frame`] so two canvases do not step the
     /// puppet twice.
     pub fn tick(&mut self, dt: f32) -> bool {
-        let inputs = match &self.voice {
-            Some(voice) => {
-                self.voiced.clone_from(&self.inputs);
-                voice.raise_visemes(&mut self.voiced.visemes);
-                &self.voiced
+        let fading = self.fades.step(dt);
+        let turning = self.gaze.step(dt);
+        if let Some(blink) = &mut self.blink {
+            blink.step(dt);
+        }
+        let drives = self.voice.is_some()
+            || self.blink.is_some()
+            || !self.fades.is_empty()
+            || !self.gaze.is_ahead();
+        let inputs = if drives {
+            self.driven.clone_from(&self.inputs);
+            self.fades.raise(&mut self.driven.expressions);
+            self.gaze.pose(&mut self.driven.controls);
+            if let Some(blink) = &self.blink {
+                blink.pose(&mut self.driven.controls);
             }
-            None => &self.inputs,
+            if let Some(voice) = &self.voice {
+                voice.raise_visemes(&mut self.driven.visemes);
+            }
+            &self.driven
+        } else {
+            &self.inputs
         };
         self.player
             .advance_with(&mut self.puppet, dt, Rig::of(&self.model), inputs);
         let motion = self.puppet.tick(&self.model, dt);
-        motion.motion_responses || self.player.is_playing() || self.voice.is_some()
+        motion.motion_responses
+            || self.player.is_playing()
+            || self.voice.is_some()
+            || self.blink.is_some()
+            || fading
+            || turning
     }
 
     /// Advance to the animation frame stamped `now_ms`; ticks at most once per
