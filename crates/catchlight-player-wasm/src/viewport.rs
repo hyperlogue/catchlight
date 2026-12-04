@@ -348,9 +348,9 @@ impl SurfaceBlit {
         })
     }
 
-    /// `Load`, not a clear: outside the rectangle is the main view's last frame,
-    /// about to be redrawn. `for_page` converts a transparent frame to what the
-    /// page composites.
+    /// An extra passes `Load`, not a clear: outside the rectangle is the main
+    /// view's last frame, about to be redrawn. `for_page` converts a transparent
+    /// frame to what the page composites.
     fn draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -358,6 +358,7 @@ impl SurfaceBlit {
         bind: &wgpu::BindGroup,
         (width, height): (u32, u32),
         for_page: bool,
+        load: wgpu::LoadOp<wgpu::Color>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("catchlight surface blit"),
@@ -366,7 +367,7 @@ impl SurfaceBlit {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
+                    load,
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -705,12 +706,27 @@ impl Inner {
         // it, so what is presented is this frame and not the last.
         match (&self.target, &self.offscreen) {
             (Target::Extra(extra), _) => {
-                self.blit
-                    .draw(done.encoder(), &view, &extra.bind, rendered, transparent);
+                self.blit.draw(
+                    done.encoder(),
+                    &view,
+                    &extra.bind,
+                    rendered,
+                    transparent,
+                    wgpu::LoadOp::Load,
+                );
             }
             (_, Some(offscreen)) => {
-                self.blit
-                    .draw(done.encoder(), &view, &offscreen.bind, rendered, true);
+                // The surface texture is new this frame. Loading it makes wgpu
+                // zero it in a pass of its own first; clearing here is the same
+                // picture in one pass.
+                self.blit.draw(
+                    done.encoder(),
+                    &view,
+                    &offscreen.bind,
+                    rendered,
+                    true,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                );
             }
             _ => {}
         }
