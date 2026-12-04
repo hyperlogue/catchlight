@@ -104,6 +104,7 @@ let microphone: FakeStream | undefined;
 const saved = new Map<string, PropertyDescriptor | undefined>();
 const globals: Record<string, unknown> = {
   AudioContext: FakeContext,
+  AudioNode: FakeNode,
   HTMLMediaElement: FakeElement,
   requestAnimationFrame: (callback: () => void) => {
     frames.set(nextFrame, callback);
@@ -265,10 +266,37 @@ describe("lip sync", () => {
     expect(tap.to).toEqual(new Set([context.destination]));
   });
 
+  test("a node of the page's graph is heard in its own context, which is left open", async () => {
+    const { player, playback } = open();
+    FakeContext.gesture = false;
+    const context = new FakeContext();
+    const speech = new FakeNode(context);
+    speech.connect(context.destination);
+    const sync = await startLipSync(playback, speech as unknown as AudioNode);
+    expect(FakeContext.made).toEqual([context]);
+    expect(speech.to).toEqual(new Set([context.destination, only(context.analysers)]));
+
+    FakeContext.gesture = true;
+    dispatchEvent(new Event("pointerup"));
+    expect(context.state).toBe("suspended");
+
+    context.currentTime += 0.01;
+    runFrame();
+    expect(player.heard?.samples).toHaveLength(480);
+
+    sync.stop();
+    expect(speech.to).toEqual(new Set([context.destination]));
+    expect(context.closed).toBe(false);
+    expect(player.heard).toBeUndefined();
+  });
+
   test("only an element's sound can be delayed", async () => {
     const { playback } = open();
     await expect(startLipSync(playback, stream(), { delaySound: true })).rejects.toThrow("element");
     await expect(startLipSync(playback, undefined, { delaySound: true })).rejects.toThrow("element");
+    const node = new FakeNode(new FakeContext()) as unknown as AudioNode;
+    FakeContext.made = [];
+    await expect(startLipSync(playback, node, { delaySound: true })).rejects.toThrow("element");
     expect(asked).toEqual([]);
     expect(FakeContext.made).toEqual([]);
   });

@@ -6,8 +6,11 @@
 
 import type { Playback, ShapeReader, Voice } from "./playback.js";
 
-/** A microphone or call stream, or an `<audio>` or `<video>` element. */
-export type VoiceSource = MediaStream | HTMLMediaElement;
+/**
+ * A microphone or call stream, an `<audio>` or `<video>` element, or a node
+ * of the page's own audio graph, such as the gain its speech plays through.
+ */
+export type VoiceSource = MediaStream | HTMLMediaElement | AudioNode;
 
 export interface LipSyncOptions {
   /** How the mouth's shapes are read; the default when unset. */
@@ -129,27 +132,40 @@ function isElement(source: VoiceSource): source is HTMLMediaElement {
   return typeof HTMLMediaElement !== "undefined" && source instanceof HTMLMediaElement;
 }
 
+function isNode(source: VoiceSource): source is AudioNode {
+  return typeof AudioNode !== "undefined" && source instanceof AudioNode;
+}
+
 /**
  * Starts the mouth following `source`, or the microphone when there is none,
  * which asks for permission. An element keeps playing through Web Audio after
- * `stop`.
+ * `stop`. A node is heard in its own context, which stays the caller's to
+ * resume and close, and its other connections are left as they were.
  */
 export async function startLipSync(
   playback: Playback,
   source?: VoiceSource,
   { reader, delaySound = false }: LipSyncOptions = {},
 ): Promise<LipSync> {
-  let context: AudioContext;
+  let context: BaseAudioContext;
   let tap: AudioNode;
   let element: ElementTap | undefined;
   let opened: MediaStream | undefined;
+  /** The context made here for a stream, which `stop` closes. */
+  let made: AudioContext | undefined;
+  let unlock = (): void => undefined;
   const fromElement = source !== undefined && isElement(source);
   if (delaySound && !fromElement) {
     throw new Error("delaySound needs an <audio> or <video> element");
   }
-  if (fromElement) {
+  if (source !== undefined && isNode(source)) {
+    tap = source;
+    context = source.context;
+  } else if (fromElement) {
     element = tapElement(source);
     ({ context, node: tap } = element);
+    hearThroughSilentMode();
+    unlock = unlockOnGesture(element.context);
   } else {
     if (!source) allowRecording();
     const stream =
@@ -157,11 +173,11 @@ export async function startLipSync(
       (opened = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       }));
-    context = new AudioContext();
-    tap = context.createMediaStreamSource(stream);
+    made = new AudioContext();
+    context = made;
+    tap = made.createMediaStreamSource(stream);
+    unlock = unlockOnGesture(made);
   }
-  if (fromElement) hearThroughSilentMode();
-  const unlock = unlockOnGesture(context);
 
   const undelay =
     delaySound && element
@@ -185,8 +201,8 @@ export async function startLipSync(
     tap.disconnect(analyser);
     undelay?.();
     for (const track of opened?.getTracks() ?? []) track.stop();
-    // An element's context outlives this lip sync; a stream's is its own.
-    if (!fromElement) void context.close().catch(() => undefined);
+    // An element's context outlives this lip sync, and a node's is the caller's.
+    void made?.close().catch(() => undefined);
     playback.clearVoice();
   };
   const listen = () => {
