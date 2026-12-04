@@ -60,10 +60,9 @@ pub struct HitTester {
     /// The model's identity and generation `kept` is of.
     of: (u64, u64),
     posed: Posed,
-    grid: Grid,
-    /// The part that decided the last query, asked first in the next: a
-    /// pointer mostly stays over what it was over.
-    decider: Option<NodeIdx>,
+    /// The last two lattices asked for, the latest first: a pointer asks
+    /// about its point and about a radius around it in turn.
+    asked: [Asked; 2],
     scratch: Scratch,
 }
 
@@ -81,8 +80,7 @@ impl HitTester {
             kept: Vec::new(),
             of: (0, 0),
             posed: Posed::default(),
-            grid: Grid::default(),
-            decider: None,
+            asked: [Asked::default(), Asked::default()],
             scratch: Scratch::default(),
         }
     }
@@ -145,16 +143,22 @@ impl HitTester {
         }
         self.kept.resize(puppet.len(), Kept::default());
         self.place(model, puppet);
-        self.grid.place(area);
+        if self.asked[0].grid.shape != Some((area.radius, area.spacing)) {
+            self.asked.swap(0, 1);
+        }
+        let Asked { grid, decider } = &mut self.asked[0];
+        if grid.place(area) {
+            *decider = None;
+        }
         let mut query = Query {
             planes: &self.planes,
             posed: &self.posed,
             kept: &mut self.kept,
             scratch: &mut self.scratch,
-            decider: &mut self.decider,
+            decider,
             model,
             puppet,
-            grid: &self.grid,
+            grid,
             least: (f32::from(self.threshold) - 0.5) / 255.0,
         };
         query.run()
@@ -170,6 +174,11 @@ fn plane_of<'a>(
     let (held, plane) = planes.get(index)?.as_ref()?;
     (model.texture_ids().get(index) == Some(held)).then_some(plane)
 }
+
+/// How far along a mesh's list of triangles to look about the one that
+/// answered last, before drawing the whole part: a mesh mostly lists
+/// neighbours close together.
+const NEAR: usize = 8;
 
 /// Bits kept of each alpha value. Most of a texture is clear or solid, and
 /// the edges between are interpolated, so a few levels lose little.
@@ -251,6 +260,15 @@ impl Plane {
     }
 }
 
+/// A lattice and what answered the last query over it.
+#[derive(Debug, Default)]
+struct Asked {
+    grid: Grid,
+    /// The part that decided and which of its triangles did, asked first in
+    /// the next query: a pointer mostly stays over what it was over.
+    decider: Option<(NodeIdx, usize)>,
+}
+
 /// The sample points: a lattice about the centre, kept to the ellipse.
 #[derive(Debug, Default)]
 struct Grid {
@@ -270,7 +288,8 @@ struct Grid {
 impl Grid {
     /// Moves the lattice to `area`, laying it out again only for another
     /// radius or spacing: a pointer asks with the same ones every time.
-    fn place(&mut self, area: HitArea) {
+    /// Returns whether it was laid out again.
+    fn place(&mut self, area: HitArea) -> bool {
         let axis = |radius: f32, spacing: f32| -> (usize, f32) {
             if !radius.is_finite() || radius <= 0.0 {
                 return (0, 1.0);
@@ -285,7 +304,8 @@ impl Grid {
         };
         let (nx, sx) = axis(area.radius.x, area.spacing.x);
         let (ny, sy) = axis(area.radius.y, area.spacing.y);
-        if self.shape != Some((area.radius, area.spacing)) {
+        let anew = self.shape != Some((area.radius, area.spacing));
+        if anew {
             self.shape = Some((area.radius, area.spacing));
             (self.cols, self.rows) = (2 * nx + 1, 2 * ny + 1);
             self.step = Vec2::new(sx, sy);
@@ -303,6 +323,7 @@ impl Grid {
         self.origin = area.center - reach;
         self.min = area.center - reach;
         self.max = area.center + reach;
+        anew
     }
 
     const fn cells(&self) -> usize {
@@ -326,6 +347,55 @@ impl Grid {
             || corners.iter().all(|at| at.x > self.max.x)
             || corners.iter().all(|at| at.y < self.min.y)
             || corners.iter().all(|at| at.y > self.max.y)
+    }
+
+    /// Calls `fragment` with each sample the triangle of `corners` covers
+    /// and the alpha of `plane` there, until it answers true. Returns whether
+    /// it did.
+    fn cover(
+        &self,
+        plane: &Plane,
+        [a, b, c]: [Vec2; 3],
+        [ua, ub, uc]: [Vec2; 3],
+        fragment: &mut impl FnMut(usize, f32) -> bool,
+    ) -> bool {
+        let (min, max) = (a.min(b).min(c), a.max(b).max(c));
+        let area = cross(b - a, c - a);
+        if area.abs() <= f32::EPSILON {
+            return false;
+        }
+        let turn = area.signum();
+        let Some((col0, col1)) = Self::span(min.x, max.x, self.origin.x, self.step.x, self.cols)
+        else {
+            return false;
+        };
+        let Some((row0, row1)) = Self::span(min.y, max.y, self.origin.y, self.step.y, self.rows)
+        else {
+            return false;
+        };
+        for row in row0..=row1 {
+            for col in col0..=col1 {
+                let cell = row * self.cols + col;
+                if !self.inside[cell] {
+                    continue;
+                }
+                let at = self.origin + self.step * Vec2::new(col as f32, row as f32);
+                let wa = edge(b, c, at) * turn;
+                let wb = edge(c, a, at) * turn;
+                let wc = edge(a, b, at) * turn;
+                if !(owns(wa, (c - b) * turn)
+                    && owns(wb, (a - c) * turn)
+                    && owns(wc, (b - a) * turn))
+                {
+                    continue;
+                }
+                let uv = (ua * wa + ub * wb + uc * wc) / (wa + wb + wc);
+                if fragment(cell, plane.sample(uv)) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// The inclusive run of lattice indices along one axis within `lo..=hi`.
@@ -409,9 +479,14 @@ struct Posed {
     /// front.
     drawables: Vec<Drawable>,
     /// The same, as the tree lists them: while a query finds these as the
-    /// last did, the order it sorted them into still stands.
+    /// last did, and `order` as it was, the order it sorted them into still
+    /// stands.
     listed: Vec<Drawable>,
-    found: Vec<Drawable>,
+    /// Each one's scope and node.
+    found: Vec<(Option<u32>, NodeIdx)>,
+    /// By node slot: its own z order's bits and its parent, which are all an
+    /// accumulated z is made of.
+    order: Vec<Option<(u32, Option<NodeIdx>)>>,
     enabled: Vec<bool>,
     scope: Vec<Option<NodeIdx>>,
     isolates: Vec<bool>,
@@ -425,10 +500,13 @@ impl HitTester {
             drawables,
             listed,
             found,
+            order,
             enabled,
             scope,
             isolates,
         } = &mut self.posed;
+        let mut moved = order.len() != count;
+        order.resize(count, None);
         found.clear();
         enabled.clear();
         enabled.resize(count, true);
@@ -439,9 +517,15 @@ impl HitTester {
         for slot in 0..count {
             let idx = NodeIdx(slot as u32);
             let Some(node) = puppet.get(idx) else {
+                moved |= order[slot].take().is_some();
                 continue;
             };
             let parent = tree.get_parent(idx);
+            let now = Some((node.z_order.to_bits(), parent));
+            if order[slot] != now {
+                order[slot] = now;
+                moved = true;
+            }
             enabled[slot] = node.enabled && parent.is_none_or(|p| enabled[p.0 as usize]);
             let within = parent.and_then(|p| {
                 let composite = matches!(puppet.get(p)?.kind, NodeKind::Composite(_));
@@ -475,14 +559,21 @@ impl HitTester {
                 }
                 _ => continue,
             }
-            found.push(Drawable {
-                scope: within.map(|scope| scope.0),
-                z: puppet.accumulated_z(idx),
-                node: idx,
-            });
+            found.push((within.map(|scope| scope.0), idx));
         }
-        if found != listed {
-            std::mem::swap(found, listed);
+        let stands = !moved
+            && found.len() == listed.len()
+            && found
+                .iter()
+                .zip(listed.iter())
+                .all(|(found, listed)| *found == (listed.scope, listed.node));
+        if !stands {
+            listed.clear();
+            listed.extend(found.iter().map(|&(scope, node)| Drawable {
+                scope,
+                z: puppet.accumulated_z(node),
+                node,
+            }));
             drawables.clone_from(listed);
             drawables.sort_by(|a, b| a.scope.cmp(&b.scope).then(a.z.total_cmp(&b.z)));
         }
@@ -512,7 +603,7 @@ struct Query<'a> {
     posed: &'a Posed,
     kept: &'a mut [Kept],
     scratch: &'a mut Scratch,
-    decider: &'a mut Option<NodeIdx>,
+    decider: &'a mut Option<(NodeIdx, usize)>,
     model: &'a Model,
     puppet: &'a Puppet,
     grid: &'a Grid,
@@ -527,6 +618,10 @@ impl Query<'_> {
         picture.resize(self.grid.cells(), 0.0);
         let hit = self.draw(None, &mut picture) || self.reached(&picture);
         self.scratch.picture = picture;
+        if !hit {
+            // Off the puppet, asking it again would cost every query.
+            *self.decider = None;
+        }
         hit
     }
 
@@ -552,15 +647,21 @@ impl Query<'_> {
         let least = self.least;
         // Any part that could give the answer in its turn below gives the
         // same one out of turn.
-        if let Some(again) = self.decider.filter(|_| scope.is_none()) {
+        if let Some((again, triangle)) = self.decider.filter(|_| scope.is_none()) {
             let listed = (settled.max(start + 1) - 1..end).any(|at| drawables[at].node == again);
             if listed
                 && let Some(NodeKind::Part(part)) = self.puppet.get(again).map(|n| &n.kind)
                 && part.masks.is_empty()
                 && raises(part.blend_mode)
-                && self.raster(again, part, |_, alpha| alpha * part.opacity >= least)
             {
-                return true;
+                let reaches = |_, alpha: f32| alpha * part.opacity >= least;
+                let found = self
+                    .near(again, part, triangle, reaches)
+                    .or_else(|| self.raster(again, part, reaches));
+                if let Some(triangle) = found {
+                    *self.decider = Some((again, triangle));
+                    return true;
+                }
             }
         }
         let mut fragments = Vec::new();
@@ -581,8 +682,8 @@ impl Query<'_> {
                         fragments.push((cell, alpha));
                         decides && alpha * opacity >= least
                     });
-                    if decided {
-                        *self.decider = Some(node);
+                    if let Some(triangle) = decided {
+                        *self.decider = Some((node, triangle));
                         return true;
                     }
                     (part.blend_mode, part.opacity, &part.masks)
@@ -668,25 +769,60 @@ impl Query<'_> {
         Some(pass)
     }
 
+    /// [`Self::raster`] of the triangles of `part` listed within
+    /// [`NEAR`] of `triangle` alone, nearest first, reading no other vertex:
+    /// it answers only where the whole part's would.
+    fn near(
+        &self,
+        idx: NodeIdx,
+        part: &PartData,
+        triangle: usize,
+        mut fragment: impl FnMut(usize, f32) -> bool,
+    ) -> Option<usize> {
+        let plane = plane_of(self.planes, self.model, part)?;
+        let place = Placement::of(part, &self.puppet.transforms().get(idx));
+        let mesh = &part.mesh;
+        let count = mesh.indices.len() / 3;
+        let corner = |at: usize| match &mesh.indices {
+            MeshIndices::U16(indices) => indices.get(at).map(|index| *index as usize),
+            MeshIndices::U32(indices) => indices.get(at).map(|index| *index as usize),
+        };
+        let uv = |index: usize| mesh.uvs.get(index).copied().unwrap_or(Vec2::ZERO);
+        let mut covers = |triangle: usize| -> Option<bool> {
+            let (ia, ib, ic) = (
+                corner(triangle * 3)?,
+                corner(triangle * 3 + 1)?,
+                corner(triangle * 3 + 2)?,
+            );
+            let corners = [place.vertex(ia)?, place.vertex(ib)?, place.vertex(ic)?];
+            Some(
+                self.grid
+                    .cover(plane, corners, [uv(ia), uv(ib), uv(ic)], &mut fragment),
+            )
+        };
+        let about = (1..=NEAR).flat_map(|by| [triangle.checked_add(by), triangle.checked_sub(by)]);
+        std::iter::once(Some(triangle))
+            .chain(about)
+            .flatten()
+            .filter(|at| *at < count)
+            .find(|at| covers(*at) == Some(true))
+    }
+
     /// Calls `fragment` with the sample and the texture's alpha there, for
     /// every sample each triangle of `part` covers, in the mesh's order,
-    /// until it answers true. Returns whether it did.
+    /// until it answers true. Returns the triangle it did so in.
     fn raster(
         &mut self,
         idx: NodeIdx,
         part: &PartData,
         mut fragment: impl FnMut(usize, f32) -> bool,
-    ) -> bool {
-        let Some(plane) = plane_of(self.planes, self.model, part) else {
-            return false;
-        };
+    ) -> Option<usize> {
+        let plane = plane_of(self.planes, self.model, part)?;
         let place = Placement::of(part, &self.puppet.transforms().get(idx));
         let grid = &self.grid;
-        let Some(kept) = self.kept.get_mut(idx.0 as usize) else {
-            return false;
-        };
+        let kept = self.kept.get_mut(idx.0 as usize)?;
         if kept.misses(part, &place, grid) {
-            return false;
+            return None;
         }
         let mesh = &part.mesh;
         let Scratch {
@@ -715,60 +851,25 @@ impl Query<'_> {
             if ka & kb & kc != 0 {
                 return false;
             }
-            let (a, b, c) = (vertices[ia], vertices[ib], vertices[ic]);
-            let (min, max) = (a.min(b).min(c), a.max(b).max(c));
-            let area = cross(b - a, c - a);
-            if area.abs() <= f32::EPSILON {
-                return false;
-            }
-            let turn = area.signum();
-            let Some((col0, col1)) =
-                Grid::span(min.x, max.x, grid.origin.x, grid.step.x, grid.cols)
-            else {
-                return false;
-            };
-            let Some((row0, row1)) =
-                Grid::span(min.y, max.y, grid.origin.y, grid.step.y, grid.rows)
-            else {
-                return false;
-            };
             let uv = |index: usize| mesh.uvs.get(index).copied().unwrap_or(Vec2::ZERO);
-            let (ua, ub, uc) = (uv(ia), uv(ib), uv(ic));
-            for row in row0..=row1 {
-                for col in col0..=col1 {
-                    let cell = row * grid.cols + col;
-                    if !grid.inside[cell] {
-                        continue;
-                    }
-                    let at = grid.origin + grid.step * Vec2::new(col as f32, row as f32);
-                    let wa = edge(b, c, at) * turn;
-                    let wb = edge(c, a, at) * turn;
-                    let wc = edge(a, b, at) * turn;
-                    if !(owns(wa, (c - b) * turn)
-                        && owns(wb, (a - c) * turn)
-                        && owns(wc, (b - a) * turn))
-                    {
-                        continue;
-                    }
-                    let uv = (ua * wa + ub * wb + uc * wc) / (wa + wb + wc);
-                    if fragment(cell, plane.sample(uv)) {
-                        return true;
-                    }
-                }
-            }
-            false
+            grid.cover(
+                plane,
+                [vertices[ia], vertices[ib], vertices[ic]],
+                [uv(ia), uv(ib), uv(ic)],
+                &mut fragment,
+            )
         };
         match &mesh.indices {
             MeshIndices::U16(indices) => indices
                 .as_chunks::<3>()
                 .0
                 .iter()
-                .any(|t| triangle(t[0] as usize, t[1] as usize, t[2] as usize)),
+                .position(|t| triangle(t[0] as usize, t[1] as usize, t[2] as usize)),
             MeshIndices::U32(indices) => indices
                 .as_chunks::<3>()
                 .0
                 .iter()
-                .any(|t| triangle(t[0] as usize, t[1] as usize, t[2] as usize)),
+                .position(|t| triangle(t[0] as usize, t[1] as usize, t[2] as usize)),
         }
     }
 }
@@ -807,6 +908,15 @@ impl<'a> Placement<'a> {
             .map(move |(index, vertex)| {
                 *vertex - mesh.origin + deform.get(index).copied().unwrap_or(Vec2::ZERO)
             })
+    }
+
+    /// One of [`Self::locals`], in the world.
+    fn vertex(&self, index: usize) -> Option<Vec2> {
+        let mesh = &self.part.mesh;
+        let offset = self.deform.and_then(|deform| deform.get(index));
+        let local =
+            *mesh.vertices.get(index)? - mesh.origin + offset.copied().unwrap_or(Vec2::ZERO);
+        Some(self.world(local))
     }
 
     /// The box of every [`Self::locals`].
@@ -1198,6 +1308,24 @@ mod tests {
                 "{by}: reached"
             );
         }
+    }
+
+    #[test]
+    fn a_remembered_triangle_answers_only_for_itself() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root.clone();
+        fixture.part(&root, UNIT, left_half(), plain);
+        let mut tester = HitTester::new(10, 1);
+        tester.prepare_all(&fixture.model);
+        let puppet = fixture.puppet();
+        let mut hit =
+            |x: f32, y: f32| tester.hit(&fixture.model, &puppet, HitArea::point(Vec2::new(x, y)));
+        // The quad's first triangle is under its diagonal, the second over.
+        assert!(hit(4.0, 1.0), "the first triangle");
+        assert!(hit(1.0, 4.0), "the second, with the first remembered");
+        assert!(!hit(8.0, 5.0), "the first, where its texture is clear");
+        assert!(!hit(-1.0, 5.0), "off the mesh");
+        assert!(hit(4.0, 1.0), "the first again");
     }
 
     #[test]
