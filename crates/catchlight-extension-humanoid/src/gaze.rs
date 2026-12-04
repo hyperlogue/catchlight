@@ -1,0 +1,91 @@
+//! Eyes and a head that turn to look at something: [`Gaze`].
+
+use catchlight_core::Vec2;
+
+use crate::ControlValues;
+
+/// Seconds for the eyes to close two thirds of the way to where they look.
+const EYES_SECONDS: f32 = 0.06;
+/// The head follows the eyes, and more slowly.
+const HEAD_SECONDS: f32 = 0.25;
+/// How far the head turns when the eyes are turned all the way, as a share
+/// of its control's range: the eyes do most of the looking.
+const HEAD_YAW: f32 = 0.45;
+const HEAD_PITCH: f32 = 0.3;
+/// Closer than this to where it is going, a turn has arrived.
+const ARRIVED: f32 = 1e-3;
+
+const EYES: [(&str, &str); 2] = [
+    ("eye_left_gaze_x", "eye_left_gaze_y"),
+    ("eye_right_gaze_x", "eye_right_gaze_y"),
+];
+
+/// Where a character looks, eased so that the eyes dart and the head
+/// follows. Never written to the model: [`Self::pose`] gives a frame's
+/// controls its values.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Gaze {
+    toward: Option<Vec2>,
+    eyes: Vec2,
+    head: Vec2,
+}
+
+impl Gaze {
+    /// Looks toward `offset` from straight ahead: x toward the character's
+    /// left and y up, each -1..1, where 1 is as far as the eyes turn. `None`
+    /// looks ahead again. A NaN is taken as straight ahead.
+    pub fn look(&mut self, offset: Option<Vec2>) {
+        self.toward = offset.map(|offset| {
+            let axis = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(-1.0, 1.0) };
+            Vec2::new(axis(offset.x), axis(offset.y))
+        });
+    }
+
+    /// Moves the eyes and the head on by `dt` seconds. Returns whether
+    /// either has further to turn.
+    pub fn step(&mut self, dt: f32) -> bool {
+        let goal = self.toward.unwrap_or(Vec2::ZERO);
+        let mut moving = false;
+        for (at, seconds) in [
+            (&mut self.eyes, EYES_SECONDS),
+            (&mut self.head, HEAD_SECONDS),
+        ] {
+            if dt > 0.0 {
+                *at += (goal - *at) * (1.0 - (-dt / seconds).exp());
+            }
+            if (goal - *at).abs().max_element() < ARRIVED {
+                *at = goal;
+            } else {
+                moving = true;
+            }
+        }
+        moving
+    }
+
+    /// Whether it looks straight ahead and has finished turning there, so
+    /// that [`Self::pose`] gives nothing.
+    #[must_use]
+    pub fn is_ahead(&self) -> bool {
+        self.toward.is_none() && self.eyes == Vec2::ZERO && self.head == Vec2::ZERO
+    }
+
+    /// Gives `controls` the gaze of both eyes and the head's yaw and pitch,
+    /// each only where it has no value yet: tracking, or a program's own
+    /// value, wins.
+    pub fn pose(&self, controls: &mut ControlValues) {
+        if self.is_ahead() {
+            return;
+        }
+        let mut give = |name: &str, value: f32| {
+            if controls.get(name).is_none() {
+                controls.set(name, value);
+            }
+        };
+        for (x, y) in EYES {
+            give(x, self.eyes.x);
+            give(y, self.eyes.y);
+        }
+        give("head_yaw", self.head.x * HEAD_YAW);
+        give("head_pitch", self.head.y * HEAD_PITCH);
+    }
+}

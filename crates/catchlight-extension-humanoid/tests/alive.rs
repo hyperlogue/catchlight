@@ -1,0 +1,108 @@
+//! A character that looks about and blinks without being tracked.
+
+use catchlight_core::Vec2;
+use catchlight_extension_humanoid::{Blink, ControlValues, Gaze};
+
+fn posed(gaze: &Gaze) -> ControlValues {
+    let mut controls = ControlValues::new();
+    gaze.pose(&mut controls);
+    controls
+}
+
+#[test]
+fn the_eyes_dart_to_a_point_and_the_head_follows_part_of_the_way() {
+    let mut gaze = Gaze::default();
+    assert!(gaze.is_ahead());
+    assert!(posed(&gaze).is_empty());
+
+    gaze.look(Some(Vec2::new(1.0, -0.5)));
+    assert!(gaze.step(0.06));
+    let early = posed(&gaze);
+    let eye = early.get("eye_left_gaze_x").unwrap();
+    let head = early.get("head_yaw").unwrap();
+    assert!(eye > 0.6, "the eyes are most of the way: {eye}");
+    assert!(head < 0.15, "the head has barely started: {head}");
+    assert_eq!(early.get("eye_right_gaze_x"), Some(eye));
+
+    while gaze.step(1.0 / 60.0) {}
+    let there = posed(&gaze);
+    assert_eq!(there.get("eye_right_gaze_x"), Some(1.0));
+    assert_eq!(there.get("eye_left_gaze_y"), Some(-0.5));
+    assert!(there.get("head_yaw").unwrap() < 0.5);
+    assert!(there.get("head_pitch").unwrap() < 0.0);
+}
+
+#[test]
+fn looking_ahead_again_eases_back_and_then_gives_nothing() {
+    let mut gaze = Gaze::default();
+    gaze.look(Some(Vec2::new(5.0, f32::NAN)));
+    while gaze.step(1.0 / 60.0) {}
+    assert_eq!(posed(&gaze).get("eye_left_gaze_x"), Some(1.0), "clamped");
+    assert_eq!(posed(&gaze).get("eye_left_gaze_y"), Some(0.0));
+
+    gaze.look(None);
+    assert!(!gaze.is_ahead());
+    assert!(gaze.step(1.0 / 60.0));
+    assert!(posed(&gaze).get("eye_left_gaze_x").unwrap() < 1.0);
+    while gaze.step(1.0 / 60.0) {}
+    assert!(gaze.is_ahead());
+    assert!(posed(&gaze).is_empty());
+}
+
+#[test]
+fn a_gaze_and_a_blink_leave_alone_what_already_has_a_value() {
+    let mut gaze = Gaze::default();
+    gaze.look(Some(Vec2::ONE));
+    gaze.step(1.0);
+    let mut controls: ControlValues = [("head_yaw", -0.2), ("eye_left_open", 0.5)]
+        .into_iter()
+        .collect();
+    gaze.pose(&mut controls);
+    assert_eq!(controls.get("head_yaw"), Some(-0.2));
+    assert!(controls.get("head_pitch").unwrap() > 0.0);
+
+    let mut blink = Blink::new(1);
+    while blink.closure() < 0.5 {
+        blink.step(0.01);
+    }
+    blink.pose(&mut controls);
+    assert_eq!(controls.get("eye_left_open"), Some(0.5));
+    assert!(controls.get("eye_right_open").unwrap() <= -0.5);
+}
+
+#[test]
+fn a_blink_shuts_and_opens_within_a_moment_at_uneven_intervals() {
+    let mut blink = Blink::new(7);
+    let mut controls = ControlValues::new();
+    blink.pose(&mut controls);
+    assert!(controls.is_empty(), "open eyes are left alone");
+
+    let step = 0.005;
+    let (mut starts, mut shut, mut time, mut was_open) = (Vec::new(), 0.0_f32, 0.0_f32, true);
+    let mut longest = 0.0_f32;
+    let mut began = 0.0;
+    while time < 120.0 {
+        blink.step(step);
+        time += step;
+        let open = blink.closure() == 0.0;
+        if was_open && !open {
+            starts.push(time);
+            began = time;
+        }
+        if !was_open && open {
+            longest = longest.max(time - began);
+        }
+        shut = shut.max(blink.closure());
+        was_open = open;
+    }
+    assert!(shut > 0.9, "the lids meet: {shut}");
+    assert!(longest < 0.25, "a blink is over in a moment: {longest}");
+    let waits: Vec<f32> = starts.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(waits.len() > 15, "{} blinks in two minutes", starts.len());
+    let (least, most) = waits
+        .iter()
+        .fold((f32::MAX, 0.0_f32), |(lo, hi), w| (lo.min(*w), hi.max(*w)));
+    assert!(least > 1.5 && most < 6.5, "{least}..{most}");
+    assert!(most - least > 1.0, "the intervals vary: {least}..{most}");
+    assert_ne!(Blink::new(7), Blink::new(8));
+}
