@@ -3,7 +3,7 @@
 
 mod hit;
 mod playback;
-pub use hit::{HitArea, HitTester};
+pub use hit::{HitArea, HitTester, Touch, TouchedPart};
 pub use playback::{HeardVoice, LiveInputValues, ParamInfo, Playback, Playing};
 
 // A native host shares a playback between its UI and render threads.

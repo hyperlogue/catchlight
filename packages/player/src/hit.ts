@@ -18,6 +18,29 @@ export interface HitTesterOptions {
   detail?: 1 | 2 | 4;
 }
 
+/** A part that draws at a touched point. */
+export interface TouchedPart {
+  id: string;
+  name: string;
+  /**
+   * The zones it is in: `"head"`, `"full_body"`, and any of the model's own,
+   * which have a dot (`"mystudio.tail"`). Without a marked full body every
+   * part is in it.
+   */
+  zones: string[];
+}
+
+/** What a touch finds on the model. */
+export interface Touch {
+  /** The parts that draw at the point, front to back; never empty. */
+  parts: TouchedPart[];
+  /**
+   * Where the point lies by height against the model's chest and waist.
+   * Unset unless the model marks both.
+   */
+  band?: "above_chest" | "chest_to_waist" | "below_waist";
+}
+
 /** The longest the page is held up at a time while textures are decoded. */
 const SLICE_MS = 8;
 
@@ -70,6 +93,21 @@ export class HitTester {
       this.#spacing / clientWidth,
       this.#spacing / clientHeight,
     );
+  }
+
+  /**
+   * What the model, as posed now, draws at `(x, y)`, measured as [`hit`]
+   * measures them: every part there, covered or not, and where on the body
+   * the model's zones and landmarks put them. `undefined` where [`hit`]
+   * with no radius is false. Meant for a press rather than every move: it
+   * takes ten times as long as a [`hit`] on the model, though still well
+   * under a millisecond.
+   */
+  touch(x: number, y: number): Touch | undefined {
+    const { clientWidth, clientHeight } = this.#canvas;
+    if (!this.#wasm || !(clientWidth > 0 && clientHeight > 0)) return undefined;
+    const touch = this.#wasm.touch(this.#view, x / clientWidth, y / clientHeight);
+    return touch === undefined ? undefined : (JSON.parse(touch) as Touch);
   }
 
   /** Frees the alpha it holds. Disposing the player does this too. */

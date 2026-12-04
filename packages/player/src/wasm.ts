@@ -123,6 +123,8 @@ export interface WasmHitTester extends WasmOwned {
     spacingX: number,
     spacingY: number,
   ): boolean;
+  /** JSON `Touch` for the point `(x, y)`, fractions of the canvas; `undefined` where nothing draws. */
+  touch(viewport: WasmViewport, x: number, y: number): string | undefined;
 }
 
 /**

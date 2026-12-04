@@ -85,4 +85,18 @@ impl HitTester {
         let (model, puppet) = scene.scene.playback().model_and_puppet();
         self.tester.borrow_mut().hit(model, puppet, area)
     }
+
+    /// What draws at `(x, y)` on `viewport`, fractions of the canvas as
+    /// [`Self::hit`] takes them, as posed now: JSON
+    /// `{ parts: [{ id, name, zones }], band }`, the parts front to back.
+    /// `undefined` where nothing draws. For a press, not every move.
+    #[must_use]
+    pub fn touch(&self, viewport: &Viewport, x: f32, y: f32) -> Option<String> {
+        let (center, extent) = viewport.world()?;
+        let scene = self.scene.try_borrow().ok()?;
+        let point = center + glam::Vec2::new(x - 0.5, 0.5 - y) * extent;
+        let (model, puppet) = scene.scene.playback().model_and_puppet();
+        let touch = self.tester.borrow_mut().touch(model, puppet, point)?;
+        serde_json::to_string(&touch).ok()
+    }
 }

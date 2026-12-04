@@ -8,12 +8,15 @@
 //! two tighter than they are drawn.
 
 use catchlight_core::components::Mask;
+use catchlight_core::geometry::EvaluatedGeometry;
 use catchlight_core::load_budget::LoadBudget;
 use catchlight_core::texture::EncodedTexture;
 use catchlight_core::{
-    BlendMode, CompositeData, MaskMode, Mat4, MeshIndices, Model, NodeIdx, NodeKind, PartData,
-    Puppet, TexId, Vec2, Vec3,
+    BlendMode, CompositeData, MaskMode, Mat4, MeshIndices, Model, NodeId, NodeIdx, NodeKind,
+    PartData, Puppet, TexId, Vec2, Vec3,
 };
+use catchlight_extension_humanoid::Body;
+use serde::Serialize;
 
 /// A radius query samples at most this many points along each axis; a wider
 /// one spaces them further apart.
@@ -42,6 +45,27 @@ impl HitArea {
     }
 }
 
+/// What a touch at a point finds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Touch {
+    /// The parts that draw there, front to back; never empty.
+    pub parts: Vec<TouchedPart>,
+    /// Where the point lies by height against the chest and the waist, as
+    /// [`catchlight_extension_humanoid::Band`] names it; `None` unless the
+    /// model marks both.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub band: Option<&'static str>,
+}
+
+/// A part that draws at a touched point.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TouchedPart {
+    pub id: NodeId,
+    pub name: String,
+    /// The keys of the zones it is in, in key order.
+    pub zones: Vec<String>,
+}
+
 /// The alpha of a model's textures, held to answer [`Self::hit`].
 ///
 /// Holds nothing until [`Self::prepare`] has been called for each texture; a
@@ -63,6 +87,8 @@ pub struct HitTester {
     /// The last two lattices asked for, the latest first: a pointer asks
     /// about its point and about a radius around it in turn.
     asked: [Asked; 2],
+    /// The one sample of the last touch.
+    touched: Grid,
     scratch: Scratch,
 }
 
@@ -81,6 +107,7 @@ impl HitTester {
             of: (0, 0),
             posed: Posed::default(),
             asked: [Asked::default(), Asked::default()],
+            touched: Grid::default(),
             scratch: Scratch::default(),
         }
     }
@@ -136,13 +163,7 @@ impl HitTester {
     /// Whether the puppet, as posed, draws alpha at or above the threshold
     /// anywhere `area` samples.
     pub fn hit(&mut self, model: &Model, puppet: &Puppet, area: HitArea) -> bool {
-        let of = (model.identity(), model.generation());
-        if self.of != of {
-            self.of = of;
-            self.kept.clear();
-        }
-        self.kept.resize(puppet.len(), Kept::default());
-        self.place(model, puppet);
+        self.renew(model, puppet);
         if self.asked[0].grid.shape != Some((area.radius, area.spacing)) {
             self.asked.swap(0, 1);
         }
@@ -162,6 +183,82 @@ impl HitTester {
             least: (f32::from(self.threshold) - 0.5) / 255.0,
         };
         query.run()
+    }
+
+    /// What draws at `point`, and where on the body that is by the model's
+    /// zones and landmarks. `None` where no part draws.
+    ///
+    /// Asked on a press rather than a move: it draws every part at the point
+    /// and stops early for none, ten times the work of a [`Self::hit`] that
+    /// a pointer resting on the model gets.
+    pub fn touch(&mut self, model: &Model, puppet: &Puppet, point: Vec2) -> Option<Touch> {
+        let nodes = self.parts_at(model, puppet, point);
+        let ids: Vec<NodeId> = nodes
+            .iter()
+            .filter_map(|idx| puppet.node_id(*idx).cloned())
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        let zones = Body::zones_of(model, &ids);
+        let parts = ids
+            .into_iter()
+            .zip(zones)
+            .map(|(id, zones)| TouchedPart {
+                name: model
+                    .node(&id)
+                    .map(|node| node.properties.name.to_string())
+                    .unwrap_or_default(),
+                id,
+                zones,
+            })
+            .collect();
+        let band = EvaluatedGeometry::new(model, puppet)
+            .ok()
+            .and_then(|geometry| Body::band(model, &geometry, point).ok().flatten())
+            .map(catchlight_extension_humanoid::Band::name);
+        Some(Touch { parts, band })
+    }
+
+    /// The parts that draw at `point`, front to back, whether or not another
+    /// covers them: each one's own alpha, through its opacity and that of
+    /// the composites it is in, reaches the threshold there, and its masks
+    /// pass it. A part that only takes away, a slice or a subtraction, is
+    /// never one, and neither is anything under it that it takes below the
+    /// threshold.
+    pub fn parts_at(&mut self, model: &Model, puppet: &Puppet, point: Vec2) -> Vec<NodeIdx> {
+        self.renew(model, puppet);
+        self.touched.place(HitArea {
+            center: point,
+            radius: Vec2::ZERO,
+            spacing: Vec2::ONE,
+        });
+        let mut query = Query {
+            planes: &self.planes,
+            posed: &self.posed,
+            kept: &mut self.kept,
+            scratch: &mut self.scratch,
+            decider: &mut None,
+            model,
+            puppet,
+            grid: &self.touched,
+            least: (f32::from(self.threshold) - 0.5) / 255.0,
+        };
+        let mut parts = Vec::new();
+        query.list(None, &mut [0.0], &mut parts);
+        parts.reverse();
+        parts
+    }
+
+    /// Brings what is kept between queries up to `model` and `puppet`.
+    fn renew(&mut self, model: &Model, puppet: &Puppet) {
+        let of = (model.identity(), model.generation());
+        if self.of != of {
+            self.of = of;
+            self.kept.clear();
+        }
+        self.kept.resize(puppet.len(), Kept::default());
+        self.place(model, puppet);
     }
 }
 
@@ -716,6 +813,73 @@ impl Query<'_> {
         false
     }
 
+    /// Draws `scope`'s drawables into `target`, the grid's one sample, as
+    /// [`Self::draw`] does without stopping early, and adds to `listed`,
+    /// back to front, those of its parts that draw there.
+    fn list(&mut self, scope: Option<u32>, target: &mut [f32], listed: &mut Vec<NodeIdx>) {
+        let drawables = &self.posed.drawables;
+        let start = drawables.partition_point(|d| d.scope < scope);
+        let end = drawables.partition_point(|d| d.scope <= scope);
+        let least = self.least;
+        let covered = |target: &[f32]| target.first().copied().unwrap_or(0.0);
+        // Where this scope's own begin: what it loses, it loses from here.
+        let base = listed.len();
+        let mut fragments = Vec::new();
+        for drawable in &drawables[start..end] {
+            let node = drawable.node;
+            let Some(kind) = self.puppet.get(node).map(|n| &n.kind) else {
+                continue;
+            };
+            fragments.clear();
+            let own = listed.len();
+            let (blend, opacity, masks) = match kind {
+                NodeKind::Part(part) => {
+                    self.raster(node, part, |cell, alpha| {
+                        fragments.push((cell, alpha));
+                        false
+                    });
+                    if !matches!(
+                        part.blend_mode,
+                        BlendMode::SliceFromLower | BlendMode::Subtract
+                    ) {
+                        listed.push(node);
+                    }
+                    (part.blend_mode, part.opacity, &part.masks)
+                }
+                NodeKind::Composite(composite) => {
+                    let mut slot = vec![0.0; target.len()];
+                    self.list(Some(node.0), &mut slot, listed);
+                    fragments.extend(slot.into_iter().enumerate());
+                    (composite.blend_mode, composite.opacity, &composite.masks)
+                }
+                _ => continue,
+            };
+            if blend != BlendMode::Darken {
+                fragments.retain(|(_, alpha)| *alpha > 0.0);
+            }
+            let pass = if fragments.is_empty() {
+                None
+            } else {
+                self.mask(masks)
+            };
+            let under = covered(target);
+            let mut drew = 0.0_f32;
+            for &(cell, alpha) in &fragments {
+                if pass.as_ref().is_none_or(|pass| pass[cell]) {
+                    let source = (alpha * opacity).clamp(0.0, 1.0);
+                    target[cell] = blended(blend, target[cell], source);
+                    drew = drew.max(source);
+                }
+            }
+            if covered(target) < least {
+                listed.truncate(base);
+            } else if drew < least && under >= least {
+                // Too faint to count, over a picture that already did.
+                listed.truncate(own);
+            }
+        }
+    }
+
     fn blend_of(&self, node: NodeIdx) -> Option<BlendMode> {
         match &self.puppet.get(node)?.kind {
             NodeKind::Part(part) => Some(part.blend_mode),
@@ -1112,6 +1276,18 @@ mod tests {
             tester.hit(&self.model, &self.puppet(), area)
         }
 
+        /// The parts at a point, front to back.
+        fn parts(&self, x: f32, y: f32) -> Vec<NodeId> {
+            let mut tester = HitTester::new(10, 1);
+            tester.prepare_all(&self.model);
+            let puppet = self.puppet();
+            tester
+                .parts_at(&self.model, &puppet, Vec2::new(x, y))
+                .into_iter()
+                .map(|idx| puppet.node_id(idx).expect("a listed part").clone())
+                .collect()
+        }
+
         fn hit(&self, x: f32, y: f32) -> bool {
             let mut tester = HitTester::new(10, 1);
             tester.prepare_all(&self.model);
@@ -1385,5 +1561,125 @@ mod tests {
             });
             assert_eq!(fixture.hit(5.0, 5.0), expected, "slice at z {slice_z}");
         }
+    }
+
+    #[test]
+    fn the_parts_at_a_point_are_listed_front_to_back_through_what_covers_them() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root.clone();
+        let back = fixture.part(&root, UNIT, flat(255), |node, _| {
+            node.properties.z_order = -1.0;
+        });
+        let front = fixture.part(&root, UNIT, left_half(), |node, _| {
+            node.properties.z_order = 2.0;
+        });
+        let composite = fixture.composite(|_| {});
+        let inner_back = fixture.part(&composite, UNIT, flat(255), plain);
+        let inner_front = fixture.part(&composite, UNIT, flat(255), |node, _| {
+            node.properties.z_order = 0.5;
+        });
+        fixture.part(&root, UNIT, flat(255), |node, part| {
+            node.properties.z_order = 3.0;
+            part.opacity = 0.02;
+        });
+        fixture.part(
+            &root,
+            (Vec2::splat(20.0), Vec2::splat(30.0)),
+            flat(255),
+            plain,
+        );
+        assert_eq!(
+            fixture.parts(2.0, 5.0),
+            [front, inner_front.clone(), inner_back.clone(), back.clone()]
+        );
+        assert_eq!(fixture.parts(8.0, 5.0), [inner_front, inner_back, back]);
+        assert!(fixture.parts(15.0, 5.0).is_empty());
+    }
+
+    #[test]
+    fn of_parts_too_faint_to_count_the_one_that_makes_the_picture_count_is_listed() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root.clone();
+        let faint = |z: f32| {
+            move |node: &mut ModelNode, part: &mut ModelPart| {
+                node.properties.z_order = z;
+                part.opacity = 0.03;
+            }
+        };
+        fixture.part(&root, UNIT, flat(255), faint(0.0));
+        assert!(fixture.parts(5.0, 5.0).is_empty());
+        assert!(!fixture.hit(5.0, 5.0));
+        let second = fixture.part(&root, UNIT, flat(255), faint(1.0));
+        fixture.part(&root, UNIT, flat(255), faint(2.0));
+        assert_eq!(fixture.parts(5.0, 5.0), [second]);
+        assert!(fixture.hit(5.0, 5.0));
+    }
+
+    #[test]
+    fn a_part_is_not_listed_where_a_mask_a_slice_or_a_composite_takes_it_away() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root.clone();
+        let source = fixture.part(
+            &root,
+            (Vec2::ZERO, Vec2::new(5.0, 10.0)),
+            flat(255),
+            |_, part| part.opacity = 0.0,
+        );
+        let masked = fixture.part(&root, UNIT, flat(255), plain);
+        fixture
+            .model
+            .mask_add(&masked, &source, MaskMode::Mask)
+            .expect("mask the part");
+        assert_eq!(fixture.parts(2.0, 5.0), [masked]);
+        assert!(fixture.parts(8.0, 5.0).is_empty());
+
+        let mut fixture = Fixture::new();
+        let root = fixture.root.clone();
+        fixture.part(&root, UNIT, flat(255), plain);
+        fixture.part(
+            &root,
+            (Vec2::ZERO, Vec2::new(5.0, 10.0)),
+            flat(255),
+            |node, part| {
+                node.properties.z_order = 1.0;
+                part.blend_mode = BlendMode::SliceFromLower;
+            },
+        );
+        let over = fixture.part(&root, UNIT, flat(255), |node, _| {
+            node.properties.z_order = 2.0;
+        });
+        assert_eq!(fixture.parts(2.0, 5.0), std::slice::from_ref(&over));
+        assert_eq!(fixture.parts(8.0, 5.0).first(), Some(&over));
+        assert_eq!(fixture.parts(8.0, 5.0).len(), 2);
+
+        let mut fixture = Fixture::new();
+        let composite = fixture.composite(|composite| composite.opacity = 0.02);
+        fixture.part(&composite, UNIT, flat(255), plain);
+        assert!(fixture.parts(5.0, 5.0).is_empty());
+    }
+
+    #[test]
+    fn a_touch_names_each_part_and_its_zones() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root.clone();
+        let part = fixture.part(&root, UNIT, flat(255), plain);
+        let mut tester = HitTester::new(10, 1);
+        tester.prepare_all(&fixture.model);
+        let puppet = fixture.puppet();
+        assert_eq!(
+            tester.touch(&fixture.model, &puppet, Vec2::splat(5.0)),
+            Some(Touch {
+                parts: vec![TouchedPart {
+                    id: part,
+                    name: "part".to_owned(),
+                    zones: vec!["full_body".to_owned()],
+                }],
+                band: None,
+            })
+        );
+        assert_eq!(
+            tester.touch(&fixture.model, &puppet, Vec2::splat(15.0)),
+            None
+        );
     }
 }

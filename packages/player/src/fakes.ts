@@ -266,6 +266,13 @@ export class FakeHitTester implements WasmHitTester {
     this.asked = [viewport, x, y, radiusX, radiusY, spacingX, spacingY];
     return this.answer;
   }
+  /** What `touch` answers, as JSON, and where it was last asked. */
+  touched: string | undefined;
+  touchedAt: [WasmViewport, number, number] | undefined;
+  touch(viewport: WasmViewport, x: number, y: number): string | undefined {
+    this.touchedAt = [viewport, x, y];
+    return this.touched;
+  }
   free(): void {
     this.freed += 1;
   }

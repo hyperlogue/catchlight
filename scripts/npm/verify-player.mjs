@@ -83,6 +83,7 @@ window.start = async () => {
     size: [image.width, image.height, canvas.width, canvas.height],
     corner: [...image.data.slice(0, 4)],
     hits: [tester.hit(1, 1), tester.hit(...at), tester.hit(-1, 1), tester.hit(1, 1, 1000)],
+    touches: [tester.touch(1, 1) ?? null, tester.touch(...at) ?? null],
   };
   player.dispose();
   return result;
@@ -142,6 +143,10 @@ export async function playerDraws(root, output, releases) {
           assert.deepEqual(clear.size.slice(0, 2), clear.size.slice(2), 'A capture is the canvas in device pixels');
           assert.deepEqual(clear.corner, [0, 0, 0, 0], 'A transparent background leaves the corner clear');
           assert.deepEqual(clear.hits, [false, true, false, true], 'A hit test tells the model from the page around it');
+          const [beside, on] = clear.touches;
+          assert.equal(beside, null, 'A touch beside the model finds nothing');
+          assert(on?.parts.length > 0 && on.parts.every(part => part.id && Array.isArray(part.zones)),
+            'A touch on the model names the parts there and their zones');
         } finally {
           await browser.close();
         }

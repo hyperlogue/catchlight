@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { fakePlayerWasm } from "./fakes.js";
+import type { Touch } from "./hit.js";
 import { Player } from "./player.js";
 
 const saved = { ResizeObserver: globalThis.ResizeObserver, window: globalThis.window };
@@ -149,6 +150,32 @@ describe("a player", () => {
     canvas.clientWidth = 0;
     expect(tester.hit(0, 0, 25)).toBe(false);
     expect(made.asked).toBeUndefined();
+  });
+
+  test("a touch names what the model draws at a point", async () => {
+    const { player, wasm, view, canvas } = await open();
+    const tester = await player.hitTester();
+    const made = wasm.testers[0]!;
+    expect(tester.touch(50, 150)).toBeUndefined();
+    expect(made.touchedAt).toEqual([view, 0.25, 0.75]);
+
+    const touch: Touch = {
+      parts: [
+        { id: "root/hair", name: "hair", zones: ["full_body", "head"] },
+        { id: "root/face", name: "face", zones: ["full_body", "head"] },
+      ],
+      band: "above_chest",
+    };
+    made.touched = JSON.stringify(touch);
+    expect(tester.touch(50, 150)).toEqual(touch);
+
+    canvas.clientWidth = 0;
+    made.touchedAt = undefined;
+    expect(tester.touch(50, 150)).toBeUndefined();
+    expect(made.touchedAt).toBeUndefined();
+    tester.dispose();
+    canvas.clientWidth = 200;
+    expect(tester.touch(50, 150)).toBeUndefined();
   });
 
   test("a hit tester takes its threshold, spacing and detail", async () => {
