@@ -1,68 +1,72 @@
-# Catchlight — Open-source 2.5D character animation
+<p align="center">
+  <img src="assets/title.jpg" alt="Catchlight: 2.5D character animation, featuring Lan" width="960">
+</p>
+
+# Catchlight
 
 [![crates.io](https://img.shields.io/crates/v/catchlight.svg?color=72bffb)](https://crates.io/crates/catchlight)
 [![npm](https://img.shields.io/npm/v/%40catchlight%2Fplayer.svg?color=72bffb)](https://www.npmjs.com/package/@catchlight/player)
 [![license: MIT / Apache-2.0](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue.svg)](#license)
 [![live demo](https://img.shields.io/badge/live-demo-72bffb)](https://hyperlogue.github.io/catchlight/)
 
-Turn 2D layered illustrations into living 2.5D characters—deformable triangle
-meshes, real-time hair physics, live audio lip sync, and auto-rigging, running
-on WebGPU, WebGL2, and Rust. Open source with zero royalties or licensing walls.
+Catchlight is an open-source software stack for 2.5D character animation. It
+simulates 3D movement by deforming 2D layers with triangle meshes, hair physics,
+live lip sync, and auto-rigging, running on WebGPU, WebGL2, and Rust.
 
 <p align="center">
   <picture>
     <source type="image/avif" srcset="assets/hero.avif">
-    <img src="assets/hero.webp" alt="Catchlight 2.5D showcase: one illustration split into 14 layers, deformed by a 30,529-vertex mesh, with parameter-driven expressions" width="840">
+    <img src="assets/hero.webp" alt="Catchlight 2.5D animation: one illustration split into 14 layers, deformed by a 30,529-vertex mesh, with parameter-driven expressions" width="840">
   </picture>
 </p>
 
 ## Live demos
 
-Try Catchlight in your browser with zero installation (all demos preload Lan):
+You can try Catchlight in your browser without installing anything. Each demo
+loads Lan:
 
-| Demo | What you can try | Link |
+| Demo | What it does | Link |
 | --- | --- | --- |
-| **Editor** | Explore Lan's rig, inspect meshes and parameters, and pose the character live. | [Open editor demo ↗](https://hyperlogue.github.io/catchlight/?demo=editor) |
-| **Face tracking** | Turn your head, blink, and move your shoulders—Lan follows your webcam locally. | [Try face tracking ↗](https://hyperlogue.github.io/catchlight/?demo=face) |
-| **Lip sync** | Play sample voices (English, Japanese, Chinese) or speak into your mic to drive Lan's mouth. | [Try lip sync ↗](https://hyperlogue.github.io/catchlight/?demo=lipsync) |
+| **Editor** | Inspect Lan's layers, meshes, and parameters, and pose the character. | [Open editor](https://hyperlogue.github.io/catchlight/?demo=editor) |
+| **Face tracking** | Follow your head, blinks, and shoulder posture locally through your camera. | [Try face tracking](https://hyperlogue.github.io/catchlight/?demo=face) |
+| **Lip sync** | Drive Lan's mouth from sample voices (English, Japanese, Chinese) or your microphone. | [Try lip sync](https://hyperlogue.github.io/catchlight/?demo=lipsync) |
 
 ## Highlights
 
-### Auto-rig straight from layered art
+### Auto-rig from layered art
 
-Take a character split with
-[See-through](https://github.com/shitagaki-lab/see-through) (PSD or layer
+Start from a character split with
+[See-through](https://github.com/shitagaki-lab/see-through) (a PSD or layer
 folder) and click **Import from layers** in the editor, or run
-`catchlight-editor rig`. Catchlight builds deformable meshes, head and body
-turns, secondary hair motion, natural closed-eye blinks, lifted eye
-catchlights, and 21 lip-sync visemes automatically—and every layer stays
-editable.
+`catchlight-editor rig`. Catchlight builds the meshes, head and body turns,
+hair motion, blinks, eye catchlights, and 21 lip-sync visemes for you. Every
+layer stays editable afterwards.
 
 <p align="center">
-  <img src="assets/editor-autorig.png" alt="Import from layers dialog in Catchlight Editor showing a 16-layer folder, rigging toggles, and mouth/closed-eye generation options" width="640">
+  <img src="assets/editor-autorig.png" alt="Import from layers dialog in Catchlight Editor showing a 16-layer folder, rigging options, and mouth and closed-eye settings" width="640">
 </p>
 
-### Full-featured visual editor
+### Visual editor
 
-Inspect the layer hierarchy, pose parameters and expressions, edit meshes, and
-leave pinned review threads—all locally in your browser with
-`npx @catchlight/editor`.
+Run `npx @catchlight/editor` to open the editor locally in your browser. You
+can browse the layer tree, pose parameters and expressions, edit meshes, and
+pin review threads to parts of the model.
 
 <p align="center">
-  <img src="assets/editor-overview.png" alt="Catchlight Editor overview showing the Structure hierarchy, live character canvas, Params dock, and Properties inspector" width="840">
+  <img src="assets/editor-overview.png" alt="Catchlight Editor showing the Structure tree, character canvas with a mesh overlay, Keypoints dock, and Properties panel" width="840">
 </p>
 
-### Real-time audio lip sync
+### Audio lip sync
 
-Drive a character's mouth straight from a microphone, live call, or
-`<audio>`/`<video>` element with one line of code—no transcript needed. A
-built-in 27 KB open-weights neural model predicts mouth shapes directly from raw
-audio with ~50 ms latency, in any language.
+`startLipSync` drives a character's mouth from a microphone, a live call, or an
+`<audio>` or `<video>` element, with no transcript required. A 27 KB neural
+model predicts mouth shapes directly from sound with around 50 ms of latency,
+across languages.
 
 <p align="center">
   <picture>
     <source type="image/avif" srcset="assets/lip-sync.avif">
-    <img src="assets/lip-sync.webp" alt="Catchlight's real-time audio lip sync with live vowel activations across English and Chinese" width="540">
+    <img src="assets/lip-sync.webp" alt="Catchlight audio lip sync showing live vowel activations across English and Chinese" width="540">
   </picture>
 </p>
 
