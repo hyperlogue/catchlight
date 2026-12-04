@@ -280,6 +280,53 @@ describe("a player", () => {
     expect(player.blinking()).toBe(false);
   });
 
+  test("takes a picture of a model with no canvas on the page", async () => {
+    const saved = { ImageData: globalThis.ImageData, document: globalThis.document };
+    globalThis.ImageData = class {
+      constructor(
+        readonly data: Uint8ClampedArray,
+        readonly width: number,
+        readonly height: number,
+      ) {}
+    } as unknown as typeof ImageData;
+    const canvases: { width: number; height: number }[] = [];
+    globalThis.document = {
+      createElement: () => {
+        canvases.push({ width: 300, height: 150 });
+        return canvases.at(-1);
+      },
+    } as unknown as Document;
+    try {
+      const wasm = fakePlayerWasm((player) => {
+        player.box = [-1, 0, 1, 4];
+        player.zoneBoxes.set("head", [-1, 3, 1, 5]);
+      });
+      const image = await Player.snapshot(wasm.module, new ArrayBuffer(4), {
+        width: 100,
+        height: 200,
+        zone: "head",
+        padding: 0,
+      });
+      const view = wasm.viewports[0]!;
+      expect(canvases).toEqual([{ width: 100, height: 200 }]);
+      expect(view.size).toEqual([100, 200]);
+      expect(view.background).toBe("transparent");
+      expect(view.camera).toEqual([0, 4, 4]);
+      expect(view.started).toBe(0);
+      expect([image.width, image.height]).toEqual([1, 1]);
+      expect([view.freed, wasm.players[0]!.freed, wasm.gpu.freed]).toEqual([1, true, true]);
+
+      await Player.snapshot(wasm.module, new ArrayBuffer(4), { zone: "tail", background: [0, 0, 1] });
+      const whole = wasm.viewports[1]!;
+      expect(whole.size).toEqual([512, 512]);
+      expect(whole.background).toEqual([0, 0, 1]);
+      expect(whole.camera?.slice(0, 2)).toEqual([0, 2]);
+    } finally {
+      globalThis.ImageData = saved.ImageData;
+      globalThis.document = saved.document;
+    }
+  });
+
   test("captures the picture as an image", async () => {
     const saved = globalThis.ImageData;
     globalThis.ImageData = class {

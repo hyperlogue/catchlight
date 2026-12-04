@@ -4,7 +4,7 @@ import { fitCamera, placeCamera } from "./camera.js";
 import { HitTester, prepare, resolveOptions } from "./hit.js";
 import type { HitTesterOptions } from "./hit.js";
 import type { Bounds, Camera } from "./camera.js";
-import { Playback } from "./playback.js";
+import { boundsOf, Playback } from "./playback.js";
 import type { Param } from "./playback.js";
 import { Viewport } from "./viewport.js";
 import type { PlayerModule, WasmGpu, WasmPlayer, WasmViewport } from "./wasm.js";
@@ -27,6 +27,16 @@ export interface FrameOptions {
   zoom?: number;
   /** Moves it off the centre by CSS pixels, right and down. */
   offset?: readonly [x: number, y: number];
+}
+
+export interface SnapshotOptions extends FrameOptions {
+  /** The picture's size in pixels, which `offset` counts in too. 512 each when unset. */
+  width?: number;
+  height?: number;
+  /** The zone to frame: everything drawn when unset, or when the model does not mark it. */
+  zone?: string;
+  /** Transparent when unset. */
+  background?: Background;
 }
 
 export class Player extends Playback {
@@ -91,6 +101,52 @@ export class Player extends Playback {
       gpu?.free();
       model.free();
       throw cause instanceof Error ? cause : new Error(String(cause));
+    }
+  }
+
+  /**
+   * One picture of the model in `clm` at rest, with straight alpha, drawn
+   * without a canvas on the page: a thumbnail for a list of models. Rejects
+   * as [`create`] does.
+   */
+  static async snapshot(
+    wasm: PlayerModule,
+    clm: Uint8Array | ArrayBuffer,
+    { width, height, zone, background = "transparent", padding, zoom, offset }: SnapshotOptions = {},
+  ): Promise<ImageData> {
+    const model = asError(() => new wasm.Player(new Uint8Array(clm)));
+    let gpu: WasmGpu | undefined;
+    let view: WasmViewport | undefined;
+    try {
+      const canvas = document.createElement("canvas");
+      gpu = await wasm.Gpu.acquire(canvas);
+      const side = (asked: number | undefined): number => {
+        const pixels = typeof asked === "number" && asked >= 1 ? Math.round(asked) : 512;
+        return Math.min(pixels, gpu?.maxSize() ?? pixels);
+      };
+      const size = { width: side(width), height: side(height) };
+      Object.assign(canvas, size);
+      const device = gpu;
+      view = asError(() => new wasm.Viewport(device, model, canvas));
+      view.resize(size.width, size.height);
+      if (background === "transparent") view.setTransparent();
+      else view.setBackground(...background);
+      const box =
+        (zone === undefined ? undefined : boundsOf(model.zoneBounds(zone))) ??
+        boundsOf(model.bounds());
+      const fitted = fitCamera(box, size, padding);
+      if (fitted) {
+        const { center, height: tall } = placeCamera(fitted, size.height, zoom, offset);
+        view.setCamera(center[0], center[1], tall);
+      }
+      const frame = await view.readback();
+      return new ImageData(new Uint8ClampedArray(frame.rgba), frame.width, frame.height);
+    } catch (cause) {
+      throw cause instanceof Error ? cause : new Error(String(cause));
+    } finally {
+      view?.free();
+      gpu?.free();
+      model.free();
     }
   }
 

@@ -15,7 +15,7 @@ const TIERS = {
 };
 
 const PAGE = `
-import { Player, READBACK } from '@catchlight/player';
+import { Player, READBACK, encodeImage } from '@catchlight/player';
 import init, * as wasm from '@catchlight/player/wasm';
 
 const sleep = ms => new Promise(done => setTimeout(done, ms));
@@ -92,6 +92,14 @@ window.start = async () => {
   player.setBlinking(false);
   await sleep(200);
   result.blinked.push(await moved());
+
+  // A thumbnail, made while the page's own player goes on drawing.
+  const shot = await Player.snapshot(wasm, clm, { width: 64, height: 96, zone: 'head' });
+  let opaque = 0;
+  for (let i = 3; i < shot.data.length; i += 4) if (shot.data[i] === 255) opaque++;
+  const png = await encodeImage(shot);
+  result.snapshot = { size: [shot.width, shot.height], corner: shot.data[3], opaque, png: [png.type, png.size > 100] };
+  result.after = await moved();
 
   result.framed = player.frame('full_body');
   result.unmarked = player.frame('no such zone');
@@ -170,6 +178,11 @@ export async function playerDraws(root, output, releases) {
           assert(shown > 20 && cleared === 0, 'An expression eases in and out again');
           assert(result.looked[0] > 20 && result.looked[1] === 0, 'The eyes and head turn to a point and back');
           assert(result.blinked[0] > 20 && result.blinked[1] === 0, 'The eyes blink only while asked to');
+          const { snapshot } = result;
+          assert.deepEqual(snapshot.size, [64, 96], 'A snapshot is the size asked for');
+          assert(snapshot.corner === 0 && snapshot.opaque > 64 * 96 / 4, 'A snapshot shows the head over nothing');
+          assert.deepEqual(snapshot.png, ['image/png', true], 'A picture is encoded as a PNG');
+          assert.equal(result.after, 0, 'A snapshot leaves the page\'s own player as it was');
           const { clear } = result;
           assert.deepEqual(clear.size.slice(0, 2), clear.size.slice(2), 'A capture is the canvas in device pixels');
           assert.deepEqual(clear.corner, [0, 0, 0, 0], 'A transparent background leaves the corner clear');

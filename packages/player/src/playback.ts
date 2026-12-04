@@ -260,7 +260,7 @@ export abstract class Playback {
   }
 }
 
-function boundsOf(box: Float32Array | undefined): Bounds | undefined {
+export function boundsOf(box: Float32Array | undefined): Bounds | undefined {
   if (!box) return undefined;
   const [minX, minY, maxX, maxY] = box;
   if (minX === undefined || minY === undefined) return undefined;
