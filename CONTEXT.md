@@ -443,6 +443,12 @@ A point on the body, such as the waist, that the humanoid data pins to a
 vertex slot, so it moves with the art.
 _Avoid_: marker, anchor
 
+**Band**:
+Where a point lies by height against the chest and waist landmarks: above
+the chest, from the chest to the waist, or below the waist. Known only when
+both are marked.
+_Avoid_: region, section
+
 **Expression**:
 A named pose a model carries in the official `catchlight.expressions`
 extension, faded in by a weight from 0 to 1. Each of its **settings** gives
