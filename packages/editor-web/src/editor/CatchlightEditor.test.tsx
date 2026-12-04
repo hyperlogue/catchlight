@@ -137,8 +137,12 @@ describe("the assembled editor", () => {
     expect(view.querySelector("[data-catchlight-mesh-canvas]")).not.toBeNull();
 
     finish();
-    await run(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(view.querySelectorAll("[data-catchlight-session]")).toHaveLength(2);
+    // The in-tab backend holds a rig back on a timer of its own, so one fixed wait races it.
+    const sessions = () => view.querySelectorAll("[data-catchlight-session]");
+    for (let i = 0; i < 100 && sessions().length < 2; i += 1) {
+      await run(() => new Promise((resolve) => setTimeout(resolve, 10)));
+    }
+    expect(sessions()).toHaveLength(2);
     expect(view.querySelector("[data-catchlight-mesh-canvas]")).not.toBeNull();
     expect(disposed).toBe(false);
     expect(text(view, "[data-catchlight-toast]")).toContain("ready in its own tab");
