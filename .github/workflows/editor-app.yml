@@ -102,6 +102,12 @@ jobs:
           cp scripts/install/install.sh scripts/install/install.ps1 dist/editor-app/
           (cd dist/editor-app && sha256sum -- * > SHA256SUMS)
           cat dist/editor-app/SHA256SUMS
+      # --verify runs the linux-x64 editor, which links gpui's X11 keyboard
+      # libraries and fails to load without them, even for --version.
+      - name: Editor runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon0 libxkbcommon-x11-0 libxcb1
       - name: npm packages
         run: node scripts/npm/editor-app.mjs dist/binaries --verify
       - uses: actions/upload-artifact@v4
