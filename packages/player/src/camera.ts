@@ -37,6 +37,24 @@ export function fitCamera(
   return { center: [(minX + maxX) / 2, (minY + maxY) / 2], height: clampHeight(framed) };
 }
 
+/**
+ * `camera` with what it frames drawn `zoom` times as large, then moved
+ * `offset` CSS pixels right and down on a view `viewHeight` CSS pixels tall.
+ * A zoom that is not a positive number, and a view with no height, change
+ * nothing.
+ */
+export function placeCamera(
+  { center: [x, y], height }: Camera,
+  viewHeight: number,
+  zoom = 1,
+  [right, down]: readonly [number, number] = [0, 0],
+): Camera {
+  const framed = clampHeight(Number.isFinite(zoom) && zoom > 0 ? height / zoom : height);
+  const perPixel = viewHeight > 0 ? framed / viewHeight : 0;
+  const moved = (pixels: number): number => (Number.isFinite(pixels) ? pixels * perPixel : 0);
+  return { center: [x - moved(right), y + moved(down)], height: framed };
+}
+
 // Only positivity and finiteness are clamped: models span from metres to
 // thousands of pixels, so no absolute range fits all.
 export function clampHeight(height: number): number {

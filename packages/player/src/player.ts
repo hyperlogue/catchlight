@@ -1,6 +1,6 @@
 /** A `.clm` file playing on a canvas. */
 
-import { fitCamera } from "./camera.js";
+import { fitCamera, placeCamera } from "./camera.js";
 import { HitTester, prepare, resolveOptions } from "./hit.js";
 import type { HitTesterOptions } from "./hit.js";
 import type { Bounds, Camera } from "./camera.js";
@@ -18,6 +18,15 @@ export type Background = readonly [red: number, green: number, blue: number] | "
 export interface PlayerOptions {
   /** Dark grey when unset. */
   background?: Background;
+}
+
+export interface FrameOptions {
+  /** The margin around what is framed, as a fraction of its size. 0.35 when unset. */
+  padding?: number;
+  /** Draws it this many times as large as the fit. 1 when unset. */
+  zoom?: number;
+  /** Moves it off the centre by CSS pixels, right and down. */
+  offset?: readonly [x: number, y: number];
 }
 
 export class Player extends Playback {
@@ -120,17 +129,17 @@ export class Player extends Playback {
 
   /**
    * Fits `zone`, or everything drawn, where it is now. The camera does not
-   * follow it, but fits that box again when the canvas changes shape.
-   * `padding` is a fraction of its size. False, with the camera unmoved, when
-   * the model does not mark the zone or nothing draws in it.
+   * follow it, but fits that box again, with the same options, when the
+   * canvas changes shape. False, with the camera unmoved, when the model does
+   * not mark the zone or nothing draws in it.
    */
-  frame(zone?: string, padding?: number): boolean {
+  frame(zone?: string, { padding, zoom, offset }: FrameOptions = {}): boolean {
     const box: Bounds | undefined =
       zone === undefined ? this.bounds() : this.zoneBounds(zone);
     if (!box) return false;
     const refit = (): boolean => {
       const camera = fitCamera(box, this.#viewport.size, padding);
-      if (camera) this.#look(camera);
+      if (camera) this.#look(placeCamera(camera, this.#canvas.clientHeight, zoom, offset));
       return camera !== undefined;
     };
     if (!refit()) return false;

@@ -70,7 +70,7 @@ describe("a player", () => {
 
   test("keeps a zone in frame as the canvas changes shape, until the camera is set", async () => {
     const { player, view, canvas } = await open();
-    expect(player.frame("head", 0)).toBe(true);
+    expect(player.frame("head", { padding: 0 })).toBe(true);
     expect(view.camera).toEqual([0, 4, 2]);
 
     canvas.clientWidth = 100;
@@ -81,6 +81,19 @@ describe("a player", () => {
     canvas.clientWidth = 50;
     resized?.();
     expect(view.camera).toEqual([1, 1, 3]);
+  });
+
+  test("frames a zone larger and off centre, and again as the canvas changes shape", async () => {
+    const { player, view, canvas } = await open();
+    expect(player.frame("head", { padding: 0, zoom: 2, offset: [50, -20] })).toBe(true);
+    expect(view.camera).toEqual([-0.25, 3.9, 1]);
+
+    canvas.clientWidth = 100;
+    resized?.();
+    expect(view.camera).toEqual([-0.5, 3.8, 2]);
+
+    expect(player.frame("head", { padding: 0, zoom: 0, offset: [Number.NaN, 0] })).toBe(true);
+    expect(view.camera).toEqual([0, 4, 4]);
   });
 
   test("leaves the camera alone for a zone the model does not mark", async () => {

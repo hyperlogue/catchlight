@@ -1,7 +1,7 @@
 /** `@catchlight/player`: loads and plays a Catchlight character on a canvas. */
 
 export { Player } from "./player.js";
-export type { Background, PlayerOptions } from "./player.js";
+export type { Background, FrameOptions, PlayerOptions } from "./player.js";
 export type { HitTester, HitTesterOptions } from "./hit.js";
 export { Playback } from "./playback.js";
 export type {
