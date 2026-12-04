@@ -26,7 +26,7 @@ mod controls;
 mod keys;
 
 pub use arkit::{ARKIT_BLEND_SHAPES, controls_from_arkit};
-pub use body::{Body, Landmark, Zone};
+pub use body::{Band, Body, Landmark, Zone};
 pub use controls::{CONTROLS, Control, ControlValues, clamp_control, control};
 pub use keys::{is_custom_key, is_well_formed_key};
 

@@ -64,6 +64,26 @@ impl Landmark {
     }
 }
 
+/// Where a point lies by height against the chest and the waist, the cuts a
+/// bust shot and a waist-up shot end at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Band {
+    AboveChest,
+    ChestToWaist,
+    BelowWaist,
+}
+
+impl Band {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::AboveChest => "above_chest",
+            Self::ChestToWaist => "chest_to_waist",
+            Self::BelowWaist => "below_waist",
+        }
+    }
+}
+
 /// Where a model's marked zones and landmarks lie in one pose, in world
 /// units, Y up. The head is `None` unless marked; the full body, when not
 /// marked, is every part. A landmark is `None` unless marked on a filled
@@ -177,6 +197,57 @@ impl Body {
             min: Vec2::new(band.min.x, bottom.min(head.min.y)),
             max: band.max,
         }))
+    }
+
+    /// The band `point` is in, in the pose `geometry` is of. `None` unless
+    /// the chest and the waist are both marked, the chest the higher.
+    pub fn band(
+        model: &Model,
+        geometry: &EvaluatedGeometry,
+        point: Vec2,
+    ) -> Result<Option<Band>, GeometryError> {
+        let (Some(chest), Some(waist)) = (
+            Self::landmark(model, geometry, Landmark::Chest)?,
+            Self::landmark(model, geometry, Landmark::Waist)?,
+        ) else {
+            return Ok(None);
+        };
+        if chest.y <= waist.y {
+            return Ok(None);
+        }
+        Ok(Some(if point.y > chest.y {
+            Band::AboveChest
+        } else if point.y >= waist.y {
+            Band::ChestToWaist
+        } else {
+            Band::BelowWaist
+        }))
+    }
+
+    /// The keys of the zones each of `parts` is in, in key order: every zone
+    /// marked at the part or over it, and the full body for every part while
+    /// it is not marked.
+    #[must_use]
+    pub fn zones_of(model: &Model, parts: &[NodeId]) -> Vec<Vec<String>> {
+        let mut zones: Vec<(&str, Option<HashSet<NodeId>>)> = humanoid(model)
+            .into_iter()
+            .flat_map(Humanoid::zones)
+            .map(|(key, nodes)| (key, Some(parts_under(model, &nodes).into_iter().collect())))
+            .collect();
+        let full_body = Zone::FullBody.name();
+        if let Err(at) = zones.binary_search_by_key(&full_body, |(key, _)| key) {
+            zones.insert(at, (full_body, None));
+        }
+        parts
+            .iter()
+            .map(|part| {
+                zones
+                    .iter()
+                    .filter(|(_, within)| within.as_ref().is_none_or(|w| w.contains(part)))
+                    .map(|(key, _)| (*key).to_owned())
+                    .collect()
+            })
+            .collect()
     }
 
     #[must_use]

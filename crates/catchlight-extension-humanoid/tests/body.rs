@@ -11,7 +11,7 @@ use catchlight_core::{
     ModelPart, Name, NodeId, ParamId, Puppet, ScalarTarget, SlotId, Vec2,
 };
 use catchlight_extension_humanoid::authoring::{self, AuthoringError, MarkKeys};
-use catchlight_extension_humanoid::{Body, Humanoid, Landmark, Zone, codes};
+use catchlight_extension_humanoid::{Band, Body, Humanoid, Landmark, Zone, codes};
 
 const KNOWN: MarkKeys = MarkKeys::StandardOrCustom;
 
@@ -182,6 +182,63 @@ fn a_shot_down_to_a_landmark_spans_the_art_between_it_and_the_crown() {
         rest_geometry_band(&model, Landmark::Waist),
         Some(b([-3.0, 0.0], [3.0, 11.0]))
     );
+}
+
+#[test]
+fn a_part_is_in_every_zone_marked_at_or_over_it() {
+    let mut model = figure();
+    let parts = [nid("body"), nid("head"), nid("hat")];
+    let zones = |model: &Model| Body::zones_of(model, &parts);
+    assert_eq!(
+        zones(&model),
+        [["full_body"], ["full_body"], ["full_body"]],
+        "unmarked, the full body is every part"
+    );
+
+    authoring::mark_zone(&mut model, Zone::Head.name(), &[nid("top")], KNOWN).unwrap();
+    authoring::mark_zone(&mut model, "mystudio.hat", &[nid("hat")], KNOWN).unwrap();
+    assert_eq!(
+        zones(&model),
+        [
+            vec!["full_body"],
+            vec!["full_body", "head"],
+            vec!["full_body", "head", "mystudio.hat"],
+        ]
+    );
+
+    let marked = [nid("body"), nid("head")];
+    authoring::mark_zone(&mut model, Zone::FullBody.name(), &marked, KNOWN).unwrap();
+    assert_eq!(
+        zones(&model)[2],
+        ["head", "mystudio.hat"],
+        "a marked full body leaves out what is not under it"
+    );
+}
+
+#[test]
+fn a_point_is_banded_by_height_against_the_chest_and_the_waist() {
+    let mut model = figure();
+    let band = |model: &Model, y: f32| {
+        let mut puppet = Puppet::new(model);
+        puppet.tick(model, 0.0);
+        let geometry = EvaluatedGeometry::new(model, &puppet).unwrap();
+        Body::band(model, &geometry, Vec2::new(9.0, y)).unwrap()
+    };
+    // The body's vertex 3 is its top-left corner, (-3, 8); vertex 0 is
+    // its bottom-left, (-3, 0).
+    authoring::mark_landmark_at(&mut model, Landmark::Chest.name(), &nid("body"), 3, KNOWN)
+        .unwrap();
+    assert_eq!(band(&model, 9.0), None, "no waist yet");
+    authoring::mark_landmark_at(&mut model, Landmark::Waist.name(), &nid("body"), 0, KNOWN)
+        .unwrap();
+    assert_eq!(band(&model, 9.0), Some(Band::AboveChest));
+    assert_eq!(band(&model, 8.0), Some(Band::ChestToWaist));
+    assert_eq!(band(&model, 0.0), Some(Band::ChestToWaist));
+    assert_eq!(band(&model, -0.5), Some(Band::BelowWaist));
+
+    authoring::mark_landmark_at(&mut model, Landmark::Chest.name(), &nid("body"), 0, KNOWN)
+        .unwrap();
+    assert_eq!(band(&model, 9.0), None, "a chest no higher than the waist");
 }
 
 #[test]
