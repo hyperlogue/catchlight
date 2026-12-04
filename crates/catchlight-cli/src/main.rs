@@ -6,8 +6,8 @@ use std::process::ExitCode;
 
 use catchlight_cli::render::execute::Cancellation;
 use catchlight_cli::{
-    EXIT_DIFFERS, EXIT_ERROR, Error, diff, expression, extension, fragment, humanoid, migrate,
-    patch, poses, print_json, render, storage, texture,
+    EXIT_DIFFERS, EXIT_ERROR, Error, clip, diff, expression, extension, fragment, humanoid,
+    migrate, patch, poses, print_json, render, storage, texture,
 };
 use catchlight_core::formats::clm::TextureAlpha;
 use catchlight_extension_animations::Animations;
@@ -171,6 +171,10 @@ enum Cmd {
     /// they set. Visemes play over expressions.
     #[command(subcommand)]
     Viseme(VisemeCmd),
+    /// Read and write clips: named, timed keyframes on params, humanoid
+    /// controls, expressions and visemes.
+    #[command(subcommand)]
+    Clip(ClipCmd),
     /// Render to a PNG, inspect a render plan, or discover its JSON schema.
     Render(render::args::RenderArgs),
     /// Inspect overall and per-Part evaluated world bounds without a GPU.
@@ -342,6 +346,36 @@ enum ExpressionCmd {
     Set(SetArgs),
     /// Remove one expression. Removing the last expression or viseme drops
     /// the extension.
+    Remove(RemoveArgs),
+}
+
+/// The clips of `catchlight.animations`. Each edit prints its result as JSON,
+/// then the warnings about the clips on stderr; warnings never fail the
+/// command.
+#[derive(Subcommand)]
+enum ClipCmd {
+    /// Print every clip with its lanes, and the warnings about clips, as
+    /// JSON.
+    List {
+        /// The .clm to read.
+        file: PathBuf,
+    },
+    /// Create one clip, or replace the clip of the same name, from JSON in
+    /// the form `list` prints one clip: `{"name", "timestep", "length",
+    /// "lanes": [{"control" | "param" | "expression" | "viseme",
+    /// "interpolation", "keyframes": [{"frame", "value"}]}]}`. A clip loops;
+    /// `lead_in` and `lead_out` are the frames its loop starts and ends at.
+    Set {
+        /// The .clm to edit, in place.
+        file: PathBuf,
+        /// The clip, as text.
+        #[arg(long, conflicts_with = "from", required_unless_present = "from")]
+        json: Option<String>,
+        /// A file holding the clip.
+        #[arg(long)]
+        from: Option<PathBuf>,
+    },
+    /// Remove one clip. Removing the last clip drops the extension.
     Remove(RemoveArgs),
 }
 
@@ -573,6 +607,22 @@ fn run_expression(
     }
 }
 
+fn run_clip(cmd: ClipCmd, stdout: &mut dyn Write) -> Result<(), Error> {
+    match cmd {
+        ClipCmd::List { file } => print_json(stdout, &clip::list(&file)?),
+        ClipCmd::Set { file, json, from } => {
+            let edited = match from {
+                Some(from) => clip::set_from(&file, &from)?,
+                None => clip::set(&file, json.as_deref().unwrap_or_default())?,
+            };
+            print_edit(stdout, edited)
+        }
+        ClipCmd::Remove(RemoveArgs { file, name }) => {
+            print_edit(stdout, clip::remove(&file, &name)?)
+        }
+    }
+}
+
 fn run_viseme(
     cmd: VisemeCmd,
     matches: Option<&ArgMatches>,
@@ -715,6 +765,7 @@ fn run(stdout: &mut dyn Write) -> Result<u8, Error> {
         Cmd::Bounds(args) => args.run(stdout, &interruptible()?)?,
         Cmd::Extension(cmd) => return run_extension(cmd, stdout),
         Cmd::Humanoid(cmd) => run_humanoid(cmd, stdout)?,
+        Cmd::Clip(cmd) => run_clip(cmd, stdout)?,
         Cmd::Expression(cmd) => {
             let set = matches
                 .subcommand_matches("expression")

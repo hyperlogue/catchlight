@@ -7,6 +7,7 @@
 //! - Writes are atomic, and `patch` rebuilds the Model before writing so a
 //!   patch that breaks a load-time invariant is refused, not saved.
 
+pub mod clip;
 pub mod diff;
 pub mod expression;
 pub mod extension;
@@ -250,6 +251,11 @@ pub enum Error {
         noun: &'static str,
         name: String,
     },
+    #[error(
+        "{} has no clip named {name:?}; `catchlight-cli clip list` shows its clips",
+        .path.display()
+    )]
+    NoSuchClip { path: PathBuf, name: String },
     #[error(
         "{name:?} is not a standard humanoid control{}; `catchlight-cli humanoid controls` \
          lists them, and --nonstandard keeps a name outside the list",

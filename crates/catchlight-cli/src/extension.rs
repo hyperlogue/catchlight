@@ -375,18 +375,23 @@ pub fn store<T: Extension>(file: &mut ClmFile, model: &Model) -> Result<(), Erro
             holds: "holds a plain value",
         });
     };
-    let Payload::Json(payload) = &raw.payload else {
-        return Err(Error::Unwritable {
-            key: key.to_string(),
-            holds: "encodes a byte payload",
-        });
+    let payload = match &raw.payload {
+        Payload::Json(payload) => ClmPayload::Json(payload.clone()),
+        Payload::Bytes(data) => {
+            let marker = ClmExtensionMarker {
+                size: data.len() as u64,
+                hash: extension_hash(data),
+            };
+            push_blob(file, &key, data.to_vec());
+            ClmPayload::Bytes(marker)
+        }
     };
     file.doc.extensions.insert(
         key,
         ClmExtension::Maintained {
             version: raw.version,
             refs: raw.refs.clone(),
-            payload: ClmPayload::Json(payload.clone()),
+            payload,
         },
     );
     Ok(())
