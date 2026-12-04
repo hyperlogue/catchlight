@@ -12,7 +12,7 @@ on WebGPU, WebGL2, and Rust. Open source with zero royalties or licensing walls.
 <p align="center">
   <picture>
     <source type="image/avif" srcset="assets/hero.avif">
-    <img src="assets/hero.webp" alt="Catchlight 2.5D showcase: one illustration split into 14 layers, deformed by a 30,529-vertex mesh, with simulated hair physics and parameter-driven expressions" width="840">
+    <img src="assets/hero.webp" alt="Catchlight 2.5D showcase: one illustration split into 14 layers, deformed by a 30,529-vertex mesh, with parameter-driven expressions" width="840">
   </picture>
 </p>
 
@@ -62,7 +62,7 @@ audio with ~50 ms latency, in any language.
 <p align="center">
   <picture>
     <source type="image/avif" srcset="assets/lip-sync.avif">
-    <img src="assets/lip-sync.webp" alt="Catchlight's 27 KB open-weights neural lip-sync model running live with real-time vowel activations across languages" width="840">
+    <img src="assets/lip-sync.webp" alt="Catchlight's real-time audio lip sync with live vowel activations across English and Chinese" width="540">
   </picture>
 </p>
 
