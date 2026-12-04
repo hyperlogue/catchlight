@@ -32,9 +32,11 @@
 //! ```
 
 pub mod authoring;
+mod fade;
 mod lipsync;
 mod standard;
 
+pub use fade::Fades;
 pub use lipsync::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
 pub use standard::{EMOTIONS, VISEME_CONTROLS, VISEMES, standard_visemes};
 
