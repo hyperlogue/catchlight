@@ -32,7 +32,7 @@
     },
     "packages/editor-core": {
       "name": "@catchlight/editor-core",
-      "version": "0.5.0",
+      "version": "0.6.0",
       "devDependencies": {
         "@catchlight/player": "workspace:*",
       },
@@ -42,7 +42,7 @@
     },
     "packages/editor-web": {
       "name": "@catchlight/editor-web",
-      "version": "0.5.0",
+      "version": "0.6.0",
       "devDependencies": {
         "@catchlight/editor-core": "workspace:*",
         "@catchlight/player": "workspace:*",
@@ -62,7 +62,7 @@
     },
     "packages/player": {
       "name": "@catchlight/player",
-      "version": "0.5.0",
+      "version": "0.6.0",
     },
     "packages/wasm": {
       "name": "@catchlight/wasm",

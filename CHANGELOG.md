@@ -1,5 +1,61 @@
 # Changelog
 
+## [0.6.0] - 2026-12-03
+
+Catchlight 0.6.0 replaces the local browser editor with a native desktop
+app and splits agent control into `catchlight-editor-cli`. On the web,
+`@catchlight/player` can now float interactive characters directly over
+your page.
+
+### New
+
+- **Native desktop editor.** `catchlight-editor` now opens a native window
+  on Linux, macOS, and Windows. Opening a second model hands off to the
+  running window instead of starting another copy, while `rig`, `config`,
+  and `gc` stay headless. Get it via `install.sh` / `install.ps1` or
+  `npx @catchlight/editor`.
+- **Dedicated agent CLI (`catchlight-editor-cli`).** A lightweight headless
+  client with no GUI or GPU stack. It finds the running editor
+  automatically so coding agents and scripts can edit the model you are
+  looking at (run `catchlight-editor-cli guide` for the workflow).
+  Available via the install scripts, `npx @catchlight/editor-cli`, or
+  `cargo install catchlight-editor-cli`.
+- **Floating characters in `@catchlight/player`.** Pass `"transparent"` to
+  `setBackground` to render a character directly over your page, use
+  `player.hitTester()` to check pointer hits from the current pose without
+  a GPU readback, and call `player.capture()` to grab the current frame as
+  `ImageData`.
+
+### Fixed
+
+- **iOS Safari rendering and lip sync.** Characters now render over WebGPU
+  on iOS Safari, and lip sync unlocks audio on the tap gestures Safari
+  requires.
+- **Invisible parts catching clicks.** Parts faded out by a binding no
+  longer intercept pointer hits or inflate character bounds.
+- **Overlapping lip sync drift.** Concurrent lip syncs now share one audio
+  delay so mouths stay in step with playback.
+- **Faster pose evaluation.** Params with many deforms evaluate faster, and
+  zero-effect deforms are skipped.
+
+### Removed
+
+- **Local browser editor and forwarded commands.** `catchlight-editor` no
+  longer serves a local web UI (`serve`, `--port`, `--root`, and
+  `--no-open` are gone) or forwards editing commands; run commands like
+  `node tree` with `catchlight-editor-cli` instead. The browser editor on
+  the Catchlight site is unchanged.
+- **`catchlight-editor` on crates.io.** The desktop app ships only as
+  release binaries and on npm, so `cargo install catchlight-editor` stays
+  at 0.5.0.
+- **Three-argument `setBackground` in `@catchlight/player`.** Pass one value
+  instead: `setBackground([r, g, b])` or `setBackground("transparent")`.
+- **Bevy 0.19 and `wgpu` 29 support.** `catchlight-bevy` now targets Bevy
+  0.20, and `catchlight-wgpu` targets `wgpu` 30 (`glam` 0.33).
+- **Editor server page hosting and launch codes.**
+  `catchlight-editor-server` no longer serves the editor page or
+  `POST /token` launch codes.
+
 ## [0.5.0] - 2026-11-30
 
 Catchlight 0.5.0 adds auto-rigging from See-through layers, a standalone
@@ -308,6 +364,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.6.0]: https://github.com/hyperlogue/catchlight/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/hyperlogue/catchlight/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/hyperlogue/catchlight/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/hyperlogue/catchlight/compare/v0.2.2...v0.3.0
