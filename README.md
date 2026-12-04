@@ -10,7 +10,10 @@ meshes, real-time hair physics, live audio lip sync, and auto-rigging, running
 on WebGPU, WebGL2, and Rust. Open source with zero royalties or licensing walls.
 
 <p align="center">
-  <img src="assets/hero.webp" alt="Catchlight 2.5D showcase: one illustration split into 14 layers, deformed by a 30,529-vertex mesh, with simulated hair physics and parameter-driven expressions" width="840">
+  <picture>
+    <source type="image/avif" srcset="assets/hero.avif">
+    <img src="assets/hero.webp" alt="Catchlight 2.5D showcase: one illustration split into 14 layers, deformed by a 30,529-vertex mesh, with simulated hair physics and parameter-driven expressions" width="840">
+  </picture>
 </p>
 
 ## Live demos
@@ -57,7 +60,10 @@ built-in 27 KB open-weights neural model predicts mouth shapes directly from raw
 audio with ~50 ms latency, in any language.
 
 <p align="center">
-  <img src="assets/lip-sync.webp" alt="Catchlight's 27 KB open-weights neural lip-sync model running live with real-time vowel activations across languages" width="840">
+  <picture>
+    <source type="image/avif" srcset="assets/lip-sync.avif">
+    <img src="assets/lip-sync.webp" alt="Catchlight's 27 KB open-weights neural lip-sync model running live with real-time vowel activations across languages" width="840">
+  </picture>
 </p>
 
 ```ts
@@ -188,7 +194,8 @@ derivation reaches, and retains the upstream licences.
 ### Models and images
 
 All `.clm` model files and image assets, including PNG (`.png`), JPEG
-(`.jpg`, `.jpeg`), and WebP (`.webp`) files, are dedicated to the public domain under
+(`.jpg`, `.jpeg`), WebP (`.webp`), and AVIF (`.avif`) files, are dedicated to
+the public domain under
 [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/)
 (`CC0-1.0`), unless a different license is explicitly stated for a particular
 file.
