@@ -7,8 +7,8 @@ Each <spec-dir>/<name>.spec.json renders into <out-dir>/<name>/, replacing
 what was there, with the CLI's output in <out-dir>/<name>.log. --pack folds
 the per-frame geometry and trace sidecars into one .npz per request (numpy).
 
-The CLI is $CATCHLIGHT_CLI, else this checkout's release build, else
-`cargo run --release`. It encodes video with $CATCHLIGHT_FFMPEG, else ffmpeg
+The CLI is $CATCHLIGHT_CLI, else catchlight-cli on PATH, else, inside a
+Catchlight checkout, its release build or `cargo run --release`. It encodes video with $CATCHLIGHT_FFMPEG, else ffmpeg
 on PATH.
 """
 
@@ -25,12 +25,16 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[4]
+REPO = Path(__file__).resolve().parents[3]
 
 
 def cli() -> list[str]:
     if os.environ.get("CATCHLIGHT_CLI"):
         return [os.environ["CATCHLIGHT_CLI"]]
+    if installed := shutil.which("catchlight-cli"):
+        return [installed]
+    if not (REPO / "Cargo.toml").exists():
+        sys.exit("catchlight-cli not found: install it with `cargo install catchlight-cli`")
     built = REPO / "target/release/catchlight-cli"
     if built.exists():
         return [str(built)]

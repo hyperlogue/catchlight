@@ -109,6 +109,10 @@ your agent the skill:
 npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 ```
 
+Two more skills let an agent build a model from a single drawing
+(`catchlight-model-from-illustration`) and film a model into a video
+(`film-with-catchlight-model`); add them the same way.
+
 ## What to use
 
 | To do this | Use |

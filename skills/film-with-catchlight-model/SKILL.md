@@ -1,5 +1,5 @@
 ---
-name: filming
+name: film-with-catchlight-model
 description: Film a Catchlight model by rendering shots as lossless passes with catchlight-cli and compositing them into a video. Use when making or revising a film, reel or demo video of a model.
 ---
 
@@ -12,10 +12,11 @@ sidecars), and a compositing function turns passes into film frames. Iterate at
 **preview** quality (every 4th frame, half scale); render **final** once the
 cut is approved.
 
-The scripts in `scripts/` are film-agnostic; a film's own code (timeline,
-scenes, graphics, audio) lives in the film's working directory, outside this
-repository, and imports them. Run everything in the dev shell, which supplies
-the GPU stack, ffmpeg and numpy.
+The scripts in this skill's `scripts/` are film-agnostic; a film's own code
+(timeline, scenes, graphics, audio) lives in the film's working directory and
+imports them. They need `catchlight-cli` (`cargo install catchlight-cli`, or
+set `CATCHLIGHT_CLI` to its path), a GPU it can render on, ffmpeg, and Python
+with numpy.
 
 `scripts/example.py <model.clm> --param <id>` is the smallest whole film and
 the skeleton to copy.

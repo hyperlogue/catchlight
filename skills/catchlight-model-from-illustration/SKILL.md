@@ -1,5 +1,5 @@
 ---
-name: model-from-illustration
+name: catchlight-model-from-illustration
 description: Build a rigged Catchlight model from a single character illustration by splitting it with a layer-separation model (See-through, Ming-Image-0.2-Design-Layer) and rigging the layers with catchlight-auto-rig, or by rigging layered art directly. Use when asked to make, rig or import a model from a drawing, illustration or layered PSD.
 ---
 
@@ -10,14 +10,23 @@ inpainted RGBA layers, then the **rig** (`catchlight-editor rig`, the command
 over `catchlight-auto-rig`), which repairs the paint, meshes the parts and
 fits face, body and hair motion. The rig reads See-through's layer format: a
 colour PSD, or a directory holding `optimized/info.json` with one PNG per part
-and `src_img.png` beside it. The code is the authority on that format and on
-which layer names get dedicated handling: `crates/catchlight-auto-rig/src/`
-(`see_through.rs`, `tags.rs`). A name the rig does not know is kept as its own
-part. `scripts/ming_layers.py` packages numbered front-to-back layers into the
+and `src_img.png` beside it. The rig's source is the authority on that format
+and on which layer names get dedicated handling:
+[`see_through.rs`](https://github.com/hyperlogue/catchlight/blob/main/crates/catchlight-auto-rig/src/see_through.rs)
+and [`tags.rs`](https://github.com/hyperlogue/catchlight/blob/main/crates/catchlight-auto-rig/src/tags.rs).
+A name the rig does not know is kept as its own part. This skill's
+`scripts/ming_layers.py` packages numbered front-to-back layers into the
 format, whichever model made them.
 
-Keep the drawing, the split and the model together in a working directory
-outside this repository.
+The rig needs `catchlight-editor`; the checks need `catchlight-cli` and a GPU
+it can render on. If either command is missing, install it:
+
+```sh
+curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh  # catchlight-editor; Windows: install.ps1 with irm … | iex
+cargo install catchlight-cli
+```
+
+Keep the drawing, the split and the model together in one working directory.
 
 ## Steps
 
@@ -64,15 +73,15 @@ outside this repository.
 5. **Humanoid controls.** Read `catchlight-cli humanoid list model.clm`. If
    standard controls are unmapped while the model has params for them, map
    them with `catchlight-cli humanoid map`, and mark zones and landmarks the
-   model supports. `assets/characters/tang-yue.clm` is a finished example to
-   compare with; set each stop by rendering the control on your model. Done
+   model supports, setting each stop by rendering the control on the model. Done
    when `humanoid list` shows no warnings and every control left unmapped
    has no param to drive.
 
 When a step fails, fix the cause where it lives: the layers (repaint,
-merge, split, rename or reorder them, or split again), the rig options, or
-`catchlight-auto-rig` itself when the layers are right and the rig handles
-them badly.
+merge, split, rename or reorder them, or split again) or the rig options.
+When the layers are right and the rig still handles them badly, tell the
+user what fails and on which layers, so it can be reported to
+[Catchlight](https://github.com/hyperlogue/catchlight/issues).
 
 ## See-through
 
