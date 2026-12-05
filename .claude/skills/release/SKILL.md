@@ -32,43 +32,23 @@ description: Prepare or cut a Catchlight release with changelog review, a shared
    drift in all of these.
 4. Commit the approved release as `release: catchlight X.Y.Z`. Fixes that the
    checks below require land as separate commits after it; the tag goes last.
-5. Run every `run:` step of every job in
-   [ci.yml](../../../.github/workflows/ci.yml) locally under `nix develop -c`,
-   not only the checks the release touched: a release ships every crate, and
-   `cargo deny check` fails on advisories published since the last change.
-   Then the npm packaging checks:
-
-   ```sh
-   cargo xtask build-wasm --release
-   bun install --frozen-lockfile && bun run typecheck && bun test
-   bun run npm:pack && bun run npm:verify && bun run npm:publish  # dry run
-   ```
-
-   Run `bash .github/scripts/publish-crates.sh dry-run` (it requires a clean
-   tree), and package the editor app and its client with this machine's
-   binaries:
-
-   ```sh
-   cargo build --release -p catchlight-editor -p catchlight-editor-cli
-   mkdir -p /tmp/bins/x86_64-unknown-linux-gnu
-   cp target/release/catchlight-editor target/release/catchlight-editor-cli \
-     /tmp/bins/x86_64-unknown-linux-gnu/
-   python3 scripts/release/editor_app.py smoke target/release
-   node scripts/npm/editor-app.mjs /tmp/bins --verify
-   ```
-
-   Never bypass the source packages' `prepublishOnly` guard. Every check
-   passes before tagging. Only CI's macOS and Windows rows stay
-   unverified here; step 7 covers them.
+5. Verify on GitHub, not locally: do not run the CI suite, the WASM build, or
+   the packaging checks on this machine. Locally, run only
+   `python3 scripts/release/check.py`. Push `main` (the user does it unless
+   they ask you to), wait for [ci.yml](../../../.github/workflows/ci.yml) on
+   that commit to pass, then run `release.yml` from `main` as a dry run
+   (`gh workflow run release.yml --ref main`). The dry run builds the
+   release-profile WASM, packs and verifies the npm packages, dry-runs the
+   crate uploads, and builds and smoke-tests the editor app and its client on
+   all five platforms. Inspect both runs' actual results; land fixes as new
+   commits on `main` and repeat until both pass. Never bypass the source
+   packages' `prepublishOnly` guard.
 6. Create an annotated `vX.Y.Z` tag on the last commit, with subject
-   `Catchlight vX.Y.Z`. Both registries use this one tag. Leave publication
-   to the user unless requested; changelog review alone does not authorize
-   registry uploads.
-7. Pushing the tag publishes: it starts `release.yml` live. Give the user this
-   order: push `main`; wait for CI on that commit to pass; run `release.yml`
-   from `main` as a dry run (the only main-branch run that builds and
-   smoke-tests the editor app and its client on all five platforms); push the
-   tag only after both pass. Inspect the tag-triggered
+   `Catchlight vX.Y.Z`, only after both runs pass. Both registries use this
+   one tag. Leave publication to the user unless requested; changelog review
+   alone does not authorize registry uploads.
+7. Pushing the tag publishes: it starts `release.yml` live. Push the tag only
+   after step 5's runs pass on the tagged commit. Inspect the tag-triggered
    runs' actual results, and rerun a failed one from the tag with dry-run off.
    Preserve the workflow name and `release` environment: trusted publisher
    registrations depend on them. The live run publishes the tag's GitHub
