@@ -37,6 +37,8 @@ web-sys = { workspace = true, features = [
     "Element",
     "CanvasRenderingContext2d",
     "ImageData",
+    "WebGl2RenderingContext",
+    "WebglLoseContext",
 ] }
 
 [lints]

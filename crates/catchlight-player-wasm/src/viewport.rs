@@ -71,6 +71,25 @@ struct Member {
     main: bool,
 }
 
+impl Drop for GlStage {
+    /// A browser keeps a canvas's context until the element is collected,
+    /// and wgpu never gives one back; a page holding too many has its oldest
+    /// taken, which may be one still drawing.
+    fn drop(&mut self) {
+        let lose = self
+            .canvas
+            .get_context("webgl2")
+            .ok()
+            .flatten()
+            .and_then(|context| context.dyn_into::<web_sys::WebGl2RenderingContext>().ok())
+            .and_then(|context| context.get_extension("WEBGL_lose_context").ok().flatten());
+        if let Some(lose) = lose {
+            lose.unchecked_into::<web_sys::WebglLoseContext>()
+                .lose_context();
+        }
+    }
+}
+
 impl GlStage {
     pub(crate) fn new(
         canvas: web_sys::HtmlCanvasElement,
