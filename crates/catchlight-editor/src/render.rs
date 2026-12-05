@@ -34,6 +34,9 @@ pub enum Report {
     },
     /// The first frame with a model in it was presented.
     ModelPresented,
+    /// A frame of the model could not be prepared or drawn, for this reason.
+    /// A failure that lasts is reported once.
+    ModelFailed(String),
     /// No hardware adapter can present to the viewport, for this reason, so
     /// a CPU one draws.
     OnCpu(String),
@@ -243,7 +246,7 @@ fn run(
     let started = Instant::now();
     let mut pacing = Pacing::default();
     let mut presented = false;
-    let mut presented_model = false;
+    let mut model = ModelTold::default();
     let mut missed = false;
     let mut drawn_generation = None;
     let mut timings = Timings::new();
@@ -280,7 +283,7 @@ fn run(
         }
         let switched = drawn_generation != Some(generation);
         // A first frame the UI thread was not told of is drawn again.
-        let untold = !presented || (scene.is_some() && !presented_model);
+        let untold = !presented || (scene.is_some() && model.untold());
         let asked = Asked {
             scene: switched || untold || scene.as_ref().is_some_and(SceneHandle::frame_wanted),
             surface: missed || surface.is_stale(),
@@ -311,6 +314,7 @@ fn run(
         let mut moving = false;
         let mut told = false;
         let mut scale = 1.0;
+        let mut failure = None;
         if let Some(scene) = &scene {
             let locking = Instant::now();
             // Taken at once when the scene asked for a frame or moves.
@@ -331,11 +335,12 @@ fn run(
             told = scene.publish(results);
             timings.locked(waited, locked.elapsed(), wanted);
             if let Err(error) = prepared {
-                tracing::warn!("preparing a frame: {error}");
+                failure = Some(format!("preparing a frame: {error}"));
             }
         }
         drawn_generation = Some(generation);
 
+        let presenting = frame.is_some();
         if let Some(frame) = frame {
             let drawing = Instant::now();
             let view = frame
@@ -352,7 +357,7 @@ fn run(
                     scale,
                 });
                 if let Err(error) = drawn {
-                    tracing::warn!("drawing a frame: {error}");
+                    failure.get_or_insert_with(|| format!("drawing a frame: {error}"));
                 }
             }
             context.queue.present(frame);
@@ -369,9 +374,11 @@ fn run(
                     })
                     .is_ok();
             }
-            if !presented_model && scene.is_some() {
-                presented_model = reports.try_send(Report::ModelPresented).is_ok();
-            }
+        }
+        if scene.is_some() {
+            model.frame(presenting, failure, |report| {
+                reports.try_send(report).is_ok()
+            });
         }
         pacing.drawn(now, moving);
         if (pacing.continuous() || told)
@@ -379,6 +386,49 @@ fn run(
             && reports.try_send(Report::Drawn).is_err()
         {
             shared.drawn_waiting.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// What the UI thread was told of the frames drawn of a model.
+#[derive(Debug, Default)]
+struct ModelTold {
+    presented: bool,
+    /// The failure last reported, so one that lasts is reported once.
+    failed: Option<String>,
+}
+
+impl ModelTold {
+    /// Whether a frame should be drawn only to tell the UI thread: none
+    /// was presented, and no failure explains why.
+    const fn untold(&self) -> bool {
+        !self.presented && self.failed.is_none()
+    }
+
+    /// A frame of the model was `presented` or not, after `failure` if it
+    /// failed. `send` reports, returning whether the report was taken.
+    fn frame(
+        &mut self,
+        presented: bool,
+        failure: Option<String>,
+        mut send: impl FnMut(Report) -> bool,
+    ) {
+        match failure {
+            Some(why) => {
+                if self.failed.as_ref() != Some(&why) {
+                    tracing::warn!("{why}");
+                    if send(Report::ModelFailed(why.clone())) {
+                        self.failed = Some(why);
+                    }
+                }
+            }
+            None if presented => {
+                self.failed = None;
+                if !self.presented {
+                    self.presented = send(Report::ModelPresented);
+                }
+            }
+            None => {}
         }
     }
 }
@@ -407,4 +457,64 @@ fn clear(context: &GpuContext, view: &wgpu::TextureView, [r, g, b]: [f64; 3]) {
         multiview_mask: None,
     });
     context.queue.submit(std::iter::once(encoder.finish()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(told: &mut ModelTold, presented: bool, failure: Option<&str>) -> Vec<Report> {
+        let mut sent = Vec::new();
+        told.frame(presented, failure.map(str::to_owned), |report| {
+            sent.push(report);
+            true
+        });
+        sent
+    }
+
+    #[test]
+    fn a_failed_frame_is_not_reported_presented() {
+        let mut told = ModelTold::default();
+        let sent = frame(&mut told, true, Some("drawing a frame: lost"));
+        assert!(matches!(&sent[..], [Report::ModelFailed(why)] if why == "drawing a frame: lost"));
+        assert!(!told.untold(), "a reported failure asks for no more frames");
+    }
+
+    #[test]
+    fn a_lasting_failure_is_reported_once() {
+        let mut told = ModelTold::default();
+        frame(&mut told, true, Some("preparing a frame: bad"));
+        assert!(frame(&mut told, true, Some("preparing a frame: bad")).is_empty());
+        let sent = frame(&mut told, false, Some("drawing a frame: worse"));
+        assert!(matches!(&sent[..], [Report::ModelFailed(_)]));
+    }
+
+    #[test]
+    fn a_frame_drawn_after_a_failure_is_reported_presented() {
+        let mut told = ModelTold::default();
+        frame(&mut told, true, Some("drawing a frame: lost"));
+        assert!(frame(&mut told, false, None).is_empty());
+        assert!(matches!(
+            &frame(&mut told, true, None)[..],
+            [Report::ModelPresented]
+        ));
+        assert!(frame(&mut told, true, None).is_empty());
+        assert!(matches!(
+            &frame(&mut told, true, Some("drawing a frame: lost"))[..],
+            [Report::ModelFailed(_)]
+        ));
+    }
+
+    #[test]
+    fn a_report_the_channel_refused_is_sent_again() {
+        let mut told = ModelTold::default();
+        told.frame(true, None, |_| false);
+        assert!(told.untold());
+        told.frame(true, Some("drawing a frame: lost".to_owned()), |_| false);
+        assert!(told.untold());
+        assert!(matches!(
+            &frame(&mut told, true, Some("drawing a frame: lost"))[..],
+            [Report::ModelFailed(_)]
+        ));
+    }
 }

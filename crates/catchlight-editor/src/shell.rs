@@ -373,6 +373,7 @@ impl Shell {
                 self.check_progress(cx);
             }
             Report::ModelPresented => self.model_presented(cx),
+            Report::ModelFailed(why) => self.model_failed(&why, cx),
             Report::Drawn => {
                 if let Some(render) = &self.render {
                     render.drawn_heard();

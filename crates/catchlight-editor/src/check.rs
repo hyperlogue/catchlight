@@ -77,6 +77,17 @@ impl Shell {
         self.check_progress(cx);
     }
 
+    /// The render thread could not draw the model, which fails a check
+    /// through the error notice.
+    pub(crate) fn model_failed(&mut self, why: &str, cx: &mut Context<Self>) {
+        let text = format!("The model could not be drawn: {why}");
+        eprintln!("catchlight-editor: {text}");
+        self.act(cx, |workbench| {
+            workbench.notify(NoticeLevel::Error, None, text);
+        });
+        self.check_progress(cx);
+    }
+
     pub(crate) fn check_progress(&mut self, cx: &mut Context<Self>) {
         let Some(check) = &self.check else {
             return;
