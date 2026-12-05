@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 use glam::{DMat2, DVec2, dvec2};
 
 use super::expr::{Curve, Hole, Lip};
-use super::expression_guides::{ClosedEye, MouthGuide, MouthName};
+use super::expression_guides::{ClosedEye, MouthArtwork, MouthGuide, MouthName};
 use super::eyelid;
 use super::frame::{Anchors, Eye, Roll};
 use super::layers::{Layer, Rect, SOLID, Stack, floats};
@@ -40,6 +40,10 @@ const ARC_STEPS: usize = 2049;
 // An open mouth stretches its rows several times over, so they are painted
 // finer than its columns.
 const ROW_DENSITY: f64 = 4.0 * DENSITY;
+const SKIRT: f64 = 5.0;
+const SKIRT_STEPS: usize = 129;
+const SKIRT_ROWS: f64 = 4.0;
+const TIP: f64 = 1.0 / 256.0;
 
 type Paint = Grid<[f32; 4]>;
 
@@ -101,9 +105,95 @@ fn fade(rgba: &mut Paint, by: impl Fn(usize, usize) -> f64) {
     }
 }
 
-fn arc() -> impl Iterator<Item = f64> {
-    let angles = linspace(0.0, PI, ARC_STEPS);
+fn arc(steps: usize) -> impl Iterator<Item = f64> {
+    let angles = linspace(0.0, PI, steps);
     angles.into_iter().map(|angle| 0.5 - 0.5 * angle.cos())
+}
+
+fn feather(art: &MouthArtwork) -> f64 {
+    (art.reference_width * MOUTH_SMOOTHING).max(1.0)
+}
+
+// The soft paint around a drawn open mouth's outline, measured from the
+// mouth's left corner in the units of the hole it is fitted to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Skirt {
+    span: f64,
+    reach: f64,
+    run: DVec2,
+    edges: [Curve; 2],
+    outline: [Vec<DVec2>; 2],
+}
+
+impl Skirt {
+    #[must_use]
+    pub fn new(hole: &Hole, guides: &MouthGuide) -> Self {
+        let art = &guides.art;
+        let span = hole.span();
+        let scale = span / art.reference_width;
+        let [left, right] = art.open_corners;
+        let run = (right - left) * scale;
+        let shape = &guides[MouthName::Open];
+        let edges = [&shape.upper, &shape.lower].map(|edge| Curve::new(edge));
+        let drawn = |edge: &Curve| {
+            let at = |u: f64| u * run + dvec2(0.0, span * edge.at(u));
+            Self::steps().map(at).collect()
+        };
+        Self {
+            span,
+            reach: SKIRT * feather(art) * scale,
+            run,
+            outline: edges.each_ref().map(drawn),
+            edges,
+        }
+    }
+
+    pub fn steps() -> impl Iterator<Item = f64> {
+        arc(SKIRT_STEPS)
+    }
+
+    #[must_use]
+    pub const fn reach(&self) -> f64 {
+        self.reach
+    }
+
+    #[must_use]
+    pub fn stride(&self) -> f64 {
+        self.run.x / self.span
+    }
+
+    #[must_use]
+    pub fn past(&self, outline: &[DVec2], at: DVec2, lip: Lip) -> f64 {
+        let side = match lip {
+            Lip::Upper => 1.0,
+            Lip::Lower => -1.0,
+        };
+        let over = |q: &DVec2| {
+            let across = q.x - at.x;
+            let rise = (self.reach * self.reach - across * across).sqrt();
+            (across.abs() <= self.reach).then_some(side * (at.y - q.y) + rise)
+        };
+        outline.iter().filter_map(over).fold(self.reach, f64::max)
+    }
+
+    // The canvas holds the paint past the outline as short as it holds the
+    // mouth inside it, so a column of the drawing stays in one piece, down to
+    // a few rows of texels.
+    fn squeeze(&self, hole: &Hole, u: f64) -> f64 {
+        let u = u.clamp(TIP, 1.0 - TIP);
+        let (top, bottom, _) = hole.edges(hole.x0 + u * self.span);
+        let drawn = self.span * (self.edges[1].at(u) - self.edges[0].at(u));
+        let least = SKIRT_ROWS / (ROW_DENSITY * self.reach);
+        ((bottom - top) / drawn.max(1e-9)).max(least)
+    }
+
+    #[must_use]
+    pub fn painted(&self, hole: &Hole, u: f64, lip: Lip) -> f64 {
+        let u = u.clamp(0.0, 1.0);
+        let lower = usize::from(lip == Lip::Lower);
+        let at = u * self.run + dvec2(0.0, self.span * self.edges[lower].at(u));
+        self.squeeze(hole, u) * self.past(&self.outline[lower], at, lip)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -243,12 +333,12 @@ fn open_mouth(guides: &MouthGuide) -> Result<OpenMouth> {
     }
     let contour: Vec<DVec2> = [&upper, &lower]
         .into_iter()
-        .flat_map(|edge| arc().map(move |u| (u, edge)))
+        .flat_map(|edge| arc(ARC_STEPS).map(move |u| (u, edge)))
         .map(|(u, edge)| line.at(u, edge.at(u)))
         .collect();
     let contour = KdTree::new(&contour);
     let distance = Grid::from_fn(h, w, |y, x| contour.nearest(dvec2(x as f64, y as f64)).0);
-    let feather = (art.reference_width * MOUTH_SMOOTHING).max(1.0);
+    let feather = feather(art);
 
     let within = distances::distance(&inside);
     let mut clean = bare.zip(&within, |&bare, &depth| bare && depth > 3.0);
@@ -279,7 +369,7 @@ fn open_mouth(guides: &MouthGuide) -> Result<OpenMouth> {
             }
             let depth = if inside[(y, x)] { 1.0 } else { -1.0 } * distance[(y, x)];
             let inner = 1.0 - smoothstep(0.5 + (depth - art.line_width) / (2.0 * feather));
-            inner * (1.0 - smoothstep((-depth - feather) / (4.0 * feather)))
+            inner * (1.0 - smoothstep((-depth - feather) / ((SKIRT - 1.0) * feather)))
         });
         rim
     };
@@ -344,14 +434,15 @@ pub fn mouth(
     let along = |p: &DVec2| (p.x - hole.x0) / span;
 
     let line = Line::new(art.open_corners, art.reference_width);
-    let (upper, lower) = (Curve::new(&shape.upper), Curve::new(&shape.lower));
+    let skirt = Skirt::new(hole, guides);
+    let [upper, lower] = &skirt.edges;
     let shell = points.map(|p| {
         let (top, bottom, _) = hole.edges(p.x);
         let t = along(p);
         let v = ((p.y - top) / (bottom - top).max(1e-6)).clamp(0.0, 1.0);
         let depth = upper.at(t) * (1.0 - v) + lower.at(t) * v;
         let beyond = (p.y - top).min(0.0) + (p.y - bottom).max(0.0);
-        line.at(t, depth + beyond / span)
+        line.at(t, depth + beyond / (span * skirt.squeeze(hole, t)))
     });
     let fit = mouth_art::guides_within_reach(guides, hole);
     let factor = fit[MouthName::Open].width / shape.width;
@@ -367,7 +458,7 @@ pub fn mouth(
     let mut cavity = sample(&open.cavity, &shell);
     let contour: Vec<DVec2> = [Lip::Upper, Lip::Lower]
         .into_iter()
-        .flat_map(|lip| arc().map(move |u| (u, lip)))
+        .flat_map(|lip| arc(ARC_STEPS).map(move |u| (u, lip)))
         .map(|(u, lip)| {
             let x = hole.x0 + u * span;
             dvec2(x, hole.edge(x, lip))
@@ -665,8 +756,8 @@ mod tests {
                 ),
                 ("mouth-tongue", [344_758.2, 177_212.2, 177_212.2, 410_810.0]),
                 ("mouth-teeth", [488_829.5, 488_014.4, 488_014.4, 492_322.0]),
-                ("mouth-rim", [248_314.6, 149_508.2, 147_608.7, 688_555.0]),
-                ("mouth-rim-lower", [148_321.7, 85699.2, 83795.9, 341_415.0]),
+                ("mouth-rim", [194_446.6, 118_540.9, 117_441.5, 535_721.0]),
+                ("mouth-rim-lower", [122_727.4, 66853.4, 65745.2, 291_686.0]),
                 ("mouth-lower", lower),
                 (
                     "mouth-tongue-front",

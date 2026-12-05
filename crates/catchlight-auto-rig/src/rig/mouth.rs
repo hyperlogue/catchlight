@@ -1,6 +1,7 @@
 use glam::{DVec2, dvec2};
 
 use super::expr::{self, Curve, Hole, Lip, mouth_expression_strength};
+use super::expression_art::Skirt;
 use super::expression_guides::{MouthGuide, MouthName, transfer_y};
 use super::frame::Roll;
 use super::layers::Rect;
@@ -29,7 +30,6 @@ const PRESS_REACH: f64 = 0.11;
 const LOWER_SLOPE: f64 = 0.6;
 const LOWER_REACH: f64 = 0.3;
 pub const LIP_LIFT: f64 = 0.88;
-const RIM_STRETCH: f64 = 1.5;
 pub const RIM_ROOM: f64 = 0.4;
 const RIM_FADE: f64 = 0.1;
 
@@ -100,20 +100,26 @@ type Probe = [[DVec2; 2]; 3];
 fn painted_rim(
     points: &[DVec2],
     hole: &Hole,
-    opening: f64,
+    skirt: &Skirt,
     posed_edges: impl Fn(&[DVec2]) -> Vec<DVec2>,
 ) -> Vec<DVec2> {
-    let step = hole.span() * 0.01;
+    let span = hole.span();
+    let step = span * 0.01;
+    let edges = |x: f64| {
+        let (top, bottom, _) = hole.edges(x);
+        [dvec2(x, top), dvec2(x, bottom)]
+    };
     let probe = |p: &DVec2| {
         let near = p.x.clamp(hole.x0 + step, hole.x1 - step);
-        [p.x, near - step, near + step].map(|x| {
-            let (top, bottom, _) = hole.edges(x);
-            [dvec2(x, top), dvec2(x, bottom)]
-        })
+        [p.x.clamp(hole.x0, hole.x1), near - step, near + step].map(edges)
     };
     let probes: Vec<Probe> = points.iter().map(probe).collect();
     let posed = posed_edges(probes.as_flattened().as_flattened());
     let posed = posed.as_chunks::<2>().0.as_chunks::<3>().0;
+    let outline = [0, 1].map(|lower| {
+        let edge = |u: f64| edges(hole.x0 + u * span)[lower];
+        posed_edges(&Skirt::steps().map(edge).collect::<Vec<_>>())
+    });
     let shift = |((p, rest), posed): ((&DVec2, &Probe), &Probe)| {
         let [[top, bottom], ..] = *rest;
         let lower = usize::from(p.y > f64::midpoint(top.y, bottom.y));
@@ -121,20 +127,21 @@ fn painted_rim(
             let d = points[2][lower] - points[1][lower];
             d.length() / d.x.abs().max(1e-9)
         };
-        let (own, side) = [(p.y - top.y, 1.0), (bottom.y - p.y, -1.0)][lower];
-        let stretch = secant(posed) / secant(rest);
-        let inward = own
-            * if own < 0.0 {
-                stretch.min(RIM_STRETCH)
-            } else {
-                stretch
-            };
+        let (own, side, lip) = [
+            (p.y - top.y, 1.0, Lip::Upper),
+            (bottom.y - p.y, -1.0, Lip::Lower),
+        ][lower];
+        let inward = own.max(0.0) * secant(posed) / secant(rest);
         let room = (posed[0][1].y - posed[0][0].y).max(0.0) * RIM_ROOM;
-        let inside = room * (inward.max(0.0) / room.max(1e-9)).tanh();
-        let end = smoothstep((across(p.x, hole).abs() - 0.75) / 0.25);
-        let outside = inward.min(0.0) * (1.0 - end * (1.0 - opening.max(0.2)));
+        let inside = room * (inward / room.max(1e-9)).tanh();
         let edge = posed[0][lower];
-        dvec2(edge.x, edge.y + side * (inside + outside - 1.0 / DENSITY))
+        let painted = skirt.painted(hole, (top.x - hole.x0) / span, lip);
+        let outside = own.min(0.0) * skirt.past(&outline[lower], edge, lip) / painted;
+        let beyond = (p.x - top.x) * skirt.stride();
+        dvec2(
+            edge.x + beyond,
+            edge.y + side * (inside + outside - 1.0 / DENSITY),
+        )
     };
     let rims = points.iter().zip(&probes).zip(posed);
     rims.map(shift).collect()
@@ -160,6 +167,7 @@ pub struct Mouth {
     pub hole: Hole,
     drawn: Option<MouthGuide>,
     guide: Option<MouthGuide>,
+    skirt: Option<Skirt>,
 }
 
 impl Mouth {
@@ -170,6 +178,7 @@ impl Mouth {
             guide: drawn
                 .as_ref()
                 .map(|drawn| guides_within_reach(drawn, &hole)),
+            skirt: drawn.as_ref().map(|drawn| Skirt::new(&hole, drawn)),
             hole,
             drawn,
         }
@@ -481,21 +490,33 @@ impl Mouth {
         columns
     }
 
-    fn rim_mesh(&self, part: &Part<'_>, bounds: &Rect, xs: &[f64], line: f64) -> PartMesh {
+    fn rim_mesh(
+        &self,
+        part: &Part<'_>,
+        bounds: &Rect,
+        xs: &[f64],
+        line: f64,
+        skirt: &Skirt,
+    ) -> PartMesh {
+        let hole = &self.hole;
+        let held = |y: f64| y.max(bounds.y0).min(bounds.y1);
         let mut ys = vec![Vec::new(); 7];
         for &x in xs {
-            let (top, bottom, _) = self.hole.edges(x);
-            let [top, bottom] = [top, bottom].map(|y| y.max(bounds.y0).min(bounds.y1));
+            let (top, bottom, _) = hole.edges(x);
+            let u = (x - hole.x0) / hole.span();
+            let [over, under] = [Lip::Upper, Lip::Lower].map(|lip| skirt.painted(hole, u, lip));
+            let (above, below) = (held(top - over), held(bottom + under));
+            let [top, bottom] = [top, bottom].map(held);
             let depth = line.min((bottom - top) / 3.0);
             let middle = f64::midpoint(top, bottom);
             let column = [
-                bounds.y0,
+                above,
                 top,
                 top + depth,
                 middle,
                 bottom - depth,
                 bottom,
-                bounds.y1,
+                below,
             ];
             for (row, y) in ys.iter_mut().zip(column) {
                 row.push(y);
@@ -542,14 +563,13 @@ impl Mouth {
                         points.iter().map(|&p| field(p, 0.0, opening)).collect();
                     guide.mouth_pose(&closed, hole, opening, width, form, lip)
                 };
-                let rim = layer.tag == "mouth-rim";
-                let drawn = move |points: &[DVec2], opening, width, form| {
-                    if rim {
+                let skirt = self.skirt.as_ref().filter(|_| layer.tag == "mouth-rim");
+                let drawn = move |points: &[DVec2], opening, width, form| match skirt {
+                    Some(skirt) => {
                         let posed = |edges: &[DVec2]| posed(edges, opening, width, form);
-                        painted_rim(points, hole, opening, posed)
-                    } else {
-                        posed(points, opening, width, form)
+                        painted_rim(points, hole, skirt, posed)
                     }
+                    None => posed(points, opening, width, form),
                 };
                 let spoken = self.deform(speech(), move |points, v| drawn(points, v[1], 0.0, v[0]));
                 let widened = self.deform(wide(), move |points, v| {
@@ -558,9 +578,9 @@ impl Mouth {
                     let pairs = wide.iter().zip(&still).zip(points);
                     pairs.map(|((wide, still), p)| p + wide - still).collect()
                 });
-                if rim {
+                if let Some(skirt) = skirt {
                     let line = guide.art.line_width * hole.span() / guide.art.reference_width;
-                    part.mesh = self.rim_mesh(part, &bounds, &xs, line);
+                    part.mesh = self.rim_mesh(part, &bounds, &xs, line, skirt);
                     part.deforms.extend([widened, spoken]);
                 } else {
                     part.mesh = band_mesh(layer, &self.roll, &bounds, &xs, edges, rows);
@@ -717,18 +737,30 @@ mod tests {
     }
 
     #[test]
-    fn a_steep_outline_does_not_stretch_the_paint_around_it() {
+    fn the_paint_around_a_steep_outline_ends_at_its_reach() {
         let hole = hole();
-        let far = 2.0;
+        let mut guide = guide();
+        guide.art.reference_width = 100.0;
+        guide.art.open_corners = [DVec2::ZERO, 100.0 * DVec2::X];
+        let skirt = Skirt::new(&hole, &guide);
         let x = hole.x0 + 0.01 * hole.span();
         let (top, ..) = hole.edges(x);
-        let steep = |edges: &[DVec2]| {
+        let steep = |edges: &[DVec2]| -> Vec<DVec2> {
             let tall = |p: &DVec2| dvec2(p.x, p.y + 40.0 * (p.x - x));
             edges.iter().map(tall).collect()
         };
-        let moved = painted_rim(&[dvec2(x, top), dvec2(x, top - far)], &hole, 1.0, steep);
-        let reach = moved[0].y - moved[1].y;
-        assert!(reach > 0.0 && reach <= RIM_STRETCH * far + 1e-9, "{reach}");
+        let far = skirt.painted(&hole, 0.01, Lip::Upper);
+        let moved = painted_rim(&[dvec2(x, top), dvec2(x, top - far)], &hole, &skirt, steep);
+        let edge = |u: f64| {
+            let x = hole.x0 + u * hole.span();
+            dvec2(x, hole.edge(x, Lip::Upper))
+        };
+        let outline = steep(&Skirt::steps().map(edge).collect::<Vec<_>>());
+        let gaps = outline.iter().map(|q| q.distance(moved[1]));
+        let gap = gaps.fold(f64::INFINITY, f64::min);
+        let over = gap - skirt.reach();
+        assert!(moved[1].y < moved[0].y, "{moved:?}");
+        assert!((-1e-9..=1.0 / DENSITY + 1e-9).contains(&over), "{over}");
     }
 
     #[test]
