@@ -37,6 +37,9 @@ const DRAWN: [&str; 7] = [
 ];
 const TEETH_FADE: f64 = 0.08;
 const ARC_STEPS: usize = 2049;
+// An open mouth stretches its rows several times over, so they are painted
+// finer than its columns.
+const ROW_DENSITY: f64 = 4.0 * DENSITY;
 
 type Paint = Grid<[f32; 4]>;
 
@@ -330,7 +333,7 @@ pub fn mouth(
     ));
     let place = [canvas.x0, canvas.y0, canvas.w(), canvas.h()];
     let cols = (canvas.w() * DENSITY).ceil() as usize;
-    let rows = (canvas.h() * DENSITY).ceil() as usize;
+    let rows = (canvas.h() * ROW_DENSITY).ceil() as usize;
     let texel = (canvas.w() / cols as f64).max(canvas.h() / rows as f64);
     let points = Grid::from_fn(rows, cols, |y, x| {
         roll.to_aligned(dvec2(
@@ -649,18 +652,21 @@ mod tests {
         };
         let lip = Rgba8::new(2, 14, [90, 40, 40, 255]);
         let lip = Layer::new("mouth", [3.0, 49.0, 14.0, 2.0], lip);
-        let own = [22738.2, 9744.9, 9744.9, 82832.0];
-        let lower = [51141.5, 22729.6, 22729.6, 144_901.0];
-        let upper = [55830.4, 24813.5, 24813.5, 158_186.0];
+        let own = [90631.3, 38842.0, 38842.0, 330_157.0];
+        let lower = [203_785.4, 90571.3, 90571.3, 577_392.0];
+        let upper = [222_533.3, 98903.7, 98903.7, 630_511.0];
         for (rest, lower, upper) in [(None, own, own), (Some(&lip), lower, upper)] {
             let stack = Stack::new(dvec2(40.0, 80.0), vec![lip.clone()]);
             let drawn = mouth(stack, &roll, &hole, &guides, rest).unwrap();
             let wanted: [(&str, [f64; 4]); 8] = [
-                ("mouth-cavity", [211_410.4, 90604.5, 90604.5, 770_138.0]),
-                ("mouth-tongue", [86733.8, 44582.8, 44582.8, 103_351.0]),
-                ("mouth-teeth", [122_946.0, 122_737.0, 122_737.0, 123_822.0]),
-                ("mouth-rim", [62009.6, 37408.7, 36937.9, 171_578.0]),
-                ("mouth-rim-lower", [37236.7, 21521.0, 21043.5, 85824.0]),
+                (
+                    "mouth-cavity",
+                    [842_524.4, 361_081.9, 361_081.9, 3_069_196.0],
+                ),
+                ("mouth-tongue", [344_758.2, 177_212.2, 177_212.2, 410_810.0]),
+                ("mouth-teeth", [488_829.5, 488_014.4, 488_014.4, 492_322.0]),
+                ("mouth-rim", [248_314.6, 149_508.2, 147_608.7, 688_555.0]),
+                ("mouth-rim-lower", [148_321.7, 85699.2, 83795.9, 341_415.0]),
                 ("mouth-lower", lower),
                 (
                     "mouth-tongue-front",
@@ -671,10 +677,10 @@ mod tests {
             assert_eq!(names(&drawn), wanted.map(|(name, _)| name));
             for (layer, (name, ink)) in drawn.layers.iter().zip(wanted) {
                 let front = name == "mouth-tongue-front";
-                let shape = if front { (51, 70) } else { (138, 192) };
+                let shape = if front { (51, 70) } else { (550, 192) };
                 assert_ink(&layer.image, shape, ink);
                 let place = if front {
-                    [1.618737, 48.844211, 13.967219, 10.171408]
+                    [1.618743, 48.844214, 13.967213, 10.171339]
                 } else {
                     TURNED
                 };

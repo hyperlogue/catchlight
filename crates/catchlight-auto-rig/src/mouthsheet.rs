@@ -470,7 +470,7 @@ impl Cell {
             .iter()
             .map(|&u| crossings(&outline, lo + u * span))
             .collect();
-        let sigma = at.len() as f64 * 0.012;
+        let sigma = at.len() as f64 * 0.03;
         let smooth = |depth: &[f64]| gaussian_1d(depth, sigma, Edge::Nearest);
         let depths = |depth: &dyn Fn(f64, (f64, f64)) -> f64| -> Vec<f64> {
             at.iter()
@@ -716,12 +716,12 @@ pub mod tests {
         let widths = [1.0, 1.08, 1.0, 0.815, 0.935, 0.855, 1.175, 0.495, 0.695];
         assert_near(&each(|shape| shape.width), &widths, 1e-12);
         let upper = [
-            0.0, 0.078506, -0.078829, -0.147536, -0.147536, -0.127531, -0.127531, -0.227555,
-            -0.387594,
+            0.0, 0.078506, -0.078829, -0.147725, -0.147725, -0.127695, -0.127695, -0.227847,
+            -0.388091,
         ];
         assert_near(&each(|shape| shape.upper[16]), &upper, 1e-9);
         let lower = [
-            0.0, 0.039156, -0.039504, 0.112744, 0.112374, 0.104566, 0.100155, 0.177097, 0.288214,
+            0.0, 0.039156, -0.039504, 0.114649, 0.114129, 0.102794, 0.099355, 0.177539, 0.289777,
         ];
         assert_near(&each(|shape| shape.lower[5]), &lower, 1e-9);
         let teeth = [
@@ -730,7 +730,7 @@ pub mod tests {
         assert_near(&each(|shape| shape.teeth_fraction), &teeth, 1e-6);
 
         let art = &mouth.art;
-        assert_near(&[art.reference_width, art.line_width], &[50.0, 2.38], 1e-9);
+        assert_near(&[art.reference_width, art.line_width], &[50.0, 2.398], 1e-9);
         let corners = [art.open_corners, art.closed_corners].concat();
         let corners: Vec<f64> = corners.iter().flat_map(DVec2::to_array).collect();
         let wanted = [1.625, 21.0, 36.375, 21.0, 2.0, 3.0, 52.0, 3.0];
