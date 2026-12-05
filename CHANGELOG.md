@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.7.0] - 2026-12-04
+
+Catchlight 0.7.0 makes characters feel alive on a page without host code:
+`@catchlight/player` can now ease between expressions, follow the pointer
+with its eyes and head, blink on its own, and tell you which body part a
+press landed on.
+
+### New
+
+- **Expressions, gaze, and blinking in `@catchlight/player`.**
+  `express('happy')` cross-fades to an expression, `lookAt(x, y)` turns the
+  eyes and then the head toward a canvas point, and `setBlinking(true)`
+  blinks at natural, uneven intervals. Face tracking still takes priority
+  over gaze and blink. The same fades, gaze, and blink are available to
+  Rust hosts in the expressions and humanoid extensions.
+- **Touch detection.** `hitTester().touch(x, y)` lists every part under a
+  press, front to back, with its body zones (such as the head) and whether
+  the point is above the chest, between chest and waist, or below the
+  waist, so a page can react to a pat on the head.
+- **Thumbnails without a canvas.** `Player.snapshot()` draws a model at rest
+  at a given size without putting a canvas on the page, and `encodeImage()`
+  turns a snapshot or `capture()` into a PNG.
+- **Framing controls.** `frame(zone, { padding, zoom, offset })` can frame
+  a zone larger and off centre, and keeps that framing when the canvas
+  resizes. Padding moved from the second argument into these options.
+- **Lip sync from a Web Audio node.** Lip sync accepts an `AudioNode` from
+  your own audio graph, besides a stream or media element.
+- **Clip editing in the CLI.** `catchlight-cli clip set` writes a clip from
+  the JSON that `clip list` prints, so clips can be authored or tuned by
+  script.
+
 ## [0.6.0] - 2026-12-03
 
 Catchlight 0.6.0 replaces the local browser editor with a native desktop
@@ -364,6 +395,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.7.0]: https://github.com/hyperlogue/catchlight/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/hyperlogue/catchlight/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/hyperlogue/catchlight/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/hyperlogue/catchlight/compare/v0.3.0...v0.4.0
