@@ -1,6 +1,6 @@
 ---
 name: model-from-illustration
-description: Build a rigged Catchlight model from a single character illustration by splitting it into layers with See-through or Ming-Image-0.2-Design-Layer and rigging them with catchlight-auto-rig. Use when asked to make, rig or import a model from a drawing, picture or illustration.
+description: Build a rigged Catchlight model from a single character illustration by splitting it with a layer-separation model (See-through, Ming-Image-0.2-Design-Layer) and rigging the layers with catchlight-auto-rig, or by rigging layered art directly. Use when asked to make, rig or import a model from a drawing, illustration or layered PSD.
 ---
 
 # Model from an illustration
@@ -10,20 +10,25 @@ inpainted RGBA layers, then the **rig** (`catchlight-editor rig`, the
 command over `catchlight-auto-rig`), which repairs the paint, meshes the parts
 and fits face, body and hair motion. The rig reads only See-through's layer
 format: a colour PSD, or a directory holding `optimized/info.json` with one
-PNG per part and `src_img.png` beside it. Every splitter feeds the rig in that
-format.
+PNG per part and `src_img.png` beside it. Every split, and any layered art
+the user provides, reaches the rig in that format; `scripts/ming_layers.py`
+packages numbered front-to-back layers into it.
 
 Keep the drawing, the split and the model together in a working directory
 outside this repository.
 
 ## Steps
 
-1. **Split.** Always split with one of the two layer-separation models below.
-   They inpaint what each part hides, such as the face under the fringe or
-   the body under an arm, so parts can move without opening holes. Layers cut
-   by hand, by masks or segmentation alone carry no hidden paint, and the
-   rigged model will most likely look weird as soon as it moves. Pick the
-   splitter, then follow its section below.
+1. **Split.** When the user provides layered art (a PSD or one image per
+   part), skip the split: rename the layers to See-through tags, package them
+   in the rig's format, and go to step 2.
+
+   Otherwise split with a layer-separation model. It inpaints what each part
+   hides, such as the face under the fringe or the body under an arm, so
+   parts can move without opening holes. Layers cut by masks or segmentation
+   alone carry no hidden paint, and the rigged model will most likely look
+   weird as soon as it moves. Any layer-separation model can work; these two
+   are tested with good results, each with its section below:
    - **See-through** by default: its tags are exactly what the rig reads,
      and it runs on an 8 GB GPU.
    - **Ming-Image-0.2-Design-Layer** when the user asks for it, or when the
