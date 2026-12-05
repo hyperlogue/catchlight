@@ -995,9 +995,10 @@ fn copied_bytes(bytes_per_row: u32, (width, height): (u32, u32)) -> u64 {
     u64::from(bytes_per_row) * u64::from(height.saturating_sub(1)) + u64::from(width) * 4
 }
 
-/// Turns of the event loop a mapping may take before it is given up: far more
-/// than a live device needs, even with a hidden tab's timers.
-const MAP_TURNS: u32 = 500;
+/// Milliseconds a mapping may take before it is given up. Measured in time,
+/// not turns: a hidden tab runs timers about once a second, a busy one every
+/// few milliseconds.
+const MAP_TIMEOUT_MS: f64 = 2000.0;
 
 /// `map_async` as a future: this crate has no executor. WebGPU settles a
 /// mapping between tasks. WebGL2 settles it inside a poll once the GL fence
@@ -1008,18 +1009,26 @@ async fn map_read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<(), Js
     buffer
         .slice(..)
         .map_async(wgpu::MapMode::Read, move |result| settle.set(Some(result)));
-    for _ in 0..MAP_TURNS {
+    let start = js_sys::Date::now();
+    let mut turns = 0u32;
+    loop {
         drop(device.poll(wgpu::PollType::Poll));
         if let Some(result) = settled.take() {
             return result.map_err(|e| {
                 JsValue::from_str(&format!("mapping the readback buffer failed ({e})"))
             });
         }
+        // Checked after a poll, so even a hidden tab polls past the deadline.
+        let waited = js_sys::Date::now() - start;
+        if waited >= MAP_TIMEOUT_MS {
+            return Err(JsValue::from_str(&format!(
+                "the GPU never handed the readback buffer over \
+                 (waited {waited:.0} ms over {turns} turns)"
+            )));
+        }
         next_task().await?;
+        turns += 1;
     }
-    Err(JsValue::from_str(
-        "the GPU never handed the readback buffer over",
-    ))
 }
 
 /// Resolves in a later task, not a microtask: the browser settles nothing
