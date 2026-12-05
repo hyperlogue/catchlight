@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use catchlight_ui::viewport::ViewportSurface;
+use catchlight_ui::viewport::{Acquired, ViewportSurface};
 
 use crate::obs::Gpu;
 
@@ -210,8 +210,8 @@ fn present(shared: &Shared, mut surface: ViewportSurface, drawing: &Drawing) {
             return;
         }
         let target = surface.acquire(&drawing.device);
-        missed = target.is_none();
-        if let Some(target) = target {
+        missed = !matches!(target, Acquired::Frame(_));
+        if let Acquired::Frame(target) = target {
             drawing.draw(&target.texture, frame.as_ref(), background);
             drawing.queue.present(target);
         }

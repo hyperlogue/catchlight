@@ -1,5 +1,5 @@
-//! When the render thread draws: on demand, and continuously only while the
-//! puppet moves.
+//! When the render thread draws: on demand, continuously only while the
+//! puppet moves, and not at all while the viewport cannot take a frame.
 
 use std::time::{Duration, Instant};
 
@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 pub const FRAME: Duration = Duration::from_micros(8_333);
 
 /// How long an idle render thread sleeps before it looks again whether the
-/// viewport changed under it, or a frame it could not present can go now.
+/// viewport changed under it, and how often it looks whether a viewport
+/// that could not take a frame can now.
 pub const IDLE: Duration = Duration::from_millis(100);
 
 /// What the render thread does next.
@@ -26,7 +27,7 @@ pub struct Asked {
     /// The scene asked for a frame, or the scene shown changed.
     pub scene: bool,
     /// The viewport's size or surface changed, or the last frame could not
-    /// be presented.
+    /// be presented but the next may be.
     pub surface: bool,
 }
 
@@ -42,6 +43,9 @@ pub struct Pacing {
     last: Option<Instant>,
     /// The last frame left the puppet moving.
     moving: bool,
+    /// When the thread last found the viewport unable to take a frame, if
+    /// it has not drawn since.
+    unable: Option<Instant>,
 }
 
 impl Pacing {
@@ -49,8 +53,22 @@ impl Pacing {
     /// is drawn at once unless one was drawn less than [`FRAME`] ago. With
     /// nothing asked and nothing moving the thread sleeps until poked,
     /// looking again after [`IDLE`].
+    ///
+    /// While the viewport cannot take a frame, neither the scene nor a
+    /// moving puppet draws: only a change of the viewport does, and else
+    /// the thread looks again [`IDLE`] after it last looked.
     #[must_use]
     pub fn next(&self, asked: Asked, now: Instant) -> Next {
+        if let Some(looked) = self.unable
+            && !asked.surface
+        {
+            let due = looked + IDLE;
+            return if due > now {
+                Next::Wait(due)
+            } else {
+                Next::Draw
+            };
+        }
         if !asked.any() && !self.moving {
             return Next::Wait(now + IDLE);
         }
@@ -66,6 +84,21 @@ impl Pacing {
     pub const fn drawn(&mut self, at: Instant, moving: bool) {
         self.last = Some(at);
         self.moving = moving;
+        self.unable = None;
+    }
+
+    /// The viewport could not take a frame when the thread looked at `at`,
+    /// and will not until it changes or is uncovered. Whether the puppet
+    /// moves is kept for when it can.
+    pub const fn unable(&mut self, at: Instant) {
+        self.unable = Some(at);
+    }
+
+    /// Whether the viewport could not take the last frame, so what the
+    /// scene asks does not matter until it can.
+    #[must_use]
+    pub const fn hidden(&self) -> bool {
+        self.unable.is_some()
     }
 
     /// Whether frames come one after another without being asked for, so the
@@ -124,6 +157,70 @@ mod tests {
             pacing.next(Asked::default(), due + FRAME),
             Next::Wait(due + FRAME + IDLE)
         );
+    }
+
+    const SURFACE: Asked = Asked {
+        scene: false,
+        surface: true,
+    };
+
+    #[test]
+    fn a_viewport_unable_to_take_a_frame_is_looked_at_each_idle() {
+        let now = Instant::now();
+        let mut pacing = Pacing::default();
+        pacing.drawn(now, true);
+        let looked = now + FRAME;
+        pacing.unable(looked);
+        assert!(pacing.hidden());
+        let both = Asked {
+            scene: true,
+            surface: false,
+        };
+        for asked in [Asked::default(), both] {
+            assert_eq!(pacing.next(asked, looked), Next::Wait(looked + IDLE));
+            assert_eq!(
+                pacing.next(asked, looked + FRAME),
+                Next::Wait(looked + IDLE)
+            );
+        }
+        assert_eq!(pacing.next(Asked::default(), looked + IDLE), Next::Draw);
+        let again = looked + IDLE;
+        pacing.unable(again);
+        assert_eq!(pacing.next(ASKED, again), Next::Wait(again + IDLE));
+    }
+
+    #[test]
+    fn a_viewport_that_changes_while_unable_draws_at_once() {
+        let now = Instant::now();
+        let mut pacing = Pacing::default();
+        pacing.unable(now);
+        assert_eq!(pacing.next(SURFACE, now + FRAME), Next::Draw);
+        pacing.drawn(now, false);
+        pacing.unable(now);
+        assert_eq!(pacing.next(SURFACE, now), Next::Wait(now + FRAME));
+    }
+
+    #[test]
+    fn a_moving_puppet_resumes_once_the_viewport_takes_a_frame() {
+        let now = Instant::now();
+        let mut pacing = Pacing::default();
+        pacing.drawn(now, true);
+        pacing.unable(now + FRAME);
+        let shown = now + FRAME + IDLE;
+        assert_eq!(pacing.next(Asked::default(), shown), Next::Draw);
+        pacing.drawn(shown, true);
+        assert!(!pacing.hidden());
+        assert!(pacing.continuous());
+        assert_eq!(pacing.next(Asked::default(), shown + FRAME), Next::Draw);
+    }
+
+    #[test]
+    fn a_frame_to_try_again_is_tried_each_frame() {
+        let now = Instant::now();
+        let mut pacing = Pacing::default();
+        pacing.drawn(now, false);
+        assert_eq!(pacing.next(SURFACE, now), Next::Wait(now + FRAME));
+        assert_eq!(pacing.next(SURFACE, now + FRAME), Next::Draw);
     }
 
     #[test]

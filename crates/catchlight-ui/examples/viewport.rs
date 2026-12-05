@@ -25,7 +25,7 @@ use catchlight_ui::gpui::{
     Render, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     point, px, rgb,
 };
-use catchlight_ui::viewport::{Viewport, ViewportError, ViewportTarget};
+use catchlight_ui::viewport::{Acquired, Viewport, ViewportError, ViewportTarget};
 use catchlight_ui::{
     Button, ButtonVariant, DropdownItem, DropdownMenu, Icon, IconButton, Label, Menu, MenuBar,
     MenuItem, Modal, Popover, TOKENS, Toast, column, row,
@@ -466,7 +466,7 @@ fn render(target: &ViewportTarget, still: &AtomicBool) -> Result<(), RenderError
             time += period.as_secs_f32();
         }
         if (!still || !presented || surface.is_stale())
-            && let Some(frame) = surface.acquire(&device)
+            && let Acquired::Frame(frame) = surface.acquire(&device)
         {
             presented = true;
             let (width, height) = surface.size();

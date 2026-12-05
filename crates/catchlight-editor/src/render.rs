@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use catchlight_editor_frame::{FrameRenderer, Target};
 use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::SceneHandle;
-use catchlight_ui::viewport::{ViewportSurface, ViewportTarget};
+use catchlight_ui::viewport::{Acquired, ViewportSurface, ViewportTarget};
 use catchlight_wgpu::GpuContext;
 
 use crate::export::{self, Wanted};
@@ -285,7 +285,11 @@ fn run(
         // A first frame the UI thread was not told of is drawn again.
         let untold = !presented || (scene.is_some() && model.untold());
         let asked = Asked {
-            scene: switched || untold || scene.as_ref().is_some_and(SceneHandle::frame_wanted),
+            // Asking the scene locks it, and a hidden viewport would not
+            // draw it.
+            scene: switched
+                || untold
+                || (!pacing.hidden() && scene.as_ref().is_some_and(SceneHandle::frame_wanted)),
             surface: missed || surface.is_stale(),
         };
         let now = Instant::now();
@@ -307,7 +311,17 @@ fn run(
         // Acquired before the scene is sampled, so a frame that waited for
         // the display shows the scene as it is after the wait.
         let acquiring = Instant::now();
-        let frame = surface.acquire(&context.device);
+        let frame = match surface.acquire(&context.device) {
+            Acquired::Frame(frame) => Some(frame),
+            Acquired::Retry => None,
+            Acquired::Unable => {
+                // The scene keeps its request for the frame drawn once the
+                // viewport takes one.
+                missed = false;
+                pacing.unable(now);
+                continue;
+            }
+        };
         let acquired = acquiring.elapsed();
         missed = frame.is_none();
 

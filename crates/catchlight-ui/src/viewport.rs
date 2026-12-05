@@ -489,6 +489,7 @@ impl ViewportTarget {
             attachment,
             covered: covers,
             lost: false,
+            unable: None,
             _lease: lease,
         })
     }
@@ -625,6 +626,9 @@ pub struct ViewportSurface {
     /// The frames drawn over the viewport by the last acquire.
     covered: u64,
     lost: bool,
+    /// The size generation and replacement count seen when the last acquire
+    /// found the viewport [`Acquired::Unable`] to take a frame.
+    unable: Option<(u64, u64)>,
     /// Dropped after `surface`, by field order.
     _lease: Lease,
 }
@@ -726,10 +730,14 @@ impl ViewportSurface {
 
     /// Whether the viewport changed since the last frame was acquired, or
     /// gpui drew over it, so the next one should be presented even if the
-    /// picture did not change.
+    /// picture did not change. After [`Acquired::Unable`], only a change of
+    /// the viewport's size or native surface makes it stale.
     #[must_use]
     pub fn is_stale(&self) -> bool {
         let state = self.target.shared.state();
+        if let Some(seen) = self.unable {
+            return seen != (state.generation, state.attachment);
+        }
         self.lost
             || self.attachment != state.attachment
             || self.configured != Some(state.generation)
@@ -754,24 +762,39 @@ impl ViewportSurface {
         self.target.is_closed()
     }
 
-    /// The texture to draw the next frame into, or `None` when there is
-    /// nothing to draw: the viewport is closed, empty or hidden, or the
-    /// surface needs another try. Call [`prepare`](Self::prepare) first.
-    pub fn acquire(&mut self, device: &wgpu::Device) -> Option<wgpu::SurfaceTexture> {
+    /// The texture to draw the next frame into, or why there is none. Call
+    /// [`prepare`](Self::prepare) first.
+    pub fn acquire(&mut self, device: &wgpu::Device) -> Acquired {
+        let acquired = self.try_acquire(device);
+        let state = self.target.shared.state();
+        match &acquired {
+            Acquired::Frame(_) => {
+                self.covered = state.covers;
+                self.unable = None;
+            }
+            Acquired::Retry => self.unable = None,
+            Acquired::Unable => self.unable = Some((state.generation, state.attachment)),
+        }
+        acquired
+    }
+
+    fn try_acquire(&mut self, device: &wgpu::Device) -> Acquired {
         let state = self.target.shared.state();
         if state.closed || state.size.0 == 0 || state.size.1 == 0 {
-            return None;
+            return Acquired::Unable;
         }
         if self.lost || self.attachment != state.attachment {
             match self.target.raw().create_surface(&self.instance) {
                 Ok(surface) => self.surface = surface,
-                Err(_) => return None,
+                Err(_) => return Acquired::Retry,
             }
             self.lost = false;
             self.attachment = state.attachment;
             self.configured = None;
         }
-        let config = self.config.as_mut()?;
+        let Some(config) = self.config.as_mut() else {
+            return Acquired::Unable;
+        };
         if self.configured != Some(state.generation) {
             let max = device.limits().max_texture_dimension_2d;
             config.width = state.size.0.min(max);
@@ -779,29 +802,42 @@ impl ViewportSurface {
             self.surface.configure(device, config);
             self.configured = Some(state.generation);
         }
-        let texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
+        match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture) => Acquired::Frame(texture),
             wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
                 self.configured = None;
-                Some(texture)
+                Acquired::Frame(texture)
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
                 self.configured = None;
-                None
+                Acquired::Retry
             }
             wgpu::CurrentSurfaceTexture::Lost => {
                 self.lost = true;
-                None
+                Acquired::Retry
             }
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => None,
-        };
-        if texture.is_some() {
-            self.covered = state.covers;
+            wgpu::CurrentSurfaceTexture::Timeout => Acquired::Retry,
+            wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Validation => {
+                Acquired::Unable
+            }
         }
-        texture
     }
+}
+
+/// What [`ViewportSurface::acquire`] got.
+#[derive(Debug)]
+pub enum Acquired {
+    /// The texture to draw the next frame into and present.
+    Frame(wgpu::SurfaceTexture),
+    /// No frame now, but one may come at the next try: the surface was out
+    /// of date, lost, or could not be made again, or the wait timed out.
+    Retry,
+    /// The viewport cannot take a frame until it changes: it is closed,
+    /// empty or occluded, or its surface refused the frame.
+    /// [`is_stale`](ViewportSurface::is_stale) turns true when its size or
+    /// native surface changes, but nothing says when an occluded viewport is
+    /// uncovered, so look again now and then.
+    Unable,
 }
 
 #[cfg(test)]
