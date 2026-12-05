@@ -37,9 +37,6 @@ const DRAWN: [&str; 7] = [
 ];
 const TEETH_FADE: f64 = 0.08;
 const ARC_STEPS: usize = 2049;
-// An open mouth stretches its rows several times over, so they are painted
-// finer than its columns.
-const ROW_DENSITY: f64 = 4.0 * DENSITY;
 const SKIRT: f64 = 5.0;
 
 type Paint = Grid<[f32; 4]>;
@@ -345,9 +342,9 @@ pub fn mouth(
         most + margin,
     ));
     let place = [canvas.x0, canvas.y0, canvas.w(), canvas.h()];
-    let texels = |canvas: &Rect, rows: f64| {
+    let texels = |canvas: &Rect| {
         let cols = (canvas.w() * DENSITY).ceil() as usize;
-        let rows = (canvas.h() * rows).ceil() as usize;
+        let rows = (canvas.h() * DENSITY).ceil() as usize;
         Grid::from_fn(rows, cols, |y, x| {
             roll.to_aligned(dvec2(
                 canvas.x0 + (x as f64 + 0.5) * canvas.w() / cols as f64,
@@ -355,7 +352,7 @@ pub fn mouth(
             ))
         })
     };
-    let points = texels(&canvas, ROW_DENSITY);
+    let points = texels(&canvas);
     let (rows, cols) = points.shape();
     let texel = (canvas.w() / cols as f64).max(canvas.h() / rows as f64);
     let along = |p: &DVec2| (p.x - hole.x0) / span;
@@ -395,7 +392,7 @@ pub fn mouth(
         let sheet = Rect::new(x0, y0, x1, y1);
         roll.box_to_canvas(&Rect::of(&sheet.corners().map(fully_open)))
     });
-    let around = texels(&rimmed, DENSITY).map(drawn);
+    let around = texels(&rimmed).map(drawn);
     let rim = |paint: &Paint, name: &str| {
         let place = [rimmed.x0, rimmed.y0, rimmed.w(), rimmed.h()];
         layer(template, &sample(paint, &around), place, name, &[])
@@ -689,19 +686,16 @@ mod tests {
         };
         let lip = Rgba8::new(2, 14, [90, 40, 40, 255]);
         let lip = Layer::new("mouth", [3.0, 49.0, 14.0, 2.0], lip);
-        let own = [90631.3, 38842.0, 38842.0, 330_157.0];
-        let lower = [203_785.4, 90571.3, 90571.3, 577_392.0];
-        let upper = [222_533.3, 98903.7, 98903.7, 630_511.0];
+        let own = [22738.2, 9744.9, 9744.9, 82832.0];
+        let lower = [51141.5, 22729.6, 22729.6, 144_901.0];
+        let upper = [55830.4, 24813.5, 24813.5, 158_186.0];
         for (rest, lower, upper) in [(None, own, own), (Some(&lip), lower, upper)] {
             let stack = Stack::new(dvec2(40.0, 80.0), vec![lip.clone()]);
             let drawn = mouth(stack, &roll, &hole, &guides, rest).unwrap();
             let wanted: [(&str, [f64; 4]); 8] = [
-                (
-                    "mouth-cavity",
-                    [906_542.8, 388_518.4, 388_518.4, 3_302_406.0],
-                ),
-                ("mouth-tongue", [344_758.2, 177_212.2, 177_212.2, 410_810.0]),
-                ("mouth-teeth", [488_829.5, 488_014.4, 488_014.4, 492_322.0]),
+                ("mouth-cavity", [227_484.1, 97493.2, 97493.2, 828_692.0]),
+                ("mouth-tongue", [86508.9, 44467.2, 44467.2, 103_083.0]),
+                ("mouth-teeth", [122_645.9, 122_438.0, 122_438.0, 123_521.0]),
                 ("mouth-rim", [20649.2, 12136.8, 12033.0, 59067.0]),
                 ("mouth-rim-lower", [11541.8, 6285.7, 6180.5, 27509.0]),
                 ("mouth-lower", lower),
@@ -718,7 +712,7 @@ mod tests {
                     "mouth-rim" | RIM_LOWER => {
                         ((50, 46), [4.446971, 45.026307, 9.109390, 9.847469])
                     }
-                    _ => ((550, 192), TURNED),
+                    _ => ((138, 192), TURNED),
                 };
                 assert_ink(&layer.image, shape, ink);
                 assert_near(&layer.place, &place, 1e-5);
