@@ -9,13 +9,17 @@ const DECORATIONS = [
   "[data-catchlight-canvas-hint]",
 ].join(",");
 
-/** Capture the resting canvas before a readback can trigger another draw. */
+/**
+ * Capture the resting canvas before a readback can trigger another draw.
+ * Retries a flat capture for `settleMs` while the first frame arrives.
+ */
 export async function assertPresentedCanvas(
   page: Page,
   what: string,
   path: string,
+  { settleMs = 2000 }: { settleMs?: number } = {},
 ): Promise<void> {
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + settleMs;
   for (;;) {
     const region = await page.evaluate((decorations) => {
       const canvas = document.querySelector("canvas[data-catchlight-viewport]");
