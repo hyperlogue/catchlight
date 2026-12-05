@@ -19,12 +19,15 @@ A name the rig does not know is kept as its own part. This skill's
 format, whichever model made them.
 
 The rig needs `catchlight-editor`; the checks need `catchlight-cli` and a GPU
-it can render on. If either command is missing, install it:
+it can render on. If `catchlight-editor` is not on `PATH`, run the latest
+release with npm and use that prefix wherever this skill says
+`catchlight-editor`:
 
 ```sh
-curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh  # catchlight-editor; Windows: install.ps1 with irm … | iex
-cargo install catchlight-cli
+npx --yes @catchlight/editor@latest rig --help
 ```
+
+`catchlight-cli` is not on npm; install it with `cargo install catchlight-cli`.
 
 Keep the drawing, the split and the model together in one working directory.
 
