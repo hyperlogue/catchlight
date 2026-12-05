@@ -27,8 +27,16 @@ impl Blink {
     /// not blink together.
     #[must_use]
     pub fn new(seed: u32) -> Self {
+        // Seeds that count up from one, as model identities do, would
+        // otherwise share their low bits and their first waits.
+        let mut mixed = seed.wrapping_add(0x9E37_79B9);
+        mixed ^= mixed >> 16;
+        mixed = mixed.wrapping_mul(0x85EB_CA6B);
+        mixed ^= mixed >> 13;
+        mixed = mixed.wrapping_mul(0xC2B2_AE35);
+        mixed ^= mixed >> 16;
         let mut blink = Self {
-            random: seed | 1,
+            random: mixed.max(1),
             wait: 0.0,
         };
         blink.wait = blink.next_wait();

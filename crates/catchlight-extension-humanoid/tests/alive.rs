@@ -106,3 +106,29 @@ fn a_blink_shuts_and_opens_within_a_moment_at_uneven_intervals() {
     assert!(most - least > 1.0, "the intervals vary: {least}..{most}");
     assert_ne!(Blink::new(7), Blink::new(8));
 }
+
+#[test]
+fn characters_seeded_by_a_count_do_not_blink_together() {
+    let first_blink = |seed| {
+        let mut blink = Blink::new(seed);
+        let mut waited = 0.0_f32;
+        while blink.closure() == 0.0 {
+            blink.step(0.01);
+            waited += 0.01;
+        }
+        waited
+    };
+    let firsts: Vec<f32> = (1..=8).map(first_blink).collect();
+    for (at, first) in firsts.iter().enumerate() {
+        for other in &firsts[at + 1..] {
+            assert!((first - other).abs() > 0.05, "{firsts:?}");
+        }
+    }
+    let (least, most) = firsts
+        .iter()
+        .fold((f32::MAX, 0.0_f32), |(lo, hi), w| (lo.min(*w), hi.max(*w)));
+    assert!(
+        most - least > 2.0,
+        "the first blinks spread out: {firsts:?}"
+    );
+}
