@@ -136,6 +136,8 @@ pub struct Workbench {
     next_request: u64,
     /// A later launch asked for the window to come to the front.
     raise: bool,
+    /// The person asked to quit, and has not called it off.
+    pub(crate) quitting: bool,
 }
 
 impl std::fmt::Debug for Workbench {
@@ -187,6 +189,7 @@ impl Workbench {
             importer: crate::panels::import::Importer::default(),
             next_request: 1,
             raise: false,
+            quitting: false,
         };
         workbench.refresh_tabs();
         workbench
@@ -618,6 +621,7 @@ impl Workbench {
                     Some(session),
                     format!("Could not save {title}: {message}"),
                 );
+                self.call_off_quit();
             }
             other => tracing::error!(?other, "a save answered with something else"),
         }
@@ -627,6 +631,16 @@ impl Workbench {
     /// changes, if it has any, but not about a mesh draft; the UI calls the
     /// guarded [`Self::close`].
     pub(crate) fn close_now(&mut self, session: SessionId) -> Result<(), Refusal> {
+        if self.ask_unsaved(session, Then::Close)? {
+            return Ok(());
+        }
+        self.send(Command::SessionClose { session }).map(drop)
+    }
+
+    /// Asks what to do with the session's unsaved changes, if it has any,
+    /// and carries on with `then` once they are saved or discarded. Whether
+    /// it asked.
+    pub(crate) fn ask_unsaved(&mut self, session: SessionId, then: Then) -> Result<bool, Refusal> {
         let tab = self.tab(session)?;
         let dirty = self
             .replicas
@@ -635,11 +649,10 @@ impl Workbench {
         if dirty {
             let title = tab.title.clone();
             self.prompts
-                .ask(PromptKind::UnsavedChanges { session, title }, Then::Close);
+                .ask(PromptKind::UnsavedChanges { session, title }, then);
             self.changes.bump();
-            return Ok(());
         }
-        self.send(Command::SessionClose { session }).map(drop)
+        Ok(dirty)
     }
 
     /// Asks the host to undo the session's last edit, at the revision the
@@ -785,6 +798,11 @@ impl Workbench {
         let (asked, then) = self.prompts.take(prompt, &answer)?;
         self.changes.bump();
         let session = asked.kind.session();
+        if matches!(answer, Answer::KeepEditing | Answer::Cancel)
+            && !matches!(asked.kind, PromptKind::Panel { .. })
+        {
+            self.call_off_quit();
+        }
         if let PromptKind::MeshDraft { action, .. } = asked.kind {
             self.answer_guard(session, action, &answer);
             return Ok(());
@@ -796,13 +814,18 @@ impl Workbench {
         // A failure below is already a notice.
         match answer {
             Answer::Save => {
-                self.save_then(session, then).ok();
+                if self.save_then(session, then).is_err() {
+                    self.call_off_quit();
+                }
             }
+            Answer::Discard if then == Then::Quit => {}
             Answer::Discard => {
                 self.send(Command::SessionClose { session }).ok();
             }
             Answer::Location(path) => {
-                self.save_to(session, &path, then).ok();
+                if self.save_to(session, &path, then).is_err() {
+                    self.call_off_quit();
+                }
             }
             Answer::KeepEditing
             | Answer::Cancel

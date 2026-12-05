@@ -30,6 +30,7 @@ pub mod palette;
 pub mod panels;
 mod presence;
 mod prompts;
+mod quit;
 mod replica;
 mod scene;
 mod tools;

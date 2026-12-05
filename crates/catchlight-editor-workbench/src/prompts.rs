@@ -99,6 +99,9 @@ pub enum AnswerError {
 pub enum Then {
     Nothing,
     Close,
+    /// Asked by a quit, which goes ahead once nothing is left to ask: a
+    /// discard leaves the session as it is.
+    Quit,
 }
 
 #[derive(Debug, Default)]
@@ -139,6 +142,11 @@ impl Prompts {
         let before = self.pending.len();
         self.pending.retain(|(p, _)| open(p.kind.session()));
         self.pending.len() != before
+    }
+
+    /// Drops every question `asked` picks out.
+    pub fn withdraw(&mut self, asked: impl Fn(&Prompt, Then) -> bool) {
+        self.pending.retain(|(p, then)| !asked(p, *then));
     }
 
     pub fn pending(&self) -> impl Iterator<Item = &Prompt> {

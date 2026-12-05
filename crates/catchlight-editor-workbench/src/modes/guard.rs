@@ -38,6 +38,9 @@ pub enum Guarded {
         session: SessionId,
         version: u64,
     },
+    /// Quitting, which then asks about the session's unsaved changes. A
+    /// discard leaves the draft open, so a quit called off loses nothing.
+    Quit(SessionId),
 }
 
 impl Guarded {
@@ -48,7 +51,8 @@ impl Guarded {
             | Self::Close(session)
             | Self::Save(session)
             | Self::SaveAs(session, _)
-            | Self::Restore { session, .. } => Some(*session),
+            | Self::Restore { session, .. }
+            | Self::Quit(session) => Some(*session),
             Self::SwitchTab(_) | Self::NewSession | Self::Open(_) | Self::Import | Self::Export => {
                 active
             }
@@ -164,6 +168,7 @@ impl Workbench {
     /// draft open with its error, and the action does not run.
     pub(crate) fn answer_guard(&mut self, session: SessionId, action: Guarded, answer: &Answer) {
         match answer {
+            Answer::Discard if matches!(action, Guarded::Quit(_)) => {}
             Answer::Discard => {
                 if let Some(replica) = self.replica_mut(session) {
                     replica.leave_mesh(Vec::new());
@@ -172,6 +177,7 @@ impl Workbench {
             }
             Answer::Apply => {
                 if self.apply_mesh(session).is_err() {
+                    self.call_off_quit();
                     return;
                 }
             }
@@ -206,6 +212,9 @@ impl Workbench {
             }
             Guarded::Restore { session, version } => {
                 self.restore_now(session, version).ok();
+            }
+            Guarded::Quit(session) => {
+                self.ask_unsaved(session, Then::Quit).ok();
             }
             Guarded::Import | Guarded::Export => self.resumed = Some(action),
         }

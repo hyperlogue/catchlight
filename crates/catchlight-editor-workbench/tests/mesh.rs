@@ -967,6 +967,56 @@ fn the_guard_asks_before_leaving_unapplied_changes() {
     assert_eq!(canvas.bench.workbench.tabs().len(), tabs + 1);
 }
 
+#[test]
+fn a_quit_asks_about_the_draft_before_the_unsaved_changes() {
+    let mut canvas = Canvas::new();
+    let session = canvas.session;
+    let title = canvas.replica().title().to_owned();
+    dirty(&mut canvas);
+
+    canvas.wb().quit();
+    let (id, kind) = canvas.the_prompt();
+    assert_eq!(
+        kind,
+        PromptKind::MeshDraft {
+            session,
+            title: title.clone(),
+            action: Guarded::Quit(session),
+        }
+    );
+    assert!(!canvas.wb().may_quit());
+    canvas.wb().answer(id, Answer::Discard).unwrap();
+    assert!(canvas.mesh().dirty(), "the draft stays until the quit goes");
+    let (id, kind) = canvas.the_prompt();
+    assert_eq!(kind, PromptKind::UnsavedChanges { session, title });
+    canvas.wb().answer(id, Answer::Discard).unwrap();
+    assert!(canvas.wb().may_quit());
+
+    // Applying, then keeping editing, calls the quit off.
+    let mut canvas = Canvas::new();
+    dirty(&mut canvas);
+    canvas.wb().quit();
+    let (id, _) = canvas.the_prompt();
+    canvas.wb().answer(id, Answer::Apply).unwrap();
+    assert!(canvas.replica().mesh().is_none(), "applied");
+    let (id, kind) = canvas.the_prompt();
+    assert!(
+        matches!(kind, PromptKind::UnsavedChanges { .. }),
+        "{kind:?}"
+    );
+    canvas.wb().answer(id, Answer::KeepEditing).unwrap();
+    assert!(!canvas.wb().may_quit());
+    assert!(canvas.bench.workbench.prompts().next().is_none());
+
+    // Keeping the draft calls the quit off.
+    dirty(&mut canvas);
+    canvas.wb().quit();
+    let (id, _) = canvas.the_prompt();
+    canvas.wb().answer(id, Answer::KeepEditing).unwrap();
+    assert!(!canvas.wb().may_quit());
+    assert!(canvas.mesh().dirty());
+}
+
 /// What a guarded action could change, which asking leaves alone.
 fn unasked(canvas: &Canvas) -> (Option<SessionId>, usize, usize, bool) {
     let wb = &canvas.bench.workbench;

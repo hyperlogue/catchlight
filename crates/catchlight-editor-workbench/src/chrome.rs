@@ -900,11 +900,19 @@ impl Workbench {
                 title: "Save your changes?",
                 text: format!("“{title}” has changes that haven’t been saved."),
                 warning: None,
-                answers: vec![
-                    button(answer(Answer::Save), "Save and close", Primary),
-                    button(answer(Answer::KeepEditing), "Keep editing", Plain),
-                    button(answer(Answer::Discard), "Close without saving", Danger),
-                ],
+                answers: if self.quitting {
+                    vec![
+                        button(answer(Answer::Save), "Save and quit", Primary),
+                        button(answer(Answer::KeepEditing), "Keep editing", Plain),
+                        button(answer(Answer::Discard), "Quit without saving", Danger),
+                    ]
+                } else {
+                    vec![
+                        button(answer(Answer::Save), "Save and close", Primary),
+                        button(answer(Answer::KeepEditing), "Keep editing", Plain),
+                        button(answer(Answer::Discard), "Close without saving", Danger),
+                    ]
+                },
                 dismiss: Answer::KeepEditing,
                 file_name: None,
                 extensions: &[],
