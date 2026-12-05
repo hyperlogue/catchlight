@@ -2602,6 +2602,7 @@ export const COMMAND_BYTES: Record<
       { kind: "optional", name: "mouth_sheet" },
       { kind: "optional", name: "closed_eyes" },
       { kind: "family", name: "texture" },
+      { kind: "family", name: "extension" },
     ],
     payload: false,
   },

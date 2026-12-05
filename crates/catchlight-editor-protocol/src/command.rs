@@ -104,6 +104,7 @@ pub enum Command {
             Optional("mouth_sheet"),
             Optional("closed_eyes"),
             Family("texture"),
+            Family("extension"),
         )
     )]
     SessionNew {

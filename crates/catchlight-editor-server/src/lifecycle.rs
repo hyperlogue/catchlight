@@ -77,7 +77,8 @@ impl Editor {
             Some(SessionSource::Json { textures }) => {
                 let structure = required_attachment(attachments, "structure")?;
                 let images = attachments.take_family("texture");
-                let file = clm_file_from_json(&structure, &textures, images)?;
+                let extensions = attachments.take_family("extension");
+                let file = clm_file_from_json(&structure, &textures, images, extensions)?;
                 let model = Model::from_clm_file(&file)?;
                 let name = model_title(&model);
                 (model, name)
@@ -296,7 +297,7 @@ impl Editor {
     ) -> Result<Captured<ResponseBody>, EditorError> {
         let structure = required_attachment(attachments, "structure")?;
         let images = attachments.take_family("texture");
-        let file = clm_file_from_json(&structure, &textures, images)?;
+        let file = clm_file_from_json(&structure, &textures, images, Vec::new())?;
         let incoming = fragment_under(file, &parent)?;
         self.edit_session_captured(session, |destination| {
             destination.check_revision(Some(if_rev))?;
@@ -499,6 +500,7 @@ pub fn check_source_attachments(
     attachments: &Attachments,
 ) -> Result<(), EditorError> {
     let layered = attachments.0.contains_key("info");
+    let json = matches!(source, Some(SessionSource::Json { .. }));
     let (required, optional, textures): (_, &[&str], _) = match source {
         None => (None, &[], false),
         Some(SessionSource::Clm {}) => (Some("model"), &[], false),
@@ -521,6 +523,7 @@ pub fn check_source_attachments(
         if Some(name) != required
             && !optional.contains(&name)
             && !(textures && name.starts_with("texture:"))
+            && !(json && name.starts_with("extension:"))
         {
             return Err(EditorError::BadRequest(format!(
                 "this session source does not use attachment {name}"

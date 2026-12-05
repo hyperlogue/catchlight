@@ -445,6 +445,9 @@ impl TryFrom<Command> for SessionEdit {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum SessionSource {
     Clm {},
+    /// Attachment `structure` is the JSON; each `textures` entry arrives as
+    /// `texture:<texture>`, and each byte-extension marker's payload as
+    /// `extension:<key>`.
     Json {
         #[serde(default)]
         textures: Vec<ImportTexture>,

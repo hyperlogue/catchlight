@@ -2455,6 +2455,7 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
             Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
             Attachment(AttachmentKind.FAMILY, "texture"),
+            Attachment(AttachmentKind.FAMILY, "extension"),
         ),
         False,
     ),
@@ -3478,6 +3479,11 @@ class SessionSourceClm:
 
 @dataclass(frozen=True, kw_only=True)
 class SessionSourceJson:
+    """Attachment `structure` is the JSON; each `textures` entry arrives as
+    `texture:<texture>`, and each byte-extension marker's payload as
+    `extension:<key>`.
+    """
+
     TAG_FIELD: ClassVar[str] = "format"
     TAG: ClassVar[str] = "json"
 

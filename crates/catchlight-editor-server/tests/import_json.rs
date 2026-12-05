@@ -91,6 +91,11 @@ fn as_json(file: &ClmFile) -> AsJson {
             .textures
             .iter()
             .map(|t| (format!("texture:{}", t.id), t.data.clone()))
+            .chain(
+                file.extensions
+                    .iter()
+                    .map(|e| (format!("extension:{}", e.key), e.data.clone())),
+            )
             .collect(),
     }
 }

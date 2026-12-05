@@ -279,6 +279,7 @@ pub fn clm_file_from_json(
     structure: &[u8],
     textures: &[ImportTexture],
     images: Vec<(String, Vec<u8>)>,
+    extensions: Vec<(String, Vec<u8>)>,
 ) -> Result<clm::ClmFile, EditorError> {
     let json = std::str::from_utf8(structure).map_err(|e| {
         EditorError::BadRequest(format!("the structure attachment is not UTF-8: {e}"))
@@ -312,13 +313,22 @@ pub fn clm_file_from_json(
         )));
     }
 
+    let mut blobs = extensions
+        .into_iter()
+        .map(|(key, data)| {
+            let key = ExtensionKey::new(&key)
+                .map_err(|e| EditorError::BadRequest(format!("attachment extension:{key}: {e}")))?;
+            Ok(clm::ClmExtensionBlob { key, data })
+        })
+        .collect::<Result<Vec<_>, EditorError>>()?;
+    blobs.sort_by(|a, b| a.key.cmp(&b.key));
+
     Ok(clm::ClmFile {
         doc,
         textures: table,
-        // A byte extension's payload lives in a container section, and JSON
-        // has none; a marker with no bytes is refused by key when
-        // the file is read. Set such an extension after the import.
-        extensions: Vec::new(),
+        // A marker without its payload, or a payload without its marker, is
+        // refused by key when the file is read.
+        extensions: blobs,
         unknown_sections: Vec::new(),
         migration_warnings: Vec::new(),
     })
