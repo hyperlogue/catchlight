@@ -4,3 +4,5 @@
 *.webp filter=lfs diff=lfs merge=lfs -text
 *.avif filter=lfs diff=lfs merge=lfs -text
 assets/title.jpg filter=lfs diff=lfs merge=lfs -text
+assets/characters/*/layers.ora filter=lfs diff=lfs merge=lfs -text
+assets/characters/*/expression-art.zip filter=lfs diff=lfs merge=lfs -text
