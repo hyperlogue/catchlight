@@ -18,7 +18,12 @@ outside this repository.
 
 ## Steps
 
-1. **Split.** Pick the splitter, then follow its section below.
+1. **Split.** Always split with one of the two layer-separation models below.
+   They inpaint what each part hides, such as the face under the fringe or
+   the body under an arm, so parts can move without opening holes. Layers cut
+   by hand, by masks or segmentation alone carry no hidden paint, and the
+   rigged model will most likely look weird as soon as it moves. Pick the
+   splitter, then follow its section below.
    - **See-through** by default: its tags are exactly what the rig reads,
      and it runs on an 8 GB GPU.
    - **Ming-Image-0.2-Design-Layer** when the user asks for it, or when the
