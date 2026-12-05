@@ -330,13 +330,38 @@ describe("a player", () => {
       expect(view.camera).toEqual([0, 4, 4]);
       expect(view.started).toBe(0);
       expect([image.width, image.height]).toEqual([1, 1]);
-      expect([view.freed, wasm.players[0]!.freed, wasm.gpu.freed]).toEqual([1, true, true]);
+      expect([view.freed, wasm.players[0]!.freed, wasm.gpu.freed]).toEqual([1, true, false]);
 
       await Player.snapshot(wasm.module, new ArrayBuffer(4), { zone: "tail", background: [0, 0, 1] });
       const whole = wasm.viewports[1]!;
       expect(whole.size).toEqual([512, 512]);
       expect(whole.background).toEqual([0, 0, 1]);
       expect(whole.camera?.slice(0, 2)).toEqual([0, 2]);
+      expect(canvases).toEqual([{ width: 512, height: 512 }]);
+      expect(wasm.gpu.freed).toBe(false);
+
+      // One at a time, on the one canvas.
+      const sizes: number[] = [];
+      const pictures = [64, 128].map(async (width) => {
+        await Player.snapshot(wasm.module, new ArrayBuffer(4), { width });
+        sizes.push(canvases[0]!.width);
+      });
+      await Promise.all(pictures);
+      expect(sizes).toEqual([64, 128]);
+
+      // A device that fails is given up, and the next snapshot asks again.
+      const failing = wasm.module.Viewport;
+      wasm.module.Viewport = class {
+        constructor() {
+          throw "the device was lost";
+        }
+      } as unknown as typeof failing;
+      const lost = Player.snapshot(wasm.module, new ArrayBuffer(4));
+      await expect(lost).rejects.toThrow("the device was lost");
+      expect(wasm.gpu.freed).toBe(true);
+      wasm.module.Viewport = failing;
+      await Player.snapshot(wasm.module, new ArrayBuffer(4));
+      expect(canvases).toHaveLength(2);
     } finally {
       globalThis.ImageData = saved.ImageData;
       globalThis.document = saved.document;

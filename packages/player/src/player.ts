@@ -115,47 +115,23 @@ export class Player extends Playback {
   /**
    * One picture of the model in `clm` at rest, with straight alpha, drawn
    * without a canvas on the page: a thumbnail for a list of models. Rejects
-   * as [`create`] does.
+   * as [`create`] does. Every snapshot of a module draws on one device, kept
+   * for the page's life, one after another.
    */
-  static async snapshot(
+  static snapshot(
     wasm: PlayerModule,
     clm: Uint8Array | ArrayBuffer,
-    { width, height, zone, background = "transparent", padding, zoom, offset }: SnapshotOptions = {},
+    options: SnapshotOptions = {},
   ): Promise<ImageData> {
-    const model = asError(() => new wasm.Player(new Uint8Array(clm)));
-    let gpu: WasmGpu | undefined;
-    let view: WasmViewport | undefined;
-    try {
-      const canvas = document.createElement("canvas");
-      gpu = await wasm.Gpu.acquire(canvas);
-      const side = (asked: number | undefined): number => {
-        const pixels = typeof asked === "number" && asked >= 1 ? Math.round(asked) : 512;
-        return Math.min(pixels, gpu?.maxSize() ?? pixels);
-      };
-      const size = { width: side(width), height: side(height) };
-      Object.assign(canvas, size);
-      const device = gpu;
-      view = asError(() => new wasm.Viewport(device, model, canvas));
-      view.resize(size.width, size.height);
-      if (background === "transparent") view.setTransparent();
-      else view.setBackground(...background);
-      const box =
-        (zone === undefined ? undefined : boundsOf(model.zoneBounds(zone))) ??
-        boundsOf(model.bounds());
-      const fitted = fitCamera(box, size, padding);
-      if (fitted) {
-        const { center, height: tall } = placeCamera(fitted, size.height, zoom, offset);
-        view.setCamera(center[0], center[1], tall);
-      }
-      const frame = await view.readback();
-      return new ImageData(new Uint8ClampedArray(frame.rgba), frame.width, frame.height);
-    } catch (cause) {
-      throw cause instanceof Error ? cause : new Error(String(cause));
-    } finally {
-      view?.free();
-      gpu?.free();
-      model.free();
-    }
+    let device = snapshotDevices.get(wasm);
+    if (!device) snapshotDevices.set(wasm, (device = { last: Promise.resolve() }));
+    const shared = device;
+    const picture = shared.last.then(() => takeSnapshot(wasm, shared, clm, options));
+    shared.last = picture.then(
+      () => {},
+      () => {},
+    );
+    return picture;
   }
 
   get closed(): boolean {
@@ -324,6 +300,70 @@ export class Player extends Playback {
 
   #look({ center: [x, y], height }: Camera): void {
     this.#viewport.setCamera(x, y, height);
+  }
+}
+
+/** What a module's snapshots share: the device, its canvas, and the last one's end. */
+interface SnapshotDevice {
+  stage?: Promise<{ gpu: WasmGpu; canvas: HTMLCanvasElement }>;
+  last: Promise<void>;
+}
+
+const snapshotDevices = new WeakMap<PlayerModule, SnapshotDevice>();
+
+async function takeSnapshot(
+  wasm: PlayerModule,
+  device: SnapshotDevice,
+  clm: Uint8Array | ArrayBuffer,
+  { width, height, zone, background = "transparent", padding, zoom, offset }: SnapshotOptions,
+): Promise<ImageData> {
+  const model = asError(() => new wasm.Player(new Uint8Array(clm)));
+  let view: WasmViewport | undefined;
+  let failed = false;
+  try {
+    // The device's own canvas every time: on WebGL2 it is the only one the
+    // device presents to, and any other is drawn no larger than it.
+    device.stage ??= (async () => {
+      const canvas = document.createElement("canvas");
+      return { gpu: await wasm.Gpu.acquire(canvas), canvas };
+    })();
+    const { gpu, canvas } = await device.stage;
+    const side = (asked: number | undefined): number => {
+      const pixels = typeof asked === "number" && asked >= 1 ? Math.round(asked) : 512;
+      return Math.min(pixels, gpu.maxSize());
+    };
+    const size = { width: side(width), height: side(height) };
+    Object.assign(canvas, size);
+    view = asError(() => new wasm.Viewport(gpu, model, canvas));
+    view.resize(size.width, size.height);
+    if (background === "transparent") view.setTransparent();
+    else view.setBackground(...background);
+    const box =
+      (zone === undefined ? undefined : boundsOf(model.zoneBounds(zone))) ??
+      boundsOf(model.bounds());
+    const fitted = fitCamera(box, size, padding);
+    if (fitted) {
+      const { center, height: tall } = placeCamera(fitted, size.height, zoom, offset);
+      view.setCamera(center[0], center[1], tall);
+    }
+    const frame = await view.readback();
+    return new ImageData(new Uint8ClampedArray(frame.rgba), frame.width, frame.height);
+  } catch (cause) {
+    failed = true;
+    throw cause instanceof Error ? cause : new Error(String(cause));
+  } finally {
+    view?.free();
+    model.free();
+    if (failed) {
+      // The device may be lost, which nothing reports: the next snapshot
+      // asks for another.
+      const stage = device.stage;
+      delete device.stage;
+      stage?.then(
+        ({ gpu }) => gpu.free(),
+        () => {},
+      );
+    }
   }
 }
 
