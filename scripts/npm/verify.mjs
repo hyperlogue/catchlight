@@ -2,7 +2,7 @@
 // loader may hide missing JS, declarations, peers, or packaged assets. The
 // player is also installed alone, and draws a real model on both GPU tiers.
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -31,7 +31,11 @@ try {
     assert(!JSON.stringify(pkg).includes('workspace:'));
     for (const file of ['README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-NOTICES.md']) assert(existsSync(resolve(pkgDir, file)), `${name}/${file}`);
     for (const target of Object.values(pkg.exports)) {
-      for (const file of typeof target === 'string' ? [target] : Object.values(target)) assert(existsSync(resolve(pkgDir, file)), file);
+      for (const file of typeof target === 'string' ? [target] : Object.values(target)) {
+        assert(existsSync(resolve(pkgDir, file)), file);
+        // A source path in a panic message would name whoever packed it.
+        if (file.endsWith('.wasm')) assert(!readFileSync(resolve(pkgDir, file)).includes(homedir()), `${name}/${file} names the home directory`);
+      }
     }
   }
   assert(existsSync(resolve(dir, 'node_modules/@catchlight/editor-web/dist/editor/logo.svg')));

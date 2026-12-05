@@ -1,5 +1,6 @@
 // Build standalone npm artifacts without changing workspace source exports.
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -9,8 +10,12 @@ execFileSync('python3', ['scripts/release/check.py'], { stdio: 'inherit' });
 // Always rebuild from this checkout in release mode: a leftover debug binary
 // in packages/wasm must never silently become an npm release.
 execFileSync('cargo', ['xtask', 'build-wasm', '--release'], { stdio: 'inherit' });
+// As `cargo xtask build-wasm` does: a dependency's panic messages keep its
+// source path, which lies under the home directory and names the user.
+const given = process.env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ?? process.env.RUSTFLAGS?.split(/\s+/) ?? [];
+const rustflags = [...given.filter(Boolean), `--remap-path-prefix=${homedir()}=~`].join('\x1f');
 execFileSync('cargo', ['build', '--release', '--target', 'wasm32-unknown-unknown',
-  '-p', 'catchlight-player-wasm'], { stdio: 'inherit' });
+  '-p', 'catchlight-player-wasm'], { stdio: 'inherit', env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: rustflags } });
 // The editor's module has everything in the player's.
 const wasmOf = { player: 'catchlight_player_wasm', 'editor-core': 'catchlight_editor_wasm' };
 const output = resolve('dist/npm');

@@ -35,6 +35,17 @@ pub fn run(args: &[String]) -> Result<()> {
     if profile == "release" {
         build.arg("--release");
     }
+    if let Some(home) = std::env::home_dir().as_deref().and_then(Path::to_str) {
+        let given = |name| std::env::var(name).ok();
+        build.env(
+            "CARGO_ENCODED_RUSTFLAGS",
+            rustflags_hiding_home(
+                home,
+                given("CARGO_ENCODED_RUSTFLAGS").as_deref(),
+                given("RUSTFLAGS").as_deref(),
+            ),
+        );
+    }
     run_to_completion(&mut build, "cargo build")?;
 
     let wasm = target_directory(&cargo, &root)?
@@ -70,6 +81,25 @@ pub fn run(args: &[String]) -> Result<()> {
         bytes as f64 / (1024.0 * 1024.0)
     );
     Ok(())
+}
+
+/// The rustflags a WASM build takes, in cargo's encoded form: those the
+/// environment gave, then `~` in place of `home` in every source path.
+///
+/// A panic message keeps its source path in the binary, release builds
+/// included, and a dependency's is absolute under the home directory, which
+/// names the user who built it. `scripts/npm/build.mjs` builds the player's
+/// module the same way.
+fn rustflags_hiding_home(home: &str, encoded: Option<&str>, plain: Option<&str>) -> String {
+    let mut flags: Vec<&str> = match (encoded, plain) {
+        (Some(encoded), _) => encoded.split('\x1f').collect(),
+        (None, Some(plain)) => plain.split_whitespace().collect(),
+        (None, None) => Vec::new(),
+    };
+    flags.retain(|flag| !flag.is_empty());
+    let remap = format!("--remap-path-prefix={home}=~");
+    flags.push(&remap);
+    flags.join("\x1f")
 }
 
 /// Where cargo puts build output, honouring `CARGO_TARGET_DIR` and
@@ -186,6 +216,21 @@ dependencies = []
         );
         assert_eq!(locked_version(lock, "serde").as_deref(), Some("1.0.228"));
         assert_eq!(locked_version(lock, "nope"), None);
+    }
+
+    #[test]
+    fn the_home_directory_is_hidden_after_the_flags_the_environment_gave() {
+        let remap = "--remap-path-prefix=/home/user=~";
+        assert_eq!(rustflags_hiding_home("/home/user", None, None), remap);
+        assert_eq!(
+            rustflags_hiding_home("/home/user", None, Some("-C debuginfo=1 ")),
+            format!("-C\x1fdebuginfo=1\x1f{remap}")
+        );
+        // The encoded form wins over the plain one, as it does in cargo.
+        assert_eq!(
+            rustflags_hiding_home("/home/user", Some("--cfg\x1fa b"), Some("-g")),
+            format!("--cfg\x1fa b\x1f{remap}")
+        );
     }
 
     #[test]
