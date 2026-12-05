@@ -240,11 +240,23 @@ fn open_mouth(guides: &MouthGuide) -> Result<OpenMouth> {
             && least > 0.7
             && r.max(g).max(b) - least < 0.12
     }));
-    let tongue = largest(&Mask::from_fn(h, w, |y, x| {
+    let feather = feather(art);
+    let within = distances::distance(&inside);
+    let light = rgb.map(|[r, g, b]| (r + g + b) / 3.0);
+    // A light cavity is as pink as the tongue. What tells them apart is that
+    // the tongue is lighter than the upper half of the mouth, where the
+    // cavity is.
+    let deep = Mask::from_fn(h, w, |y, x| {
+        !teeth[(y, x)] && within[(y, x)] > art.line_width + feather
+    });
+    let pink = largest(&deep.zip(&rgb, |&deep, &[r, g, _]| deep && r > 0.58 && g > 0.27));
+    let back = Mask::from_fn(h, w, |y, x| {
         let Column { upper, lower, .. } = columns[x];
-        let [r, g, _] = rgb[(y, x)];
-        inside[(y, x)] && !teeth[(y, x)] && y as f64 > (upper + lower) / 2.0 && r > 0.58 && g > 0.27
-    }));
+        deep[(y, x)] && (y as f64) < (upper + lower) / 2.0
+    });
+    let back = median_f32(&light.select(&back));
+    let split = back + 0.25 * (quantile_f32(&light.select(&pink), 0.9) - back);
+    let tongue = largest(&pink.zip(&light, |&pink, &light| pink && light > split));
     let bare = inside.and_not(&teeth).and_not(&tongue);
     if !bare.any() {
         return Err(RigError::Expression(
@@ -258,14 +270,11 @@ fn open_mouth(guides: &MouthGuide) -> Result<OpenMouth> {
         .collect();
     let contour = KdTree::new(&contour);
     let distance = Grid::from_fn(h, w, |y, x| contour.nearest(dvec2(x as f64, y as f64)).0);
-    let feather = feather(art);
 
-    let within = distances::distance(&inside);
     let mut clean = bare.zip(&within, |&bare, &depth| bare && depth > 3.0);
     if !clean.any() {
         clean = bare;
     }
-    let light = rgb.map(|[r, g, b]| (r + g + b) / 3.0);
     let limit = quantile_f32(&light.select(&clean), 0.75);
     clean.zip_apply(&light, |clean, &light| *clean &= light <= limit);
     let rim = |lower: bool| {
@@ -749,6 +758,26 @@ mod tests {
             drawn.get("shadow").unwrap().masks,
             ["face", "mouth-upper", "mouth-lower", "mouth-cavity"]
         );
+    }
+
+    fn top(paint: &Paint, x: usize) -> Option<usize> {
+        (0..paint.h()).find(|&y| paint[(y, x)][3] > 0.5)
+    }
+
+    #[test]
+    fn a_tongue_is_told_from_a_cavity_as_pink_by_being_lighter() {
+        let mut guides = crate::mouthsheet::read(&atlas()).unwrap().mouth;
+        for pixel in guides.art.open_image.data_mut() {
+            if pixel[0] < 120 {
+                *pixel = [166, 97, 92, pixel[3]];
+            }
+        }
+        let tongue = open_mouth(&guides).unwrap().tongue;
+        assert_eq!(
+            [10, 19, 28].map(|x| top(&tongue, x)),
+            [Some(26), Some(24), Some(26)]
+        );
+        assert_eq!([7, 31].map(|x| tongue[(25, x)][3]), [0.0; 2]);
     }
 
     #[test]
