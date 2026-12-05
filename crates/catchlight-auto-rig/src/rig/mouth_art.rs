@@ -81,7 +81,10 @@ pub fn tongue_front(
         let oval = 1.0 - u * u - bump(v, 0.42, 0.58);
         let distance = (oval * (width / 2.0).min(height * 0.58) / 2.0).min(v * height);
         let x = centre + u.clamp(-1.0, 1.0) * span * 0.25;
-        let (top, bottom, _) = hole.edges(x);
+        let (top, bottom) = bounds.unwrap_or_else(|| {
+            let (top, bottom, _) = hole.edges(x);
+            (top, bottom)
+        });
         let y = top + (0.55 + 0.4 * v.clamp(0.0, 1.0)) * (bottom - top);
         let [r, g, b, _] = sampler.at(roll.to_canvas(dvec2(x, y)));
         let crease = 0.12

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use glam::{DMat2, DVec2, dvec2};
 
@@ -11,13 +11,13 @@ use super::layers::{Layer, Rect, SOLID, Stack, floats};
 use super::mouth::closed_lip;
 use super::mouth_art::{self, DENSITY};
 use crate::error::{Result, RigError};
-use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8};
+use crate::grid::{Grid, Mask, Rgb, Rgba8};
 use crate::lashsplit::eyelash_split;
 use crate::layers::{Layers, Part, Place};
 use crate::ops::cv;
-use crate::ops::filter::gaussian_rgb;
+use crate::ops::filter::{blur, gaussian_rgb};
 use crate::ops::label::largest;
-use crate::ops::math::{Polynomial, interp, linspace, median_f32, quantile_f32, smoothstep};
+use crate::ops::math::{Polynomial, linspace, median_f32, quantile_f32, smoothstep};
 use crate::ops::mesh::KdTree;
 use crate::ops::{morph, sample as distances};
 use crate::paint::{column_span, nc_fill};
@@ -167,45 +167,41 @@ fn teeth_paint(rgb: &Rgb, teeth: &Mask) -> Paint {
     })
 }
 
-fn tongue_paint(
-    rgb: &Rgb,
-    light: &Gray,
-    tongue: &Mask,
-    depth: &Grid<f64>,
-    clear: f64,
-    sigma: f64,
-) -> Paint {
-    let mut samples = tongue.zip(depth, |&on, &depth| on && depth > clear);
-    if !samples.any() {
-        let deepest = tongue
-            .zip(depth, |&on, &depth| if on { depth } else { 0.0 })
-            .into_data()
-            .into_iter()
-            .fold(0.0, f64::max);
-        samples = tongue.zip(depth, |&on, &depth| on && depth >= deepest);
-    }
-    let middle = median_f32(&light.select(&samples));
-    let flesh = samples.zip(light, |&on, &light| on && light >= middle);
-    let (columns, edge): (Vec<f64>, Vec<f64>) = column_span(tongue)
+// The tongue in its own colours, over everything under its upper outline:
+// the lower lip may leave it. Past its ends the outline runs on down, as
+// steeply as it ends, and past its drawn edge its colours run on blurred.
+fn tongue_paint(rgb: &Rgb, tongue: &Mask, feather: f64, sigma: f64) -> Paint {
+    let depth = distances::distance(tongue);
+    let deepest = depth.data().iter().copied().fold(0.0, f64::max);
+    let edge = (2.0 * feather).min(deepest / 2.0);
+    let own = depth.map(|&depth| depth > edge);
+    let tops: Vec<f64> = column_span(tongue)
         .into_iter()
-        .enumerate()
-        .filter_map(|(x, span)| Some((x as f64, span?.0 as f64 - 0.5)))
-        .unzip();
-    let fit = (columns.len() >= 5).then(|| Polynomial::fit(&columns, &edge, 4));
-    let top: Vec<f64> = (0..rgb.w())
-        .map(|x| x as f64)
-        .map(|x| {
-            fit.as_ref()
-                .map_or_else(|| interp(x, &columns, &edge), |fit| fit.at(x))
-        })
+        .filter_map(|span| Some(span?.0 as f64))
         .collect();
-    let ends = columns[0]..=columns[columns.len() - 1];
-    fill(rgb, &flesh, sigma, |y, x| {
-        if ends.contains(&(x as f64)) {
-            (y as f64 - top[x] + 0.5).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
+    let (first, last) = (tongue.bounds().map_or(0, |found| found.x0), tops.len() - 1);
+    let run = (tops.len() / 16).max(2).min(last);
+    let fall = |end: usize, near: usize| ((tops[end] - tops[near]) / run as f64).max(1.0);
+    let (left, right) = (fall(0, run), fall(last, last - run));
+    let under = Mask::from_fn(rgb.h(), rgb.w(), |y, x| {
+        let top = match x.checked_sub(first) {
+            None => tops[0] + left * (first - x) as f64,
+            Some(x) if x > last => tops[last] + right * (x - last) as f64,
+            Some(x) => tops[x],
+        };
+        y as f64 >= top
+    });
+    let soft = blur(&under.to_gray(), 2.0 * feather);
+    let sharp = 2.0 * feather * TAU.sqrt();
+    let (near, far) = (nc_fill(rgb, &own, feather), nc_fill(rgb, &own, sigma));
+    let beyond = distances::distance(&own.not());
+    Grid::from_fn(rgb.h(), rgb.w(), |y, x| {
+        let at = (y, x);
+        let far = [0, 1, 2].map(|c| far[at][c] - near[at][c]);
+        let fade = smoothstep(beyond[at] / sigma) as f32;
+        let [r, g, b] = [0, 1, 2].map(|c| near[at][c] + fade * far[c]);
+        let alpha = (f64::from(soft[at]) - 0.5) * sharp + 0.5;
+        [r, g, b, alpha.clamp(0.0, 1.0) as f32]
     })
 }
 
@@ -313,9 +309,7 @@ fn open_mouth(guides: &MouthGuide) -> Result<OpenMouth> {
             blank()
         },
         tongue: if tongue.any() {
-            let clear = art.line_width + 2.0 * feather;
-            let sigma = art.reference_width * 0.08;
-            tongue_paint(&rgb, &light, &tongue, &distance, clear, sigma)
+            tongue_paint(&rgb, &tongue, feather, art.reference_width * 0.04)
         } else {
             blank()
         },
@@ -672,7 +666,7 @@ pub fn eyes(
 mod tests {
     use super::*;
     use crate::expressions::{enhance, tests::setting};
-    use crate::mouthsheet::tests::{assert_ink, assert_near, atlas};
+    use crate::mouthsheet::tests::{assert_ink, assert_near, atlas, ink};
     use crate::rig::expression_guides::MouthName;
     use crate::rig::expression_guides::tests::hole;
     use glam::dvec2;
@@ -703,7 +697,7 @@ mod tests {
             let drawn = mouth(stack, &roll, &hole, &guides, rest).unwrap();
             let wanted: [(&str, [f64; 4]); 8] = [
                 ("mouth-cavity", [227_484.1, 97493.2, 97493.2, 828_692.0]),
-                ("mouth-tongue", [86508.9, 44467.2, 44467.2, 103_083.0]),
+                ("mouth-tongue", [127_910.7, 65748.5, 65748.5, 152_417.0]),
                 ("mouth-teeth", [122_645.9, 122_438.0, 122_438.0, 123_521.0]),
                 ("mouth-rim", [20649.2, 12136.8, 12033.0, 59067.0]),
                 ("mouth-rim-lower", [11541.8, 6285.7, 6180.5, 27509.0]),
@@ -778,6 +772,50 @@ mod tests {
             [Some(26), Some(24), Some(26)]
         );
         assert_eq!([7, 31].map(|x| tongue[(25, x)][3]), [0.0; 2]);
+    }
+
+    #[test]
+    fn a_tongue_keeps_its_drawn_colours_and_runs_on_down_past_its_ends() {
+        let mut guides = crate::mouthsheet::read(&atlas()).unwrap().mouth;
+        for y in 31..=34 {
+            for x in 16..=22 {
+                guides.art.open_image[(y, x)] = [250, 190, 190, 255];
+            }
+        }
+        let tongue = open_mouth(&guides).unwrap().tongue;
+        let green = [(27, 19), (32, 19)].map(|at| f64::from(tongue[at][1]));
+        assert_near(&green, &[0.431, 0.708], 0.01);
+        assert_eq!(
+            [29, 30, 31].map(|x| top(&tongue, x)),
+            [Some(28), Some(29), Some(30)]
+        );
+    }
+
+    #[test]
+    fn a_tongue_front_takes_the_colours_of_the_drawn_tongues_body() {
+        let mut guides = crate::mouthsheet::read(&atlas()).unwrap().mouth;
+        let xs: Vec<f64> = (0..=20).map(f64::from).collect();
+        let seam = [dvec2(0.0, 50.0), dvec2(20.0, 50.0)];
+        let mut hole = Hole::new(xs, vec![49.5; 21], vec![50.5; 21], seam);
+        hole.seam_curve = Some(Curve::new(&guides[MouthName::Closed].upper));
+        let roll = Roll {
+            angle: 0.0,
+            pivot: dvec2(10.0, 40.0),
+        };
+        let lip = Rgba8::new(2, 14, [90, 40, 40, 255]);
+        let lip = Layer::new("mouth", [3.0, 49.0, 14.0, 2.0], lip);
+        let art = &mut guides.art.open_image;
+        for y in 24..=29 {
+            for x in 0..art.w() {
+                if art[(y, x)][0] == 214 {
+                    art[(y, x)] = [170, 85, 85, 255];
+                }
+            }
+        }
+        let stack = Stack::new(dvec2(40.0, 80.0), vec![lip]);
+        let drawn = mouth(stack, &roll, &hole, &guides, None).unwrap();
+        let [red, _, _, alpha] = ink(&drawn.get("mouth-tongue-front").unwrap().image);
+        assert_near(&[red / alpha], &[0.743], 0.01);
     }
 
     #[test]
