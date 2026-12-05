@@ -57,7 +57,8 @@ pub enum Found {
 
 /// The one check every launch makes before starting an editor. A record
 /// whose door takes the connection but never answers may be a busy editor,
-/// so it is refused rather than overwritten.
+/// and one that answers with no connection to spare is one, so the launch
+/// is refused rather than a second editor started over the record.
 pub fn find(connection: &Path) -> io::Result<Found> {
     let lock = LaunchLock::take(connection)?;
     let Some(recorded) = read_connection(connection) else {
@@ -69,6 +70,14 @@ pub fn find(connection: &Path) -> io::Result<Found> {
             io::ErrorKind::WouldBlock,
             format!(
                 "the editor at {} (process {}) did not answer; try again, or stop it",
+                recorded.url, recorded.pid
+            ),
+        )),
+        Err(Unanswered::Full) => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!(
+                "the editor at {} (process {}) has every connection in use; \
+                 close one of its clients, or stop it",
                 recorded.url, recorded.pid
             ),
         )),
@@ -166,6 +175,8 @@ enum Unanswered {
     /// Nothing listens there, or something answered that is not this
     /// editor: another program on the port, or an editor with another token.
     Gone,
+    /// An editor answered that all its connections are taken.
+    Full,
     /// The connection was taken but no whole answer came back in time.
     Silent,
 }
@@ -193,6 +204,7 @@ fn ask(connection: &Connection, path: &str, body: &str) -> Result<Vec<u8>, Unans
     let read = stream.read_to_end(&mut response);
     match response.windows(4).position(|w| w == b"\r\n\r\n") {
         None => Err(Unanswered::Silent),
+        Some(_) if response.starts_with(b"HTTP/1.1 503") => Err(Unanswered::Full),
         Some(_) if !response.starts_with(b"HTTP/1.1 200") => Err(Unanswered::Gone),
         Some(_) if read.is_err() => Err(Unanswered::Silent),
         Some(head) => Ok(response.split_off(head + 4)),
@@ -398,6 +410,43 @@ mod tests {
         assert!(why.to_string().contains("did not answer"), "{why}");
         assert_eq!(std::fs::read(&path).unwrap(), written);
         drop(busy);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_launch_is_refused_while_the_editor_has_no_connection_to_spare() {
+        let dir = std::env::temp_dir().join(format!("catchlight-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("connection.json");
+        let lock = LaunchLock::take(&path).unwrap();
+        let server = bind_http(
+            Arc::new(Editor::new()),
+            "127.0.0.1:0".parse().unwrap(),
+            HttpOptions::default(),
+        )
+        .unwrap();
+        let addr = server.addr;
+        let served = Served::write(&path, &server, None).unwrap();
+        drop(lock);
+        let written = std::fs::read(&path).unwrap();
+        std::thread::spawn(move || server.serve());
+        // Each waits for a request that never comes, holding its connection.
+        let held: Vec<_> = (0..crate::doors::MAX_CONNECTIONS)
+            .map(|_| TcpStream::connect(addr).unwrap())
+            .collect();
+        // The door takes them one by one; until then a launch is handed over.
+        let refused = (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            match find(&path) {
+                Ok(Found::Nothing(_)) => panic!("a full editor let a launch start"),
+                Ok(Found::Running(_)) => false,
+                Err(why) => why.to_string().contains("every connection in use"),
+            }
+        });
+        assert!(refused, "a full editor never said so");
+        assert_eq!(std::fs::read(&path).unwrap(), written);
+        drop(held);
+        drop(served);
         std::fs::remove_dir_all(&dir).ok();
     }
 
