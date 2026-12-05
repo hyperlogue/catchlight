@@ -64,8 +64,9 @@ impl Show {
     #[must_use]
     pub fn start(width: u32, height: u32, viewport: Option<ViewportTarget>) -> Self {
         let (commands, received) = mpsc::channel();
-        // A slow window costs the show nothing.
-        let (reporter, reports) = async_channel::bounded(16);
+        // Reports are rare, so a slow window neither stalls the show nor
+        // loses one.
+        let (reporter, reports) = async_channel::unbounded();
         let inputs = SharedInputs::default();
         let obs = Arc::new(Mutex::new(ObsStatus::Waiting));
         let stage = Stage {
@@ -267,7 +268,7 @@ impl Stage {
     }
 
     fn report(&self, report: Report) {
-        self.reporter.force_send(report).ok();
+        self.reporter.try_send(report).ok();
     }
 
     fn set_obs_status(&self, status: ObsStatus) {
