@@ -248,7 +248,15 @@ impl Started {
                     let check = check::Check::new(model, scratch.clone(), outcome.clone());
                     shell.update(cx, |shell, cx| shell.begin_check(check, cx));
                 }
-                (Ok(_), None) => return,
+                (Ok(shell), None) => {
+                    let shell = shell.downgrade();
+                    catchlight_ui::on_quit_asked(cx, move |cx| {
+                        if shell.update(cx, |shell, cx| shell.quit_asked(cx)).is_err() {
+                            cx.quit();
+                        }
+                    });
+                    return;
+                }
                 (Err(error), None) => {
                     eprintln!("{NAME}: the window did not open: {error}");
                     cx.quit();

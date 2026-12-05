@@ -1,8 +1,10 @@
 //! Starting an app and opening its windows.
 
+use std::rc::Rc;
+
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, KeyBinding, Pixels, Render, Result, Size, Window,
-    WindowOptions,
+    App, AppContext as _, Context, Entity, Global, KeyBinding, Pixels, Render, Result, Size,
+    Window, WindowOptions,
 };
 
 use crate::menus::Quit;
@@ -11,8 +13,10 @@ mod stop;
 
 /// Runs the app: starts gpui with Catchlight's theme, calls `launch`, and
 /// quits once the last window closes or [`Quit`] runs, which Cmd+Q on macOS
-/// and Ctrl+Q elsewhere do, or at a SIGINT, SIGTERM or SIGHUP (on Windows,
-/// Ctrl+C or the console closing). Returns when the app quits.
+/// and Ctrl+Q elsewhere do, unless the app decides those quits itself with
+/// [`on_quit_asked`]. A SIGINT, SIGTERM or SIGHUP (on Windows, Ctrl+C or the
+/// console closing) quits at once without asking the app, since nobody may
+/// be at the window to answer. Returns when the app quits.
 pub fn run(launch: impl FnOnce(&mut App) + 'static) {
     run_with_signal_hook(|| {}, launch);
 }
@@ -35,7 +39,11 @@ pub fn run_with_signal_hook(
             if let Some(asked) = asked {
                 asked.quit_when_asked(cx);
             }
-            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(|_: &Quit, cx| {
+                if quit_goes_ahead(cx) {
+                    cx.quit();
+                }
+            });
             let quit = if cfg!(target_os = "macos") {
                 "cmd-q"
             } else {
@@ -50,6 +58,27 @@ pub fn run_with_signal_hook(
             .detach();
             launch(cx);
         });
+}
+
+/// What the app does with a quit the person asks for.
+struct QuitAsked(Rc<dyn Fn(&mut App)>);
+
+impl Global for QuitAsked {}
+
+/// Hands the quits the person asks for to `decide` instead of quitting:
+/// [`Quit`], and a request to close the last window, which stays open. The
+/// app quits with [`App::quit`] once, and if, it decides to.
+pub fn on_quit_asked(cx: &mut App, decide: impl Fn(&mut App) + 'static) {
+    cx.set_global(QuitAsked(Rc::new(decide)));
+}
+
+/// `true` when nothing decides quits, so the asked quit goes ahead.
+fn quit_goes_ahead(cx: &mut App) -> bool {
+    let Some(decide) = cx.try_global::<QuitAsked>().map(|asked| asked.0.clone()) else {
+        return true;
+    };
+    decide(cx);
+    false
 }
 
 /// Opens a window titled `title` showing the view `build` makes. The
@@ -68,6 +97,7 @@ pub fn open_window<V: Render>(
     };
     let (_, view) = gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title(&title);
+        window.on_window_should_close(cx, |_, cx| cx.windows().len() > 1 || quit_goes_ahead(cx));
         cx.new(|cx| build(window, cx))
     })?;
     Ok(view)

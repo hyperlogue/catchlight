@@ -111,6 +111,8 @@ pub struct Shell {
     after_opening: Option<(Vec<JobId>, Vec<PathBuf>)>,
     /// The start-up check, while it runs.
     pub(crate) check: Option<crate::check::Check>,
+    /// The workbench let a quit go ahead and the app was told.
+    quit: bool,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -210,6 +212,7 @@ impl Shell {
             seen: None,
             after_opening: None,
             check: None,
+            quit: false,
             _tasks: tasks,
             _subscriptions: subscriptions,
         };
@@ -325,6 +328,16 @@ impl Shell {
             cx.notify();
         }
         self.check_progress(cx);
+        if !self.quit && self.bench.read(cx).workbench().may_quit() {
+            self.quit = true;
+            cx.quit();
+        }
+    }
+
+    /// The person asked to quit, which the workbench lets go ahead once
+    /// nothing unsaved is left to ask about.
+    pub(crate) fn quit_asked(&self, cx: &mut Context<Self>) {
+        self.act(cx, Workbench::quit);
     }
 
     /// Tells the active replica the viewport's size and scale, once per

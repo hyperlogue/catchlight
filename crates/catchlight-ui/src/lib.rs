@@ -16,7 +16,7 @@ mod overlays;
 mod theme;
 pub mod viewport;
 
-pub use app::{open_window, run, run_with_signal_hook};
+pub use app::{on_quit_asked, open_window, run, run_with_signal_hook};
 pub use basics::{
     Button, ButtonVariant, Chip, CountBadge, Icon, IconButton, Image, ImageData, KeySequence,
     Keycap, Label, Notice, RecordButton, Reveal, SelectionHeading, StatusDot, Tag, TippedIcon,
