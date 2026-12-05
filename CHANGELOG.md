@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.8.0] - 2026-12-05
+
+Catchlight 0.8.0 lets a page place overlays by a character's body parts,
+keeps the native Editor from losing unsaved work on quit, and makes
+auto-rigged drawn mouths open cleanly.
+
+### New
+
+- **Zones in page pixels.** `zoneRect(zone)` in `@catchlight/player` says
+  where a zone such as the head is drawn, in CSS pixels from the canvas's
+  top-left, so a page can place a speech bubble or other overlay by it.
+- **Unsaved work survives a quit.** The native Editor asks whether to save,
+  discard, or cancel before quitting or closing its window with unsaved
+  changes, as it does when a tab closes, including unapplied mesh drafts.
+
+### Fixed
+
+- **Drawn mouths in auto-rigged models.** Open mouths follow their drawn
+  outline round the corners instead of showing a straight bar with streaks,
+  pale upper lip lines are read rather than bridged, and a drawn tongue
+  keeps its own outline and shading.
+- **Snapshots share one GPU device.** `Player.snapshot()` draws every
+  thumbnail on one device, one at a time, and recovers from a lost device
+  on the next call.
+- **WebGL2 contexts are released.** Freeing a WebGL2 player gives its
+  context back, so pages that create and drop players no longer run out.
+- **Blinks drift apart.** Characters whose blink seeds count up from one no
+  longer blink in step.
+- **Deform bounds ignore invalid offsets.** Offsets that are not numbers no
+  longer poison a deform's bounding box.
+- **Launching past a busy editor.** Starting `catchlight-editor` while a
+  running editor has every connection in use is refused with a message
+  naming it, instead of starting a second editor over its record.
+- **Native Editor at rest.** The Editor stops rendering while its viewport
+  cannot take a frame, and its start-up check fails when the model cannot
+  be drawn.
+- **Stage status reports.** Stage no longer drops status reports when its
+  window falls behind.
+
 ## [0.7.0] - 2026-12-04
 
 Catchlight 0.7.0 makes characters feel alive on a page without host code:
@@ -395,6 +434,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.8.0]: https://github.com/hyperlogue/catchlight/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/hyperlogue/catchlight/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/hyperlogue/catchlight/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/hyperlogue/catchlight/compare/v0.4.0...v0.5.0
