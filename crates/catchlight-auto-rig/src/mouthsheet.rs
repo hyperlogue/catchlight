@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use glam::{DVec2, dvec2};
 
 use crate::error::{Result, RigError};
@@ -456,7 +458,8 @@ impl Cell {
         let white = self.white();
         let teeth = self.teeth(&ink, &white);
         let closed = morph::close(&ink.or(&teeth), &morph::cross(), 2);
-        let mask = largest(&morph::fill_holes(&closed));
+        let mut mask = largest(&morph::fill_holes(&closed));
+        let unseen = self.unveil(&mut mask, &teeth);
         let outline = outline(&mask).ok_or_else(nothing)?;
         let (lo, hi) = outline
             .iter()
@@ -498,7 +501,8 @@ impl Cell {
                 .map(|(x, &edge)| missed(x, edge))
                 .collect()
         };
-        let veiled = missed(&|x, (top, _)| self.veiled(&teeth, x, top, deep));
+        let veiled = missed(&|x, _| unseen[x]);
+        let unread = veiled.iter().filter(|&&veiled| veiled).count() as f64 / at.len() as f64;
         let bare = missed(&|x, (_, bottom)| self.bare(x, bottom, deep));
         let rise = depths(&|line, (top, _)| line - top);
         let rise = smooth(&bridged(&at, &rise, &veiled));
@@ -533,7 +537,7 @@ impl Cell {
         let hits = columns.clone().filter(|&x| shown[x]).count();
         let pale = teeth.or(&white.and(&mask));
         Ok(Mouth {
-            seen: Some(hits as f64 / columns.len() as f64),
+            seen: Some(hits as f64 / columns.len() as f64 - unread),
             teeth: teeth_share(&keep, &pale, lo, span),
             lo,
             hi,
@@ -553,13 +557,84 @@ impl Cell {
         2 * skin.count() as i64 <= deep - 2
     }
 
-    // A lip line too pale to count as ink leaves the outline on the teeth
-    // under it.
-    fn veiled(&self, teeth: &Mask, x: usize, top: f64, deep: i64) -> bool {
-        let top = top.round_ties_even() as i64;
-        let line = 0.5 * self.level as f32;
-        (0..2).any(|below| teeth[(self.row(top + below), x)])
-            && (0..deep).any(|above| self.dark[(self.row(top - above), x)] > line)
+    // Teeth do not end a mouth. Where the mask's upper edge lands on them
+    // under a lip line too pale to count as ink, the line is followed out to
+    // where the mask meets it again and the mask is filled up to it. Columns
+    // of such a stretch that show no line are returned.
+    fn unveil(&self, mask: &mut Mask, teeth: &Mask) -> Vec<bool> {
+        let reach = mask.bounds().map_or(0, |found| 4 + found.w() / 8) as i64;
+        // A hair of ink over a gap is a line to find, not the mask's edge.
+        let firsts: Vec<Option<i64>> = (0..mask.w())
+            .map(|x| {
+                let column: Vec<bool> = (0..mask.h()).map(|y| mask[(y, x)]).collect();
+                let body = runs(&column).into_iter().max_by_key(Range::len)?;
+                Some(body.start as i64)
+            })
+            .collect();
+        let on_teeth =
+            |x: usize, first: i64| (0..2).any(|below| teeth[(self.row(first + below), x)]);
+        let mut veiled: Vec<bool> = (0..mask.w())
+            .map(|x| firsts[x].is_some_and(|first| on_teeth(x, first)))
+            .collect();
+        let mut lines: Vec<Option<i64>> = (0..mask.w())
+            .map(|x| self.ridge(x, firsts[x].filter(|_| veiled[x])?, reach))
+            .collect();
+        let seeds: Vec<(usize, i64)> = (0..mask.w()).filter_map(|x| Some((x, lines[x]?))).collect();
+        for ((seed, line), step) in seeds.into_iter().flat_map(|seed| [(seed, -1), (seed, 1)]) {
+            let (mut from, mut at, mut last) = (seed, seed, line);
+            while let Some(next) = at
+                .checked_add_signed(step)
+                .filter(|&next| lines.get(next) == Some(&None))
+            {
+                let slack = reach.min(next.abs_diff(from) as i64 + 1);
+                let Some(first) = firsts[next] else {
+                    break;
+                };
+                let line = self.ridge(next, first, (first - last).max(0) + reach);
+                match line.filter(|line| (line - last).abs() <= slack) {
+                    Some(line) => (lines[next], last, from) = (Some(line), line, next),
+                    None if !veiled[next] && first <= last + slack => break,
+                    None => {}
+                }
+                veiled[next] = true;
+                at = next;
+            }
+        }
+        for run in runs(&veiled) {
+            let lined = lines[run.clone()].iter().any(Option::is_some);
+            for x in run {
+                veiled[x] = lined && lines[x].is_none();
+                for y in lines[x]
+                    .zip(firsts[x])
+                    .map_or(0..0, |(line, first)| line..first)
+                {
+                    mask[(y as usize, x)] = true;
+                }
+            }
+        }
+        veiled
+    }
+
+    // The upper row of the nearest line above the mask's edge: a ridge of
+    // darkness that is paler on both sides.
+    fn ridge(&self, x: usize, edge: i64, reach: i64) -> Option<i64> {
+        let faint = 0.5 * self.level as f32;
+        let step = 0.5 * faint;
+        let mut low = f32::INFINITY;
+        let mut peak = None;
+        for y in (edge - reach..=edge + 1).rev().take_while(|&y| y >= 0) {
+            let dark = self.dark[(self.row(y), x)];
+            match peak {
+                None => {
+                    low = low.min(dark);
+                    peak = (y < edge && dark > faint && dark - low >= step).then_some(dark);
+                }
+                Some(top) if dark > top => peak = Some(dark),
+                Some(top) if top - dark >= step => return Some(y + 1),
+                Some(_) => {}
+            }
+        }
+        None
     }
 
     fn line_width(&self, mouth: &Mouth) -> f64 {
@@ -651,10 +726,13 @@ fn teeth_share(keep: &Mask, pale: &Mask, lo: f64, span: f64) -> f64 {
 
 #[cfg(test)]
 pub mod tests {
+    use std::ops::RangeInclusive;
+
     use super::*;
 
     const SKIN: [u8; 3] = [250, 226, 214];
     const INK: [u8; 3] = [70, 30, 30];
+    const PALE: [u8; 3] = [185, 150, 145];
     const MOUTHS: [[f64; 3]; 9] = [
         [25.0, 0.0, 0.0],
         [27.0, 0.0, -4.0],
@@ -750,24 +828,73 @@ pub mod tests {
         assert_ink(&art.open_image, (43, 39), open);
     }
 
+    // Repaints the upper lip line of a mouth in the atlas's bottom row, each
+    // column in a colour and so many rows lower.
+    fn relined(columns: RangeInclusive<usize>, line: impl Fn(usize) -> ([u8; 3], usize)) -> Rgb8 {
+        let mut sheet = atlas();
+        for column in columns {
+            let rows = (214..267).skip_while(|&row| sheet[(row, column)] != INK);
+            let inked: Vec<usize> = rows
+                .take_while(|&row| sheet[(row, column)] == INK)
+                .collect();
+            let (colour, lower) = line(column);
+            for &row in &inked {
+                sheet[(row, column)] = SKIN;
+            }
+            for &row in &inked {
+                sheet[(row + lower, column)] = colour;
+            }
+        }
+        sheet
+    }
+
     #[test]
     fn the_upper_edge_follows_a_pale_lip_line_and_stops_at_teeth_under_skin() {
         let wide = |line: [u8; 3]| {
-            let mut sheet = atlas();
-            for column in 68..=92 {
-                let rows = (214..267).skip_while(|&row| sheet[(row, column)] != INK);
-                let inked: Vec<usize> = rows
-                    .take_while(|&row| sheet[(row, column)] == INK)
-                    .collect();
-                for row in inked {
-                    sheet[(row, column)] = line;
-                }
-            }
+            let sheet = relined(68..=92, |_| (line, 0));
             read(&sheet).unwrap().mouth[MouthName::Wide].upper
         };
         let drawn = wide(INK);
-        assert_near(&wide([185, 150, 145]), &drawn, 0.01);
+        assert_near(&wide(PALE), &drawn, 1e-9);
         assert!(wide(SKIN)[16] > drawn[16] + 0.03);
+    }
+
+    // An open mouth whose upper lip line dips in a bow. The teeth on one side
+    // are shaded down to the cavity, whose edge is its darkest row, and the
+    // line ends over them in a hair of ink.
+    fn bowed(line: impl Fn(usize) -> [u8; 3]) -> Rgb8 {
+        const SHADE: [u8; 3] = [225, 195, 188];
+        let bow = |column: usize| 3.0 * (1.0 - (column.abs_diff(400) as f64 / 5.0).powi(2));
+        let mut sheet = relined(390..=410, |column| {
+            (line(column), bow(column).max(0.0).round() as usize)
+        });
+        for column in 406..=410 {
+            for row in 240..259 {
+                let paint = &mut sheet[(row, column)];
+                if column > 408 {
+                    *paint = [SKIN, INK, SHADE][(row + 1).clamp(252, 254) - 252];
+                } else if *paint == [255; 3] {
+                    *paint = SHADE;
+                }
+            }
+            sheet[(259, column)] = [30, 5, 5];
+        }
+        sheet
+    }
+
+    #[test]
+    fn a_pale_lip_line_is_followed_through_its_bow_and_over_shaded_teeth() {
+        let open = |line: [u8; 3]| read(&bowed(|_| line)).unwrap().mouth[MouthName::Open].upper;
+        let drawn = open(INK);
+        assert!(drawn[16] > drawn[11] + 0.03);
+        assert_near(&open(PALE), &drawn, 0.01);
+    }
+
+    #[test]
+    fn a_lip_line_that_fades_out_over_the_teeth_is_doubted() {
+        let fading = bowed(|column| if column < 403 { PALE } else { SKIN });
+        let doubts = read(&fading).unwrap().doubts;
+        assert_eq!(doubts, ["open: upper edge seen over 81% of its width"]);
     }
 
     #[test]
