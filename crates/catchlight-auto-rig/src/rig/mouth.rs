@@ -1,13 +1,16 @@
+use std::f64::consts::{PI, TAU};
+use std::rc::Rc;
+
 use glam::{DVec2, dvec2};
 
 use super::expr::{self, Curve, Hole, Lip, mouth_expression_strength};
-use super::expression_art::Skirt;
+use super::expression_art::{RIM_LOWER, RIM_UNDER_TONGUE, rim_reach};
 use super::expression_guides::{MouthGuide, MouthName, transfer_y};
 use super::frame::Roll;
-use super::layers::Rect;
 use super::meshing::curve_indices;
 use super::mouth_art::{CONTACT, DENSITY, TONGUE_FRONT, guides_within_reach};
-use super::parts::{COVER, PartMesh, band_mesh, columns_within, row_mesh};
+use super::mouth_ribbon::{Ribbon, lip_at, turn};
+use super::parts::{COVER, band_mesh, columns_within};
 use super::tree::{Axis, Deform, Fade, Group, Node, Param, Part};
 use crate::ops::math::{linspace, smoothstep};
 
@@ -32,6 +35,9 @@ const LOWER_REACH: f64 = 0.3;
 pub const LIP_LIFT: f64 = 0.88;
 pub const RIM_ROOM: f64 = 0.4;
 const RIM_FADE: f64 = 0.1;
+const TIP: f64 = 1.0 / 256.0;
+const TIPS: [f64; 5] = [0.04, 0.08, 0.16, 0.32, 0.64];
+const OVER: f64 = 1.5 / DENSITY;
 
 fn with_opening(param: &Param, keys: &[f64]) -> [Axis; 2] {
     [Axis::new(param, keys), Axis::new(&OPEN, OPEN_KEYS)]
@@ -95,58 +101,6 @@ pub fn closed_lip(p: DVec2, hole: &Hole, opening: f64, lip: Lip) -> DVec2 {
     p + pose(edge, hole, 0.0, opening) - dvec2(x, hole.seam_y(x))
 }
 
-type Probe = [[DVec2; 2]; 3];
-
-fn painted_rim(
-    points: &[DVec2],
-    hole: &Hole,
-    skirt: &Skirt,
-    posed_edges: impl Fn(&[DVec2]) -> Vec<DVec2>,
-) -> Vec<DVec2> {
-    let span = hole.span();
-    let step = span * 0.01;
-    let edges = |x: f64| {
-        let (top, bottom, _) = hole.edges(x);
-        [dvec2(x, top), dvec2(x, bottom)]
-    };
-    let probe = |p: &DVec2| {
-        let near = p.x.clamp(hole.x0 + step, hole.x1 - step);
-        [p.x.clamp(hole.x0, hole.x1), near - step, near + step].map(edges)
-    };
-    let probes: Vec<Probe> = points.iter().map(probe).collect();
-    let posed = posed_edges(probes.as_flattened().as_flattened());
-    let posed = posed.as_chunks::<2>().0.as_chunks::<3>().0;
-    let outline = [0, 1].map(|lower| {
-        let edge = |u: f64| edges(hole.x0 + u * span)[lower];
-        posed_edges(&Skirt::steps().map(edge).collect::<Vec<_>>())
-    });
-    let shift = |((p, rest), posed): ((&DVec2, &Probe), &Probe)| {
-        let [[top, bottom], ..] = *rest;
-        let lower = usize::from(p.y > f64::midpoint(top.y, bottom.y));
-        let secant = |points: &Probe| {
-            let d = points[2][lower] - points[1][lower];
-            d.length() / d.x.abs().max(1e-9)
-        };
-        let (own, side, lip) = [
-            (p.y - top.y, 1.0, Lip::Upper),
-            (bottom.y - p.y, -1.0, Lip::Lower),
-        ][lower];
-        let inward = own.max(0.0) * secant(posed) / secant(rest);
-        let room = (posed[0][1].y - posed[0][0].y).max(0.0) * RIM_ROOM;
-        let inside = room * (inward / room.max(1e-9)).tanh();
-        let edge = posed[0][lower];
-        let painted = skirt.painted(hole, (top.x - hole.x0) / span, lip);
-        let outside = own.min(0.0) * skirt.past(&outline[lower], edge, lip) / painted;
-        let beyond = (p.x - top.x) * skirt.stride();
-        dvec2(
-            edge.x + beyond,
-            edge.y + side * (inside + outside - 1.0 / DENSITY),
-        )
-    };
-    let rims = points.iter().zip(&probes).zip(posed);
-    rims.map(shift).collect()
-}
-
 fn shape(p: DVec2, hole: &Hole, width: f64, press: f64) -> DVec2 {
     let x = p.x - hole.centre();
     let scale = 1.0 + width * if width < 0.0 { 0.48 } else { 0.5 };
@@ -167,7 +121,6 @@ pub struct Mouth {
     pub hole: Hole,
     drawn: Option<MouthGuide>,
     guide: Option<MouthGuide>,
-    skirt: Option<Skirt>,
 }
 
 impl Mouth {
@@ -178,7 +131,6 @@ impl Mouth {
             guide: drawn
                 .as_ref()
                 .map(|drawn| guides_within_reach(drawn, &hole)),
-            skirt: drawn.as_ref().map(|drawn| Skirt::new(&hole, drawn)),
             hole,
             drawn,
         }
@@ -490,39 +442,88 @@ impl Mouth {
         columns
     }
 
-    fn rim_mesh(
-        &self,
-        part: &Part<'_>,
-        bounds: &Rect,
-        xs: &[f64],
-        line: f64,
-        skirt: &Skirt,
-    ) -> PartMesh {
+    // Where along the mouth the paint of a drawn outline gets its vertices:
+    // on the shared columns, and ever closer towards each corner, where an
+    // open mouth's outline turns fastest.
+    fn stations(&self, columns: &[f64]) -> Vec<f64> {
         let hole = &self.hole;
-        let held = |y: f64| y.max(bounds.y0).min(bounds.y1);
-        let mut ys = vec![Vec::new(); 7];
-        for &x in xs {
-            let (top, bottom, _) = hole.edges(x);
-            let u = (x - hole.x0) / hole.span();
-            let [over, under] = [Lip::Upper, Lip::Lower].map(|lip| skirt.painted(hole, u, lip));
-            let (above, below) = (held(top - over), held(bottom + under));
-            let [top, bottom] = [top, bottom].map(held);
-            let depth = line.min((bottom - top) / 3.0);
-            let middle = f64::midpoint(top, bottom);
-            let column = [
-                above,
-                top,
-                top + depth,
-                middle,
-                bottom - depth,
-                bottom,
-                below,
-            ];
-            for (row, y) in ys.iter_mut().zip(column) {
-                row.push(y);
-            }
-        }
-        row_mesh(part.layer, &self.roll, xs, &ys)
+        let along = |x: &f64| (x - hole.x0) / hole.span();
+        let tips = TIPS.map(|over| 0.5 - 0.5 * over.cos());
+        let mut us: Vec<f64> = columns.iter().map(along).collect();
+        us.extend(tips.iter().flat_map(|u| [*u, 1.0 - u]));
+        us.retain(|u| (1e-9..=1.0 - 1e-9).contains(u));
+        us.sort_by(f64::total_cmp);
+        us.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        us
+    }
+
+    fn rim(&self, drawn: &MouthGuide, fitted: f64, columns: &[f64], under_tongue: bool) -> Ribbon {
+        let hole = &self.hole;
+        let shape = &drawn[MouthName::Open];
+        let curves = [&shape.upper, &shape.lower].map(|edge| Curve::new(edge));
+        let gap = |u: f64| curves[1].at(u) - curves[0].at(u);
+        let size = hole.span() * fitted * dvec2(shape.width, 1.0);
+        let [left, right] = hole.seam;
+        let outline = |turn: f64| {
+            let (lip, u) = lip_at(turn);
+            let line = left.y + u * (right.y - left.y);
+            let depth = curves[usize::from(lip == Lip::Lower)].at(u);
+            dvec2(hole.centre() + (u - 0.5) * size.x, line + size.y * depth)
+        };
+        // The outline's ink is shown as thin as the hole held it before the
+        // mouth opened.
+        let thin = |u: f64| {
+            let u = u.clamp(TIP, 1.0 - TIP);
+            let (top, bottom, _) = hole.edges(hole.x0 + u * hole.span());
+            (bottom - top) / (hole.span() * gap(u)).max(1e-9)
+        };
+        let reach = rim_reach(&drawn.art);
+        let [skirt, ink] = reach.map(|painted| painted * size.y / drawn.art.reference_width);
+        let out = |row: usize, turn: f64| {
+            let u = lip_at(turn).1;
+            let painted = [skirt, 0.0, -ink.min(size.y * gap(u) / 3.0)][row];
+            let shown = if row == 2 { thin(u) } else { 1.0 };
+            [painted, shown * painted / fitted]
+        };
+        let [from, to] = drawn.art.open_corners;
+        let lap = (reach[0] + 1.5) / (to.x - from.x);
+        let cut = (1.0 - RIM_UNDER_TONGUE) / 2.0;
+        let stations = self.stations(columns);
+        let between = |from: f64, to: f64| {
+            let inside = stations
+                .iter()
+                .copied()
+                .filter(move |&u| from < u && u < to);
+            inside.chain([from, to])
+        };
+        let under = |u: f64| turn(u, Lip::Lower);
+        let mut turns: Vec<f64> = if under_tongue {
+            between(cut - lap, 1.0 - cut + lap).map(under).collect()
+        } else {
+            let left = between(0.0, cut + lap).map(|u| under(u) - TAU);
+            let right = between(1.0 - cut - lap, 1.0).map(under);
+            let over = between(0.0, 1.0).map(|u| turn(u, Lip::Upper));
+            over.chain(left).chain(right).collect()
+        };
+        turns.sort_by(f64::total_cmp);
+        turns.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        Ribbon::new(&turns, 3, outline, out)
+    }
+
+    // The cavity reaches out under the rim, whose paint is its visible edge.
+    fn cavity(&self, columns: &[f64]) -> Ribbon {
+        let hole = &self.hole;
+        let outline = |turn: f64| {
+            let (lip, u) = lip_at(turn);
+            let x = hole.x0 + u * hole.span();
+            dvec2(x, hole.edge(x, lip))
+        };
+        let stations = self.stations(columns);
+        let upper = stations.iter().map(|&u| turn(u, Lip::Upper));
+        let lower = stations.iter().rev().map(|&u| turn(u, Lip::Lower));
+        let mut turns = vec![0.0];
+        turns.extend(upper.chain([PI]).chain(lower));
+        Ribbon::new(&turns, 2, outline, |row, _| [[OVER, 0.0][row]; 2]).filled()
     }
 
     fn rig_lip<'a>(&'a self, part: &mut Part<'a>, columns: &[f64]) {
@@ -563,27 +564,41 @@ impl Mouth {
                         points.iter().map(|&p| field(p, 0.0, opening)).collect();
                     guide.mouth_pose(&closed, hole, opening, width, form, lip)
                 };
-                let skirt = self.skirt.as_ref().filter(|_| layer.tag == "mouth-rim");
-                let drawn = move |points: &[DVec2], opening, width, form| match skirt {
-                    Some(skirt) => {
-                        let posed = |edges: &[DVec2]| posed(edges, opening, width, form);
-                        painted_rim(points, hole, skirt, posed)
-                    }
-                    None => posed(points, opening, width, form),
+                let fitted = |drawn: &MouthGuide| {
+                    guide[MouthName::Open].width / drawn[MouthName::Open].width
                 };
-                let spoken = self.deform(speech(), move |points, v| drawn(points, v[1], 0.0, v[0]));
+                let ribbon = self.drawn.as_ref().and_then(|drawn| match &*layer.tag {
+                    "mouth-rim" => {
+                        let under_tongue = layer.name == RIM_LOWER;
+                        Some(self.rim(drawn, fitted(drawn), columns, under_tongue))
+                    }
+                    "mouth-cavity" => Some(self.cavity(columns)),
+                    _ => None,
+                });
+                let ribbon = ribbon.map(Rc::new);
+                let strip = ribbon.clone();
+                let drawn = move |points: &[DVec2], opening, width, form| {
+                    let posed = |edges: &[DVec2]| posed(edges, opening, width, form);
+                    match &strip {
+                        Some(strip) => strip.posed(points, hole, posed),
+                        None => posed(points),
+                    }
+                };
+                let still = drawn.clone();
+                let spoken = self.deform(speech(), move |points, v| still(points, v[1], 0.0, v[0]));
                 let widened = self.deform(wide(), move |points, v| {
                     let wide = drawn(points, v[1], v[0], 0.0);
                     let still = drawn(points, v[1], 0.0, 0.0);
                     let pairs = wide.iter().zip(&still).zip(points);
                     pairs.map(|((wide, still), p)| p + wide - still).collect()
                 });
-                if let Some(skirt) = skirt {
-                    let line = guide.art.line_width * hole.span() / guide.art.reference_width;
-                    part.mesh = self.rim_mesh(part, &bounds, &xs, line, skirt);
+                part.mesh = match &ribbon {
+                    Some(ribbon) => ribbon.mesh(layer, &self.roll),
+                    None => band_mesh(layer, &self.roll, &bounds, &xs, edges, rows),
+                };
+                if layer.tag == "mouth-rim" {
                     part.deforms.extend([widened, spoken]);
                 } else {
-                    part.mesh = band_mesh(layer, &self.roll, &bounds, &xs, edges, rows);
                     part.deforms.extend([spoken, widened]);
                 }
             }
@@ -734,33 +749,6 @@ mod tests {
         assert_eq!(funnel_width(1.0, 0.0, 1.0), 1.0);
         assert!(funnel_width(1.0, 1.0, 1.0) < 0.7);
         assert!(funnel_width(1.0, 2.0, 1.0) < funnel_width(1.0, 1.0, 1.0));
-    }
-
-    #[test]
-    fn the_paint_around_a_steep_outline_ends_at_its_reach() {
-        let hole = hole();
-        let mut guide = guide();
-        guide.art.reference_width = 100.0;
-        guide.art.open_corners = [DVec2::ZERO, 100.0 * DVec2::X];
-        let skirt = Skirt::new(&hole, &guide);
-        let x = hole.x0 + 0.01 * hole.span();
-        let (top, ..) = hole.edges(x);
-        let steep = |edges: &[DVec2]| -> Vec<DVec2> {
-            let tall = |p: &DVec2| dvec2(p.x, p.y + 40.0 * (p.x - x));
-            edges.iter().map(tall).collect()
-        };
-        let far = skirt.painted(&hole, 0.01, Lip::Upper);
-        let moved = painted_rim(&[dvec2(x, top), dvec2(x, top - far)], &hole, &skirt, steep);
-        let edge = |u: f64| {
-            let x = hole.x0 + u * hole.span();
-            dvec2(x, hole.edge(x, Lip::Upper))
-        };
-        let outline = steep(&Skirt::steps().map(edge).collect::<Vec<_>>());
-        let gaps = outline.iter().map(|q| q.distance(moved[1]));
-        let gap = gaps.fold(f64::INFINITY, f64::min);
-        let over = gap - skirt.reach();
-        assert!(moved[1].y < moved[0].y, "{moved:?}");
-        assert!((-1e-9..=1.0 / DENSITY + 1e-9).contains(&over), "{over}");
     }
 
     #[test]

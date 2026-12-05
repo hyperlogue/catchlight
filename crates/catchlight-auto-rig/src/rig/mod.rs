@@ -23,6 +23,7 @@ pub mod mouth;
 pub mod mouth_art;
 pub mod mouth_draw;
 pub mod mouth_follow;
+pub mod mouth_ribbon;
 pub mod parts;
 pub mod pitch;
 pub mod sampling;
