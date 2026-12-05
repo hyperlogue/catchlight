@@ -233,6 +233,17 @@ fn crossings(polygon: &[DVec2], x: f64) -> (f64, f64) {
         })
 }
 
+fn bridged(at: &[f64], depth: &[f64], missed: &[bool]) -> Vec<f64> {
+    let mut bridged = depth.to_vec();
+    for run in runs(missed) {
+        let start = run.start.saturating_sub(1);
+        let near = start..(run.end + 1).min(at.len());
+        let hull = envelope(&at[near.clone()], &depth[near]);
+        bridged[run.clone()].copy_from_slice(&hull[run.start - start..run.end - start]);
+    }
+    bridged
+}
+
 fn envelope(x: &[f64], y: &[f64]) -> Vec<f64> {
     let mut hull: Vec<usize> = Vec::new();
     for i in 0..x.len() {
@@ -478,9 +489,21 @@ impl Cell {
                 .map(|(&u, &edge)| depth(line(u), edge) / arch(u))
                 .collect()
         };
-        let rise = smooth(&depths(&|line, (top, _)| line - top));
+        let deep = 2 + (0.06 * span).round_ties_even().max(4.0) as i64;
+        let missed = |missed: &dyn Fn(usize, (f64, f64)) -> bool| -> Vec<bool> {
+            let column = |u: f64| (lo + u * span).round_ties_even().max(0.0) as usize;
+            let columns = at.iter().map(|&u| column(u).min(self.away.w() - 1));
+            columns
+                .zip(&edges)
+                .map(|(x, &edge)| missed(x, edge))
+                .collect()
+        };
+        let veiled = missed(&|x, (top, _)| self.veiled(&teeth, x, top, deep));
+        let bare = missed(&|x, (_, bottom)| self.bare(x, bottom, deep));
+        let rise = depths(&|line, (top, _)| line - top);
+        let rise = smooth(&bridged(&at, &rise, &veiled));
         let drop = depths(&|line, (_, bottom)| bottom - line);
-        let drop = smooth(&self.bridged(&at, &drop, &edges, lo, span));
+        let drop = smooth(&bridged(&at, &drop, &bare));
         let edge = |sign: f64, depth: &[f64]| -> Contour {
             std::array::from_fn(|i| {
                 let u = i as f64 / LAST as f64;
@@ -520,37 +543,23 @@ impl Cell {
         })
     }
 
-    fn bridged(
-        &self,
-        at: &[f64],
-        drop: &[f64],
-        edges: &[(f64, f64)],
-        lo: f64,
-        span: f64,
-    ) -> Vec<f64> {
-        let (h, w) = self.away.shape();
-        let deep = 2 + (0.06 * span).round_ties_even().max(4.0) as i64;
-        let bare: Vec<bool> = at
-            .iter()
-            .zip(edges)
-            .map(|(&u, &(_, bottom))| {
-                let x = ((lo + u * span).round_ties_even().max(0.0) as usize).min(w - 1);
-                let bottom = bottom.round_ties_even() as i64;
-                let skin = (2..deep).filter(|below| {
-                    let y = (bottom + below).clamp(0, h as i64 - 1) as usize;
-                    self.away[(y, x)] < 10.0
-                });
-                2 * skin.count() as i64 <= deep - 2
-            })
-            .collect();
-        let mut bridged = drop.to_vec();
-        for run in runs(&bare) {
-            let start = run.start.saturating_sub(1);
-            let near = start..(run.end + 1).min(at.len());
-            let hull = envelope(&at[near.clone()], &drop[near]);
-            bridged[run.clone()].copy_from_slice(&hull[run.start - start..run.end - start]);
-        }
-        bridged
+    fn row(&self, y: i64) -> usize {
+        y.clamp(0, self.away.h() as i64 - 1) as usize
+    }
+
+    fn bare(&self, x: usize, bottom: f64, deep: i64) -> bool {
+        let bottom = bottom.round_ties_even() as i64;
+        let skin = (2..deep).filter(|below| self.away[(self.row(bottom + below), x)] < 10.0);
+        2 * skin.count() as i64 <= deep - 2
+    }
+
+    // A lip line too pale to count as ink leaves the outline on the teeth
+    // under it.
+    fn veiled(&self, teeth: &Mask, x: usize, top: f64, deep: i64) -> bool {
+        let top = top.round_ties_even() as i64;
+        let line = 0.5 * self.level as f32;
+        (0..2).any(|below| teeth[(self.row(top + below), x)])
+            && (0..deep).any(|above| self.dark[(self.row(top - above), x)] > line)
     }
 
     fn line_width(&self, mouth: &Mouth) -> f64 {
@@ -739,6 +748,26 @@ pub mod tests {
         assert_ink(&art.closed_image, (7, 55), closed);
         let open = [153_589.0, 98181.0, 97989.0, 288_915.0];
         assert_ink(&art.open_image, (43, 39), open);
+    }
+
+    #[test]
+    fn the_upper_edge_follows_a_pale_lip_line_and_stops_at_teeth_under_skin() {
+        let wide = |line: [u8; 3]| {
+            let mut sheet = atlas();
+            for column in 68..=92 {
+                let rows = (214..267).skip_while(|&row| sheet[(row, column)] != INK);
+                let inked: Vec<usize> = rows
+                    .take_while(|&row| sheet[(row, column)] == INK)
+                    .collect();
+                for row in inked {
+                    sheet[(row, column)] = line;
+                }
+            }
+            read(&sheet).unwrap().mouth[MouthName::Wide].upper
+        };
+        let drawn = wide(INK);
+        assert_near(&wide([185, 150, 145]), &drawn, 0.01);
+        assert!(wide(SKIN)[16] > drawn[16] + 0.03);
     }
 
     #[test]
