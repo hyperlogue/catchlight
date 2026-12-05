@@ -27,6 +27,13 @@ export default defineConfig(async ({ command, isPreview }) => {
     },
     build: {
       chunkSizeWarningLimit: 8192,
+      rolldownOptions: {
+        output: {
+          // Other sites download Lan from here, so its address must outlive a
+          // change to the file: no content hash in the name.
+          assetFileNames: ({ names }: { names: string[] }) => names.includes("lan.clm") ? "models/lan.clm" : "assets/[name]-[hash][extname]",
+        },
+      },
     },
   };
 });
