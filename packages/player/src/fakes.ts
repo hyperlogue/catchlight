@@ -236,6 +236,11 @@ export class FakeViewport implements WasmViewport {
     const [cx, cy, height] = this.camera ?? [0, 0, 2];
     return new Float32Array([cx + (x - 0.5) * height, cy + (0.5 - y) * height]);
   }
+  canvasAt(x: number, y: number): Float32Array | undefined {
+    if (this.drawing) return undefined;
+    const [cx, cy, height] = this.camera ?? [0, 0, 2];
+    return new Float32Array([(x - cx) / height + 0.5, 0.5 - (y - cy) / height]);
+  }
   background: [number, number, number] | "transparent" | undefined;
   setBackground(red: number, green: number, blue: number): void {
     this.background = [red, green, blue];

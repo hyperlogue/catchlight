@@ -101,6 +101,8 @@ export interface WasmViewport extends WasmOwned {
    * its top-left; `undefined` while a frame is being drawn.
    */
   worldAt(x: number, y: number): Float32Array | undefined;
+  /** The inverse of `worldAt`: where the world point `(x, y)` is drawn. */
+  canvasAt(x: number, y: number): Float32Array | undefined;
   /** Device pixels; the caller has already resized the canvas. */
   resize(width: number, height: number): void;
   setCamera(centerX: number, centerY: number, height: number): void;

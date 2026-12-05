@@ -20,6 +20,14 @@ export interface PlayerOptions {
   background?: Background;
 }
 
+/** A box on the canvas in CSS pixels, from its top-left. */
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface FrameOptions {
   /** The margin around what is framed, as a fraction of its size. 0.35 when unset. */
   padding?: number;
@@ -233,6 +241,29 @@ export class Player extends Playback {
       this.player.lookAt(at[0], at[1]);
     }
     this.invalidate();
+  }
+
+  /**
+   * Where a zone is drawn in the last pose, in CSS pixels from the canvas's
+   * top-left as `offsetX` and `offsetY` are; it may reach outside the canvas.
+   * For what the page lays over the model, such as a speech bubble by the
+   * head. `undefined` when the model does not mark the zone, nothing draws in
+   * it, the canvas has no box, or a frame is being drawn: keep the last one.
+   */
+  zoneRect(zone: string): Rect | undefined {
+    const box = this.zoneBounds(zone);
+    const { clientWidth, clientHeight } = this.#canvas;
+    if (!box || !(clientWidth > 0 && clientHeight > 0)) return undefined;
+    const [left, bottom, right, top] = box;
+    const from = this.#view.canvasAt(left, top);
+    const to = this.#view.canvasAt(right, bottom);
+    if (!from || !to) return undefined;
+    return {
+      x: from[0]! * clientWidth,
+      y: from[1]! * clientHeight,
+      width: (to[0]! - from[0]!) * clientWidth,
+      height: (to[1]! - from[1]!) * clientHeight,
+    };
   }
 
   /**

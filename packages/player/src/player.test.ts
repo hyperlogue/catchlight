@@ -271,6 +271,22 @@ describe("a player", () => {
     expect(view.invalidated).toBeGreaterThan(before);
   });
 
+  test("tells where a zone is drawn on the canvas", async () => {
+    const { player, canvas, view } = await open();
+    player.setCamera({ center: [0, 4], height: 4 });
+    expect(player.zoneRect("head")).toEqual({ x: 50, y: 50, width: 100, height: 100 });
+    expect(player.zoneRect("tail")).toBeUndefined();
+
+    canvas.clientWidth = 400;
+    expect(player.zoneRect("head")).toEqual({ x: 100, y: 50, width: 200, height: 100 });
+
+    view.drawing = true;
+    expect(player.zoneRect("head")).toBeUndefined();
+    view.drawing = false;
+    canvas.clientWidth = 0;
+    expect(player.zoneRect("head")).toBeUndefined();
+  });
+
   test("blinks only once asked to", async () => {
     const { player, fake } = await open();
     expect(player.blinking()).toBe(false);

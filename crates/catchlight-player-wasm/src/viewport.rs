@@ -1072,6 +1072,17 @@ impl Viewport {
         Some(vec![at.x, at.y])
     }
 
+    /// Where the world point `(x, y)`, Y-up, is drawn: `[x, y]` in fractions of
+    /// the canvas from its top-left, which may lie outside 0..1. `undefined`
+    /// while a frame holds the viewport.
+    #[must_use]
+    #[wasm_bindgen(js_name = canvasAt)]
+    pub fn canvas_at(&self, x: f32, y: f32) -> Option<Vec<f32>> {
+        let (center, extent) = self.world()?;
+        let at = (glam::Vec2::new(x, y) - center) / extent;
+        Some(vec![at.x + 0.5, 0.5 - at.y])
+    }
+
     /// Draws `player` on `canvas` until [`Viewport::stop`]. The canvas's current
     /// `width`/`height` are the initial backing store.
     #[wasm_bindgen(constructor)]
