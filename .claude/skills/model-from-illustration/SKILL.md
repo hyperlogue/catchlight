@@ -5,14 +5,16 @@ description: Build a rigged Catchlight model from a single character illustratio
 
 # Model from an illustration
 
-One flat drawing becomes a `.clm` in two stages: a **split** into semantic,
-inpainted RGBA layers, then the **rig** (`catchlight-editor rig`, the
-command over `catchlight-auto-rig`), which repairs the paint, meshes the parts
-and fits face, body and hair motion. The rig reads only See-through's layer
-format: a colour PSD, or a directory holding `optimized/info.json` with one
-PNG per part and `src_img.png` beside it. Every split, and any layered art
-the user provides, reaches the rig in that format; `scripts/ming_layers.py`
-packages numbered front-to-back layers into it.
+One drawing becomes a `.clm` in two stages: a **split** into semantic,
+inpainted RGBA layers, then the **rig** (`catchlight-editor rig`, the command
+over `catchlight-auto-rig`), which repairs the paint, meshes the parts and
+fits face, body and hair motion. The rig reads See-through's layer format: a
+colour PSD, or a directory holding `optimized/info.json` with one PNG per part
+and `src_img.png` beside it. The code is the authority on that format and on
+which layer names get dedicated handling: `crates/catchlight-auto-rig/src/`
+(`see_through.rs`, `tags.rs`). A name the rig does not know is kept as its own
+part. `scripts/ming_layers.py` packages numbered front-to-back layers into the
+format, whichever model made them.
 
 Keep the drawing, the split and the model together in a working directory
 outside this repository.
@@ -20,8 +22,8 @@ outside this repository.
 ## Steps
 
 1. **Split.** When the user provides layered art (a PSD or one image per
-   part), skip the split: rename the layers to See-through tags, package them
-   in the rig's format, and go to step 2.
+   part), skip the split: name the layers by the rig's tags where they match,
+   package them in the rig's format, and go to step 2.
 
    Otherwise split with a layer-separation model. It inpaints what each part
    hides, such as the face under the fringe or the body under an arm, so
@@ -29,92 +31,81 @@ outside this repository.
    alone carry no hidden paint, and the rigged model will most likely look
    weird as soon as it moves. Any layer-separation model can work; these two
    are tested with good results, each with its section below:
-   - **See-through** by default: its tags are exactly what the rig reads,
-     and it runs on an 8 GB GPU.
-   - **Ming-Image-0.2-Design-Layer** when the user asks for it, or when the
-     See-through split loses or merges parts the rig needs (front and back
-     hair, face, eyes, mouth). It needs a CUDA GPU with about 80 GB.
+   - **See-through** emits the rig's tags directly and runs on a consumer GPU.
+   - **Ming-Image-0.2-Design-Layer** takes a prompt naming each layer, so
+     you choose the parts; its validated configuration is one 80 GB GPU.
 
-   Done when the layer directory or PSD exists and every visible part of the
-   drawing sits on its own layer: look at the layers, not just the file list.
+   Pick by the drawing, the hardware at hand and what the user asks for, and
+   try the other when one split loses or merges parts. Done when every part
+   that should move on its own sits on its own layer: look at the layers,
+   not just the file list.
 2. **Rig.**
 
    ```sh
    catchlight-editor rig <psd-or-layer-dir> -o model.clm
    ```
 
-   `catchlight-editor rig --help` lists the steps it can skip and the mouth
-   and closed-eye art it takes. Without that art the model has no mouth
-   shapes and no drawn closed eyes. `--gpt` draws both with two paid OpenAI
-   image edits; ask the user first unless they already cleared paid image
-   edits. Only the user sets the key (`catchlight-editor config set-key`);
-   never ask for the key itself. Done when the `.clm` is written.
+   `catchlight-editor rig --help` lists its options: steps it can skip and
+   the mouth and closed-eye art it takes. Without that art the model has no
+   mouth shapes and no drawn closed eyes. `--gpt` draws both with two paid
+   OpenAI image edits; ask the user first unless they already cleared paid
+   image edits. Only the user sets the key (`catchlight-editor config
+   set-key`); never ask for the key itself. Done when the `.clm` is written.
 3. **Rest pose.** The model at its defaults must render as the original
    drawing. Frame it with the overall box from
-   `catchlight-cli bounds model.clm` and render:
-
-   ```sh
-   catchlight-cli render model.clm -o rest.png --rect=<x0>,<y0>,<w>,<h> --scale <s>
-   ```
-
+   `catchlight-cli bounds model.clm` and render with `catchlight-cli render`.
    Compare it with the drawing side by side and as a pixel diff. Done when
-   the only differences are ones you can name (a repaired hole, a tucked
-   strand); a missing part, a wrong depth order or a seam sends you back to
-   the split.
-4. **Motion.** Render poses with `--set <param>=<value>` across head turn,
-   body lean, blink, gaze, brows and mouth, and judge each by eye against the
-   drawing's style. Done when every param group moves the parts it names and
-   nothing tears or shows a hole.
-5. **Humanoid controls.** The rig writes params but no control mappings.
-   `catchlight-cli humanoid list assets/characters/tang-yue.clm` shows a
-   finished mapping: copy the control → param pairs and stops for each param
-   your model has, with `catchlight-cli humanoid map`, then mark the `head`
-   and `full_body` zones and the `chest` and `waist` landmarks the same way.
-   Done when `humanoid list` on your model shows no warnings and leaves
-   unmapped only controls whose params the model lacks.
+   every difference has a reason you can name, such as a repaired hole or a
+   tucked strand.
+4. **Motion.** Render poses across the model's params (`catchlight-cli render
+   --help` lists the ways to set them) and judge each by eye against the
+   drawing's style. Done when each param moves the parts it names and nothing
+   tears or shows a hole.
+5. **Humanoid controls.** Read `catchlight-cli humanoid list model.clm`. If
+   standard controls are unmapped while the model has params for them, map
+   them with `catchlight-cli humanoid map`, and mark zones and landmarks the
+   model supports. `assets/characters/tang-yue.clm` is a finished example to
+   compare with; set each stop by rendering the control on your model. Done
+   when `humanoid list` shows no warnings and every control left unmapped
+   has no param to drive.
+
+When a step fails, fix the cause where it lives: the layers (repaint,
+merge, split, rename or reorder them, or split again), the rig options, or
+`catchlight-auto-rig` itself when the layers are right and the rig handles
+them badly.
 
 ## See-through
 
 [See-through](https://github.com/shitagaki-lab/see-through) runs from its own
-checkout and Python environment; its README covers setup, and the first run
-downloads the weights. From the checkout's root:
+checkout and Python environment; its README covers setup, scripts and
+models, and the first run downloads the weights. For example, from the
+checkout's root:
 
 ```sh
 python inference/scripts/inference_psd_quantized.py --srcp portrait.png --save_dir out
 ```
 
-The NF4 path fits in about 4 GB of VRAM and takes minutes per image on a
-consumer GPU. Rig `out/portrait`: the rig reads its `optimized/` layers and
-picks up `src_img.png` and `head.png` beside them.
+That NF4 path fits in about 4 GB of VRAM. Rig `out/portrait`: the rig reads
+its `optimized/` layers and picks up `src_img.png` and `head.png` beside them.
 
 ## Ming-Image-0.2-Design-Layer
 
-Install the [Ming-Image](https://github.com/inclusionAI/Ming-Image) repository
-on the GPU host. Its weights are
-`inclusionAI/Ming-Image-0.2-Design-Layer` on Hugging Face.
+The [Ming-Image](https://github.com/inclusionAI/Ming-Image) repository and
+the model card of `inclusionAI/Ming-Image-0.2-Design-Layer` on Hugging Face
+cover installation, inference and serving options.
 
 1. **Prompt.** Ming decomposes into the layers a prompt names. Write it
-   yourself, following the character-rigging rewriter system prompt in the
-   Ming-Image repository's `assets/layer_rigging_rewriter_system_prompt.txt`,
-   with two changes so the layers reach the rig:
-   - Name every layer by its See-through tag: `front hair`, `back hair`,
-     `face` (the skin base), `eyewhite`, `irides`, `eyelash`, `eyebrow`,
-     `mouth`, `nose`, `ears`, `neck`, `topwear`, `handwear` (arms and hands),
-     `bottomwear`, `legwear` (legs with their footwear), and the accessory
-     tags. A tag may carry `-l` or `-r` for the viewer's left or right.
-   - Always split the eyes into `eyewhite`, `irides` and `eyelash`: blinks and
-     gaze need them apart.
-
-   Keep the format `Layer N: <tag>. <one sentence>`, front to back, with
-   `Background` last.
-2. **Decompose.**
-
-   ```sh
-   python infer.py --model inclusionAI/Ming-Image-0.2-Design-Layer \
-     --task layer-decompose --input-image portrait.png --prompt prompt.txt \
-     --attn-implementation flash_attention_2 --resolution 1024 --output-dir out
-   ```
-
+   yourself from the drawing, starting from the character-rigging rewriter
+   system prompt in the Ming-Image repository
+   (`assets/layer_rigging_rewriter_system_prompt.txt`). Name each layer by
+   the rig's tag when one fits, so the rig gives it that tag's handling; a
+   tag may carry `-l` or `-r` for the viewer's left or right. Split parts
+   the motion needs apart, such as eye whites, irises and lashes for blinks
+   and gaze, as far as the drawing's size allows. Keep the format
+   `Layer N: <name>. <one sentence>`, front to back; a layer named
+   `Background` is dropped when packaging.
+2. **Decompose** with the repository's `infer.py --task layer-decompose`,
+   passing the drawing and the prompt.
 3. **Package** the output for the rig, in the Ming environment:
 
    ```sh

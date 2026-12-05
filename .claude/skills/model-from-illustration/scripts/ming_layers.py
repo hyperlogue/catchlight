@@ -5,10 +5,11 @@
         --layers outputs/layers --out portrait-layers
 
 Ming writes `layer_01.png`, `layer_02.png`, ... front to back, one per
-`Layer N: <name>. <description>` line of the prompt. Each name must be a
-See-through tag; the Background layer is dropped. Layers are scaled to the
-drawing's size, cropped to their alpha, and written to `<out>/optimized/`
-with an `info.json`; the drawing goes beside it as `src_img.png`.
+`Layer N: <name>. <description>` line of the prompt. A name the rig knows
+(`crates/catchlight-auto-rig/src/tags.rs`) gets the handling the rig has for
+it; any other name is kept as its own part. The Background layer is dropped.
+Layers are scaled to the drawing's size, cropped to their alpha, and written
+to `<out>/optimized/` with an `info.json`; the drawing goes beside it as `src_img.png`.
 
 Needs Pillow, which the Ming environment has.
 """
@@ -66,7 +67,8 @@ def main():
             continue
         part = tag(name)
         if part is None:
-            raise SystemExit(f"layer {index} {name!r} is not a See-through tag")
+            part = name.strip().lower()
+            print(f"layer {index} {part!r} is not a See-through tag; kept as its own part")
         if part in parts:
             raise SystemExit(f"layer {index} repeats {part!r}")
         source = args.layers / f"layer_{index:02d}.png"
