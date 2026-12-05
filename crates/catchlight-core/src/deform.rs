@@ -384,13 +384,11 @@ impl DeformStack {
 }
 
 fn span_of(offsets: &[Vec2]) -> (Vec2, Vec2) {
-    let Some(first) = offsets.first() else {
-        return (Vec2::ZERO, Vec2::ZERO);
-    };
-    let (mut min, mut max) = (*first, *first);
+    let (mut min, mut max) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
     for at in offsets {
         // Not `Vec2::min`: a comparison is cheaper than a minimum that orders
         // NaN, and this runs over every vertex of every recombined stack.
+        // No comparison admits a NaN, so one is left out of the box.
         if at.x < min.x {
             min.x = at.x;
         }
@@ -403,6 +401,13 @@ fn span_of(offsets: &[Vec2]) -> (Vec2, Vec2) {
         if at.y > max.y {
             max.y = at.y;
         }
+    }
+    // An axis no offset gave a number for.
+    if min.x > max.x {
+        (min.x, max.x) = (0.0, 0.0);
+    }
+    if min.y > max.y {
+        (min.y, max.y) = (0.0, 0.0);
     }
     (min, max)
 }
@@ -470,6 +475,25 @@ mod tests {
         s.combine();
         assert_eq!(s.span(), (Vec2::new(-2.0, -4.0), Vec2::new(1.0, 3.0)));
         s.reset();
+        s.combine();
+        assert_eq!(s.span(), (Vec2::ZERO, Vec2::ZERO));
+    }
+
+    #[test]
+    fn the_span_leaves_out_offsets_that_are_not_numbers() {
+        let mut s = DeformStack::new(3);
+        s.set(
+            DeformSource::Test,
+            vec![
+                Vec2::new(f32::NAN, 2.0),
+                Vec2::new(-1.0, f32::NAN),
+                Vec2::new(3.0, -5.0),
+            ],
+        )
+        .unwrap();
+        s.combine();
+        assert_eq!(s.span(), (Vec2::new(-1.0, -5.0), Vec2::new(3.0, 2.0)));
+        s.set(DeformSource::Test, vec![Vec2::NAN; 3]).unwrap();
         s.combine();
         assert_eq!(s.span(), (Vec2::ZERO, Vec2::ZERO));
     }
