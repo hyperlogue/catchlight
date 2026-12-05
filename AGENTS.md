@@ -45,6 +45,8 @@ a tier-1 runtime target; browser rendering supports WebGPU and WebGL2.
   Python session editing, read `python/catchlight/`.
 - For dependency or lint changes, the policy and rationale live in
   `Cargo.toml`, `clippy.toml`, and `deny.toml`.
+- Lock a dependency version only once it is 7 days old: Bun and uv enforce
+  this, so for a crate check its publish date on crates.io yourself.
 
 - For release preparation or publication, use
   [.claude/skills/release/SKILL.md](.claude/skills/release/SKILL.md). Public Rust
