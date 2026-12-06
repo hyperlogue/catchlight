@@ -27,7 +27,7 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["tracing-log"] }
 wgpu.workspace = true
 # Decodes the JPEG frames some cameras send.
-image.workspace = true
+image = { workspace = true, features = ["jpeg"] }
 async-channel = "2"
 # Camera capture. Without `decoding`, which would bring a C JPEG decoder:
 # frames are converted here.

@@ -15,11 +15,11 @@ const CRATE: &str = "catchlight-editor-wasm";
 const TARGET: &str = "wasm32-unknown-unknown";
 
 pub fn run(args: &[String]) -> Result<()> {
-    let mut profile = "release";
+    let mut profile = "wasm-release";
     for arg in args {
         match arg.as_str() {
             "--debug" => profile = "debug",
-            "--release" => profile = "release",
+            "--release" => profile = "wasm-release",
             other => bail!("unexpected argument: {other}"),
         }
     }
@@ -32,8 +32,8 @@ pub fn run(args: &[String]) -> Result<()> {
     build
         .current_dir(&root)
         .args(["build", "-p", CRATE, "--target", TARGET]);
-    if profile == "release" {
-        build.arg("--release");
+    if profile != "debug" {
+        build.args(["--profile", profile]);
     }
     if let Some(home) = std::env::home_dir().as_deref().and_then(Path::to_str) {
         let given = |name| std::env::var(name).ok();
@@ -67,7 +67,7 @@ pub fn run(args: &[String]) -> Result<()> {
         .args(["--target", "bundler", "--out-name", OUT_NAME, "--out-dir"])
         .arg(&out)
         .arg(&wasm);
-    if profile == "release" {
+    if profile != "debug" {
         // A quarter of the file, and only used to name functions in a trap.
         bindgen.arg("--remove-name-section");
     }

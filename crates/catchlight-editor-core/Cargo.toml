@@ -13,7 +13,7 @@ description = "Authoring tools over a catchlight Model: working meshes and manif
 catchlight-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-image.workspace = true
+image = { workspace = true, features = ["jpeg"] }
 thiserror.workspace = true
 spade = "2.15.1"
 

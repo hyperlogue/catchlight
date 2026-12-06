@@ -137,7 +137,8 @@ Each library builds on the one before it:
 ```
 
 - **`@catchlight/player`** loads and plays characters, with lip sync and camera
-  framing. It has no editing code.
+  framing. **`@catchlight/player-webgpu`** provides the same API with a smaller
+  runtime for browsers with WebGPU.
 - **`@catchlight/editor-core`** adds editor sessions, backends and storage. Its
   WASM module includes the player's, so load only this one when editing.
 - **`@catchlight/editor-web`** adds the React editor, its default theme, and the

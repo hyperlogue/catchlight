@@ -1,4 +1,4 @@
-# @catchlight/player
+# Catchlight browser player
 
 Loads and plays Catchlight characters on the web, drawn with WebGPU or WebGL2.
 It has no editor; for that, use `@catchlight/editor-web`.
@@ -6,6 +6,10 @@ It has no editor; for that, use `@catchlight/editor-web`.
 ```sh
 npm install @catchlight/player
 ```
+
+For deployments that require WebGPU, install `@catchlight/player-webgpu` and
+use that package name in both imports below. It ships a smaller Wasm module
+and the same player API. The default `@catchlight/player` falls back to WebGL2.
 
 ```ts
 import { Player, startLipSync } from '@catchlight/player';

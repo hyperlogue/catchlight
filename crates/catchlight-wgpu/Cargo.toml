@@ -9,13 +9,17 @@ keywords.workspace = true
 categories.workspace = true
 description = "wgpu rendering backend for catchlight"
 
+[features]
+default = ["gpu-profiling"]
+gpu-profiling = ["dep:wgpu-profiler"]
+
 [dependencies]
 catchlight-core.workspace = true
 wgpu.workspace = true
 glam.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-wgpu-profiler.workspace = true
+wgpu-profiler = { workspace = true, optional = true }
 bytemuck = { workspace = true, features = ["derive"] }
 futures-channel = "0.3.31"
 smallvec.workspace = true

@@ -41,9 +41,9 @@ impl std::fmt::Debug for Gpu {
 
 #[wasm_bindgen]
 impl Gpu {
-    /// Request an adapter and device: WebGPU first, then WebGL2 from a second
-    /// instance. `canvas` is the first viewport's; WebGL2 needs it because its
-    /// adapter is that canvas's context.
+    /// Requests a WebGPU adapter and device. The default build falls back to
+    /// WebGL2 on a second instance, using the first viewport's `canvas` for
+    /// its context.
     pub async fn acquire(canvas: web_sys::HtmlCanvasElement) -> Result<Self, JsValue> {
         console_error_panic_hook::set_once();
 
@@ -51,6 +51,9 @@ impl Gpu {
             Ok(gpu) => return Ok(gpu),
             Err(message) => message,
         };
+        if !cfg!(feature = "webgl") {
+            return Err(JsValue::from_str(&format!("WebGPU is required: {webgpu}")));
+        }
         let gl = match Self::request_gl(canvas).await {
             Ok(gpu) => return Ok(gpu),
             Err(message) => message,

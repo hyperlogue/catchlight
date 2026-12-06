@@ -294,6 +294,7 @@ pub struct WgpuRenderer {
     // Any buffer recreation after this is set trips a debug assertion.
     frame_sizing_closed: bool,
     /// None without `Features::TIMESTAMP_QUERY`; CPU `tracing` spans only.
+    #[cfg(feature = "gpu-profiling")]
     gpu_profiler: Option<wgpu_profiler::GpuProfiler>,
     /// Indexed by set; slot 0 is [`Self::first_deform_set`].
     deform_sets: Vec<DeformSetState>,
@@ -410,6 +411,7 @@ impl WgpuRenderer {
             }]),
         );
 
+        #[cfg(feature = "gpu-profiling")]
         let gpu_profiler = if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             wgpu_profiler::GpuProfiler::new(&device, wgpu_profiler::GpuProfilerSettings::default())
                 .map_err(|e| {
@@ -444,6 +446,7 @@ impl WgpuRenderer {
             current_stats: RenderStats::default(),
             frame_stats: FrameStats::default(),
             frame_sizing_closed: false,
+            #[cfg(feature = "gpu-profiling")]
             gpu_profiler,
             deform_sets: vec![DeformSetState::live()],
             deform_free: Vec::new(),

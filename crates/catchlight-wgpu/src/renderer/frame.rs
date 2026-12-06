@@ -220,6 +220,7 @@ impl WgpuRenderer {
         self.frame_render_passes.store(0, Ordering::Relaxed);
         self.frame_draw_calls.store(0, Ordering::Relaxed);
 
+        #[cfg(feature = "gpu-profiling")]
         let gpu_query = self
             .gpu_profiler
             .as_ref()
@@ -293,6 +294,7 @@ impl WgpuRenderer {
         self.deform_recording_set = 0;
         self.deform_recording_base = 0;
 
+        #[cfg(feature = "gpu-profiling")]
         if let (Some(profiler), Some(query)) = (self.gpu_profiler.as_ref(), gpu_query) {
             profiler.end_query(encoder, query);
         }
@@ -381,7 +383,10 @@ impl WgpuRenderer {
         }
         Some(children)
     }
+}
 
+#[cfg(feature = "gpu-profiling")]
+impl WgpuRenderer {
     /// Must run while the encoder is open and before it is submitted; pair
     /// with `end_gpu_frame` after. [`Recorded::submit`] does both itself.
     pub fn resolve_gpu_queries(&mut self, encoder: &mut wgpu::CommandEncoder) {
@@ -406,4 +411,13 @@ impl WgpuRenderer {
         let period = self.queue.get_timestamp_period();
         profiler.process_finished_frame(period)
     }
+}
+
+#[cfg(not(feature = "gpu-profiling"))]
+impl WgpuRenderer {
+    /// A host can use the same submit sequence with GPU profiling disabled.
+    pub const fn resolve_gpu_queries(&mut self, _: &mut wgpu::CommandEncoder) {}
+
+    /// Ends a frame without GPU queries.
+    pub const fn end_gpu_frame(&mut self) {}
 }

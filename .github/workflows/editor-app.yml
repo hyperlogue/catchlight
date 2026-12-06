@@ -68,12 +68,26 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          bins=target/$TARGET/release
+          bins=dist/binaries/$TARGET
+          mkdir -p "$bins"
           ext=; if [[ $TARGET == *windows* ]]; then ext=.exe; fi
+          cp "target/$TARGET/release/catchlight-editor$ext" "target/$TARGET/release/catchlight-editor-cli$ext" "$bins/"
+          if [[ $TARGET == *linux* ]]; then
+            mkdir -p dist/symbols
+            for name in catchlight-editor catchlight-editor-cli; do
+              objcopy --only-keep-debug "$bins/$name" "dist/symbols/$name.debug"
+              strip "$bins/$name"
+              objcopy --add-gnu-debuglink="dist/symbols/$name.debug" "$bins/$name"
+            done
+          fi
           python scripts/release/editor_app.py smoke "$bins"
           python scripts/release/editor_app.py package "$TARGET" "$bins" dist/editor-app
-          mkdir -p "dist/binaries/$TARGET"
-          cp "$bins/catchlight-editor$ext" "$bins/catchlight-editor-cli$ext" "dist/binaries/$TARGET/"
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: symbols-${{ matrix.target }}
+          path: dist/symbols
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: editor-${{ matrix.target }}

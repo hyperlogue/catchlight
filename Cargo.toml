@@ -55,7 +55,7 @@ catchlight-editor-core = { path = "crates/catchlight-editor-core", version = "0.
 catchlight-editor-view = { path = "crates/catchlight-editor-view", version = "0.8.0" }
 catchlight-editor-protocol = { path = "crates/catchlight-editor-protocol", version = "0.8.0" }
 catchlight-editor-server = { path = "crates/catchlight-editor-server", version = "0.8.0" }
-catchlight-wgpu = { path = "crates/catchlight-wgpu", version = "0.8.0" }
+catchlight-wgpu = { path = "crates/catchlight-wgpu", version = "0.8.0", default-features = false }
 catchlight-bevy = { path = "crates/catchlight-bevy", version = "0.8.0" }
 
 # Data structures
@@ -75,7 +75,6 @@ wgpu = "30"
 # Image processing
 image = { version = "0.25", default-features = false, features = [
     "png",
-    "jpeg",
     "tga",
 ] }
 
@@ -186,10 +185,20 @@ missing_const_for_fn = "warn"
 # there. Not paired with rustc's `unreachable_pub`, which asks the opposite.
 redundant_pub_crate = "warn"
 
-# Size-optimized profile for a future wasm bundle. Kept separate so the
-# default `release` profile stays untouched.
+# Release profile for the browser player and editor.
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"
 lto = "thin"
 codegen-units = 1
+
+# Size optimization slows model loading and texture decoding. Keep the
+# animation core, CBOR reader and PNG inflater optimized for throughput.
+[profile.wasm-release.package.catchlight-core]
+opt-level = 3
+
+[profile.wasm-release.package.ciborium]
+opt-level = 3
+
+[profile.wasm-release.package.fdeflate]
+opt-level = 3

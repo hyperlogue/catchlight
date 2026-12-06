@@ -20,7 +20,7 @@ catchlight-core.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
-catchlight-wgpu = { workspace = true, optional = true }
+catchlight-wgpu = { workspace = true, optional = true, features = ["gpu-profiling"] }
 catchlight-bevy = { workspace = true, optional = true }
 
 [package.metadata.docs.rs]
