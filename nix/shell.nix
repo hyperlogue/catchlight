@@ -61,7 +61,10 @@ in
     buildInputs = editorLibs ++ lib.optionals stdenv.hostPlatform.isLinux [pkgs.pipewire];
 
     env = lib.optionalAttrs stdenv.hostPlatform.isLinux {
-      LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
+      # Host builds carry a run path to the libraries they `dlopen`, so
+      # nothing else in the shell inherits them through LD_LIBRARY_PATH.
+      # A RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS overrides this.
+      "CARGO_TARGET_${stdenv.hostPlatform.rust.cargoEnvVarTarget}_RUSTFLAGS" = "-C link-arg=-Wl,-rpath,${lib.makeLibraryPath runtimeLibs}";
       # `pipewire-sys` generates its bindings with bindgen.
       LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
     };
