@@ -14,9 +14,9 @@ const TIERS = {
     '--disable-features=WebGPUService'],
 };
 
-const playerPage = name => `
-import { Player, READBACK, encodeImage } from '@catchlight/${name}';
-import init, * as wasm from '@catchlight/${name}/wasm';
+const PAGE = `
+import { Player, READBACK, encodeImage } from '@catchlight/player';
+import init, * as wasm from '@catchlight/player/wasm';
 
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 
@@ -124,26 +124,25 @@ window.start = async () => {
 };
 `;
 
-export async function playerDraws(root, output, releases, name) {
+export async function playerDraws(root, output, releases) {
   const dir = mkdtempSync(resolve(tmpdir(), 'catchlight-player-'));
   try {
     writeFileSync(resolve(dir, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
-    const player = releases.find(p => p.name === `@catchlight/${name}`);
+    const player = releases.find(p => p.name === '@catchlight/player');
     execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', resolve(output, player.filename)],
       { cwd: dir, stdio: 'inherit' });
     assert.deepEqual(readdirSync(resolve(dir, 'node_modules')).filter(name => !name.startsWith('.')), ['@catchlight']);
-    assert.deepEqual(readdirSync(resolve(dir, 'node_modules/@catchlight')), [name]);
+    assert.deepEqual(readdirSync(resolve(dir, 'node_modules/@catchlight')), ['player']);
 
     const size = name => statSync(resolve(output, name, 'dist/wasm/catchlight_bg.wasm')).size;
     assert(size('player') < size('editor-core') * 0.6, 'The player must stay much smaller than the editor');
-    assert(size('player-webgpu') < size('player') * 0.6, 'The WebGPU build must omit the WebGL2 backend');
 
     const model = resolve(root, 'tests/models/lan.clm');
     assert(!readFileSync(model).subarray(0, 40).toString('latin1').startsWith('version https://git-lfs'),
       'Lan is a Git LFS pointer; run `git lfs pull --include=tests/models/lan.clm`.');
     writeFileSync(resolve(dir, 'index.html'),
       '<!doctype html><link rel="icon" href="data:,"><canvas style="width:400px;height:500px"></canvas><script type="module" src="/page.js"></script>');
-    writeFileSync(resolve(dir, 'page.js'), playerPage(name));
+    writeFileSync(resolve(dir, 'page.js'), PAGE);
 
     const require = createRequire(resolve(root, 'apps/site/package.json'));
     const { build, preview } = await import(require.resolve('vite'));
@@ -164,12 +163,8 @@ export async function playerDraws(root, output, releases, name) {
           page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
           await page.goto(server.resolvedUrls.local[0]);
           await page.waitForFunction(() => typeof window.start === 'function');
-          if (name === 'player-webgpu' && tier === 'webgl2') {
-            await assert.rejects(page.evaluate(() => window.start()), /WebGPU is required/);
-            continue;
-          }
           const result = await page.evaluate(() => window.start());
-          console.log(`${name} on ${tier}:`, JSON.stringify(result));
+          console.log(`player on ${tier}:`, JSON.stringify(result));
           assert.deepEqual(errors, []);
           assert.equal(result.tier, tier);
           assert.deepEqual(result.corner, [255, 0, 0, 255]);

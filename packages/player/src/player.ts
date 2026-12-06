@@ -83,8 +83,9 @@ export class Player extends Playback {
 
   /**
    * Draws the model in `clm` on `canvas` and frames all of it. `wasm` is the
-   * initialized Wasm module from either player package or the editor. Rejects
-   * when the file cannot be read or the module cannot acquire a GPU.
+   * initialized `@catchlight/player/wasm`, or the editor's module. Rejects
+   * when the file cannot be read, or the browser has neither WebGPU nor
+   * WebGL2.
    */
   static async create(
     wasm: PlayerModule,

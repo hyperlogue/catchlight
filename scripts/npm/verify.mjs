@@ -63,10 +63,9 @@ import { Editor, InTabBackend, MemoryStorage, type WasmModule } from '@catchligh
 import init, * as wasm from '@catchlight/editor-core/wasm';
 import type { Player, PlayerModule } from '@catchlight/player';
 import * as playerWasm from '@catchlight/player/wasm';
-import * as webgpuWasm from '@catchlight/player-webgpu/wasm';
 import { CatchlightEditor, EditorProvider, type CatchlightEditorProps } from '@catchlight/editor-web';
 export const component: (props: CatchlightEditorProps) => React.JSX.Element = CatchlightEditor;
-export const modules: PlayerModule[] = [playerWasm, webgpuWasm, wasm];
+export const modules: PlayerModule[] = [playerWasm, wasm];
 export type Plays = Player;
 export type Host = { editor: Editor; wasm: WasmModule; provider: typeof EditorProvider };
 export async function createEditor() {
@@ -112,6 +111,6 @@ window.start = async () => {
     await browser?.close();
     await new Promise((done, reject) => server.httpServer.close(error => error ? reject(error) : done()));
   }
-  for (const name of ['player', 'player-webgpu']) await playerDraws(root, output, releases, name);
+  await playerDraws(root, output, releases);
   console.log('Packed npm packages: Node imports, consumer types, assets, notices, browser WASM initialization and the player on its own verified');
 } finally { rmSync(dir, { recursive: true, force: true }); }
