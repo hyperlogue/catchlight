@@ -143,4 +143,5 @@ jobs:
       - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@v22
       - uses: DeterminateSystems/magic-nix-cache-action@v14
-      - run: nix build --print-build-logs .#catchlight-editor .#catchlight-editor-server .#catchlight-cli .#catchlight-editor-cli .#catchlight-importer
+      # Builds every package through the flake's `checks`.
+      - run: nix flake check --print-build-logs

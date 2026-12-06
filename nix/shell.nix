@@ -3,6 +3,7 @@
   rustToolchain,
   nativeBuildInputs,
   runtimeLibs,
+  editorLibs,
 }: let
   inherit (pkgs) stdenv lib;
 
@@ -55,16 +56,9 @@ in
         pkgs.xvfb-run
       ];
 
-    # Stage links these: gpui's text and windowing stack, and PipeWire for
-    # handing frames to streaming software.
-    buildInputs = lib.optionals stdenv.hostPlatform.isLinux (with pkgs; [
-      fontconfig
-      freetype
-      libxcb
-      libxkbcommon
-      wayland
-      pipewire
-    ]);
+    # The native apps link gpui's text and windowing stack, and Stage links
+    # PipeWire for handing frames to streaming software.
+    buildInputs = editorLibs ++ lib.optionals stdenv.hostPlatform.isLinux [pkgs.pipewire];
 
     env = lib.optionalAttrs stdenv.hostPlatform.isLinux {
       LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
