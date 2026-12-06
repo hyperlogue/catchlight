@@ -152,7 +152,7 @@ fn a_param_range_the_model_would_refuse_is_a_structured_error() {
 
         assert_eq!(
             load_err(&file),
-            ClmLoadError::ParamRange { param: id.clone() },
+            ClmLoadError::ParamRange { param: id },
             "range {min}..{max}",
         );
     }
@@ -227,10 +227,7 @@ fn a_deform_binding_on_a_node_with_no_mesh_is_a_structured_error() {
 
         assert_eq!(
             load_err(&file),
-            ClmLoadError::DeformOnUnmeshed {
-                node: node.clone(),
-                kind,
-            }
+            ClmLoadError::DeformOnUnmeshed { node, kind }
         );
     }
 }
@@ -276,10 +273,7 @@ fn a_malformed_mesh_is_a_structured_error() {
 
             assert_eq!(
                 load_err(&file),
-                ClmLoadError::MalformedMesh {
-                    node: node.clone(),
-                    reason,
-                },
+                ClmLoadError::MalformedMesh { node, reason },
                 "{name}: {reason}",
             );
         }
@@ -503,10 +497,7 @@ fn a_colour_binding_on_a_mesh_group_is_a_structured_error() {
 
         assert_eq!(
             load_err(&file),
-            ClmLoadError::ColorOnMeshGroup {
-                node: bend.clone(),
-                target,
-            }
+            ClmLoadError::ColorOnMeshGroup { node: bend, target }
         );
     }
 }

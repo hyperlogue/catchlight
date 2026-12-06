@@ -207,8 +207,7 @@ impl HitTester {
             .map(|(id, zones)| TouchedPart {
                 name: model
                     .node(&id)
-                    .map(|node| node.properties.name.to_string())
-                    .unwrap_or_default(),
+                    .map_or_default(|node| node.properties.name.to_string()),
                 id,
                 zones,
             })

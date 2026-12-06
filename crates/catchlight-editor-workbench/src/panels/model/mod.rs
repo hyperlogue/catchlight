@@ -66,8 +66,7 @@ impl Workbench {
             .tabs()
             .iter()
             .find(|tab| tab.session == session)
-            .map(|tab| tab.warnings.clone())
-            .unwrap_or_default();
+            .map_or_default(|tab| tab.warnings.clone());
         if let Ok(ResponseBody::Warnings { warnings: checked }) =
             replica.query(&Command::Check { session }).as_deref()
         {

@@ -121,7 +121,7 @@ impl Replica {
                         CellView {
                             cell: [x, y],
                             authored,
-                            shown: value.map(shown).unwrap_or_default(),
+                            shown: value.map_or_default(shown),
                             value,
                             placeholder: match (deform, authored) {
                                 (false, _) => "Auto",

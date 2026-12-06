@@ -112,8 +112,7 @@ impl CatchlightPuppet {
         let mut puppet = Puppet::new(model);
         self.player = model
             .extension::<Animations>()
-            .map(AnimationPlayer::from_animations)
-            .unwrap_or_default();
+            .map_or_default(AnimationPlayer::from_animations);
         if let Some(pose) = carried {
             puppet.apply_pose(&pose);
         }

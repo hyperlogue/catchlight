@@ -426,15 +426,12 @@ fn spine_payload(node: &Value) -> Option<&Value> {
 }
 
 fn head(node: &Value) -> Result<Head, ClmError> {
-    let fields = node
-        .as_map()
-        .map(|map| {
-            map.iter()
-                .filter(|(k, _)| k.as_text().is_some_and(|k| HEAD_KEYS.contains(&k)))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+    let fields = node.as_map().map_or_default(|map| {
+        map.iter()
+            .filter(|(k, _)| k.as_text().is_some_and(|k| HEAD_KEYS.contains(&k)))
+            .cloned()
+            .collect()
+    });
     Value::Map(fields).deserialized().map_err(semantic)
 }
 

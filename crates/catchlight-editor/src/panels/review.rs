@@ -562,8 +562,7 @@ impl View {
                                         let text = this
                                             .replies
                                             .get(&thread)
-                                            .map(|field| field.value(cx).to_string())
-                                            .unwrap_or_default();
+                                            .map_or_default(|field| field.value(cx).to_string());
                                         this.submit_reply(thread, text, window, cx);
                                     })),
                             ),

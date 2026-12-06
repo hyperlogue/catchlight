@@ -31,7 +31,8 @@ jobs:
       - name: Install build tools
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
-          sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable
+          sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
+          "$HOME/.cargo/bin/rustup" toolchain install
           /opt/python/cp311-cp311/bin/python -m pip install 'hatchling>=1.27' 'auditwheel>=6.7' pytest
           /opt/python/cp311-cp311/bin/python -m pip install --no-deps -e python
       - name: Check packaging and build matching server wheel

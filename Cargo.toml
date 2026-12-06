@@ -48,7 +48,6 @@ catchlight-core = { path = "crates/catchlight-core", version = "0.8.0" }
 catchlight-extension-animations = { path = "crates/catchlight-extension-animations", version = "0.8.0" }
 catchlight-extension-humanoid = { path = "crates/catchlight-extension-humanoid", version = "0.8.0" }
 catchlight-extension-expressions = { path = "crates/catchlight-extension-expressions", version = "0.8.0" }
-catchlight-importer = { path = "crates/catchlight-importer", version = "0.8.0" }
 catchlight-auto-rig = { path = "crates/catchlight-auto-rig", version = "0.8.0" }
 catchlight-player = { path = "crates/catchlight-player", version = "0.8.0" }
 catchlight-player-wasm = { path = "crates/catchlight-player-wasm", version = "0.8.0" }
@@ -56,7 +55,6 @@ catchlight-editor-core = { path = "crates/catchlight-editor-core", version = "0.
 catchlight-editor-view = { path = "crates/catchlight-editor-view", version = "0.8.0" }
 catchlight-editor-protocol = { path = "crates/catchlight-editor-protocol", version = "0.8.0" }
 catchlight-editor-server = { path = "crates/catchlight-editor-server", version = "0.8.0" }
-catchlight-editor-cli = { path = "crates/catchlight-editor-cli", version = "0.8.0" }
 catchlight-wgpu = { path = "crates/catchlight-wgpu", version = "0.8.0" }
 catchlight-bevy = { path = "crates/catchlight-bevy", version = "0.8.0" }
 

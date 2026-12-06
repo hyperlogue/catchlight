@@ -259,7 +259,7 @@ pub enum Error {
     #[error(
         "{name:?} is not a standard humanoid control{}; `catchlight-cli humanoid controls` \
          lists them, and --nonstandard keeps a name outside the list",
-        .nearest.map(|n| format!(" (did you mean {n:?}?)")).unwrap_or_default()
+        .nearest.map_or_default(|n| format!(" (did you mean {n:?}?)"))
     )]
     NonstandardControl {
         name: String,

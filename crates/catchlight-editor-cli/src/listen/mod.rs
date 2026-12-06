@@ -161,8 +161,7 @@ pub fn listen(how: &Listening, stream: &mut Transport) -> Result<i32> {
         failure: None,
         registered: SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or_default(),
+            .map_or_default(|d| d.as_secs()),
     };
     store.sweep(&mut |owner| processes.liveness(owner))?;
     {

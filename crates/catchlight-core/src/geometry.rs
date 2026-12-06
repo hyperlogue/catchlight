@@ -139,7 +139,6 @@ impl<'a> EvaluatedMesh<'a> {
         (index < self.vertex_count()).then(|| self.vertex_at(index))
     }
 
-    #[must_use]
     pub fn vertices(
         &self,
     ) -> impl DoubleEndedIterator<Item = EvaluatedVertex> + ExactSizeIterator + '_ {
@@ -173,7 +172,6 @@ impl<'a> EvaluatedMesh<'a> {
     }
 
     /// A trailing partial triangle contributes nothing, as in the renderer.
-    #[must_use]
     pub fn triangles(
         &self,
     ) -> impl DoubleEndedIterator<Item = (usize, [u32; 3])> + ExactSizeIterator + '_ {

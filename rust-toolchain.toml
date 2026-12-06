@@ -1,0 +1,9 @@
+# The one Rust release for rustup and the Nix dev shell; Cargo.toml's
+# `rust-version` stays the minimum supported. A bump also updates the
+# `sha256` in flake.nix, which Nix reports when it no longer matches.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rust-src", "rustfmt"]
+# The editor must build for the web, so `cargo check` needs this target.
+targets = ["wasm32-unknown-unknown"]

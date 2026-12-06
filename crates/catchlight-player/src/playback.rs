@@ -176,16 +176,14 @@ impl Playback {
         let clips = self
             .model
             .extension::<Animations>()
-            .map(|animations| animations.clips().collect::<Vec<_>>())
-            .unwrap_or_default();
+            .map_or_default(|animations| animations.clips().collect::<Vec<_>>());
         self.player.replace_clips(clips);
     }
 
     pub fn clips(&self) -> Vec<String> {
         self.model
             .extension::<Animations>()
-            .map(|a| a.names().map(str::to_owned).collect())
-            .unwrap_or_default()
+            .map_or_default(|a| a.names().map(str::to_owned).collect())
     }
 
     pub fn expressions(&self) -> Vec<String> {
@@ -199,16 +197,14 @@ impl Playback {
     fn expression_names(&self, group: Group) -> Vec<String> {
         self.model
             .extension::<Expressions>()
-            .map(|e| e.names(group).map(str::to_owned).collect())
-            .unwrap_or_default()
+            .map_or_default(|e| e.names(group).map(str::to_owned).collect())
     }
 
     /// The controls mapped onto a param.
     pub fn controls(&self) -> Vec<String> {
         self.model
             .extension::<Humanoid>()
-            .map(|h| h.mappings().map(|(name, _)| name.to_owned()).collect())
-            .unwrap_or_default()
+            .map_or_default(|h| h.mappings().map(|(name, _)| name.to_owned()).collect())
     }
 
     pub fn params(&self) -> Vec<ParamInfo> {
@@ -229,8 +225,7 @@ impl Playback {
     pub fn zones(&self) -> Vec<String> {
         self.model
             .extension::<Humanoid>()
-            .map(|h| h.zones().map(|(name, _)| name.to_owned()).collect())
-            .unwrap_or_default()
+            .map_or_default(|h| h.zones().map(|(name, _)| name.to_owned()).collect())
     }
 
     /// Where a zone is in the pose of the last tick; `None` when it is

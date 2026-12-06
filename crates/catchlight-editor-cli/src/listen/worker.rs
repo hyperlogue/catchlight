@@ -30,8 +30,7 @@ const MAX_LOG_BYTES: u64 = 1024 * 1024;
 pub fn log(line: &str) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default();
+        .map_or_default(|d| d.as_secs());
     eprintln!("[{now}] {line}");
 }
 
@@ -273,7 +272,7 @@ pub fn run(store: &Store) -> Result<()> {
                 log(&format!(
                     "dropped {}: its harness process {} exited",
                     gone.agent.id,
-                    gone.owner.map(|o| o.pid).unwrap_or_default()
+                    gone.owner.map_or_default(|o| o.pid)
                 ));
             }
         }
@@ -426,8 +425,7 @@ fn serve(
         let known: Vec<&str> = reg
             .notified
             .as_deref()
-            .map(|b| b.split('.').collect())
-            .unwrap_or_default();
+            .map_or_default(|b| b.split('.').collect());
         let fresh: Vec<&str> = batch.split('.').filter(|id| !known.contains(id)).collect();
         let text = notice(&reg, threads, &fresh);
         // Recorded before delivery: one notice per batch even if this

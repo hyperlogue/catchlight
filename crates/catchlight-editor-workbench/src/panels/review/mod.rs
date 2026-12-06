@@ -436,8 +436,7 @@ impl Workbench {
         let images: Vec<Attachment> = self
             .replica(session)
             .and_then(|r| r.panels.review.draft(at))
-            .map(|d| d.attachments.clone())
-            .unwrap_or_default();
+            .map_or_default(|d| d.attachments.clone());
         let mut ids = Vec::new();
         for image in images {
             let mut attachments = Attachments::none();
@@ -496,8 +495,7 @@ impl Workbench {
         self.empty_comment(session, DraftAt::Composer, body)?;
         let pose = self
             .replica(session)
-            .map(|r| r.presence_now().pose)
-            .unwrap_or_default();
+            .map_or_default(|r| r.presence_now().pose);
         let images = self.upload(session, DraftAt::Composer)?;
         let done = self.send(Command::ReviewThreadAdd {
             session,
@@ -824,8 +822,7 @@ impl Replica {
             .read
             .borrow()
             .as_ref()
-            .map(|read| read.review.clone())
-            .unwrap_or_default()
+            .map_or_default(|read| read.review.clone())
     }
 
     /// Moves whenever the review is read again.

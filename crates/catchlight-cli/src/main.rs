@@ -660,8 +660,7 @@ fn set_member(
     let at = |flag: &str| -> Vec<usize> {
         matches
             .and_then(|m| m.indices_of(flag))
-            .map(Iterator::collect)
-            .unwrap_or_default()
+            .map_or_default(Iterator::collect)
     };
     let (controls, params) = (at("control"), at("param"));
     let mut settings = Vec::with_capacity(control.len() + param.len());

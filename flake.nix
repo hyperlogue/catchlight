@@ -32,18 +32,10 @@
       }: let
         inherit (pkgs.stdenv.hostPlatform) isLinux;
         releaseVersion = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
-        toolchains = fenix.packages.${system};
-        # The editor must build for the web, so `cargo check` needs this target.
-        rustToolchain = toolchains.combine [
-          (toolchains.stable.withComponents [
-            "cargo"
-            "clippy"
-            "rust-src"
-            "rustc"
-            "rustfmt"
-          ])
-          toolchains.targets.wasm32-unknown-unknown.stable.rust-std
-        ];
+        rustToolchain = fenix.packages.${system}.fromToolchainFile {
+          file = ./rust-toolchain.toml;
+          sha256 = "sha256-W3A3rtdDaQW5yOvFr5JVTfngRUCKKUqPCPIW/3aH0nM=";
+        };
 
         # wgpu, winit and bevy `dlopen` these at run time, so linking alone is
         # not enough for a `cargo run` out of the shell.

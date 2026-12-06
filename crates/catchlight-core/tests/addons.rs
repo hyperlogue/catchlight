@@ -126,7 +126,7 @@ fn random_model(rng: &mut Rng) -> Model {
     }
 
     for id in nodes.clone() {
-        let kind = m.node(&id).map(|n| n.kind.name()).unwrap_or_default();
+        let kind = m.node(&id).map_or_default(|n| n.kind.name());
         if kind == "motion_response" && !params.is_empty() {
             let x = rng.pick(&params).clone();
             m.set_motion_response(

@@ -274,7 +274,7 @@ impl ValidatedPackage {
                     let last = layer.frames.len() - 1;
                     opacity_binding(
                         &mut file.doc,
-                        id.clone(),
+                        id,
                         mouth_param.clone(),
                         (0..=last).map(|n| n as f32 / last as f32).collect(),
                         (0..=last)

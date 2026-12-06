@@ -180,8 +180,7 @@ impl Workbench {
         };
         let form = replica
             .bindings_grid(&node, &param.id)
-            .map(|grid| grid.deform)
-            .unwrap_or_default();
+            .map_or_default(|grid| grid.deform);
         let mesh = match replica
             .query(&Command::MeshGet {
                 session,

@@ -68,7 +68,6 @@ pub struct Options {
 /// Runs the Editor until it quits: zero, or non-zero with the reason on
 /// stderr when it could not start. With an editor already running, opens
 /// the model there instead and exits.
-#[must_use]
 pub fn run(options: Options) -> ExitCode {
     log();
     if options.check {

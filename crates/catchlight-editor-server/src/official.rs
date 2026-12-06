@@ -289,27 +289,21 @@ fn read<T: catchlight_core::extension::Extension>(
 
 pub fn humanoid_get(model: &Model) -> Result<ResponseBody, EditorError> {
     let humanoid = read::<Humanoid>(model)?;
-    let mappings = humanoid
-        .map(|h| {
-            h.mappings()
-                .map(|(control, m)| mapping_info(control, m))
-                .collect()
-        })
-        .unwrap_or_default();
-    let zones = humanoid
-        .map(|h| {
-            h.zones()
-                .map(|(name, nodes)| zone_info(name, nodes))
-                .collect()
-        })
-        .unwrap_or_default();
-    let landmarks = humanoid
-        .map(|h| {
-            h.landmarks()
-                .map(|(name, slot)| landmark_info(model, name, slot))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mappings = humanoid.map_or_default(|h| {
+        h.mappings()
+            .map(|(control, m)| mapping_info(control, m))
+            .collect()
+    });
+    let zones = humanoid.map_or_default(|h| {
+        h.zones()
+            .map(|(name, nodes)| zone_info(name, nodes))
+            .collect()
+    });
+    let landmarks = humanoid.map_or_default(|h| {
+        h.landmarks()
+            .map(|(name, slot)| landmark_info(model, name, slot))
+            .collect()
+    });
     Ok(ResponseBody::Humanoid {
         mappings,
         zones,
@@ -329,8 +323,7 @@ pub fn humanoid_get(model: &Model) -> Result<ResponseBody, EditorError> {
 pub fn expression_list(model: &Model) -> Result<ResponseBody, EditorError> {
     let data = read::<Expressions>(model)?;
     let members = |g: Group| -> Vec<ExpressionInfo> {
-        data.map(|d| d.all(g).map(expression_info).collect())
-            .unwrap_or_default()
+        data.map_or_default(|d| d.all(g).map(expression_info).collect())
     };
     Ok(ResponseBody::Expressions {
         expressions: members(Group::Expression),
@@ -343,8 +336,7 @@ pub fn expression_list(model: &Model) -> Result<ResponseBody, EditorError> {
 /// A lane whose param is gone is left out, as the extension reads it.
 pub fn clip_list(model: &Model) -> Result<ResponseBody, EditorError> {
     let clips = read::<Animations>(model)?
-        .map(|animations| animations.clips().collect::<Vec<_>>())
-        .unwrap_or_default();
+        .map_or_default(|animations| animations.clips().collect::<Vec<_>>());
     Ok(ResponseBody::Clips {
         clips: clips
             .into_iter()

@@ -149,8 +149,7 @@ impl VideoSink {
             .stderr
             .take()
             .and_then(|t| t.join().ok())
-            .map(|b| String::from_utf8_lossy(&b).trim().to_owned())
-            .unwrap_or_default();
+            .map_or_default(|b| String::from_utf8_lossy(&b).trim().to_owned());
         bad(format!(
             "ffmpeg failed encoding {} ({status}): {message}",
             self.path.display()

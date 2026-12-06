@@ -17,7 +17,7 @@ pub enum AuthoringError {
     EmptyControlName,
     #[error(
         "{name:?} is not a standard humanoid control{}",
-        .nearest.map(|n| format!(" (did you mean {n:?}?)")).unwrap_or_default()
+        .nearest.map_or_default(|n| format!(" (did you mean {n:?}?)"))
     )]
     NonstandardControl {
         name: String,
@@ -31,7 +31,7 @@ pub enum AuthoringError {
     NotMapped(String),
     #[error(
         "{name:?} is neither a standard humanoid zone nor a custom one, such as \"mystudio.tail\"{}",
-        .nearest.map(|n| format!(" (did you mean {n:?}?)")).unwrap_or_default()
+        .nearest.map_or_default(|n| format!(" (did you mean {n:?}?)"))
     )]
     NonstandardZone {
         name: String,
@@ -39,7 +39,7 @@ pub enum AuthoringError {
     },
     #[error(
         "{name:?} is neither a standard humanoid landmark nor a custom one, such as \"mystudio.tail_tip\"{}",
-        .nearest.map(|n| format!(" (did you mean {n:?}?)")).unwrap_or_default()
+        .nearest.map_or_default(|n| format!(" (did you mean {n:?}?)"))
     )]
     NonstandardLandmark {
         name: String,

@@ -278,8 +278,7 @@ impl Layers {
             groups
                 .iter()
                 .position(|(key, _)| key.as_deref() == Some(name))
-                .map(|index| groups.remove(index).1)
-                .unwrap_or_default()
+                .map_or_default(|index| groups.remove(index).1)
         };
         for part in std::mem::take(&mut self.parts) {
             let name = part.name.clone();

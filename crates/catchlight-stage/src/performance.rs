@@ -62,8 +62,7 @@ impl Performance {
         let framing = shot.framing(&subjects, width as f32 / height.max(1) as f32);
         let player = model
             .extension::<Animations>()
-            .map(AnimationPlayer::from_animations)
-            .unwrap_or_default();
+            .map_or_default(AnimationPlayer::from_animations);
         Ok(Self {
             model,
             puppet,

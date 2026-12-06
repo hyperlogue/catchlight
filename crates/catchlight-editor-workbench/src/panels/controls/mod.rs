@@ -289,10 +289,7 @@ fn card(
     ControlCard {
         name: entry.name.to_owned(),
         standard: entry.standard,
-        warnings: mapping
-            .as_ref()
-            .map(|m| warned.on([&m.param]))
-            .unwrap_or_default(),
+        warnings: mapping.as_ref().map_or_default(|m| warned.on([&m.param])),
         slider_enabled: mapping.is_some(),
         mapping,
         live,

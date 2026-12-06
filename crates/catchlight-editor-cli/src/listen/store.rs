@@ -64,8 +64,7 @@ impl Registration {
         let known: Vec<&str> = self
             .notified
             .as_deref()
-            .map(|b| b.split('.').collect())
-            .unwrap_or_default();
+            .map_or_default(|b| b.split('.').collect());
         batch.split('.').any(|id| !known.contains(&id))
     }
 }

@@ -55,12 +55,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} --no-self-update
+      # Installs the release rust-toolchain.toml names, as the Nix shell does.
+      - run: |
+          rustup toolchain install --no-self-update
+          rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
       - name: Build
-        run: cargo +stable build --release --locked -p catchlight-editor -p catchlight-editor-cli --target ${{ matrix.target }}
+        run: cargo build --release --locked -p catchlight-editor -p catchlight-editor-cli --target ${{ matrix.target }}
       - name: Smoke test and package
         env:
           TARGET: ${{ matrix.target }}

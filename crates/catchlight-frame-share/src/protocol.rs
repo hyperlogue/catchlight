@@ -446,7 +446,7 @@ mod tests {
             for len in 0..bytes.len() {
                 assert!(Message::decode(&bytes[..len]).is_err(), "{len} bytes");
             }
-            let mut longer = bytes.clone();
+            let mut longer = bytes;
             longer.push(0);
             assert!(Message::decode(&longer).is_err());
         }

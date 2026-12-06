@@ -150,8 +150,7 @@ impl Package {
         )?;
         let chains = manifest["rig"]["chains"]
             .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+            .map_or_default(Vec::as_slice);
         let chain_ids = unique(chains.iter().filter_map(|c| c["id"].as_str()), "chain id")?;
         for chain in chains {
             if let Some(bias) = chain["bias"].as_object() {

@@ -475,7 +475,7 @@ impl ReviewState {
     /// again under new Ids.
     fn digest(&self, scope: &str, body: &str, images: &[u64], version: Option<u64>) -> String {
         let mut hash = Sha256::new();
-        let version = version.map(|v| v.to_string()).unwrap_or_default();
+        let version = version.map_or_default(|v| v.to_string());
         for part in [scope.as_bytes(), body.as_bytes(), version.as_bytes()] {
             hash.update((part.len() as u64).to_le_bytes());
             hash.update(part);

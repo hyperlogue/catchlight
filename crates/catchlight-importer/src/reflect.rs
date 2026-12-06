@@ -300,10 +300,6 @@ impl<T: Default + Clone> Default for Dense<T> {
     }
 }
 
-#[expect(
-    clippy::needless_range_loop,
-    reason = "the indices walk the mask and the dense grid at once"
-)]
 fn sparsify<T: FillCell + Clone>(
     d: Dense<T>,
     is_set: Option<&[Vec<bool>]>,

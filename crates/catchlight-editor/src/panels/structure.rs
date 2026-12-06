@@ -128,8 +128,7 @@ impl View {
         }
         self.rows
             .as_ref()
-            .map(|rows| rows.marks.clone())
-            .unwrap_or_default()
+            .map_or_default(|rows| rows.marks.clone())
     }
 
     /// Opens the rename the workbench asks for, once.
