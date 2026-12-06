@@ -10,8 +10,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 const OUT_DIR: &str = "packages/wasm";
-const OUT_NAME: &str = "catchlight";
-const CRATE: &str = "catchlight-editor-wasm";
+const EDITOR: &str = "catchlight-editor-wasm";
+const PLAYER: &str = "catchlight-player-wasm";
 const TARGET: &str = "wasm32-unknown-unknown";
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -28,10 +28,29 @@ pub fn run(args: &[String]) -> Result<()> {
     check_versions(&root)?;
 
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let mut build = Command::new(&cargo);
+    let target_dir = target_directory(&cargo, &root)?.join(TARGET).join(profile);
+    let out = root.join(OUT_DIR);
+    std::fs::create_dir_all(&out)?;
+    // Build separately so editor-only dependency features stay out of the player.
+    for (crate_name, name) in [(EDITOR, "catchlight"), (PLAYER, "player")] {
+        build_module(&cargo, &root, &target_dir, profile, crate_name, name)?;
+    }
+    std::fs::write(out.join("package.json"), PACKAGE_JSON)?;
+    Ok(())
+}
+
+fn build_module(
+    cargo: &OsString,
+    root: &Path,
+    target_dir: &Path,
+    profile: &str,
+    crate_name: &str,
+    name: &str,
+) -> Result<()> {
+    let mut build = Command::new(cargo);
     build
-        .current_dir(&root)
-        .args(["build", "-p", CRATE, "--target", TARGET]);
+        .current_dir(root)
+        .args(["build", "--locked", "-p", crate_name, "--target", TARGET]);
     if profile != "debug" {
         build.args(["--profile", profile]);
     }
@@ -48,23 +67,16 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     run_to_completion(&mut build, "cargo build")?;
 
-    let wasm = target_directory(&cargo, &root)?
-        .join(TARGET)
-        .join(profile)
-        .join(CRATE.replace('-', "_"))
+    let wasm = target_dir
+        .join(crate_name.replace('-', "_"))
         .with_extension("wasm");
-    if !wasm.exists() {
-        bail!("expected {} to exist after the build", wasm.display());
-    }
-
     let out = root.join(OUT_DIR);
-    std::fs::create_dir_all(&out)?;
     // `--target bundler` is what Vite consumes: ESM with a `.wasm` import the
     // bundler resolves, rather than a fetch the page has to sequence itself.
     let mut bindgen = Command::new("wasm-bindgen");
     bindgen
-        .current_dir(&root)
-        .args(["--target", "bundler", "--out-name", OUT_NAME, "--out-dir"])
+        .current_dir(root)
+        .args(["--target", "bundler", "--out-name", name, "--out-dir"])
         .arg(&out)
         .arg(&wasm);
     if profile != "debug" {
@@ -73,11 +85,9 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     run_to_completion(&mut bindgen, "wasm-bindgen")?;
 
-    std::fs::write(out.join("package.json"), package_json())?;
-
-    let bytes = std::fs::metadata(out.join(format!("{OUT_NAME}_bg.wasm")))?.len();
+    let bytes = std::fs::metadata(out.join(format!("{name}_bg.wasm")))?.len();
     eprintln!(
-        "wrote {OUT_DIR}/ ({profile}, {:.1} MiB wasm)",
+        "wrote {OUT_DIR}/{name} ({profile}, {:.1} MiB wasm)",
         bytes as f64 / (1024.0 * 1024.0)
     );
     Ok(())
@@ -88,8 +98,7 @@ pub fn run(args: &[String]) -> Result<()> {
 ///
 /// A panic message keeps its source path in the binary, release builds
 /// included, and a dependency's is absolute under the home directory, which
-/// names the user who built it. `scripts/npm/build.mjs` builds the player's
-/// module the same way.
+/// names the user who built it.
 fn rustflags_hiding_home(home: &str, encoded: Option<&str>, plain: Option<&str>) -> String {
     let mut flags: Vec<&str> = match (encoded, plain) {
         (Some(encoded), _) => encoded.split('\x1f').collect(),
@@ -132,7 +141,7 @@ fn check_versions(root: &Path) -> Result<()> {
     let lock = std::fs::read_to_string(root.join("Cargo.lock"))
         .context("reading Cargo.lock to check the wasm-bindgen version")?;
     let Some(locked) = locked_version(&lock, "wasm-bindgen") else {
-        bail!("Cargo.lock names no wasm-bindgen; is {CRATE} still in the workspace?");
+        bail!("Cargo.lock names no wasm-bindgen; is {EDITOR} still in the workspace?");
     };
 
     let out = Command::new("wasm-bindgen")
@@ -168,23 +177,20 @@ fn locked_version(lock: &str, name: &str) -> Option<String> {
     None
 }
 
-fn package_json() -> String {
-    format!(
-        r#"{{
+const PACKAGE_JSON: &str = r#"{
   "name": "@catchlight/wasm",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "main": "{OUT_NAME}.js",
-  "types": "{OUT_NAME}.d.ts",
+  "main": "catchlight.js",
+  "types": "catchlight.d.ts",
   "sideEffects": [
-    "./{OUT_NAME}.js",
+    "./catchlight.js",
+    "./player.js",
     "./snippets/*"
   ]
-}}
-"#
-    )
 }
+"#;
 
 pub fn run_to_completion(cmd: &mut Command, what: &str) -> Result<()> {
     let status = cmd.status().with_context(|| format!("spawning {what}"))?;

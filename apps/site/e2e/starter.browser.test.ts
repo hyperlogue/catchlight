@@ -32,15 +32,20 @@ test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empt
     const page = await browser.newPage();
     page.setDefaultTimeout(60000);
     const models: string[] = [], errors: string[] = [];
+    const wasmFiles = () => page.evaluate(() => [...new Set(performance.getEntriesByType("resource")
+      .map(entry => new URL(entry.name).pathname.split("/").pop())
+      .filter(name => name?.endsWith(".wasm")))]);
     page.on("request", request => { if (request.resourceType() === "fetch" && new URL(request.url()).pathname.endsWith(".clm")) models.push(request.url()); });
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(server.resolvedUrls!.local[0]!, { waitUntil: "networkidle" });
     await page.getByRole("heading", { name: "Bring a character to life." }).waitFor();
     expect(models).toHaveLength(0);
+    expect(await wasmFiles()).toEqual([]);
     await page.getByRole("link", { name: /Open the editor/ }).click();
     const current = page.locator("[data-catchlight-session][data-current]");
     await current.waitFor();
     expect(await current.textContent()).toContain("Lan");
+    expect(await wasmFiles()).toEqual(["catchlight_bg.wasm"]);
     expect(models).toHaveLength(1);
     await current.locator("[data-catchlight-session-close]").click();
     await page.getByRole("button", { name: "Create a model", exact: true }).waitFor();
@@ -54,6 +59,7 @@ test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empt
     await page.getByRole("link", { name: "← All demos" }).click();
     await page.getByRole("link", { name: /Try face tracking/ }).click();
     await page.getByRole("button", { name: "Start camera" }).waitFor();
+    expect(await wasmFiles()).toEqual(["player_bg.wasm"]);
     expect(await page.locator("video").evaluate(video => (video as HTMLVideoElement).srcObject)).toBeNull();
     await page.getByRole("button", { name: "Start camera" }).click();
     await page.getByRole("status").filter({ hasText: "Tracking stopped" }).waitFor();
@@ -93,11 +99,10 @@ test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empt
     });
     await page.getByRole("button", { name: "Start camera" }).click();
     await page.getByRole("status").filter({ hasText: "Tracking live" }).waitFor();
-    const readPose = () => page.evaluate(async () => {
-      const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: import("@catchlight/editor-core").Editor } }).__catchlightProbe;
-      const session = editor.session((await editor.listSessions())[0]!.session)!;
-      return session.params().filter(p => ["eye_left_open", "eye_right_open", "mouth_open", "body_yaw"].includes(p.name))
-        .map(p => ({ name: p.name, value: session.paramValue(p.id), default: p.default }));
+    const readPose = () => page.evaluate(() => {
+      const { player } = (globalThis as unknown as { __catchlightProbe: { player: import("@catchlight/player").Player } }).__catchlightProbe;
+      return player.params().filter(p => ["eye_left_open", "eye_right_open", "mouth_open", "body_yaw"].includes(p.name))
+        .map(p => ({ name: p.name, value: player.paramValue(p.id), default: p.default }));
     });
     // Mirrored by default: the tracked left eye closes the eye on that side of the screen.
     let pose = await readPose();
@@ -118,6 +123,7 @@ test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empt
     await page.getByRole("switch", { name: "Stats for nerds" }).check();
     const stats = page.getByRole("region", { name: "Stats for nerds" });
     await stats.getByText("mouth_open").waitFor();
+    expect(await stats.getByText(/nodes ·/).textContent()).toMatch(/[1-9]\d* nodes · [1-9]\d* params · [1-9]\d* textures/);
     expect(await page.locator(".tier-badge").textContent()).toMatch(/^WebGPU$|^WebGL2$/);
     await page.getByRole("button", { name: "Stop camera" }).click();
     expect(await page.evaluate(() => {
@@ -127,6 +133,10 @@ test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empt
     for (const param of await readPose()) expect(param.value).toBe(param.default);
     await page.getByRole("link", { name: "← All demos" }).click();
     await page.getByRole("heading", { name: "Bring a character to life." }).waitFor();
+    await page.getByRole("link", { name: /Try lip sync/ }).click();
+    await page.getByRole("heading", { name: /Any voice/ }).waitFor();
+    expect(await wasmFiles()).toEqual(["player_bg.wasm"]);
+    expect(errors).toEqual([]);
   } finally {
     await browser.close();
     await server.close();

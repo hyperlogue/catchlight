@@ -51,6 +51,9 @@ export class FakePlayer implements WasmPlayer {
 
   constructor(_clm?: Uint8Array) {}
 
+  modelStats(): string {
+    return JSON.stringify({ nodes: 0, textures: 0, texels: 0 });
+  }
   loadWarnings(): string[] {
     return this.warnings;
   }

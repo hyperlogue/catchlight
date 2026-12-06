@@ -50,6 +50,7 @@ export interface SnapshotOptions extends FrameOptions {
 export class Player extends Playback {
   /** What reading an older file changed to open it, worded for the user. */
   readonly loadWarnings: readonly string[];
+  readonly gpuTier: string;
 
   #wasm: PlayerModule;
   #gpu: WasmGpu;
@@ -75,6 +76,7 @@ export class Player extends Playback {
     this.#view = view;
     this.#canvas = canvas;
     this.#gpu = gpu;
+    this.gpuTier = gpu.tier();
     this.#viewport = viewport;
     this.loadWarnings = player.loadWarnings();
     this.onInvalidate(() => viewport.invalidate());
@@ -136,6 +138,11 @@ export class Player extends Playback {
 
   get closed(): boolean {
     return this.#closed;
+  }
+
+  /** Source node and texture counts, and the total area of the encoded textures in pixels. */
+  modelStats(): { nodes: number; textures: number; texels: number } {
+    return this.#closed ? { nodes: 0, textures: 0, texels: 0 } : JSON.parse(this.player.modelStats());
   }
 
   /** The names [`play`] takes. */

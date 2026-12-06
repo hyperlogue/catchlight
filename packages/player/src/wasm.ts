@@ -29,6 +29,7 @@ export interface WasmGpu extends WasmOwned {
 /** Every handle on one puppet is freed apart from the rest. */
 export interface WasmPlayer extends WasmOwned {
   loadWarnings(): string[];
+  modelStats(): string;
   clips(): string[];
   expressions(): string[];
   visemes(): string[];

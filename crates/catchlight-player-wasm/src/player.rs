@@ -216,6 +216,26 @@ impl Player {
         serde_json::to_string(&params).unwrap_or_else(|_| "[]".to_string())
     }
 
+    /// Counts source textures at their original dimensions, before GPU cropping.
+    #[must_use]
+    #[wasm_bindgen(js_name = modelStats)]
+    pub fn model_stats(&self) -> String {
+        let scene = self.scene.borrow();
+        let model = scene.scene.playback().model();
+        let textures = model.texture_ids();
+        let texels: u64 = textures
+            .iter()
+            .filter_map(|id| model.texture(id))
+            .filter_map(|texture| {
+                catchlight_core::texture::EncodedTexture::from(texture)
+                    .dimensions()
+                    .ok()
+            })
+            .map(|(w, h)| u64::from(w) * u64::from(h))
+            .sum();
+        serde_json::json!({ "nodes": model.node_count(), "textures": textures.len(), "texels": texels }).to_string()
+    }
+
     #[must_use]
     pub fn zones(&self) -> Vec<String> {
         self.scene.borrow().scene.playback().zones()

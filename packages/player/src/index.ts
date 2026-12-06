@@ -16,8 +16,8 @@ export type {
 } from "./playback.js";
 export { startLipSync } from "./lipsync.js";
 export type { LipSync, LipSyncOptions, VoiceSource } from "./lipsync.js";
-export { clampHeight, DEFAULT_CAMERA, fitCamera } from "./camera.js";
-export type { Bounds, Camera, Size } from "./camera.js";
+export { clampHeight, DEFAULT_CAMERA, fitCamera, panTo, screenAt, wheelNotches, worldAt, worldPerPixel, zoomAbout, ZOOM_PER_NOTCH } from "./camera.js";
+export type { Bounds, Camera, Point, Size } from "./camera.js";
 export { READBACK, Viewport, devicePixelSize } from "./viewport.js";
 export type {
   PlayerModule,

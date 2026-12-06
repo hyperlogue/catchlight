@@ -62,3 +62,18 @@ export async function showProcessing(name: string): Promise<void> {
   showLoading("Processing model…", `${name} · Preparing the model and textures`);
   await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
 }
+
+export function report(cause: unknown): void {
+  const pre = document.getElementById("failure");
+  console.error(cause);
+  if (!pre) return;
+  pre.hidden = false;
+  pre.textContent = `${pre.textContent ?? ""}${describe(cause)}\n`;
+}
+
+function describe(cause: unknown): string {
+  if (cause instanceof Error) {
+    return cause.cause === undefined ? cause.message : `${cause.message}: ${describe(cause.cause)}`;
+  }
+  return String(cause);
+}

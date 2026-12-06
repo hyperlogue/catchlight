@@ -1,5 +1,5 @@
 /** `TrackingStats` is mutated in place every frame; the overlay samples it, so it never re-renders the demo. */
-import type { Editor, Session } from "@catchlight/editor-core";
+import type { Player } from "@catchlight/player";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 /** Samples kept for each sparkline. */
@@ -28,7 +28,7 @@ export function TierBadge({ tier }: { tier: string | undefined }) {
   </span>;
 }
 
-/** Adapter details for the tier in use, from a probe separate from the editor's device. */
+/** Adapter details for the tier in use, from a probe separate from the player's device. */
 async function adapterInfo(tier: string | undefined): Promise<string> {
   if (tier === "webgpu") {
     const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<{ info?: Record<string, string> } | null> } }).gpu;
@@ -67,12 +67,11 @@ function Bar({ value, min, max }: { value: number; min: number; max: number }) {
 const clip = (text: string, length: number) => (text.length > length ? `${text.slice(0, length - 1)}…` : text);
 const fixed = (n: number, digits = 1) => (Number.isFinite(n) ? n.toFixed(digits) : "—");
 
-export function StatsForNerds({ editor, session, stats, video, canvasHost, tier, mirrored, active, onClose }: {
-  editor: Editor;
-  session: Session;
+export function StatsForNerds({ player, stats, video, canvas, tier, mirrored, active, onClose }: {
+  player: Player;
   stats: TrackingStats;
   video: HTMLVideoElement | null;
-  canvasHost: HTMLElement | null;
+  canvas: HTMLCanvasElement;
   tier: string | undefined;
   mirrored: boolean;
   active: boolean;
@@ -83,15 +82,9 @@ export function StatsForNerds({ editor, session, stats, video, canvasHost, tier,
   const history = useRef({ fps: [] as number[], tracking: [] as number[], inference: [] as number[] });
   const rates = useRef({ fps: 0, tracking: 0, faces: 0 });
 
-  const model = useMemo(() => {
-    let nodes = 0;
-    const walk = (node: ReturnType<Session["tree"]>) => { nodes++; node.children.forEach(walk); };
-    walk(session.tree());
-    const textures = session.textures();
-    const texels = textures.reduce((sum, t) => sum + t.width * t.height, 0);
-    const bounds = session.bounds();
-    return { nodes, textures: textures.length, texels, params: session.params(), bounds };
-  }, [session]);
+  const model = useMemo(() => ({
+    ...player.modelStats(), params: player.params(), bounds: player.bounds(),
+  }), [player]);
 
   useEffect(() => {
     let live = true;
@@ -121,7 +114,6 @@ export function StatsForNerds({ editor, session, stats, video, canvasHost, tier,
     return () => { cancelAnimationFrame(raf); clearInterval(timer); };
   }, [stats]);
 
-  const canvas = canvasHost?.querySelector("canvas");
   const track = (video?.srcObject as MediaStream | null)?.getVideoTracks()[0];
   const settings = track?.getSettings();
   const heap = (performance as unknown as { memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
@@ -131,9 +123,9 @@ export function StatsForNerds({ editor, session, stats, video, canvasHost, tier,
   return <section className="nerd-stats" aria-label="Stats for nerds">
     <button type="button" className="nerd-close" onClick={onClose} aria-label="Close stats for nerds">×</button>
     <dl>
-      <dt>Graphics</dt><dd>{tier ? TIER_LABEL[tier] ?? tier : "starting…"} / {editor.backendKind()}</dd>
+      <dt>Graphics</dt><dd>{tier ? TIER_LABEL[tier] ?? tier : "starting…"}</dd>
       <dt>Adapter</dt><dd>{adapter}</dd>
-      <dt>Viewport</dt><dd>{canvas ? `${canvas.clientWidth}×${canvas.clientHeight} css · ${canvas.width}×${canvas.height} px · dpr ${fixed(devicePixelRatio, 2)}` : "—"}</dd>
+      <dt>Viewport</dt><dd>{`${canvas.clientWidth}×${canvas.clientHeight} css · ${canvas.width}×${canvas.height} px · dpr ${fixed(devicePixelRatio, 2)}`}</dd>
       <dt>Display</dt><dd className="with-graph"><span>{fixed(fps, 0)} fps</span><Sparkline values={h.fps} max={Math.max(60, ...h.fps)} label="Display frame rate" /></dd>
       <dt>Camera</dt><dd>{track ? `${settings?.width ?? video?.videoWidth}×${settings?.height ?? video?.videoHeight} @ ${fixed(settings?.frameRate ?? NaN, 0)} fps · ${clip(track.label || "camera", 40)}` : "off"}</dd>
       <dt>Tracking</dt><dd className="with-graph"><span>{fixed(tracking, 0)} Hz · face {tracking > 0 ? `${Math.round((faces / tracking) * 100)}%` : "—"}</span><Sparkline values={h.tracking} max={35} label="Tracking rate" /></dd>
@@ -147,7 +139,7 @@ export function StatsForNerds({ editor, session, stats, video, canvasHost, tier,
     {stats.driven.size === 0 && <p>{active ? "Waiting for a face." : "Start the camera to see live values."}</p>}
     <table>
       <tbody>{model.params.filter(p => stats.driven.has(p.name)).map(p => {
-        const value = session.paramValue(p.id) ?? p.default;
+        const value = player.paramValue(p.id) ?? p.default;
         return <tr key={p.id}><th>{p.name}</th><td>{fixed(value, 2)}</td><td><Bar value={value} min={p.min} max={p.max} /></td></tr>;
       })}</tbody>
     </table>

@@ -1,18 +1,19 @@
 import { createRoot } from "react-dom/client";
 import logo from "../../../assets/logo-transparent.svg";
 import "./site.css";
-import { showLoading } from "./loading.js";
+import { report, showLoading } from "./loading.js";
 
 const query = new URLSearchParams(location.search);
 const mode = query.get("demo");
 // Existing connected and probe URLs remain direct editor entry points.
 if (mode === "face" || mode === "lipsync" || mode === "editor" || query.has("server") || query.has("probe")) {
-  void import("./demo.js").then(({ start }) => start(mode === "face" || mode === "lipsync" ? mode : "editor")).catch(cause => {
+  const demo = mode === "face" || mode === "lipsync"
+    ? import("./performance.js").then(({ start }) => start(mode))
+    : import("./demo.js").then(({ start }) => start());
+  void demo.catch(cause => {
     showLoading("Could not open Catchlight", "Reload the page to try again.");
     document.getElementById("loading-progress")?.setAttribute("hidden", "");
-    const failure = document.getElementById("failure")!;
-    failure.hidden = false;
-    failure.textContent = `Could not load the demo. Reload to try again. ${String(cause)}`;
+    report(cause);
   });
 } else {
   createRoot(document.getElementById("editor")!).render(

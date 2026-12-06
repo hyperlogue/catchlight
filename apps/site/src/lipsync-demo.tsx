@@ -1,7 +1,7 @@
-/** Lip sync on the bundled Lan rig through `startLipSync`; drives the replica only. */
-import { startLipSync } from "@catchlight/editor-core";
-import type { Camera, LipSync, Session, ShapeReader } from "@catchlight/editor-core";
-import { useGpuTier, Viewport } from "@catchlight/editor-web";
+/** Lip sync on the bundled Lan rig through `startLipSync`. */
+import { startLipSync } from "@catchlight/player";
+import type { Camera, LipSync, Player, ShapeReader } from "@catchlight/player";
+import { PlayerCanvas } from "./player-canvas.js";
 import { useEffect, useRef, useState } from "react";
 import { TierBadge } from "./face-stats.js";
 import en from "./voices/en.m4a?url";
@@ -31,8 +31,8 @@ const SHAPES = [
 
 type Listening = "audio" | "microphone" | "off";
 
-export function LipSyncDemo({ session }: { session: Session }) {
-  const tier = useGpuTier();
+export function LipSyncDemo({ player, canvas }: { player: Player; canvas: HTMLCanvasElement }) {
+  const tier = player.gpuTier;
   const audio = useRef<HTMLAudioElement>(null);
   const [sample, setSample] = useState<string>("en");
   const [file, setFile] = useState<{ name: string; url: string }>();
@@ -49,7 +49,7 @@ export function LipSyncDemo({ session }: { session: Session }) {
     let cancelled = false;
     let started: LipSync | undefined;
     setError("");
-    startLipSync(session, fromAudio ? audio.current! : undefined, { reader, delaySound: fromAudio && delaySound })
+    startLipSync(player, fromAudio ? audio.current! : undefined, { reader, delaySound: fromAudio && delaySound })
       .then(s => {
         if (cancelled) s.stop();
         else setSync(started = s);
@@ -64,7 +64,7 @@ export function LipSyncDemo({ session }: { session: Session }) {
       started?.stop();
       setSync(undefined);
     };
-  }, [session, listening, fromAudio, reader, delaySound]);
+  }, [player, listening, fromAudio, reader, delaySound]);
 
   useEffect(() => () => { if (file) URL.revokeObjectURL(file.url); }, [file]);
 
@@ -76,7 +76,7 @@ export function LipSyncDemo({ session }: { session: Session }) {
 
   return <main className="face-demo lipsync-demo">
     <div className="face-stage">
-      <Viewport.Root session={session} defaultCamera={MOUTH_CAMERA} aria-label="Lan speaking" onError={cause => setError(String(cause))} />
+      <PlayerCanvas player={player} canvas={canvas} camera={MOUTH_CAMERA} label="Lan speaking" />
       <TierBadge tier={tier} />
       <Meters sync={sync} />
     </div>
@@ -130,9 +130,9 @@ export function LipSyncDemo({ session }: { session: Session }) {
 function snippet(listening: Listening, reader: ShapeReader, delaySound: boolean): string {
   const options = [reader === "fitted" ? "" : `reader: "${reader}"`, delaySound ? "delaySound: true" : ""].filter(Boolean);
   const source = listening === "microphone" ? "undefined /* microphone */" : "audioElement";
-  return `import { startLipSync } from "@catchlight/editor-core";
+  return `import { startLipSync } from "@catchlight/player";
 
-const sync = await startLipSync(session, ${source}${options.length ? `, {\n  ${options.join(",\n  ")},\n}` : ""});
+const sync = await startLipSync(player, ${source}${options.length ? `, {\n  ${options.join(",\n  ")},\n}` : ""});
 sync.voice; // { level, visemes: { ae, iy, uw, ss } }
 sync.stop();`;
 }

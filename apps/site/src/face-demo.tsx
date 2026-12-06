@@ -1,6 +1,6 @@
-/** Face and pose tracking mapped onto the bundled Lan rig; poses the replica only. */
-import type { Camera, Session } from "@catchlight/editor-core";
-import { useEditor, useGpuTier, Viewport } from "@catchlight/editor-web";
+/** Face and pose tracking mapped onto the bundled Lan rig; drives the player. */
+import type { Camera, Player } from "@catchlight/player";
+import { PlayerCanvas } from "./player-canvas.js";
 import type { FaceLandmarker, PoseLandmarker, PoseLandmarkerResult } from "@mediapipe/tasks-vision";
 import { useEffect, useRef, useState } from "react";
 import { StatsForNerds, TierBadge, trackingStats } from "./face-stats.js";
@@ -56,11 +56,9 @@ export function torsoTargets(result: PoseLandmarkerResult): Map<string, number> 
   return targets;
 }
 
-export function FaceDemo({ session }: { session: Session }) {
-  const editor = useEditor();
-  const tier = useGpuTier();
+export function FaceDemo({ player, canvas }: { player: Player; canvas: HTMLCanvasElement }) {
+  const tier = player.gpuTier;
   const video = useRef<HTMLVideoElement>(null);
-  const stage = useRef<HTMLDivElement>(null);
   const [stats] = useState(trackingStats);
   const [mirrored, setMirrored] = useState(true);
   const mirror = useRef(mirrored);
@@ -79,15 +77,15 @@ export function FaceDemo({ session }: { session: Session }) {
     const body = new Map<string, number>();
     const filters = new Map<string, (x: number, ms: number) => number>();
     let frame = 0;
-    const params = session.params();
+    const params = player.params();
     const pose = (name: string, value: number) => {
       const param = params.find(p => p.name === name || p.id === name);
       if (!param) return;
-      session.setParam(param.id, Math.max(param.min, Math.min(param.max, value)));
+      player.setParam(param.id, Math.max(param.min, Math.min(param.max, value)));
       stats.driven.set(param.name, value);
     };
     const reset = () => {
-      for (const p of params) session.setParam(p.id, p.default);
+      for (const p of params) player.setParam(p.id, p.default);
       stats.driven.clear();
       stats.shapes = [];
       body.clear();
@@ -219,13 +217,13 @@ export function FaceDemo({ session }: { session: Session }) {
       document.removeEventListener("visibilitychange", hidden);
       cleanup();
     };
-  }, [active, session, stats]);
+  }, [active, player, stats]);
 
   return <main className="face-demo">
-    <div className="face-stage" ref={stage}>
-      <Viewport.Root session={session} defaultCamera={FACE_CAMERA} aria-label="Lan following your face" onError={cause => setError(String(cause))} />
+    <div className="face-stage">
+      <PlayerCanvas player={player} canvas={canvas} camera={FACE_CAMERA} label="Lan following your face" />
       <TierBadge tier={tier} />
-      {nerdy && <StatsForNerds editor={editor} session={session} stats={stats} video={video.current} canvasHost={stage.current}
+      {nerdy && <StatsForNerds player={player} stats={stats} video={video.current} canvas={canvas}
         tier={tier} mirrored={mirrored} active={active} onClose={() => setNerdy(false)} />}
     </div>
     <aside className="face-controls">

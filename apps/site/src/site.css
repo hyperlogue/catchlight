@@ -85,7 +85,8 @@ body { color: #e8eef2; font: 15px/1.6 system-ui, sans-serif; }
 .demo-nav .repo-link { margin-inline-start: auto; }
 .face-demo { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 340px; }
 .face-stage { position: relative; min-width: 0; min-height: 0; background: #171d22; }
-.face-stage canvas { width: 100%; height: 100%; }
+.player-canvas { position: absolute; inset: 0; }
+.player-canvas canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 .face-controls { padding: 28px; background: #1d242b; overflow: auto; border-left: 1px solid #364550; }
 .face-controls h1 { font-size: 26px; line-height: 1.2; margin: 16px 0; }
 .face-controls p { color: #b9c5ce; }
