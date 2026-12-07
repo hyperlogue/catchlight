@@ -4,201 +4,138 @@ use super::frame::{Anchors, Outline};
 use super::layers::Rect;
 use crate::ops::math::smoothstep;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Tuning {
-    pub turn_degrees: f64,
-    pub nod_degrees: f64,
-    pub nod_down: f64,
-    pub shift_x: f64,
-    pub shift_y: f64,
-    pub turn_lift: f64,
-    pub hair_shift: f64,
-    pub skin_depth: f64,
-    pub feature_depth: f64,
-    pub feature_nod: f64,
-    pub rim_soft: f64,
-    pub nod_radius: f64,
-    pub nod_up: f64,
-    pub nod_side: f64,
-    pub eye_nod_side: f64,
-    pub relief: f64,
-    pub brow_relief: f64,
-    pub mouth_relief: f64,
-    pub nose_relief: f64,
-    pub hair_depth: f64,
-    pub back_depth: f64,
-    pub back_nod: f64,
-    pub back_shell: f64,
-    pub hang_depth: f64,
-    pub hair_blur: f64,
-    pub side_face: f64,
-    pub crown_hold: f64,
-    pub shell_depth: f64,
-    pub crown_depth: f64,
-    pub crown_back: f64,
-    pub lock_side: f64,
-    pub chin_lift: f64,
-    pub jaw_up: f64,
-    pub jaw_down: f64,
-    pub cheek_bulge: f64,
-    pub chin_relief: f64,
-    pub chin_width: f64,
-    pub headback_follow: f64,
-    pub nod_shear: f64,
-    pub head_depth: f64,
-    pub iris_shift: f64,
-    pub iris_far_shift: f64,
-    pub iris_keep_width: f64,
-    pub ear_tuck: f64,
-    pub hair_roll_hold: f64,
-    pub roll_degrees: f64,
-    pub body_roll_degrees: f64,
-    pub body_turn_degrees: f64,
-    pub torso_depth: f64,
-    pub turn_fade: f64,
-    pub turn_camera: f64,
-    pub breath_lift: f64,
-    pub breath_widen: f64,
+macro_rules! tuning {
+    ($($(#[$doc:meta])* $field:ident: $default:expr,)*) => {
+        /// The numbers that shape a rig's motion. Each one can be overridden
+        /// by name, as `--tune <name>=<value>` on the command line.
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct Tuning {
+            $($(#[$doc])* pub $field: f64,)*
+        }
+
+        impl Default for Tuning {
+            fn default() -> Self {
+                Self { $($field: $default,)* }
+            }
+        }
+
+        impl Tuning {
+            pub const KEYS: &[&str] = &[$(stringify!($field)),*];
+
+            fn slot(&mut self, key: &str) -> Option<&mut f64> {
+                match key {
+                    $(stringify!($field) => Some(&mut self.$field),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+tuning! {
+    turn_degrees: 21.6,
+    nod_degrees: 4.5,
+    nod_down: 1.0,
+    shift_x: 17.0,
+    shift_y: 0.0,
+    turn_lift: 0.0,
+    hair_shift: 0.0,
+    skin_depth: 0.3,
+    feature_depth: 0.7,
+    feature_nod: 0.4,
+    rim_soft: 0.12,
+    nod_radius: 1.6,
+    nod_up: 0.5,
+    nod_side: 0.6,
+    eye_nod_side: 0.2,
+    relief: 0.15,
+    brow_relief: 0.05,
+    mouth_relief: -0.2,
+    nose_relief: 0.3,
+    hair_depth: 0.75,
+    back_depth: 0.8,
+    back_nod: 0.3,
+    back_shell: 1.0,
+    hang_depth: 0.2,
+    hair_blur: 0.3,
+    side_face: 1.0,
+    crown_hold: 0.5,
+    shell_depth: 1.1,
+    crown_depth: 1.6,
+    crown_back: 0.3,
+    lock_side: 0.7,
+    chin_lift: 6.0,
+    jaw_up: 0.35,
+    jaw_down: 0.1,
+    cheek_bulge: 0.2,
+    chin_relief: 0.3,
+    chin_width: 0.45,
+    headback_follow: 60.0,
+    nod_shear: 1.0,
+    head_depth: 1.3,
+    iris_shift: 5.5,
+    iris_far_shift: 1.5,
+    iris_keep_width: 5.0,
+    ear_tuck: 2.0,
+    hair_roll_hold: 80.0,
+    roll_degrees: 15.0,
+    body_roll_degrees: 10.0,
+    body_turn_degrees: 30.0,
+    torso_depth: 65.0,
+    turn_fade: 0.5,
+    turn_camera: 2.5,
+    breath_lift: 1.6,
+    breath_widen: 2.0,
     /// Iris travel as a fraction of the eye opening (width, height).
-    pub gaze_x: f64,
-    pub gaze_y: f64,
+    gaze_x: 0.15,
+    gaze_y: 0.1,
     /// Multiplier on both eyebrow travels.
-    pub brow_scale: f64,
-    /// `Some(k)`: headwear blends from the hair field (0) toward the face field (1).
-    /// `None` keeps headwear on the shared hair field (legacy).
-    pub hood_follow: Option<f64>,
-    /// Same blend for `hood back`; falls back to `hood_follow`.
-    pub hood_back_follow: Option<f64>,
+    brow_scale: 1.0,
+    /// How far headwear follows the face rather than the front hair, 0..1.
+    headwear_follow: 0.5,
 }
 
-/// Per-model overrides of the measured tuning. Every field `None` = legacy build.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct ModelTuning {
-    pub gaze_x: Option<f64>,
-    pub gaze_y: Option<f64>,
-    pub brow_scale: Option<f64>,
-    pub hood_follow: Option<f64>,
-    pub hood_back_follow: Option<f64>,
+/// One value that replaces the measured tuning, read from `name=value`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Override {
+    key: &'static str,
+    value: f64,
 }
 
-impl ModelTuning {
-    pub const KEYS: [&'static str; 5] = [
-        "gaze-x",
-        "gaze-y",
-        "brow-scale",
-        "hood-follow",
-        "hood-back-follow",
-    ];
+impl std::str::FromStr for Override {
+    type Err = String;
 
-    /// Reads one `key=value` pair; ranges are bounded so a typo cannot wreck a rig.
-    pub fn set(&mut self, pair: &str) -> Result<(), String> {
+    fn from_str(pair: &str) -> Result<Self, String> {
         let (key, value) = pair
             .split_once('=')
-            .ok_or_else(|| format!("expected key=value, got {pair:?}"))?;
+            .ok_or_else(|| format!("expected name=value, got {pair:?}"))?;
+        let name = key.trim().replace('-', "_");
+        let key = Tuning::KEYS
+            .iter()
+            .find(|k| **k == name)
+            .ok_or_else(|| format!("no tuning {name:?}; one of {}", Tuning::KEYS.join(", ")))?;
         let value: f64 = value
             .trim()
             .parse()
             .map_err(|_| format!("{key}: {value:?} is not a number"))?;
-        let (slot, lo, hi) = match key.trim() {
-            "gaze-x" => (&mut self.gaze_x, 0.0, 0.5),
-            "gaze-y" => (&mut self.gaze_y, 0.0, 0.5),
-            "brow-scale" => (&mut self.brow_scale, 0.0, 4.0),
-            "hood-follow" => (&mut self.hood_follow, 0.0, 1.0),
-            "hood-back-follow" => (&mut self.hood_back_follow, 0.0, 1.0),
-            other => {
-                return Err(format!(
-                    "no tuning {other:?}; known: {}",
-                    Self::KEYS.join(", ")
-                ));
-            }
+        let (lo, hi) = match *key {
+            "gaze_x" | "gaze_y" | "headwear_follow" => (0.0, 1.0),
+            "brow_scale" => (0.0, 4.0),
+            _ => (f64::MIN, f64::MAX),
         };
         if !(lo..=hi).contains(&value) {
             return Err(format!("{key}={value} is outside {lo}..={hi}"));
         }
-        *slot = Some(value);
-        Ok(())
-    }
-
-    pub const fn apply(&self, t: &mut Tuning) {
-        if let Some(v) = self.gaze_x {
-            t.gaze_x = v;
-        }
-        if let Some(v) = self.gaze_y {
-            t.gaze_y = v;
-        }
-        if let Some(v) = self.brow_scale {
-            t.brow_scale = v;
-        }
-        if self.hood_follow.is_some() {
-            t.hood_follow = self.hood_follow;
-        }
-        if self.hood_back_follow.is_some() {
-            t.hood_back_follow = self.hood_back_follow;
-        }
+        Ok(Self { key, value })
     }
 }
 
-impl Default for Tuning {
-    fn default() -> Self {
-        Self {
-            turn_degrees: 21.6,
-            nod_degrees: 4.5,
-            nod_down: 1.0,
-            shift_x: 17.0,
-            shift_y: 0.0,
-            turn_lift: 0.0,
-            hair_shift: 0.0,
-            skin_depth: 0.3,
-            feature_depth: 0.7,
-            feature_nod: 0.4,
-            rim_soft: 0.12,
-            nod_radius: 1.6,
-            nod_up: 0.5,
-            nod_side: 0.6,
-            eye_nod_side: 0.2,
-            relief: 0.15,
-            brow_relief: 0.05,
-            mouth_relief: -0.2,
-            nose_relief: 0.3,
-            hair_depth: 0.75,
-            back_depth: 0.8,
-            back_nod: 0.3,
-            back_shell: 1.0,
-            hang_depth: 0.2,
-            hair_blur: 0.3,
-            side_face: 1.0,
-            crown_hold: 0.5,
-            shell_depth: 1.1,
-            crown_depth: 1.6,
-            crown_back: 0.3,
-            lock_side: 0.7,
-            chin_lift: 6.0,
-            jaw_up: 0.35,
-            jaw_down: 0.1,
-            cheek_bulge: 0.2,
-            chin_relief: 0.3,
-            chin_width: 0.45,
-            headback_follow: 60.0,
-            nod_shear: 1.0,
-            head_depth: 1.3,
-            iris_shift: 5.5,
-            iris_far_shift: 1.5,
-            iris_keep_width: 5.0,
-            ear_tuck: 2.0,
-            hair_roll_hold: 80.0,
-            roll_degrees: 15.0,
-            body_roll_degrees: 10.0,
-            body_turn_degrees: 30.0,
-            torso_depth: 65.0,
-            turn_fade: 0.5,
-            turn_camera: 2.5,
-            breath_lift: 1.6,
-            breath_widen: 2.0,
-            gaze_x: 0.15,
-            gaze_y: 0.1,
-            brow_scale: 1.0,
-            hood_follow: None,
-            hood_back_follow: None,
+impl Tuning {
+    pub fn apply(&mut self, overrides: &[Override]) {
+        for o in overrides {
+            if let Some(slot) = self.slot(o.key) {
+                *slot = o.value;
+            }
         }
     }
 }
@@ -617,6 +554,23 @@ pub fn breath(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overrides_replace_named_values_within_bounds() {
+        let parse = |pair: &str| pair.parse::<Override>();
+        let overrides = [
+            parse("gaze-x=0.25").unwrap(),
+            parse("turn_degrees = 18").unwrap(),
+        ];
+        let mut tuning = Tuning::default();
+        tuning.apply(&overrides);
+        assert_eq!((tuning.gaze_x, tuning.turn_degrees), (0.25, 18.0));
+        assert_eq!(tuning.gaze_y, Tuning::default().gaze_y);
+        assert!(parse("headwear-follow=7").is_err());
+        assert!(parse("nope=1").is_err());
+        assert!(parse("gaze-y").is_err());
+        assert!(parse("turn_degrees=nan").is_err());
+    }
     use crate::rig::frame::{measure, tests::portrait};
 
     fn close(a: DVec2, b: DVec2) {
@@ -702,32 +656,5 @@ mod tests {
         assert_eq!(relief(None), 0.3);
         assert!((relief(Some(0.0)) - 0.2).abs() < 1e-12);
         assert!((relief(Some(1e6)) - 0.4).abs() < 1e-12);
-    }
-}
-
-#[cfg(test)]
-mod model_tuning_tests {
-    use super::*;
-
-    #[test]
-    fn default_overrides_change_nothing() {
-        let mut t = Tuning::default();
-        ModelTuning::default().apply(&mut t);
-        assert_eq!(t, Tuning::default());
-    }
-
-    #[test]
-    fn set_reads_and_bounds_pairs() {
-        let mut m = ModelTuning::default();
-        m.set("hood-follow=0.5").unwrap();
-        m.set("gaze-x=0.25").unwrap();
-        assert_eq!(m.hood_follow, Some(0.5));
-        assert_eq!(m.gaze_x, Some(0.25));
-        assert!(m.set("hood-follow=7").is_err());
-        assert!(m.set("nope=1").is_err());
-        assert!(m.set("gaze-y").is_err());
-        let mut t = Tuning::default();
-        m.apply(&mut t);
-        assert_eq!((t.hood_follow, t.gaze_x, t.gaze_y), (Some(0.5), 0.25, 0.1));
     }
 }

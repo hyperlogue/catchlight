@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use catchlight_auto_rig::{
-    ArtRequest, Character, Drawing, ExpressionArt, ModelTuning, Options, SeeThrough,
+    ArtRequest, Character, Drawing, ExpressionArt, Options, Override, SeeThrough,
 };
 use catchlight_editor_server::{FileStorage, ImageModel, Storage};
 
@@ -20,10 +20,9 @@ To split a drawing, run See-through from its checkout, then rig its output:
   -o, --output <file>          the .clm to write
   --without <step>             skip blush, hair-shadow, clothing-shadows or
                                hair-tuning; repeat it to skip more
-  --tune <key=value>           per-model motion override, repeatable:
-                               gaze-x, gaze-y (0..0.5; default 0.15, 0.10),
-                               brow-scale (0..4; default 1), hood-follow,
-                               hood-back-follow (0..1; default off)
+  --tune <name=value>          replace one value of the rig's tuning, such as
+                               gaze_x=0.3 or headwear_follow=0.8; repeat it
+                               to replace more. An unknown name lists them
   --gpt                        draw the mouth shapes and closed eyes with an
                                OpenAI image model and keep them beside the
                                output: two paid edits, one for each. See
@@ -45,7 +44,7 @@ struct Rig {
     gpt: Option<Gpt>,
     mouth_sheet: Option<PathBuf>,
     closed_eyes: Option<PathBuf>,
-    tuning: ModelTuning,
+    tuning: Vec<Override>,
 }
 
 fn parse(args: &[OsString]) -> Result<Rig> {
@@ -81,7 +80,8 @@ fn parse(args: &[OsString]) -> Result<Rig> {
             }
             "--tune" => {
                 let pair = text(value()?)?;
-                rig.tuning.set(&pair).map_err(|e| anyhow!("--tune: {e}"))?;
+                rig.tuning
+                    .push(pair.parse().map_err(|e| anyhow!("--tune: {e}"))?);
             }
             "--mouth-sheet" => rig.mouth_sheet = Some(value()?.into()),
             "--closed-eyes" => rig.closed_eyes = Some(value()?.into()),
@@ -130,7 +130,7 @@ impl Rig {
         };
         let source =
             SeeThrough::read(&self.source).with_context(|| self.source.display().to_string())?;
-        let character = Character::new(&source, self.options)?.with_tuning(self.tuning);
+        let character = Character::new(&source, self.options)?.with_tuning(self.tuning.clone());
         if let Some(parent) = self.output.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -220,6 +220,8 @@ mod tests {
             "mouths.png",
             "--closed-eyes",
             "eyes.png",
+            "--tune",
+            "gaze-x=0.3",
         ]);
         let wanted = Rig {
             source: "girl.psd".into(),
@@ -235,7 +237,7 @@ mod tests {
             }),
             mouth_sheet: Some("mouths.png".into()),
             closed_eyes: Some("eyes.png".into()),
-            tuning: ModelTuning::default(),
+            tuning: vec!["gaze_x=0.3".parse().unwrap()],
         };
         assert_eq!(rig.unwrap(), wanted);
     }
@@ -250,6 +252,7 @@ mod tests {
             (&["girl.psd", "other.psd"], "unexpected argument"),
             (&["girl.psd", "--fast"], "unknown flag"),
             (&["girl.psd", "--without", "face"], "no step \"face\""),
+            (&["girl.psd", "--tune", "nope=1"], "no tuning \"nope\""),
         ] {
             let message = parsed(list).unwrap_err().to_string();
             assert!(message.contains(wanted), "{message}");

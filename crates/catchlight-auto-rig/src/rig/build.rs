@@ -9,7 +9,7 @@ use glam::{DVec2, dvec2};
 use super::body::{Body, Lean, Role};
 use super::expr::{self, Closure, Profile, mouth_expression_strength};
 use super::expression_guides::{Contour, ExpressionGuides};
-use super::fields::{self, Feature, ModelTuning, Tuning};
+use super::fields::{self, Feature, Override, Tuning};
 use super::frame::{self, Anchors, Roll, SIDES};
 use super::gaze_rotation::{self, Gaze};
 use super::layers::{
@@ -52,7 +52,7 @@ const STRAND_CELLS: f64 = 3.0;
 const FACE_TAGS: [&str; 3] = ["face", "face-shadow", "head"];
 const FRONT_HAIR_TAGS: [&str; 2] = ["front hair", "hair-shadow"];
 const BACK_HAIR_TAGS: [&str; 1] = ["back hair"];
-const HEAD_TAGS: [&str; 3] = ["headwear", "hair", "side hair"];
+const HEAD_TAGS: [&str; 2] = ["hair", "side hair"];
 const FEATURE_TAGS: [&str; 8] = [
     "irides", "eye-", "eyewhite", "eyelash", "eyelid", "eyebrow", "mouth", "nose",
 ];
@@ -108,12 +108,13 @@ pub struct Rig {
 
 impl Rig {
     pub fn new(stack: &Stack, guides: Option<&ExpressionGuides>) -> Result<Self> {
-        Self::tuned(stack, guides, &ModelTuning::default())
+        Self::tuned(stack, guides, &[])
     }
+
     pub fn tuned(
         stack: &Stack,
         guides: Option<&ExpressionGuides>,
-        tune: &ModelTuning,
+        overrides: &[Override],
     ) -> Result<Self> {
         let anchors = frame::measure(stack)?;
         let guide = guides.and_then(|guides| guides.mouth.as_ref());
@@ -131,7 +132,7 @@ impl Rig {
         }
         let stack = with_eye_art(legs::separate(&stack), &anchors, guides)?;
         let mut tuning = fields::single_image_tuning(&anchors);
-        tune.apply(&mut tuning);
+        tuning.apply(overrides);
         let shown = stack.layers.iter().filter(|layer| layer.opacity > 0.0);
         let figure = Rect::union_all(shown.map(|layer| layer.bbox(SOLID)))
             .ok_or_else(|| RigError::Rig("the rig needs a visible layer".to_owned()))?;
@@ -970,25 +971,6 @@ impl<'a> Builder<'a> {
 
     fn head(&mut self) -> Result<Group<'a>> {
         let mut children: Vec<Node<'a>> = Vec::new();
-        // Opt-in: headwear (and `hood back`) may follow the face instead of the
-        // shared hair field. Legacy (None) leaves hood back to the torso as before.
-        let hood_k = self.tuning.hood_follow;
-        let back_k = self.tuning.hood_back_follow.or(hood_k);
-        let hood_follow = hood_k.is_some();
-        let blend = move |k: f64, front: bool| {
-            move |a: &'a Anchors, p: DVec2, yaw: f64, pitch: f64, t: &'a Tuning| {
-                let h = fields::hair(a, p, yaw, pitch, front, t);
-                let f = fields::face(a, p, yaw, pitch, t);
-                h + (f - h) * k
-            }
-        };
-        if hood_follow {
-            let back = nodes(self.take(Detail::Hair, &["hood back"]));
-            if !back.is_empty() {
-                let turned = self.turned(blend(back_k.unwrap_or(1.0), false));
-                children.push(Group::new("Hood Back", [turned], (8, 10), back).into());
-            }
-        }
         children.extend(self.headback().map(Node::from));
         children.extend(self.hair(false).map(Node::from));
         let mut face = self.face();
@@ -997,13 +979,13 @@ impl<'a> Builder<'a> {
         children.extend(self.ears().into_iter().map(Node::from));
         children.extend(features.into_iter().map(Node::from));
         children.extend(self.hair(true).map(Node::from));
-        // must run BEFORE the HEAD_TAGS take, else headwear is already claimed
-        if hood_follow {
-            let hood = nodes(self.take(Detail::Hair, &["headwear"]));
-            if !hood.is_empty() {
-                let turned = self.turned(blend(hood_k.unwrap_or(1.0), true));
-                children.push(Group::new("Hood", [turned], (8, 10), hood).into());
-            }
+        let headwear = nodes(self.take(Detail::Hair, &["headwear"]));
+        if !headwear.is_empty() {
+            let turned = self.turned(|a, p, yaw, pitch, t| {
+                let hair = fields::hair(a, p, yaw, pitch, true, t);
+                hair + (fields::face(a, p, yaw, pitch, t) - hair) * t.headwear_follow
+            });
+            children.push(Group::new("Headwear", [turned], (8, 10), headwear).into());
         }
         let worn = nodes(self.take(Detail::Hair, &HEAD_TAGS));
         if !worn.is_empty() {

@@ -5,7 +5,7 @@ use crate::expressions::{self, ArtRequest, Drawing, enhance, reference};
 use crate::grid::Rgb8;
 use crate::repair::Options;
 use crate::rig::build::{Rig, document};
-use crate::rig::fields::ModelTuning;
+use crate::rig::fields::Override;
 use crate::rig::fits::{fit_hair, fit_mouth};
 use crate::rig::frame::{self, Anchors};
 use crate::rig::layers::{Stack, with_chest_shadow_join, with_neck_under_face, with_side_face};
@@ -23,7 +23,7 @@ pub struct Character {
     stack: Stack,
     anchors: Anchors,
     options: Options,
-    tuning: ModelTuning,
+    tuning: Vec<Override>,
 }
 
 impl Character {
@@ -38,13 +38,13 @@ impl Character {
             stack,
             anchors,
             options,
-            tuning: ModelTuning::default(),
+            tuning: Vec::new(),
         })
     }
 
-    /// Per-model motion overrides; the default keeps the legacy build byte-identical.
+    /// Values that replace the rig's measured tuning.
     #[must_use]
-    pub const fn with_tuning(mut self, tuning: ModelTuning) -> Self {
+    pub fn with_tuning(mut self, tuning: Vec<Override>) -> Self {
         self.tuning = tuning;
         self
     }
