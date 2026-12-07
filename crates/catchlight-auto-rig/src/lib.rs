@@ -29,4 +29,5 @@ pub use error::{Result, RigError};
 pub use expressions::{ArtRequest, Drawing};
 pub use pipeline::{Character, ExpressionArt, build_model};
 pub use repair::{Options, repair};
+pub use rig::fields::ModelTuning;
 pub use see_through::{Export, SeeThrough};

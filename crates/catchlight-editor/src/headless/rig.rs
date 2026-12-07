@@ -2,7 +2,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use catchlight_auto_rig::{ArtRequest, Character, Drawing, ExpressionArt, Options, SeeThrough};
+use catchlight_auto_rig::{
+    ArtRequest, Character, Drawing, ExpressionArt, ModelTuning, Options, SeeThrough,
+};
 use catchlight_editor_server::{FileStorage, ImageModel, Storage};
 
 const USAGE: &str = "\
@@ -18,6 +20,10 @@ To split a drawing, run See-through from its checkout, then rig its output:
   -o, --output <file>          the .clm to write
   --without <step>             skip blush, hair-shadow, clothing-shadows or
                                hair-tuning; repeat it to skip more
+  --tune <key=value>           per-model motion override, repeatable:
+                               gaze-x, gaze-y (0..0.5; default 0.15, 0.10),
+                               brow-scale (0..4; default 1), hood-follow,
+                               hood-back-follow (0..1; default off)
   --gpt                        draw the mouth shapes and closed eyes with an
                                OpenAI image model and keep them beside the
                                output: two paid edits, one for each. See
@@ -39,6 +45,7 @@ struct Rig {
     gpt: Option<Gpt>,
     mouth_sheet: Option<PathBuf>,
     closed_eyes: Option<PathBuf>,
+    tuning: ModelTuning,
 }
 
 fn parse(args: &[OsString]) -> Result<Rig> {
@@ -71,6 +78,10 @@ fn parse(args: &[OsString]) -> Result<Rig> {
             "--gpt" => drop(rig.gpt.get_or_insert_default()),
             "--gpt-model" => {
                 rig.gpt.get_or_insert_default().model = Some(text(value()?)?);
+            }
+            "--tune" => {
+                let pair = text(value()?)?;
+                rig.tuning.set(&pair).map_err(|e| anyhow!("--tune: {e}"))?;
             }
             "--mouth-sheet" => rig.mouth_sheet = Some(value()?.into()),
             "--closed-eyes" => rig.closed_eyes = Some(value()?.into()),
@@ -119,7 +130,7 @@ impl Rig {
         };
         let source =
             SeeThrough::read(&self.source).with_context(|| self.source.display().to_string())?;
-        let character = Character::new(&source, self.options)?;
+        let character = Character::new(&source, self.options)?.with_tuning(self.tuning);
         if let Some(parent) = self.output.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -224,6 +235,7 @@ mod tests {
             }),
             mouth_sheet: Some("mouths.png".into()),
             closed_eyes: Some("eyes.png".into()),
+            tuning: ModelTuning::default(),
         };
         assert_eq!(rig.unwrap(), wanted);
     }
