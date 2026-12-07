@@ -2,7 +2,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use catchlight_auto_rig::{ArtRequest, Character, Drawing, ExpressionArt, Options, SeeThrough};
+use catchlight_auto_rig::{
+    ArtRequest, Character, Drawing, ExpressionArt, ExpressionSet, Options, SeeThrough,
+};
 use catchlight_editor_server::{FileStorage, ImageModel, Storage};
 
 const USAGE: &str = "\
@@ -18,6 +20,10 @@ To split a drawing, run See-through from its checkout, then rig its output:
   -o, --output <file>          the .clm to write
   --without <step>             skip blush, hair-shadow, clothing-shadows or
                                hair-tuning; repeat it to skip more
+  --expressions <set>          author on top of the rig: standard maps the
+                               humanoid controls onto the rig's params and
+                               sets happy, angry, sad, relaxed and surprised;
+                               none (the default) writes the rig alone
   --gpt                        draw the mouth shapes and closed eyes with an
                                OpenAI image model and keep them beside the
                                output: two paid edits, one for each. See
@@ -39,6 +45,7 @@ struct Rig {
     gpt: Option<Gpt>,
     mouth_sheet: Option<PathBuf>,
     closed_eyes: Option<PathBuf>,
+    expressions: ExpressionSet,
 }
 
 fn parse(args: &[OsString]) -> Result<Rig> {
@@ -71,6 +78,13 @@ fn parse(args: &[OsString]) -> Result<Rig> {
             "--gpt" => drop(rig.gpt.get_or_insert_default()),
             "--gpt-model" => {
                 rig.gpt.get_or_insert_default().model = Some(text(value()?)?);
+            }
+            "--expressions" => {
+                let name = text(value()?)?;
+                rig.expressions = ExpressionSet::named(&name).ok_or_else(|| {
+                    let names = ExpressionSet::NAMES.join(", ");
+                    anyhow!("there is no expression set {name:?}; one of {names}\n\n{USAGE}")
+                })?;
             }
             "--mouth-sheet" => rig.mouth_sheet = Some(value()?.into()),
             "--closed-eyes" => rig.closed_eyes = Some(value()?.into()),
@@ -119,7 +133,7 @@ impl Rig {
         };
         let source =
             SeeThrough::read(&self.source).with_context(|| self.source.display().to_string())?;
-        let character = Character::new(&source, self.options)?;
+        let character = Character::new(&source, self.options)?.with_expressions(self.expressions);
         if let Some(parent) = self.output.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -209,6 +223,8 @@ mod tests {
             "mouths.png",
             "--closed-eyes",
             "eyes.png",
+            "--expressions",
+            "standard",
         ]);
         let wanted = Rig {
             source: "girl.psd".into(),
@@ -224,6 +240,7 @@ mod tests {
             }),
             mouth_sheet: Some("mouths.png".into()),
             closed_eyes: Some("eyes.png".into()),
+            expressions: ExpressionSet::Standard,
         };
         assert_eq!(rig.unwrap(), wanted);
     }
@@ -238,6 +255,10 @@ mod tests {
             (&["girl.psd", "other.psd"], "unexpected argument"),
             (&["girl.psd", "--fast"], "unknown flag"),
             (&["girl.psd", "--without", "face"], "no step \"face\""),
+            (
+                &["girl.psd", "--expressions", "fancy"],
+                "no expression set \"fancy\"",
+            ),
         ] {
             let message = parsed(list).unwrap_err().to_string();
             assert!(message.contains(wanted), "{message}");

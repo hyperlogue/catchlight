@@ -9,6 +9,7 @@ use crate::rig::fits::{fit_hair, fit_mouth};
 use crate::rig::frame::{self, Anchors};
 use crate::rig::layers::{Stack, with_chest_shadow_join, with_neck_under_face, with_side_face};
 use crate::see_through::SeeThrough;
+use crate::standard::ExpressionSet;
 
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionArt {
@@ -22,6 +23,7 @@ pub struct Character {
     stack: Stack,
     anchors: Anchors,
     options: Options,
+    expressions: ExpressionSet,
 }
 
 impl Character {
@@ -36,7 +38,16 @@ impl Character {
             stack,
             anchors,
             options,
+            expressions: ExpressionSet::None,
         })
+    }
+
+    /// What to author on top of the rig; [`ExpressionSet::None`] keeps the
+    /// legacy build byte-identical.
+    #[must_use]
+    pub const fn with_expressions(mut self, expressions: ExpressionSet) -> Self {
+        self.expressions = expressions;
+        self
     }
 
     pub fn request(&self, drawing: Drawing) -> Result<Option<ArtRequest>> {
@@ -59,6 +70,7 @@ impl Character {
         if self.options.tune_hair {
             fit_hair(&mut model)?;
         }
+        self.expressions.author(&mut model)?;
         Ok(model)
     }
 }
@@ -127,6 +139,87 @@ mod tests {
 
         let again = build_model(&export(), &art, Options::default()).unwrap();
         assert_eq!(model.to_clm_bytes().unwrap(), again.to_clm_bytes().unwrap());
+    }
+
+    /// What `catchlight-cli expression list` reports as warnings: the core's
+    /// findings about refs the expressions use, then the group's own check.
+    fn expression_warnings(model: &Model) -> Vec<String> {
+        use catchlight_core::extension::Extension;
+        let expressions = model.extension::<Expressions>().unwrap();
+        let own = format!("{}/", Expressions::KEY);
+        let mut out: Vec<String> = model
+            .extension_warnings()
+            .into_iter()
+            .filter(|w| w.key.as_str() == Expressions::KEY)
+            .map(|w| w.warning)
+            .filter(|w| !w.code.starts_with(&own))
+            .filter(|w| {
+                w.subjects.is_empty()
+                    || w.subjects
+                        .iter()
+                        .any(|r| expressions.uses(Group::Expression, r))
+            })
+            .map(|w| w.message)
+            .collect();
+        let own_check = expressions.check_group(Group::Expression, model);
+        out.extend(own_check.into_iter().map(|w| w.message));
+        out
+    }
+
+    #[test]
+    fn the_standard_set_maps_the_controls_and_adds_the_emotions() {
+        use catchlight_extension_humanoid::Humanoid;
+        let art = ExpressionArt {
+            mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
+            ..ExpressionArt::default()
+        };
+        let bare = build_model(&export(), &art, Options::default()).unwrap();
+        let model = Character::new(&export(), Options::default())
+            .unwrap()
+            .with_expressions(ExpressionSet::Standard)
+            .build(&art)
+            .unwrap();
+        let humanoid = model.extension::<Humanoid>().unwrap();
+        for (control, param) in crate::standard::MAPPING {
+            let mapped = humanoid.mapping(control).map(|m| m.param.to_string());
+            let wanted = bare
+                .param(&ParamId::new(param).unwrap())
+                .map(|_| param.to_string());
+            assert_eq!(mapped, wanted, "{control}");
+        }
+        let expressions = model.extension::<Expressions>().unwrap();
+        let names: Vec<String> = expressions.all(Group::Expression).map(|e| e.name).collect();
+        assert_eq!(names, ["happy", "angry", "sad", "relaxed", "surprised"]);
+        for (name, wanted) in crate::standard::EMOTIONS {
+            let got: Vec<(String, f32)> = expressions
+                .get(Group::Expression, name)
+                .unwrap()
+                .settings
+                .into_iter()
+                .map(|s| match s.target {
+                    Target::Control(control) => (control, s.value),
+                    Target::Param(param) => panic!("{name} sets param {param}"),
+                })
+                .collect();
+            let wanted: Vec<(String, f32)> = wanted
+                .iter()
+                .filter(|(control, _)| humanoid.mapping(control).is_some())
+                .map(|&(control, value)| (control.to_string(), value))
+                .collect();
+            assert_eq!(got, wanted, "{name}");
+        }
+        assert_eq!(expression_warnings(&model), Vec::<String>::new());
+        let visemes = bare
+            .extension::<Expressions>()
+            .unwrap()
+            .count(Group::Viseme);
+        assert_eq!(expressions.count(Group::Viseme), visemes);
+        let again = Character::new(&export(), Options::default())
+            .unwrap()
+            .with_expressions(ExpressionSet::None)
+            .build(&art)
+            .unwrap();
+        assert_eq!(bare.to_clm_bytes().unwrap(), again.to_clm_bytes().unwrap());
     }
 
     #[test]
