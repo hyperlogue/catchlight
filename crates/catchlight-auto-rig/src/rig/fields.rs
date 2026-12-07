@@ -59,6 +59,83 @@ pub struct Tuning {
     pub turn_camera: f64,
     pub breath_lift: f64,
     pub breath_widen: f64,
+    /// Iris travel as a fraction of the eye opening (width, height).
+    pub gaze_x: f64,
+    pub gaze_y: f64,
+    /// Multiplier on both eyebrow travels.
+    pub brow_scale: f64,
+    /// `Some(k)`: headwear blends from the hair field (0) toward the face field (1).
+    /// `None` keeps headwear on the shared hair field (legacy).
+    pub hood_follow: Option<f64>,
+    /// Same blend for `hood back`; falls back to `hood_follow`.
+    pub hood_back_follow: Option<f64>,
+}
+
+/// Per-model overrides of the measured tuning. Every field `None` = legacy build.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ModelTuning {
+    pub gaze_x: Option<f64>,
+    pub gaze_y: Option<f64>,
+    pub brow_scale: Option<f64>,
+    pub hood_follow: Option<f64>,
+    pub hood_back_follow: Option<f64>,
+}
+
+impl ModelTuning {
+    pub const KEYS: [&'static str; 5] = [
+        "gaze-x",
+        "gaze-y",
+        "brow-scale",
+        "hood-follow",
+        "hood-back-follow",
+    ];
+
+    /// Reads one `key=value` pair; ranges are bounded so a typo cannot wreck a rig.
+    pub fn set(&mut self, pair: &str) -> Result<(), String> {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| format!("expected key=value, got {pair:?}"))?;
+        let value: f64 = value
+            .trim()
+            .parse()
+            .map_err(|_| format!("{key}: {value:?} is not a number"))?;
+        let (slot, lo, hi) = match key.trim() {
+            "gaze-x" => (&mut self.gaze_x, 0.0, 0.5),
+            "gaze-y" => (&mut self.gaze_y, 0.0, 0.5),
+            "brow-scale" => (&mut self.brow_scale, 0.0, 4.0),
+            "hood-follow" => (&mut self.hood_follow, 0.0, 1.0),
+            "hood-back-follow" => (&mut self.hood_back_follow, 0.0, 1.0),
+            other => {
+                return Err(format!(
+                    "no tuning {other:?}; known: {}",
+                    Self::KEYS.join(", ")
+                ));
+            }
+        };
+        if !(lo..=hi).contains(&value) {
+            return Err(format!("{key}={value} is outside {lo}..={hi}"));
+        }
+        *slot = Some(value);
+        Ok(())
+    }
+
+    pub const fn apply(&self, t: &mut Tuning) {
+        if let Some(v) = self.gaze_x {
+            t.gaze_x = v;
+        }
+        if let Some(v) = self.gaze_y {
+            t.gaze_y = v;
+        }
+        if let Some(v) = self.brow_scale {
+            t.brow_scale = v;
+        }
+        if self.hood_follow.is_some() {
+            t.hood_follow = self.hood_follow;
+        }
+        if self.hood_back_follow.is_some() {
+            t.hood_back_follow = self.hood_back_follow;
+        }
+    }
 }
 
 impl Default for Tuning {
@@ -117,6 +194,11 @@ impl Default for Tuning {
             turn_camera: 2.5,
             breath_lift: 1.6,
             breath_widen: 2.0,
+            gaze_x: 0.15,
+            gaze_y: 0.1,
+            brow_scale: 1.0,
+            hood_follow: None,
+            hood_back_follow: None,
         }
     }
 }
@@ -620,5 +702,32 @@ mod tests {
         assert_eq!(relief(None), 0.3);
         assert!((relief(Some(0.0)) - 0.2).abs() < 1e-12);
         assert!((relief(Some(1e6)) - 0.4).abs() < 1e-12);
+    }
+}
+
+#[cfg(test)]
+mod model_tuning_tests {
+    use super::*;
+
+    #[test]
+    fn default_overrides_change_nothing() {
+        let mut t = Tuning::default();
+        ModelTuning::default().apply(&mut t);
+        assert_eq!(t, Tuning::default());
+    }
+
+    #[test]
+    fn set_reads_and_bounds_pairs() {
+        let mut m = ModelTuning::default();
+        m.set("hood-follow=0.5").unwrap();
+        m.set("gaze-x=0.25").unwrap();
+        assert_eq!(m.hood_follow, Some(0.5));
+        assert_eq!(m.gaze_x, Some(0.25));
+        assert!(m.set("hood-follow=7").is_err());
+        assert!(m.set("nope=1").is_err());
+        assert!(m.set("gaze-y").is_err());
+        let mut t = Tuning::default();
+        m.apply(&mut t);
+        assert_eq!((t.hood_follow, t.gaze_x, t.gaze_y), (Some(0.5), 0.25, 0.1));
     }
 }

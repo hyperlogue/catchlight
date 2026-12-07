@@ -5,6 +5,7 @@ use crate::expressions::{self, ArtRequest, Drawing, enhance, reference};
 use crate::grid::Rgb8;
 use crate::repair::Options;
 use crate::rig::build::{Rig, document};
+use crate::rig::fields::ModelTuning;
 use crate::rig::fits::{fit_hair, fit_mouth};
 use crate::rig::frame::{self, Anchors};
 use crate::rig::layers::{Stack, with_chest_shadow_join, with_neck_under_face, with_side_face};
@@ -22,6 +23,7 @@ pub struct Character {
     stack: Stack,
     anchors: Anchors,
     options: Options,
+    tuning: ModelTuning,
 }
 
 impl Character {
@@ -36,7 +38,15 @@ impl Character {
             stack,
             anchors,
             options,
+            tuning: ModelTuning::default(),
         })
+    }
+
+    /// Per-model motion overrides; the default keeps the legacy build byte-identical.
+    #[must_use]
+    pub const fn with_tuning(mut self, tuning: ModelTuning) -> Self {
+        self.tuning = tuning;
+        self
     }
 
     pub fn request(&self, drawing: Drawing) -> Result<Option<ArtRequest>> {
@@ -53,7 +63,7 @@ impl Character {
         )?;
         let stack = with_side_face(self.stack);
         let stack = with_neck_under_face(with_chest_shadow_join(stack));
-        let rig = Rig::new(&stack, Some(&guides))?;
+        let rig = Rig::tuned(&stack, Some(&guides), &self.tuning)?;
         let mut model = Model::from_clm_file(&document(&rig)?)?;
         fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
         if self.options.tune_hair {
