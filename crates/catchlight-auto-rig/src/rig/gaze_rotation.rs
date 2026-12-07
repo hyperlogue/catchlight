@@ -110,12 +110,40 @@ fn areas<'a>(points: &'a [DVec2], tris: &'a [Triangle]) -> impl Iterator<Item = 
     })
 }
 
+/// How far the iris travels at full gaze toward -x/-y (`low`) and +x/+y
+/// (`high`), in rig units along the eye's rolled axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Travel {
+    pub low: DVec2,
+    pub high: DVec2,
+}
+
+impl Travel {
+    #[must_use]
+    pub const fn even(travel: DVec2) -> Self {
+        Self {
+            low: travel,
+            high: travel,
+        }
+    }
+
+    /// The offset at `pose`, each axis scaled by the travel on its side.
+    #[must_use]
+    pub fn at(&self, pose: DVec2) -> DVec2 {
+        let pick = |v: f64, low: f64, high: f64| v * if v < 0.0 { low } else { high };
+        dvec2(
+            pick(pose.x, self.low.x, self.high.x),
+            pick(pose.y, self.low.y, self.high.y),
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gaze {
     basis: DMat2,
     centre: DVec2,
     distance: f64,
-    travel: DVec2,
+    travel: Travel,
     gains: [f64; 4],
     aperture: Aperture,
 }
@@ -126,10 +154,13 @@ impl Gaze {
         aperture: &Layer,
         irises: &[Part<'_>],
         roll: &Roll,
-        travel: DVec2,
+        travel: Travel,
     ) -> Option<Rc<Self>> {
         let iris = irises.iter().find(|p| p.layer.tag.starts_with("irides-"))?;
-        if travel.min_element() <= 0.0 {
+        if travel.low.min(travel.high).min_element() < 0.0
+            || travel.low.y.min(travel.high.y) == 0.0
+            || travel.low.x.max(travel.high.x) == 0.0
+        {
             return None;
         }
         let (s, c) = roll.angle.sin_cos();
@@ -150,7 +181,7 @@ impl Gaze {
             let direction = angles.normalize();
             let width = |gain: f64| {
                 let shown = plane.iter().map(|&p| {
-                    (p + project(p, gain * angles, distance, travel * sign)).dot(direction)
+                    (p + project(p, gain * angles, distance, travel.at(sign))).dot(direction)
                 });
                 spread(shown)
             };
@@ -205,7 +236,7 @@ impl Gaze {
             self.basis * (p - self.centre),
             ANGLES.map(f64::to_radians) * pose * gain,
             self.distance,
-            self.travel * pose * share,
+            self.travel.at(pose) * share,
         );
         p + self.basis * offset
     }
@@ -230,7 +261,8 @@ impl Gaze {
         }
         for (axis, driver) in drivers.iter().enumerate() {
             let gaze = Rc::clone(self);
-            let direction = self.basis.col(axis) * self.travel[axis];
+            let (low, high) = (self.travel.low[axis], self.travel.high[axis]);
+            let along = self.basis.col(axis);
             let axes = [
                 Axis::new(driver, [-1.0, 0.0, 1.0]),
                 Axis::new(opening, [0.0, 0.3, 1.0]),
@@ -238,7 +270,8 @@ impl Gaze {
             part.deforms.push(Deform::each(axes, move |p, v| {
                 let weight = gaze.aperture.lid_weights(gaze.basis * p)[axis];
                 let follow = interp(v[1], &[0.0, 0.3, 1.0], &[0.0, 0.18, 1.0]);
-                p + weight * v[0] * follow * direction
+                let reach = if v[0] < 0.0 { low } else { high };
+                p + weight * v[0] * follow * reach * along
             }));
         }
     }
@@ -273,7 +306,7 @@ mod tests {
         let aperture = stack.get("eyewhite-r").unwrap();
         let iris = stack.get("irides-r").unwrap();
         let mut part = Part::new(iris, mesh(iris, Detail::Feature, None));
-        let travel = dvec2(3.6, 1.2);
+        let travel = Travel::even(dvec2(3.6, 1.2));
         let parts = std::slice::from_ref(&part);
         let gaze = Gaze::fit(aperture, parts, &anchors.roll, travel).unwrap();
         let drivers = ["x", "y"].map(|id| Param::new(id, -1.0, 1.0, 0.0));
@@ -295,6 +328,17 @@ mod tests {
     }
 
     #[test]
+    fn each_side_of_a_gaze_travels_its_own_distance() {
+        let travel = Travel {
+            low: dvec2(2.0, 1.0),
+            high: dvec2(6.0, 3.0),
+        };
+        assert_eq!(travel.at(dvec2(-1.0, 0.5)), dvec2(-2.0, 1.5));
+        assert_eq!(travel.at(dvec2(0.5, -1.0)), dvec2(3.0, -1.0));
+        assert_eq!(travel.at(DVec2::ZERO), DVec2::ZERO);
+    }
+
+    #[test]
     fn a_blank_opening_has_no_gaze() {
         let anchors = measure(&portrait()).unwrap();
         let blank = Layer::new(
@@ -302,6 +346,6 @@ mod tests {
             [0.0, 0.0, 4.0, 4.0],
             Rgba8::new(4, 4, [0; 4]),
         );
-        assert!(Gaze::fit(&blank, &[], &anchors.roll, DVec2::ONE).is_none());
+        assert!(Gaze::fit(&blank, &[], &anchors.roll, Travel::even(DVec2::ONE)).is_none());
     }
 }

@@ -86,8 +86,10 @@ tuning! {
     turn_camera: 2.5,
     breath_lift: 1.6,
     breath_widen: 2.0,
-    /// Iris travel as a fraction of the eye opening (width, height).
-    gaze_x: 0.15,
+    /// Iris travel sideways, as a share of the room between the iris and
+    /// the eye corner it moves toward.
+    gaze_x: 0.4,
+    /// Iris travel up and down, as a share of the eye opening's height.
     gaze_y: 0.1,
     /// Multiplier on both eyebrow travels.
     brow_scale: 1.0,

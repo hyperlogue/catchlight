@@ -11,7 +11,7 @@ use super::expr::{self, Closure, Profile, mouth_expression_strength};
 use super::expression_guides::{Contour, ExpressionGuides};
 use super::fields::{self, Feature, Override, Tuning};
 use super::frame::{self, Anchors, Roll, SIDES};
-use super::gaze_rotation::{self, Gaze};
+use super::gaze_rotation::{self, Gaze, Travel};
 use super::layers::{
     FACE_LINE, FACE_OUT, FEATURES, HEADBACK, Layer, REST_BLUSH, Rect, SOLID, Stack, rest_blush,
 };
@@ -612,10 +612,7 @@ impl<'a> Builder<'a> {
         skin: &mut [Node<'a>],
     ) -> Vec<Part<'a>> {
         let side = lids.side;
-        let travel = dvec2(
-            lids.opening.w() * self.tuning.gaze_x,
-            lids.opening.h() * self.tuning.gaze_y,
-        );
+        let travel = self.gaze_travel(lids);
         let drivers =
             ["x", "y"].map(|axis| param(format!("eye_{}_gaze_{axis}", long(side)), -1.0, 1.0, 0.0));
         let mut irises = self.take_side(Detail::Feature, &["irides", "eye-gloss"], side);
@@ -624,9 +621,10 @@ impl<'a> Builder<'a> {
         let Some(gaze) = gaze else {
             let axes = drivers.each_ref().map(|driver| Axis::new(driver, ENDS));
             for part in &mut irises {
-                let travel = travel * gaze_rotation::share(part);
+                let share = gaze_rotation::share(part);
                 part.deforms.push(self.aligned(axes.clone(), move |p, v| {
-                    p + dvec2(v[0] * travel.x, -v[1] * travel.y)
+                    let shift = travel.at(dvec2(v[0], -v[1])) * share;
+                    p + shift
                 }));
             }
             return irises;
@@ -647,6 +645,23 @@ impl<'a> Builder<'a> {
             gaze.bind_iris(part, &drivers);
         }
         irises
+    }
+
+    /// A share of the room between the iris and each eye corner, so an iris
+    /// near one corner travels less toward it. Up and down are a share of
+    /// the opening's height, since the lids cover the iris there.
+    fn gaze_travel(&self, lids: &Lids<'_>) -> Travel {
+        let height = lids.opening.h() * self.tuning.gaze_y;
+        let room = self.a.eyes.get(lids.side).and_then(|eye| {
+            let iris = eye.iris?;
+            let [a, b] = eye.corners;
+            Some(dvec2(iris.x0 - a.x.min(b.x), a.x.max(b.x) - iris.x1).max(DVec2::ZERO))
+        });
+        let room = room.unwrap_or(DVec2::ZERO) * self.tuning.gaze_x;
+        Travel {
+            low: dvec2(room.x, height),
+            high: dvec2(room.y, height),
+        }
     }
 
     fn eye_without_opening(&mut self, side: &str) -> Option<Group<'a>> {
