@@ -23,6 +23,7 @@ pub mod restholes;
 pub mod rig;
 pub mod rigmeasure;
 pub mod see_through;
+mod standard;
 pub mod tags;
 
 pub use error::{Result, RigError};
@@ -31,3 +32,4 @@ pub use pipeline::{Character, ExpressionArt, build_model};
 pub use repair::{Options, repair};
 pub use rig::fields::ModelTuning;
 pub use see_through::{Export, SeeThrough};
+pub use standard::ExpressionSet;
