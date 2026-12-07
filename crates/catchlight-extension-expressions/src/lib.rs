@@ -38,7 +38,7 @@ mod standard;
 
 pub use fade::Fades;
 pub use lipsync::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
-pub use standard::{EMOTIONS, VISEME_CONTROLS, VISEMES, standard_visemes};
+pub use standard::{EMOTIONS, VISEME_CONTROLS, VISEMES, standard_emotions, standard_visemes};
 
 use std::collections::BTreeMap;
 

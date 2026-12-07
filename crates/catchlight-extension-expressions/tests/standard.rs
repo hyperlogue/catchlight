@@ -1,5 +1,5 @@
 use catchlight_extension_expressions::{
-    EMOTIONS, Target, VISEME_CONTROLS, VISEMES, standard_visemes,
+    EMOTIONS, Target, VISEME_CONTROLS, VISEMES, standard_emotions, standard_visemes,
 };
 use catchlight_extension_humanoid::control;
 
@@ -30,6 +30,30 @@ fn the_standard_visemes_set_all_seven_controls_within_their_ranges() {
                 (c.min()..=c.max()).contains(&setting.value),
                 "{} sets {name} to {}",
                 viseme.name,
+                setting.value
+            );
+        }
+    }
+}
+
+#[test]
+fn the_standard_emotions_set_standard_controls_within_their_ranges() {
+    let emotions = standard_emotions();
+    assert_eq!(
+        emotions.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        EMOTIONS
+    );
+    for emotion in &emotions {
+        assert!(!emotion.settings.is_empty(), "{}", emotion.name);
+        for setting in &emotion.settings {
+            let Target::Control(name) = &setting.target else {
+                panic!("{} sets a param", emotion.name);
+            };
+            let c = control(name).unwrap_or_else(|| panic!("{name} is not standard"));
+            assert!(
+                (c.min()..=c.max()).contains(&setting.value),
+                "{} sets {name} to {}",
+                emotion.name,
                 setting.value
             );
         }

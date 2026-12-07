@@ -4,6 +4,47 @@ use crate::{Expression, Setting};
 /// name.
 pub const EMOTIONS: [&str; 5] = ["happy", "angry", "sad", "relaxed", "surprised"];
 
+/// One row per name in [`EMOTIONS`]: the controls it sets. Left and right
+/// differ slightly so a face does not look mirrored.
+const EMOTION_SETTINGS: [&[(&str, f32)]; 5] = [
+    &[
+        ("mouth_smile", 0.84),
+        ("cheek_left_raise", 0.49),
+        ("cheek_right_raise", 0.59),
+        ("eye_left_squint", 0.21),
+        ("eye_right_squint", 0.23),
+        ("blush", 0.42),
+    ],
+    &[
+        ("mouth_smile", -0.35),
+        ("brow_left_inner_height", -0.9),
+        ("brow_right_inner_height", -0.82),
+        ("eye_left_squint", 0.55),
+        ("eye_right_squint", 0.5),
+        ("mouth_press", 0.28),
+    ],
+    &[
+        ("mouth_smile", -0.57),
+        ("brow_left_inner_height", 0.78),
+        ("brow_right_inner_height", 0.73),
+        ("eye_left_open", -0.2),
+        ("eye_right_open", -0.23),
+    ],
+    &[
+        ("eye_left_open", -0.26),
+        ("eye_right_open", -0.23),
+        ("mouth_smile", 0.3),
+        ("brow_left_height", -0.14),
+        ("brow_right_height", -0.19),
+    ],
+    &[
+        ("brow_left_height", 0.91),
+        ("brow_right_height", 0.96),
+        ("mouth_open", 0.58),
+        ("mouth_funnel", 0.58),
+    ],
+];
+
 /// The standard viseme names, each for the group of sounds it shows. A model
 /// may add any other name.
 pub const VISEMES: [&str; 21] = [
@@ -82,6 +123,25 @@ pub fn standard_visemes() -> Vec<Expression> {
                     .iter()
                     .zip(values)
                     .map(|(control, value)| Setting::control(*control, value))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// The standard emotions as control settings, for a tool to offer as the
+/// expression group's defaults.
+#[must_use]
+pub fn standard_emotions() -> Vec<Expression> {
+    EMOTIONS
+        .iter()
+        .zip(EMOTION_SETTINGS)
+        .map(|(name, settings)| {
+            let settings = settings.iter();
+            Expression::new(
+                *name,
+                settings
+                    .map(|&(control, value)| Setting::control(control, value))
                     .collect(),
             )
         })

@@ -10,7 +10,6 @@ use crate::rig::fits::{fit_hair, fit_mouth};
 use crate::rig::frame::{self, Anchors};
 use crate::rig::layers::{Stack, with_chest_shadow_join, with_neck_under_face, with_side_face};
 use crate::see_through::SeeThrough;
-use crate::standard::ExpressionSet;
 
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionArt {
@@ -25,7 +24,6 @@ pub struct Character {
     anchors: Anchors,
     options: Options,
     tuning: ModelTuning,
-    expressions: ExpressionSet,
 }
 
 impl Character {
@@ -41,7 +39,6 @@ impl Character {
             anchors,
             options,
             tuning: ModelTuning::default(),
-            expressions: ExpressionSet::None,
         })
     }
 
@@ -49,14 +46,6 @@ impl Character {
     #[must_use]
     pub const fn with_tuning(mut self, tuning: ModelTuning) -> Self {
         self.tuning = tuning;
-        self
-    }
-
-    /// What to author on top of the rig; [`ExpressionSet::None`] keeps the
-    /// legacy build byte-identical.
-    #[must_use]
-    pub const fn with_expressions(mut self, expressions: ExpressionSet) -> Self {
-        self.expressions = expressions;
         self
     }
 
@@ -80,7 +69,7 @@ impl Character {
         if self.options.tune_hair {
             fit_hair(&mut model)?;
         }
-        self.expressions.author(&mut model)?;
+        crate::standard::author(&mut model)?;
         Ok(model)
     }
 }
@@ -177,64 +166,74 @@ mod tests {
     }
 
     #[test]
-    fn the_standard_set_maps_the_controls_and_adds_the_emotions() {
+    fn a_build_maps_the_controls_and_sets_the_emotions() {
+        use catchlight_extension_expressions::standard_emotions;
         use catchlight_extension_humanoid::Humanoid;
         let art = ExpressionArt {
             mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
             ..ExpressionArt::default()
         };
-        let bare = build_model(&export(), &art, Options::default()).unwrap();
-        let model = Character::new(&export(), Options::default())
-            .unwrap()
-            .with_expressions(ExpressionSet::Standard)
-            .build(&art)
-            .unwrap();
+        let model = build_model(&export(), &art, Options::default()).unwrap();
         let humanoid = model.extension::<Humanoid>().unwrap();
-        for (control, param) in crate::standard::MAPPING {
-            let mapped = humanoid.mapping(control).map(|m| m.param.to_string());
-            let wanted = bare
-                .param(&ParamId::new(param).unwrap())
-                .map(|_| param.to_string());
-            assert_eq!(mapped, wanted, "{control}");
+        let mut mapped: Vec<&str> = Vec::new();
+        for (control, mapping) in humanoid.mappings() {
+            assert_eq!(mapping.param.as_str(), control, "{control}");
+            mapped.push(control);
         }
+        mapped.sort_unstable();
+        // The fixture has no brows, legs or closed-eye art, so their controls
+        // stay unmapped.
+        let wanted = [
+            "blush",
+            "body_move_x",
+            "body_move_y",
+            "body_pitch",
+            "body_roll",
+            "body_yaw",
+            "cheek_left_raise",
+            "cheek_right_raise",
+            "eye_left_gaze_x",
+            "eye_left_gaze_y",
+            "eye_left_open",
+            "eye_right_gaze_x",
+            "eye_right_gaze_y",
+            "eye_right_open",
+            "head_pitch",
+            "head_roll",
+            "head_yaw",
+            "lip_lower_drop",
+            "mouth_funnel",
+            "mouth_open",
+            "mouth_press",
+            "mouth_smile",
+            "mouth_width",
+            "teeth_upper_raise",
+            "tongue_out",
+        ];
+        assert_eq!(mapped, wanted);
         let expressions = model.extension::<Expressions>().unwrap();
         let names: Vec<String> = expressions.all(Group::Expression).map(|e| e.name).collect();
         assert_eq!(names, ["happy", "angry", "sad", "relaxed", "surprised"]);
-        for (name, wanted) in crate::standard::EMOTIONS {
-            let got: Vec<(String, f32)> = expressions
-                .get(Group::Expression, name)
-                .unwrap()
+        for emotion in standard_emotions() {
+            let got = expressions.get(Group::Expression, &emotion.name).unwrap();
+            let wanted: Vec<_> = emotion
                 .settings
                 .into_iter()
-                .map(|s| match s.target {
-                    Target::Control(control) => (control, s.value),
-                    Target::Param(param) => panic!("{name} sets param {param}"),
-                })
+                .filter(|s| matches!(&s.target, Target::Control(c) if mapped.contains(&c.as_str())))
                 .collect();
-            let wanted: Vec<(String, f32)> = wanted
-                .iter()
-                .filter(|(control, _)| humanoid.mapping(control).is_some())
-                .map(|&(control, value)| (control.to_string(), value))
-                .collect();
-            assert_eq!(got, wanted, "{name}");
+            assert_eq!(got.settings, wanted, "{}", emotion.name);
         }
         assert_eq!(expression_warnings(&model), Vec::<String>::new());
-        let visemes = bare
-            .extension::<Expressions>()
-            .unwrap()
-            .count(Group::Viseme);
-        assert_eq!(expressions.count(Group::Viseme), visemes);
-        let again = Character::new(&export(), Options::default())
-            .unwrap()
-            .with_expressions(ExpressionSet::None)
-            .build(&art)
-            .unwrap();
-        assert_eq!(bare.to_clm_bytes().unwrap(), again.to_clm_bytes().unwrap());
+        assert_eq!(expressions.count(Group::Viseme), 21);
     }
 
     #[test]
     fn a_model_without_art_has_no_visemes() {
         let model = build_model(&export(), &ExpressionArt::default(), Options::default()).unwrap();
-        assert!(model.extension::<Expressions>().is_err());
+        let expressions = model.extension::<Expressions>().unwrap();
+        assert_eq!(expressions.count(Group::Viseme), 0);
+        let names: Vec<String> = expressions.all(Group::Expression).map(|e| e.name).collect();
+        // Without a mouth rig or brows, angry and surprised set nothing.
+        assert_eq!(names, ["happy", "sad", "relaxed"]);
     }
 }

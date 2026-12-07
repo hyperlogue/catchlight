@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use catchlight_auto_rig::{
-    ArtRequest, Character, Drawing, ExpressionArt, ExpressionSet, ModelTuning, Options, SeeThrough,
+    ArtRequest, Character, Drawing, ExpressionArt, ModelTuning, Options, SeeThrough,
 };
 use catchlight_editor_server::{FileStorage, ImageModel, Storage};
 
@@ -24,10 +24,6 @@ To split a drawing, run See-through from its checkout, then rig its output:
                                gaze-x, gaze-y (0..0.5; default 0.15, 0.10),
                                brow-scale (0..4; default 1), hood-follow,
                                hood-back-follow (0..1; default off)
-  --expressions <set>          author on top of the rig: standard maps the
-                               humanoid controls onto the rig's params and
-                               sets happy, angry, sad, relaxed and surprised;
-                               none (the default) writes the rig alone
   --gpt                        draw the mouth shapes and closed eyes with an
                                OpenAI image model and keep them beside the
                                output: two paid edits, one for each. See
@@ -50,7 +46,6 @@ struct Rig {
     mouth_sheet: Option<PathBuf>,
     closed_eyes: Option<PathBuf>,
     tuning: ModelTuning,
-    expressions: ExpressionSet,
 }
 
 fn parse(args: &[OsString]) -> Result<Rig> {
@@ -87,13 +82,6 @@ fn parse(args: &[OsString]) -> Result<Rig> {
             "--tune" => {
                 let pair = text(value()?)?;
                 rig.tuning.set(&pair).map_err(|e| anyhow!("--tune: {e}"))?;
-            }
-            "--expressions" => {
-                let name = text(value()?)?;
-                rig.expressions = ExpressionSet::named(&name).ok_or_else(|| {
-                    let names = ExpressionSet::NAMES.join(", ");
-                    anyhow!("there is no expression set {name:?}; one of {names}\n\n{USAGE}")
-                })?;
             }
             "--mouth-sheet" => rig.mouth_sheet = Some(value()?.into()),
             "--closed-eyes" => rig.closed_eyes = Some(value()?.into()),
@@ -142,9 +130,7 @@ impl Rig {
         };
         let source =
             SeeThrough::read(&self.source).with_context(|| self.source.display().to_string())?;
-        let character = Character::new(&source, self.options)?
-            .with_tuning(self.tuning)
-            .with_expressions(self.expressions);
+        let character = Character::new(&source, self.options)?.with_tuning(self.tuning);
         if let Some(parent) = self.output.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -234,8 +220,6 @@ mod tests {
             "mouths.png",
             "--closed-eyes",
             "eyes.png",
-            "--expressions",
-            "standard",
         ]);
         let wanted = Rig {
             source: "girl.psd".into(),
@@ -252,7 +236,6 @@ mod tests {
             mouth_sheet: Some("mouths.png".into()),
             closed_eyes: Some("eyes.png".into()),
             tuning: ModelTuning::default(),
-            expressions: ExpressionSet::Standard,
         };
         assert_eq!(rig.unwrap(), wanted);
     }
@@ -267,10 +250,6 @@ mod tests {
             (&["girl.psd", "other.psd"], "unexpected argument"),
             (&["girl.psd", "--fast"], "unknown flag"),
             (&["girl.psd", "--without", "face"], "no step \"face\""),
-            (
-                &["girl.psd", "--expressions", "fancy"],
-                "no expression set \"fancy\"",
-            ),
         ] {
             let message = parsed(list).unwrap_err().to_string();
             assert!(message.contains(wanted), "{message}");
