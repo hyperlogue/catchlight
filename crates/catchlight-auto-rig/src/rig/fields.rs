@@ -91,8 +91,16 @@ tuning! {
     gaze_x: 0.4,
     /// Iris travel up and down, as a share of the eye opening's height.
     gaze_y: 0.1,
-    /// Multiplier on both eyebrow travels.
+    /// Brow travel up and down, as a share of the face's half height.
+    brow_lift: 0.035,
+    /// Extra travel at the brow's inner end, as a share of the face's half
+    /// height.
+    brow_inner: 0.07,
+    /// Multiplier on both brow travels.
     brow_scale: 1.0,
+    /// The share of the gap between a brow and the eye that a lowered brow
+    /// always keeps.
+    brow_keep: 0.5,
     /// How far headwear follows the face rather than the front hair, 0..1.
     headwear_follow: 0.5,
 }
@@ -121,7 +129,7 @@ impl std::str::FromStr for Override {
             .parse()
             .map_err(|_| format!("{key}: {value:?} is not a number"))?;
         let (lo, hi) = match *key {
-            "gaze_x" | "gaze_y" | "headwear_follow" => (0.0, 1.0),
+            "gaze_x" | "gaze_y" | "headwear_follow" | "brow_keep" => (0.0, 1.0),
             "brow_scale" => (0.0, 4.0),
             _ => (f64::MIN, f64::MAX),
         };

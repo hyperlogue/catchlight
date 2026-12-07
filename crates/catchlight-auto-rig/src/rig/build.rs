@@ -647,6 +647,39 @@ impl<'a> Builder<'a> {
         irises
     }
 
+    /// The vertical gap between the brow and the eye opening below it, per
+    /// column both cover, in the roll-aligned frame: column centres and gaps.
+    fn brow_room(&self, side: &str) -> Option<(Vec<f64>, Vec<f64>)> {
+        let points = |tag: String| {
+            let layer = self.stack.get(&tag)?;
+            let points = layer.solid_points(SOLID).into_iter();
+            Some(
+                points
+                    .map(|p| self.a.roll.to_aligned(p))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let brow = points(format!("eyebrow-{side}"))?;
+        let eye = ["eye-aperture", "eyewhite"]
+            .into_iter()
+            .find_map(|tag| points(format!("{tag}-{side}")))?;
+        let mut bottom: BTreeMap<i64, f64> = BTreeMap::new();
+        for p in brow {
+            let y = bottom.entry(p.x.floor() as i64).or_insert(p.y);
+            *y = y.max(p.y);
+        }
+        let mut top: BTreeMap<i64, f64> = BTreeMap::new();
+        for p in eye {
+            let y = top.entry(p.x.floor() as i64).or_insert(p.y);
+            *y = y.min(p.y);
+        }
+        let room: (Vec<f64>, Vec<f64>) = bottom
+            .iter()
+            .filter_map(|(&x, low)| Some((x as f64 + 0.5, (top.get(&x)? - low).max(0.0))))
+            .unzip();
+        (!room.0.is_empty()).then_some(room)
+    }
+
     /// A share of the room between the iris and each eye corner, so an iris
     /// near one corner travels less toward it. Up and down are a share of
     /// the opening's height, since the lids cover the iris there.
@@ -680,26 +713,34 @@ impl<'a> Builder<'a> {
 
     fn brow(&mut self, side: &str) -> Option<Group<'a>> {
         let bounds = *self.a.brows.get(side)?;
-        let height = |name: &str| {
+        let axes = ["height", "inner_height"].map(|name| {
             let id = format!("brow_{}_{name}", long(side));
-            [Axis::new(&param(id, -1.0, 1.0, 0.0), ENDS)]
-        };
-        let scale = self.tuning.brow_scale;
-        let lift = bounds.h() * 0.3 * scale;
-        let eye = self.a.eyes.get(side);
-        let eye = eye.map_or(0.0, |eye| eye.opening.h() * 0.18);
-        let inner = (bounds.h() * 0.65).max(eye) * scale;
+            Axis::new(&param(id, -1.0, 1.0, 0.0), ENDS)
+        });
+        let (t, ry) = (self.tuning, self.a.ry);
+        let lift = ry * t.brow_lift * t.brow_scale;
+        let inner = ry * t.brow_inner * t.brow_scale;
+        let room = self.brow_room(side);
+        let keep = t.brow_keep;
         let right = bounds.cx() > self.a.cx;
         let mut members = self.take_side(Detail::Feature, &["eyebrow"], side);
         for part in &mut members {
-            part.deforms.extend([
-                self.aligned(height("height"), move |p, v| dvec2(p.x, p.y - v[0] * lift)),
-                self.aligned(height("inner_height"), move |p, v| {
-                    let along = (p.x - bounds.x0) / bounds.w().max(1e-6);
-                    let weight = smoothstep(if right { 1.0 - along } else { along });
-                    dvec2(p.x, p.y - v[0] * inner * weight)
-                }),
-            ]);
+            let room = room.clone();
+            part.deforms.push(self.aligned(axes.clone(), move |p, v| {
+                let along = (p.x - bounds.x0) / bounds.w().max(1e-6);
+                let weight = smoothstep(if right { 1.0 - along } else { along });
+                let rise = v[0] * lift + v[1] * inner * weight;
+                // A lowered brow eases toward, and never reaches, a floor that
+                // keeps a share of its gap to the eye below.
+                let rise = match &room {
+                    Some((xs, gaps)) if rise < 0.0 => {
+                        let drop = interp(p.x, xs, gaps) * (1.0 - keep);
+                        -drop * (-rise / drop.max(1e-6)).tanh()
+                    }
+                    _ => rise,
+                };
+                dvec2(p.x, p.y - rise)
+            }));
         }
         let name = format!("Brow {}", side.to_uppercase());
         Some(self.feature_group(Feature::Brow, name, (3, 3), nodes(members)))
