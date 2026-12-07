@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use catchlight_auto_rig::{
-    ArtRequest, Character, Drawing, ExpressionArt, ExpressionSet, Options, SeeThrough,
+    ArtRequest, Character, Drawing, ExpressionArt, ExpressionSet, ModelTuning, Options, SeeThrough,
 };
 use catchlight_editor_server::{FileStorage, ImageModel, Storage};
 
@@ -20,6 +20,10 @@ To split a drawing, run See-through from its checkout, then rig its output:
   -o, --output <file>          the .clm to write
   --without <step>             skip blush, hair-shadow, clothing-shadows or
                                hair-tuning; repeat it to skip more
+  --tune <key=value>           per-model motion override, repeatable:
+                               gaze-x, gaze-y (0..0.5; default 0.15, 0.10),
+                               brow-scale (0..4; default 1), hood-follow,
+                               hood-back-follow (0..1; default off)
   --expressions <set>          author on top of the rig: standard maps the
                                humanoid controls onto the rig's params and
                                sets happy, angry, sad, relaxed and surprised;
@@ -45,6 +49,7 @@ struct Rig {
     gpt: Option<Gpt>,
     mouth_sheet: Option<PathBuf>,
     closed_eyes: Option<PathBuf>,
+    tuning: ModelTuning,
     expressions: ExpressionSet,
 }
 
@@ -78,6 +83,10 @@ fn parse(args: &[OsString]) -> Result<Rig> {
             "--gpt" => drop(rig.gpt.get_or_insert_default()),
             "--gpt-model" => {
                 rig.gpt.get_or_insert_default().model = Some(text(value()?)?);
+            }
+            "--tune" => {
+                let pair = text(value()?)?;
+                rig.tuning.set(&pair).map_err(|e| anyhow!("--tune: {e}"))?;
             }
             "--expressions" => {
                 let name = text(value()?)?;
@@ -133,7 +142,9 @@ impl Rig {
         };
         let source =
             SeeThrough::read(&self.source).with_context(|| self.source.display().to_string())?;
-        let character = Character::new(&source, self.options)?.with_expressions(self.expressions);
+        let character = Character::new(&source, self.options)?
+            .with_tuning(self.tuning)
+            .with_expressions(self.expressions);
         if let Some(parent) = self.output.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -240,6 +251,7 @@ mod tests {
             }),
             mouth_sheet: Some("mouths.png".into()),
             closed_eyes: Some("eyes.png".into()),
+            tuning: ModelTuning::default(),
             expressions: ExpressionSet::Standard,
         };
         assert_eq!(rig.unwrap(), wanted);

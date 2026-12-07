@@ -9,7 +9,7 @@ use glam::{DVec2, dvec2};
 use super::body::{Body, Lean, Role};
 use super::expr::{self, Closure, Profile, mouth_expression_strength};
 use super::expression_guides::{Contour, ExpressionGuides};
-use super::fields::{self, Feature, Tuning};
+use super::fields::{self, Feature, ModelTuning, Tuning};
 use super::frame::{self, Anchors, Roll, SIDES};
 use super::gaze_rotation::{self, Gaze};
 use super::layers::{
@@ -108,6 +108,13 @@ pub struct Rig {
 
 impl Rig {
     pub fn new(stack: &Stack, guides: Option<&ExpressionGuides>) -> Result<Self> {
+        Self::tuned(stack, guides, &ModelTuning::default())
+    }
+    pub fn tuned(
+        stack: &Stack,
+        guides: Option<&ExpressionGuides>,
+        tune: &ModelTuning,
+    ) -> Result<Self> {
         let anchors = frame::measure(stack)?;
         let guide = guides.and_then(|guides| guides.mouth.as_ref());
         let eyes = guides.and_then(|guides| guides.closed_eyes.as_ref());
@@ -123,7 +130,8 @@ impl Rig {
             return refused("closed-eye guidance requires both eye apertures");
         }
         let stack = with_eye_art(legs::separate(&stack), &anchors, guides)?;
-        let tuning = fields::single_image_tuning(&anchors);
+        let mut tuning = fields::single_image_tuning(&anchors);
+        tune.apply(&mut tuning);
         let shown = stack.layers.iter().filter(|layer| layer.opacity > 0.0);
         let figure = Rect::union_all(shown.map(|layer| layer.bbox(SOLID)))
             .ok_or_else(|| RigError::Rig("the rig needs a visible layer".to_owned()))?;
@@ -603,7 +611,10 @@ impl<'a> Builder<'a> {
         skin: &mut [Node<'a>],
     ) -> Vec<Part<'a>> {
         let side = lids.side;
-        let travel = dvec2(lids.opening.w() * 0.15, lids.opening.h() * 0.1);
+        let travel = dvec2(
+            lids.opening.w() * self.tuning.gaze_x,
+            lids.opening.h() * self.tuning.gaze_y,
+        );
         let drivers =
             ["x", "y"].map(|axis| param(format!("eye_{}_gaze_{axis}", long(side)), -1.0, 1.0, 0.0));
         let mut irises = self.take_side(Detail::Feature, &["irides", "eye-gloss"], side);
@@ -657,10 +668,11 @@ impl<'a> Builder<'a> {
             let id = format!("eyebrow_{}_{name}", long(side));
             [Axis::new(&param(id, -1.0, 1.0, 0.0), ENDS)]
         };
-        let lift = bounds.h() * 0.3;
+        let scale = self.tuning.brow_scale;
+        let lift = bounds.h() * 0.3 * scale;
         let eye = self.a.eyes.get(side);
         let eye = eye.map_or(0.0, |eye| eye.opening.h() * 0.18);
-        let inner = (bounds.h() * 0.65).max(eye);
+        let inner = (bounds.h() * 0.65).max(eye) * scale;
         let right = bounds.cx() > self.a.cx;
         let mut members = self.take_side(Detail::Feature, &["eyebrow"], side);
         for part in &mut members {
@@ -958,6 +970,25 @@ impl<'a> Builder<'a> {
 
     fn head(&mut self) -> Result<Group<'a>> {
         let mut children: Vec<Node<'a>> = Vec::new();
+        // Opt-in: headwear (and `hood back`) may follow the face instead of the
+        // shared hair field. Legacy (None) leaves hood back to the torso as before.
+        let hood_k = self.tuning.hood_follow;
+        let back_k = self.tuning.hood_back_follow.or(hood_k);
+        let hood_follow = hood_k.is_some();
+        let blend = move |k: f64, front: bool| {
+            move |a: &'a Anchors, p: DVec2, yaw: f64, pitch: f64, t: &'a Tuning| {
+                let h = fields::hair(a, p, yaw, pitch, front, t);
+                let f = fields::face(a, p, yaw, pitch, t);
+                h + (f - h) * k
+            }
+        };
+        if hood_follow {
+            let back = nodes(self.take(Detail::Hair, &["hood back"]));
+            if !back.is_empty() {
+                let turned = self.turned(blend(back_k.unwrap_or(1.0), false));
+                children.push(Group::new("Hood Back", [turned], (8, 10), back).into());
+            }
+        }
         children.extend(self.headback().map(Node::from));
         children.extend(self.hair(false).map(Node::from));
         let mut face = self.face();
@@ -966,6 +997,14 @@ impl<'a> Builder<'a> {
         children.extend(self.ears().into_iter().map(Node::from));
         children.extend(features.into_iter().map(Node::from));
         children.extend(self.hair(true).map(Node::from));
+        // must run BEFORE the HEAD_TAGS take, else headwear is already claimed
+        if hood_follow {
+            let hood = nodes(self.take(Detail::Hair, &["headwear"]));
+            if !hood.is_empty() {
+                let turned = self.turned(blend(hood_k.unwrap_or(1.0), true));
+                children.push(Group::new("Hood", [turned], (8, 10), hood).into());
+            }
+        }
         let worn = nodes(self.take(Detail::Hair, &HEAD_TAGS));
         if !worn.is_empty() {
             let turned = self
