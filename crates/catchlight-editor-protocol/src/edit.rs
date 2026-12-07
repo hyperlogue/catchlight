@@ -467,7 +467,7 @@ pub enum SessionSource {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RigOptions {
-    /// Put the blush on layers of its own, which `face_blush` fades.
+    /// Put the blush on layers of its own, which `blush` fades.
     pub blush: bool,
     /// Shade the face under the front hair.
     pub hair_shadow: bool,

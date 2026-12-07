@@ -1224,7 +1224,7 @@ export type SessionSource =
  */
 export type RigOptions = {
   /**
-   * Put the blush on layers of its own, which `face_blush` fades.
+   * Put the blush on layers of its own, which `blush` fades.
    */
   blush: boolean,
   /**

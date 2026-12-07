@@ -63,7 +63,7 @@ const ROUND_FLAT: f64 = 0.7;
 const MIN_HEIGHT: f64 = 0.14;
 const TEETH: f64 = 0.35;
 const LIP: f64 = -0.5;
-const TOOTH: &str = "teeth_upper_height";
+const TOOTH: &str = "teeth_upper_raise";
 
 type Settings = Vec<(ParamId, f64)>;
 
@@ -120,7 +120,7 @@ fn shapes(model: &Model, guides: &MouthGuide, hole: &Hole) -> Result<Vec<Setting
         ));
     }
     let openings = openings(&guides);
-    let lowest = find(model, "lip_lower_height").map_or(0.0, |(_, param)| f64::from(param.min));
+    let lowest = find(model, "lip_lower_drop").map_or(0.0, |(_, param)| f64::from(param.min));
     let lip_floor = lowest.max(LIP);
     let widest = find(model, "mouth_funnel").map_or(0.0, |(_, param)| f64::from(param.max));
     let settings = |values: [(&str, f64); 8]| -> Settings {
@@ -164,9 +164,9 @@ fn shapes(model: &Model, guides: &MouthGuide, hole: &Hole) -> Result<Vec<Setting
         out.push(settings([
             ("mouth_open", best.jaw),
             ("mouth_width", best.stretch),
-            ("mouth_expression", 0.0),
+            ("mouth_smile", 0.0),
             ("mouth_funnel", funnel),
-            ("lip_lower_height", lip),
+            ("lip_lower_drop", lip),
             (TOOTH, tooth),
             ("tongue_out", viseme.tongue),
             ("speech_weight", 1.0),

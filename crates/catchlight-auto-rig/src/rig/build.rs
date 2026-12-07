@@ -37,7 +37,7 @@ const BODY_MOVE_X: Param = Param::new("body_move_x", -10.0, 10.0, 0.0);
 const BODY_ROLL: Param = Param::new("body_roll", -10.0, 10.0, 0.0);
 const BODY_YAW: Param = Param::new("body_yaw", -7.5, 7.5, 0.0);
 const BODY_MOVE_Y: Param = Param::new("body_move_y", 0.0, 1.0, 0.0);
-const FACE_BLUSH: Param = Param::new("face_blush", 0.0, 1.0, REST_BLUSH);
+const FACE_BLUSH: Param = Param::new("blush", 0.0, 1.0, REST_BLUSH);
 
 const TURN_KEYS: [f64; 5] = [-30.0, -15.0, 0.0, 15.0, 30.0];
 const ROLL_KEYS: [f64; 3] = [-30.0, 0.0, 30.0];
@@ -71,7 +71,7 @@ fn param(id: String, min: f64, max: f64, default: f64) -> Param {
 }
 
 fn cheek_raise(side: &str) -> Param {
-    param(format!("cheek_raise_{}", long(side)), 0.0, 1.0, 0.0)
+    param(format!("cheek_{}_raise", long(side)), 0.0, 1.0, 0.0)
 }
 
 fn halves(param: &Param) -> Axis {
@@ -665,7 +665,7 @@ impl<'a> Builder<'a> {
     fn brow(&mut self, side: &str) -> Option<Group<'a>> {
         let bounds = *self.a.brows.get(side)?;
         let height = |name: &str| {
-            let id = format!("eyebrow_{}_{name}", long(side));
+            let id = format!("brow_{}_{name}", long(side));
             [Axis::new(&param(id, -1.0, 1.0, 0.0), ENDS)]
         };
         let scale = self.tuning.brow_scale;

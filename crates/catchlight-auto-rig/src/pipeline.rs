@@ -145,7 +145,7 @@ mod tests {
         };
         assert!(value("aa", "mouth_open") > value("pp", "mouth_open"));
         assert!(value("uw", "mouth_funnel") > value("aa", "mouth_funnel"));
-        assert!(value("ss", "teeth_upper_height") < value("aa", "teeth_upper_height"));
+        assert!(value("ss", "teeth_upper_raise") < value("aa", "teeth_upper_raise"));
 
         let again = build_model(&export(), &art, Options::default()).unwrap();
         assert_eq!(model.to_clm_bytes().unwrap(), again.to_clm_bytes().unwrap());

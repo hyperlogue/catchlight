@@ -3550,7 +3550,7 @@ def parse_session_source(message: Mapping[str, Any]) -> SessionSource:
 class RigOptions:
     """The optional steps of rigging layers."""
 
-    # Put the blush on layers of its own, which `face_blush` fades.
+    # Put the blush on layers of its own, which `blush` fades.
     blush: bool
     # Shade the face under the front hair.
     hair_shadow: bool

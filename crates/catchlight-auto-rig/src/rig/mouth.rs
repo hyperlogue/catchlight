@@ -15,13 +15,13 @@ use super::tree::{Axis, Deform, Fade, Group, Node, Param, Part};
 use crate::ops::math::{linspace, smoothstep};
 
 pub const OPEN: Param = Param::new("mouth_open", 0.0, 1.0, 0.0);
-pub const FORM: Param = Param::new("mouth_expression", -1.0, 1.0, 0.0);
+pub const FORM: Param = Param::new("mouth_smile", -1.0, 1.0, 0.0);
 const WIDTH: Param = Param::new("mouth_width", -1.0, 1.0, 0.0);
 const SPEECH_WEIGHT: Param = Param::new("speech_weight", 0.0, 1.0, 0.0);
 const PRESS: Param = Param::new("mouth_press", -1.0, 1.0, 0.0);
-const TEETH: Param = Param::new("teeth_upper_height", -1.0, 1.0, 0.0);
+const TEETH: Param = Param::new("teeth_upper_raise", -1.0, 1.0, 0.0);
 const FUNNEL: Param = Param::new("mouth_funnel", 0.0, 2.0, 0.0);
-const LOWER: Param = Param::new("lip_lower_height", -1.0, 1.0, 0.0);
+const LOWER: Param = Param::new("lip_lower_drop", -1.0, 1.0, 0.0);
 const TONGUE: Param = Param::new("tongue_out", -1.0, 1.0, 0.0);
 
 const FORM_KEYS: [f64; 9] = [-1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0];
