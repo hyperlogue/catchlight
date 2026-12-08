@@ -4,7 +4,7 @@ use crate::ops::color::{delta_e, srgb_to_lab_grid};
 use crate::ops::filter::{gaussian, grey_closing, grey_closing_1d};
 use crate::ops::label::{label, largest, touching};
 use crate::ops::math::{interp, median_rgb, pad_odd, percentile};
-use crate::ops::morph::{close, dilate, dilate_1d, disk, erode, fill_holes};
+use crate::ops::morph::{close, dilate, dilate_1d, disk, erode, fill_holes, rect};
 use crate::ops::sample::distance;
 use crate::paint::{column_span, corner_line, nc_fill};
 
@@ -14,6 +14,8 @@ const APERTURE_DE: f32 = 22.0;
 const LINE_DARK: f32 = 4.0;
 const LINE_REACH: f64 = 0.03;
 const LINE_GAP: f64 = 0.2;
+const LINE_JOIN: f64 = 0.25;
+const LINE_THIN: f64 = 4.0;
 const APERTURE_MIN_AREA: f64 = 0.05;
 const APERTURE_MIN_WIDTH: f64 = 1.0 / 3.0;
 const TEETH_SAT: f32 = 0.30;
@@ -218,7 +220,15 @@ pub fn mouth_split(layers: &mut Layers) {
     let surround = ink.zip(&distance(&ink), |&ink, &depth| ink && depth <= rim);
     let skin = median_rgb(&lab.select(&surround));
     let dark = ink.zip(&lab, |&ink, &lab| ink && delta_e(lab, skin) > APERTURE_DE);
-    let found = largest(&fill_holes(&dark));
+    let pieces = fill_holes(&dark);
+    let mut found = largest(&pieces);
+    // A closed mouth's line often pales in the middle where the lips meet;
+    // its pieces on the same rows are one line, not a piece and a gap.
+    let thin = |piece: Window| piece.w() as f64 >= LINE_THIN * piece.h() as f64;
+    if let (Some(inked), true) = (ink.bounds(), found.bounds().is_some_and(thin)) {
+        let across = 2 * (texels(LINE_JOIN, inked.w() as f64) / 2) + 1;
+        found = touching(&pieces, &largest(&close(&pieces, &rect(1, across), 1)));
+    }
     if !found.any() {
         return;
     }
@@ -474,6 +484,25 @@ mod tests {
         ] {
             assert_sums(&layers, name, sums);
         }
+    }
+
+    #[test]
+    fn a_closed_line_that_pales_in_the_middle_splits_about_its_centre() {
+        let mouth = paint(30, 140, |y, x| {
+            let line = (13..17).contains(&y) && (20..120).contains(&x);
+            let pale = (62..78).contains(&x);
+            let colour = match (line, pale) {
+                (true, false) => [120, 60, 60],
+                (true, true) => [240, 170, 165],
+                _ => SKIN,
+            };
+            (colour, oval((y, x), (15.0, 70.0), (14.0, 68.0)))
+        });
+        let mut layers = layers([("mouth", [10.0, 10.0, 140.0, 30.0], mouth)]);
+        super::mouth_split(&mut layers);
+        let cavity = layers.canvas_alpha(&["mouth-cavity"]).map(|&a| a > 0.5);
+        let span = cavity.bounds().unwrap();
+        assert!(span.x0 <= 32 && span.x1 >= 128, "{span:?}");
     }
 
     #[test]
