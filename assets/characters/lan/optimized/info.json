@@ -1,0 +1,152 @@
+{
+ "parts": {
+  "back hair": {
+   "xyxy": [
+    105,
+    11,
+    917,
+    1299
+   ],
+   "depth_median": 1.0
+  },
+  "handwear": {
+   "xyxy": [
+    14,
+    754,
+    1008,
+    2148
+   ],
+   "depth_median": 0.9375
+  },
+  "neck": {
+   "xyxy": [
+    432,
+    395,
+    598,
+    706
+   ],
+   "depth_median": 0.875
+  },
+  "legwear": {
+   "xyxy": [
+    186,
+    1806,
+    828,
+    3528
+   ],
+   "depth_median": 0.8125
+  },
+  "footwear": {
+   "xyxy": [
+    288,
+    3422,
+    704,
+    3854
+   ],
+   "depth_median": 0.75
+  },
+  "bottomwear": {
+   "xyxy": [
+    134,
+    1284,
+    878,
+    2102
+   ],
+   "depth_median": 0.6875
+  },
+  "topwear": {
+   "xyxy": [
+    140,
+    646,
+    876,
+    1938
+   ],
+   "depth_median": 0.625
+  },
+  "ears": {
+   "xyxy": [
+    276,
+    372,
+    746,
+    498
+   ],
+   "depth_median": 0.5625
+  },
+  "face": {
+   "xyxy": [
+    311,
+    122,
+    710,
+    617
+   ],
+   "depth_median": 0.5
+  },
+  "eyewhite": {
+   "xyxy": [
+    355,
+    371,
+    668,
+    436
+   ],
+   "depth_median": 0.4375
+  },
+  "nose": {
+   "xyxy": [
+    503,
+    440,
+    517,
+    482
+   ],
+   "depth_median": 0.375
+  },
+  "mouth": {
+   "xyxy": [
+    475,
+    533,
+    545,
+    548
+   ],
+   "depth_median": 0.3125
+  },
+  "irides": {
+   "xyxy": [
+    381,
+    371,
+    642,
+    436
+   ],
+   "depth_median": 0.25
+  },
+  "eyelash": {
+   "xyxy": [
+    329,
+    357,
+    692,
+    439
+   ],
+   "depth_median": 0.1875
+  },
+  "eyebrow": {
+   "xyxy": [
+    336,
+    302,
+    679,
+    338
+   ],
+   "depth_median": 0.125
+  },
+  "front hair": {
+   "xyxy": [
+    209,
+    31,
+    814,
+    1151
+   ],
+   "depth_median": 0.0625
+  }
+ },
+ "frame_size": [
+  3880,
+  1024
+ ]
+}
