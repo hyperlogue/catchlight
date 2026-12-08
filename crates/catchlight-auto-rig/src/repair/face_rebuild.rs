@@ -5,7 +5,7 @@ use crate::ops::color::{delta_e, srgb_to_lab, srgb_to_lab_grid};
 use crate::ops::filter::{blur, blur_rgb};
 use crate::ops::math::median_f32;
 use crate::ops::morph::fill_holes;
-use crate::ops::sample::distance;
+use crate::ops::sample::inset;
 
 const REBUILD_SIGMA: f64 = 0.04;
 const REBUILD_OUTLIER: f64 = 2.5;
@@ -17,7 +17,9 @@ pub fn face_rebuild(layers: &mut Layers) {
     let (sx, _) = face.texels_per_unit();
     let image = &mut face.image;
     let alpha = image.alpha_unit();
-    let depth = distance(&fill_holes(&alpha.map(|&a| a >= 0.5)));
+    // The layer is cropped to the face, so the picture's edge is outside it:
+    // a flat chin on the last row keeps its outline.
+    let depth = inset(&fill_holes(&alpha.map(|&a| a >= 0.5)));
     let (edge, feather) = (REBUILD_EDGE * sx, REBUILD_FEATHER * sx);
     let interior = depth.zip(&alpha, |&depth, &a| depth > edge + feather && a > 0.99);
     if !interior.any() {
@@ -56,5 +58,28 @@ pub fn face_rebuild(layers: &mut Layers) {
                 pixel[c] = value.clamp(0.0, 255.0).round_ties_even() as u8;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::repair::drawn::{DARK, SKIN, layers, oval, paint};
+
+    #[test]
+    fn a_face_cropped_at_its_chin_keeps_the_outline_there() {
+        // The oval's lowest rows fall outside the picture, so the chin's
+        // outline runs flat along the last row.
+        let face = paint(96, 100, |y, x| {
+            let inside = oval((y, x), (50.0, 50.0), (47.0, 48.0));
+            let line = y >= 93 || !oval((y, x), (50.0, 50.0), (44.0, 45.0));
+            (if line { DARK } else { SKIN }, inside)
+        });
+        let mut layers = layers([("face", [10.0, 10.0, 100.0, 96.0], face)]);
+        super::face_rebuild(&mut layers);
+        let image = &layers.get("face").unwrap().image;
+        for x in 40..60 {
+            assert!(image[(95, x)][0] < 100, "{x}: {:?}", image[(95, x)]);
+        }
+        assert!(image[(50, 50)][0] > 200);
     }
 }
