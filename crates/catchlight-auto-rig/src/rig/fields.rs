@@ -88,7 +88,7 @@ tuning! {
     breath_widen: 2.0,
     /// Iris travel sideways, as a share of the room between the iris and
     /// the eye corner it moves toward.
-    gaze_x: 0.4,
+    gaze_x: 0.6,
     /// Iris travel up and down, as a share of the eye opening's height.
     gaze_y: 0.1,
     /// Brow travel up and down, as a share of the face's half height.
