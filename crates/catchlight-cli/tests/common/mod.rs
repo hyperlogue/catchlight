@@ -25,6 +25,11 @@ pub fn models_dir() -> PathBuf {
         .join("tests/models")
 }
 
+/// The example character: by far the largest model here.
+pub fn lan() -> PathBuf {
+    models_dir().join("../../assets/characters/lan.clm")
+}
+
 pub fn fixture(name: &str) -> PathBuf {
     models_dir().join(format!("{name}.clm"))
 }

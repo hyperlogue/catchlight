@@ -12,7 +12,7 @@ fn a_reader_that_closes_the_pipe_ends_the_command_quietly() {
     // The report is far larger than a pipe buffer, so the writer meets the
     // closed end whenever it starts writing.
     let mut child = std::process::Command::new(common::bin())
-        .args(["storage", common::fixture("lan").to_str().unwrap()])
+        .args(["storage", common::lan().to_str().unwrap()])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
