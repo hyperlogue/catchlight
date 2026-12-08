@@ -9,7 +9,7 @@ three-dimensional movement by deforming two-dimensional parts.
 
 ```toml
 [dependencies]
-catchlight = { version = "0.8", features = ["wgpu"] }
+catchlight = { version = "0.9", features = ["wgpu"] }
 ```
 
 ```rust,no_run

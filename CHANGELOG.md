@@ -1,5 +1,63 @@
 # Changelog
 
+## [0.9.0] - 2026-12-07
+
+Catchlight 0.9.0 wires up standard controls and five emotions on every
+auto-rigged model, adds CLI rig tuning, and fixes eye, brow, and mouth
+motion. Thanks to @02-dino for the pull requests and gaze report behind
+much of this release.
+
+### New
+
+- **Standard controls and emotions on auto-rigged models.**
+  `catchlight-editor rig` now maps humanoid controls and includes five
+  emotions (`happy`, `angry`, `sad`, `relaxed`, `surprised`), so fresh rigs
+  work with `express()` and face tracking out of the box. Built on
+  @02-dino's [#5](https://github.com/hyperlogue/catchlight/pull/5).
+- **CLI rig tuning.** Pass repeatable `--tune name=value` flags to
+  `catchlight-editor rig` (e.g. `gaze_x=0.7`, `brow_scale=1.5`) to override
+  rig defaults. Contributed by @02-dino in
+  [#4](https://github.com/hyperlogue/catchlight/pull/4).
+- **Headwear tracking.** `headwear` layers like hats and hoods now follow
+  head turns instead of moving only with the hair (tunable via
+  `headwear_follow`). Also from
+  [#4](https://github.com/hyperlogue/catchlight/pull/4).
+- **Agent skills for rigging and filming.** Added
+  `catchlight-model-from-illustration` and `film-with-catchlight-model`
+  skills; see the README for setup.
+- **Lan's source layers.** The example character's source layers, mouth
+  sheet, and closed-eye art now ship in `assets/characters/lan/` alongside
+  `assets/characters/lan.clm`.
+- **Smaller web bundles.** The browser player and web editor WASM runtimes
+  are each roughly a third smaller.
+
+### Fixed
+
+- **Cross-eyed sideways gaze.** Sideways gaze now scales to the space on
+  each side of the eye, keeping small or wide-set eyes from crossing or
+  clipping into the corners. Reported by @02-dino in
+  [#6](https://github.com/hyperlogue/catchlight/issues/6).
+- **Brows overlapping eyes.** Brow movement now scales with the face and
+  stops above the eyelids, so lowered brows no longer cut into the eyes.
+- **Off-center closed mouths.** Mouth detection now handles lip lines that
+  fade in the middle instead of anchoring to one side.
+- **Missing chin outline.** Face layers cropped at the chin no longer lose
+  their outline along the edge.
+- **Web player readback timeouts.** Pixel readbacks now time out by
+  wall-clock time instead of event-loop ticks, and report how long they
+  waited.
+- **Nix packages outside the dev shell.** Packaged `catchlight-cli` and
+  `catchlight-editor-server` binaries now locate the Vulkan loader
+  automatically.
+
+### Removed
+
+- **Old auto-rig param names.** Newly rigged models now use standard
+  control names instead of `mouth_expression`, `face_blush`, `eyebrow_*`,
+  `cheek_raise_*`, `teeth_upper_height`, and `lip_lower_height` (now
+  `mouth_smile`, `blush`, `brow_*`, `cheek_*_raise`, `teeth_upper_raise`,
+  and `lip_lower_drop`). Existing models are unchanged.
+
 ## [0.8.0] - 2026-12-05
 
 Catchlight 0.8.0 lets a page place overlays by a character's body parts,
@@ -434,6 +492,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.9.0]: https://github.com/hyperlogue/catchlight/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/hyperlogue/catchlight/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/hyperlogue/catchlight/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/hyperlogue/catchlight/compare/v0.5.0...v0.6.0

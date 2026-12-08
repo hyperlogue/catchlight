@@ -156,7 +156,7 @@ Most Rust apps only need `catchlight`:
 
 ```toml
 [dependencies]
-catchlight = { version = "0.8", features = ["wgpu"] }
+catchlight = { version = "0.9", features = ["wgpu"] }
 ```
 
 Leave out `wgpu` to animate models without drawing them. Use `bevy` instead for
