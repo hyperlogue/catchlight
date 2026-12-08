@@ -21,7 +21,7 @@ fn open(name: &str) -> (Bench, SessionId, tempfile::TempDir) {
     let file = dir.path().join(Path::new(name).file_name().unwrap());
     std::fs::copy(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/models")
+            .join("../..")
             .join(name),
         &file,
     )
@@ -51,7 +51,7 @@ fn undo_steps(wb: &Workbench, session: SessionId) -> usize {
 
 #[test]
 fn health_counts_and_passes_on_a_real_model() {
-    let (bench, session, _dir) = open("lan.clm");
+    let (bench, session, _dir) = open("assets/characters/lan.clm");
     let health = panel(&bench.workbench, session).health;
     let model = bench.workbench.replica(session).unwrap().model();
     assert_eq!(health.nodes, model.node_count());
@@ -62,7 +62,7 @@ fn health_counts_and_passes_on_a_real_model() {
 
 #[test]
 fn health_lists_what_opening_changed_then_the_check() {
-    let (mut bench, session, _dir) = open("legacy/format5_spines.clm");
+    let (mut bench, session, _dir) = open("tests/models/legacy/format5_spines.clm");
     let opened = bench.workbench.tabs()[0].warnings.clone();
     assert!(!opened.is_empty(), "an older file is changed to open");
     let parent = root(&bench.workbench, session);
@@ -92,7 +92,7 @@ fn health_lists_what_opening_changed_then_the_check() {
 
 #[test]
 fn a_weld_weight_is_one_edit_and_removing_it_another() {
-    let (mut bench, session, _dir) = open("welded_seam.clm");
+    let (mut bench, session, _dir) = open("tests/models/welded_seam.clm");
     let wb = &mut bench.workbench;
     let welds = panel(wb, session).welds;
     assert!(welds.empty.is_none() && welds.can_connect);
@@ -131,7 +131,7 @@ fn a_weld_weight_is_one_edit_and_removing_it_another() {
 
 #[test]
 fn connecting_two_parts_pairs_their_slots() {
-    let (mut bench, session, _dir) = open("welded_seam.clm");
+    let (mut bench, session, _dir) = open("tests/models/welded_seam.clm");
     let wb = &mut bench.workbench;
     let row = panel(wb, session).welds.rows[0].clone();
     wb.remove_weld(session, &row.a, &row.b).unwrap();
@@ -324,7 +324,7 @@ fn a_maintained_extension_keeps_its_references_through_an_edit() {
 
 #[test]
 fn the_formats_own_extensions_are_view_only() {
-    let (mut bench, session, _dir) = open("lan.clm");
+    let (mut bench, session, _dir) = open("assets/characters/lan.clm");
     let wb = &mut bench.workbench;
     let rows = panel(wb, session).extensions.rows;
     let humanoid = rows

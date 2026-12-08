@@ -537,7 +537,7 @@ fn lans_head_chest_and_waist_are_where_she_draws_them_and_move_with_her() {
     register_official::<Humanoid>().ok();
     let bytes = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/models/lan.clm"
+        "/../../assets/characters/lan.clm"
     ))
     .unwrap();
     let model = Model::from_clm_bytes(&bytes).unwrap();

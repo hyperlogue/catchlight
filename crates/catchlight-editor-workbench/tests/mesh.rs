@@ -1386,17 +1386,20 @@ fn generation_runs_as_a_job_and_is_dropped_if_the_draft_moved_on() {
     );
 }
 
-fn models() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/models"))
+fn characters() -> &'static Path {
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/characters"
+    ))
 }
 
 #[test]
 fn lans_largest_part_is_traced_and_applied_as_one_edit() {
-    let (host, storage) = granted(models());
+    let (host, storage) = granted(characters());
     let mut bench = Bench::over(host, storage);
     bench
         .workbench
-        .open_file(&models().join("lan.clm"))
+        .open_file(&characters().join("lan.clm"))
         .unwrap();
     bench.settle();
     let session = bench
@@ -1551,7 +1554,7 @@ fn a_five_thousand_vertex_mesh_stays_cheap_per_event_and_per_frame() {
 #[test]
 #[ignore = "timing measurement; run in release with the Lan LFS fixture and --nocapture"]
 fn generation_on_lans_largest_part_is_slow_enough_for_a_job() {
-    let bytes = std::fs::read(models().join("lan.clm")).unwrap();
+    let bytes = std::fs::read(characters().join("lan.clm")).unwrap();
     let model = catchlight_core::Model::from_clm_bytes(&bytes).unwrap();
     let mut parts: Vec<(usize, NodeId)> = model
         .node_ids()

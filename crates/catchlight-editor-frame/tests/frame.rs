@@ -46,7 +46,7 @@ fn shapes(primitives: Vec<Primitive>) -> impl FnOnce(&Scene, &mut Vec<Primitive>
 #[test]
 fn the_model_draws_as_the_renderer_draws_it_over_the_canvas() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("lan.clm");
+    let (_, scene) = bench.open("assets/characters/lan.clm");
     scene.lock().set_background(Background::Plain);
     let size = [240, 360];
     let target = Offscreen::new(size);
@@ -145,7 +145,7 @@ fn linear(encoded: u8) -> f64 {
 #[test]
 fn a_plain_background_is_the_canvas_colour() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("quad_over_bg.clm");
+    let (_, scene) = bench.open("tests/models/quad_over_bg.clm");
     bare(&scene, Background::Plain);
     let target = Offscreen::new([40, 30]);
     let drawn = frame(&mut renderer(), &scene, &target, 1.0);
@@ -155,7 +155,7 @@ fn a_plain_background_is_the_canvas_colour() {
 #[test]
 fn the_dot_grid_is_fixed_to_the_screen_every_24_logical_pixels() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("quad_over_bg.clm");
+    let (_, scene) = bench.open("tests/models/quad_over_bg.clm");
     bare(&scene, Background::Dots);
     let style = OverlayStyle::default();
     let dot_alpha = f32::from(style.dots.a) / 255.0;
@@ -201,7 +201,7 @@ fn the_dot_grid_is_fixed_to_the_screen_every_24_logical_pixels() {
 #[test]
 fn the_checkerboard_alternates_every_10_logical_pixels() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("quad_over_bg.clm");
+    let (_, scene) = bench.open("tests/models/quad_over_bg.clm");
     bare(&scene, Background::Checker);
     let style = OverlayStyle::default();
     let (ground, alt) = (opaque(style.checker), opaque(style.checker_alt));
@@ -231,7 +231,7 @@ fn the_checkerboard_alternates_every_10_logical_pixels() {
 #[test]
 fn each_primitive_lands_where_and_as_it_is_specified_at_scale_1_and_2() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("quad_over_bg.clm");
+    let (_, scene) = bench.open("tests/models/quad_over_bg.clm");
     bare(&scene, Background::Plain);
     let mut renderer = renderer();
     let canvas3 = rgb(OverlayStyle::default().canvas);
@@ -409,7 +409,7 @@ fn each_primitive_lands_where_and_as_it_is_specified_at_scale_1_and_2() {
 #[test]
 fn primitives_draw_in_the_order_given_with_translucency_over_what_came_before() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("mip_checker.clm");
+    let (_, scene) = bench.open("tests/models/mip_checker.clm");
     bare(&scene, Background::Plain);
     let texture = TexId::new("tex-0").unwrap();
     let image = |opacity| Primitive::Image {
@@ -462,7 +462,7 @@ fn primitives_draw_in_the_order_given_with_translucency_over_what_came_before() 
 #[test]
 fn an_image_draws_its_texture_straight_under_its_opacity() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("mip_checker.clm");
+    let (_, scene) = bench.open("tests/models/mip_checker.clm");
     bare(&scene, Background::Plain);
     let texture = TexId::new("tex-0").unwrap();
     let straight = scene.lock().view().texture_image(&texture, 0).unwrap();
@@ -531,7 +531,7 @@ fn an_image_draws_its_texture_straight_under_its_opacity() {
 #[test]
 fn twenty_thousand_primitives_draw_in_a_few_draw_calls() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("quad_over_bg.clm");
+    let (_, scene) = bench.open("tests/models/quad_over_bg.clm");
     bare(&scene, Background::Checker);
     // A mesh being edited: per face a triangle and three edges, per vertex
     // a circle.
@@ -610,8 +610,8 @@ fn twenty_thousand_primitives_draw_in_a_few_draw_calls() {
 #[test]
 fn switching_scenes_keeps_each_models_textures() {
     let mut bench = Bench::new();
-    let (_, a) = bench.open("lan.clm");
-    let (_, b) = bench.open("quad_over_bg.clm");
+    let (_, a) = bench.open("assets/characters/lan.clm");
+    let (_, b) = bench.open("tests/models/quad_over_bg.clm");
     let target = Offscreen::new([120, 160]);
     let mut renderer = renderer();
 
@@ -644,7 +644,7 @@ fn switching_scenes_keeps_each_models_textures() {
 #[test]
 fn a_model_edit_between_frames_is_drawn_and_keeps_the_textures() {
     let mut bench = Bench::new();
-    let (session, scene) = bench.open("lan.clm");
+    let (session, scene) = bench.open("assets/characters/lan.clm");
     let target = Offscreen::new([120, 160]);
     let mut renderer = renderer();
     frame(&mut renderer, &scene, &target, 1.0);
@@ -672,7 +672,7 @@ fn a_playing_clip_keeps_the_scene_moving_and_a_still_one_does_not() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("clip.clm");
     let mut model = catchlight_core::load_model(
-        &std::fs::read(common::fixture("quad_over_bg.clm")).unwrap(),
+        &std::fs::read(common::fixture("tests/models/quad_over_bg.clm")).unwrap(),
         catchlight_core::ModelFormat::Clm,
     )
     .unwrap();
@@ -727,7 +727,7 @@ fn a_playing_clip_keeps_the_scene_moving_and_a_still_one_does_not() {
 #[test]
 fn a_zero_sized_frame_draws_nothing() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("quad_over_bg.clm");
+    let (_, scene) = bench.open("tests/models/quad_over_bg.clm");
     let mut target = Offscreen::new([8, 8]);
     let mut renderer = renderer();
     {
@@ -751,7 +751,7 @@ fn a_zero_sized_frame_draws_nothing() {
 #[test]
 fn a_frame_smaller_than_its_view_leaves_the_rest_alone() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("quad_over_bg.clm");
+    let (_, scene) = bench.open("tests/models/quad_over_bg.clm");
     bare(&scene, Background::Plain);
     let mut target = Offscreen::new([20, 20]);
     target.size = [10, 6];
@@ -802,7 +802,7 @@ fn plain_model(scene: &SceneHandle, target: &Offscreen) -> Pixels {
 #[test]
 fn a_picture_leaves_out_the_dot_grid() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("lan.clm");
+    let (_, scene) = bench.open("assets/characters/lan.clm");
     scene.lock().set_background(Background::Dots);
     let target = Offscreen::new([120, 160]);
     let mut renderer = renderer();
@@ -818,7 +818,7 @@ fn a_picture_leaves_out_the_dot_grid() {
 #[test]
 fn a_picture_of_a_scene_in_mesh_mode_shows_the_posed_model() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("lan.clm");
+    let (_, scene) = bench.open("assets/characters/lan.clm");
     let target = Offscreen::new([120, 160]);
     let expected = plain_model(&scene, &target);
     {
@@ -842,7 +842,7 @@ fn a_picture_of_a_scene_in_mesh_mode_shows_the_posed_model() {
 #[test]
 fn a_picture_leaves_the_live_frame_as_it_was() {
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("lan.clm");
+    let (_, scene) = bench.open("assets/characters/lan.clm");
     scene.lock().set_background(Background::Dots);
     let target = Offscreen::new([120, 160]);
     let mut renderer = renderer();

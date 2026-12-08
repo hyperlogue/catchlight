@@ -6,7 +6,7 @@ use catchlight_extension_animations::{Animations, Clip};
 use catchlight_player::Playback;
 
 fn lan() -> Playback {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/models/lan.clm");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan.clm");
     Playback::from_clm(&std::fs::read(path).unwrap()).unwrap()
 }
 

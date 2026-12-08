@@ -6,7 +6,7 @@ fn lan_visual_regressions_fringe_coverage() {
     use visual_tests::{Camera, ParamSetting};
     let root = visual_tests::repo_root();
     let mut model =
-        CachedModel::load(&root.join("tests/models/lan.clm"), 0).expect("load bundled Lan");
+        CachedModel::load(&root.join("assets/characters/lan.clm"), 0).expect("load bundled Lan");
     // This rectangle lies inside the bangs above the right eye. Rendering at
     // 4 pixels per model unit catches thin skin-colored cracks that disappear
     // into the aggregate tolerance of the full-face baseline.

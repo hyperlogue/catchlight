@@ -16,7 +16,7 @@ const W: u32 = 320;
 const H: u32 = 533;
 
 fn lan() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/models/lan.clm")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan.clm")
 }
 
 async fn render_with_test_deform(path: &Path, shift: Vec2) -> Vec<u8> {

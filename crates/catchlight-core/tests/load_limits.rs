@@ -20,7 +20,6 @@ fn fixture(name: &str) -> Vec<u8> {
         .ancestors()
         .nth(2)
         .expect("workspace root")
-        .join("tests/models")
         .join(name);
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
@@ -40,7 +39,7 @@ fn limit_error(err: LoadError) -> LoadLimitError {
 
 #[test]
 fn a_file_exactly_at_the_encoded_byte_limit_loads() {
-    let bytes = fixture("quad_over_bg.clm");
+    let bytes = fixture("tests/models/quad_over_bg.clm");
     let size = bytes.len() as u64;
 
     let model = Model::from_clm_bytes_with(
@@ -70,7 +69,7 @@ fn a_file_exactly_at_the_encoded_byte_limit_loads() {
 
 #[test]
 fn a_hand_built_file_still_has_its_payloads_charged() {
-    let file = clm::decode(&fixture("quad_over_bg.clm")).unwrap();
+    let file = clm::decode(&fixture("tests/models/quad_over_bg.clm")).unwrap();
     let payloads: u64 = file.textures.iter().map(|t| t.data.len() as u64).sum();
     assert!(payloads > 0);
 
@@ -153,7 +152,7 @@ fn the_structure_section_is_charged_before_it_is_parsed() {
 
 #[test]
 fn the_largest_committed_structure_is_far_under_the_default_limit() {
-    let bytes = fixture("lan.clm");
+    let bytes = fixture("assets/characters/lan.clm");
     let file = container::read(&bytes, &clm::MAGIC).unwrap();
     let structure = file.section(0).unwrap().len() as u64;
     assert!(
@@ -169,7 +168,9 @@ fn charge(doc: &ClmStructure, set: impl FnOnce(&mut LoadLimits)) -> Result<(), L
 
 #[test]
 fn welds_and_their_pairs_are_charged() {
-    let doc = clm::decode(&fixture("welded_seam.clm")).unwrap().doc;
+    let doc = clm::decode(&fixture("tests/models/welded_seam.clm"))
+        .unwrap()
+        .doc;
 
     assert_eq!(charge(&doc, |l| l.weld_pairs = 4), Ok(()));
     let err = charge(&doc, |l| l.weld_pairs = 3).unwrap_err();
@@ -202,7 +203,7 @@ fn extension_values_are_charged() {
 
 #[test]
 fn a_structure_push_charges_each_texture_once() {
-    let model = Model::from_clm_bytes(&fixture("quad_over_bg.clm")).unwrap();
+    let model = Model::from_clm_bytes(&fixture("tests/models/quad_over_bg.clm")).unwrap();
     let count = model.texture_ids().len() as u64;
     assert!(count > 0);
     let structure = model.to_structure_bytes().unwrap();

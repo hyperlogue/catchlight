@@ -64,7 +64,7 @@ fn setup(mut commands: Commands, mut models: ResMut<Assets<CatchlightModel>>) {
 
     let path = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "tests/models/lan.clm".to_string());
+        .unwrap_or_else(|| "assets/characters/lan.clm".to_string());
     let bytes = std::fs::read(&path).expect("read model");
     let format = ModelFormat::from_path(Path::new(&path)).expect("recognized model extension");
     let mut model = model_from_bytes(&bytes, format).expect("load model");

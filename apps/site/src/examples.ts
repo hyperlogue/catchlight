@@ -1,4 +1,4 @@
-import lanUrl from "../../../tests/models/lan.clm?url";
+import lanUrl from "../../../assets/characters/lan.clm?url";
 import { downloadModel, showProcessing } from "./loading.js";
 
 /** A bundled asset URL or development route. */

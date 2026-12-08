@@ -137,9 +137,9 @@ export async function playerDraws(root, output, releases) {
     const size = name => statSync(resolve(output, name, 'dist/wasm/catchlight_bg.wasm')).size;
     assert(size('player') < size('editor-core') * 0.6, 'The player must stay much smaller than the editor');
 
-    const model = resolve(root, 'tests/models/lan.clm');
+    const model = resolve(root, 'assets/characters/lan.clm');
     assert(!readFileSync(model).subarray(0, 40).toString('latin1').startsWith('version https://git-lfs'),
-      'Lan is a Git LFS pointer; run `git lfs pull --include=tests/models/lan.clm`.');
+      'Lan is a Git LFS pointer; run `git lfs pull --include=assets/characters/lan.clm`.');
     writeFileSync(resolve(dir, 'index.html'),
       '<!doctype html><link rel="icon" href="data:,"><canvas style="width:400px;height:500px"></canvas><script type="module" src="/page.js"></script>');
     writeFileSync(resolve(dir, 'page.js'), PAGE);

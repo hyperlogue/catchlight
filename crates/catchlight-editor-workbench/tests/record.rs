@@ -1024,7 +1024,7 @@ fn recording_on_lan_writes_one_keypoint() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("lan.clm");
     std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/models/lan.clm"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan.clm"),
         &file,
     )
     .unwrap();

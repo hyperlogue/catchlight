@@ -99,7 +99,6 @@ fn saving_a_model_without_extensions_omits_the_extension_data() {
     for path in fixtures() {
         let committed = std::fs::read(&path).unwrap();
         let model = Model::from_clm_bytes(&committed).unwrap();
-        // Lan carries the official extensions; every other fixture is bare.
         if !model.extensions().is_empty() {
             continue;
         }

@@ -37,7 +37,7 @@ pub fn renderer() -> FrameRenderer {
 
 pub fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/models")
+        .join("../..")
         .join(name)
 }
 

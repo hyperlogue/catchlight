@@ -177,7 +177,7 @@ Bevy; it includes `wgpu`.
 
 The landing page offers an editor demo (`?demo=editor`), a face-tracking demo
 (`?demo=face`), and a lip-sync demo (`?demo=lipsync`). All three preload Lan
-from `tests/models/lan.clm`. Face tracking also follows shoulder posture. It
+from `assets/characters/lan.clm`. Face tracking also follows shoulder posture. It
 starts only after clicking **Start camera**, processes frames locally, and
 downloads MediaPipe assets from Google and jsDelivr. It requires HTTPS (or
 localhost) and camera permission; stopping or leaving the tab releases the

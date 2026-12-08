@@ -891,7 +891,7 @@ mod tests {
         let mut model = Model::from_clm_bytes(
             &std::fs::read(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../tests/models/lan.clm"
+                "/../../assets/characters/lan.clm"
             ))
             .unwrap(),
         )

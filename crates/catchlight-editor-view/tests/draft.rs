@@ -9,9 +9,9 @@ use catchlight_editor_view::{EditorView, MeshDraftError, PartMeshDraft};
 fn lan() -> Model {
     let bytes = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/models/lan.clm"
+        "/../../assets/characters/lan.clm"
     ))
-    .expect("tests/models/lan.clm needs its Git LFS object");
+    .expect("assets/characters/lan.clm needs its Git LFS object");
     Model::from_clm_bytes(&bytes).expect("lan.clm loads")
 }
 

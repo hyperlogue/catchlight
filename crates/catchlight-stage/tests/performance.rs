@@ -16,7 +16,10 @@ fn gpu() -> Gpu {
 }
 
 fn lan() -> Model {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/models/lan.clm");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/characters/lan.clm"
+    );
     load_model(&std::fs::read(path).unwrap(), ModelFormat::Clm).unwrap()
 }
 

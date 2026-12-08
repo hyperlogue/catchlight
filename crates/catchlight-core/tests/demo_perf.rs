@@ -9,7 +9,7 @@ use catchlight_core::{Model, ParamId, Puppet, formats::clm};
 fn lan_pose_tick() {
     let bytes = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/models/lan.clm"
+        "/../../assets/characters/lan.clm"
     ))
     .unwrap();
     let file = clm::decode(&bytes).unwrap();

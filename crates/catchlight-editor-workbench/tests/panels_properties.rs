@@ -687,7 +687,10 @@ fn a_parts_artwork_is_replaced_from_a_file_on_a_job() {
 
 #[test]
 fn every_node_of_a_real_model_is_described() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/models/lan.clm");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/characters/lan.clm"
+    );
     let dir = tempfile::tempdir().unwrap();
     let (host, storage) = granted(dir.path());
     let mut bench = Bench::over(host, storage);

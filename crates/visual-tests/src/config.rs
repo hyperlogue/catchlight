@@ -88,7 +88,7 @@ pub fn default_models(repo_root: &Path) -> Vec<ModelSpec> {
     vec![
         ModelSpec {
             stem: "lan".into(),
-            path: repro.join("lan.clm"),
+            path: repo_root.join("assets/characters/lan.clm"),
             width: 512,
             height: 512,
             default_zoom: 512.0 / 2253.0,

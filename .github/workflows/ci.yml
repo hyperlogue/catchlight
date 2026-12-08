@@ -63,7 +63,7 @@ jobs:
       # on lavapipe. `--check` keeps its record and state in a directory of
       # its own, so it never meets another editor.
       - name: native Editor start-up check
-        run: nix develop -c xvfb-run -a cargo run -p catchlight-editor -- --check tests/models/lan.clm
+        run: nix develop -c xvfb-run -a cargo run -p catchlight-editor -- --check assets/characters/lan.clm
 
   wasm:
     name: wasm32 build

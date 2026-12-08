@@ -8,9 +8,9 @@ use catchlight_editor_view::EditorView;
 fn lan() -> EditorView {
     let bytes = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/models/lan.clm"
+        "/../../assets/characters/lan.clm"
     ))
-    .expect("tests/models/lan.clm needs its Git LFS object");
+    .expect("assets/characters/lan.clm needs its Git LFS object");
     let model = Model::from_clm_bytes(&bytes).expect("lan.clm loads");
     let mut view = EditorView::new();
     view.replace_model(&model);

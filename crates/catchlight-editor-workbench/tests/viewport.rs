@@ -1118,7 +1118,7 @@ fn the_gizmo_covers_a_groups_enabled_parts_and_hides_without_a_selection() {
 fn open_lan() -> (Bench, SessionId, tempfile::TempDir) {
     let bytes = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/models/lan.clm"
+        "/../../assets/characters/lan.clm"
     ))
     .unwrap();
     let dir = tempfile::tempdir().unwrap();

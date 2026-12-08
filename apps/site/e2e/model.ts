@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import type { Page } from "playwright-core";
 
-export const LAN_MODEL = fileURLToPath(new URL("../../../tests/models/lan.clm", import.meta.url));
+export const LAN_MODEL = fileURLToPath(new URL("../../../assets/characters/lan.clm", import.meta.url));
 export const FORMAT5_MODEL = fileURLToPath(
   new URL("../../../tests/models/legacy/format5_spines.clm", import.meta.url),
 );

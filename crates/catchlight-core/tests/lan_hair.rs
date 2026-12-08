@@ -463,7 +463,7 @@ fn lan() -> Model {
     Model::from_clm_bytes(
         &std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/models/lan.clm"
+            "/../../assets/characters/lan.clm"
         ))
         .expect("fetch the Lan Git LFS object"),
     )

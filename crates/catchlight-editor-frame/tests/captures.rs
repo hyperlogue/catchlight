@@ -166,7 +166,7 @@ fn lan_captures() {
     );
     std::fs::create_dir_all(&dir).unwrap();
     let mut bench = Bench::new();
-    let (_, scene) = bench.open("lan.clm");
+    let (_, scene) = bench.open("assets/characters/lan.clm");
     let face = NodeId::new("face").unwrap();
     let mut renderer = renderer();
 

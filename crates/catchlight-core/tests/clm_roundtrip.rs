@@ -30,8 +30,8 @@ fn fixtures() -> Vec<PathBuf> {
         .map(|entry| entry.expect("dir entry").path())
         .filter(|p| p.extension().is_some_and(|e| e == "clm"))
         .collect();
+    paths.push(models_dir().join("../../assets/characters/lan.clm"));
     paths.sort();
-    assert!(!paths.is_empty(), "no .clm fixtures found");
     paths
 }
 
