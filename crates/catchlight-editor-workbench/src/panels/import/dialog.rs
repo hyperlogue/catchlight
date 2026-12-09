@@ -1119,10 +1119,10 @@ impl Importer {
             save_title: "Save it to keep it.",
             save_note: format!("The character is open in a new tab but not saved yet.{paid}"),
             next: if made.pictures.contains(&ExpressionArtKind::MouthSheet) {
-                "Next: drag on the character to turn its head, then open Expressions to try the \
-                 mouths."
+                "Next: move the sliders in Params, under the character, to pose it, then open \
+                 Expressions beside it to try the mouths."
             } else {
-                "Next: drag on the character to turn its head."
+                "Next: move the sliders in Params, under the character, to pose it."
             },
             show: "Show character",
             save: "Save model…",
