@@ -10,6 +10,8 @@
 //! bytes, and reads them again after every change it makes and whenever a
 //! running unit ends.
 
+mod drop;
+mod layers;
 mod view;
 mod words;
 
@@ -29,11 +31,12 @@ use catchlight_editor_server::character_job::{
 };
 use catchlight_editor_server::{Attachments, Editor, Unit};
 
-use super::import::{Dropped, opens_drawing, opens_layers, opens_model};
 use crate::inbox::Message;
 use crate::jobs::{JobId, JobKind};
 use crate::notices::NoticeLevel;
 use crate::workbench::{Refusal, Workbench};
+use drop::has_extension;
+pub use drop::{DRAWING_EXTENSIONS, Dropped, opens_drawing, opens_layers, opens_model};
 pub use view::*;
 pub use words::Problem;
 
@@ -49,8 +52,6 @@ const NO_STORE: &str = "This computer names no folder for your characters, so Ca
 
 const NOT_A_SOURCE: &str =
     "Choose a drawing (PNG, JPG or WebP), a See-through PSD or a folder of layers.";
-
-const NO_MODEL_FOR_ARTWORK: &str = "Create a model first, then drop your artwork here.";
 
 /// The name a job started from a file other than a drawing or layers takes.
 const NEW_NAME: &str = "New character";
@@ -553,11 +554,6 @@ fn file_name(path: &Path) -> String {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
-fn has_extension(path: &Path, extension: &str) -> bool {
-    path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
-}
-
 /// The PSD's or the folder's name among `paths`, which layers given from
 /// them are recorded as coming from.
 fn source_name(paths: &[PathBuf]) -> String {
@@ -577,7 +573,7 @@ fn source_name(paths: &[PathBuf]) -> String {
 /// Reads See-through's layers among `paths`, with the pictures found
 /// beside them, as the store takes them. Runs on a job.
 fn read_layers(paths: &[PathBuf]) -> Result<GivenLayers, String> {
-    let found = super::import::layers::read(paths)?;
+    let found = layers::read(paths)?;
     let mut files: Vec<(String, Vec<u8>)> = found
         .layers
         .artwork
@@ -841,30 +837,6 @@ impl Workbench {
         Err(Refusal::new(ErrorCode::BadRequest, NOT_A_SOURCE))
     }
 
-    /// Routes files dropped on the window as the import's drop does, but
-    /// to this panel: a model file opens, layers and, with no model open,
-    /// one drawing open the panel on their job, and anything else is
-    /// artwork for the active model.
-    pub fn drop_files_to_jobs(&mut self, paths: Vec<PathBuf>) -> Result<Dropped, Refusal> {
-        if let Some(model) = opens_model(&paths) {
-            return self.open_file(model).map(Dropped::Model);
-        }
-        if opens_layers(&paths) {
-            self.open_character_jobs_with(paths)?;
-            return Ok(Dropped::Layers);
-        }
-        if self.active().is_none() {
-            if opens_drawing(&paths).is_some() {
-                self.open_character_jobs_with(paths)?;
-                return Ok(Dropped::Drawing);
-            }
-            let text = NO_MODEL_FOR_ARTWORK;
-            self.notify(NoticeLevel::Error, None, text);
-            return Err(Refusal::new(ErrorCode::NoSession, text));
-        }
-        Ok(Dropped::Artwork(paths))
-    }
-
     /// Hides the panel; a run carries on, and the chip stands for it.
     pub fn close_character_jobs(&mut self) {
         let panel = self.panel();
@@ -1007,6 +979,14 @@ impl Workbench {
         panel.chosen.clear();
         panel.confirm = None;
         self.reload_jobs();
+    }
+
+    /// Opens the panel on a new character with `target` selected, as the
+    /// File menu, the palette and the welcome card do.
+    pub fn open_new_character(&mut self, target: Target) {
+        self.open_character_jobs();
+        self.new_character_job();
+        self.panel().target = Some(target);
     }
 
     /// Starts a new character, which is kept once it holds a file.

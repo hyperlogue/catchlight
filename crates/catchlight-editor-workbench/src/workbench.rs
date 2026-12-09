@@ -122,8 +122,6 @@ pub struct Workbench {
     pub(crate) resumed: Option<Guarded>,
     /// The person at this Editor, as review comments and versions sign them.
     pub(crate) reviewer: Option<crate::panels::review::Reviewer>,
-    /// Layer import, which makes a session rather than working in one.
-    pub(crate) importer: crate::panels::import::Importer,
     /// Character jobs, which make sessions rather than working in one.
     pub(crate) character_jobs: crate::panels::character_job::JobPanel,
     /// The command palette is open.
@@ -188,7 +186,6 @@ impl Workbench {
             warned: HashSet::new(),
             resumed: None,
             reviewer: None,
-            importer: crate::panels::import::Importer::default(),
             character_jobs: crate::panels::character_job::JobPanel::default(),
             next_request: 1,
             raise: false,
@@ -291,14 +288,13 @@ impl Workbench {
         self.publish_due_presence();
         self.poll_review();
         self.follow_mode();
-        self.import_tick();
         self.job_panel_tick();
         self.changes.get() != before
     }
 
     /// When [`Self::pump`] next has timed work: a presence send coming due,
     /// thumbnails waiting to be decoded, a review to read again while an
-    /// agent listens, or a running import's times to move. A running sweep
+    /// agent listens, or a character run's times to move. A running sweep
     /// needs none: the render thread poses it.
     #[must_use]
     pub fn next_wake(&self) -> Option<Instant> {
@@ -310,7 +306,6 @@ impl Workbench {
             })
             .flatten()
             .chain(self.review_wake())
-            .chain(self.import_wake())
             .chain(self.job_panel_wake())
             .min()
     }

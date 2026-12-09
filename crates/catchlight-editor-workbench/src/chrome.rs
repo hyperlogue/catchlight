@@ -6,10 +6,12 @@
 //! when (packages/editor-web/src/editor/CatchlightEditor.tsx).
 
 use catchlight_editor_protocol::{ErrorCode, SessionId};
+use catchlight_editor_server::character_job::DRAWING;
 
 use crate::modes::record::ModeButton;
 use crate::modes::workspace::Workspace;
 use crate::panels::Question;
+use crate::panels::character_job::Target;
 use crate::panels::review::ReviewStatus;
 use crate::panels::structure::{editable, movable_selection};
 use crate::panels::versions::Trigger;
@@ -86,9 +88,9 @@ impl Shortcut {
 pub enum WindowAction {
     NewModel,
     OpenModel,
-    /// Opens the import dialog on choosing a drawing.
+    /// Opens the character jobs panel on a new character's drawing.
     NewFromDrawing,
-    /// Opens the import dialog on choosing See-through's layers.
+    /// Opens the character jobs panel on a new character's layers.
     ImportLayers,
     ImportArtwork,
     Save,
@@ -1071,12 +1073,14 @@ impl Workbench {
             | WindowAction::ImportArtwork
             | WindowAction::SaveVersion => Ok(Ran::Window),
             WindowAction::NewModel => self.new_tab().map(|()| Ran::Done),
-            WindowAction::NewFromDrawing => self
-                .open_import_at(crate::panels::import::Route::Drawing)
-                .map(|()| Ran::Done),
-            WindowAction::ImportLayers => self
-                .open_import_at(crate::panels::import::Route::Layers)
-                .map(|()| Ran::Done),
+            WindowAction::NewFromDrawing => {
+                self.open_new_character(Target::File(DRAWING.to_owned()));
+                Ok(Ran::Done)
+            }
+            WindowAction::ImportLayers => {
+                self.open_new_character(Target::Layers);
+                Ok(Ran::Done)
+            }
             WindowAction::Save => self.save(session?).map(|_| Ran::Done),
             WindowAction::ExportPreview => self.export_preview(session?).map(|()| Ran::Done),
             WindowAction::CloseTab => self.close(session?).map(|()| Ran::Done),

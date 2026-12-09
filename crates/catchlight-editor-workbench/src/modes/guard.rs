@@ -28,10 +28,8 @@ pub enum Guarded {
     Open(PathBuf),
     Save(SessionId),
     SaveAs(SessionId, PathBuf),
-    /// Importing into the active session; the UI runs it, taking it back
-    /// from [`Workbench::take_resumed`] when a prompt let it through.
-    Import,
-    /// Exporting the active session; as [`Self::Import`].
+    /// Exporting the active session; the UI runs it, taking it back from
+    /// [`Workbench::take_resumed`] when a prompt let it through.
     Export,
     /// Restoring a saved version into its session.
     Restore {
@@ -53,9 +51,7 @@ impl Guarded {
             | Self::SaveAs(session, _)
             | Self::Restore { session, .. }
             | Self::Quit(session) => Some(*session),
-            Self::SwitchTab(_) | Self::NewSession | Self::Open(_) | Self::Import | Self::Export => {
-                active
-            }
+            Self::SwitchTab(_) | Self::NewSession | Self::Open(_) | Self::Export => active,
         }
     }
 }
@@ -124,8 +120,8 @@ impl Workbench {
         Ok(None)
     }
 
-    /// The guard itself, for actions with no entry point here yet: import
-    /// and export, which come back through [`Self::take_resumed`].
+    /// The guard itself, for actions with no entry point here yet: export,
+    /// which comes back through [`Self::take_resumed`].
     ///
     /// `true`: go ahead now; a mesh draft with no changes has been closed.
     /// `false`: the draft has unapplied changes, so a
@@ -216,7 +212,7 @@ impl Workbench {
             Guarded::Quit(session) => {
                 self.ask_unsaved(session, Then::Quit).ok();
             }
-            Guarded::Import | Guarded::Export => self.resumed = Some(action),
+            Guarded::Export => self.resumed = Some(action),
         }
     }
 }

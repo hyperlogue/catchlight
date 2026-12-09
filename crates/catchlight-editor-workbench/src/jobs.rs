@@ -31,8 +31,6 @@ pub enum JobKind {
     ReviewImages,
     /// Sending the review's new comments to the agent.
     ReviewSend,
-    /// The layer import's reading, drawing and rigging.
-    LayerImport,
     /// Reading and changing character jobs, generating and rigging them.
     CharacterJob,
 }

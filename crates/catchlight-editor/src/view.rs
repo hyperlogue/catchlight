@@ -7,7 +7,7 @@ use catchlight_editor_workbench::chrome::{
     CanvasChrome, Menus, PromptWording, StatusBar, Toolbar, WindowAction,
 };
 use catchlight_editor_workbench::palette::Palette;
-use catchlight_editor_workbench::panels::import::ImportChip;
+use catchlight_editor_workbench::panels::character_job::{JobChip, JobPanelView};
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
 use catchlight_editor_workbench::panels::versions::Banner;
 use catchlight_editor_workbench::workspace::{
@@ -42,8 +42,10 @@ pub struct Seen {
     status: StatusBar,
     pub(crate) session: Option<Shown>,
     jobs: Vec<String>,
-    /// The hidden import dialog, in the top bar.
-    import_chip: Option<ImportChip>,
+    /// The character jobs panel, while it is open.
+    pub(crate) job_panel: Option<JobPanelView>,
+    /// A run going on while the panel is hidden, in the top bar.
+    job_chip: Option<JobChip>,
     /// The active tab's banner over the stage.
     pub(crate) banner: Option<Banner>,
     pub(crate) prompt: Option<(Prompt, PromptWording)>,
@@ -93,7 +95,8 @@ impl Seen {
             canvas: workbench.canvas_chrome(),
             status: workbench.status_bar(),
             session,
-            import_chip: workbench.import_chip(),
+            job_panel: workbench.job_panel_view(),
+            job_chip: workbench.job_chip(),
             jobs: workbench
                 .jobs()
                 .iter()
@@ -223,7 +226,7 @@ impl Render for Shell {
             .child(toolbar)
             .child(div().flex_1().min_h_0().child(body))
             .child(status)
-            .child(self.import.clone())
+            .children(self.characters_panel(seen.job_panel.as_ref(), window, cx))
             .children(self.prompt_dialog(&seen, cx))
             .children(self.palette(&seen, cx))
             .children(self.toast(&seen, cx))
@@ -302,30 +305,7 @@ impl Shell {
                     .child(self.icon_button("redo", &toolbar.redo, cx)),
             )
             .child(div().flex_1())
-            .children(seen.import_chip.as_ref().map(|chip| {
-                div()
-                    .id("import-chip")
-                    .flex_none()
-                    .px(px(10.0))
-                    .py(px(3.0))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .text_size(TOKENS.font_size_small)
-                    .bg(if chip.failed {
-                        catchlight_ui::alpha(TOKENS.danger, 0.16)
-                    } else {
-                        TOKENS.accent_soft
-                    })
-                    .text_color(if chip.failed {
-                        TOKENS.danger
-                    } else {
-                        TOKENS.accent
-                    })
-                    .child(chip.text.clone())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.act(cx, |workbench| drop(workbench.open_import()));
-                    }))
-            }))
+            .children(seen.job_chip.as_ref().map(|chip| Self::job_chip(chip, cx)))
             .child(status)
             .child(
                 self.button("save", &toolbar.save, cx)

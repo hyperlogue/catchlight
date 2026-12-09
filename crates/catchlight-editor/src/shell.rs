@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use catchlight_editor_protocol::SessionId;
-use catchlight_editor_workbench::panels::import::Dropped;
+use catchlight_editor_workbench::panels::character_job::{Dropped, opens_model};
 use catchlight_editor_workbench::{Button, JobId, NoticeLevel, PointerEvent, Replica, Workbench};
 use catchlight_ui::gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
@@ -101,7 +101,7 @@ pub struct Shell {
     pub(crate) layout: Layout,
     pub(crate) panels: Panels,
     pub(crate) versions: Entity<crate::versions::Menu>,
-    pub(crate) import: Entity<crate::import::Dialog>,
+    pub(crate) characters: crate::characters::Characters,
     /// What the person has typed into the command palette while it is open.
     pub(crate) palette_query: SharedString,
     /// The tree's search field while no model is open, which takes text
@@ -189,7 +189,6 @@ impl Shell {
         .detach();
         window.focus(&focus, cx);
         let versions = cx.new(|cx| crate::versions::Menu::new(bench.clone(), window, cx));
-        let import = cx.new(|cx| crate::import::Dialog::new(bench.clone(), window, cx));
         let panels = Panels::new(bench.read(cx).shown());
         let mut shell = Self {
             bench,
@@ -206,7 +205,7 @@ impl Shell {
             layout: Layout::default(),
             panels,
             versions,
-            import,
+            characters: crate::characters::Characters::default(),
             palette_query: SharedString::default(),
             no_model_search: TextFieldState::new(
                 catchlight_editor_workbench::panels::structure::NODE_SEARCH_PLACEHOLDER,
@@ -222,10 +221,9 @@ impl Shell {
         };
         // Each model opens in its tab; the rest go together, as one drop
         // once those tabs have opened, so artwork has a model to join.
-        let (models, rest): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|path| {
-            catchlight_editor_workbench::panels::import::opens_model(std::slice::from_ref(path))
-                .is_some()
-        });
+        let (models, rest): (Vec<PathBuf>, Vec<PathBuf>) = files
+            .into_iter()
+            .partition(|path| opens_model(std::slice::from_ref(path)).is_some());
         let opening: Vec<JobId> = models
             .into_iter()
             .filter_map(|model| {
@@ -659,7 +657,8 @@ impl Shell {
     }
 
     /// Files dropped on the window, or named on the command line: a model
-    /// opens, layers open the import, artwork joins the active model.
+    /// opens, a drawing or layers open the character jobs panel, artwork
+    /// joins the active model.
     pub(crate) fn dropped(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.act(cx, |workbench| take_files(workbench, paths));
     }
@@ -724,8 +723,8 @@ impl Shell {
     }
 }
 
-/// Dropped or chosen files: a model opens, layers open the import, artwork
-/// joins the active model.
+/// Dropped or chosen files: a model opens, a drawing or layers open the
+/// character jobs panel, artwork joins the active model.
 fn take_files(workbench: &mut Workbench, paths: Vec<PathBuf>) {
     if let Ok(Dropped::Artwork(paths)) = workbench.drop_files(paths)
         && let Some(session) = workbench.active()

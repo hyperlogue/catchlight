@@ -1,5 +1,5 @@
 //! What the views of the Controls, Expressions, Animations, Model and
-//! Review panels, the import dialog and the versions list share: element
+//! Review panels, the character jobs panel and the versions list share: element
 //! ids from text, the workbench's empty states, an extension's warnings and
 //! the mark on a warned card or row, and the unreadable-extension notice.
 

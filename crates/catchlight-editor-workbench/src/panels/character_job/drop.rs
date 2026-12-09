@@ -1,11 +1,13 @@
-//! Where files dropped on the Editor go: a model file opens, a See-through
-//! export imports, and anything else is artwork for the active model, or,
-//! with no model open, one image alone is a drawing to import.
+//! Where files dropped on the Editor go: a model file opens, a drawing or
+//! See-through's layers open the character jobs panel on their job, and
+//! anything else is artwork for the active model.
 //!
-//! The rules are the web's `opensModel` and `opensLayers`, in
-//! `packages/editor-core/src/editor.ts`, and its drop handler.
+//! Which files open a model and which are layers follows the web's
+//! `opensModel` and `opensLayers`, in `packages/editor-core/src/editor.ts`.
 
 use std::path::{Path, PathBuf};
+
+use catchlight_editor_protocol::ErrorCode;
 
 use crate::jobs::JobId;
 use crate::notices::NoticeLevel;
@@ -13,10 +15,10 @@ use crate::workbench::{Refusal, Workbench};
 
 pub const NO_MODEL_FOR_ARTWORK: &str = "Create a model first, then drop your artwork here.";
 
-/// The image formats a drawing to split may be in.
+/// The image formats a drawing may be in.
 pub const DRAWING_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
-fn has_extension(path: &Path, extension: &str) -> bool {
+pub fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(extension))
 }
@@ -31,8 +33,7 @@ pub fn opens_model(paths: &[PathBuf]) -> Option<&Path> {
 }
 
 /// Whether these look like a See-through export rather than loose artwork.
-/// A folder counts: the browser could not be handed one, and reading it
-/// says whether it holds an export.
+/// A folder counts: reading it says whether it holds an export.
 #[must_use]
 pub fn opens_layers(paths: &[PathBuf]) -> bool {
     paths.iter().any(|p| {
@@ -61,36 +62,35 @@ pub fn opens_drawing(paths: &[PathBuf]) -> Option<&Path> {
 pub enum Dropped {
     /// A model file opens, on this job when one started now.
     Model(Option<JobId>),
-    /// The import dialog opens on the export, reading it.
+    /// The character jobs panel opens on the layers' new job.
     Layers,
-    /// With no model open, the import dialog opens on the drawing.
+    /// With no model open, the panel opens on the drawing's job.
     Drawing,
     /// Artwork for the active model, which the artwork import takes.
     Artwork(Vec<PathBuf>),
 }
 
 impl Workbench {
-    /// Routes files dropped on the Editor. A mesh draft with unapplied
-    /// changes asks before a model opens or layers import; artwork is
-    /// handed back for the artwork import to guard and run.
+    /// Routes files dropped on the window or named at launch: a model file
+    /// opens, layers and, with no model open, one drawing open the
+    /// character jobs panel on their job, and anything else is handed back
+    /// as artwork for the active model. A mesh draft with unapplied changes
+    /// asks before a model opens.
     pub fn drop_files(&mut self, paths: Vec<PathBuf>) -> Result<Dropped, Refusal> {
         if let Some(model) = opens_model(&paths) {
             return self.open_file(model).map(Dropped::Model);
         }
         if opens_layers(&paths) {
-            self.import_step(super::Step::Open(Some(super::Route::Layers), paths))?;
+            self.open_character_jobs_with(paths)?;
             return Ok(Dropped::Layers);
         }
         if self.active().is_none() {
             if opens_drawing(&paths).is_some() {
-                self.import_step(super::Step::Open(Some(super::Route::Drawing), paths))?;
+                self.open_character_jobs_with(paths)?;
                 return Ok(Dropped::Drawing);
             }
             self.notify(NoticeLevel::Error, None, NO_MODEL_FOR_ARTWORK);
-            return Err(Refusal::new(
-                catchlight_editor_protocol::ErrorCode::NoSession,
-                NO_MODEL_FOR_ARTWORK,
-            ));
+            return Err(Refusal::new(ErrorCode::NoSession, NO_MODEL_FOR_ARTWORK));
         }
         Ok(Dropped::Artwork(paths))
     }

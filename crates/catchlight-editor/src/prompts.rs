@@ -77,15 +77,11 @@ impl Shell {
         self.act(cx, |workbench| {
             // An answer to a prompt that went meanwhile does nothing.
             workbench.answer(prompt, answer).ok();
-            // Only import and export come back here for the UI to run.
-            match workbench.take_resumed() {
-                Some(Guarded::Export) => {
-                    if let Some(session) = workbench.active() {
-                        workbench.export_preview(session).ok();
-                    }
-                }
-                Some(Guarded::Import) => drop(workbench.import_resumed()),
-                _ => {}
+            // Only export comes back here for the UI to run.
+            if workbench.take_resumed() == Some(Guarded::Export)
+                && let Some(session) = workbench.active()
+            {
+                workbench.export_preview(session).ok();
             }
         });
     }

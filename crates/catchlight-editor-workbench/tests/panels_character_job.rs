@@ -31,8 +31,8 @@ use catchlight_editor_server::character_job::{
 };
 use catchlight_editor_server::{Editor, EditorError, ImageModel, NoKeptStore, Unit};
 use catchlight_editor_workbench::panels::character_job::{
-    CharacterJobId, Content, FileRow, GenerateView, JobPanelView, KeyState, LayersView, PanelTab,
-    PreviewBody, RowState, RunView, ServicePick, Target,
+    CharacterJobId, Content, Dropped, FileRow, GenerateView, JobPanelView, KeyState, LayersView,
+    PanelTab, PreviewBody, RowState, RunView, ServicePick, Target,
 };
 use catchlight_editor_workbench::{NoticeLevel, Workbench};
 
@@ -1058,21 +1058,57 @@ fn drops_open_the_panel_on_their_job() {
     let mut panel = Panel::new();
     panel.wb().close_character_jobs();
     let girl = panel.drawing_file("girl.png", 240);
-    let dropped = panel.wb().drop_files_to_jobs(vec![girl]).unwrap();
-    assert_eq!(
-        dropped,
-        catchlight_editor_workbench::panels::import::Dropped::Drawing
-    );
+    let dropped = panel.wb().drop_files(vec![girl]).unwrap();
+    assert_eq!(dropped, Dropped::Drawing);
     panel.bench.settle();
     assert_eq!(panel.view().jobs.rows[0].name, "girl");
     let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
-    let dropped = panel.wb().drop_files_to_jobs(vec![folder]).unwrap();
-    assert_eq!(
-        dropped,
-        catchlight_editor_workbench::panels::import::Dropped::Layers
-    );
+    let dropped = panel.wb().drop_files(vec![folder]).unwrap();
+    assert_eq!(dropped, Dropped::Layers);
     panel.bench.settle();
     assert_eq!(panel.view().jobs.rows[0].name, "akari");
+
+    // Two pictures with no model open are refused; a model opens, even
+    // beside artwork, and artwork then goes back to the caller.
+    let arm = panel.drawing_file("arm.png", 9);
+    let leg = panel.drawing_file("leg.png", 9);
+    assert!(panel.wb().drop_files(vec![arm.clone(), leg]).is_err());
+    assert_eq!(
+        panel.notices().last().unwrap().1,
+        "Create a model first, then drop your artwork here."
+    );
+    let model = panel.dir.path().join("Hero.CLM");
+    common::model_file(&model);
+    let dropped = panel.wb().drop_files(vec![arm.clone(), model]).unwrap();
+    assert!(matches!(dropped, Dropped::Model(Some(_))));
+    panel.bench.settle();
+    assert_eq!(panel.bench.workbench.tabs().len(), 1);
+    let dropped = panel.wb().drop_files(vec![arm.clone()]).unwrap();
+    assert_eq!(dropped, Dropped::Artwork(vec![arm]));
+}
+
+#[test]
+fn the_file_menu_opens_a_new_character_on_its_drawing_or_layers() {
+    use catchlight_editor_workbench::chrome::WindowAction;
+    let mut panel = Panel::new();
+    panel.wb().close_character_jobs();
+    panel
+        .wb()
+        .window_action(WindowAction::ImportLayers)
+        .unwrap();
+    let PreviewBody::Drop(drop) = panel.view().preview.body else {
+        panic!("not a drop target");
+    };
+    assert_eq!(drop.target, Target::Layers);
+    assert_eq!(drop.choose.len(), 2);
+    panel
+        .wb()
+        .window_action(WindowAction::NewFromDrawing)
+        .unwrap();
+    let PreviewBody::Drop(drop) = panel.view().preview.body else {
+        panic!("not a drop target");
+    };
+    assert_eq!(drop.target, Target::File("drawing".to_owned()));
 }
 
 #[test]

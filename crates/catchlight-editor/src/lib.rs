@@ -2,13 +2,14 @@
 //! by its own render thread, and the panels around them.
 //!
 //! Files handed to it go where a drop of them would: a model opens,
-//! See-through layers open the import.
+//! a drawing or See-through layers open the character jobs panel.
 //!
 //! From start-up it serves local agents through an HTTP door on loopback,
 //! recorded in the connection file `catchlight-editor-cli` and the Python
 //! client read.
 
 mod bench;
+mod characters;
 mod check;
 mod chrome;
 mod controls;
@@ -16,7 +17,6 @@ mod corners;
 mod export;
 mod files;
 mod frames;
-mod import;
 mod input;
 mod menus;
 mod no_model;
@@ -120,8 +120,8 @@ struct Started {
     scratch: Option<PathBuf>,
 }
 
-/// The model a launch hands to the editor already running: layers go to
-/// the import, which only the window takes.
+/// The model a launch hands to the editor already running: layers and
+/// drawings go to the character jobs panel, which only the window takes.
 fn handed_model<'a>(
     files: &'a [PathBuf],
     running: &Connection,

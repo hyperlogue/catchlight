@@ -28,8 +28,9 @@ usage:
   catchlight-editor config [set-key | remove-key | set-model <model>]
   catchlight-editor gc [--dry-run] [--unused-days <n>] [--keep <user|dir>]
 
-With no subcommand it opens the Editor's window, with the model, or the
-See-through layers to import, if given, and records where agents reach it.
+With no subcommand it opens the Editor's window, with the model, or a
+drawing or See-through layers to make a character from, if given, and
+records where agents reach it.
 With an Editor already running, it opens the model there instead.
 
   --check <model.clm>  open the model, present one frame of it and exit:

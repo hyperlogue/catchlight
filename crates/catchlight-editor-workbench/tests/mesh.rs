@@ -1132,15 +1132,13 @@ fn the_guard_runs_each_action_once_it_is_let_through() {
     assert!(canvas.bench.workbench.jobs()[0].label.starts_with("Saving"));
     canvas.bench.settle();
 
-    // Import and export come back to the UI.
-    for action in [Guarded::Import, Guarded::Export] {
-        dirty(&mut canvas);
-        assert!(!canvas.wb().guard(action.clone()).unwrap());
-        assert_eq!(canvas.wb().take_resumed(), None);
-        let (id, _) = canvas.the_prompt();
-        canvas.wb().answer(id, Answer::Discard).unwrap();
-        assert_eq!(canvas.wb().take_resumed(), Some(action));
-    }
+    // Export comes back to the UI.
+    dirty(&mut canvas);
+    assert!(!canvas.wb().guard(Guarded::Export).unwrap());
+    assert_eq!(canvas.wb().take_resumed(), None);
+    let (id, _) = canvas.the_prompt();
+    canvas.wb().answer(id, Answer::Discard).unwrap();
+    assert_eq!(canvas.wb().take_resumed(), Some(Guarded::Export));
 
     // Closing, after applying, asks about the unsaved model in turn.
     dirty(&mut canvas);

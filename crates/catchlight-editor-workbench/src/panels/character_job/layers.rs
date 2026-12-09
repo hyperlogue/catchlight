@@ -12,27 +12,11 @@ use catchlight_editor_protocol::ExpressionArtKind;
 /// What the layers and the pictures found beside them hold, in memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layers {
-    /// The PSD's stem or the export's folder: the new model's name.
+    /// The PSD's stem or the export's folder: the new job's name.
     pub title: String,
     /// Each attachment's name and bytes: `psd`, or `info` and
     /// `texture:<layer>`, then `drawing` and `head`.
     pub artwork: Vec<(String, Arc<[u8]>)>,
-}
-
-impl Layers {
-    /// The number of layer images.
-    #[must_use]
-    pub fn images(&self) -> usize {
-        self.artwork
-            .iter()
-            .filter(|(name, _)| name.starts_with("texture:"))
-            .count()
-    }
-
-    #[must_use]
-    pub fn has(&self, attachment: &str) -> bool {
-        self.artwork.iter().any(|(name, _)| name == attachment)
-    }
 }
 
 /// What reading found: the layers, and the expression pictures and head
@@ -118,28 +102,5 @@ fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> &'a str {
     match text.get(at..) {
         Some(end) if end.eq_ignore_ascii_case(suffix) => &text[..at],
         _ => text,
-    }
-}
-
-/// Keeps only the last path segment and maps characters outside the
-/// storage key charset to `_`, as the web's `fileKey` does.
-#[must_use]
-pub fn file_key(name: &str) -> String {
-    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let safe: String = last
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let safe = safe.trim_start_matches(['.', '-']);
-    if safe.is_empty() {
-        "untitled.clm".to_owned()
-    } else {
-        safe.to_owned()
     }
 }
