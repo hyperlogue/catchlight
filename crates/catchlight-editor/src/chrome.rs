@@ -17,14 +17,14 @@ use catchlight_ui::{Button, ButtonVariant, Label, TOKENS, column, row};
 use crate::controls;
 use crate::input;
 use crate::shell::{Placed, Shell};
-use crate::view::Seen;
+use crate::view::{Seen, takes_drops};
 
 /// Room between the viewport's edge and its chrome.
 const INSET: f32 = 10.0;
 
 /// An opaque, square-cornered box over the viewport that takes the pointer
 /// from it.
-fn island(id: impl Into<ElementId>) -> Stateful<Div> {
+fn island(id: impl Into<ElementId>, cx: &mut Context<Shell>) -> Stateful<Div> {
     div()
         .id(id)
         .absolute()
@@ -37,6 +37,7 @@ fn island(id: impl Into<ElementId>) -> Stateful<Div> {
         .border_1()
         .border_color(TOKENS.border_strong)
         .occlude()
+        .on_drop(takes_drops(cx))
 }
 
 impl Shell {
@@ -119,8 +120,10 @@ impl Shell {
         .absolute()
         .size_full();
 
+        // The viewport's surface hides the window's drop handler beneath it.
         let mut element = viewport
             .element()
+            .on_drop(takes_drops(cx))
             .relative()
             .flex_1()
             .min_h_0()
@@ -139,7 +142,12 @@ impl Shell {
                         .left_0()
                         .right_0()
                         .justify_center()
-                        .child(crate::versions::banner(banner, &self.bench, session)),
+                        .child(crate::versions::banner(
+                            banner,
+                            &self.bench,
+                            session,
+                            takes_drops(cx),
+                        )),
                 );
             }
         }
@@ -154,7 +162,7 @@ impl Shell {
         let zoom = &canvas.zoom;
         let fit = zoom.fit.action;
         chrome.push(
-            island("zoom")
+            island("zoom", cx)
                 .bottom(px(INSET))
                 .right(px(INSET))
                 .child(self.icon_button("zoom-out", &zoom.zoom_out, cx))
@@ -172,7 +180,7 @@ impl Shell {
         );
         if let Some([select, hand]) = &canvas.tools {
             chrome.push(
-                island("tools")
+                island("tools", cx)
                     .bottom(px(INSET))
                     .left(px(INSET))
                     .child(self.icon_button("tool-select", select, cx))
@@ -189,7 +197,7 @@ impl Shell {
             // Mesh mode has no canvas tools to the hint's left.
             let left = if hint.over_mesh { INSET } else { 92.0 };
             chrome.push(
-                island("hint")
+                island("hint", cx)
                     .bottom(px(INSET))
                     .left(px(left))
                     .h(px(30.0))
@@ -225,7 +233,7 @@ impl Shell {
             .get()
             .is_some_and(|placed| (placed.size[0] as f32) <= 500.0 * placed.scale);
         let modes = canvas.modes.as_ref().map(|modes| {
-            let mut bar = island("modes").relative().flex_none();
+            let mut bar = island("modes", cx).relative().flex_none();
             for button in modes {
                 let mode = button.mode;
                 let mut entry = Button::new(button.label, button.label)
@@ -245,7 +253,7 @@ impl Shell {
             }
             bar
         });
-        let actions = island("canvas-actions")
+        let actions = island("canvas-actions", cx)
             .relative()
             .flex_none()
             .child(self.icon_button("grid", &canvas.grid, cx))
@@ -266,7 +274,7 @@ impl Shell {
                 .into_any_element();
         }
         let label = canvas.scene_label.as_ref().map(|label| {
-            island("scene-label")
+            island("scene-label", cx)
                 .relative()
                 .min_w_0()
                 .px(px(8.0))
@@ -314,6 +322,7 @@ impl Shell {
                     .border_1()
                     .border_color(TOKENS.border_strong)
                     .occlude()
+                    .on_drop(takes_drops(cx))
                     .child(Label::hint(welcome.eyebrow))
                     .child(
                         column()

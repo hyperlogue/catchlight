@@ -222,9 +222,7 @@ impl Render for Shell {
             .bg(TOKENS.crust)
             .text_color(TOKENS.text)
             .text_size(TOKENS.font_size)
-            .on_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
-                this.dropped(dropped.paths().to_vec(), cx);
-            }))
+            .on_drop(takes_drops(cx))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up));
         menus::on_actions(editor, cx)
@@ -237,6 +235,18 @@ impl Render for Shell {
             .children(self.palette(&seen, cx))
             .children(self.toast(&seen, cx))
     }
+}
+
+/// Files dropped on the window go to the workbench. An element that
+/// occludes hides the window's own handler beneath it, so each takes this
+/// too.
+pub fn takes_drops(
+    cx: &mut Context<Shell>,
+) -> impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static {
+    cx.listener(|this, dropped: &ExternalPaths, _, cx| {
+        cx.stop_propagation();
+        this.dropped(dropped.paths().to_vec(), cx);
+    })
 }
 
 impl Shell {
@@ -418,9 +428,14 @@ impl Shell {
                 let mut body = div().relative().flex_1().min_h_0().child(view);
                 if shown.workspace.structure_inert {
                     // Mesh mode holds the panel: it shows, and takes nothing.
-                    body = body
-                        .opacity(0.5)
-                        .child(div().id("left-held").absolute().inset_0().occlude());
+                    body = body.opacity(0.5).child(
+                        div()
+                            .id("left-held")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_drop(takes_drops(cx)),
+                    );
                 }
                 body.into_any_element()
             }
@@ -470,9 +485,14 @@ impl Shell {
         if shown.workspace.side_inert {
             // A saved version on show holds the panel: it shows, and takes
             // nothing.
-            body = body
-                .opacity(0.5)
-                .child(div().id("right-held").absolute().inset_0().occlude());
+            body = body.opacity(0.5).child(
+                div()
+                    .id("right-held")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_drop(takes_drops(cx)),
+            );
         }
         panel_frame().child(tabs).child(body)
     }

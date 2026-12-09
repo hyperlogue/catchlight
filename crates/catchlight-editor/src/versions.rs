@@ -7,8 +7,8 @@ use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::panels::versions::{Banner, VersionRow, VersionsView};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
-    AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, div, px,
+    AnyElement, App, Context, Entity, ExternalPaths, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
 };
 use catchlight_ui::{
     Button, ButtonVariant, Icon, Label, ListRow, Popover, TOKENS, Tag, TextField, TextFieldState,
@@ -272,7 +272,12 @@ impl Render for Menu {
 
 /// The bar over the viewport while a saved version is on show: its name,
 /// read-only, then back to the live model and restore.
-pub fn banner(banner: &Banner, bench: &Entity<Bench>, session: SessionId) -> AnyElement {
+pub fn banner(
+    banner: &Banner,
+    bench: &Entity<Bench>,
+    session: SessionId,
+    dropped: impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let t = &TOKENS;
     let (back, restore) = (bench.clone(), bench.clone());
     row()
@@ -285,6 +290,7 @@ pub fn banner(banner: &Banner, bench: &Entity<Bench>, session: SessionId) -> Any
         .border_1()
         .border_color(t.accent)
         .occlude()
+        .on_drop(dropped)
         .child(Icon::History.sized(px(14.0)).text_color(t.accent))
         .child(
             row()
