@@ -15,6 +15,7 @@ use catchlight_editor_workbench::SceneHandle;
 use catchlight_ui::viewport::{Acquired, ViewportSurface, ViewportTarget};
 use catchlight_wgpu::GpuContext;
 
+use crate::corners::{CornerPass, Rounding};
 use crate::export::{self, Wanted};
 use crate::schedule::{Asked, Next, Pacing};
 use crate::timings::Timings;
@@ -63,6 +64,7 @@ struct Shown {
     /// Counts pokes, so one that comes before the thread sleeps wakes it.
     pokes: u64,
     export: Option<Wanted>,
+    rounding: Rounding,
     stop: bool,
 }
 
@@ -140,6 +142,12 @@ impl RenderThread {
     /// again.
     pub fn drawn_heard(&self) {
         self.shared.drawn_waiting.store(false, Ordering::Release);
+    }
+
+    /// Rounds the viewport's corners as `rounding` says from the next frame,
+    /// which is drawn at once if that changed them.
+    pub fn round(&self, rounding: Rounding) {
+        self.shared.update(|shown| shown.rounding = rounding);
     }
 
     /// Wakes the thread to look whether the scene asked for a frame.
@@ -243,6 +251,8 @@ fn run(
         .format()
         .ok_or_else(|| "the viewport offers no format".to_owned())?;
     let mut renderer = FrameRenderer::new(&context.device, &context.queue);
+    let corners = CornerPass::new(&context.device, format);
+    let mut drawn_rounding = None;
     let started = Instant::now();
     let mut pacing = Pacing::default();
     let mut presented = false;
@@ -252,7 +262,7 @@ fn run(
     let mut timings = Timings::new();
     let mut slept = Duration::ZERO;
     loop {
-        let (scene, generation, pokes, wanted) = {
+        let (scene, generation, pokes, wanted, rounding) = {
             let mut shown = shared.shown.lock().unwrap_or_else(PoisonError::into_inner);
             if shown.stop {
                 return Ok(());
@@ -262,6 +272,7 @@ fn run(
                 shown.generation,
                 shown.pokes,
                 shown.export.take(),
+                shown.rounding,
             )
         };
         if let Some(wanted) = wanted {
@@ -290,7 +301,7 @@ fn run(
             scene: switched
                 || untold
                 || (!pacing.hidden() && scene.as_ref().is_some_and(SceneHandle::frame_wanted)),
-            surface: missed || surface.is_stale(),
+            surface: missed || surface.is_stale() || drawn_rounding != Some(rounding),
         };
         let now = Instant::now();
         if let Next::Wait(until) = pacing.next(asked, now) {
@@ -374,6 +385,14 @@ fn run(
                     failure.get_or_insert_with(|| format!("drawing a frame: {error}"));
                 }
             }
+            corners.draw(
+                &context.device,
+                &context.queue,
+                &view,
+                [width, height],
+                &rounding,
+            );
+            drawn_rounding = Some(rounding);
             context.queue.present(frame);
             timings.drawn(acquired, drawing.elapsed());
             // Each is told once; one that did not fit in the channel is

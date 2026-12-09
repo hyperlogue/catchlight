@@ -493,6 +493,11 @@ impl Shell {
 
     fn center(&mut self, seen: &Seen, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut stage = column().size_full().min_h_0();
+        // gpui clips children to a rectangle, so those at the column's
+        // rounded corners round their own; the viewport's are the render
+        // thread's (`corners`).
+        let inner = TOKENS.radius_large - px(1.0);
+        let mut first = true;
         if let Some(shown) = &seen.session {
             for (shows, slot) in [
                 (shown.workspace.editing_bar, Slot::EditingBar),
@@ -502,9 +507,10 @@ impl Shell {
                     let view = self
                         .panels
                         .view(slot, shown.session, &self.bench, window, cx);
+                    let bar = div().when(first, |bar| bar.rounded_t(inner));
+                    first = false;
                     stage = stage.child(
-                        div()
-                            .flex_none()
+                        bar.flex_none()
                             .bg(TOKENS.mantle)
                             .border_b_1()
                             .border_color(TOKENS.border)
@@ -514,7 +520,7 @@ impl Shell {
             }
         }
         stage = stage.child(self.viewport_area(seen, cx));
-        let dock = self.dock(seen, window, cx);
+        let dock = self.dock(seen, window, cx).bottom_radius(inner);
         let open = match (&seen.session, &seen.no_model) {
             (Some(shown), _) => shown.workspace.dock_open,
             (None, Some(none)) => none.dock_open,
@@ -526,6 +532,8 @@ impl Shell {
             .bg(TOKENS.bg)
             .border_1()
             .border_color(TOKENS.border)
+            .rounded(TOKENS.radius_large)
+            .overflow_hidden()
             .child(
                 Split::new("dock-split", Edge::Bottom, self.layout.dock)
                     .limits(px(110.0), px(420.0))

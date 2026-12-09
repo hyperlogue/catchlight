@@ -12,6 +12,7 @@ mod bench;
 mod check;
 mod chrome;
 mod controls;
+mod corners;
 mod export;
 mod files;
 mod frames;

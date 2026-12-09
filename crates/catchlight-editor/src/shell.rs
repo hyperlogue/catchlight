@@ -19,6 +19,7 @@ use catchlight_ui::viewport::Viewport;
 use catchlight_ui::{TOKENS, TextFieldState};
 
 use crate::bench::Bench;
+use crate::corners::Rounding;
 use crate::export::Wanted;
 use crate::input;
 use crate::panels::Panels;
@@ -91,6 +92,8 @@ pub struct Shell {
     pub(crate) placed: Rc<Cell<Option<Placed>>>,
     /// What the shown tab's replica was last told of the viewport.
     applied: Option<(SessionId, [u32; 2], f32)>,
+    /// What the render thread was last told of the viewport's corners.
+    rounded: Option<Rounding>,
     pointer: Pointer,
     /// Sessions whose export frame the render thread is drawing.
     exporting: Vec<SessionId>,
@@ -196,6 +199,7 @@ impl Shell {
             shown: None,
             placed: Rc::default(),
             applied: None,
+            rounded: None,
             pointer: Pointer::default(),
             exporting: Vec::new(),
             focus,
@@ -327,6 +331,7 @@ impl Shell {
             self.seen = Some(Rc::new(seen));
             cx.notify();
         }
+        self.sync_rounding();
         self.check_progress(cx);
         if !self.quit && self.bench.read(cx).workbench().may_quit() {
             self.quit = true;
@@ -343,6 +348,7 @@ impl Shell {
     /// Tells the active replica the viewport's size and scale, once per
     /// change of either or of the tab.
     pub(crate) fn sync_viewport(&mut self, cx: &mut Context<Self>) {
+        self.sync_rounding();
         let (Some(placed), Some(session)) = (self.placed.get(), self.active(cx)) else {
             return;
         };
@@ -360,6 +366,24 @@ impl Shell {
                 replica.set_viewport(placed.size);
             }
         });
+    }
+
+    /// Tells the render thread which of the viewport's corners meet the
+    /// centre column's rounded ones, as laid out last.
+    fn sync_rounding(&mut self) {
+        let (Some(render), Some(placed)) = (&self.render, self.placed.get()) else {
+            return;
+        };
+        let above = self
+            .seen
+            .as_ref()
+            .and_then(|seen| seen.session.as_ref())
+            .is_some_and(|shown| shown.workspace.editing_bar || shown.workspace.mesh_tools);
+        let rounding = Rounding::column(above, placed.scale);
+        if self.rounded != Some(rounding) {
+            self.rounded = Some(rounding);
+            render.round(rounding);
+        }
     }
 
     fn heard(&mut self, report: Report, cx: &mut Context<Self>) {

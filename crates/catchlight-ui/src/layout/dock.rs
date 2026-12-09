@@ -1,8 +1,8 @@
 //! The bottom dock: tabs and actions over a body that collapses.
 
 use gpui_kit::{
-    AnyElement, App, ElementId, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window,
-    div, px,
+    AnyElement, App, ElementId, IntoElement, ParentElement as _, Pixels, RenderOnce, Styled as _,
+    Window, div, px,
 };
 
 use super::{ScrollArea, TabStrip};
@@ -22,6 +22,7 @@ pub struct Dock {
     tabs: Option<TabStrip>,
     actions: Vec<AnyElement>,
     body: Option<AnyElement>,
+    bottom_radius: Pixels,
 }
 
 impl Dock {
@@ -32,6 +33,7 @@ impl Dock {
             tabs: None,
             actions: Vec::new(),
             body: None,
+            bottom_radius: px(0.0),
         }
     }
 
@@ -48,6 +50,12 @@ impl Dock {
     /// Adds an action to the header's right end.
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// Rounds its bottom corners, to sit in a rounded frame.
+    pub const fn bottom_radius(mut self, radius: Pixels) -> Self {
+        self.bottom_radius = radius;
         self
     }
 
@@ -98,6 +106,7 @@ impl RenderOnce for Dock {
             .size_full()
             .min_h_0()
             .bg(t.mantle)
+            .rounded_b(self.bottom_radius)
             .border_t_1()
             .border_color(t.border)
             .child(header);
