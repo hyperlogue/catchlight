@@ -100,6 +100,26 @@ impl SeeThrough {
         })
     }
 
+    /// Writes a layer folder as [`Self::read`] takes it: the layers under
+    /// `optimized`, the pictures that go with them beside it.
+    pub fn write(&self, folder: &Path) -> Result<()> {
+        let Export::Optimized { info, images } = &self.export else {
+            return Err(source("only a layer folder can be written"));
+        };
+        let layers = folder.join("optimized");
+        fs::create_dir_all(&layers)?;
+        fs::write(layers.join("info.json"), info)?;
+        for (name, bytes) in images {
+            fs::write(layers.join(format!("{name}.png")), bytes)?;
+        }
+        for (name, bytes) in [("src_img.png", &self.drawing), ("head.png", &self.head)] {
+            if let Some(bytes) = bytes {
+                fs::write(folder.join(name), bytes)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn image_names(info: &[u8]) -> Result<Vec<String>> {
         let info: Info = serde_json::from_slice(info)?;
         let names: Vec<String> = info.parts.into_iter().map(|(name, _)| name).collect();

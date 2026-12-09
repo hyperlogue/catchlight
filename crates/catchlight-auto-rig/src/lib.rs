@@ -25,6 +25,7 @@ pub mod restholes;
 pub mod rig;
 pub mod rigmeasure;
 pub mod see_through;
+pub mod split;
 mod standard;
 pub mod tags;
 
