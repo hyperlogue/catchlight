@@ -64,7 +64,7 @@ impl ArtDrawer for HostDrawer {
         drawing: &[u8],
         step: &mut dyn FnMut(SplitStep) -> bool,
     ) -> Result<Option<NamedBytes>, String> {
-        host.split_drawing(drawing, step)
+        host.split_drawing(drawing, &mut None, step)
             .map_err(|error| error.to_string())
     }
 }

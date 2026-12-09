@@ -143,30 +143,54 @@ pub enum SplitStep {
 /// Named attachments, in the order they were made.
 pub type NamedBytes = Vec<(String, Vec<u8>)>;
 
+/// The body's layers of a drawing's split, paid for and kept so a split
+/// that stops after them need not ask for them again. Only the drawing
+/// they were split from may be split with them.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct SplitBody(Vec<catchlight_auto_rig::grid::Rgba8>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Debug for SplitBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SplitBody")
+            .field("layers", &self.0.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// The attachments a [`SessionSource::SeeThrough`] takes, `info`, each
 /// `texture:<name>` and `drawing`, from `drawing` split by `splitter`.
 /// `step` is told each step before it runs, and stops the split with
-/// `false`; `None` is a split stopped.
+/// `false`; `None` is a split stopped. The body's layers are taken from
+/// `kept` when it holds them, without [`SplitStep::Body`], and else put
+/// there as soon as they arrive, so they outlast whatever stops the split.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn split_drawing_with(
     splitter: &dyn catchlight_auto_rig::image_edit::LayerSplitter,
     drawing: &[u8],
+    kept: &mut Option<SplitBody>,
     step: &mut dyn FnMut(SplitStep) -> bool,
 ) -> Result<Option<NamedBytes>, EditorError> {
     use catchlight_auto_rig::split;
     let drawing = decode(drawing, "drawing", small_enough, on_white).map_err(|e| refused(&e))?;
-    if !step(SplitStep::Body) {
-        return Ok(None);
-    }
-    let body = split::body(splitter, &drawing).map_err(|e| refused(&e))?;
+    let body = match kept.take() {
+        Some(body) => body,
+        None => {
+            if !step(SplitStep::Body) {
+                return Ok(None);
+            }
+            SplitBody(split::body(splitter, &drawing).map_err(|e| refused(&e))?)
+        }
+    };
+    let body = &kept.insert(body).0;
     if !step(SplitStep::Face) {
         return Ok(None);
     }
-    let face = split::face(splitter, &drawing, &body).map_err(|e| refused(&e))?;
+    let face = split::face(splitter, &drawing, body).map_err(|e| refused(&e))?;
     if !step(SplitStep::Assembling) {
         return Ok(None);
     }
-    let split = split::assemble(&drawing, &body, &face, split::ENLARGE).map_err(|e| refused(&e))?;
+    let split = split::assemble(&drawing, body, &face, split::ENLARGE).map_err(|e| refused(&e))?;
     let Export::Optimized { info, images } = split.export else {
         return Err(EditorError::BadRequest(
             "the split did not come back as layers".to_owned(),
@@ -269,11 +293,12 @@ mod native {
         pub fn split_drawing(
             &self,
             drawing: &[u8],
+            kept: &mut Option<SplitBody>,
             step: &mut dyn FnMut(SplitStep) -> bool,
         ) -> Result<Option<NamedBytes>, EditorError> {
             let splitter = self.image_model()?.splitter(None);
             let splitter = splitter.map_err(|error| refused(&error))?;
-            split_drawing_with(&*splitter, drawing, step)
+            split_drawing_with(&*splitter, drawing, kept, step)
         }
     }
 }
@@ -387,6 +412,8 @@ mod tests {
     #[derive(Debug, Default)]
     struct Splitter {
         asked: Mutex<usize>,
+        /// Refuses the face request.
+        no_face: bool,
     }
 
     impl LayerSplitter for Splitter {
@@ -398,6 +425,9 @@ mod tests {
         ) -> catchlight_auto_rig::Result<Vec<Rgba8>> {
             *self.asked.lock().unwrap() += 1;
             let body = pictures.len() == 1;
+            if !body && self.no_face {
+                return Err(RigError::Source("credits are depleted".to_owned()));
+            }
             Ok((0..LAYERS)
                 .map(|layer| {
                     Grid::from_fn(h, w, |y, x| {
@@ -433,7 +463,7 @@ mod tests {
             told.push(at);
             true
         };
-        let found = split_drawing_with(&splitter, &drawing(), &mut step)
+        let found = split_drawing_with(&splitter, &drawing(), &mut None, &mut step)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -454,10 +484,37 @@ mod tests {
     fn a_split_stops_between_requests_when_told() {
         let splitter = Splitter::default();
         let mut step = |at| at != SplitStep::Face;
-        let stopped = split_drawing_with(&splitter, &drawing(), &mut step).unwrap();
+        let mut kept = None;
+        let stopped = split_drawing_with(&splitter, &drawing(), &mut kept, &mut step).unwrap();
         assert!(stopped.is_none());
         assert_eq!(*splitter.asked.lock().unwrap(), 1);
-        let error = split_drawing_with(&splitter, b"not a picture", &mut |_| true).unwrap_err();
+        assert!(kept.is_some(), "the body is paid for, so kept");
+        let error =
+            split_drawing_with(&splitter, b"not a picture", &mut None, &mut |_| true).unwrap_err();
         assert!(error.to_string().contains("drawing"), "{error}");
+    }
+
+    #[test]
+    fn a_kept_body_outlasts_a_failed_face_and_is_not_asked_for_again() {
+        let failing = Splitter {
+            no_face: true,
+            ..Splitter::default()
+        };
+        let mut kept = None;
+        let error = split_drawing_with(&failing, &drawing(), &mut kept, &mut |_| true).unwrap_err();
+        assert!(error.to_string().contains("depleted"), "{error}");
+        assert!(kept.is_some());
+        assert!(!format!("{kept:?}").contains('['), "no pixels in {kept:?}");
+
+        let splitter = Splitter::default();
+        let mut told = Vec::new();
+        let mut step = |at| {
+            told.push(at);
+            true
+        };
+        let found = split_drawing_with(&splitter, &drawing(), &mut kept, &mut step).unwrap();
+        assert!(found.is_some() && kept.is_some());
+        assert_eq!(told, [SplitStep::Face, SplitStep::Assembling]);
+        assert_eq!(*splitter.asked.lock().unwrap(), 1, "only the face");
     }
 }
