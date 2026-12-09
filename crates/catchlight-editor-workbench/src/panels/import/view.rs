@@ -345,6 +345,10 @@ impl Importer {
             _ => {
                 if let Some(wanted) = self.key_missing() {
                     wanted
+                } else if self.to_split() && self.body_kept() {
+                    "Finishes splitting the drawing with the face's request: the body's layers \
+                     are kept. Gemini charges for it."
+                        .to_owned()
                 } else if self.to_split() && to_draw > 0 {
                     format!(
                         "Splits the drawing in two requests, then draws {to_draw} {pictures}. \

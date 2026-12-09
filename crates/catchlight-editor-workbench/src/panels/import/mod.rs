@@ -23,7 +23,7 @@ use catchlight_editor_protocol::{
     ResponseBody, RigOptions, SessionId, SessionSource,
 };
 pub use catchlight_editor_server::SplitStep;
-use catchlight_editor_server::{Attachments, Editor};
+use catchlight_editor_server::{Attachments, Editor, SplitBody};
 
 use crate::jobs::JobId;
 use crate::modes::Guarded;
@@ -187,6 +187,9 @@ pub struct Importer {
     layers: Option<Layers>,
     /// The drawing chosen to split, kept beside its split.
     drawing: Option<Drawing>,
+    /// The body's layers of the drawing's split, once paid for, which a
+    /// split that stopped after them starts from. Held by a split running.
+    body: Arc<std::sync::Mutex<Option<SplitBody>>>,
     /// Which service draws the art.
     service: ImageService,
     options: RigOptions,
@@ -216,6 +219,7 @@ impl Default for Importer {
             open: false,
             layers: None,
             drawing: None,
+            body: Arc::default(),
             service: ImageService::OpenAi,
             options: DEFAULT_OPTIONS,
             art: Default::default(),
@@ -340,6 +344,11 @@ impl Importer {
     /// A drawing is chosen and not split yet.
     const fn to_split(&self) -> bool {
         self.drawing.is_some() && self.layers.is_none()
+    }
+
+    /// The split's body layers are paid for; false while a split holds them.
+    fn body_kept(&self) -> bool {
+        matches!(self.body.try_lock().as_deref(), Ok(Some(_)))
     }
 
     const fn image_model(&self, service: ImageService) -> Option<&ImageModelInfo> {
@@ -501,6 +510,7 @@ impl Workbench {
         };
         let had = importer.layers.replace(found.layers).is_some() || importer.drawing.is_some();
         importer.drawing = None;
+        importer.body = Arc::default();
         importer.took_artwork(&found.beside, had);
     }
 
@@ -536,6 +546,7 @@ impl Workbench {
             title,
             bytes: bytes.into(),
         });
+        importer.body = Arc::default();
         importer.service = ImageService::Gemini;
         importer.took_artwork(&[], had);
     }
@@ -849,8 +860,10 @@ impl Workbench {
         let from = importer.artwork;
         let phase = Arc::new(std::sync::Mutex::new(match source {
             Source::Layers(_) => Phase::Drawing,
+            Source::Drawing(_) if importer.body_kept() => Phase::Splitting(SplitStep::Face),
             Source::Drawing(_) => Phase::Splitting(SplitStep::Body),
         }));
+        let body = importer.body.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let label = format!("Importing {}", source.title());
         let (at, stop) = (phase.clone(), cancel.clone());
@@ -872,6 +885,7 @@ impl Workbench {
                     host,
                     drawer: &*drawer,
                     service,
+                    body: &body,
                     phase: &at,
                     cancel: &stop,
                 };
@@ -1011,6 +1025,7 @@ struct Running<'a> {
     host: &'a Editor,
     drawer: &'a dyn ArtDrawer,
     service: ImageService,
+    body: &'a std::sync::Mutex<Option<SplitBody>>,
     phase: &'a std::sync::Mutex<Phase>,
     cancel: &'a AtomicBool,
 }
@@ -1043,7 +1058,15 @@ impl Running<'_> {
                     self.enter(Phase::Splitting(at));
                     true
                 };
-                match self.drawer.split(self.host, &drawing.bytes, &mut step) {
+                let mut body = self
+                    .body
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let split = self
+                    .drawer
+                    .split(self.host, &drawing.bytes, &mut body, &mut step);
+                drop(body);
+                match split {
                     Ok(Some(found)) => {
                         let layers = Layers {
                             title: drawing.title,

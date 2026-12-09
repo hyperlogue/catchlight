@@ -19,8 +19,13 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
+use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
+use catchlight_auto_rig::image_edit::LayerSplitter;
+use catchlight_auto_rig::split::LAYERS;
 use catchlight_editor_protocol::{ExpressionArtKind, ImageService, SessionId};
-use catchlight_editor_server::{Attachments, Editor, ImageModel, NamedBytes, NoKeptStore};
+use catchlight_editor_server::{
+    Attachments, Editor, ImageModel, NamedBytes, NoKeptStore, SplitBody, split_drawing_with,
+};
 use catchlight_editor_workbench::panels::import::{
     ART, ArtAction, ArtDrawer, ArtSource, Dropped, ImportView, KeyView, MISSING_PICTURE, Picture,
     RigStep, SplitStep, file_key,
@@ -42,6 +47,46 @@ struct StandIn {
     split: Mutex<NamedBytes>,
     splits: Mutex<usize>,
     steps: Mutex<Vec<SplitStep>>,
+    /// The next face request is refused, as a service out of credit does.
+    refuse_face: Mutex<bool>,
+    /// "body" or "face", for each request made of the layer model.
+    requests: Mutex<Vec<&'static str>>,
+}
+
+/// Small blocks for layers, the head's where the face request expects it,
+/// so the split's own steps run without a real model.
+impl LayerSplitter for StandIn {
+    fn layers(
+        &self,
+        pictures: &[&Rgb8],
+        _prompt: &str,
+        _size: (usize, usize),
+    ) -> catchlight_auto_rig::Result<Vec<Rgba8>> {
+        let body = pictures.len() == 1;
+        self.requests
+            .lock()
+            .unwrap()
+            .push(if body { "body" } else { "face" });
+        if !body && std::mem::take(&mut *self.refuse_face.lock().unwrap()) {
+            return Err(catchlight_auto_rig::RigError::Source(
+                "the image edit failed: Your prepayment credits are depleted. (status 402)"
+                    .to_owned(),
+            ));
+        }
+        let (h, w) = if body { (60, 40) } else { (32, 32) };
+        Ok((0..LAYERS)
+            .map(|layer| {
+                Grid::from_fn(h, w, |y, x| {
+                    let inside = (h / 4..h / 2).contains(&y) && (w / 4..3 * w / 4).contains(&x);
+                    if inside && layer > 0 {
+                        [layer as u8 * 20, 90, 90, 255]
+                    } else {
+                        [0; 4]
+                    }
+                })
+            })
+            .collect())
+    }
 }
 
 impl StandIn {
@@ -101,18 +146,22 @@ impl ArtDrawer for StandIn {
         &self,
         _host: &Editor,
         drawing: &[u8],
+        kept: &mut Option<SplitBody>,
         step: &mut dyn FnMut(SplitStep) -> bool,
     ) -> Result<Option<NamedBytes>, String> {
-        assert!(drawing.starts_with(b"\x89PNG"), "the drawing's bytes");
         *self.splits.lock().unwrap() += 1;
         self.wait();
-        for at in [SplitStep::Body, SplitStep::Face, SplitStep::Assembling] {
-            if !step(at) {
-                return Ok(None);
+        let mut told = |at| {
+            let going = step(at);
+            if going {
+                self.steps.lock().unwrap().push(at);
             }
-            self.steps.lock().unwrap().push(at);
-        }
-        Ok(Some(self.split.lock().unwrap().clone()))
+            going
+        };
+        let split = split_drawing_with(self, drawing, kept, &mut told);
+        // The blocks rig to nothing; the export stands in for their layers.
+        let split = split.map_err(|error| error.to_string())?;
+        Ok(split.map(|_| self.split.lock().unwrap().clone()))
     }
 }
 
@@ -804,6 +853,75 @@ fn a_split_is_kept_when_a_later_step_fails() {
     assert_eq!(shown.layers.chosen.as_deref(), Some("akari (5 layers)"));
     assert!(shown.layers.drawing.is_none() && !shown.layers.pictures.is_empty());
     assert!(import.wb().set_image_service(ImageService::OpenAi).is_ok());
+}
+
+#[test]
+fn a_face_refused_keeps_the_body_for_the_retry() {
+    let mut import = Import::drawn(false);
+    import
+        .wb()
+        .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
+    import.bench.settle();
+    import.turn_off(&ART);
+    import.wb().set_rig_step(RigStep::TuneHair, false);
+    *import.drawer.refuse_face.lock().unwrap() = true;
+    import.wb().start_import().unwrap();
+    import.bench.settle();
+    let shown = import.view();
+    let error = shown.error.unwrap();
+    assert!(error.contains("prepayment credits are depleted"), "{error}");
+    assert_eq!(shown.layers.chosen.as_deref(), Some("portrait (drawing)"));
+    assert!(
+        shown
+            .hint
+            .as_deref()
+            .unwrap()
+            .contains("body's layers are kept"),
+        "{:?}",
+        shown.hint
+    );
+    assert_eq!(*import.drawer.requests.lock().unwrap(), ["body", "face"]);
+
+    import.drawer.requests.lock().unwrap().clear();
+    import.drawer.steps.lock().unwrap().clear();
+    import.drawer.hold();
+    import.wb().start_import().unwrap();
+    assert_eq!(
+        import.view().hint.as_deref(),
+        Some("Splitting the drawing: Gemini draws the face's layers.")
+    );
+    import.drawer.release();
+    import.bench.settle();
+    assert_eq!(*import.drawer.requests.lock().unwrap(), ["face"]);
+    assert_eq!(
+        *import.drawer.steps.lock().unwrap(),
+        [SplitStep::Face, SplitStep::Assembling]
+    );
+    assert_eq!(import.bench.workbench.tabs().len(), 1);
+}
+
+#[test]
+fn another_drawing_forgets_the_kept_body() {
+    let mut import = Import::drawn(false);
+    import
+        .wb()
+        .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
+    import.bench.settle();
+    import.turn_off(&ART);
+    import.wb().set_rig_step(RigStep::TuneHair, false);
+    *import.drawer.refuse_face.lock().unwrap() = true;
+    import.wb().start_import().unwrap();
+    import.bench.settle();
+
+    let other = import.dir.path().join("other.png");
+    std::fs::write(&other, png(30, 40, [10, 20, 30])).unwrap();
+    import.wb().choose_layers(vec![other]).unwrap();
+    import.bench.settle();
+    import.drawer.requests.lock().unwrap().clear();
+    import.wb().start_import().unwrap();
+    import.bench.settle();
+    assert_eq!(*import.drawer.requests.lock().unwrap(), ["body", "face"]);
+    assert_eq!(import.bench.workbench.tabs()[0].title, "other.clm");
 }
 
 #[test]
