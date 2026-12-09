@@ -13,6 +13,7 @@ catchlight_ui::actions!(
     [
         NewModel,
         OpenModel,
+        NewFromDrawing,
         ImportLayers,
         ImportArtwork,
         Save,
@@ -74,6 +75,7 @@ macro_rules! window_actions {
 window_actions! {
     [NewModel] => NewModel,
     [OpenModel] => OpenModel,
+    [NewFromDrawing] => NewFromDrawing,
     [ImportLayers] => ImportLayers,
     [ImportArtwork] => ImportArtwork,
     [Save] => Save,

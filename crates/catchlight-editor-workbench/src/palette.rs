@@ -138,10 +138,17 @@ impl Workbench {
                 self.live(active),
             ),
             command(
-                WindowAction::ImportLayers,
-                "Import a character…",
-                "Rig a drawing, or a See-through PSD or folder",
+                WindowAction::NewFromDrawing,
+                "New Character from Drawing…",
+                "Split one drawing into layers and rig it",
                 "spark",
+                true,
+            ),
+            command(
+                WindowAction::ImportLayers,
+                "Import Layers…",
+                "Rig a See-through PSD or folder of layers",
+                "composite",
                 true,
             ),
             command(

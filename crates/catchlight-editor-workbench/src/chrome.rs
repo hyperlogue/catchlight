@@ -86,6 +86,9 @@ impl Shortcut {
 pub enum WindowAction {
     NewModel,
     OpenModel,
+    /// Opens the import dialog on choosing a drawing.
+    NewFromDrawing,
+    /// Opens the import dialog on choosing See-through's layers.
     ImportLayers,
     ImportArtwork,
     Save,
@@ -436,6 +439,11 @@ pub struct Welcome {
     pub eyebrow: &'static str,
     /// Two lines, the second emphasized.
     pub headline: [&'static str; 2],
+    /// The card takes a dropped drawing; these say so.
+    pub drop_title: &'static str,
+    pub drop_text: &'static str,
+    /// The one highlighted action.
+    pub create: Control,
     pub actions: [Control; 3],
     pub footnote: &'static str,
 }
@@ -726,7 +734,12 @@ impl Workbench {
                 vec![
                     Control::new(WindowAction::NewModel, "New model", "plus"),
                     Control::new(WindowAction::OpenModel, "Open model…", "group"),
-                    Control::new(WindowAction::ImportLayers, "Import a character…", "spark"),
+                    Control::new(
+                        WindowAction::NewFromDrawing,
+                        "New Character from Drawing…",
+                        "spark",
+                    ),
+                    Control::new(WindowAction::ImportLayers, "Import Layers…", "composite"),
                     Control::new(WindowAction::ImportArtwork, "Import artwork…", "upload")
                         .enabled(self.can_import_artwork(active)),
                 ],
@@ -879,13 +892,19 @@ impl Workbench {
             welcome: replica.is_none().then(|| Welcome {
                 eyebrow: "REAL-TIME 2.5D CHARACTER ENGINE",
                 headline: ["Your characters,", "brought to life."],
+                drop_title: "Drop a character drawing here",
+                drop_text: "One picture is enough. Catchlight splits it into layers and rigs it.",
+                create: Control::new(
+                    WindowAction::NewFromDrawing,
+                    "Create from a drawing…",
+                    "spark",
+                ),
                 actions: [
-                    Control::new(WindowAction::NewModel, "Create a model", "plus"),
                     Control::new(WindowAction::OpenModel, "Open a model", "group"),
-                    Control::new(WindowAction::ImportLayers, "Import a character", "spark"),
+                    Control::new(WindowAction::NewModel, "Start an empty model", "plus"),
+                    Control::new(WindowAction::ImportLayers, "Import layers…", "composite"),
                 ],
-                footnote: "Or drop a .clm file, a character drawing or a See-through PSD anywhere \
-                           on the canvas",
+                footnote: "A .clm file or a See-through PSD dropped anywhere opens too.",
             }),
         }
     }
@@ -1052,7 +1071,12 @@ impl Workbench {
             | WindowAction::ImportArtwork
             | WindowAction::SaveVersion => Ok(Ran::Window),
             WindowAction::NewModel => self.new_tab().map(|()| Ran::Done),
-            WindowAction::ImportLayers => self.open_import().map(|()| Ran::Done),
+            WindowAction::NewFromDrawing => self
+                .open_import_at(crate::panels::import::Route::Drawing)
+                .map(|()| Ran::Done),
+            WindowAction::ImportLayers => self
+                .open_import_at(crate::panels::import::Route::Layers)
+                .map(|()| Ran::Done),
             WindowAction::Save => self.save(session?).map(|_| Ran::Done),
             WindowAction::ExportPreview => self.export_preview(session?).map(|()| Ran::Done),
             WindowAction::CloseTab => self.close(session?).map(|()| Ran::Done),

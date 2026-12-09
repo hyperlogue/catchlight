@@ -290,14 +290,13 @@ impl Shell {
     }
 
     fn welcome(&self, welcome: &Welcome, cx: &mut Context<Self>) -> AnyElement {
-        let mut actions = row().gap(px(8.0));
+        let mut actions = row().gap(px(8.0)).justify_center();
         for (index, control) in welcome.actions.iter().enumerate() {
-            let mut button = self.button(("welcome", index), control, cx);
-            if index == 0 {
-                button = button.variant(ButtonVariant::Primary);
-            }
-            actions = actions.child(button);
+            actions = actions.child(self.button(("welcome", index), control, cx));
         }
+        let create = self
+            .button("welcome-create", &welcome.create, cx)
+            .variant(ButtonVariant::Primary);
         let [lead, emphasis] = welcome.headline;
         column()
             .absolute()
@@ -307,9 +306,10 @@ impl Shell {
             .child(
                 column()
                     .id("welcome")
+                    .w(px(520.0))
                     .items_center()
                     .gap(px(12.0))
-                    .p(px(24.0))
+                    .p(px(26.0))
                     .bg(TOKENS.surface)
                     .border_1()
                     .border_color(TOKENS.border_strong)
@@ -322,6 +322,27 @@ impl Shell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(lead)
                             .child(div().text_color(TOKENS.accent).child(emphasis)),
+                    )
+                    .child(
+                        column()
+                            .w_full()
+                            .items_center()
+                            .gap(px(4.0))
+                            .px(px(18.0))
+                            .py(px(22.0))
+                            .rounded(px(12.0))
+                            .bg(TOKENS.well)
+                            .border_1()
+                            .border_dashed()
+                            .border_color(TOKENS.border_strong)
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(welcome.drop_title),
+                            )
+                            .child(Label::hint(welcome.drop_text))
+                            .child(div().pt(px(8.0)).child(create)),
                     )
                     .child(actions)
                     .child(Label::hint(welcome.footnote)),

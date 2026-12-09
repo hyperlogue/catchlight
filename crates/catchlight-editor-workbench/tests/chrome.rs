@@ -91,8 +91,11 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
     assert!(!toolbar.save.enabled && !toolbar.undo.enabled);
     assert!(toolbar.versions.is_none() && toolbar.review.is_none());
     let file = wb.menus().file;
-    assert!(file[0][2].enabled, "importing layers needs no model");
-    assert!(!file[0][3].enabled && !file[1][3].enabled);
+    assert!(
+        file[0][2].enabled && file[0][3].enabled,
+        "creating a character needs no model"
+    );
+    assert!(!file[0][4].enabled && !file[1][3].enabled);
     let import = wb.artwork_import();
     assert_eq!(
         (
@@ -117,7 +120,17 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
     assert_eq!(status.title, "No model open");
     assert_eq!(status.selection, "Nothing selected");
     let canvas = wb.canvas_chrome();
-    assert!(canvas.welcome.is_some() && canvas.hint.is_none() && canvas.modes.is_none());
+    assert!(canvas.hint.is_none() && canvas.modes.is_none());
+    let welcome = canvas.welcome.clone().unwrap();
+    assert_eq!(welcome.create.action, WindowAction::NewFromDrawing);
+    assert_eq!(
+        welcome.actions.map(|c| c.action),
+        [
+            WindowAction::OpenModel,
+            WindowAction::NewModel,
+            WindowAction::ImportLayers
+        ]
+    );
     assert!(canvas.tools.is_none() && canvas.scene_label.is_none());
     assert!(!canvas.zoom.fit.enabled && canvas.zoom.zoom_in.enabled);
     let menus = wb.menus();
@@ -132,6 +145,7 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
         [
             (WindowAction::NewModel, true),
             (WindowAction::OpenModel, true),
+            (WindowAction::NewFromDrawing, true),
             (WindowAction::ImportLayers, true),
             (WindowAction::ImportArtwork, false),
             (WindowAction::Save, false),
@@ -365,8 +379,8 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     assert_eq!(toolbar.versions.unwrap().label.as_deref(), Some("Current"));
     assert_eq!(toolbar.review.unwrap().label, "Review");
     let file = wb.menus().file;
-    assert_eq!(file[0][3].action, WindowAction::ImportArtwork);
-    assert!(file[0][3].enabled && file[1][3].enabled);
+    assert_eq!(file[0][4].action, WindowAction::ImportArtwork);
+    assert!(file[0][4].enabled && file[1][3].enabled);
     assert!(wb.artwork_import().control.enabled);
     wb.save_version(session, "").unwrap();
     bench.settle();
@@ -392,7 +406,7 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     assert!(toolbar.review.is_some(), "review stays with the live model");
     let menus = wb.menus();
     assert!(
-        !menus.file[0][3].enabled && !wb.artwork_import().control.enabled,
+        !menus.file[0][4].enabled && !wb.artwork_import().control.enabled,
         "artwork goes into the live model"
     );
     assert!(menus.file[1][3].enabled, "the preview shows the version");
