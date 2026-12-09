@@ -14,7 +14,7 @@ use catchlight_editor_server::character_job::{
 
 use super::words::{self, Problem, plural, service_name, unit_title};
 use super::{
-    CharacterJobId, Content, JobPanel, Loaded, PanelTab, RigStep, SERVICES, Selected, Target,
+    CharacterJobId, Content, JobPanel, JobStep, Loaded, RigStep, SERVICES, Selected, Target,
     UnitState, Units, records_of, service_slot, tuning_value,
 };
 use crate::workbench::Workbench;
@@ -67,48 +67,68 @@ pub struct SaveButton {
     pub extensions: &'static [&'static str],
 }
 
+/// A job that cannot be read, among the past jobs: only deleting it is
+/// offered.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JobRow {
+pub struct UnreadableCard {
+    /// Why, as one plain sentence.
+    pub reason: String,
+    /// "Its folder: …".
+    pub folder: String,
+    /// The technical cause, shown dim and monospaced.
+    pub detail: String,
+    pub note: &'static str,
+    /// The folder and the detail show, in full, below the cards:
+    /// [`Workbench::toggle_past_job_details`].
+    pub expanded: bool,
+    /// "Show details" or "Hide details".
+    pub toggle: &'static str,
+}
+
+/// One past job. Clicking it is [`Workbench::open_past_job`], or for one
+/// that cannot be read [`Workbench::toggle_past_job_details`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobCard {
     /// For element ids.
     pub id: String,
-    /// `None` for a new character not kept yet.
-    pub job: Option<CharacterJobId>,
+    pub job: CharacterJobId,
     pub name: String,
     /// How far it is: "Needs a drawing", "Ready to split", "Layers ready",
-    /// "Ready to rig", "Rigged".
+    /// "Ready to rig", "Rigged", or "Cannot be read".
     pub note: &'static str,
     /// A run goes on it.
     pub running: Option<&'static str>,
     /// The note with when the job last changed, or that it is generating:
     /// "Ready to rig · 8 minutes ago".
     pub detail: String,
-    /// The job's drawing, small; `None` shows a neutral mark.
+    /// The top of the job's drawing or layers, square; `None` shows a
+    /// neutral mark.
     pub thumbnail: Option<super::Picture>,
-    pub selected: bool,
+    /// The job the steps show, marked with [`Self::open_mark`].
+    pub open: bool,
+    pub open_mark: Option<&'static str>,
     /// Renaming takes the new name through
     /// [`Workbench::rename_character_job`].
     pub rename: Option<&'static str>,
     /// Asks through [`Workbench::delete_character_job`].
-    pub delete: Option<Button>,
-    /// Selecting it is [`Workbench::select_character_job`]; a job that
-    /// cannot be read is not selected.
-    pub selectable: bool,
-    /// Rename and Delete show: on the selected row, and always on a job
-    /// that cannot be read.
-    pub actions: bool,
+    pub delete: Button,
     /// Drawn quieter: a job that cannot be read.
     pub dim: bool,
-    /// On hover: why a job cannot be read, and its folder.
-    pub tooltip: Option<String>,
+    pub unreadable: Option<UnreadableCard>,
 }
 
+/// What shows while there are no past jobs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JobList {
+pub struct EmptyPast {
     pub title: &'static str,
-    /// [`Workbench::new_character_job`].
-    pub new: Button,
-    pub rows: Vec<JobRow>,
-    pub empty: Option<&'static str>,
+    pub text: &'static str,
+}
+
+/// The past jobs, in place of the steps: [`Workbench::browse_past_jobs`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastJobsView {
+    pub cards: Vec<JobCard>,
+    pub empty: Option<EmptyPast>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,11 +168,19 @@ pub struct FileRow {
     pub selected: bool,
 }
 
+/// One of the steps in the title bar; an enabled one is
+/// [`Workbench::go_to_job_step`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TabView {
-    pub tab: PanelTab,
+pub struct StepView {
+    pub step: JobStep,
+    pub number: &'static str,
     pub label: &'static str,
+    /// The step shown.
+    pub current: bool,
+    /// Finished: drawn with a tick.
+    pub done: bool,
     pub enabled: bool,
+    /// Why it is off.
     pub reason: Option<String>,
 }
 
@@ -431,8 +459,9 @@ pub struct UnreadableView {
     pub delete: Button,
 }
 
+/// The files step's right side: what the selected file shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreviewTab {
+pub struct AssetsView {
     pub run: Option<RunView>,
     pub body: PreviewBody,
 }
@@ -488,7 +517,7 @@ pub struct TuningView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RigTab {
+pub struct RigView {
     pub enabled: bool,
     pub reason: Option<String>,
     /// What goes into the rig.
@@ -510,6 +539,9 @@ pub struct RigTab {
 /// One thing the rig is made from, and what of it there is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RigInput {
+    /// Clicking it goes back to the files with this one selected:
+    /// [`Workbench::select_job_file`].
+    pub target: Target,
     pub label: String,
     /// "16 layers", "Your file", or "Not given: the head keeps its usual
     /// motion".
@@ -519,27 +551,48 @@ pub struct RigInput {
     pub picture: Option<super::Picture>,
 }
 
-/// The panel's primary action.
+/// What a footer button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FooterAction {
     /// [`Workbench::generate`].
     Generate,
     /// [`Workbench::stop_generating`].
     Stop,
+    /// [`Workbench::next_job_step`].
+    Next,
+    /// [`Workbench::back_job_step`].
+    Back,
     /// [`Workbench::create_character`].
     Create,
 }
 
-/// The row pinned under the panel: what the primary action will do or how
-/// it goes on the left, closing and the primary action on the right.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FooterButton {
+    pub action: FooterAction,
+    pub button: Button,
+    /// At most one button of the footer is primary.
+    pub primary: bool,
+}
+
+/// The row pinned under the steps: how it goes on the left, closing and
+/// the step's actions on the right, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Footer {
     pub status: Option<String>,
     /// The status is a failure.
     pub failed: bool,
-    /// [`Workbench::close_character_jobs`]: "Hide" while a run goes.
-    pub close: &'static str,
-    pub primary: Option<(FooterAction, Button)>,
+    /// [`Workbench::close_character_jobs`]: "Hide" while a run goes; not on
+    /// the rig step.
+    pub close: Option<&'static str>,
+    pub buttons: Vec<FooterButton>,
+}
+
+impl Footer {
+    /// The primary button, if one is.
+    #[must_use]
+    pub fn primary(&self) -> Option<&FooterButton> {
+        self.buttons.iter().find(|button| button.primary)
+    }
 }
 
 /// Deleting a job waits for this: [`Workbench::confirm_character_job_delete`]
@@ -554,10 +607,13 @@ pub struct ConfirmView {
     pub confirm: &'static str,
 }
 
-/// The whole panel.
+/// The whole panel: the steps of one job, or the past jobs in their place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobPanelView {
+    /// "Create a character", or "Past jobs" while they show.
     pub title: &'static str,
+    /// Beside the title on the steps: the job's name.
+    pub subtitle: Option<String>,
     /// [`Workbench::close_character_jobs`]: "Hide" while a run goes.
     pub close: &'static str,
     pub error: Option<String>,
@@ -565,15 +621,25 @@ pub struct JobPanelView {
     pub no_store: Option<&'static str>,
     /// "Reading…" while the store is read or changed.
     pub busy: Option<&'static str>,
-    pub jobs: JobList,
+    /// Past jobs show in place of the steps.
+    pub browsing: bool,
+    /// On the steps: [`Workbench::browse_past_jobs`].
+    pub browse: Option<Button>,
+    /// Among past jobs, the arrow left of the title:
+    /// [`Workbench::close_past_jobs`]; this is its tooltip.
+    pub back: Option<&'static str>,
+    /// Among past jobs: [`Workbench::new_character_job`].
+    pub new: Option<Button>,
+    /// In the title bar, on the steps only.
+    pub steps: Vec<StepView>,
+    pub step: JobStep,
     /// "Files", over the tree.
     pub files_title: &'static str,
     pub files: Vec<FileRow>,
-    /// [`Workbench::set_job_tab`].
-    pub tabs: Vec<TabView>,
-    pub tab: PanelTab,
-    pub preview: PreviewTab,
-    pub rig: RigTab,
+    pub assets: AssetsView,
+    pub rig: RigView,
+    /// While browsing.
+    pub past: Option<PastJobsView>,
     pub footer: Footer,
     pub confirm: Option<ConfirmView>,
 }
@@ -723,6 +789,9 @@ const OUTDATED: &str = "outdated";
 
 const READING: &str = "Reading…";
 
+const UNREADABLE_NOTE: &str =
+    "It may still hold replies that were paid for. Catchlight can only delete it.";
+
 /// The most characters of a file name a version's row shows.
 const ROW_NAME: usize = 26;
 
@@ -737,33 +806,15 @@ impl JobPanel {
         Some((ran.units.clone(), false, &ran.name))
     }
 
-    fn jobs_view(&self, wall: SystemTime) -> JobList {
-        let mut rows = Vec::new();
-        if self.selected == Some(Selected::Draft) {
-            let note = "Needs a drawing or layers";
-            rows.push(JobRow {
-                id: "job-new".to_owned(),
-                job: None,
-                name: super::NEW_NAME.to_owned(),
-                note,
-                running: None,
-                detail: note.to_owned(),
-                thumbnail: None,
-                selected: true,
-                rename: None,
-                delete: None,
-                selectable: true,
-                actions: false,
-                dim: false,
-                tooltip: None,
-            });
-        }
+    fn past_view(&self, wall: SystemTime) -> PastJobsView {
+        let mut cards = Vec::new();
         for summary in &self.list {
             let running = self.running_on(&summary.id);
             let generating = running.then_some("Generating…");
-            rows.push(JobRow {
+            let open = self.selected() == Some(&summary.id);
+            cards.push(JobCard {
                 id: format!("job-{}", summary.id),
-                job: Some(summary.id.clone()),
+                job: summary.id.clone(),
                 name: summary.name.clone(),
                 note: note(summary),
                 running: generating,
@@ -780,52 +831,67 @@ impl JobPanel {
                     .iter()
                     .find(|(job, _)| job == &summary.id)
                     .map(|(_, picture)| picture.clone()),
-                selected: self.selected() == Some(&summary.id),
+                open,
+                open_mark: open.then_some("Open"),
                 rename: Some("Rename"),
-                delete: Some(Button::new(
-                    "Delete",
-                    running.then(|| "Stop its run first.".to_owned()),
-                )),
-                selectable: true,
-                actions: self.selected() == Some(&summary.id),
+                delete: Button::new("Delete", running.then(|| "Stop its run first.".to_owned())),
                 dim: false,
-                tooltip: None,
+                unreadable: None,
             });
         }
         for job in &self.unreadable {
-            rows.push(JobRow {
+            let expanded = self.details.as_ref() == Some(&job.id);
+            cards.push(JobCard {
                 id: format!("job-{}", job.id),
-                job: Some(job.id.clone()),
+                job: job.id.clone(),
                 name: "Cannot be read".to_owned(),
                 note: "Cannot be read",
                 running: None,
                 detail: job.reason.clone(),
                 thumbnail: None,
-                selected: self.selected() == Some(&job.id),
+                open: false,
+                open_mark: None,
                 rename: None,
-                delete: Some(Button::new("Delete", None)),
-                selectable: true,
-                actions: true,
+                delete: Button::new("Delete", None),
                 dim: true,
-                tooltip: Some(format!(
-                    "{}\n{}\n{}",
-                    job.reason,
-                    job.dir.display(),
-                    job.detail
-                )),
+                unreadable: Some(UnreadableCard {
+                    reason: job.reason.clone(),
+                    folder: format!("Its folder: {}", job.dir.display()),
+                    detail: job.detail.clone(),
+                    note: UNREADABLE_NOTE,
+                    expanded,
+                    toggle: if expanded {
+                        "Hide details"
+                    } else {
+                        "Show details"
+                    },
+                }),
             });
         }
-        let empty = (rows.is_empty() && self.listed)
-            .then_some("No characters yet. Drop a drawing or layers here to start one.");
-        JobList {
-            title: "Characters",
-            new: Button::new(
-                "New character",
-                self.store_missing()
-                    .then(|| "There is nowhere to keep characters.".to_owned()),
-            ),
-            rows,
-            empty,
+        let empty = (cards.is_empty() && self.listed).then_some(EmptyPast {
+            title: "No characters yet",
+            text: "Start a new character, or drop a drawing or layers here.",
+        });
+        PastJobsView { cards, empty }
+    }
+
+    fn new_button(&self) -> Button {
+        Button::new(
+            "New character",
+            self.store_missing()
+                .then(|| "There is nowhere to keep characters.".to_owned()),
+        )
+    }
+
+    /// The job's name beside the title.
+    fn subtitle(&self) -> Option<String> {
+        match self.selected.as_ref()? {
+            Selected::Draft => Some(super::NEW_NAME.to_owned()),
+            Selected::Job(id) => self
+                .list
+                .iter()
+                .find(|summary| &summary.id == id)
+                .map(|summary| summary.name.clone()),
         }
     }
 
@@ -967,22 +1033,26 @@ impl JobPanel {
         }
     }
 
-    fn tabs_view(&self) -> Vec<TabView> {
-        let rig = match self.loaded_job() {
-            Some(loaded) => loaded.job.can_rig().err(),
-            None => Some("Choose or start a character first.".to_owned()),
-        };
+    fn steps_view(&self) -> Vec<StepView> {
+        let rig = self.rig_blocker();
+        let ready = rig.is_none();
         vec![
-            TabView {
-                tab: PanelTab::Preview,
-                label: "Preview",
+            StepView {
+                step: JobStep::Assets,
+                number: "1",
+                label: "Assets",
+                current: self.step == JobStep::Assets,
+                done: ready,
                 enabled: true,
                 reason: None,
             },
-            TabView {
-                tab: PanelTab::Rig,
+            StepView {
+                step: JobStep::Rig,
+                number: "2",
                 label: "Rig",
-                enabled: rig.is_none(),
+                current: self.step == JobStep::Rig,
+                done: false,
+                enabled: ready,
                 reason: rig,
             },
         ]
@@ -1397,9 +1467,7 @@ impl JobPanel {
 
     fn body(&self, wall: SystemTime) -> PreviewBody {
         let Some(selected) = &self.selected else {
-            return PreviewBody::Empty(
-                "Choose a character, or start a new one from a drawing or layers.",
-            );
+            return PreviewBody::Empty("Start a new character, or open one from the past jobs.");
         };
         if let Some(job) = self
             .unreadable
@@ -1413,8 +1481,7 @@ impl JobPanel {
                 reason: job.reason.clone(),
                 folder: format!("Its folder: {}", job.dir.display()),
                 detail: job.detail.clone(),
-                note: "It may still hold replies that were paid for. Catchlight can only \
-                       delete it.",
+                note: UNREADABLE_NOTE,
             });
         }
         let Some(target) = &self.target else {
@@ -1649,6 +1716,7 @@ impl JobPanel {
             .filter(|f| f.key.starts_with(LAYERS) && f.key != LAYER_INFO && f.current.is_some())
             .count();
         let mut inputs = vec![RigInput {
+            target: Target::Layers,
             label: words::file_title(LAYERS),
             state: if layers > 0 {
                 plural(layers, "layer", "layers")
@@ -1666,6 +1734,7 @@ impl JobPanel {
             let file = files.iter().find(|f| f.key == key);
             let state = file.filter(|f| f.current.is_some()).map(|f| f.state);
             inputs.push(RigInput {
+                target: Target::file(key),
                 label: words::file_title(key),
                 state: state.map_or(missing, badge).to_owned(),
                 given: state.is_some(),
@@ -1683,13 +1752,13 @@ impl JobPanel {
         Some(format!("Rigged {}", words::ago(rigged, wall)))
     }
 
-    fn rig_view(&self, wall: SystemTime) -> RigTab {
+    fn rig_view(&self, wall: SystemTime) -> RigView {
         let reason = match self.loaded_job() {
             Some(loaded) => loaded.job.can_rig().err(),
             None => Some("Choose or start a character first.".to_owned()),
         };
         let enabled = reason.is_none() && !self.form.rigging;
-        RigTab {
+        RigView {
             enabled: reason.is_none(),
             reason,
             inputs_title: "Made from",
@@ -1748,7 +1817,7 @@ impl JobPanel {
     #[must_use]
     pub fn view(&self, now: Instant, wall: SystemTime) -> JobPanelView {
         let no_store = self.store_missing().then_some(super::NO_STORE);
-        let preview = PreviewTab {
+        let assets = AssetsView {
             run: self.run_view(now),
             body: if no_store.is_some() {
                 PreviewBody::Empty(super::NO_STORE)
@@ -1757,67 +1826,101 @@ impl JobPanel {
             },
         };
         let rig = self.rig_view(wall);
+        let browsing = self.browsing;
         JobPanelView {
-            title: "Create a character",
+            title: if browsing {
+                "Past jobs"
+            } else {
+                "Create a character"
+            },
+            subtitle: (!browsing).then(|| self.subtitle()).flatten(),
             close: if self.run.is_some() { "Hide" } else { "Close" },
             error: self.error.clone(),
             no_store,
             busy: self.busy().then_some(READING),
-            jobs: self.jobs_view(wall),
+            browsing,
+            browse: (!browsing).then(|| Button::new("Browse past jobs", None)),
+            back: browsing.then_some("Back to the character"),
+            new: browsing.then(|| self.new_button()),
+            steps: if browsing {
+                Vec::new()
+            } else {
+                self.steps_view()
+            },
+            step: self.step,
             files_title: "Files",
             files: self.files_view(),
-            tabs: self.tabs_view(),
-            tab: self.tab,
-            footer: self.footer(&preview, &rig),
-            preview,
+            footer: self.footer(&assets, &rig),
+            past: browsing.then(|| self.past_view(wall)),
+            assets,
             rig,
             confirm: self.confirm_view(),
         }
     }
 
-    /// The pinned row's status and primary action for what shows.
-    fn footer(&self, preview: &PreviewTab, rig: &RigTab) -> Footer {
+    /// The pinned row for the step shown: its status, then its buttons,
+    /// one of them primary at most.
+    fn footer(&self, assets: &AssetsView, rig: &RigView) -> Footer {
         let close = if self.run.is_some() { "Hide" } else { "Close" };
-        let busy = || {
-            if self.checks > 0 {
-                Some(super::CHECKING.to_owned())
-            } else {
-                self.busy().then(|| READING.to_owned())
+        if self.step == JobStep::Rig {
+            let (status, failed) = match &rig.error {
+                Some(error) => (Some(error.clone()), true),
+                None => (rig.status.clone(), false),
+            };
+            return Footer {
+                status,
+                failed,
+                close: None,
+                buttons: vec![
+                    FooterButton {
+                        action: FooterAction::Back,
+                        button: Button::new("Back", None),
+                        primary: false,
+                    },
+                    FooterButton {
+                        action: FooterAction::Create,
+                        button: rig.create.clone(),
+                        primary: true,
+                    },
+                ],
+            };
+        }
+        let next = Button::new("Next", self.rig_blocker());
+        let ready = next.enabled;
+        let mut buttons = Vec::new();
+        let status = match (&assets.run, &assets.body) {
+            (Some(run), _) if run.dismiss.is_none() => {
+                let stop = run.stop.clone().unwrap_or_else(|| {
+                    Button::new("Stop", Some("Stopping after this step…".to_owned()))
+                });
+                buttons.push(FooterButton {
+                    action: FooterAction::Stop,
+                    button: stop,
+                    primary: false,
+                });
+                Some(run.status.clone())
             }
+            (_, PreviewBody::Generate(generate)) => {
+                buttons.push(FooterButton {
+                    action: FooterAction::Generate,
+                    button: generate.generate.clone(),
+                    primary: !ready,
+                });
+                Some(generate.total.clone())
+            }
+            _ if self.checks > 0 => Some(super::CHECKING.to_owned()),
+            _ => self.busy().then(|| READING.to_owned()),
         };
-        let (status, failed, primary) = match self.tab {
-            PanelTab::Rig => match &rig.error {
-                Some(error) => (Some(error.clone()), true, None),
-                None => (rig.status.clone(), false, None),
-            },
-            PanelTab::Preview => match (&preview.run, &preview.body) {
-                (Some(run), _) if run.dismiss.is_none() => {
-                    let stop = run.stop.clone().unwrap_or_else(|| {
-                        Button::new("Stop", Some("Stopping after this step…".to_owned()))
-                    });
-                    (
-                        Some(run.status.clone()),
-                        false,
-                        Some((FooterAction::Stop, stop)),
-                    )
-                }
-                (_, PreviewBody::Generate(generate)) => (
-                    Some(generate.total.clone()),
-                    false,
-                    Some((FooterAction::Generate, generate.generate.clone())),
-                ),
-                _ => (busy(), false, None),
-            },
-        };
-        let primary = primary.or_else(|| {
-            (self.tab == PanelTab::Rig && self.loaded_job().is_some())
-                .then(|| (FooterAction::Create, rig.create.clone()))
+        buttons.push(FooterButton {
+            action: FooterAction::Next,
+            button: next,
+            primary: ready,
         });
         Footer {
             status,
-            failed,
-            close,
-            primary,
+            failed: false,
+            close: Some(close),
+            buttons,
         }
     }
 

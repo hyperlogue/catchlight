@@ -10,9 +10,10 @@ use catchlight_editor_protocol::ImageService;
 use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::character_job::{
     Button as JobButton, CharacterJobId, ConfirmView, Content, DropView, FileMark, FileRow,
-    FileState, FileView, Footer, FooterAction, GenerateView, JobChip, JobList, JobPanelView,
-    JobRow, KeyCard, KeyState, LayersView, MarkKind, PanelTab, PickButton, Picture, PreviewBody,
-    RigTab, RowState, RunView, ServicePick, TuningRow, UnitRow, UseShown, Want as Pick,
+    FileState, FileView, Footer, FooterAction, GenerateView, JobCard, JobChip, JobPanelView,
+    JobStep, KeyCard, KeyState, LayersView, MarkKind, PastJobsView, PickButton, Picture,
+    PreviewBody, RigView, RowState, RunView, ServicePick, StepView, TuningRow, UnitRow,
+    UnreadableCard, UseShown, Want as Pick,
 };
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
@@ -21,9 +22,9 @@ use catchlight_ui::gpui::{
     Styled as _, Window, div, px, rgb,
 };
 use catchlight_ui::{
-    Button, ButtonVariant, Checkbox, Disclosure, Icon, IconButton, Image, ImageData, Label,
-    ListRow, Modal, ScrollArea, Segment, Segmented, TOKENS, Tab, TabStrip, TextField,
-    TextFieldState, column, row,
+    Button, ButtonVariant, Checkbox, Disclosure, EmptyState, Icon, IconButton, Image, ImageData,
+    Label, ListRow, Modal, ScrollArea, Segment, Segmented, Step, Steps, TOKENS, TextField,
+    TextFieldState, auto_columns, column, row,
 };
 
 use crate::files::{self, Want};
@@ -40,6 +41,12 @@ const HEIGHT: f32 = 800.0;
 const LEFT: f32 = 300.0;
 /// The side column beside a held file's picture.
 const SIDE: f32 = 260.0;
+/// The rig step's content is no wider than this, centred.
+const RIG_WIDTH: f32 = 780.0;
+/// Below this window width the title bar's "Browse past jobs" is an icon.
+const NARROW: f32 = 1300.0;
+/// A past job's picture.
+const CARD_PICTURE: f32 = 96.0;
 
 /// What the panel keeps between frames: the fields being typed in and the
 /// pictures made ready for drawing.
@@ -251,11 +258,26 @@ fn job_button(key: impl Into<String>, button: &JobButton) -> Button {
     drawn
 }
 
-const fn tab_value(tab: PanelTab) -> &'static str {
-    match tab {
-        PanelTab::Preview => "preview",
-        PanelTab::Rig => "rig",
+const fn step_value(step: JobStep) -> &'static str {
+    match step {
+        JobStep::Assets => "assets",
+        JobStep::Rig => "rig",
     }
+}
+
+fn steps(steps: &[StepView]) -> Steps {
+    let mut drawn = Steps::new("jobs-steps");
+    for step in steps {
+        let mut one = Step::new(step_value(step.step), step.number, step.label)
+            .current(step.current)
+            .done(step.done)
+            .disabled(!step.enabled);
+        if let Some(reason) = &step.reason {
+            one = one.tooltip(reason.clone());
+        }
+        drawn = drawn.step(one);
+    }
+    drawn
 }
 
 impl Shell {
@@ -275,56 +297,132 @@ impl Shell {
             self.characters.rename = None;
             return Vec::new();
         };
-        let left = column()
-            .w(px(LEFT))
-            .flex_none()
-            .min_h_0()
-            .gap(px(16.0))
-            .child(self.job_list(&view.jobs, cx))
-            .child(self.file_tree(view.files_title, &view.files, cx));
-        let mut right = column().flex_1().min_w_0().min_h_0().gap(px(10.0));
+        let mut notes = Vec::new();
         if let Some(text) = view.no_store {
-            right = right.child(note_box(TOKENS.warn).child(Label::new(text)));
+            notes.push(note_box(TOKENS.warn).child(Label::new(text)));
         }
         if let Some(error) = &view.error {
-            right = right.child(note_box(TOKENS.danger).child(Label::error(error.clone())));
+            notes.push(note_box(TOKENS.danger).child(Label::error(error.clone())));
         }
-        let mut tabs = TabStrip::new("jobs-tabs");
-        for tab in &view.tabs {
-            let value = tab_value(tab.tab);
-            let mut drawn = Tab::new(value, tab.label).disabled(!tab.enabled);
-            if let Some(reason) = &tab.reason {
-                drawn = drawn.tooltip(reason.clone());
-            }
-            tabs = tabs.tab(drawn);
-        }
-        let tabs = tabs.selected(tab_value(view.tab)).on_select(cx.listener(
-            |this, value: &SharedString, _, cx| {
-                let tab = if value.as_ref() == "rig" {
-                    PanelTab::Rig
-                } else {
-                    PanelTab::Preview
-                };
-                this.on_jobs(cx, |wb| wb.set_job_tab(tab));
-            },
-        ));
-        let body = match view.tab {
-            PanelTab::Preview => self.preview(view, window, cx),
-            PanelTab::Rig => Self::scrolled("jobs-rig", self.rig_tab(&view.rig, window, cx)),
-        };
-        right = right.child(tabs).child(body.flex_1().min_h_0());
+        let narrow = window.viewport_size().width < px(NARROW);
         let mut modal = Modal::new("jobs", view.title)
             .size(px(WIDTH), px(HEIGHT))
             .on_close(cx.listener(|this, _, _, cx| {
                 this.on_jobs(cx, Workbench::close_character_jobs);
+            }))
+            .on_escape(cx.listener(|this, _, _, cx| {
+                this.on_jobs(cx, Workbench::escape_character_jobs);
             }))
             // Every drop anywhere in the window goes to the panel while it
             // shows, never to the model it covers.
             .on_external_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
                 let paths = dropped.paths().to_vec();
                 this.on_jobs(cx, |wb| wb.drop_on_job_panel(paths));
-            }))
-            .child(
+            }));
+        if let Some(subtitle) = &view.subtitle {
+            modal = modal.subtitle(format!("· {subtitle}"));
+        }
+        if let Some(back) = view.back {
+            modal = modal.leading(
+                div()
+                    .id("jobs-past-back")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.0))
+                    .rounded(TOKENS.radius)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(TOKENS.row_hover))
+                    .tooltip(catchlight_ui::tooltip(back))
+                    .child(
+                        Icon::Arrow
+                            .sized(px(16.0))
+                            .text_color(TOKENS.text_secondary)
+                            .with_transformation(catchlight_ui::gpui::Transformation::rotate(
+                                catchlight_ui::gpui::radians(std::f32::consts::PI),
+                            )),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.on_jobs(cx, Workbench::close_past_jobs);
+                    })),
+            );
+        }
+        if !view.steps.is_empty() {
+            modal = modal.header_center(steps(&view.steps).on_select(cx.listener(
+                |this, value: &SharedString, _, cx| {
+                    let step = if value.as_ref() == "rig" {
+                        JobStep::Rig
+                    } else {
+                        JobStep::Assets
+                    };
+                    this.on_jobs(cx, |wb| drop(wb.go_to_job_step(step)));
+                },
+            )));
+        }
+        if let Some(browse) = &view.browse {
+            let open = cx.listener(|this, _, _, cx| {
+                this.on_jobs(cx, Workbench::browse_past_jobs);
+            });
+            modal = if narrow {
+                modal.header_action(
+                    IconButton::new("jobs-browse", Icon::History, browse.label).on_click(open),
+                )
+            } else {
+                modal.header_action(
+                    job_button("jobs-browse", browse)
+                        .compact(true)
+                        .variant(ButtonVariant::Text)
+                        .on_click(open),
+                )
+            };
+        }
+        if let Some(new) = &view.new {
+            modal = modal.header_action(job_button("jobs-past-new", new).compact(true).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.on_jobs(cx, Workbench::new_character_job);
+                }),
+            ));
+        }
+        if let Some(past) = &view.past {
+            let body = self.past_jobs(past, view.new.as_ref(), cx);
+            modal = modal.child(
+                column()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(10.0))
+                    .pb(px(20.0))
+                    .children(notes)
+                    .child(body.flex_1().min_h_0()),
+            );
+        } else if view.step == JobStep::Rig {
+            modal = modal.child(
+                div().flex().flex_col().flex_1().min_h_0().child(
+                    ScrollArea::new("jobs-rig").flex_1().min_h_0().child(
+                        div().flex().justify_center().pb(px(4.0)).child(
+                            column()
+                                .w_full()
+                                .max_w(px(RIG_WIDTH))
+                                .gap(px(12.0))
+                                .children(notes)
+                                .child(self.rig_step(&view.rig, window, cx)),
+                        ),
+                    ),
+                ),
+            );
+        } else {
+            let left = column()
+                .w(px(LEFT))
+                .flex_none()
+                .min_h_0()
+                .child(self.file_tree(view.files_title, &view.files, cx));
+            let right = column()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .gap(px(10.0))
+                .children(notes)
+                .child(self.preview(view, window, cx).flex_1().min_h_0());
+            modal = modal.child(
                 row()
                     .flex_1()
                     .min_h_0()
@@ -333,8 +431,11 @@ impl Shell {
                     .child(left)
                     .child(right),
             );
-        for part in self.footer(&view.footer, cx) {
-            modal = modal.footer(part);
+        }
+        if !view.browsing {
+            for part in self.footer(&view.footer, cx) {
+                modal = modal.footer(part);
+            }
         }
         let mut shown = vec![modal.into_any_element()];
         if let Some(confirm) = &view.confirm {
@@ -343,7 +444,7 @@ impl Shell {
         shown
     }
 
-    /// `content` in a scrolling area that fills what is left of the tab.
+    /// `content` in a scrolling area that fills what is left of the step.
     fn scrolled(key: &'static str, content: impl IntoElement) -> Div {
         div().flex().flex_col().min_h_0().child(
             ScrollArea::new(key)
@@ -353,8 +454,8 @@ impl Shell {
         )
     }
 
-    /// The pinned row: the status on the left, closing and the primary
-    /// action on the right.
+    /// The pinned row: the status on the left, closing and the step's
+    /// buttons on the right.
     fn footer(&self, footer: &Footer, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let status = footer.status.clone().map(|status| {
             let label = if footer.failed {
@@ -377,27 +478,38 @@ impl Shell {
                 .items_center()
                 .children(status)
                 .into_any_element(),
-            Button::new("jobs-close", footer.close)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.on_jobs(cx, Workbench::close_character_jobs);
-                }))
-                .into_any_element(),
         ];
-        if let Some((action, button)) = &footer.primary {
-            let action = *action;
-            let drawn = job_button("jobs-primary", button)
-                .variant(match action {
-                    FooterAction::Stop => ButtonVariant::Danger,
-                    FooterAction::Generate | FooterAction::Create => ButtonVariant::Primary,
-                })
-                .on_click(cx.listener(move |this, _, _, cx| match action {
-                    FooterAction::Generate => this.on_jobs(cx, |wb| drop(wb.generate())),
-                    FooterAction::Stop => this.on_jobs(cx, |wb| {
-                        wb.stop_generating();
-                    }),
-                    FooterAction::Create => this.on_jobs(cx, |wb| drop(wb.create_character())),
-                }));
-            parts.push(drawn.into_any_element());
+        if let Some(close) = footer.close {
+            parts.push(
+                Button::new("jobs-close", close)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.on_jobs(cx, Workbench::close_character_jobs);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        for drawn in &footer.buttons {
+            let action = drawn.action;
+            let variant = match action {
+                FooterAction::Stop => ButtonVariant::Danger,
+                _ if drawn.primary => ButtonVariant::Primary,
+                _ => ButtonVariant::Default,
+            };
+            let key = format!("jobs-footer-{action:?}").to_lowercase();
+            parts.push(
+                job_button(key, &drawn.button)
+                    .variant(variant)
+                    .on_click(cx.listener(move |this, _, _, cx| match action {
+                        FooterAction::Generate => this.on_jobs(cx, |wb| drop(wb.generate())),
+                        FooterAction::Stop => this.on_jobs(cx, |wb| {
+                            wb.stop_generating();
+                        }),
+                        FooterAction::Next => this.on_jobs(cx, |wb| drop(wb.next_job_step())),
+                        FooterAction::Back => this.on_jobs(cx, Workbench::back_job_step),
+                        FooterAction::Create => this.on_jobs(cx, |wb| drop(wb.create_character())),
+                    }))
+                    .into_any_element(),
+            );
         }
         parts
     }
@@ -431,137 +543,222 @@ impl Shell {
             )
     }
 
-    fn job_list(&mut self, list: &JobList, cx: &mut Context<Self>) -> Div {
-        let mut rows = column().gap(px(2.0)).p(px(4.0));
-        for job in &list.rows {
-            rows = rows.child(self.job_row(job, cx));
+    /// The past jobs as a grid of cards, with the details of one that
+    /// cannot be read below it.
+    fn past_jobs(
+        &mut self,
+        past: &PastJobsView,
+        new: Option<&JobButton>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if let Some(empty) = &past.empty {
+            let mut shown = column()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(14.0))
+                .child(EmptyState::new(Icon::Face, empty.title).body(empty.text));
+            if let Some(new) = new {
+                shown = shown.child(
+                    job_button("jobs-past-empty-new", new)
+                        .variant(ButtonVariant::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.on_jobs(cx, Workbench::new_character_job);
+                        })),
+                );
+            }
+            return shown;
         }
-        if let Some(empty) = list.empty {
-            rows = rows.child(div().p(px(8.0)).child(dim(empty)));
+        let mut grid = auto_columns("jobs-past-grid", px(300.0)).gap(px(12.0));
+        let mut details = None;
+        for card in &past.cards {
+            if let Some(unreadable) = card.unreadable.as_ref().filter(|u| u.expanded) {
+                details = Some(Self::unreadable_details(card, unreadable, cx));
+            }
+            grid = grid.child(self.job_card(card, cx));
         }
-        column()
-            .gap(px(8.0))
-            .flex_none()
-            .child(
-                row()
-                    .h(px(24.0))
-                    .justify_between()
-                    .child(section(list.title))
-                    .child(
-                        job_button("jobs-new", &list.new)
-                            .compact(true)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.on_jobs(cx, Workbench::new_character_job);
-                            })),
-                    ),
-            )
-            .child(framed(ScrollArea::new("jobs-list").child(rows)).max_h(px(HEIGHT / 3.0 - 40.0)))
+        div().flex().flex_col().min_h_0().child(
+            ScrollArea::new("jobs-past").flex_1().min_h_0().child(
+                column()
+                    .gap(px(14.0))
+                    .pb(px(4.0))
+                    .child(grid)
+                    .children(details),
+            ),
+        )
     }
 
-    fn job_row(&mut self, job: &JobRow, cx: &mut Context<Self>) -> AnyElement {
-        let renaming = match (&self.characters.rename, &job.job) {
-            (Some((held, field)), Some(id)) if held == id => Some(field.clone()),
+    fn unreadable_details(
+        card: &JobCard,
+        unreadable: &UnreadableCard,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let job = card.job.clone();
+        note_box(TOKENS.warn)
+            .gap(px(6.0))
+            .child(title(card.name.clone()))
+            .child(Label::new(unreadable.reason.clone()))
+            .child(dim(unreadable.folder.clone()))
+            .child(
+                Label::mono(unreadable.detail.clone())
+                    .small(true)
+                    .color(TOKENS.text_dim),
+            )
+            .child(
+                Label::new(unreadable.note)
+                    .small(true)
+                    .color(TOKENS.text_secondary),
+            )
+            .child(
+                row().pt(px(4.0)).child(
+                    job_button(format!("{}-details-delete", card.id), &card.delete)
+                        .variant(ButtonVariant::Danger)
+                        .compact(true)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let job = job.clone();
+                            this.on_jobs(cx, |wb| drop(wb.delete_character_job(&job)));
+                        })),
+                ),
+            )
+    }
+
+    fn job_card(&mut self, card: &JobCard, cx: &mut Context<Self>) -> AnyElement {
+        let renaming = match &self.characters.rename {
+            Some((held, field)) if *held == card.job => Some(field.clone()),
             _ => None,
         };
-        if let (Some(field), Some(job_id)) = (renaming, job.job.clone()) {
-            return div()
-                .p(px(4.0))
-                .child(
-                    TextField::new(&field)
-                        .compact(true)
-                        .on_commit(cx.listener(move |this, name: &SharedString, _, cx| {
-                            let name = name.to_string();
-                            let job = job_id.clone();
-                            this.characters.rename = None;
-                            this.on_jobs(cx, |wb| drop(wb.rename_character_job(&job, &name)));
-                            cx.notify();
-                        }))
-                        .on_escape({
-                            let shell = cx.entity().downgrade();
-                            move |_, cx| {
-                                shell
-                                    .update(cx, |this, cx| {
-                                        this.characters.rename = None;
-                                        cx.notify();
-                                    })
-                                    .ok();
-                            }
-                        }),
-                )
-                .into_any_element();
-        }
-        let thumbnail = self.thumbnail(job.thumbnail.as_ref(), 34.0, cx);
-        let content = row()
-            .id(id(format!("{}-content", job.id)))
+        let picture = self.thumbnail(card.thumbnail.as_ref(), CARD_PICTURE, cx);
+        let name: AnyElement = if let Some(field) = renaming {
+            let job = card.job.clone();
+            TextField::new(&field)
+                .compact(true)
+                .on_commit(cx.listener(move |this, name: &SharedString, _, cx| {
+                    let name = name.to_string();
+                    let job = job.clone();
+                    this.characters.rename = None;
+                    this.on_jobs(cx, |wb| drop(wb.rename_character_job(&job, &name)));
+                    cx.notify();
+                }))
+                .on_escape({
+                    let shell = cx.entity().downgrade();
+                    move |_, cx| {
+                        shell
+                            .update(cx, |this, cx| {
+                                this.characters.rename = None;
+                                cx.notify();
+                            })
+                            .ok();
+                    }
+                })
+                .into_any_element()
+        } else {
+            line(card.name.clone())
+                .font_weight(FontWeight::SEMIBOLD)
+                .into_any_element()
+        };
+        let mut text = column()
             .flex_1()
             .min_w_0()
-            .gap(px(10.0))
-            .py(px(4.0))
-            .when(job.dim, |row| row.opacity(0.6))
-            .when_some(job.tooltip.clone(), |row, text| {
-                row.tooltip(catchlight_ui::tooltip(text))
-            });
-        let mut drawn = ListRow::new(id(job.id.clone()))
-            .selected(job.selected)
+            .gap(px(4.0))
+            .child(name)
             .child(
-                content.child(thumbnail).child(
-                    column()
-                        .flex_1()
-                        .min_w_0()
-                        .child(line(job.name.clone()))
-                        .child(
-                            line(job.detail.clone())
-                                .text_size(TOKENS.font_size_small)
-                                .text_color(if job.running.is_some() {
-                                    TOKENS.accent
-                                } else {
-                                    TOKENS.text_dim
-                                }),
-                        ),
-                ),
+                div()
+                    .text_size(TOKENS.font_size_small)
+                    .text_color(if card.running.is_some() {
+                        TOKENS.accent
+                    } else {
+                        TOKENS.text_dim
+                    })
+                    .child(card.detail.clone()),
+            )
+            .children(card.open_mark.map(|mark| {
+                div().flex().child(
+                    div()
+                        .px(px(6.0))
+                        .rounded(px(3.0))
+                        .text_size(px(10.0))
+                        .text_color(TOKENS.accent)
+                        .bg(TOKENS.accent_soft)
+                        .child(mark),
+                )
+            }));
+        if let Some(unreadable) = &card.unreadable {
+            let job = card.job.clone();
+            text = text.child(
+                link(id(format!("{}-details", card.id)), unreadable.toggle).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let job = job.clone();
+                        this.on_jobs(cx, |wb| wb.toggle_past_job_details(&job));
+                    },
+                )),
             );
-        if let Some(job_id) = job.job.clone() {
-            if job.selectable {
-                let selected = job_id.clone();
-                drawn = drawn.on_click(cx.listener(move |this, _, _, cx| {
-                    let job = selected.clone();
-                    this.on_jobs(cx, |wb| wb.select_character_job(&job));
-                }));
-            }
-            if job.actions {
-                if let Some(rename) = job.rename {
-                    let (renamed, name) = (job_id.clone(), job.name.clone());
-                    drawn = drawn.action(
-                        IconButton::new(id(format!("{}-rename", job.id)), Icon::Pen, rename)
-                            .compact(true)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let field = TextFieldState::new("", window, cx);
-                                field.set_value(name.clone(), window, cx);
-                                field.focus(window, cx);
-                                this.characters.rename = Some((renamed.clone(), field));
-                                cx.notify();
-                            })),
-                    );
-                }
-                if let Some(delete) = &job.delete {
-                    let deleted = job_id;
-                    let label = delete
-                        .reason
-                        .clone()
-                        .unwrap_or_else(|| delete.label.to_owned());
-                    drawn = drawn.action(
-                        IconButton::new(id(format!("{}-delete", job.id)), Icon::Trash, label)
-                            .compact(true)
-                            .disabled(!delete.enabled)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let job = deleted.clone();
-                                this.on_jobs(cx, |wb| drop(wb.delete_character_job(&job)));
-                            })),
-                    );
-                }
-            }
         }
-        drawn.into_any_element()
+        let mut actions = column().flex_none().gap(px(4.0));
+        if let Some(rename) = card.rename {
+            let (renamed, name) = (card.job.clone(), card.name.clone());
+            actions = actions.child(
+                IconButton::new(id(format!("{}-rename", card.id)), Icon::Pen, rename)
+                    .compact(true)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let field = TextFieldState::new("", window, cx);
+                        field.set_value(name.clone(), window, cx);
+                        field.focus(window, cx);
+                        this.characters.rename = Some((renamed.clone(), field));
+                        cx.notify();
+                    })),
+            );
+        }
+        let deleted = card.job.clone();
+        let label = card
+            .delete
+            .reason
+            .clone()
+            .unwrap_or_else(|| card.delete.label.to_owned());
+        actions = actions.child(
+            IconButton::new(id(format!("{}-delete", card.id)), Icon::Trash, label)
+                .compact(true)
+                .disabled(!card.delete.enabled)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let job = deleted.clone();
+                    this.on_jobs(cx, |wb| drop(wb.delete_character_job(&job)));
+                })),
+        );
+        let opened = card.job.clone();
+        let readable = card.unreadable.is_none();
+        let main = div()
+            .id(id(format!("{}-open", card.id)))
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_start()
+            .gap(px(12.0))
+            .when(card.dim, |main| main.opacity(0.6))
+            .when(readable, |main| {
+                main.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let job = opened.clone();
+                        this.on_jobs(cx, |wb| wb.open_past_job(&job));
+                    }))
+            })
+            .child(picture)
+            .child(text);
+        div()
+            .id(id(card.id.clone()))
+            .flex()
+            .items_start()
+            .gap(px(8.0))
+            .p(px(10.0))
+            .rounded(TOKENS.radius_large)
+            .border_1()
+            .border_color(if card.open {
+                TOKENS.accent
+            } else {
+                TOKENS.border
+            })
+            .bg(TOKENS.bg)
+            .child(main)
+            .child(actions)
+            .into_any_element()
     }
 
     /// A small framed picture, or a neutral glyph without one.
@@ -703,9 +900,9 @@ impl Shell {
     }
 
     fn preview(&mut self, view: &JobPanelView, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let run = view.preview.run.as_ref().map(|run| Self::run_view(run, cx));
+        let run = view.assets.run.as_ref().map(|run| Self::run_view(run, cx));
         // A held file or set fills the tab: its picture as large as it goes.
-        match &view.preview.body {
+        match &view.assets.body {
             PreviewBody::File(file) => {
                 return column()
                     .gap(px(12.0))
@@ -720,7 +917,7 @@ impl Shell {
             }
             _ => {}
         }
-        let body = match &view.preview.body {
+        let body = match &view.assets.body {
             PreviewBody::Empty(text) => div().p(px(20.0)).child(dim(*text)),
             PreviewBody::Unreadable(unreadable) => note_box(TOKENS.warn)
                 .gap(px(6.0))
@@ -1491,7 +1688,7 @@ impl Shell {
             )
     }
 
-    fn rig_tab(&mut self, rig: &RigTab, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn rig_step(&mut self, rig: &RigView, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut body = column().gap(px(18.0));
         if let Some(reason) = &rig.reason {
             body = body.child(note_box(TOKENS.text_dim).child(Label::new(reason.clone())));
@@ -1520,10 +1717,18 @@ impl Shell {
         if !rig.inputs.is_empty() {
             let mut inputs = column();
             for (index, input) in rig.inputs.iter().enumerate() {
+                let target = input.target.clone();
                 let mut drawn = row()
+                    .id(id(format!("jobs-rig-input-{index}")))
                     .gap(px(10.0))
                     .px(px(12.0))
                     .py(px(7.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(TOKENS.row_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let target = target.clone();
+                        this.on_jobs(cx, |wb| wb.select_job_file(target));
+                    }))
                     .child(div().flex_none().w(px(14.0)).child(if input.given {
                         Icon::Check.sized(px(12.0)).text_color(TOKENS.ok)
                     } else {

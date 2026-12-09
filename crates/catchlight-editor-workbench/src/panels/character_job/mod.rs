@@ -63,6 +63,8 @@ const JOB_CHANGED: &str = "This character changed since Generate was shown, so n
 
 /// The name a job started from a file other than a drawing or layers takes.
 const NEW_NAME: &str = "New character";
+/// What a new character lacks for rigging, as the store says it of a job.
+const DRAFT_RIG: &str = "Rigging needs layers, mouth shapes and closed eyes.";
 
 /// What is selected in the files tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -88,10 +90,12 @@ impl Target {
     }
 }
 
+/// The panel's two steps: giving and generating the files, then rigging
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PanelTab {
+pub enum JobStep {
     #[default]
-    Preview,
+    Assets,
     Rig,
 }
 
@@ -686,7 +690,12 @@ pub struct JobPanel {
     job: Option<Loaded>,
     target: Option<Target>,
     expanded: bool,
-    tab: PanelTab,
+    step: JobStep,
+    /// Past jobs show in place of the steps.
+    browsing: bool,
+    /// The job that cannot be read whose details are shown among the past
+    /// jobs.
+    details: Option<CharacterJobId>,
     content: Option<Content>,
     /// The version of the selected file shown, when it is not the current
     /// one.
@@ -742,7 +751,9 @@ impl Default for JobPanel {
             job: None,
             target: None,
             expanded: true,
-            tab: PanelTab::Preview,
+            step: JobStep::Assets,
+            browsing: false,
+            details: None,
             content: None,
             viewing: None,
             viewing_set: None,
@@ -1225,6 +1236,8 @@ impl Workbench {
         let panel = self.panel();
         panel.open = false;
         panel.confirm = None;
+        panel.browsing = false;
+        panel.details = None;
     }
 
     /// Runs `change` on the store on a job, then reads the snapshot again:
@@ -1300,7 +1313,8 @@ impl Workbench {
         }
         if let Then::Select(id) = then {
             panel.selected = Some(Selected::Job(id));
-            panel.tab = PanelTab::Preview;
+            panel.step = JobStep::Assets;
+            panel.browsing = false;
         }
         self.apply_snapshot(snapshot);
     }
@@ -1312,6 +1326,8 @@ impl Workbench {
         panel.listed = true;
         let Some(Selected::Job(id)) = panel.selected.clone() else {
             panel.job = None;
+            // The past jobs' pictures, beside a new character.
+            self.read_pictures();
             return;
         };
         let Some(loaded) = snapshot.job.filter(|loaded| loaded.job.id() == &id) else {
@@ -1320,6 +1336,7 @@ impl Workbench {
                 panel.job = None;
                 panel.target = None;
                 panel.content = None;
+                self.read_pictures();
                 return;
             }
             panel.selected = None;
@@ -1328,6 +1345,7 @@ impl Workbench {
             panel.content = None;
             panel.viewing = None;
             panel.viewing_set = None;
+            self.read_pictures();
             return;
         };
         let mut loaded = loaded;
@@ -1356,6 +1374,14 @@ impl Workbench {
             panel.ticks_touched = false;
             panel.viewing = None;
             panel.viewing_set = None;
+        }
+        // A file changed elsewhere can leave the job short of what rigging
+        // needs; its steps go back to the files.
+        if panel.step == JobStep::Rig
+            && !panel.form.rigging
+            && panel.loaded_job().is_some_and(|l| l.job.can_rig().is_err())
+        {
+            panel.step = JobStep::Assets;
         }
         self.check_units();
         self.read_pictures();
@@ -1464,6 +1490,12 @@ impl Workbench {
     /// Takes files dropped anywhere on the open panel: they go to the
     /// selected file, or wait until there is one.
     pub fn drop_on_job_panel(&mut self, paths: Vec<PathBuf>) {
+        if self.character_jobs.browsing {
+            // Among past jobs nothing is selected to give it to: a drawing
+            // or layers start or reopen their job. The refusal is shown.
+            let _ = self.open_character_jobs_with(paths);
+            return;
+        }
         if self.character_jobs.selected.is_none() {
             self.new_character_job();
         }
@@ -1489,9 +1521,12 @@ impl Workbench {
     /// Shows the job, with the first file it still needs selected.
     pub fn select_character_job(&mut self, id: &CharacterJobId) {
         let panel = self.panel();
+        panel.browsing = false;
+        panel.confirm = None;
         if panel.selected() == Some(id) {
             return;
         }
+        panel.step = JobStep::Assets;
         panel.selected = Some(Selected::Job(id.clone()));
         panel.job = None;
         panel.target = None;
@@ -1527,7 +1562,8 @@ impl Workbench {
         panel.viewing_set = None;
         panel.regenerate = false;
         panel.chosen.clear();
-        panel.tab = PanelTab::Preview;
+        panel.step = JobStep::Assets;
+        panel.browsing = false;
         panel.form = RigForm::default();
     }
 
@@ -1582,8 +1618,12 @@ impl Workbench {
             return Err(self.no_store());
         };
         let panel = self.panel();
+        if panel.details.as_ref() == Some(&id) {
+            panel.details = None;
+        }
         if panel.selected() == Some(&id) {
             panel.dropped = None;
+            panel.step = JobStep::Assets;
             panel.selected = None;
             panel.job = None;
             panel.target = None;
@@ -1609,7 +1649,7 @@ impl Workbench {
     pub fn select_job_file(&mut self, target: Target) {
         let panel = self.panel();
         panel.regenerate = false;
-        panel.tab = PanelTab::Preview;
+        panel.step = JobStep::Assets;
         if panel.target.as_ref() == Some(&target) {
             return;
         }
@@ -1631,8 +1671,74 @@ impl Workbench {
         panel.expanded = !panel.expanded;
     }
 
-    pub fn set_job_tab(&mut self, tab: PanelTab) {
-        self.panel().tab = tab;
+    /// Goes to `step`; the rig step is refused, with why, until the job
+    /// holds what rigging needs.
+    pub fn go_to_job_step(&mut self, step: JobStep) -> Result<(), Refusal> {
+        if step == JobStep::Rig
+            && let Some(why) = self.character_jobs.rig_blocker()
+        {
+            return Err(Refusal::new(ErrorCode::BadRequest, why));
+        }
+        self.panel().step = step;
+        Ok(())
+    }
+
+    /// From the files to rigging them.
+    pub fn next_job_step(&mut self) -> Result<(), Refusal> {
+        self.go_to_job_step(JobStep::Rig)
+    }
+
+    /// From rigging back to the files.
+    pub fn back_job_step(&mut self) {
+        self.panel().step = JobStep::Assets;
+    }
+
+    /// Shows the past jobs in place of the steps, read again.
+    pub fn browse_past_jobs(&mut self) {
+        let panel = self.panel();
+        panel.browsing = true;
+        panel.error = None;
+        self.reload_jobs();
+    }
+
+    /// Back from the past jobs to the job that was open, or to a new
+    /// character when it is gone.
+    pub fn close_past_jobs(&mut self) {
+        let panel = self.panel();
+        panel.browsing = false;
+        panel.details = None;
+        if panel.selected.is_none() {
+            self.new_character_job();
+        }
+    }
+
+    /// Opens a past job on its files.
+    pub fn open_past_job(&mut self, id: &CharacterJobId) {
+        self.select_character_job(id);
+        self.panel().step = JobStep::Assets;
+    }
+
+    /// Shows or hides why a job cannot be read, among the past jobs.
+    pub fn toggle_past_job_details(&mut self, id: &CharacterJobId) {
+        let panel = self.panel();
+        panel.details = if panel.details.as_ref() == Some(id) {
+            None
+        } else {
+            Some(id.clone())
+        };
+    }
+
+    /// Escape: a confirmation closes first, then the past jobs give way to
+    /// the steps, then the panel hides.
+    pub fn escape_character_jobs(&mut self) {
+        let panel = &self.character_jobs;
+        if panel.confirm.is_some() {
+            self.cancel_character_job_delete();
+        } else if panel.browsing {
+            self.close_past_jobs();
+        } else {
+            self.close_character_jobs();
+        }
     }
 
     /// Gives the files the person chose or dropped as `target`: one file
@@ -1820,7 +1926,7 @@ impl Workbench {
     pub fn generate_again(&mut self) {
         let panel = self.panel();
         panel.regenerate = true;
-        panel.tab = PanelTab::Preview;
+        panel.step = JobStep::Assets;
         panel.chosen = default_ticks(panel.target.as_ref(), panel.loaded_job());
         panel.ticks_touched = false;
     }
@@ -2403,6 +2509,21 @@ fn loaded_name(panel: &JobPanel) -> String {
 
 impl JobPanel {
     /// Why the character cannot be rigged now.
+    /// Why the job cannot go on to rigging yet: what it still lacks.
+    fn rig_blocker(&self) -> Option<String> {
+        if self.store_missing() {
+            return Some(NO_STORE.to_owned());
+        }
+        match &self.selected {
+            None => Some("Choose or start a character first.".to_owned()),
+            Some(Selected::Draft) => Some(DRAFT_RIG.to_owned()),
+            Some(Selected::Job(_)) => match self.loaded_job() {
+                Some(loaded) => loaded.job.can_rig().err(),
+                None => Some("Reading the character…".to_owned()),
+            },
+        }
+    }
+
     fn rig_blocked(&self) -> Option<String> {
         let Some(loaded) = self.loaded_job() else {
             return Some("Choose or start a character first.".to_owned());
