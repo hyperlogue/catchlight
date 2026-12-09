@@ -454,7 +454,10 @@ pub enum SessionSource {
     },
     Manifest {},
     /// Rigs the layers See-through split a drawing into: `psd`, or `info` with
-    /// each layer as `texture:<name>`. The other pictures are optional.
+    /// each layer as `texture:<name>`. The other pictures are optional. The
+    /// head's turn and nod are fitted to `head_graph` where the editor can
+    /// read one; where it cannot, the head keeps its usual motion and the
+    /// reply's warnings say why.
     SeeThrough {
         /// Every step runs when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -485,6 +488,9 @@ pub enum ExpressionArtKind {
     /// Nine mouth shapes, which also give the model its visemes.
     MouthSheet,
     ClosedEyes,
+    /// The bald head turned left, ahead and right, looking up, level and
+    /// down, three by three, which fits how far the head turns and nods.
+    HeadGraph,
 }
 
 /// The param, or the pair of params, a binding is keyed by. With `param_y`

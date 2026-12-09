@@ -103,6 +103,7 @@ pub enum Command {
             Optional("head"),
             Optional("mouth_sheet"),
             Optional("closed_eyes"),
+            Optional("head_graph"),
             Family("texture"),
             Family("extension"),
         )
@@ -114,8 +115,8 @@ pub enum Command {
         source: Option<SessionSource>,
     },
     /// Draw one picture for a [`SessionSource::SeeThrough`] as the reply's PNG
-    /// payload, from the same artwork attachments. Each call is a paid
-    /// image edit.
+    /// payload, from the same artwork attachments, with `service`'s image
+    /// model, `openai` when absent. Each call is a paid image edit.
     #[serde(rename = "expression_art_draw")]
     #[command(
         ServerQuery,
@@ -130,17 +131,25 @@ pub enum Command {
     )]
     ExpressionArtDraw {
         art: ExpressionArtKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service: Option<ImageService>,
     },
-    /// Which image model draws expression art and where its key comes from,
-    /// but never the key.
+    /// Which of `service`'s image models draws expression art and where its
+    /// key comes from, but never the key; `openai` when absent.
     #[serde(rename = "image_model_get")]
     #[command(ServerQuery)]
-    ImageModelGet,
-    /// Change this user's image model. Attachment `openai_key` replaces the
-    /// saved key.
+    ImageModelGet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service: Option<ImageService>,
+    },
+    /// Change this user's image model for `service`, `openai` when absent.
+    /// Attachment `openai_key` or `gemini_key`, whichever is that service's,
+    /// replaces its saved key.
     #[serde(rename = "image_model_set")]
-    #[command(ServerQuery, attach(Optional("openai_key")))]
+    #[command(ServerQuery, attach(Optional("openai_key"), Optional("gemini_key")))]
     ImageModelSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        service: Option<ImageService>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         #[serde(default)]
@@ -1079,7 +1088,7 @@ impl Command {
             | Self::SessionOpen { .. }
             | Self::SessionList
             | Self::ExpressionArtDraw { .. }
-            | Self::ImageModelGet
+            | Self::ImageModelGet { .. }
             | Self::ImageModelSet { .. } => None,
             Self::SessionClose { session }
             | Self::EditApply { session, .. }
@@ -1270,6 +1279,27 @@ mod tests {
             }
             .session(),
             None
+        );
+    }
+
+    #[test]
+    fn image_commands_without_a_service_are_openais() {
+        let get: Command = serde_json::from_str(r#"{"cmd":"image_model_get"}"#).unwrap();
+        assert!(matches!(get, Command::ImageModelGet { service: None }));
+        let set: Command =
+            serde_json::from_str(r#"{"cmd":"image_model_set","remove_key":false}"#).unwrap();
+        assert!(matches!(set, Command::ImageModelSet { service: None, .. }));
+        let draw = Command::ExpressionArtDraw {
+            art: ExpressionArtKind::HeadGraph,
+            service: Some(ImageService::Gemini),
+        };
+        assert_eq!(
+            serde_json::to_string(&draw).unwrap(),
+            r#"{"cmd":"expression_art_draw","art":"head_graph","service":"gemini"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ImageService::OpenAi).unwrap(),
+            r#""openai""#
         );
     }
 }

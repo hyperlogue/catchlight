@@ -278,8 +278,8 @@ class SessionNew:
 @dataclass(frozen=True, kw_only=True)
 class ExpressionArtDraw:
     """Draw one picture for a [`SessionSource::SeeThrough`] as the reply's PNG
-    payload, from the same artwork attachments. Each call is a paid
-    image edit.
+    payload, from the same artwork attachments, with `service`'s image
+    model, `openai` when absent. Each call is a paid image edit.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -288,6 +288,7 @@ class ExpressionArtDraw:
     KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
 
     art: ExpressionArtKind
+    service: ImageService | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -296,14 +297,16 @@ class ExpressionArtDraw:
 
 @dataclass(frozen=True, kw_only=True)
 class ImageModelGet:
-    """Which image model draws expression art and where its key comes from,
-    but never the key.
+    """Which of `service`'s image models draws expression art and where its
+    key comes from, but never the key; `openai` when absent.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
     TAG: ClassVar[str] = "image_model_get"
     CMD: ClassVar[str] = TAG
     KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    service: ImageService | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -312,8 +315,9 @@ class ImageModelGet:
 
 @dataclass(frozen=True, kw_only=True)
 class ImageModelSet:
-    """Change this user's image model. Attachment `openai_key` replaces the
-    saved key.
+    """Change this user's image model for `service`, `openai` when absent.
+    Attachment `openai_key` or `gemini_key`, whichever is that service's,
+    replaces its saved key.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -321,6 +325,7 @@ class ImageModelSet:
     CMD: ClassVar[str] = TAG
     KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
 
+    service: ImageService | None = None
     model: str | None = None
     remove_key: bool = False
 
@@ -2454,6 +2459,7 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.OPTIONAL, "head"),
             Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
             Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
+            Attachment(AttachmentKind.OPTIONAL, "head_graph"),
             Attachment(AttachmentKind.FAMILY, "texture"),
             Attachment(AttachmentKind.FAMILY, "extension"),
         ),
@@ -2472,6 +2478,7 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
     "image_model_set": CommandBytes(
         (
             Attachment(AttachmentKind.OPTIONAL, "openai_key"),
+            Attachment(AttachmentKind.OPTIONAL, "gemini_key"),
         ),
         False,
     ),
@@ -3507,7 +3514,10 @@ class SessionSourceManifest:
 @dataclass(frozen=True, kw_only=True)
 class SessionSourceSeeThrough:
     """Rigs the layers See-through split a drawing into: `psd`, or `info` with
-    each layer as `texture:<name>`. The other pictures are optional.
+    each layer as `texture:<name>`. The other pictures are optional. The
+    head's turn and nod are fitted to `head_graph` where the editor can
+    read one; where it cannot, the head keeps its usual motion and the
+    reply's warnings say why.
     """
 
     TAG_FIELD: ClassVar[str] = "format"
@@ -3566,6 +3576,9 @@ class ExpressionArtKind(StrEnum):
     # Nine mouth shapes, which also give the model its visemes.
     MOUTH_SHEET = "mouth_sheet"
     CLOSED_EYES = "closed_eyes"
+    # The bald head turned left, ahead and right, looking up, level and
+    # down, three by three, which fits how far the head turns and nods.
+    HEAD_GRAPH = "head_graph"
 
 
 class ModelFormat(StrEnum):
@@ -5664,8 +5677,15 @@ class ApiKeySource(StrEnum):
 
     MISSING = "missing"
     SAVED = "saved"
-    # `OPENAI_API_KEY`, which wins over a saved key.
+    # The service's key variable, which wins over a saved key.
     ENVIRONMENT = "environment"
+
+
+class ImageService(StrEnum):
+    """A paid image service, each with its own saved model and key."""
+
+    OPENAI = "openai"
+    GEMINI = "gemini"
 
 __all__ = [
     "Clear",
@@ -6026,4 +6046,5 @@ __all__ = [
     "WeldInfo",
     "PreviewInfo",
     "ApiKeySource",
+    "ImageService",
 ]

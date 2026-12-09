@@ -709,19 +709,32 @@ fn each_drawing_asks_for_its_own_picture() {
 #[test]
 fn an_image_model_is_kept_without_telling_its_key() {
     const KEY: &str = "test-Zq7Xw9Kv3Jm5";
-    let refused = send(&editor(), 1, Command::ImageModelGet, Attachments::none()).0;
+    let refused = send(
+        &editor(),
+        1,
+        Command::ImageModelGet { service: None },
+        Attachments::none(),
+    )
+    .0;
     assert!(matches!(refused, Reply::Err { .. }));
 
     let dir = std::env::temp_dir().join(format!("catchlight-image-{}", std::process::id()));
     let ed = editor().with_image_model(Some(catchlight_editor_server::ImageModel::in_dir(&dir)));
     let set = Command::ImageModelSet {
+        service: None,
         model: Some("a-model".to_owned()),
         remove_key: false,
     };
     let key = vec![("openai_key", KEY.as_bytes().to_vec())];
     let replies = [
         send(&ed, 1, set, with(key)).0,
-        send(&ed, 2, Command::ImageModelGet, Attachments::none()).0,
+        send(
+            &ed,
+            2,
+            Command::ImageModelGet { service: None },
+            Attachments::none(),
+        )
+        .0,
     ];
     for reply in replies {
         let told = serde_json::to_string(&reply).unwrap();

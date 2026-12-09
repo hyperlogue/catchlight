@@ -162,7 +162,7 @@ const fn art_text(kind: ExpressionArtKind) -> (&'static str, &'static str, &'sta
             "A sheet of nine mouths, for talking and expressions.",
             "mouth-sheet.png",
         ),
-        ExpressionArtKind::ClosedEyes => (
+        ExpressionArtKind::ClosedEyes | ExpressionArtKind::HeadGraph => (
             "Closed eyes",
             "The same face with its eyes shut, for blinking.",
             "closed-eyes.png",

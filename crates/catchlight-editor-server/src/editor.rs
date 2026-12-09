@@ -447,18 +447,18 @@ impl Editor {
         match cmd {
             Command::SessionNew { name, source } => self.create_session(name, source, attachments),
             #[cfg(not(target_arch = "wasm32"))]
-            Command::ExpressionArtDraw { art } => {
+            Command::ExpressionArtDraw { art, .. } => {
                 self.draw_expression_art(art, attachments, payload)
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Command::ImageModelGet => self.image_model_status(),
+            Command::ImageModelGet { .. } => self.image_model_status(),
             #[cfg(not(target_arch = "wasm32"))]
-            Command::ImageModelSet { model, remove_key } => {
-                self.change_image_model(model, remove_key, attachments)
-            }
+            Command::ImageModelSet {
+                model, remove_key, ..
+            } => self.change_image_model(model, remove_key, attachments),
             #[cfg(target_arch = "wasm32")]
             Command::ExpressionArtDraw { .. }
-            | Command::ImageModelGet
+            | Command::ImageModelGet { .. }
             | Command::ImageModelSet { .. } => Err(EditorError::NativeOnly),
             Command::SessionOpen { path } => self.open_session(path),
             Command::SessionFork {

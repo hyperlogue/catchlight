@@ -210,7 +210,7 @@ impl Default for Importer {
 const fn slot(kind: ExpressionArtKind) -> usize {
     match kind {
         ExpressionArtKind::MouthSheet => 0,
-        ExpressionArtKind::ClosedEyes => 1,
+        ExpressionArtKind::ClosedEyes | ExpressionArtKind::HeadGraph => 1,
     }
 }
 
@@ -572,7 +572,7 @@ impl Workbench {
             |host| {
                 host.handle(Request {
                     id: 0,
-                    command: Command::ImageModelGet,
+                    command: Command::ImageModelGet { service: None },
                 })
             },
             |workbench, reply| workbench.image_model_read(reply, ""),
@@ -639,7 +639,11 @@ impl Workbench {
                 };
                 let request = Request {
                     id: 0,
-                    command: Command::ImageModelSet { model, remove_key },
+                    command: Command::ImageModelSet {
+                        service: None,
+                        model,
+                        remove_key,
+                    },
                 };
                 (host.handle_with(request, attachments).0, secret)
             },
@@ -832,7 +836,7 @@ fn run_import(
     for (kind, plan) in plan {
         let name = match kind {
             ExpressionArtKind::MouthSheet => "mouth_sheet",
-            ExpressionArtKind::ClosedEyes => "closed_eyes",
+            ExpressionArtKind::ClosedEyes | ExpressionArtKind::HeadGraph => "closed_eyes",
         };
         let bytes = match plan {
             Plan::Without => continue,

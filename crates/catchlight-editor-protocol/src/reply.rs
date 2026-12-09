@@ -687,6 +687,37 @@ pub struct MaskInfo {
     pub mode: MaskMode,
 }
 
+/// A paid image service, each with its own saved model and key.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ImageService {
+    #[default]
+    #[serde(rename = "openai")]
+    OpenAi,
+    #[serde(rename = "gemini")]
+    Gemini,
+}
+
+impl ImageService {
+    /// The environment variable whose key wins over a saved one.
+    #[must_use]
+    pub const fn key_variable(self) -> &'static str {
+        match self {
+            Self::OpenAi => "OPENAI_API_KEY",
+            Self::Gemini => "GEMINI_API_KEY",
+        }
+    }
+
+    /// The attachment [`Command::ImageModelSet`] takes its key in.
+    #[must_use]
+    pub const fn key_attachment(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai_key",
+            Self::Gemini => "gemini_key",
+        }
+    }
+}
+
 /// Where the image model's API key comes from.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -694,7 +725,7 @@ pub struct MaskInfo {
 pub enum ApiKeySource {
     Missing,
     Saved,
-    /// `OPENAI_API_KEY`, which wins over a saved key.
+    /// The service's key variable, which wins over a saved key.
     Environment,
 }
 

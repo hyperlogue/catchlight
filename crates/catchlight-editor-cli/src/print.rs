@@ -173,12 +173,13 @@ pub fn print_body(body: &ResponseBody) {
         ResponseBody::ExpressionArt { art } => match art {
             ExpressionArtKind::MouthSheet => println!("drew the mouth sheet"),
             ExpressionArtKind::ClosedEyes => println!("drew the closed eyes"),
+            ExpressionArtKind::HeadGraph => println!("drew the head graph"),
         },
         ResponseBody::ImageModel { model, key } => {
             let key = match key {
                 ApiKeySource::Missing => "not set",
                 ApiKeySource::Saved => "saved",
-                ApiKeySource::Environment => "from OPENAI_API_KEY",
+                ApiKeySource::Environment => "from the environment",
             };
             println!("image model {model}, API key {key}");
         }

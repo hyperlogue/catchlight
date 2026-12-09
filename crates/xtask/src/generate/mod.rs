@@ -196,6 +196,7 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::WeldInfo,
         proto::PreviewInfo,
         proto::ApiKeySource,
+        proto::ImageService,
     ]
 }
 

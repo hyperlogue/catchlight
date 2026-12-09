@@ -18,6 +18,9 @@ import { useEditor } from "./editor-context.js";
 
 export type ArtSource = "none" | "draw" | "file";
 
+/** The expression art the web import offers; the head graph is the native Editor's. */
+export type LayerArt = Exclude<ExpressionArtKind, "head_graph">;
+
 export interface ArtChoice {
   readonly source: ArtSource;
   readonly drawn?: Uint8Array | undefined;
@@ -29,7 +32,7 @@ export interface ArtChoice {
 export interface LayerImport {
   readonly layers: Layers | undefined;
   readonly options: RigOptions;
-  readonly art: Readonly<Record<ExpressionArtKind, ArtChoice>>;
+  readonly art: Readonly<Record<LayerArt, ArtChoice>>;
   readonly imageModel: ImageModel | undefined;
   /** An import is running, or a picture is being drawn or read. */
   readonly busy: boolean;
@@ -41,16 +44,16 @@ export interface LayerImport {
   /** The drawing or the head cut-out that goes with the layers. */
   choosePicture(name: "drawing" | "head", file: File | undefined): Promise<void>;
   setOption(name: keyof RigOptions, on: boolean): void;
-  setArtSource(art: ExpressionArtKind, source: ArtSource): void;
-  chooseArt(art: ExpressionArtKind, file: File): Promise<void>;
-  drawArt(art: ExpressionArtKind): Promise<Uint8Array | undefined>;
+  setArtSource(art: LayerArt, source: ArtSource): void;
+  chooseArt(art: LayerArt, file: File): Promise<void>;
+  drawArt(art: LayerArt): Promise<Uint8Array | undefined>;
   refreshImageModel(): Promise<void>;
   changeImageModel(change: ImageModelChange): Promise<boolean>;
   /** Draws what is still missing, then rigs; nothing is rigged if a drawing fails. */
   start(): Promise<Session | undefined>;
 }
 
-const ART: readonly ExpressionArtKind[] = ["mouth_sheet", "closed_eyes"];
+const ART: readonly LayerArt[] = ["mouth_sheet", "closed_eyes"];
 const DEFAULT_ART: ArtChoice = { source: "draw", drawing: false };
 
 export function useLayerImport(): LayerImport {
@@ -62,7 +65,7 @@ export function useLayerImport(): LayerImport {
     clothing_shadows: true,
     tune_hair: true,
   });
-  const [art, setArt] = useState<Record<ExpressionArtKind, ArtChoice>>({
+  const [art, setArt] = useState<Record<LayerArt, ArtChoice>>({
     mouth_sheet: DEFAULT_ART,
     closed_eyes: DEFAULT_ART,
   });
@@ -74,10 +77,10 @@ export function useLayerImport(): LayerImport {
   /** Counts changes of artwork, so a picture drawn from older artwork is dropped. */
   const artwork = useRef(0);
   /** Art last turned off by hand. Pictures found beside layers do not turn paid drawing back on. */
-  const optedOut = useRef(new Set<ExpressionArtKind>());
+  const optedOut = useRef(new Set<LayerArt>());
   const lastModelChange = useRef<Promise<unknown>>(Promise.resolve());
 
-  const change = (kind: ExpressionArtKind, to: Partial<ArtChoice>) =>
+  const change = (kind: LayerArt, to: Partial<ArtChoice>) =>
     setArt((all) => ({ ...all, [kind]: { ...all[kind], ...to } }));
   const forgetDrawn = () => {
     artwork.current += 1;
@@ -115,7 +118,7 @@ export function useLayerImport(): LayerImport {
     setError(undefined);
   }, [editor]);
 
-  const drawArt = async (kind: ExpressionArtKind): Promise<Uint8Array | undefined> => {
+  const drawArt = async (kind: LayerArt): Promise<Uint8Array | undefined> => {
     if (!layers) return undefined;
     const from = artwork.current;
     const finish = (to: Partial<ArtChoice>) => {

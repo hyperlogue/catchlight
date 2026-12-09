@@ -30,7 +30,7 @@ impl ArtDrawer for HostDrawer {
     ) -> Result<Vec<u8>, String> {
         let request = Request {
             id: 0,
-            command: Command::ExpressionArtDraw { art },
+            command: Command::ExpressionArtDraw { art, service: None },
         };
         match host.handle_with(request, artwork) {
             (Reply::Ok { .. }, Some(payload)) => Ok(payload.bytes),

@@ -32,12 +32,15 @@ export type Command =
   | {
     "cmd": "expression_art_draw",
     art: ExpressionArtKind,
+    service?: ImageService | null,
   }
   | {
-    "cmd": "image_model_get"
+    "cmd": "image_model_get",
+    service?: ImageService | null,
   }
   | {
     "cmd": "image_model_set",
+    service?: ImageService | null,
     model?: string | null,
     remove_key: boolean,
   }
@@ -1246,7 +1249,8 @@ export type RigOptions = {
  */
 export type ExpressionArtKind =
   | "mouth_sheet"
-  | "closed_eyes";
+  | "closed_eyes"
+  | "head_graph";
 
 export type ModelFormat = "clm";
 
@@ -2408,6 +2412,13 @@ export type ApiKeySource =
   | "environment";
 
 /**
+ * A paid image service, each with its own saved model and key.
+ */
+export type ImageService =
+  | "openai"
+  | "gemini";
+
+/**
  * A command that changes a session's model, or which sessions exist.
  *
  * The session's revision moves, so every view of it re-reads. These are the
@@ -2601,6 +2612,7 @@ export const COMMAND_BYTES: Record<
       { kind: "optional", name: "head" },
       { kind: "optional", name: "mouth_sheet" },
       { kind: "optional", name: "closed_eyes" },
+      { kind: "optional", name: "head_graph" },
       { kind: "family", name: "texture" },
       { kind: "family", name: "extension" },
     ],
@@ -2619,6 +2631,7 @@ export const COMMAND_BYTES: Record<
   image_model_set: {
     attachments: [
       { kind: "optional", name: "openai_key" },
+      { kind: "optional", name: "gemini_key" },
     ],
     payload: false,
   },

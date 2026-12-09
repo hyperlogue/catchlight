@@ -8,7 +8,7 @@ use catchlight_auto_rig::RigError;
 use catchlight_auto_rig::image_edit::{
     DEFAULT_MODEL, GEMINI_DEFAULT_MODEL, GeminiEditor, GptEditor, ImageEditor, LayerSplitter,
 };
-use catchlight_editor_protocol::{ApiKeySource, ResponseBody};
+use catchlight_editor_protocol::{ApiKeySource, ImageService, ResponseBody};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic;
@@ -41,27 +41,10 @@ impl Saved {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum ImageService {
-    #[default]
-    OpenAi,
-    Gemini,
-}
-
-impl ImageService {
-    const fn default_model(self) -> &'static str {
-        match self {
-            Self::OpenAi => DEFAULT_MODEL,
-            Self::Gemini => GEMINI_DEFAULT_MODEL,
-        }
-    }
-
-    #[must_use]
-    pub const fn key_variable(self) -> &'static str {
-        match self {
-            Self::OpenAi => "OPENAI_API_KEY",
-            Self::Gemini => "GEMINI_API_KEY",
-        }
+const fn default_model(service: ImageService) -> &'static str {
+    match service {
+        ImageService::OpenAi => DEFAULT_MODEL,
+        ImageService::Gemini => GEMINI_DEFAULT_MODEL,
     }
 }
 
@@ -157,7 +140,7 @@ impl ImageModel {
         let service = change.service;
         let (saved_key, saved_model) = saved.of(service);
         if let Some(model) = change.model {
-            *saved_model = trimmed(&model).filter(|model| model != service.default_model());
+            *saved_model = trimmed(&model).filter(|model| model != default_model(service));
         }
         if change.remove_key {
             *saved_key = None;
@@ -196,7 +179,7 @@ impl ImageModel {
             ApiKeySource::Missing
         };
         let model = saved_model.take();
-        let model = model.unwrap_or_else(|| service.default_model().to_owned());
+        let model = model.unwrap_or_else(|| default_model(service).to_owned());
         Ok(ImageServiceStatus { model, key })
     }
 
@@ -209,7 +192,7 @@ impl ImageModel {
         let mut saved = self.read()?;
         let (key, saved_model) = saved.of(service);
         let model = model.map(str::to_owned).or_else(|| saved_model.take());
-        let model = model.unwrap_or_else(|| service.default_model().to_owned());
+        let model = model.unwrap_or_else(|| default_model(service).to_owned());
         Ok(match service {
             ImageService::OpenAi => Box::new(GptEditor::new(model, key.take())?),
             ImageService::Gemini => Box::new(GeminiEditor::new(model, key.take())?),

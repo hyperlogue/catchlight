@@ -1,6 +1,6 @@
-import type { ExpressionArtKind, RigOptions } from "@catchlight/editor-core";
+import type { RigOptions } from "@catchlight/editor-core";
 import { Icon, Modal, useEditor } from "../lib/index.js";
-import type { ArtSource, LayerImport } from "../lib/index.js";
+import type { ArtSource, LayerArt, LayerImport } from "../lib/index.js";
 import { useEffect, useId, useRef, useState } from "react";
 
 const STEPS: ReadonlyArray<[keyof RigOptions, string, string]> = [
@@ -10,7 +10,7 @@ const STEPS: ReadonlyArray<[keyof RigOptions, string, string]> = [
   ["tune_hair", "Tune hair motion", "Keeps hair from folding as it swings. Slower to import."],
 ];
 
-const ART: ReadonlyArray<[ExpressionArtKind, string, string, string]> = [
+const ART: ReadonlyArray<[LayerArt, string, string, string]> = [
   ["mouth_sheet", "Mouth shapes", "A sheet of nine mouths, for talking and expressions.", "mouth-sheet"],
   ["closed_eyes", "Closed eyes", "The same face with its eyes shut, for blinking.", "closed-eyes"],
 ];
@@ -184,7 +184,7 @@ function ArtOption({
   file,
 }: {
   layerImport: LayerImport;
-  kind: ExpressionArtKind;
+  kind: LayerArt;
   label: string;
   detail: string;
   file: string;

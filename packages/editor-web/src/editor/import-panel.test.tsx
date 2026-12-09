@@ -133,7 +133,11 @@ describe("importing from layers", () => {
       Response.json({ data: [{ b64_json: btoa("a picture") }] }),
     );
     const request = { picture: new Uint8Array([1]), prompt: "draw", size: "1024x1024" };
-    wasm.expressionArtRequests = () => ({ mouth_sheet: request, closed_eyes: request });
+    wasm.expressionArtRequests = () => ({
+      mouth_sheet: request,
+      closed_eyes: request,
+      head_graph: request,
+    });
     await pick(named("Choose PSD…"), psd());
     expect(labelled<HTMLSelectElement>("Mouth shapes").value).toBe("draw");
     expect(labelled<HTMLSelectElement>("Closed eyes").value).toBe("draw");
