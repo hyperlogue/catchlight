@@ -1249,6 +1249,81 @@ fn drops_open_the_panel_on_their_job() {
 }
 
 #[test]
+fn files_dropped_with_no_dialog_open_go_where_they_belong() {
+    let mut panel = Panel::new();
+    let closed = |panel: &mut Panel| {
+        panel.wb().close_character_jobs();
+        let jobs = panel.bench.workbench.job_panel();
+        assert!(!jobs.is_open() && !jobs.is_past_open());
+    };
+    closed(&mut panel);
+
+    let girl = panel.drawing_file("girl.png", 240);
+    assert_eq!(panel.wb().drop_files(vec![girl]), Ok(Dropped::Drawing));
+    panel.bench.settle();
+    assert!(panel.bench.workbench.job_panel().is_open());
+    let first = panel.selected();
+    assert_eq!(panel.view().subtitle.as_deref(), Some("girl"));
+
+    // The same drawing under another name opens its job again.
+    closed(&mut panel);
+    let again = panel.drawing_file("girl again.png", 240);
+    assert_eq!(panel.wb().drop_files(vec![again]), Ok(Dropped::Drawing));
+    panel.bench.settle();
+    assert!(panel.bench.workbench.job_panel().is_open());
+    assert_eq!(panel.selected(), first);
+    assert_eq!(panel.store().list().len(), 1);
+
+    closed(&mut panel);
+    let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
+    assert_eq!(panel.wb().drop_files(vec![folder]), Ok(Dropped::Layers));
+    panel.bench.settle();
+    assert!(panel.bench.workbench.job_panel().is_open());
+    assert_eq!(panel.view().subtitle.as_deref(), Some("akari"));
+
+    // A PSD goes to the wizard to be read, which says when it cannot be.
+    closed(&mut panel);
+    let psd = panel.dir.path().join("Hero.PSD");
+    std::fs::write(&psd, b"not a psd").unwrap();
+    assert_eq!(panel.wb().drop_files(vec![psd]), Ok(Dropped::Layers));
+    panel.bench.settle();
+    assert!(panel.bench.workbench.job_panel().is_open());
+    assert!(panel.view().error.is_some());
+
+    closed(&mut panel);
+    let notes = panel.dir.path().join("notes.txt");
+    std::fs::write(&notes, "hello").unwrap();
+    let before = panel.notices().len();
+    assert!(panel.wb().drop_files(vec![notes.clone()]).is_err());
+    assert!(!panel.bench.workbench.job_panel().is_open());
+    assert_eq!(
+        panel.notices()[before..],
+        [(
+            NoticeLevel::Error,
+            "Catchlight opens a .clm model, a drawing (PNG, JPG or WebP), a See-through PSD \
+             or a folder of layers."
+                .to_owned()
+        )]
+    );
+
+    let model = panel.dir.path().join("hero.clm");
+    common::model_file(&model);
+    assert!(matches!(
+        panel.wb().drop_files(vec![model]),
+        Ok(Dropped::Model(_))
+    ));
+    panel.bench.settle();
+    assert_eq!(panel.bench.workbench.tabs().len(), 1);
+    assert!(!panel.bench.workbench.job_panel().is_open());
+
+    // With a model open, anything else is the artwork import's to take.
+    assert_eq!(
+        panel.wb().drop_files(vec![notes.clone()]),
+        Ok(Dropped::Artwork(vec![notes]))
+    );
+}
+
+#[test]
 fn the_file_menu_opens_a_new_character_on_its_drawing_or_layers() {
     use catchlight_editor_workbench::chrome::WindowAction;
     let mut panel = Panel::new();

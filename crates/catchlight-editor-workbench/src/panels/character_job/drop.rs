@@ -11,9 +11,12 @@ use catchlight_editor_protocol::ErrorCode;
 
 use crate::jobs::JobId;
 use crate::notices::NoticeLevel;
+use crate::panels::structure::artwork_encoding;
 use crate::workbench::{Refusal, Workbench};
 
 pub const NO_MODEL_FOR_ARTWORK: &str = "Create a model first, then drop your artwork here.";
+pub const NOT_OPENED: &str = "Catchlight opens a .clm model, a drawing (PNG, JPG or WebP), a \
+                              See-through PSD or a folder of layers.";
 
 /// The image formats a drawing may be in.
 pub const DRAWING_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
@@ -77,7 +80,8 @@ impl Workbench {
     /// character jobs panel is open, all of them go to it; else a model file
     /// opens, layers and, with no model open, one drawing open the
     /// character jobs panel on their job, and anything else is handed back
-    /// as artwork for the active model. A mesh draft with unapplied changes
+    /// as artwork for the active model, or refused with a notice when no
+    /// model is open. A mesh draft with unapplied changes
     /// asks before a model opens.
     pub fn drop_files(&mut self, paths: Vec<PathBuf>) -> Result<Dropped, Refusal> {
         if self.job_panel().is_open() || self.job_panel().is_past_open() {
@@ -96,8 +100,12 @@ impl Workbench {
                 self.open_character_jobs_with(paths)?;
                 return Ok(Dropped::Drawing);
             }
-            self.notify(NoticeLevel::Error, None, NO_MODEL_FOR_ARTWORK);
-            return Err(Refusal::new(ErrorCode::NoSession, NO_MODEL_FOR_ARTWORK));
+            if paths.iter().all(|path| artwork_encoding(path).is_some()) {
+                self.notify(NoticeLevel::Error, None, NO_MODEL_FOR_ARTWORK);
+                return Err(Refusal::new(ErrorCode::NoSession, NO_MODEL_FOR_ARTWORK));
+            }
+            self.notify(NoticeLevel::Error, None, NOT_OPENED);
+            return Err(Refusal::new(ErrorCode::BadRequest, NOT_OPENED));
         }
         Ok(Dropped::Artwork(paths))
     }
