@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
 use catchlight_auto_rig::face_landmarks::FaceLandmarker;
 use catchlight_auto_rig::ops::pil;
+use catchlight_auto_rig::{Drawing, split};
 use catchlight_auto_rig::{Override, RigError, Tuning, TuningKey};
 use catchlight_core::Model;
 use catchlight_editor_protocol::{ExpressionArtKind, ImageService};
@@ -111,6 +112,19 @@ impl Unit {
             Self::MouthSheet => Some(MOUTH_SHEET),
             Self::ClosedEyes => Some(CLOSED_EYES),
             Self::HeadGraph => Some(HEAD_GRAPH),
+        }
+    }
+
+    /// The prompt this unit's request is sent with unless the job has its
+    /// own.
+    #[must_use]
+    pub const fn default_prompt(self) -> &'static str {
+        match self {
+            Self::Body => split::BODY_PROMPT,
+            Self::Face => split::FACE_PROMPT,
+            Self::MouthSheet => Drawing::MouthSheet.prompt(),
+            Self::ClosedEyes => Drawing::ClosedEyes.prompt(),
+            Self::HeadGraph => Drawing::HeadGraph.prompt(),
         }
     }
 
@@ -308,6 +322,8 @@ pub struct ResponseInfo {
     pub images: usize,
     /// Why the reply could not be used; it stays kept.
     pub unusable: Option<String>,
+    /// The prompt the request was sent with, when it was not the default.
+    pub prompt: Option<String>,
 }
 
 /// A rigged job's model, to open as a session.
@@ -385,6 +401,18 @@ impl CharacterJob {
         self.record.rigged.map(time)
     }
 
+    /// The prompt `unit` is sent with: the job's own, or the default.
+    #[must_use]
+    pub fn prompt(&self, unit: Unit) -> &str {
+        self.record.prompt(unit)
+    }
+
+    /// Whether the job sends `unit` a prompt of its own.
+    #[must_use]
+    pub fn prompt_edited(&self, unit: Unit) -> bool {
+        self.record.prompts.contains_key(&unit)
+    }
+
     #[must_use]
     pub const fn rig_settings(&self) -> &RigSettings {
         &self.record.rig
@@ -426,6 +454,7 @@ impl CharacterJob {
                 model: r.model.clone(),
                 images: r.content.len(),
                 unusable: r.unusable.clone(),
+                prompt: r.prompt.clone(),
             })
             .collect()
     }
@@ -563,11 +592,7 @@ impl CharacterJob {
         let mut keys = vec![LAYER_INFO.to_owned()];
         match self.record.current_set() {
             Some(set) => keys.extend(set.layers.iter().map(|layer| layer_key(&layer.tag))),
-            None => keys.extend(
-                catchlight_auto_rig::split::parts()
-                    .into_iter()
-                    .map(|(tag, _)| layer_key(&tag)),
-            ),
+            None => keys.extend(split::parts().into_iter().map(|(tag, _)| layer_key(&tag))),
         }
         keys
     }
@@ -1296,6 +1321,24 @@ impl CharacterJobs {
             .and_then(|()| atomic::write(&path, &png))
             .map_err(|e| named(&path, e))?;
         Ok(png)
+    }
+
+    /// Sends `unit` `prompt` from now on. `None`, a blank prompt or the
+    /// default brings back the default.
+    pub fn set_prompt(
+        &self,
+        id: &JobId,
+        unit: Unit,
+        prompt: Option<&str>,
+    ) -> Result<(), EditorError> {
+        let prompt = prompt.filter(|p| !p.trim().is_empty() && *p != unit.default_prompt());
+        self.update(id, |record| {
+            match prompt {
+                Some(prompt) => record.prompts.insert(unit, prompt.to_owned()),
+                None => record.prompts.remove(&unit),
+            };
+            Ok(())
+        })
     }
 
     /// Remembers what the next rig is built with.

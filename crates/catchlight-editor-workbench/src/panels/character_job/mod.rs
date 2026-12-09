@@ -673,6 +673,14 @@ fn tuning_value(key: &str, text: &str) -> Result<Option<f64>, String> {
     Ok((default != Some(value)).then_some(value))
 }
 
+/// A unit's prompt as it is being edited, kept here until it is saved.
+#[derive(Debug, Clone)]
+struct PromptDraft {
+    job: CharacterJobId,
+    unit: Unit,
+    text: String,
+}
+
 /// The character jobs panel's state. It belongs to no session: rigging
 /// makes a new one.
 #[derive(Debug)]
@@ -717,6 +725,7 @@ pub struct JobPanel {
     /// The service the person chose for each picture, by [`Unit::ALL`]'s
     /// order; unchosen, [`JobPanel::default_service`].
     picture_services: [Option<ImageService>; 3],
+    prompt: Option<PromptDraft>,
     run: Option<Run>,
     ran: Option<Ran>,
     form: RigForm,
@@ -767,6 +776,7 @@ impl Default for JobPanel {
             dropped: None,
             pictures: Pictures::default(),
             picture_services: [None; 3],
+            prompt: None,
             run: None,
             ran: None,
             form: RigForm::default(),
@@ -1144,6 +1154,22 @@ impl JobPanel {
 
     fn running_on(&self, id: &CharacterJobId) -> bool {
         self.run.as_ref().is_some_and(|run| &run.job == id)
+    }
+
+    /// The prompt open for editing on the selected job.
+    fn open_prompt(&self) -> Option<&PromptDraft> {
+        let selected = self.selected()?;
+        self.prompt.as_ref().filter(|draft| &draft.job == selected)
+    }
+
+    /// Why the selected job's prompts cannot change now.
+    fn prompt_blocked(&self) -> Option<String> {
+        if self.store_missing() {
+            return Some(NO_STORE.to_owned());
+        }
+        let selected = self.selected()?;
+        self.running_on(selected)
+            .then(|| words::PROMPT_WHILE_GENERATING.to_owned())
     }
 }
 
@@ -2014,6 +2040,71 @@ impl Workbench {
             ));
         };
         self.panel().picture_services[at] = Some(service);
+        Ok(())
+    }
+
+    /// Opens `unit`'s prompt to edit, starting from the one the job sends;
+    /// closes it when it is open.
+    pub fn toggle_job_prompt(&mut self, unit: Unit) -> Result<(), Refusal> {
+        let panel = &self.character_jobs;
+        if panel.open_prompt().is_some_and(|draft| draft.unit == unit) {
+            self.panel().prompt = None;
+            return Ok(());
+        }
+        if let Some(why) = panel.prompt_blocked() {
+            return Err(Refusal::new(ErrorCode::BadRequest, why));
+        }
+        let Some(loaded) = panel.loaded_job() else {
+            return Err(Refusal::new(
+                ErrorCode::BadRequest,
+                "no character is chosen",
+            ));
+        };
+        let draft = PromptDraft {
+            job: loaded.job.id().clone(),
+            unit,
+            text: loaded.job.prompt(unit).to_owned(),
+        };
+        self.panel().prompt = Some(draft);
+        Ok(())
+    }
+
+    /// Edits the open prompt; [`Self::save_job_prompt`] keeps it.
+    pub fn set_job_prompt(&mut self, text: &str) {
+        if let Some(draft) = &mut self.panel().prompt {
+            text.clone_into(&mut draft.text);
+        }
+    }
+
+    /// Keeps the open prompt with the job, sent by every later run of its
+    /// unit; a blank one is the default again.
+    pub fn save_job_prompt(&mut self) -> Result<(), Refusal> {
+        self.commit_job_prompt(false)
+    }
+
+    /// Sends the open prompt's unit its default prompt again.
+    pub fn reset_job_prompt(&mut self) -> Result<(), Refusal> {
+        self.commit_job_prompt(true)
+    }
+
+    fn commit_job_prompt(&mut self, reset: bool) -> Result<(), Refusal> {
+        let Some(draft) = self.character_jobs.open_prompt().cloned() else {
+            return Ok(());
+        };
+        if let Some(why) = self.character_jobs.prompt_blocked() {
+            return Err(Refusal::new(ErrorCode::BadRequest, why));
+        }
+        let Some(store) = self.job_store() else {
+            return Err(self.no_store());
+        };
+        self.panel().prompt = None;
+        let text = (!reset).then_some(draft.text);
+        self.change_jobs("Keeping the prompt", true, move |_| {
+            store
+                .set_prompt(&draft.job, draft.unit, text.as_deref())
+                .map_err(|e| e.to_string())?;
+            Ok((store, Then::Stay))
+        });
         Ok(())
     }
 

@@ -353,6 +353,17 @@ pub fn about_head(warning: &str) -> bool {
 
 pub const HEAD_UNREAD: &str = "The head turns could not be read, so the head uses standard motion.";
 
+/// The prompt affordance on a unit's row, as the job sends the default or
+/// its own.
+pub const PROMPT: &str = "Prompt";
+pub const EDITED_PROMPT: &str = "Edited prompt";
+pub const SAVE_PROMPT: &str = "Save";
+pub const RESET_PROMPT: &str = "Reset to default";
+pub const PROMPT_UNCHANGED: &str = "Nothing changed yet.";
+pub const PROMPT_IS_DEFAULT: &str = "This is already the default prompt.";
+pub const PROMPT_WHILE_GENERATING: &str =
+    "The prompts cannot change while this character is generating.";
+
 pub const READY_IN_ITS_TAB: &str = "The character is ready in its own tab.";
 
 /// The guidance once a character is made, as the import gave it.

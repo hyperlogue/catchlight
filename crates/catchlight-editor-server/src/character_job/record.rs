@@ -35,6 +35,9 @@ pub struct Record {
     pub rig: RigSettings,
     /// When the job was last rigged.
     pub rigged: Option<u64>,
+    /// Prompts the person wrote in place of a unit's default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prompts: BTreeMap<Unit, String>,
 }
 
 /// A file's versions and which one is current.
@@ -87,6 +90,9 @@ pub struct Response {
     /// Why the reply could not be used, once that was found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unusable: Option<String>,
+    /// The prompt the request was sent with, when it was not the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,7 +254,15 @@ impl Record {
             current_set: None,
             rig: RigSettings::default(),
             rigged: None,
+            prompts: BTreeMap::new(),
         }
+    }
+
+    /// The prompt `unit` is sent with: the person's, or the default.
+    pub fn prompt(&self, unit: Unit) -> &str {
+        self.prompts
+            .get(&unit)
+            .map_or_else(|| unit.default_prompt(), String::as_str)
     }
 
     pub const fn take_id(&mut self) -> u32 {

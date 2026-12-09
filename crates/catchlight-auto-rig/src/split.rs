@@ -58,7 +58,7 @@ const ORDER: [(&str, From); 17] = [
     ("headwear", From::Body(9)),
 ];
 
-const BODY_PROMPT: &str = "\
+pub const BODY_PROMPT: &str = "\
 Decompose this drawing of a standing character into 10 separate full-canvas \
 registered layers for a 2.5D model, where the head turns and tilts, the arms swing \
 and the hair sways, keeping every element at its EXACT original pixel coordinates \
@@ -110,7 +110,7 @@ line work and texture exactly as in the drawing: visible parts are copied pixel 
 pixel, not redrawn, darkened or restyled, including thin loose strands; every \
 inpainted part continues its neighbours in the same colours and style.";
 
-const FACE_PROMPT: &str = "\
+pub const FACE_PROMPT: &str = "\
 Image 1 is the head layer of a drawn character (bald, without hair or neck), \
 enlarged; image 2 is the original drawing at exactly the same framing, for reference \
 only: it shows the art style. Decompose image 1 into 10 separate full-canvas \
@@ -167,18 +167,18 @@ fn counted(layers: Vec<Rgba8>, of: &str) -> Result<Vec<Rgba8>> {
 /// The body request: the drawing's ten layers, as large as the model drew
 /// them. Their shape is the canvas of everything that follows.
 pub fn body(splitter: &dyn LayerSplitter, drawing: &Rgb8) -> Result<Vec<Rgba8>> {
-    read_body(&ask_body(splitter, drawing)?)
+    read_body(&ask_body(splitter, drawing, BODY_PROMPT)?)
 }
 
 /// The body request's reply, as the service sent it.
-pub fn ask_body(splitter: &dyn LayerSplitter, drawing: &Rgb8) -> Result<Reply> {
+pub fn ask_body(splitter: &dyn LayerSplitter, drawing: &Rgb8, prompt: &str) -> Result<Reply> {
     let (h, w) = drawing.shape();
     if h == 0 || w == 0 {
         return Err(refused("the drawing is empty"));
     }
     let scale = (BODY_PIXELS / (h * w) as f64).sqrt();
     let size = |side: usize| ((side as f64 * scale).round() as usize).max(1);
-    splitter.ask_layers(&[drawing], BODY_PROMPT, (size(w), size(h)))
+    splitter.ask_layers(&[drawing], prompt, (size(w), size(h)))
 }
 
 /// The body request's reply as its ten layers.
@@ -221,18 +221,23 @@ fn cut(picture: &Rgb8, (left, top, side): (i64, i64, i64)) -> Rgb8 {
 /// The face request: the ten layers of the body's head layer, on the square
 /// `head_box` frames.
 pub fn face(splitter: &dyn LayerSplitter, drawing: &Rgb8, body: &[Rgba8]) -> Result<Vec<Rgba8>> {
-    read_face(&ask_face(splitter, drawing, body)?)
+    read_face(&ask_face(splitter, drawing, body, FACE_PROMPT)?)
 }
 
 /// The face request's reply, as the service sent it.
-pub fn ask_face(splitter: &dyn LayerSplitter, drawing: &Rgb8, body: &[Rgba8]) -> Result<Reply> {
+pub fn ask_face(
+    splitter: &dyn LayerSplitter,
+    drawing: &Rgb8,
+    body: &[Rgba8],
+    prompt: &str,
+) -> Result<Reply> {
     let at = head_box(body)?;
     let canvas = body[HEAD].shape();
     let side = (FACE_SIDE, FACE_SIDE);
     let framed = |picture: &Rgb8| pil::resize(&cut(picture, at), side, pil::Filter::Lanczos);
     let head = framed(&pil::on_white(&body[HEAD]));
     let reference = framed(&pil::resize(drawing, canvas, pil::Filter::Lanczos));
-    splitter.ask_layers(&[&head, &reference], FACE_PROMPT, side)
+    splitter.ask_layers(&[&head, &reference], prompt, side)
 }
 
 /// The face request's reply as its ten layers.

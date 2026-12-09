@@ -113,6 +113,7 @@ struct Splitter {
     face_broken: Option<Broken>,
     /// Draws the face's layers without the skin, which assembles no face.
     faceless: bool,
+    prompts: Mutex<Vec<String>>,
 }
 
 /// What is wrong with a reply that came back paid for.
@@ -166,10 +167,11 @@ impl Splitter {
     fn drawn(
         &self,
         pictures: &[&Rgb8],
-        _prompt: &str,
+        prompt: &str,
         _size: (usize, usize),
     ) -> catchlight_auto_rig::Result<Vec<Rgba8>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.prompts.lock().unwrap().push(prompt.to_owned());
         if pictures.len() == 1 {
             let (h, w) = (300, 200);
             return Ok((0..SPLIT_LAYERS)
@@ -221,6 +223,7 @@ struct Editor {
     calls: AtomicUsize,
     refused: Option<ServiceFailure>,
     broken: Option<Broken>,
+    prompts: Mutex<Vec<String>>,
 }
 
 impl ImageEditor for Editor {
@@ -248,10 +251,11 @@ impl Editor {
     fn drawn(
         &self,
         _reference: &Rgb8,
-        _prompt: &str,
+        prompt: &str,
         (w, h): (usize, usize),
     ) -> catchlight_auto_rig::Result<Rgb8> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.prompts.lock().unwrap().push(prompt.to_owned());
         if let Some(failure) = self.refused {
             return Err(RigError::Service {
                 failure,
@@ -1401,5 +1405,97 @@ fn layers_of_one_depth_are_ordered_by_name() {
             "layers/eyelash",
             "layers/mouth"
         ]
+    );
+}
+
+#[test]
+fn a_prompt_of_the_jobs_own_outlasts_the_store_and_clears_back_to_the_default() {
+    let (dir, jobs) = store();
+    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+    let job = jobs.open(&id).unwrap();
+    assert_eq!(job.prompt(Unit::Body), Unit::Body.default_prompt());
+    assert!(!job.prompt_edited(Unit::Body));
+
+    let revision = job.revision();
+    jobs.set_prompt(&id, Unit::Body, Some("Split her in ten."))
+        .unwrap();
+    let again = CharacterJobs::new(dir.path().join("jobs"));
+    let job = again.open(&id).unwrap();
+    assert!(job.revision() > revision);
+    assert_eq!(job.prompt(Unit::Body), "Split her in ten.");
+    assert!(job.prompt_edited(Unit::Body));
+    assert!(!job.prompt_edited(Unit::Face));
+
+    let default = Unit::Body.default_prompt();
+    for clear in [None, Some(""), Some("  \n "), Some(default)] {
+        again.set_prompt(&id, Unit::Body, Some("again")).unwrap();
+        again.set_prompt(&id, Unit::Body, clear).unwrap();
+        let job = again.open(&id).unwrap();
+        assert!(!job.prompt_edited(Unit::Body), "{clear:?}");
+        assert_eq!(job.prompt(Unit::Body), default);
+    }
+    let text = std::fs::read_to_string(again.dir(&id).join(RECORD)).unwrap();
+    assert!(!text.contains("prompts"), "{text}");
+}
+
+#[test]
+fn a_run_sends_the_jobs_own_prompts_and_each_reply_keeps_its_prompt() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+    jobs.set_prompt(&id, Unit::Face, Some("Only the face, please."))
+        .unwrap();
+    jobs.set_prompt(&id, Unit::MouthSheet, Some("Six mouths."))
+        .unwrap();
+    let services = Services::default();
+    let (outcome, _) = run(&jobs, &id, &[Unit::MouthSheet, Unit::ClosedEyes], &services);
+    assert!(
+        outcome.units.iter().all(|(_, end)| *end == UnitEnd::Done),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        *services.splitter.prompts.lock().unwrap(),
+        [Unit::Body.default_prompt(), "Only the face, please."]
+    );
+    let mut drawn = services.editor.prompts.lock().unwrap().clone();
+    drawn.sort();
+    let mut expected = vec![Unit::ClosedEyes.default_prompt(), "Six mouths."];
+    expected.sort_unstable();
+    assert_eq!(drawn, expected);
+
+    let mut kept: Vec<_> = jobs
+        .open(&id)
+        .unwrap()
+        .responses()
+        .into_iter()
+        .map(|r| (r.unit, r.prompt))
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        [
+            (Unit::Body, None),
+            (Unit::Face, Some("Only the face, please.".to_owned())),
+            (Unit::MouthSheet, Some("Six mouths.".to_owned())),
+            (Unit::ClosedEyes, None),
+        ]
+    );
+}
+
+#[test]
+fn a_record_written_before_prompts_loads_with_the_defaults() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+    jobs.set_prompt(&id, Unit::HeadGraph, Some("Turn her head."))
+        .unwrap();
+    let path = jobs.dir(&id).join(RECORD);
+    let mut record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(record.as_object_mut().unwrap().remove("prompts").is_some());
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let job = jobs.open(&id).unwrap();
+    assert!(!job.prompt_edited(Unit::HeadGraph));
+    assert_eq!(
+        job.prompt(Unit::HeadGraph),
+        Unit::HeadGraph.default_prompt()
     );
 }

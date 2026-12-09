@@ -141,6 +141,7 @@ struct Splitter {
     short_face: AtomicBool,
     held: Mutex<bool>,
     let_go: Condvar,
+    prompts: Mutex<Vec<String>>,
 }
 
 impl Splitter {
@@ -172,10 +173,11 @@ impl Splitter {
     fn split(
         &self,
         pictures: &[&Rgb8],
-        _prompt: &str,
+        prompt: &str,
         _size: (usize, usize),
     ) -> catchlight_auto_rig::Result<Vec<Rgba8>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.prompts.lock().unwrap().push(prompt.to_owned());
         self.wait();
         if pictures.len() == 1 {
             let (h, w) = (300, 200);
@@ -1844,4 +1846,69 @@ fn a_record_read_again_unchanged_is_not_checked_again() {
             .iter()
             .all(|row| row.checking.is_none())
     );
+}
+
+#[test]
+fn a_units_prompt_is_edited_kept_with_the_job_and_reset() {
+    let mut panel = Panel::keyed();
+    let girl = panel.drawing_file("girl.png", 240);
+    panel.open_with(vec![girl]);
+    let id = panel.selected();
+    let prompt = |panel: &Panel, unit| unit_row(&panel.generate_view(), unit).prompt.clone();
+    let shut = prompt(&panel, Unit::Body);
+    assert_eq!((shut.label, shut.edited), ("Prompt", false));
+    assert!(shut.enabled && shut.editor.is_none());
+
+    panel.wb().toggle_job_prompt(Unit::Body).unwrap();
+    let editor = prompt(&panel, Unit::Body).editor.unwrap();
+    assert_eq!(editor.text, Unit::Body.default_prompt());
+    assert!(!editor.save.enabled && !editor.reset.enabled, "{editor:?}");
+    assert!(prompt(&panel, Unit::Face).editor.is_none());
+
+    panel.wb().set_job_prompt("Split her into ten layers.");
+    let editor = prompt(&panel, Unit::Body).editor.unwrap();
+    assert!(editor.save.enabled && editor.reset.enabled);
+    let kept = panel.store().open(&id).unwrap();
+    assert!(
+        !kept.prompt_edited(Unit::Body),
+        "nothing is kept while typing"
+    );
+    panel.wb().save_job_prompt().unwrap();
+    panel.bench.settle();
+    let saved = prompt(&panel, Unit::Body);
+    assert_eq!((saved.label, saved.edited), ("Edited prompt", true));
+    assert!(saved.editor.is_none());
+    let kept = panel.store().open(&id).unwrap();
+    assert_eq!(kept.prompt(Unit::Body), "Split her into ten layers.");
+
+    // Opened again, it holds the job's own prompt, and a run sends it.
+    panel.wb().toggle_job_prompt(Unit::Body).unwrap();
+    let editor = prompt(&panel, Unit::Body).editor.unwrap();
+    assert_eq!(editor.text, "Split her into ten layers.");
+    assert!(!editor.save.enabled && editor.reset.enabled);
+    panel.wb().toggle_job_prompt(Unit::Body).unwrap();
+    assert!(prompt(&panel, Unit::Body).editor.is_none());
+
+    panel.services.hold();
+    panel.only(&[Unit::Body]);
+    panel.wb().generate().unwrap();
+    panel.services.asked_to_split(1);
+    panel.settle_beside_run();
+    let refused = panel.wb().toggle_job_prompt(Unit::Body).unwrap_err();
+    assert!(refused.message.contains("generating"), "{refused:?}");
+    panel.services.release();
+    panel.bench.settle();
+    assert_eq!(
+        panel.services.splitter.prompts.lock().unwrap()[0],
+        "Split her into ten layers."
+    );
+
+    panel.wb().generate_again();
+    panel.wb().toggle_job_prompt(Unit::Body).unwrap();
+    panel.wb().reset_job_prompt().unwrap();
+    panel.bench.settle();
+    let reset = prompt(&panel, Unit::Body);
+    assert_eq!((reset.label, reset.edited), ("Prompt", false));
+    let kept = panel.store().open(&id).unwrap();
+    assert_eq!(kept.prompt(Unit::Body), Unit::Body.default_prompt());
 }

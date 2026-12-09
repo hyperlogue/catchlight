@@ -125,6 +125,18 @@ pub enum Drawing {
     HeadGraph,
 }
 
+impl Drawing {
+    /// The prompt [`request`] sends for this drawing.
+    #[must_use]
+    pub const fn prompt(self) -> &'static str {
+        match self {
+            Self::MouthSheet => mouthsheet::PROMPT,
+            Self::ClosedEyes => eyesheet::PROMPT,
+            Self::HeadGraph => headgraph::PROMPT,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtRequest {
     pub picture: Rgb8,
@@ -139,7 +151,12 @@ impl ArtRequest {
 
     /// Asks `editor` for the picture; the reply is as the service sent it.
     pub fn ask(&self, editor: &dyn ImageEditor) -> Result<Reply> {
-        editor.ask(&self.picture, self.prompt, self.size)
+        self.ask_with(editor, self.prompt)
+    }
+
+    /// Asks `editor` for the picture with `prompt` in place of the default.
+    pub fn ask_with(&self, editor: &dyn ImageEditor, prompt: &str) -> Result<Reply> {
+        editor.ask(&self.picture, prompt, self.size)
     }
 
     pub fn draw(&self, editor: &dyn ImageEditor) -> Result<Vec<u8>> {

@@ -246,6 +246,28 @@ pub struct UnitRow {
     /// A paid reply for it that is kept but could not be used, and why.
     pub kept: Option<String>,
     pub service: ServicePick,
+    pub prompt: PromptPick,
+}
+
+/// A unit's prompt: [`Workbench::toggle_job_prompt`] opens and closes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptPick {
+    /// "Prompt", or "Edited prompt" when the job sends its own.
+    pub label: &'static str,
+    pub edited: bool,
+    pub enabled: bool,
+    pub reason: Option<String>,
+    pub editor: Option<PromptEditor>,
+}
+
+/// The open prompt: typing is [`Workbench::set_job_prompt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptEditor {
+    pub text: String,
+    /// [`Workbench::save_job_prompt`].
+    pub save: Button,
+    /// [`Workbench::reset_job_prompt`].
+    pub reset: Button,
 }
 
 /// Asks for a key, as the one thing between the person and Generate.
@@ -1203,6 +1225,36 @@ impl JobPanel {
         }
     }
 
+    fn prompt_pick(&self, loaded: &Loaded, unit: Unit) -> PromptPick {
+        let edited = loaded.job.prompt_edited(unit);
+        let blocked = self.prompt_blocked();
+        let editor = self
+            .open_prompt()
+            .filter(|draft| draft.unit == unit)
+            .map(|draft| {
+                let unchanged = (draft.text == loaded.job.prompt(unit))
+                    .then(|| words::PROMPT_UNCHANGED.to_owned());
+                let default = (!edited && draft.text == unit.default_prompt())
+                    .then(|| words::PROMPT_IS_DEFAULT.to_owned());
+                PromptEditor {
+                    text: draft.text.clone(),
+                    save: Button::new(words::SAVE_PROMPT, blocked.clone().or(unchanged)),
+                    reset: Button::new(words::RESET_PROMPT, blocked.clone().or(default)),
+                }
+            });
+        PromptPick {
+            label: if edited {
+                words::EDITED_PROMPT
+            } else {
+                words::PROMPT
+            },
+            edited,
+            enabled: blocked.is_none(),
+            reason: blocked,
+            editor,
+        }
+    }
+
     fn generate_view(&self, target: &Target, loaded: &Loaded, back: bool) -> GenerateView {
         let closure = self.closure();
         let plan = self.plan();
@@ -1239,6 +1291,7 @@ impl JobPanel {
                 };
                 let checking =
                     (loaded.checking() && unit.picture().is_some()).then_some("Checking…");
+                let prompt = self.prompt_pick(loaded, unit);
                 UnitRow {
                     id: format!("unit-{unit:?}").to_lowercase(),
                     checking,
@@ -1252,6 +1305,7 @@ impl JobPanel {
                     unavailable,
                     requests,
                     service,
+                    prompt,
                 }
             })
             .collect();

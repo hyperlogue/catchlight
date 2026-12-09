@@ -3,6 +3,7 @@
 //! the service sent it before anything is done with it; a reply that then
 //! cannot be used stays kept, marked with why.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use catchlight_auto_rig::expressions::{decode, on_white, read_drawn, small_enough};
@@ -188,6 +189,8 @@ struct Running<'a> {
     jobs: &'a CharacterJobs,
     id: &'a JobId,
     services: &'a dyn ImageServices,
+    /// The job's own prompts as the run started.
+    prompts: &'a BTreeMap<Unit, String>,
     events: &'a (dyn Fn(UnitEvent) + Sync),
     cancel: &'a AtomicBool,
 }
@@ -197,6 +200,12 @@ type Step<T> = Result<T, UnitFailure>;
 impl Running<'_> {
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn prompt(&self, unit: Unit) -> &str {
+        self.prompts
+            .get(&unit)
+            .map_or_else(|| unit.default_prompt(), String::as_str)
     }
 
     /// Runs `unit`, telling when it starts and how it ends.
@@ -243,6 +252,7 @@ impl Running<'_> {
                 reading: reply.reading,
                 body,
                 unusable: None,
+                prompt: self.prompts.get(&unit).cloned(),
             });
             Ok(id)
         })
@@ -270,7 +280,8 @@ impl Running<'_> {
     /// A paid body request, kept, then read.
     fn body(&self, drawing: &Rgb8, from: u32) -> Step<(u32, Vec<Rgba8>)> {
         let splitter = self.services.splitter()?;
-        let reply = split::ask_body(&*splitter.client, drawing).map_err(|e| refused(&e))?;
+        let reply = split::ask_body(&*splitter.client, drawing, self.prompt(Unit::Body))
+            .map_err(|e| refused(&e))?;
         let made = MadeFrom::Drawing { drawing: from };
         let id = self.keep(
             Unit::Body,
@@ -309,8 +320,9 @@ impl Running<'_> {
             Some(face_id) => (face_id, self.kept(face_id, split::read_face)?),
             None => {
                 let splitter = self.services.splitter()?;
-                let reply =
-                    split::ask_face(&*splitter.client, drawing, body.1).map_err(|e| refused(&e))?;
+                let prompt = self.prompt(Unit::Face);
+                let reply = split::ask_face(&*splitter.client, drawing, body.1, prompt)
+                    .map_err(|e| refused(&e))?;
                 let made = MadeFrom::Body {
                     drawing: from,
                     body: body.0,
@@ -411,7 +423,9 @@ impl Running<'_> {
     ) -> Step<()> {
         let key = unit.picture_key().ok_or_else(|| bad("not a picture"))?;
         let editor = self.services.editor(service)?;
-        let reply = request.ask(&*editor.client).map_err(|e| refused(&e))?;
+        let reply = request
+            .ask_with(&*editor.client, self.prompt(unit))
+            .map_err(|e| refused(&e))?;
         let made = MadeFrom::Layers(from.clone());
         let response = self.keep(unit, service, editor.model, made, &reply)?;
         let png = read_drawn(&reply).map_err(|error| self.unusable(response, &error))?;
@@ -508,6 +522,7 @@ impl CharacterJobs {
             jobs: self,
             id,
             services,
+            prompts: &job.record.prompts,
             events,
             cancel,
         };

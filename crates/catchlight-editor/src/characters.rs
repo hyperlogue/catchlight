@@ -12,8 +12,8 @@ use catchlight_editor_workbench::panels::character_job::{
     Button as JobButton, CharacterJobId, ConfirmView, Content, DropView, FileMark, FileRow,
     FileState, FileView, Footer, FooterAction, GenerateView, JobCard, JobChip, JobPanelView,
     JobStep, KeyCard, KeyState, LayersView, MarkKind, PastJobsView, PickButton, Picture,
-    PreviewBody, RigView, RowState, RunView, ServicePick, StepView, TuningRow, UnitRow,
-    UnreadableCard, UseShown, Want as Pick,
+    PreviewBody, PromptEditor, RigView, RowState, RunView, ServicePick, StepView, TuningRow,
+    UnitRow, UnreadableCard, UseShown, Want as Pick,
 };
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
@@ -23,8 +23,8 @@ use catchlight_ui::gpui::{
 };
 use catchlight_ui::{
     Button, ButtonVariant, Checkbox, Disclosure, EmptyState, Icon, IconButton, Image, ImageData,
-    Label, ListRow, Modal, ScrollArea, Segment, Segmented, Step, Steps, TOKENS, TextField,
-    TextFieldState, column, row,
+    Label, ListRow, Modal, ScrollArea, Segment, Segmented, Step, Steps, TOKENS, TextArea,
+    TextAreaState, TextField, TextFieldState, column, row,
 };
 
 use crate::files::{self, Want};
@@ -62,6 +62,8 @@ pub struct Characters {
     /// The job being renamed in the list, and its field.
     rename: Option<(CharacterJobId, TextFieldState)>,
     tuning: Vec<(&'static str, TextFieldState)>,
+    /// The open prompt's area, by its unit row's id.
+    prompt: Option<(String, TextAreaState)>,
     /// By the workbench's picture id, oldest first.
     /// With each picture's size in bytes.
     pictures: Vec<(String, ImageData, usize)>,
@@ -985,7 +987,7 @@ impl Shell {
             )
     }
 
-    fn unit_row(&self, unit: &UnitRow, cx: &mut Context<Self>) -> Div {
+    fn unit_row(&mut self, unit: &UnitRow, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let which = unit.unit;
         let tick = Checkbox::new(id(format!("jobs-{}-tick", unit.id)))
             .checked(unit.ticked)
@@ -1011,6 +1013,18 @@ impl Shell {
         } else if let Some(why) = &unit.unavailable {
             what = what.child(Label::new(why.clone()).small(true).color(TOKENS.warn));
         }
+        let prompt = &unit.prompt;
+        let mut toggle = Button::new(id(format!("jobs-{}-prompt", unit.id)), prompt.label)
+            .compact(true)
+            .variant(ButtonVariant::Text)
+            .disabled(!prompt.enabled && prompt.editor.is_none())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.on_jobs(cx, |wb| drop(wb.toggle_job_prompt(which)));
+            }));
+        if let Some(reason) = &prompt.reason {
+            toggle = toggle.tooltip(reason.clone());
+        }
+        what = what.child(div().pt(px(2.0)).child(toggle));
         let service = match &unit.service {
             ServicePick::Fixed { label, .. } => dim(*label).into_any_element(),
             ServicePick::Choice {
@@ -1037,13 +1051,9 @@ impl Shell {
                     .into_any_element()
             }
         };
-        row()
+        let line = row()
             .items_start()
             .gap(px(10.0))
-            .px(px(12.0))
-            .py(px(8.0))
-            .border_b_1()
-            .border_color(TOKENS.border)
             .child(div().pt(px(2.0)).child(tick))
             .child(what)
             .child(
@@ -1053,7 +1063,68 @@ impl Shell {
                     .gap(px(4.0))
                     .child(service)
                     .children(unit.requests.clone().map(dim)),
-            )
+            );
+        let editor = prompt
+            .editor
+            .as_ref()
+            .map(|editor| self.prompt_editor(&unit.id, editor, window, cx));
+        if prompt.editor.is_none()
+            && self
+                .characters
+                .prompt
+                .as_ref()
+                .is_some_and(|(at, _)| *at == unit.id)
+        {
+            self.characters.prompt = None;
+        }
+        column()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .border_b_1()
+            .border_color(TOKENS.border)
+            .child(line)
+            .children(editor)
+    }
+
+    /// The open prompt below its unit's row, with Save and Reset to default.
+    fn prompt_editor(
+        &mut self,
+        unit: &str,
+        editor: &PromptEditor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let area = match &self.characters.prompt {
+            Some((at, area)) if at == unit => area.clone(),
+            _ => {
+                let area = TextAreaState::new("", window, cx);
+                area.set_value(editor.text.clone(), window, cx);
+                self.characters.prompt = Some((unit.to_owned(), area.clone()));
+                area
+            }
+        };
+        let save = job_button(format!("jobs-{unit}-prompt-save"), &editor.save)
+            .compact(true)
+            .variant(ButtonVariant::Primary)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.on_jobs(cx, |wb| drop(wb.save_job_prompt()));
+            }));
+        let reset = job_button(format!("jobs-{unit}-prompt-reset"), &editor.reset)
+            .compact(true)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.on_jobs(cx, |wb| drop(wb.reset_job_prompt()));
+            }));
+        column()
+            .gap(px(6.0))
+            .pl(px(26.0))
+            .child(TextArea::new(&area).rows(4, 14).on_change(cx.listener(
+                |this, text: &SharedString, _, cx| {
+                    let text = text.to_string();
+                    this.on_jobs(cx, |wb| wb.set_job_prompt(&text));
+                },
+            )))
+            .child(row().gap(px(6.0)).justify_end().child(reset).child(save))
     }
 
     fn generate_view(
@@ -1068,7 +1139,7 @@ impl Shell {
             .border_color(TOKENS.border)
             .overflow_hidden();
         for unit in &generate.rows {
-            rows = rows.child(self.unit_row(unit, cx));
+            rows = rows.child(self.unit_row(unit, window, cx));
         }
         let mut keys = column().gap(px(8.0));
         for key in &generate.keys {

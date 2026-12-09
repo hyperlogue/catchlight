@@ -27,6 +27,7 @@ struct Area {
     /// The fewest and most lines it shows as it grows with its text.
     rows: (usize, usize),
     on_submit: Latest<ValueHandler<SharedString>>,
+    on_change: Latest<ValueHandler<SharedString>>,
     /// Drawn disabled, without the kit's editor, last time.
     still: Cell<bool>,
     _events: Subscription,
@@ -49,6 +50,7 @@ impl TextAreaState {
             input,
             rows: DEFAULT_ROWS,
             on_submit: Latest::new(),
+            on_change: Latest::new(),
             still: Cell::new(false),
         }))
     }
@@ -92,11 +94,14 @@ impl Area {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let InputEvent::PressEnter {
-            secondary: true, ..
-        } = event
-            && let Some(handler) = self.on_submit.get()
-        {
+        let handler = match event {
+            InputEvent::PressEnter {
+                secondary: true, ..
+            } => self.on_submit.get(),
+            InputEvent::Change => self.on_change.get(),
+            _ => None,
+        };
+        if let Some(handler) = handler {
             let value = self.input.read(cx).value();
             // Once this area is no longer being updated, so the handler may
             // read or set the state that called it.
@@ -124,6 +129,7 @@ pub struct TextArea {
     mono: bool,
     rows: (usize, usize),
     on_submit: Option<ValueHandler<SharedString>>,
+    on_change: Option<ValueHandler<SharedString>>,
 }
 
 impl TextArea {
@@ -135,6 +141,7 @@ impl TextArea {
             mono: false,
             rows: DEFAULT_ROWS,
             on_submit: None,
+            on_change: None,
         }
     }
 
@@ -174,6 +181,15 @@ impl TextArea {
         self.on_submit = Some(Rc::new(handler));
         self
     }
+
+    /// Hears the text after each edit.
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
 }
 
 impl std::fmt::Debug for TextArea {
@@ -194,6 +210,7 @@ impl RenderOnce for TextArea {
         let rows = self.rows;
         let area = self.state.0.read(cx);
         area.on_submit.set(self.on_submit);
+        area.on_change.set(self.on_change);
         // The editor counts its wrapped lines as it lays them out, so one
         // back after being disabled grows to them on the frame after.
         if area.still.replace(self.disabled) && !self.disabled {
