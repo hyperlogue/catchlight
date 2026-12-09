@@ -21,6 +21,7 @@ use crate::theme::TOKENS;
 into_element!(TextField, SearchField);
 
 type TextHandler = ValueHandler<SharedString>;
+type EscapeHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What a [`TextField`] or [`SearchField`] holds: its text, caret and
 /// focus, and the text it last committed. Clones share it.
@@ -288,6 +289,7 @@ pub struct TextField {
     compact: bool,
     on_commit: Option<TextHandler>,
     on_change: Option<TextHandler>,
+    on_escape: Option<EscapeHandler>,
 }
 
 impl TextField {
@@ -300,6 +302,7 @@ impl TextField {
             compact: false,
             on_commit: None,
             on_change: None,
+            on_escape: None,
         }
     }
 
@@ -331,6 +334,13 @@ impl TextField {
         handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_commit = Some(Rc::new(handler));
+        self
+    }
+
+    /// Escape reverts any edit, leaves the field and calls `handler`, and
+    /// goes no further: a dialog around the field stays open.
+    pub fn on_escape(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_escape = Some(Rc::new(handler));
         self
     }
 
@@ -371,6 +381,8 @@ impl RenderOnce for TextField {
         }
         let focused = self.state.is_focused(window, cx);
         let field = self.state.0.clone();
+        let on_escape = self.on_escape;
+        let escaped_input = input.clone();
         let density = Density::of(self.compact);
         let mut frame = frame(
             focused && !self.disabled,
@@ -380,6 +392,19 @@ impl RenderOnce for TextField {
         .key_context(super::TEXT_ENTRY)
         .w_full()
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if let Some(on_escape) = &on_escape
+                && event.keystroke.key == "escape"
+            {
+                if commits {
+                    field.update(cx, |field, cx| field.revert(window, cx));
+                }
+                if escaped_input.read(cx).focus_handle(cx).is_focused(window) {
+                    window.blur(cx);
+                }
+                cx.stop_propagation();
+                on_escape(window, cx);
+                return;
+            }
             // Escape reverts an edit and stops there. In a dialog or
             // popover it also cancels that, as the web's, and with nothing
             // to revert it passes on, to clear a selection or a drag.
