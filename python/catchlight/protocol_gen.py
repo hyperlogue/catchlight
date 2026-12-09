@@ -4471,6 +4471,13 @@ class ErrorCode(StrEnum):
     # by a newer version, failing to decode, or a plain value under its
     # key. It is kept as stored, so it is neither shown nor edited.
     EXTENSION_UNREAD = "extension_unread"
+    # The image service did not accept its key.
+    IMAGE_KEY = "image_key"
+    # The image service's account is out of credit or quota.
+    IMAGE_CREDIT = "image_credit"
+    # The image service is rate-limiting, overloaded or too slow; trying
+    # again later may work.
+    IMAGE_BUSY = "image_busy"
 
 
 @dataclass(frozen=True, kw_only=True)

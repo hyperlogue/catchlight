@@ -96,6 +96,12 @@ pub enum EditorError {
     Expressions(catchlight_extension_expressions::authoring::AuthoringError),
     #[error("extension {key:?} cannot be read by this editor: {why}")]
     ExtensionUnread { key: &'static str, why: String },
+    /// `said` is the image service's own reason.
+    #[error("{said}")]
+    ImageService {
+        failure: catchlight_auto_rig::ServiceFailure,
+        said: String,
+    },
 }
 
 impl EditorError {
@@ -170,6 +176,12 @@ impl EditorError {
             Self::Humanoid(e) => official::humanoid_code(e),
             Self::Expressions(e) => official::expressions_code(e),
             Self::ExtensionUnread { .. } => ErrorCode::ExtensionUnread,
+            Self::ImageService { failure, .. } => match failure {
+                catchlight_auto_rig::ServiceFailure::Key => ErrorCode::ImageKey,
+                catchlight_auto_rig::ServiceFailure::Credit => ErrorCode::ImageCredit,
+                catchlight_auto_rig::ServiceFailure::Busy => ErrorCode::ImageBusy,
+                catchlight_auto_rig::ServiceFailure::Other => ErrorCode::BadRequest,
+            },
             // Install's refusals answer with the codes the equivalent edit gets.
             Self::Install(e) => match e {
                 InstallError::Collision { .. } => ErrorCode::DuplicateId,

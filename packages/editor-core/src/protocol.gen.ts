@@ -1841,7 +1841,10 @@ export type ErrorCode =
   | "read_only"
   | "nonstandard_control"
   | "nonstandard_key"
-  | "extension_unread";
+  | "extension_unread"
+  | "image_key"
+  | "image_credit"
+  | "image_busy";
 
 export type ResponseBody =
   | {

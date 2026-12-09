@@ -4,6 +4,7 @@ use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
 use catchlight_auto_rig::face_landmarks::FaceLandmarker;
 use catchlight_auto_rig::{
     ArtRequest, Character, Drawing, Export, ExpressionArt, HeadFit, Options, RigError, SeeThrough,
+    ServiceFailure,
 };
 use catchlight_core::Model;
 use catchlight_editor_protocol::*;
@@ -12,7 +13,15 @@ use crate::lifecycle::{check_source_attachments, required_attachment};
 use crate::{Attachments, EditorError};
 
 fn refused(error: &RigError) -> EditorError {
-    EditorError::BadRequest(error.to_string())
+    match error {
+        RigError::Service { failure, said } if *failure != ServiceFailure::Other => {
+            EditorError::ImageService {
+                failure: *failure,
+                said: said.clone(),
+            }
+        }
+        error => EditorError::BadRequest(error.to_string()),
+    }
 }
 
 fn layers(attachments: &mut Attachments) -> Result<SeeThrough, EditorError> {
@@ -387,6 +396,30 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_keeps_its_kind_and_the_services_words() {
+        for (failure, code) in [
+            (ServiceFailure::Key, ErrorCode::ImageKey),
+            (ServiceFailure::Credit, ErrorCode::ImageCredit),
+            (ServiceFailure::Busy, ErrorCode::ImageBusy),
+        ] {
+            let said = "the service's words".to_owned();
+            let error = refused(&RigError::Service { failure, said });
+            assert_eq!(error.code(), code);
+            assert_eq!(error.to_string(), "the service's words");
+        }
+        let said = "no drawing (status 400)".to_owned();
+        let error = refused(&RigError::Service {
+            failure: ServiceFailure::Other,
+            said,
+        });
+        assert_eq!(error.code(), ErrorCode::BadRequest);
+        assert_eq!(
+            error.to_string(),
+            "the image edit failed: no drawing (status 400)"
+        );
+    }
+
+    #[test]
     fn a_head_graph_that_cannot_be_read_only_warns() {
         let graph = png(&image::RgbaImage::from_pixel(64, 64, image::Rgba([255; 4])));
         let mut attachments = export();
@@ -426,7 +459,10 @@ mod tests {
             *self.asked.lock().unwrap() += 1;
             let body = pictures.len() == 1;
             if !body && self.no_face {
-                return Err(RigError::Source("credits are depleted".to_owned()));
+                return Err(RigError::Service {
+                    failure: ServiceFailure::Credit,
+                    said: "credits are depleted (status 402)".to_owned(),
+                });
             }
             Ok((0..LAYERS)
                 .map(|layer| {
@@ -502,7 +538,8 @@ mod tests {
         };
         let mut kept = None;
         let error = split_drawing_with(&failing, &drawing(), &mut kept, &mut |_| true).unwrap_err();
-        assert!(error.to_string().contains("depleted"), "{error}");
+        assert_eq!(error.code(), ErrorCode::ImageCredit);
+        assert_eq!(error.to_string(), "credits are depleted (status 402)");
         assert!(kept.is_some());
         assert!(!format!("{kept:?}").contains('['), "no pixels in {kept:?}");
 

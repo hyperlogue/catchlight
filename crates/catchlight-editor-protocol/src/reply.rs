@@ -177,6 +177,13 @@ pub enum ErrorCode {
     /// by a newer version, failing to decode, or a plain value under its
     /// key. It is kept as stored, so it is neither shown nor edited.
     ExtensionUnread,
+    /// The image service did not accept its key.
+    ImageKey,
+    /// The image service's account is out of credit or quota.
+    ImageCredit,
+    /// The image service is rate-limiting, overloaded or too slow; trying
+    /// again later may work.
+    ImageBusy,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -751,6 +758,9 @@ mod tests {
             (ErrorCode::BulkOverHttp, "\"bulk_over_http\""),
             (ErrorCode::RevisionUnavailable, "\"revision_unavailable\""),
             (ErrorCode::LimitExceeded, "\"limit_exceeded\""),
+            (ErrorCode::ImageKey, "\"image_key\""),
+            (ErrorCode::ImageCredit, "\"image_credit\""),
+            (ErrorCode::ImageBusy, "\"image_busy\""),
         ] {
             let json = serde_json::to_string(&code).expect("a code serializes");
             assert_eq!(json, word);
