@@ -33,6 +33,6 @@ pub use error::{Result, RigError, ServiceFailure};
 pub use expressions::{ArtRequest, Drawing};
 pub use pipeline::{Character, ExpressionArt, build_model};
 pub use repair::{Options, repair};
-pub use rig::fields::{Override, Tuning};
+pub use rig::fields::{Override, Tuning, TuningKey};
 pub use rig::head_fit::HeadFit;
 pub use see_through::{Export, SeeThrough};

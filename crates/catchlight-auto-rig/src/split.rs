@@ -293,7 +293,6 @@ pub fn assemble(
         (Some(first), Some(last)) => (first + last) / 2,
         _ => return Err(refused("the image model drew no face")),
     };
-    let last = ORDER.len() as f64;
     let found = par::map(&ORDER, |&(name, from)| -> Result<Vec<Part>> {
         let parts = match from {
             From::Body(layer) => {
@@ -314,14 +313,12 @@ pub fn assemble(
         };
         Ok(parts.into_iter().flatten().collect())
     });
+    let depths: BTreeMap<String, f64> = parts().into_iter().collect();
     let mut info = serde_json::Map::new();
     let mut images = BTreeMap::new();
-    for (index, parts) in found.into_iter().enumerate() {
-        let parts = parts?;
-        let between = if parts.len() > 1 { 0.5 } else { 0.0 };
-        for (name, xyxy, png) in parts {
-            // Larger is farther, as See-through measures depth.
-            let depth = 1.0 - (index as f64 + between) / last;
+    for parts in found {
+        for (name, xyxy, png) in parts? {
+            let depth = depths[&name];
             info.insert(name.clone(), json!({"xyxy": xyxy, "depth_median": depth}));
             images.insert(name, png);
         }
@@ -336,6 +333,27 @@ pub fn assemble(
         drawing: Some(pil::encode_rgb_png(&drawing)?),
         head: None,
     })
+}
+
+/// Every part a split can make, back to front, with the depth it is given:
+/// larger is farther, as See-through measures it. A part the image model
+/// drew nothing in is left out of a split.
+#[must_use]
+pub fn parts() -> Vec<(String, f64)> {
+    let last = ORDER.len() as f64;
+    let depth = |index: f64| 1.0 - index / last;
+    let mut parts = Vec::new();
+    for (index, &(name, _)) in ORDER.iter().enumerate() {
+        let index = index as f64;
+        if name == LOWER_LASHES {
+            for side in ["r", "l"] {
+                parts.push((format!("{name}-{side}"), depth(index + 0.5)));
+            }
+        } else {
+            parts.push((name.to_owned(), depth(index)));
+        }
+    }
+    parts
 }
 
 /// A drawing taken apart in both requests and put together as a See-through

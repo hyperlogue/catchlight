@@ -5,12 +5,12 @@ use super::layers::Rect;
 use crate::ops::math::smoothstep;
 
 macro_rules! tuning {
-    ($($(#[$doc:meta])* $field:ident: $default:expr,)*) => {
+    ($($(#[doc = $doc:literal])* $field:ident: $default:expr,)*) => {
         /// The numbers that shape a rig's motion. Each one can be overridden
         /// by name, as `--tune <name>=<value>` on the command line.
         #[derive(Debug, Clone, PartialEq)]
         pub struct Tuning {
-            $($(#[$doc])* pub $field: f64,)*
+            $($(#[doc = $doc])* pub $field: f64,)*
         }
 
         impl Default for Tuning {
@@ -21,6 +21,18 @@ macro_rules! tuning {
 
         impl Tuning {
             pub const KEYS: &[&str] = &[$(stringify!($field)),*];
+
+            /// Every key with its default, its accepted range and what it
+            /// means, for a person choosing overrides.
+            #[must_use]
+            pub fn described() -> Vec<TuningKey> {
+                vec![$(TuningKey {
+                    key: stringify!($field),
+                    default: $default,
+                    range: range(stringify!($field)),
+                    doc: concat!($($doc),*).trim(),
+                },)*]
+            }
 
             pub(crate) fn slot(&mut self, key: &str) -> Option<&mut f64> {
                 match key {
@@ -112,6 +124,24 @@ tuning! {
     headwear_follow: 0.5,
 }
 
+/// A tuning key as [`Tuning::described`] lists it. `doc` is empty for a key
+/// that is not described.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TuningKey {
+    pub key: &'static str,
+    pub default: f64,
+    pub range: (f64, f64),
+    pub doc: &'static str,
+}
+
+fn range(key: &str) -> (f64, f64) {
+    match key {
+        "gaze_x" | "gaze_y" | "headwear_follow" | "brow_keep" => (0.0, 1.0),
+        "brow_scale" => (0.0, 4.0),
+        _ => (f64::MIN, f64::MAX),
+    }
+}
+
 /// One value that replaces the measured tuning, read from `name=value`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Override {
@@ -127,29 +157,41 @@ impl std::str::FromStr for Override {
             .split_once('=')
             .ok_or_else(|| format!("expected name=value, got {pair:?}"))?;
         let name = key.trim().replace('-', "_");
-        let key = Tuning::KEYS
-            .iter()
-            .find(|k| **k == name)
-            .ok_or_else(|| format!("no tuning {name:?}; one of {}", Tuning::KEYS.join(", ")))?;
         let value: f64 = value
             .trim()
             .parse()
-            .map_err(|_| format!("{key}: {value:?} is not a number"))?;
-        let (lo, hi) = match *key {
-            "gaze_x" | "gaze_y" | "headwear_follow" | "brow_keep" => (0.0, 1.0),
-            "brow_scale" => (0.0, 4.0),
-            _ => (f64::MIN, f64::MAX),
-        };
-        if !(lo..=hi).contains(&value) {
-            return Err(format!("{key}={value} is outside {lo}..={hi}"));
-        }
-        Ok(Self { key, value })
+            .map_err(|_| format!("{name}: {value:?} is not a number"))?;
+        Self::of(&name, value)
     }
 }
 
 impl Override {
     pub(crate) const fn new(key: &'static str, value: f64) -> Self {
         Self { key, value }
+    }
+
+    /// `value` for the tuning `key`, refused for an unknown key or a value
+    /// outside its range.
+    pub fn of(key: &str, value: f64) -> Result<Self, String> {
+        let key = Tuning::KEYS
+            .iter()
+            .find(|k| **k == key)
+            .ok_or_else(|| format!("no tuning {key:?}; one of {}", Tuning::KEYS.join(", ")))?;
+        let (lo, hi) = range(key);
+        if !(lo..=hi).contains(&value) {
+            return Err(format!("{key}={value} is outside {lo}..={hi}"));
+        }
+        Ok(Self { key, value })
+    }
+
+    #[must_use]
+    pub const fn key(&self) -> &'static str {
+        self.key
+    }
+
+    #[must_use]
+    pub const fn value(&self) -> f64 {
+        self.value
     }
 }
 

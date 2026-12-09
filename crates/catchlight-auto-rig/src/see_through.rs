@@ -26,6 +26,9 @@ const EXTRAS: [(&str, &str); 5] = [
     ("head-graph.png", "head_graph"),
 ];
 
+/// Each layer's PNG, by its name in the info.
+pub type LayerImages = BTreeMap<String, Vec<u8>>;
+
 #[derive(Debug, Clone)]
 pub enum Export {
     Psd(Vec<u8>),
@@ -119,6 +122,48 @@ impl SeeThrough {
             }
         }
         Ok(())
+    }
+
+    /// The export as a layer folder's `info.json` and its images. A PSD's
+    /// layers are cropped to what they draw, and its empty ones left out.
+    pub fn optimized(&self) -> Result<(Vec<u8>, LayerImages)> {
+        let bytes = match &self.export {
+            Export::Optimized { info, images } => return Ok((info.clone(), images.clone())),
+            Export::Psd(bytes) => bytes,
+        };
+        let psd = psd::read(bytes)?;
+        let count = psd.layers.len().max(1) as f64;
+        let mut parts = serde_json::Map::new();
+        let mut images = BTreeMap::new();
+        for (index, layer) in psd.layers.iter().enumerate() {
+            let Some(window) = layer.pixels.bounds_where(|pixel| pixel[3] > 0) else {
+                continue;
+            };
+            if images.contains_key(&layer.name) {
+                return Err(source(format!("duplicate PSD layer {:?}", layer.name)));
+            }
+            let (left, top) = (i64::from(layer.left), i64::from(layer.top));
+            let xyxy = [
+                left + window.x0 as i64,
+                top + window.y0 as i64,
+                left + window.x1 as i64,
+                top + window.y1 as i64,
+            ];
+            // The PSD lists its layers back to front.
+            let depth = 1.0 - index as f64 / count;
+            parts.insert(
+                layer.name.clone(),
+                serde_json::json!({ "xyxy": xyxy, "depth_median": depth }),
+            );
+            images.insert(
+                layer.name.clone(),
+                pil::encode_png(&layer.pixels.crop(window))?,
+            );
+        }
+        let info = serde_json::json!({ "frame_size": [psd.height, psd.width], "parts": parts });
+        let info = serde_json::to_vec_pretty(&info)?;
+        Self::image_names(&info)?;
+        Ok((info, images))
     }
 
     pub fn image_names(info: &[u8]) -> Result<Vec<String>> {
