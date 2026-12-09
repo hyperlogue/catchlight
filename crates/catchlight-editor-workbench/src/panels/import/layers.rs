@@ -40,7 +40,8 @@ impl Layers {
 #[derive(Debug)]
 pub struct Found {
     pub layers: Layers,
-    pub beside: Vec<(ExpressionArtKind, Arc<[u8]>)>,
+    /// Each picture, its bytes and its file's name.
+    pub beside: Vec<(ExpressionArtKind, Arc<[u8]>, String)>,
 }
 
 /// Every file under `dir`, named from its parent with `/`.
@@ -89,10 +90,11 @@ pub fn read(paths: &[PathBuf]) -> Result<Found, String> {
         let bytes: Arc<[u8]> = std::fs::read(path)
             .map_err(|e| format!("{name}: {e}"))?
             .into();
+        let file = || name.rsplit('/').next().unwrap_or(name).to_owned();
         match attachment.as_str() {
-            "mouth_sheet" => beside.push((ExpressionArtKind::MouthSheet, bytes)),
-            "closed_eyes" => beside.push((ExpressionArtKind::ClosedEyes, bytes)),
-            "head_graph" => beside.push((ExpressionArtKind::HeadGraph, bytes)),
+            "mouth_sheet" => beside.push((ExpressionArtKind::MouthSheet, bytes, file())),
+            "closed_eyes" => beside.push((ExpressionArtKind::ClosedEyes, bytes, file())),
+            "head_graph" => beside.push((ExpressionArtKind::HeadGraph, bytes, file())),
             _ => {
                 if attachment == "psd" {
                     let file = name.rsplit('/').next().unwrap_or(name);

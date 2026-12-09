@@ -4,10 +4,10 @@
     reason = "a test aborts on a broken fixture"
 )]
 
-//! Import through a stand-in for the paid image models: choosing the
-//! layers or a drawing, the options, splitting and drawing, an import that
-//! succeeds, fails and is cancelled, the keys kept out of every message, and
-//! where drops go.
+//! Creating a character through a stand-in for the paid image models: the
+//! dialog's stages, the plan and its cost, splitting and drawing with times,
+//! a run that succeeds, fails and is stopped, what is kept, the keys kept
+//! out of every message, and where drops go.
 //!
 //! No test here reaches a real image model or fetches the face landmark
 //! weights: every bench splits and draws through [`StandIn`], whose head
@@ -19,18 +19,20 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
+use catchlight_auto_rig::ServiceFailure;
 use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
 use catchlight_auto_rig::image_edit::LayerSplitter;
 use catchlight_auto_rig::split::LAYERS;
-use catchlight_editor_protocol::{ExpressionArtKind, ImageService, SessionId};
+use catchlight_editor_protocol::{ErrorCode, ExpressionArtKind, ImageService, SessionId};
 use catchlight_editor_server::{
     Attachments, Editor, ImageModel, NamedBytes, NoKeptStore, SplitBody, split_drawing_with,
 };
 use catchlight_editor_workbench::panels::import::{
-    ART, ArtAction, ArtDrawer, ArtSource, Dropped, ImportView, KeyView, MISSING_PICTURE, Phase,
-    Picture, RigStep, SplitStep, file_key,
+    ART, ArtDrawer, CreateView, DialogBody, Dropped, ImportDialog, KeyState, Picture, PlanMark,
+    ReadyView, ReviewView, RigStep, Route, RowState, SourceView, SplitStep, Stage, StepMark, Task,
+    TaskState, file_key,
 };
-use catchlight_editor_workbench::{Answer, Guarded, NoticeLevel, Workbench};
+use catchlight_editor_workbench::{Answer, Guarded, NoticeLevel, Refusal, Workbench};
 
 use common::{Bench, model_file};
 
@@ -47,8 +49,8 @@ struct StandIn {
     split: Mutex<NamedBytes>,
     splits: Mutex<usize>,
     steps: Mutex<Vec<SplitStep>>,
-    /// The next face request is refused, as a service out of credit does.
-    refuse_face: Mutex<bool>,
+    /// The next face request is refused this way.
+    refuse_face: Mutex<Option<ServiceFailure>>,
     /// "body" or "face", for each request made of the layer model.
     requests: Mutex<Vec<&'static str>>,
 }
@@ -67,11 +69,11 @@ impl LayerSplitter for StandIn {
             .lock()
             .unwrap()
             .push(if body { "body" } else { "face" });
-        if !body && std::mem::take(&mut *self.refuse_face.lock().unwrap()) {
-            return Err(catchlight_auto_rig::RigError::Source(
-                "the image edit failed: Your prepayment credits are depleted. (status 402)"
-                    .to_owned(),
-            ));
+        if !body && let Some(failure) = self.refuse_face.lock().unwrap().take() {
+            return Err(catchlight_auto_rig::RigError::Service {
+                failure,
+                said: "Your prepayment credits are depleted. (status 402)".to_owned(),
+            });
         }
         let (h, w) = if body { (60, 40) } else { (32, 32) };
         Ok((0..LAYERS)
@@ -126,13 +128,16 @@ impl ArtDrawer for StandIn {
         art: ExpressionArtKind,
         service: ImageService,
         artwork: Attachments,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, Refusal> {
         assert!(artwork.names().contains(&"info"), "drawn from the layers");
         self.calls.lock().unwrap().push(art);
         self.services.lock().unwrap().push(service);
         self.wait();
         if self.fail {
-            Err("the image model refused".to_owned())
+            Err(Refusal::new(
+                ErrorCode::ImageBusy,
+                "The model is overloaded. Please try again later. (status 503)",
+            ))
         } else if art == ExpressionArtKind::HeadGraph {
             // One that decoded would fetch the landmark weights to read it.
             Ok(b"not a picture".to_vec())
@@ -148,7 +153,7 @@ impl ArtDrawer for StandIn {
         drawing: &[u8],
         kept: &mut Option<SplitBody>,
         step: &mut dyn FnMut(SplitStep) -> bool,
-    ) -> Result<Option<NamedBytes>, String> {
+    ) -> Result<Option<NamedBytes>, Refusal> {
         *self.splits.lock().unwrap() += 1;
         self.wait();
         let mut told = |at| {
@@ -160,7 +165,7 @@ impl ArtDrawer for StandIn {
         };
         let split = split_drawing_with(self, drawing, kept, &mut told);
         // The blocks rig to nothing; the export stands in for their layers.
-        let split = split.map_err(|error| error.to_string())?;
+        let split = split.map_err(|error| Refusal::new(error.code(), error.to_string()))?;
         Ok(split.map(|_| self.split.lock().unwrap().clone()))
     }
 }
@@ -278,34 +283,87 @@ impl Import {
         &mut self.bench.workbench
     }
 
-    fn view(&self) -> ImportView {
-        self.bench.workbench.import_view().unwrap()
+    fn dialog(&self) -> ImportDialog {
+        self.bench.workbench.import_dialog().unwrap()
     }
 
-    /// The panel open on a drawing, read, which splits into the export.
+    fn source(&self) -> SourceView {
+        match self.dialog().body {
+            DialogBody::Source(source) => source,
+            other => panic!("not choosing: {other:?}"),
+        }
+    }
+
+    fn review(&self) -> ReviewView {
+        match self.dialog().body {
+            DialogBody::Review(review) => *review,
+            other => panic!("not reviewing: {other:?}"),
+        }
+    }
+
+    fn create(&self) -> CreateView {
+        match self.dialog().body {
+            DialogBody::Create(create) => create,
+            other => panic!("not creating: {other:?}"),
+        }
+    }
+
+    fn ready(&self) -> ReadyView {
+        match self.dialog().body {
+            DialogBody::Ready(ready) => ready,
+            other => panic!("not ready: {other:?}"),
+        }
+    }
+
+    const fn stage(&self) -> Stage {
+        self.bench.workbench.importer().stage()
+    }
+
+    fn task(&self, task: Task) -> TaskState {
+        self.bench
+            .workbench
+            .importer()
+            .tasks()
+            .into_iter()
+            .find_map(|(t, state)| (t == task).then_some(state))
+            .unwrap_or_else(|| panic!("no task {task:?}"))
+    }
+
+    /// The dialog open on a drawing, read, which splits into the export.
     fn drawn(fail: bool) -> Self {
         let mut import = Self::new(fail);
         let folder = export(import.dir.path());
         *import.drawer.split.lock().unwrap() = split_of(&folder);
         let drawing = import.dir.path().join("portrait.png");
         std::fs::write(&drawing, png(30, 40, [200, 180, 170])).unwrap();
-        import.wb().open_import().unwrap();
+        import.wb().open_import_at(Route::Drawing).unwrap();
         import.wb().choose_layers(vec![drawing]).unwrap();
         import.bench.settle();
         import
     }
 
+    /// As [`Self::drawn`], with a Gemini key saved and quick rigging.
+    fn drawn_with_key(fail: bool) -> Self {
+        let mut import = Self::drawn(fail);
+        import
+            .wb()
+            .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
+        import.bench.settle();
+        import.wb().set_rig_step(RigStep::TuneHair, false);
+        import
+    }
+
     fn turn_off(&mut self, kinds: &[ExpressionArtKind]) {
         for kind in kinds {
-            self.wb().set_art_source(*kind, ArtSource::None);
+            self.wb().set_art_on(*kind, false);
         }
     }
 
-    /// The panel open on the export, read.
+    /// The dialog open on the export, read.
     fn chosen(fail: bool) -> Self {
         let mut import = Self::new(fail);
         let folder = export(import.dir.path());
-        import.wb().open_import().unwrap();
+        import.wb().open_import_at(Route::Layers).unwrap();
         import.wb().choose_layers(vec![folder]).unwrap();
         import.bench.settle();
         import
@@ -330,86 +388,100 @@ fn gemini_key_in_environment() -> bool {
     std::env::var("GEMINI_API_KEY").is_ok_and(|key| !key.trim().is_empty())
 }
 
+fn marks(dialog: &ImportDialog) -> Vec<(&'static str, StepMark)> {
+    dialog.steps.iter().map(|s| (s.label, s.mark)).collect()
+}
+
 #[test]
-fn the_panel_shows_the_layers_the_steps_and_what_will_be_drawn() {
+fn the_dialog_moves_from_the_layers_to_their_review() {
     let mut import = Import::new(false);
-    assert!(import.bench.workbench.import_view().is_none(), "closed");
-    import.wb().open_import().unwrap();
+    assert!(import.bench.workbench.import_dialog().is_none(), "closed");
+    import.wb().open_import_at(Route::Drawing).unwrap();
     import.bench.settle();
-    let shown = import.view();
-    assert_eq!(shown.title, "Import a character");
-    assert_eq!(shown.layers.choose_psd, "Choose drawing or PSD…");
+    let shown = import.dialog();
+    assert_eq!(shown.title, "Create a character from a drawing");
+    assert_eq!(shown.stage, Stage::Source(Route::Drawing));
     assert_eq!(
-        (shown.layers.psd_dialog, shown.layers.pictures[0].dialog),
-        ("Choose a drawing or PSD", "Choose image")
+        marks(&shown),
+        [
+            ("Drawing", StepMark::Current),
+            ("Review", StepMark::Ahead),
+            ("Create", StepMark::Ahead)
+        ]
     );
-    assert!(shown.layers.chosen.is_none());
-    assert!(!shown.layers.pictures[0].enabled, "no layers yet");
-    assert!(!shown.submit_enabled);
-    assert_eq!(shown.steps.len(), 4);
-    assert!(shown.steps.iter().all(|s| s.on && s.enabled));
-    assert_eq!(shown.steps[3].label, "Tune hair motion");
-    let model = shown.image_model.clone().unwrap();
-    assert_eq!(model.label, "OpenAI image model");
-    if !key_in_environment() {
-        assert!(matches!(
-            model.key,
-            KeyView::Missing {
-                placeholder: "sk-…",
-                ..
-            }
-        ));
-        assert_eq!(
-            shown.hint.as_deref(),
-            Some("Save an OpenAI API key to draw, or turn drawing off.")
-        );
-    }
-    assert_eq!(shown.art[0].label, "Mouth shapes");
-    assert_eq!(shown.art[0].source, ArtSource::Draw);
-    assert_eq!(shown.art[0].sources[1].1, "Draw with GPT");
-    assert_eq!(shown.art[2].label, "Head graph");
-    assert!(shown.art[2].detail.contains("39 MB"));
-    assert_eq!(shown.art[2].source, ArtSource::Draw);
+    let source = import.source();
+    assert_eq!(source.pick[0].label, "Choose a file…");
+    assert_eq!(source.tips.len(), 3);
+    assert_eq!(source.switch.route, Route::Layers);
+
+    import.wb().set_import_route(Route::Layers).unwrap();
+    let shown = import.dialog();
+    assert_eq!(shown.title, "Create a character from layers");
+    let source = import.source();
     assert_eq!(
-        shown.art[0].action,
-        Some(ArtAction::Draw {
-            label: "Draw now",
-            enabled: false
-        })
+        source.pick.iter().map(|p| p.label).collect::<Vec<_>>(),
+        ["Choose PSD…", "Choose folder…"]
     );
 
     let folder = export(import.dir.path());
     import.wb().choose_layers(vec![folder]).unwrap();
-    assert_eq!(import.view().submit, "Reading…");
-    assert_eq!(import.view().hint.as_deref(), Some("Reading files."));
+    assert_eq!(import.source().reading, Some("Reading…"));
     import.bench.settle();
-    let shown = import.view();
-    assert_eq!(shown.layers.chosen.as_deref(), Some("akari (5 layers)"));
-    assert_eq!(shown.layers.choose_psd, "Choose another drawing or PSD…");
-    assert!(shown.layers.pictures[0].enabled);
-    assert_eq!(shown.layers.pictures[0].action, "Choose…");
+    let shown = import.dialog();
+    assert_eq!(shown.stage, Stage::Review(Route::Layers));
+    assert_eq!(marks(&shown)[0], ("Layers", StepMark::Done));
+    let review = import.review();
+    assert_eq!(review.name, "akari");
+    assert_eq!(review.source_note.as_deref(), Some("akari · 5 layers"));
+    let plan: Vec<_> = review.plan.iter().map(|row| row.label).collect();
+    assert_eq!(
+        plan,
+        [
+            "Use your layers",
+            "Mouth shapes",
+            "Closed eyes",
+            "Head turns",
+            "Build the rig"
+        ]
+    );
+    assert_eq!(review.plan[1].cost.as_deref(), Some("1 request"));
+    assert_eq!(
+        review.cost.summary,
+        "3 requests to OpenAI · about 2 minutes"
+    );
+    let service = review.service.unwrap();
+    assert_eq!(service.chosen, ImageService::OpenAi);
+    if !key_in_environment() {
+        let KeyState::Connect(card) = &review.key else {
+            panic!("{:?}", review.key);
+        };
+        assert_eq!(card.title, "Connect OpenAI to continue");
+        assert_eq!(card.link.1, "https://platform.openai.com/api-keys");
+        assert!(!review.create_enabled, "the key comes first");
+    }
+    assert_eq!(review.more.rig.len(), 4);
+    assert!(review.more.rig.iter().all(|s| s.on && s.enabled));
+    assert_eq!(review.more.model_label, "OpenAI image model");
+    assert_eq!(review.more.pictures.len(), 2);
 
-    // Turning every picture off leaves nothing to draw.
-    import.turn_off(&[ExpressionArtKind::MouthSheet, ExpressionArtKind::HeadGraph]);
-    import
-        .wb()
-        .set_art_source(ExpressionArtKind::ClosedEyes, ArtSource::File);
-    let shown = import.view();
-    assert!(shown.image_model.is_none());
-    assert!(shown.art[0].action.is_none());
-    assert!(matches!(
-        &shown.art[1].action,
-        Some(ArtAction::Pick {
-            label: "Choose image…",
-            ..
-        })
-    ));
-    assert!(shown.hint.is_none());
-    assert!(shown.submit_enabled);
+    // Unticking every picture leaves nothing to pay for and no key to ask.
+    import.turn_off(&ART);
+    let review = import.review();
+    assert_eq!(review.cost.summary, "No paid requests · about a minute");
+    assert_eq!(review.key, KeyState::Unneeded);
+    assert_eq!(review.plan[2].cost.as_deref(), Some("off"));
+    assert_eq!(
+        review.plan[2].mark,
+        PlanMark::Tick {
+            kind: ExpressionArtKind::ClosedEyes,
+            on: false
+        }
+    );
+    assert!(review.create_enabled);
     import.wb().set_rig_step(RigStep::TuneHair, false);
-    assert!(!import.view().steps[3].on);
+    assert!(!import.review().more.rig[3].on);
 
-    // A picture beside the layers is taken.
+    // A picture that goes with the layers is taken, and let go.
     let drawing = import.dir.path().join("src.png");
     std::fs::write(&drawing, png(300, 260, [1, 2, 3])).unwrap();
     import
@@ -417,70 +489,138 @@ fn the_panel_shows_the_layers_the_steps_and_what_will_be_drawn() {
         .choose_picture(Picture::Drawing, Some(drawing))
         .unwrap();
     import.bench.settle();
-    assert_eq!(import.view().layers.pictures[0].action, "Remove");
+    let review = import.review();
+    assert_eq!(review.more.pictures[0].action, "Remove");
+    assert!(review.picture.is_some(), "the original drawing shows");
     import.wb().choose_picture(Picture::Drawing, None).unwrap();
-    assert!(!import.view().layers.pictures[0].attached);
+    assert!(!import.review().more.pictures[0].attached);
 }
 
 #[test]
-fn an_import_rigs_the_layers_into_a_new_tab() {
+fn a_run_rigs_the_layers_and_says_what_was_made() {
     let mut import = Import::chosen(false);
     import.turn_off(&ART);
     import.wb().set_rig_step(RigStep::TuneHair, false);
+    import.wb().set_import_name("Akari Two");
     assert!(import.bench.workbench.tabs().is_empty());
     import.wb().start_import().unwrap();
-    let shown = import.view();
-    assert_eq!(shown.cancel, Some("Cancel import"));
-    assert!(shown.job.is_some() && shown.busy && !shown.submit_enabled);
+    let create = import.create();
+    assert_eq!(create.heading, "Creating Akari Two");
+    assert!(create.progress.is_some() && create.stop.is_some() && create.hide.is_some());
+    let rows: Vec<_> = create.rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(rows, ["Build the rig"]);
     import.bench.settle();
 
+    let ready = import.ready();
+    assert_eq!(import.dialog().title, "Akari Two is ready");
+    assert_eq!(ready.made, ["5 layers"]);
+    assert_eq!(
+        ready.save_note,
+        "The character is open in a new tab but not saved yet."
+    );
     let wb = &import.bench.workbench;
-    assert!(wb.import_view().is_none(), "the panel closes");
     let tab = &wb.tabs()[0];
-    assert_eq!(tab.title, "akari.clm");
+    assert_eq!(tab.title, "Akari_Two.clm");
     assert_eq!(wb.active(), Some(tab.session));
+    assert_eq!(ready.session, tab.session);
     let model = wb.replica(tab.session).unwrap().model();
     assert!(model.param_ids().iter().any(|id| id.as_str() == "head_yaw"));
-    assert!(
-        import.drawer.calls.lock().unwrap().is_empty(),
-        "nothing drawn"
-    );
+    assert!(import.drawer.calls.lock().unwrap().is_empty());
+
+    // Showing the character closes the dialog; it opens again fresh.
+    import.wb().close_import();
+    assert!(import.bench.workbench.import_dialog().is_none());
+    import.wb().open_import_at(Route::Layers).unwrap();
+    assert_eq!(import.stage(), Stage::Source(Route::Layers));
 }
 
 #[test]
-fn a_drawing_that_fails_imports_nothing_and_keeps_the_layers() {
+fn a_hidden_run_shows_a_chip_and_ends_in_a_notice() {
+    let mut import = Import::chosen(false);
+    import.turn_off(&[ExpressionArtKind::MouthSheet, ExpressionArtKind::ClosedEyes]);
+    import
+        .wb()
+        .save_image_key("sk-test-WORKBENCH-SECRET".to_owned());
+    import.bench.settle();
+    import.wb().set_rig_step(RigStep::TuneHair, false);
+    import.drawer.hold();
+    import.wb().start_import().unwrap();
+    import.drawer.asked(1);
+    import.bench.workbench.pump();
+    assert!(import.bench.workbench.import_chip().is_none(), "shown");
+    import.wb().close_import();
+    let chip = import.bench.workbench.import_chip().unwrap();
+    assert_eq!(chip.text, "Creating akari · Pictures · 2 min left");
+    import.drawer.release();
+    import.bench.settle();
+    assert!(import.bench.workbench.import_chip().is_none());
+    let warned = import.notices()[0].clone();
+    assert_eq!(
+        warned.0,
+        NoticeLevel::Warning,
+        "hidden, the head's warning is told"
+    );
+    assert!(warned.1.contains("head graph"), "{warned:?}");
+    assert_eq!(
+        import.notices().last().unwrap(),
+        &(
+            NoticeLevel::Info,
+            "akari is ready. Save it to keep it.".to_owned()
+        )
+    );
+    assert_eq!(import.bench.workbench.tabs().len(), 1);
+}
+
+#[test]
+fn a_picture_that_fails_can_be_tried_again_or_left_out() {
     let mut import = Import::chosen(true);
     import.turn_off(&[ExpressionArtKind::MouthSheet, ExpressionArtKind::HeadGraph]);
     import
         .wb()
         .save_image_key("sk-test-WORKBENCH-SECRET".to_owned());
     import.bench.settle();
+    import.wb().set_rig_step(RigStep::TuneHair, false);
     import.wb().start_import().unwrap();
     import.bench.settle();
 
-    let shown = import.view();
-    assert_eq!(shown.error.as_deref(), Some(MISSING_PICTURE));
+    assert_eq!(import.stage(), Stage::Create(Route::Layers));
+    let create = import.create();
+    assert_eq!(create.heading, "Creating akari stopped");
+    assert_eq!(create.status, "One picture did not finish.");
+    let failed = create
+        .rows
+        .iter()
+        .find(|row| row.state == RowState::Failed)
+        .unwrap();
+    assert_eq!(failed.label, "Closed eyes");
+    let problem = failed.problem.clone().unwrap();
+    assert_eq!(problem.title, "OpenAI is busy right now.");
     assert_eq!(
-        shown.art[1].error.as_deref(),
-        Some("the image model refused")
+        problem.said,
+        "OpenAI said: “The model is overloaded. Please try again later.” (503)"
     );
-    assert!(shown.layers.chosen.is_some() && shown.submit_enabled);
+    assert_eq!(
+        create.kept.unwrap().1,
+        "The layers are kept. Try the closed eyes again, or create the character without \
+         them: it will not blink until you add them."
+    );
+    assert_eq!(
+        create.without.as_deref(),
+        Some("Create without closed eyes")
+    );
+    assert_eq!(create.retry, Some("Try again"));
     assert!(import.bench.workbench.tabs().is_empty());
-    assert_eq!(
-        import.notices(),
-        [(
-            NoticeLevel::Error,
-            format!("Import failed: {MISSING_PICTURE}")
-        )]
-    );
-    assert_eq!(
-        *import.drawer.calls.lock().unwrap(),
-        [ExpressionArtKind::ClosedEyes]
-    );
+    assert!(import.notices().is_empty(), "the dialog said it");
+
+    import.wb().create_without_failed().unwrap();
+    import.bench.settle();
+    let ready = import.ready();
+    assert_eq!(ready.made, ["5 layers"]);
+    assert_eq!(import.bench.workbench.tabs().len(), 1);
 }
 
 #[test]
-fn a_cancelled_import_keeps_what_was_drawn_and_makes_no_model() {
+fn stopping_keeps_what_was_drawn() {
     let mut import = Import::chosen(false);
     import.turn_off(&[ExpressionArtKind::MouthSheet, ExpressionArtKind::HeadGraph]);
     import
@@ -490,71 +630,59 @@ fn a_cancelled_import_keeps_what_was_drawn_and_makes_no_model() {
     import.drawer.hold();
     import.wb().start_import().unwrap();
     import.drawer.asked(1);
-    let shown = import.view();
-    assert_eq!(shown.submit, "Drawing…");
+    import.bench.workbench.pump();
+    let create = import.create();
+    let rows: Vec<_> = create
+        .rows
+        .iter()
+        .map(|r| (r.label.as_str(), r.state))
+        .collect();
     assert_eq!(
-        shown.hint.as_deref(),
-        Some("Drawing. Each picture can take a few minutes; you can close this panel.")
+        rows,
+        [
+            ("Closed eyes", RowState::Running),
+            ("Build the rig", RowState::Waiting)
+        ]
+    );
+    assert_eq!(
+        create.rows[0].detail.as_deref(),
+        Some("OpenAI is drawing it.")
     );
     assert!(import.wb().cancel_import());
+    assert_eq!(import.create().status, "Stopping after this step…");
     import.drawer.release();
     import.bench.settle();
 
-    let shown = import.view();
-    assert!(shown.cancel.is_none() && shown.error.is_none());
-    assert!(shown.art[1].picture.is_some(), "paid for, so kept");
-    assert_eq!(
-        shown.art[1].action,
-        Some(ArtAction::Draw {
-            label: "Draw again",
-            enabled: true
-        })
-    );
+    assert_eq!(import.stage(), Stage::Review(Route::Layers));
+    let review = import.review();
+    assert_eq!(review.plan[2].detail, "Drawn already, and kept.");
+    assert!(review.plan[2].thumbnail.is_some());
+    assert_eq!(review.cost.summary, "No paid requests · about a minute");
+    let own = &review.more.own[1];
+    assert_eq!(own.draw_again, Some("Draw again"));
+    assert_eq!(own.save, Some(("Save image", "closed-eyes.png")));
     assert!(import.bench.workbench.tabs().is_empty());
-    assert_eq!(
-        import.notices(),
-        [(NoticeLevel::Info, "Import cancelled.".to_owned())]
-    );
+    assert!(import.notices().is_empty());
     assert!(!import.wb().cancel_import(), "nothing runs");
 
-    // Importing again draws nothing more.
-    import.wb().set_rig_step(RigStep::TuneHair, false);
-    import.wb().start_import().unwrap();
-    import.bench.settle();
-    assert_eq!(import.drawer.calls.lock().unwrap().len(), 1);
-}
-
-#[test]
-fn drawing_one_picture_and_new_artwork_forgets_it() {
-    let mut import = Import::chosen(false);
+    // Drawing again is paid for once more; new artwork forgets the drawing.
     import
         .wb()
-        .save_image_key("sk-test-WORKBENCH-SECRET".to_owned());
-    import.bench.settle();
-    import.wb().draw_art(ExpressionArtKind::MouthSheet).unwrap();
-    assert!(import.wb().draw_art(ExpressionArtKind::MouthSheet).is_err());
+        .draw_again(ExpressionArtKind::ClosedEyes)
+        .unwrap();
     assert_eq!(
-        import.view().art[0].action,
-        Some(ArtAction::Draw {
-            label: "Drawing…",
-            enabled: false
-        })
+        import.review().cost.summary,
+        "1 request to OpenAI · about 2 minutes"
     );
+    let mine = import.dir.path().join("mine.png");
+    std::fs::write(&mine, png(8, 8, [4, 5, 6])).unwrap();
+    import.wb().choose_art(ExpressionArtKind::ClosedEyes, mine);
     import.bench.settle();
-    let shown = import.view();
-    assert!(shown.art[0].picture.is_some());
-    assert_eq!(
-        shown.hint.as_deref(),
-        Some("Draws 2 pictures first. OpenAI charges for each.")
-    );
-
-    let folder = import.dir.path().join("akari");
-    import.wb().choose_layers(vec![folder]).unwrap();
-    import.bench.settle();
-    assert!(
-        import.view().art[0].picture.is_none(),
-        "drawn from other artwork"
-    );
+    let review = import.review();
+    assert_eq!(review.plan[2].detail, "Your own picture.");
+    assert_eq!(review.more.own[1].forget, Some("Draw instead"));
+    import.wb().forget_own_art(ExpressionArtKind::ClosedEyes);
+    assert_eq!(import.review().plan[2].cost.as_deref(), Some("1 request"));
 }
 
 #[test]
@@ -570,9 +698,6 @@ fn a_picture_shown_is_saved_where_asked() {
     let mine = import.dir.path().join("mine.png");
     let bytes = png(8, 8, [4, 5, 6]);
     std::fs::write(&mine, &bytes).unwrap();
-    import
-        .wb()
-        .set_art_source(ExpressionArtKind::ClosedEyes, ArtSource::File);
     import.wb().choose_art(ExpressionArtKind::ClosedEyes, mine);
     import.bench.settle();
     let kept = import.dir.path().join("kept.png");
@@ -587,26 +712,31 @@ fn a_picture_shown_is_saved_where_asked() {
 #[test]
 fn the_key_is_saved_and_never_shown() {
     const SECRET: &str = "WORKBENCH-SECRET";
-    let mut import = Import::new(false);
-    import.wb().open_import().unwrap();
-    import.bench.settle();
+    let mut import = Import::chosen(false);
 
     // Refused: a key with a space in it. The message does not quote it.
     import.wb().save_image_key(format!("sk test {SECRET}"));
     import.bench.settle();
-    let error = import.view().error.unwrap();
+    let error = import.dialog().error.unwrap();
     assert!(error.contains("not an OpenAI API key"), "{error}");
     assert!(!error.contains(SECRET));
 
     import.wb().save_image_key(format!("sk-test-{SECRET}"));
     import.wb().set_image_model("another-model");
     import.bench.settle();
-    let shown = import.view();
+    let shown = import.dialog();
     assert!(shown.error.is_none());
-    let model = shown.image_model.clone().unwrap();
-    assert_eq!(model.model, "another-model");
+    let review = import.review();
+    assert_eq!(review.more.model.as_deref(), Some("another-model"));
     if !key_in_environment() {
-        assert!(matches!(model.key, KeyView::Saved { .. }));
+        assert_eq!(
+            review.key,
+            KeyState::Saved {
+                text: "OpenAI key saved".to_owned(),
+                remove: "Remove"
+            }
+        );
+        assert!(review.create_enabled);
     }
     for notice in import.bench.workbench.notices() {
         assert!(!notice.text.contains(SECRET), "{notice:?}");
@@ -617,8 +747,7 @@ fn the_key_is_saved_and_never_shown() {
     import.wb().remove_image_key();
     import.bench.settle();
     if !key_in_environment() {
-        let model = import.view().image_model.unwrap();
-        assert!(matches!(model.key, KeyView::Missing { .. }));
+        assert!(matches!(import.review().key, KeyState::Connect(_)));
     }
 }
 
@@ -629,7 +758,8 @@ fn drops_go_where_the_web_sends_them() {
     let art = dir.join("arm.png");
     std::fs::write(&art, png(4, 4, [9, 9, 9])).unwrap();
 
-    // Artwork with no model open is refused, unless it is one drawing.
+    // Artwork with no model open is refused, unless it is one drawing,
+    // which goes straight to its review.
     let leg = dir.join("leg.png");
     std::fs::write(&leg, png(4, 4, [9, 9, 9])).unwrap();
     assert!(import.wb().drop_files(vec![art.clone(), leg]).is_err());
@@ -640,10 +770,8 @@ fn drops_go_where_the_web_sends_them() {
     let dropped = import.wb().drop_files(vec![art.clone()]).unwrap();
     assert_eq!(dropped, Dropped::Drawing);
     import.bench.settle();
-    assert_eq!(
-        import.view().layers.chosen.as_deref(),
-        Some("arm (drawing)")
-    );
+    assert_eq!(import.stage(), Stage::Review(Route::Drawing));
+    assert_eq!(import.review().name, "arm");
     import.wb().close_import();
 
     // A model file opens, even beside artwork.
@@ -658,27 +786,34 @@ fn drops_go_where_the_web_sends_them() {
     let dropped = import.wb().drop_files(vec![art.clone()]).unwrap();
     assert_eq!(dropped, Dropped::Artwork(vec![art]));
 
-    // A folder of layers opens the import panel on it.
+    // A folder of layers opens the dialog on their review.
     let folder = export(&dir);
     let dropped = import.wb().drop_files(vec![folder]).unwrap();
     assert_eq!(dropped, Dropped::Layers);
     import.bench.settle();
-    assert_eq!(
-        import.view().layers.chosen.as_deref(),
-        Some("akari (5 layers)")
-    );
+    assert_eq!(import.stage(), Stage::Review(Route::Layers));
+    assert_eq!(import.review().name, "akari");
 
     // So does a PSD, which only rigging reads; this one is no PSD at all.
     let psd = dir.join("bad.psd");
     std::fs::write(&psd, b"not a psd").unwrap();
     assert_eq!(import.wb().drop_files(vec![psd]).unwrap(), Dropped::Layers);
     import.bench.settle();
-    assert_eq!(import.view().layers.chosen.as_deref(), Some("bad"));
+    assert_eq!(import.review().name, "bad");
     import.turn_off(&ART);
     import.wb().start_import().unwrap();
     import.bench.settle();
-    let error = import.view().error.unwrap();
-    assert!(error.contains("PSD"), "{error}");
+    let TaskState::Failed(problem) = import.task(Task::Rig) else {
+        panic!("the rig did not fail");
+    };
+    assert_eq!(problem.title, "Building the rig did not finish.");
+    assert!(problem.said.contains("PSD"), "{}", problem.said);
+    assert_eq!(
+        import.create().kept.unwrap().1,
+        "The layers are kept, so trying again only builds the rig."
+    );
+    import.wb().import_back();
+    assert_eq!(import.stage(), Stage::Review(Route::Layers));
 }
 
 #[test]
@@ -688,11 +823,12 @@ fn the_guard_holds_an_import_back_until_answered() {
     import.wb().set_rig_step(RigStep::TuneHair, false);
     import.wb().start_import().unwrap();
     import.bench.settle();
+    import.wb().close_import();
     let first = import.bench.workbench.active().unwrap();
     dirty_mesh(&mut import.bench, first);
 
-    // Starting asks; the answer lets it through to the UI, which resumes.
-    import.wb().open_import().unwrap();
+    // Opening asks; the answer lets it through to the UI, which resumes.
+    import.wb().open_import_at(Route::Layers).unwrap();
     let prompt = import.bench.workbench.prompts().next().unwrap().clone();
     assert!(matches!(
         prompt.kind,
@@ -701,12 +837,15 @@ fn the_guard_holds_an_import_back_until_answered() {
             ..
         }
     ));
-    assert!(import.bench.workbench.import_view().is_none());
+    assert!(import.bench.workbench.import_dialog().is_none());
     import.wb().answer(prompt.id, Answer::Discard).unwrap();
     assert_eq!(import.wb().take_resumed(), Some(Guarded::Import));
     import.wb().import_resumed().unwrap();
     import.bench.settle();
-    assert!(import.bench.workbench.import_view().is_some());
+    assert_eq!(import.stage(), Stage::Source(Route::Layers));
+    let folder = import.dir.path().join("akari");
+    import.wb().choose_layers(vec![folder]).unwrap();
+    import.bench.settle();
 
     // Keep editing: nothing starts.
     redirty(&mut import.bench, first);
@@ -716,7 +855,7 @@ fn the_guard_holds_an_import_back_until_answered() {
     assert_eq!(import.wb().take_resumed(), None);
     assert!(import.bench.workbench.jobs().is_empty(), "nothing started");
 
-    // Discard, then a change in a new draft while the import runs: the
+    // Discard, then a change in a new draft while the run goes: the
     // result waits in its own tab.
     import.wb().start_import().unwrap();
     let id = import.bench.workbench.prompts().next().unwrap().id;
@@ -736,31 +875,30 @@ fn the_guard_holds_an_import_back_until_answered() {
 }
 
 #[test]
-fn a_drawing_is_split_drawn_and_rigged_in_one_job() {
+fn a_drawing_is_split_drawn_and_rigged_in_one_run() {
     let mut import = Import::drawn(false);
-    let shown = import.view();
-    assert_eq!(shown.layers.chosen.as_deref(), Some("portrait (drawing)"));
-    assert!(shown.layers.drawing.is_some() && shown.layers.pictures.is_empty());
-    let model = shown.image_model.unwrap();
-    assert_eq!(model.service, ImageService::Gemini);
-    assert!(!model.service_enabled && model.service_hint.is_some());
-    assert_eq!(model.label, "Gemini image model");
-    assert_eq!(shown.art[0].sources[1].1, "Draw with Gemini");
+    assert_eq!(import.stage(), Stage::Review(Route::Drawing));
+    let review = import.review();
+    assert_eq!(review.name, "portrait");
+    assert!(review.picture.is_some() && review.service.is_none());
+    assert_eq!(review.plan[0].label, "Split the drawing into layers");
+    assert_eq!(review.plan[0].cost.as_deref(), Some("2 requests"));
+    assert_eq!(
+        review.cost.summary,
+        "5 requests to Gemini · about 5 minutes · roughly US$1.20"
+    );
+    assert_eq!(review.more.model_label, "Gemini image model");
+    assert!(review.more.pictures.is_empty());
     assert!(import.wb().set_image_service(ImageService::OpenAi).is_err());
     if !gemini_key_in_environment() {
-        assert!(matches!(
-            model.key,
-            KeyView::Missing {
-                label: "Gemini API key",
-                ..
-            }
-        ));
-        assert_eq!(
-            shown.hint.as_deref(),
-            Some("Save a Gemini API key to split the drawing.")
-        );
+        let KeyState::Connect(card) = &review.key else {
+            panic!("{:?}", review.key);
+        };
+        assert_eq!(card.title, "Connect Gemini to continue");
+        assert_eq!(card.link.1, "https://aistudio.google.com/apikey");
+        assert!(!review.create_enabled);
         let refused = import.wb().start_import().unwrap_err();
-        assert!(refused.message.contains("Gemini"), "{}", refused.message);
+        assert_eq!(refused.code, ErrorCode::ImageKey);
     }
     import
         .wb()
@@ -769,21 +907,28 @@ fn a_drawing_is_split_drawn_and_rigged_in_one_job() {
     import.turn_off(&[ExpressionArtKind::MouthSheet, ExpressionArtKind::ClosedEyes]);
     import.wb().set_rig_step(RigStep::TuneHair, false);
     assert_eq!(
-        import.view().hint.as_deref(),
-        Some("Splits the drawing in two requests, then draws 1 picture. Gemini charges for each.")
+        import.review().cost.summary,
+        "3 requests to Gemini · about 5 minutes · roughly US$1.04"
     );
 
     import.drawer.hold();
     import.wb().start_import().unwrap();
-    let shown = import.view();
-    assert_eq!(shown.submit, "Splitting…");
+    let create = import.create();
+    let rows: Vec<_> = create
+        .rows
+        .iter()
+        .map(|r| (r.label.as_str(), r.count.as_deref()))
+        .collect();
     assert_eq!(
-        shown.art[2].action,
-        Some(ArtAction::Draw {
-            label: "After the split",
-            enabled: false
-        })
+        rows,
+        [
+            ("Body layers", None),
+            ("Face layers", None),
+            ("Head turns", Some("1 picture")),
+            ("Build the rig", None)
+        ]
     );
+    assert_eq!(create.status, "About 5 minutes left");
     import.drawer.release();
     import.bench.settle();
 
@@ -799,97 +944,118 @@ fn a_drawing_is_split_drawn_and_rigged_in_one_job() {
         *import.drawer.services.lock().unwrap(),
         [ImageService::Gemini]
     );
+    let ready = import.ready();
+    assert_eq!(ready.made, ["5 layers"]);
+    assert_eq!(
+        ready.warning,
+        Some("The head turns could not be read, so the head uses standard motion.")
+    );
+    assert!(ready.picture.is_some());
+    assert_eq!(
+        ready.save_note,
+        "The character is open in a new tab but not saved yet. The split and the pictures \
+         were paid for."
+    );
     let wb = &import.bench.workbench;
-    let tab = &wb.tabs()[0];
-    assert_eq!(tab.title, "portrait.clm");
-    let warned: Vec<_> = wb
+    assert_eq!(wb.tabs()[0].title, "portrait.clm");
+    let warned = wb
         .notices()
         .iter()
         .filter(|n| n.level == NoticeLevel::Warning)
-        .map(|n| n.text.clone())
-        .collect();
-    assert_eq!(warned.len(), 1, "{warned:?}");
-    assert!(warned[0].contains("head graph"), "{warned:?}");
+        .count();
+    assert_eq!(warned, 0, "the ready dialog says it");
 }
 
 #[test]
 fn a_split_is_kept_when_a_later_step_fails() {
-    let mut import = Import::drawn(true);
-    import
-        .wb()
-        .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
-    import.bench.settle();
+    let mut import = Import::drawn_with_key(true);
     import.turn_off(&[ExpressionArtKind::MouthSheet, ExpressionArtKind::HeadGraph]);
     import.wb().start_import().unwrap();
     import.bench.settle();
-    let shown = import.view();
-    assert_eq!(shown.error.as_deref(), Some(MISSING_PICTURE));
+    let create = import.create();
+    let rows: Vec<_> = create
+        .rows
+        .iter()
+        .map(|r| (r.label.as_str(), r.state))
+        .collect();
     assert_eq!(
-        shown.layers.chosen.as_deref(),
-        Some("portrait (drawing, split into 5 layers)")
+        rows,
+        [
+            ("Body layers", RowState::Done),
+            ("Face layers", RowState::Done),
+            ("Closed eyes", RowState::Failed),
+            ("Build the rig", RowState::Waiting)
+        ]
     );
+    import.wb().import_back();
+    let review = import.review();
+    assert_eq!(review.plan[0].cost.as_deref(), Some("done"));
     assert_eq!(
-        shown.art[1].action,
-        Some(ArtAction::Draw {
-            label: "Draw now",
-            enabled: true
-        }),
-        "the split's layers draw now"
+        review.cost.summary,
+        "1 request to Gemini · about 2 minutes · roughly US$0.08"
     );
 
     import.turn_off(&[ExpressionArtKind::ClosedEyes]);
-    import.wb().set_rig_step(RigStep::TuneHair, false);
     import.wb().start_import().unwrap();
     import.bench.settle();
     assert_eq!(*import.drawer.splits.lock().unwrap(), 1, "split once");
     assert_eq!(import.bench.workbench.tabs().len(), 1);
+    import.wb().close_import();
 
-    // Other artwork lets the split go.
+    // Layers chosen after it let the split go.
     let folder = import.dir.path().join("akari");
-    import.wb().open_import().unwrap();
+    import.wb().open_import_at(Route::Layers).unwrap();
     import.wb().choose_layers(vec![folder]).unwrap();
     import.bench.settle();
-    let shown = import.view();
-    assert_eq!(shown.layers.chosen.as_deref(), Some("akari (5 layers)"));
-    assert!(shown.layers.drawing.is_none() && !shown.layers.pictures.is_empty());
+    let review = import.review();
+    assert_eq!(review.name, "akari");
+    assert!(review.service.is_some());
     assert!(import.wb().set_image_service(ImageService::OpenAi).is_ok());
 }
 
 #[test]
-fn a_face_refused_keeps_the_body_for_the_retry() {
-    let mut import = Import::drawn(false);
-    import
-        .wb()
-        .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
-    import.bench.settle();
+fn a_face_out_of_credit_keeps_the_body_for_the_retry() {
+    let mut import = Import::drawn_with_key(false);
     import.turn_off(&ART);
-    import.wb().set_rig_step(RigStep::TuneHair, false);
-    *import.drawer.refuse_face.lock().unwrap() = true;
+    *import.drawer.refuse_face.lock().unwrap() = Some(ServiceFailure::Credit);
     import.wb().start_import().unwrap();
     import.bench.settle();
-    let shown = import.view();
-    let error = shown.error.unwrap();
-    assert!(error.contains("prepayment credits are depleted"), "{error}");
-    assert_eq!(shown.layers.chosen.as_deref(), Some("portrait (drawing)"));
-    assert!(
-        shown
-            .hint
-            .as_deref()
-            .unwrap()
-            .contains("body's layers are kept"),
-        "{:?}",
-        shown.hint
+    let create = import.create();
+    assert_eq!(create.status, "One step did not finish.");
+    let TaskState::Failed(problem) = import.task(Task::Face) else {
+        panic!("the face did not fail");
+    };
+    assert_eq!(problem.title, "Your Gemini account is out of credit.");
+    assert_eq!(problem.link.unwrap().1, "https://aistudio.google.com/");
+    assert_eq!(
+        problem.said,
+        "Gemini said: “Your prepayment credits are depleted.” (402)"
     );
+    assert_eq!(
+        create.kept.unwrap().1,
+        "The body layers are kept, so trying again starts at the face layers."
+    );
+    assert!(create.without.is_none());
     assert_eq!(*import.drawer.requests.lock().unwrap(), ["body", "face"]);
+
+    // Hidden, the stop shows in the top bar.
+    import.wb().close_import();
+    let chip = import.bench.workbench.import_chip().unwrap();
+    assert_eq!(chip.text, "Creating portrait stopped");
+    import.wb().open_import().unwrap();
+    import.wb().import_back();
+    let review = import.review();
+    assert_eq!(review.plan[0].cost.as_deref(), Some("1 request"));
+    assert_eq!(
+        review.cost.summary,
+        "1 request to Gemini · about 2 minutes · roughly US$0.48"
+    );
 
     import.drawer.requests.lock().unwrap().clear();
     import.drawer.steps.lock().unwrap().clear();
     import.drawer.hold();
     import.wb().start_import().unwrap();
-    assert_eq!(
-        import.view().hint.as_deref(),
-        Some("Splitting the drawing: Gemini draws the face's layers.")
-    );
+    assert!(matches!(import.task(Task::Body), TaskState::Done { .. }));
     import.drawer.release();
     import.bench.settle();
     assert_eq!(*import.drawer.requests.lock().unwrap(), ["face"]);
@@ -901,15 +1067,36 @@ fn a_face_refused_keeps_the_body_for_the_retry() {
 }
 
 #[test]
-fn another_drawing_forgets_the_kept_body() {
-    let mut import = Import::drawn(false);
-    import
-        .wb()
-        .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
-    import.bench.settle();
+fn a_refused_key_is_asked_for_again() {
+    let mut import = Import::drawn_with_key(false);
     import.turn_off(&ART);
-    import.wb().set_rig_step(RigStep::TuneHair, false);
-    *import.drawer.refuse_face.lock().unwrap() = true;
+    *import.drawer.refuse_face.lock().unwrap() = Some(ServiceFailure::Key);
+    import.wb().start_import().unwrap();
+    import.bench.settle();
+    let TaskState::Failed(problem) = import.task(Task::Face) else {
+        panic!("the face did not fail");
+    };
+    assert_eq!(problem.title, "Gemini did not accept the key.");
+    import.wb().import_back();
+    if !gemini_key_in_environment() {
+        let KeyState::Connect(card) = import.review().key else {
+            panic!("no key asked for");
+        };
+        assert!(card.refused.is_some());
+        assert!(!import.review().create_enabled);
+        import
+            .wb()
+            .save_image_key("gemini-test-ANOTHER-SECRET".to_owned());
+        import.bench.settle();
+        assert!(matches!(import.review().key, KeyState::Saved { .. }));
+    }
+}
+
+#[test]
+fn another_drawing_forgets_the_kept_body() {
+    let mut import = Import::drawn_with_key(false);
+    import.turn_off(&ART);
+    *import.drawer.refuse_face.lock().unwrap() = Some(ServiceFailure::Credit);
     import.wb().start_import().unwrap();
     import.bench.settle();
 
@@ -917,6 +1104,7 @@ fn another_drawing_forgets_the_kept_body() {
     std::fs::write(&other, png(30, 40, [10, 20, 30])).unwrap();
     import.wb().choose_layers(vec![other]).unwrap();
     import.bench.settle();
+    assert_eq!(import.stage(), Stage::Review(Route::Drawing));
     import.drawer.requests.lock().unwrap().clear();
     import.wb().start_import().unwrap();
     import.bench.settle();
@@ -938,8 +1126,8 @@ impl ArtDrawer for Pausing {
         _art: ExpressionArtKind,
         _service: ImageService,
         _artwork: Attachments,
-    ) -> Result<Vec<u8>, String> {
-        Err("nothing is drawn here".to_owned())
+    ) -> Result<Vec<u8>, Refusal> {
+        Err(Refusal::new(ErrorCode::BadRequest, "nothing is drawn here"))
     }
 
     fn split(
@@ -948,21 +1136,17 @@ impl ArtDrawer for Pausing {
         _drawing: &[u8],
         _kept: &mut Option<SplitBody>,
         step: &mut dyn FnMut(SplitStep) -> bool,
-    ) -> Result<Option<NamedBytes>, String> {
+    ) -> Result<Option<NamedBytes>, Refusal> {
         assert!(step(SplitStep::Body) && step(SplitStep::Face));
         self.at_face.lock().unwrap().send(()).unwrap();
         self.let_go.lock().unwrap().recv().unwrap();
-        Err("stopped by the test".to_owned())
+        Err(Refusal::new(ErrorCode::BadRequest, "stopped by the test"))
     }
 }
 
 #[test]
-fn a_split_moving_on_redraws_the_panel() {
-    let mut import = Import::drawn(false);
-    import
-        .wb()
-        .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
-    import.bench.settle();
+fn a_split_moving_on_and_the_time_passing_redraw_the_dialog() {
+    let mut import = Import::drawn_with_key(false);
     let (at_face, reached) = std::sync::mpsc::channel();
     let (release, let_go) = std::sync::mpsc::channel();
     import.wb().set_art_drawer(Arc::new(Pausing {
@@ -972,29 +1156,48 @@ fn a_split_moving_on_redraws_the_panel() {
     import.wb().start_import().unwrap();
     let before = import.bench.workbench.changes();
     reached.recv().unwrap();
-    assert!(import.wb().pump(), "the phase change woke the views");
-    let wb = &import.bench.workbench;
+    assert!(import.wb().pump(), "the step change woke the views");
+    assert!(import.bench.workbench.changes() > before);
+    assert!(matches!(import.task(Task::Face), TaskState::Running { .. }));
+    assert!(matches!(import.task(Task::Body), TaskState::Done { .. }));
+    let face = |import: &Import| import.create().rows[1].clone();
+    assert_eq!(face(&import).time.as_deref(), Some("0:00"));
+    assert_eq!(import.create().status, "About 3 minutes left");
+
+    // The clock moving on is a change once a second.
+    let wake = import.bench.workbench.next_wake().unwrap();
+    import
+        .bench
+        .clock
+        .advance(std::time::Duration::from_secs(30));
+    assert!(wake <= import.bench.workbench.next_wake().unwrap());
+    assert!(import.wb().pump(), "a second passed");
+    assert!(!import.wb().pump(), "no second passed");
+    assert_eq!(face(&import).time.as_deref(), Some("0:30"));
+    assert_eq!(import.create().status, "About 3 minutes left");
+    import
+        .bench
+        .clock
+        .advance(std::time::Duration::from_secs(150));
     assert_eq!(
-        wb.importer().phase(),
-        Some(Phase::Splitting(SplitStep::Face))
+        import.create().status,
+        "About 2 minutes left",
+        "the face is late"
     );
-    assert!(wb.changes() > before);
-    assert_eq!(
-        import.view().hint.as_deref(),
-        Some("Splitting the drawing: Gemini draws the face's layers.")
-    );
+
     release.send(()).unwrap();
     import.bench.settle();
-    assert_eq!(import.view().error.as_deref(), Some("stopped by the test"));
+    assert!(import.bench.workbench.next_wake().is_none());
+    let TaskState::Failed(problem) = import.task(Task::Face) else {
+        panic!("the face did not fail");
+    };
+    assert_eq!(problem.title, "Face layers did not finish.");
+    assert_eq!(problem.said, "stopped by the test");
 }
 
 #[test]
-fn a_split_cancelled_before_it_asks_makes_nothing() {
-    let mut import = Import::drawn(false);
-    import
-        .wb()
-        .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
-    import.bench.settle();
+fn a_split_stopped_before_it_asks_makes_nothing() {
+    let mut import = Import::drawn_with_key(false);
     import.drawer.hold();
     import.wb().start_import().unwrap();
     assert!(import.wb().cancel_import());
@@ -1002,37 +1205,36 @@ fn a_split_cancelled_before_it_asks_makes_nothing() {
     import.bench.settle();
     assert!(import.drawer.steps.lock().unwrap().is_empty());
     assert!(import.drawer.calls.lock().unwrap().is_empty());
-    let shown = import.view();
-    assert_eq!(shown.layers.chosen.as_deref(), Some("portrait (drawing)"));
+    assert_eq!(import.stage(), Stage::Review(Route::Drawing));
     assert!(import.bench.workbench.tabs().is_empty());
-    assert_eq!(
-        import.notices(),
-        [(NoticeLevel::Info, "Import cancelled.".to_owned())]
-    );
+    assert!(import.notices().is_empty());
 }
 
 #[test]
 fn each_service_keeps_its_own_key() {
-    let mut import = Import::new(false);
-    import.wb().open_import().unwrap();
-    import.bench.settle();
+    let mut import = Import::chosen(false);
     import.wb().set_image_service(ImageService::Gemini).unwrap();
     import
         .wb()
         .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
     import.wb().set_image_model("a-gemini-model");
     import.bench.settle();
-    let model = import.view().image_model.unwrap();
-    assert_eq!(model.model, "a-gemini-model");
+    let review = import.review();
+    assert_eq!(review.more.model.as_deref(), Some("a-gemini-model"));
     assert!(matches!(
-        model.key,
-        KeyView::Saved { .. } | KeyView::Environment { .. }
+        review.key,
+        KeyState::Saved { .. } | KeyState::Environment { .. }
     ));
+    assert!(
+        review.cost.summary.ends_with("roughly US$0.24"),
+        "{}",
+        review.cost.summary
+    );
     import.wb().set_image_service(ImageService::OpenAi).unwrap();
-    let model = import.view().image_model.unwrap();
-    assert_ne!(model.model, "a-gemini-model");
+    let review = import.review();
+    assert_ne!(review.more.model.as_deref(), Some("a-gemini-model"));
     if !key_in_environment() {
-        assert!(matches!(model.key, KeyView::Missing { .. }));
+        assert!(matches!(review.key, KeyState::Connect(_)));
     }
 }
 

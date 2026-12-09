@@ -61,9 +61,9 @@ pub fn opens_drawing(paths: &[PathBuf]) -> Option<&Path> {
 pub enum Dropped {
     /// A model file opens, on this job when one started now.
     Model(Option<JobId>),
-    /// The import panel opens on the export, reading it.
+    /// The import dialog opens on the export, reading it.
     Layers,
-    /// With no model open, the import panel opens on the drawing.
+    /// With no model open, the import dialog opens on the drawing.
     Drawing,
     /// Artwork for the active model, which the artwork import takes.
     Artwork(Vec<PathBuf>),
@@ -78,12 +78,12 @@ impl Workbench {
             return self.open_file(model).map(Dropped::Model);
         }
         if opens_layers(&paths) {
-            self.import_step(super::Step::Open(paths))?;
+            self.import_step(super::Step::Open(Some(super::Route::Layers), paths))?;
             return Ok(Dropped::Layers);
         }
         if self.active().is_none() {
             if opens_drawing(&paths).is_some() {
-                self.import_step(super::Step::Open(paths))?;
+                self.import_step(super::Step::Open(Some(super::Route::Drawing), paths))?;
                 return Ok(Dropped::Drawing);
             }
             self.notify(NoticeLevel::Error, None, NO_MODEL_FOR_ARTWORK);

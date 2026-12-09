@@ -1,10 +1,10 @@
-//! What the import panel shows.
+//! What the import panel shows; the dialog's stages replace it.
 
 use std::sync::Arc;
 
 use catchlight_editor_protocol::{ApiKeySource, ExpressionArtKind, ImageService};
 
-use super::{ART, ArtSource, Importer, Phase, Picture, RigStep, SERVICES, SplitStep, slot};
+use super::{ART, ArtSource, Importer, Picture, RigStep, SERVICES, Task, TaskState, slot};
 use crate::workbench::Workbench;
 
 /// The file dialog's title for a picture.
@@ -260,20 +260,18 @@ impl Importer {
         }
     }
 
+    fn task_state(&self, task: Task) -> Option<TaskState> {
+        self.tasks()
+            .into_iter()
+            .find_map(|(t, state)| (t == task).then_some(state))
+    }
+
     fn art_row(&self, kind: ExpressionArtKind) -> ArtRow {
         let art = &self.art[slot(kind)];
         let (label, detail, save_as) = art_text(kind);
         let busy = self.busy();
-        let reading = self.reads > 0;
-        let rigging = self.phase() == Some(Phase::Rigging);
-        let splitting = matches!(self.phase(), Some(Phase::Splitting(_)));
-        let ready = self.layers.is_some()
-            && !reading
-            && !rigging
-            && !art.drawing
-            && self
-                .image_model(self.service)
-                .is_some_and(|m| m.key != ApiKeySource::Missing);
+        let state = self.task_state(Task::Picture(kind));
+        let drawing = matches!(state, Some(TaskState::Running { .. }));
         ArtRow {
             kind,
             label,
@@ -281,30 +279,24 @@ impl Importer {
             source: art.source,
             sources: [
                 (ArtSource::None, "Off"),
-                (ArtSource::Draw, service_text(self.service).draw),
+                (ArtSource::Draw, service_text(self.service()).draw),
                 (ArtSource::File, "Use my image"),
             ],
             source_enabled: !busy,
-            picture: match art.source {
-                ArtSource::Draw => art.drawn.clone(),
-                ArtSource::File => art.picked.clone(),
-                ArtSource::None => None,
-            },
+            picture: art.shown().cloned(),
             save_as,
             save: "Save image",
             action: match art.source {
                 ArtSource::None => None,
                 ArtSource::Draw => Some(ArtAction::Draw {
-                    label: if art.drawing && splitting {
-                        "After the split"
-                    } else if art.drawing {
+                    label: if drawing {
                         "Drawing…"
                     } else if art.drawn.is_some() {
                         "Draw again"
                     } else {
-                        "Draw now"
+                        "Drawn on import"
                     },
-                    enabled: ready,
+                    enabled: !busy && art.drawn.is_some(),
                 }),
                 ArtSource::File => Some(ArtAction::Pick {
                     label: if art.picked.is_some() {
@@ -318,51 +310,22 @@ impl Importer {
                     enabled: !busy,
                 }),
             },
-            error: art.error.clone(),
+            error: match state {
+                Some(TaskState::Failed(problem)) => Some(problem.title),
+                _ => None,
+            },
         }
     }
 
     fn hint(&self) -> Option<String> {
-        let to_draw = self.to_draw();
-        let pictures = if to_draw == 1 { "picture" } else { "pictures" };
-        Some(match self.phase() {
-            Some(Phase::Splitting(SplitStep::Body)) => {
-                "Splitting the drawing: Gemini draws the body's layers. This can take a few \
-                 minutes; you can close this panel."
-                    .to_owned()
-            }
-            Some(Phase::Splitting(SplitStep::Face)) => {
-                "Splitting the drawing: Gemini draws the face's layers.".to_owned()
-            }
-            Some(Phase::Splitting(SplitStep::Assembling)) => {
-                "Putting the layers together.".to_owned()
-            }
-            Some(Phase::Rigging) => "Building the rig. This can take a minute.".to_owned(),
-            _ if self.reads > 0 => "Reading files.".to_owned(),
-            _ if self.busy() => {
-                "Drawing. Each picture can take a few minutes; you can close this panel.".to_owned()
-            }
-            _ => {
-                if let Some(wanted) = self.key_missing() {
-                    wanted
-                } else if self.to_split() && self.body_kept() {
-                    "Finishes splitting the drawing with the face's request: the body's layers \
-                     are kept. Gemini charges for it."
-                        .to_owned()
-                } else if self.to_split() && to_draw > 0 {
-                    format!(
-                        "Splits the drawing in two requests, then draws {to_draw} {pictures}. \
-                         Gemini charges for each."
-                    )
-                } else if self.to_split() {
-                    "Splits the drawing in two requests first. Gemini charges for each.".to_owned()
-                } else if to_draw > 0 {
-                    let service = service_text(self.service).name;
-                    format!("Draws {to_draw} {pictures} first. {service} charges for each.")
-                } else {
-                    return None;
-                }
-            }
+        let running = self
+            .tasks()
+            .into_iter()
+            .find_map(|(task, state)| matches!(state, TaskState::Running { .. }).then_some(task));
+        Some(match running {
+            Some(task) => format!("{}…", super::run::task_title(task)),
+            None if self.reads > 0 => "Reading files.".to_owned(),
+            None => return None,
         })
     }
 
@@ -371,12 +334,12 @@ impl Importer {
         if !draws && !self.to_split() {
             return None;
         }
-        let model = self.image_model(self.service)?;
-        let text = service_text(self.service);
+        let model = self.image_model(self.service())?;
+        let text = service_text(self.service());
         let busy = self.busy();
         let drawing = self.drawing.is_some();
         Some(ImageModelView {
-            service: self.service,
+            service: self.service(),
             service_label: "Draws with",
             services: SERVICES.map(|service| (service, service_text(service).name)),
             service_enabled: !busy && !drawing,
@@ -407,7 +370,6 @@ impl Importer {
     #[must_use]
     pub fn view(&self) -> ImportView {
         let busy = self.busy();
-        let phase = self.phase();
         let reading = self.reads > 0;
         let chosen = match (&self.drawing, &self.layers) {
             (Some(drawing), None) => Some(format!("{} (drawing)", drawing.title)),
@@ -469,17 +431,17 @@ impl Importer {
             image_model: self.image_model_view(),
             error: self.error.clone(),
             hint: self.hint(),
-            submit: match phase {
-                Some(Phase::Splitting(_)) => "Splitting…",
-                Some(Phase::Rigging) => "Building…",
-                _ if reading => "Reading…",
-                _ if busy => "Drawing…",
-                _ => "Import",
+            submit: if reading {
+                "Reading…"
+            } else if busy {
+                "Creating…"
+            } else {
+                "Import"
             },
             close: "Close",
             submit_enabled: (self.layers.is_some() || self.drawing.is_some())
                 && !busy
-                && self.key_missing().is_none(),
+                && !self.key_wanted(),
             cancel: self.run.is_some().then_some("Cancel import"),
             job: self.run.as_ref().map(|run| run.job),
         }

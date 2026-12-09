@@ -1,21 +1,25 @@
 //! The seam in front of the paid image models that split a drawing and draw
 //! expression art.
 
-use catchlight_editor_protocol::{Command, ExpressionArtKind, ImageService, Reply, Request};
+use catchlight_editor_protocol::{
+    Command, ErrorCode, ExpressionArtKind, ImageService, Reply, Request,
+};
 use catchlight_editor_server::{Attachments, Editor, NamedBytes, SplitBody, SplitStep};
+
+use crate::workbench::Refusal;
 
 /// Splits drawings and draws expression pictures. Every call may cost
 /// money. Tests stand in for it; nothing else should.
 pub trait ArtDrawer: Send + Sync + std::fmt::Debug {
-    /// The picture as PNG bytes, or why there is none, worded for a person.
-    /// The message must never carry an API key.
+    /// The picture as PNG bytes, or why there is none: the host's code, and
+    /// a message that never carries an API key.
     fn draw(
         &self,
         host: &Editor,
         art: ExpressionArtKind,
         service: ImageService,
         artwork: Attachments,
-    ) -> Result<Vec<u8>, String>;
+    ) -> Result<Vec<u8>, Refusal>;
 
     /// The layers Gemini splits `drawing` into, as the attachments a
     /// See-through `session_create` takes, or why there are none, worded as
@@ -28,7 +32,7 @@ pub trait ArtDrawer: Send + Sync + std::fmt::Debug {
         drawing: &[u8],
         kept: &mut Option<SplitBody>,
         step: &mut dyn FnMut(SplitStep) -> bool,
-    ) -> Result<Option<NamedBytes>, String>;
+    ) -> Result<Option<NamedBytes>, Refusal>;
 }
 
 /// The host's own image models: `expression_art_draw`, which reads the key
@@ -44,7 +48,7 @@ impl ArtDrawer for HostDrawer {
         art: ExpressionArtKind,
         service: ImageService,
         artwork: Attachments,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, Refusal> {
         let request = Request {
             id: 0,
             command: Command::ExpressionArtDraw {
@@ -54,9 +58,15 @@ impl ArtDrawer for HostDrawer {
         };
         match host.handle_with(request, artwork) {
             (Reply::Ok { .. }, Some(payload)) => Ok(payload.bytes),
-            (Reply::Ok { .. }, None) => Err("the drawing came back empty".to_owned()),
-            (Reply::Err { message, .. }, _) => Err(message),
-            (Reply::Event(_), _) => Err("the host answered with an event".to_owned()),
+            (Reply::Ok { .. }, None) => Err(Refusal::new(
+                ErrorCode::BadRequest,
+                "the drawing came back empty",
+            )),
+            (Reply::Err { code, message, .. }, _) => Err(Refusal::new(code, message)),
+            (Reply::Event(_), _) => Err(Refusal::new(
+                ErrorCode::BadRequest,
+                "the host answered with an event",
+            )),
         }
     }
 
@@ -66,8 +76,8 @@ impl ArtDrawer for HostDrawer {
         drawing: &[u8],
         kept: &mut Option<SplitBody>,
         step: &mut dyn FnMut(SplitStep) -> bool,
-    ) -> Result<Option<NamedBytes>, String> {
+    ) -> Result<Option<NamedBytes>, Refusal> {
         host.split_drawing(drawing, kept, step)
-            .map_err(|error| error.to_string())
+            .map_err(|error| Refusal::new(error.code(), error.to_string()))
     }
 }

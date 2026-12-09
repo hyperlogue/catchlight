@@ -32,7 +32,7 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -288,13 +288,14 @@ impl Workbench {
         self.publish_due_presence();
         self.poll_review();
         self.follow_mode();
+        self.import_tick();
         self.changes.get() != before
     }
 
     /// When [`Self::pump`] next has timed work: a presence send coming due,
-    /// thumbnails waiting to be decoded, or a review to read again while an
-    /// agent listens. A running sweep needs none: the render thread poses
-    /// it.
+    /// thumbnails waiting to be decoded, a review to read again while an
+    /// agent listens, or a running import's times to move. A running sweep
+    /// needs none: the render thread poses it.
     #[must_use]
     pub fn next_wake(&self) -> Option<Instant> {
         self.replicas
@@ -305,6 +306,7 @@ impl Workbench {
             })
             .flatten()
             .chain(self.review_wake())
+            .chain(self.import_wake())
             .min()
     }
 

@@ -235,7 +235,12 @@ impl Dialog {
                 return;
             };
             let source = *source;
-            this.act(cx, |wb| wb.set_art_source(kind, source));
+            this.act(cx, |wb| {
+                wb.set_art_on(
+                    kind,
+                    source != catchlight_editor_workbench::panels::import::ArtSource::None,
+                );
+            });
         }));
         let mut line = row()
             .gap(px(8.0))
@@ -266,7 +271,7 @@ impl Dialog {
                         .compact(true)
                         .disabled(!enabled)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.act(cx, |wb| drop(wb.draw_art(kind)));
+                            this.act(cx, |wb| drop(wb.draw_again(kind)));
                         })),
                 );
             }
