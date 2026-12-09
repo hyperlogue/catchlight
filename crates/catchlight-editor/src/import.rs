@@ -1,10 +1,11 @@
-//! Layer import: the dialog over the window while the workbench holds it
-//! open, from choosing the See-through layers to the rigged model's tab.
+//! Character import: the dialog over the window while the workbench holds
+//! it open, from choosing a drawing or See-through's layers to the rigged
+//! model's tab.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use catchlight_editor_protocol::ExpressionArtKind;
+use catchlight_editor_protocol::{ExpressionArtKind, ImageService};
 use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::import::{
     ArtAction, ArtRow, ImageModelView, ImportView, KeyView, LayersSection, Picture, StepRow,
@@ -28,14 +29,16 @@ use crate::watch::Watch;
 pub struct Dialog {
     bench: Entity<Bench>,
     /// The key being typed; cleared once saved, never read back. Made when
-    /// the workbench first asks for a key, with its placeholder.
-    key: Option<TextFieldState>,
+    /// the workbench first asks for the service's key, with its placeholder.
+    key: Option<(ImageService, TextFieldState)>,
     model: TextFieldState,
     /// The model name last put in its field, so a change from the
     /// workbench shows and typing is not undone.
     model_shown: Option<String>,
     /// Each expression's picture, by the bytes it was decoded from.
     pictures: Vec<(ExpressionArtKind, Arc<[u8]>, Option<ImageData>)>,
+    /// The drawing's thumbnail, by the bytes it was decoded from.
+    drawing: Option<(Arc<[u8]>, Option<ImageData>)>,
     watch: Watch<ImportView>,
 }
 
@@ -48,6 +51,7 @@ impl Dialog {
             model: TextFieldState::new("", window, cx),
             model_shown: None,
             pictures: Vec::new(),
+            drawing: None,
         }
     }
 
@@ -84,8 +88,24 @@ impl Dialog {
         .detach();
     }
 
-    fn layers(&self, layers: &LayersSection, cx: &mut Context<Self>) -> Div {
+    fn drawing_thumbnail(&mut self, bytes: &Arc<[u8]>) -> Option<ImageData> {
+        if let Some((held, data)) = &self.drawing
+            && Arc::ptr_eq(held, bytes)
+        {
+            return data.clone();
+        }
+        let decoded = picture(bytes)
+            .and_then(|image| ImageData::from_rgba(image.width, image.height, image.rgba));
+        self.drawing = Some((bytes.clone(), decoded.clone()));
+        decoded
+    }
+
+    fn layers(&mut self, layers: &LayersSection, cx: &mut Context<Self>) -> Div {
         let (psd_dialog, folder_dialog) = (layers.psd_dialog, layers.folder_dialog);
+        let drawing = layers
+            .drawing
+            .as_ref()
+            .and_then(|bytes| self.drawing_thumbnail(bytes));
         let mut section = column()
             .gap(px(8.0))
             .child(Label::heading(layers.title))
@@ -111,6 +131,7 @@ impl Dialog {
                                 });
                             })),
                     )
+                    .children(drawing.map(|data| Image::thumbnail(&data).size(px(48.0))))
                     .children(
                         layers
                             .chosen
@@ -318,10 +339,14 @@ impl Dialog {
                 save,
                 place,
             } => {
-                let field = self
-                    .key
-                    .get_or_insert_with(|| TextFieldState::new(*placeholder, window, cx))
-                    .clone();
+                let field = match &self.key {
+                    Some((held, field)) if *held == model.service => field.clone(),
+                    _ => {
+                        let field = TextFieldState::new(*placeholder, window, cx);
+                        self.key = Some((model.service, field.clone()));
+                        field
+                    }
+                };
                 let typed = field.clone();
                 column()
                     .gap(px(4.0))
@@ -356,8 +381,34 @@ impl Dialog {
                     .into_any_element()
             }
         };
+        let mut services = Select::new("import service")
+            .compact(true)
+            .width(px(148.0))
+            .disabled(!model.service_enabled);
+        for (index, (service, label)) in model.services.iter().enumerate() {
+            services = services.option(index.to_string(), *label);
+            if *service == model.service {
+                services = services.selected(Some(index.to_string().into()));
+            }
+        }
+        let choices = model.services;
+        let services = services.on_change(cx.listener(move |this, value: &SharedString, _, cx| {
+            let Some((service, _)) = value.parse::<usize>().ok().and_then(|i| choices.get(i))
+            else {
+                return;
+            };
+            let service = *service;
+            this.act(cx, |wb| drop(wb.set_image_service(service)));
+        }));
         column()
             .gap(px(6.0))
+            .child(
+                row()
+                    .gap(px(8.0))
+                    .child(Label::new(model.service_label))
+                    .child(services),
+            )
+            .children(model.service_hint.map(Label::hint))
             .child(Label::heading(model.label))
             .child(
                 TextField::new(&self.model)
@@ -379,7 +430,7 @@ impl Dialog {
         }
         self.act(cx, |wb| wb.save_image_key(key));
         cx.defer_in(window, |this, window, cx| {
-            if let Some(key) = &this.key {
+            if let Some((_, key)) = &this.key {
                 key.set_value("", window, cx);
             }
         });
@@ -446,6 +497,7 @@ impl Render for Dialog {
         let _timed = crate::frames::timed("import");
         let Some(view) = self.watch.get(&self.bench, cx) else {
             self.pictures.clear();
+            self.drawing = None;
             return div().into_any_element();
         };
         self.dialog(&view, window, cx)
