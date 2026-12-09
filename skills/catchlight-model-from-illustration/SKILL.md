@@ -1,6 +1,6 @@
 ---
 name: catchlight-model-from-illustration
-description: Build a rigged Catchlight model from a single character illustration by splitting it with a layer-separation model (See-through, Ming-Image-0.2-Design-Layer) and rigging the layers with catchlight-auto-rig, or by rigging layered art directly. Use when asked to make, rig or import a model from a drawing, illustration or layered PSD.
+description: Build a rigged Catchlight model from a single character illustration by splitting it with a layer-separation model (Nano Banana through the Gemini API, See-through, Ming-Image-0.2-Design-Layer) and rigging the layers with catchlight-auto-rig, or by rigging layered art directly. Use when asked to make, rig or import a model from a drawing, illustration or layered PSD.
 ---
 
 # Model from an illustration
@@ -41,8 +41,10 @@ Keep the drawing, the split and the model together in one working directory.
    hides, such as the face under the fringe or the body under an arm, so
    parts can move without opening holes. Layers cut by masks or segmentation
    alone carry no hidden paint, and the rigged model will most likely look
-   weird as soon as it moves. Any layer-separation model can work; these two
-   are tested with good results, each with its section below:
+   weird as soon as it moves. Any layer-separation model can work; these
+   three are tested with good results, each with its section below:
+   - **Nano Banana** through the Gemini API needs no GPU: `catchlight-editor
+     split` makes two paid requests and writes the rig's format.
    - **See-through** emits the rig's tags directly and runs on a consumer GPU.
    - **Ming-Image-0.2-Design-Layer** takes a prompt naming each layer, so
      you choose the parts; its validated configuration is one 80 GB GPU.
@@ -89,6 +91,22 @@ merge, split, rename or reorder them, or split again) or the rig options.
 When the layers are right and the rig still handles them badly, tell the
 user what fails and on which layers, so it can be reported to
 [Catchlight](https://github.com/hyperlogue/catchlight/issues).
+
+## Nano Banana
+
+```sh
+catchlight-editor split portrait.png -o portrait-layers
+```
+
+Two paid Gemini requests, about four minutes together: the body's layers,
+then the face's from the body's head layer. Ask the user first unless they
+already cleared paid image requests; only the user sets the key
+(`catchlight-editor config set-key --gemini`). The drawing should show one
+character, standing, on a plain background. What each request returned is
+kept in the output's `body` and `face`; when one of them is good and the
+other is not, pass the good one back with `--body` or `--face` and only the
+other is requested again. `catchlight-editor split --help` lists the rest.
+Then rig `portrait-layers`.
 
 ## See-through
 
