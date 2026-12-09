@@ -240,7 +240,7 @@ impl CatchlightEditor {
     #[cfg(target_arch = "wasm32")]
     #[wasm_bindgen(
         js_name = expressionArtRequests,
-        unchecked_return_type = "Record<\"mouth_sheet\" | \"closed_eyes\", { picture: Uint8Array; prompt: string; size: string } | string>"
+        unchecked_return_type = "Record<\"mouth_sheet\" | \"closed_eyes\" | \"head_graph\", { picture: Uint8Array; prompt: string; size: string } | string>"
     )]
     pub fn expression_art_requests(
         &self,
