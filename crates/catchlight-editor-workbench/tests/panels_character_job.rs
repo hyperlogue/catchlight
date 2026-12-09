@@ -1424,7 +1424,7 @@ fn a_job_that_cannot_be_read_is_listed_to_delete() {
         .unwrap();
     assert!(row.dim && row.actions && row.rename.is_none());
     assert_eq!(row.name, "Cannot be read");
-    assert!(row.detail.starts_with("Its record"), "{}", row.detail);
+    assert_eq!(row.detail, "Its record is damaged.");
     assert!(row.tooltip.unwrap().contains(&id.to_string()), "the folder");
     assert_eq!(row.job, Some(id.clone()));
 
@@ -1439,17 +1439,22 @@ fn a_job_that_cannot_be_read_is_listed_to_delete() {
     let PreviewBody::Unreadable(shown) = &view.preview.body else {
         panic!("not the reason: {:?}", view.preview.body);
     };
+    assert_eq!(shown.reason, "Its record is damaged.");
     assert!(shown.folder.contains(&id.to_string()));
+    assert!(
+        shown.detail.contains("line 1"),
+        "the parser's words: {}",
+        shown.detail
+    );
     assert_eq!(shown.job, id);
     assert!(shown.delete.enabled, "deleting it is offered beside why");
     assert!(view.files.is_empty());
     assert!(!view.tabs[1].enabled);
     assert!(view.footer.primary.is_none());
     panel.wb().delete_character_job(&id).unwrap();
-    assert!(
-        panel.view().confirm.unwrap().warning.is_some(),
-        "it may hold paid replies"
-    );
+    let confirm = panel.view().confirm.unwrap();
+    assert_eq!(confirm.title, "Delete this character's folder?");
+    assert!(confirm.warning.is_some(), "it may hold paid replies");
     panel.wb().confirm_character_job_delete().unwrap();
     panel.bench.settle();
     assert!(!broken.exists());

@@ -425,6 +425,8 @@ pub struct UnreadableView {
     pub reason: String,
     /// "Its folder: …".
     pub folder: String,
+    /// The technical cause, shown dim and monospaced.
+    pub detail: String,
     pub note: &'static str,
     pub delete: Button,
 }
@@ -719,14 +721,6 @@ pub(super) fn save_extensions(key: &str, bytes: &[u8]) -> &'static [&'static str
 
 const OUTDATED: &str = "outdated";
 
-/// `text` with its first letter capitalised.
-fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
-}
-
 const READING: &str = "Reading…";
 
 /// The most characters of a file name a version's row shows.
@@ -805,7 +799,7 @@ impl JobPanel {
                 name: "Cannot be read".to_owned(),
                 note: "Cannot be read",
                 running: None,
-                detail: sentence(&job.reason),
+                detail: job.reason.clone(),
                 thumbnail: None,
                 selected: self.selected() == Some(&job.id),
                 rename: None,
@@ -813,7 +807,12 @@ impl JobPanel {
                 selectable: true,
                 actions: true,
                 dim: true,
-                tooltip: Some(format!("{}\n{}", job.reason, job.dir.display())),
+                tooltip: Some(format!(
+                    "{}\n{}\n{}",
+                    job.reason,
+                    job.dir.display(),
+                    job.detail
+                )),
             });
         }
         let empty = (rows.is_empty() && self.listed)
@@ -1411,8 +1410,9 @@ impl JobPanel {
                 job: job.id.clone(),
                 delete: Button::new("Delete…", None),
                 title: "This character cannot be read",
-                reason: sentence(&job.reason),
+                reason: job.reason.clone(),
                 folder: format!("Its folder: {}", job.dir.display()),
+                detail: job.detail.clone(),
                 note: "It may still hold replies that were paid for. Catchlight can only \
                        delete it.",
             });
@@ -1721,10 +1721,18 @@ impl JobPanel {
     fn confirm_view(&self) -> Option<ConfirmView> {
         let id = self.confirm.as_ref()?;
         let unreadable = self.unreadable.iter().any(|job| &job.id == id);
+        if unreadable {
+            return Some(ConfirmView {
+                title: "Delete this character's folder?".to_owned(),
+                text: "Its record cannot be read, so Catchlight cannot tell what it holds.",
+                warning: Some("Anything that was paid for to make it is gone for good."),
+                cancel: "Keep it",
+                confirm: "Delete",
+            });
+        }
         let summary = self.list.iter().find(|summary| &summary.id == id);
         let name = summary.map_or("this character", |summary| summary.name.as_str());
-        // A record that cannot be read may still hold paid replies.
-        let paid = summary.is_some_and(|summary| summary.paid) || unreadable;
+        let paid = summary.is_some_and(|summary| summary.paid);
         Some(ConfirmView {
             title: format!("Delete {name}?"),
             text: "Its drawing, layers, pictures and every version of them are removed from \

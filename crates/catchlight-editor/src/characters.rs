@@ -728,6 +728,11 @@ impl Shell {
                 .child(Label::new(unreadable.reason.clone()))
                 .child(dim(unreadable.folder.clone()))
                 .child(
+                    Label::mono(unreadable.detail.clone())
+                        .small(true)
+                        .color(TOKENS.text_dim),
+                )
+                .child(
                     Label::new(unreadable.note)
                         .small(true)
                         .color(TOKENS.text_secondary),

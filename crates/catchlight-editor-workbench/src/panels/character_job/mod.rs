@@ -160,6 +160,33 @@ impl Picture {
     }
 }
 
+impl Picture {
+    /// The largest square from the top centre, at most `side` across: a
+    /// tall figure's head rather than a speck of all of it.
+    #[must_use]
+    pub fn top_square(self, side: u32) -> Self {
+        let square = self.width.min(self.height);
+        if square == 0 {
+            return self;
+        }
+        let Some(image) = image::RgbaImage::from_raw(self.width, self.height, self.rgba.to_vec())
+        else {
+            return self;
+        };
+        let left = (self.width - square) / 2;
+        let mut cut = image::imageops::crop_imm(&image, left, 0, square, square).to_image();
+        if square > side {
+            cut = image::imageops::resize(&cut, side, side, image::imageops::FilterType::Triangle);
+        }
+        Self {
+            id: self.id,
+            width: cut.width(),
+            height: cut.height(),
+            rgba: cut.into_raw().into(),
+        }
+    }
+}
+
 impl PartialEq for Picture {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id && self.width == other.width && self.height == other.height
@@ -286,6 +313,9 @@ struct Snapshot {
 
 /// The longest side of a job's thumbnail in the list and of a version's.
 const THUMBNAIL_SIDE: usize = 96;
+/// A list thumbnail is read this large so that the square cut from the top
+/// of a tall figure still has [`THUMBNAIL_SIDE`] pixels across.
+const LIST_READ_SIDE: usize = 4 * THUMBNAIL_SIDE;
 /// The longest side of the layers' composite in the Rig tab's summary.
 const SUMMARY_SIDE: usize = 160;
 
@@ -339,6 +369,19 @@ fn picture_of(
     }
 }
 
+/// [`picture_of`], shaped by `shape` when it is read anew.
+fn list_picture_of(
+    held: &Pictures,
+    id: String,
+    shape: impl FnOnce(Picture) -> Picture,
+    read: impl FnOnce() -> Result<Vec<u8>, EditorError>,
+) -> Option<Picture> {
+    if let Some(picture) = held.held(&id) {
+        return Some(picture);
+    }
+    picture_of(held, id, read).map(shape)
+}
+
 /// A layer set's picture's id: a set's layers can change under the same
 /// set id, and every change raises the job's revision.
 fn set_id(job: &CharacterJob, set: u32) -> String {
@@ -365,17 +408,18 @@ fn pictures_of(
         .iter()
         .filter_map(|summary| {
             let job = &summary.id;
+            let square = |picture: Picture| picture.top_square(THUMBNAIL_SIDE as u32);
             let picture = if let Some(version) = summary.drawing_version {
-                let id = format!("{job}/{DRAWING}/{version}@{THUMBNAIL_SIDE}");
-                picture_of(held, id, || {
-                    store.thumbnail(job, DRAWING, Some(version), THUMBNAIL_SIDE)
+                let id = format!("{job}/{DRAWING}/{version}@top{THUMBNAIL_SIDE}");
+                list_picture_of(held, id, square, || {
+                    store.thumbnail(job, DRAWING, Some(version), LIST_READ_SIDE)
                 })?
             } else if summary.has_layers {
                 let opened = store.open(job).ok()?;
                 let set = current_set(&opened)?;
-                let id = format!("{}@{THUMBNAIL_SIDE}", set_id(&opened, set));
-                picture_of(held, id, || {
-                    store.layer_set_picture(job, set, THUMBNAIL_SIDE)
+                let id = format!("{}@top{THUMBNAIL_SIDE}", set_id(&opened, set));
+                list_picture_of(held, id, square, || {
+                    store.layer_set_picture(job, set, LIST_READ_SIDE)
                 })?
             } else {
                 return None;
@@ -2402,6 +2446,26 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         workbench.pump();
+    }
+
+    #[test]
+    fn a_list_thumbnail_is_the_top_of_a_tall_picture() {
+        // A 20 × 80 figure: red head on top, blue below.
+        let mut tall = image::RgbaImage::from_pixel(20, 80, image::Rgba([0, 0, 255, 255]));
+        for y in 0..20 {
+            for x in 0..20 {
+                tall.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+            }
+        }
+        let picture = super::Picture {
+            id: "tall".to_owned(),
+            width: 20,
+            height: 80,
+            rgba: tall.into_raw().into(),
+        };
+        let square = picture.top_square(10);
+        assert_eq!((square.width, square.height), (10, 10));
+        assert!(square.rgba.chunks(4).all(|pixel| pixel == [255, 0, 0, 255]));
     }
 
     #[test]
