@@ -3,11 +3,12 @@
 use std::rc::Rc;
 
 use gpui_kit::base::FocusTrapElement as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, Context, DismissEvent, ElementId, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement, RenderOnce,
-    SharedString, Styled as _, Subscription, Window, anchored, deferred, div, point, px, relative,
-    rgba,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
+    RenderOnce, SharedString, Styled as _, Subscription, Window, anchored, deferred, div, point,
+    px, relative, rgba,
 };
 
 use super::popup::{DIALOG_PRIORITY, shadow};
@@ -30,6 +31,7 @@ pub struct Modal {
     id: ElementId,
     title: SharedString,
     wide: bool,
+    size: Option<(Pixels, Pixels)>,
     body: Vec<AnyElement>,
     footer: Vec<AnyElement>,
     initial_focus: Option<FocusHandle>,
@@ -42,6 +44,7 @@ impl Modal {
             id: id.into(),
             title: title.into(),
             wide: false,
+            size: None,
             body: Vec::new(),
             footer: Vec::new(),
             initial_focus: None,
@@ -52,6 +55,14 @@ impl Modal {
     /// 720 px across rather than 480.
     pub const fn wide(mut self, wide: bool) -> Self {
         self.wide = wide;
+        self
+    }
+
+    /// This wide and tall, less a margin in a smaller window, rather than
+    /// as tall as its body. Its body then fills it and does not scroll: it
+    /// lays out its own scrolling parts.
+    pub const fn size(mut self, width: Pixels, height: Pixels) -> Self {
+        self.size = Some((width, height));
         self
     }
 
@@ -173,8 +184,14 @@ impl RenderOnce for Modal {
         let held = window.use_keyed_state(self.id.clone(), cx, Held::taking(self.initial_focus));
         let focus = held.read(cx).focus();
         let viewport = window.viewport_size();
-        let width = px(if self.wide { 720.0 } else { 480.0 }).min(viewport.width - px(32.0));
-        let max_height = px(720.0).min(viewport.height - px(64.0));
+        let width = self
+            .size
+            .map_or_else(|| px(if self.wide { 720.0 } else { 480.0 }), |(w, _)| w)
+            .min(viewport.width - px(32.0));
+        let max_height = self
+            .size
+            .map_or_else(|| px(720.0), |(_, h)| h)
+            .min(viewport.height - px(64.0));
         let close = self.on_close.unwrap_or_else(|| Rc::new(|_, _, _| {}));
         let (escaped, clicked, outside) = (close.clone(), close.clone(), close);
 
@@ -200,9 +217,11 @@ impl RenderOnce for Modal {
                     .on_click(move |_, window, cx| clicked(&DismissEvent, window, cx)),
             );
         let actions = !self.footer.is_empty();
+        let fills = self.size.is_some();
         let body = div()
             .flex()
             .flex_col()
+            .when(fills, |body| body.flex_1().min_h_0())
             .px(px(20.0))
             .pt(px(20.0))
             .pb(if actions { px(0.0) } else { px(20.0) })
@@ -222,12 +241,21 @@ impl RenderOnce for Modal {
                 .pb(px(20.0))
                 .children(self.footer)
         });
+        let body = if fills {
+            body.into_any_element()
+        } else {
+            ScrollArea::new("body")
+                .flex_shrink(1.0)
+                .child(body)
+                .into_any_element()
+        };
         let dialog = div()
             .id("dialog")
             .flex()
             .flex_col()
             .w(width)
             .max_h(max_height)
+            .when(fills, |dialog| dialog.h(max_height))
             .rounded(t.radius_large)
             .border_1()
             .border_color(t.border_strong)
@@ -244,7 +272,7 @@ impl RenderOnce for Modal {
                 }
             })
             .child(header)
-            .child(ScrollArea::new("body").flex_shrink(1.0).child(body))
+            .child(body)
             .children(footer)
             .focus_trap("trap", &focus);
         // The web's `::backdrop`, less its blur, which gpui cannot draw.

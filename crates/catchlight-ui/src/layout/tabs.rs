@@ -14,6 +14,7 @@ use gpui_kit::{
 
 use crate::basics::{CountBadge, Icon, IconButton, Reveal};
 use crate::common::{ClickHandler, DISABLED_OPACITY, ValueHandler, alpha, into_element, tab_stop};
+use crate::overlays::tooltip;
 use crate::theme::TOKENS;
 
 into_element!(TabStrip, DocumentTabs);
@@ -29,6 +30,7 @@ pub struct Tab {
     attention: bool,
     disabled: bool,
     hidden: bool,
+    tooltip: Option<SharedString>,
 }
 
 impl Tab {
@@ -42,7 +44,14 @@ impl Tab {
             attention: false,
             disabled: false,
             hidden: false,
+            tooltip: None,
         }
+    }
+
+    /// Text shown on hover, as why a disabled tab is off.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
     }
 
     pub const fn icon(mut self, icon: Icon) -> Self {
@@ -325,7 +334,20 @@ impl RenderOnce for TabStrip {
                 let value = tab.value;
                 button = button.on_click(move |_, window, cx| handler(&value, window, cx));
             }
-            let slot = tab_slot(&strip_name, &value, SLOT_MARGIN, button);
+            let slot = match tab.tooltip {
+                Some(text) => tab_slot(
+                    &strip_name,
+                    &value,
+                    SLOT_MARGIN,
+                    div()
+                        .id(ElementId::Name(format!("{value}-tooltip").into()))
+                        .flex()
+                        .h_full()
+                        .tooltip(tooltip(text))
+                        .child(button),
+                ),
+                None => tab_slot(&strip_name, &value, SLOT_MARGIN, button),
+            };
             // The ring sits inside the slot: one outside the tab would be
             // cut by the strip, which clips as it scrolls and is no taller
             // than the tabs.
