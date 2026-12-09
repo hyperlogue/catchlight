@@ -1262,23 +1262,3 @@ fn pictures_for_the_panel_are_small_and_kept() {
             .optional
     );
 }
-
-#[test]
-fn a_record_of_the_first_format_is_still_read() {
-    let (_dir, jobs) = store();
-    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
-    run(&jobs, &id, &[Unit::Body], &Services::default());
-    let path = jobs.dir(&id).join(RECORD);
-    let mut record: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    record["format"] = 1.into();
-    record.as_object_mut().unwrap().remove("revision");
-    for response in record["responses"].as_array_mut().unwrap() {
-        response.as_object_mut().unwrap().remove("reading");
-    }
-    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
-    let job = jobs.open(&id).unwrap();
-    assert!(job.has_usable_body());
-    let (outcome, _) = run(&jobs, &id, &[Unit::Face], &Services::default());
-    assert_eq!(outcome.end(Unit::Face), Some(&UnitEnd::Done));
-}

@@ -10,15 +10,12 @@ use serde::{Deserialize, Serialize};
 use super::{CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, LAYER_INFO, LAYERS, MOUTH_SHEET, Unit};
 
 /// Raised whenever a record changes in a way an older editor would misread.
-/// Format 1 kept each split response's layers already read, which reads
-/// the same as a reply drawn as it is.
 pub const FORMAT: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
     pub format: u32,
     /// Raised by every change, so a snapshot can tell it is stale.
-    #[serde(default)]
     pub revision: u64,
     pub name: String,
     /// Milliseconds since the Unix epoch, as every time in a record.
@@ -72,10 +69,6 @@ pub enum Origin {
     },
 }
 
-const fn as_drawn() -> Reading {
-    Reading::AsDrawn
-}
-
 /// One paid request's reply, kept as the service sent it: its content
 /// files are the reply's images.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,7 +80,6 @@ pub struct Response {
     pub model: String,
     pub from: MadeFrom,
     pub content: Vec<String>,
-    #[serde(default = "as_drawn")]
     pub reading: Reading,
     /// Why the reply could not be used, once that was found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
