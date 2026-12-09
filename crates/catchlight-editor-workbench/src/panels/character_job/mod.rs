@@ -725,6 +725,10 @@ pub struct JobPanel {
     busy: usize,
     /// Of those, the checks of what can be generated.
     checks: usize,
+    /// The job and revision whose check goes now, and the last one checked:
+    /// a snapshot of the same record is not checked twice.
+    checking: Option<(CharacterJobId, u64)>,
+    checked_for: Option<(CharacterJobId, u64)>,
     /// Counts reads of the store; only the latest one's snapshot is shown.
     loads: u64,
     error: Option<String>,
@@ -769,6 +773,8 @@ impl Default for JobPanel {
             keys: Keys::default(),
             busy: 0,
             checks: 0,
+            checking: None,
+            checked_for: None,
             loads: 0,
             error: None,
             confirm: None,
@@ -1448,38 +1454,48 @@ impl Workbench {
             return;
         };
         let job = loaded.job.clone();
-        let id = job.id().clone();
-        let seq = panel.loads;
+        let key = (job.id().clone(), job.revision());
+        let done = loaded.checked.is_some() && panel.checked_for.as_ref() == Some(&key);
+        if done || panel.checking.as_ref() == Some(&key) {
+            return;
+        }
+        panel.checking = Some(key.clone());
         panel.busy += 1;
         panel.checks += 1;
-        let failed_id = id.clone();
+        let failed = key.clone();
         self.spawn_job_or(
             JobKind::CharacterJob,
             "Checking what can be generated".to_owned(),
             None,
             move |_| store.units(&job),
-            move |workbench, units| workbench.units_checked(seq, &id, units),
+            move |workbench, units| workbench.units_checked(key, units),
             move |workbench, failure| {
                 let units = Unit::ALL
                     .into_iter()
                     .map(|unit| (unit, Err(failure.clone())))
                     .collect();
-                workbench.units_checked(seq, &failed_id, units);
+                workbench.units_checked(failed, units);
             },
         );
     }
 
-    fn units_checked(&mut self, seq: u64, id: &CharacterJobId, units: Availability) {
+    fn units_checked(&mut self, key: (CharacterJobId, u64), units: Availability) {
         let panel = self.panel();
         panel.busy -= 1;
         panel.checks -= 1;
-        if seq != panel.loads {
-            return;
+        if panel.checking.as_ref() == Some(&key) {
+            panel.checking = None;
         }
-        let Some(loaded) = panel.job.as_mut().filter(|loaded| loaded.job.id() == id) else {
+        let (id, revision) = &key;
+        let Some(loaded) = panel
+            .job
+            .as_mut()
+            .filter(|loaded| loaded.job.id() == id && loaded.job.revision() == *revision)
+        else {
             return;
         };
         loaded.checked = Some(units);
+        panel.checked_for = Some(key);
         let loaded = panel.job.as_ref();
         if panel.ticks_touched {
             panel

@@ -78,7 +78,7 @@ pub struct UnreadableCard {
     /// The technical cause, shown dim and monospaced.
     pub detail: String,
     pub note: &'static str,
-    /// The folder and the detail show, in full, below the cards:
+    /// The folder and the detail show, in full, on the card:
     /// [`Workbench::toggle_past_job_details`].
     pub expanded: bool,
     /// "Show details" or "Hide details".
@@ -101,6 +101,8 @@ pub struct JobCard {
     /// The note with when the job last changed, or that it is generating:
     /// "Ready to rig · 8 minutes ago".
     pub detail: String,
+    /// "16 layers · 1024×3880", telling apart jobs of one name.
+    pub layers: Option<String>,
     /// The top of the job's drawing or layers, square; `None` shows a
     /// neutral mark.
     pub thumbnail: Option<super::Picture>,
@@ -827,6 +829,9 @@ impl JobPanel {
                     },
                     str::to_owned,
                 ),
+                layers: summary.layers.map(|(count, (width, height))| {
+                    format!("{} · {width}×{height}", plural(count, "layer", "layers"))
+                }),
                 thumbnail: self
                     .pictures
                     .thumbnails
@@ -850,6 +855,7 @@ impl JobPanel {
                 note: "Cannot be read",
                 running: None,
                 detail: job.reason.clone(),
+                layers: None,
                 thumbnail: None,
                 open: false,
                 open_mark: None,

@@ -24,7 +24,7 @@ use catchlight_ui::gpui::{
 use catchlight_ui::{
     Button, ButtonVariant, Checkbox, Disclosure, EmptyState, Icon, IconButton, Image, ImageData,
     Label, ListRow, Modal, ScrollArea, Segment, Segmented, Step, Steps, TOKENS, TextField,
-    TextFieldState, auto_columns, column, row,
+    TextFieldState, column, row,
 };
 
 use crate::files::{self, Want};
@@ -529,24 +529,17 @@ impl Shell {
                     .child(EmptyState::new(Icon::Face, empty.title).body(empty.text)),
             );
         } else {
-            let mut grid = auto_columns("jobs-past-grid", px(300.0)).gap(px(12.0));
-            let mut details = None;
+            let mut list = column().gap(px(10.0)).pb(px(4.0));
             for card in &past.cards {
-                if let Some(unreadable) = card.unreadable.as_ref().filter(|u| u.expanded) {
-                    details = Some(Self::unreadable_details(card, unreadable, cx));
-                }
-                grid = grid.child(self.job_card(card, cx));
+                list = list.child(self.job_card(card, cx));
             }
             body = body.child(
-                div().flex().flex_col().flex_1().min_h_0().child(
-                    ScrollArea::new("jobs-past").flex_1().min_h_0().child(
-                        column()
-                            .gap(px(14.0))
-                            .pb(px(4.0))
-                            .child(grid)
-                            .children(details),
-                    ),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(ScrollArea::new("jobs-past").flex_1().min_h_0().child(list)),
             );
         }
         let status = past.busy.map(|busy| {
@@ -587,16 +580,11 @@ impl Shell {
         shown
     }
 
-    fn unreadable_details(
-        card: &JobCard,
-        unreadable: &UnreadableCard,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let job = card.job.clone();
-        note_box(TOKENS.warn)
-            .gap(px(6.0))
-            .child(title(card.name.clone()))
-            .child(Label::new(unreadable.reason.clone()))
+    /// Why a job cannot be read, in full, on its expanded card.
+    fn unreadable_details(unreadable: &UnreadableCard) -> Div {
+        column()
+            .gap(px(4.0))
+            .pt(px(4.0))
             .child(dim(unreadable.folder.clone()))
             .child(
                 Label::mono(unreadable.detail.clone())
@@ -607,17 +595,6 @@ impl Shell {
                 Label::new(unreadable.note)
                     .small(true)
                     .color(TOKENS.text_secondary),
-            )
-            .child(
-                row().pt(px(4.0)).child(
-                    job_button(format!("{}-details-delete", card.id), &card.delete)
-                        .variant(ButtonVariant::Danger)
-                        .compact(true)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let job = job.clone();
-                            this.on_jobs(cx, |wb| drop(wb.delete_character_job(&job)));
-                        })),
-                ),
             )
     }
 
@@ -670,6 +647,12 @@ impl Shell {
                     })
                     .child(card.detail.clone()),
             )
+            .children(card.layers.clone().map(|layers| {
+                div()
+                    .text_size(TOKENS.font_size_small)
+                    .text_color(TOKENS.text_dim)
+                    .child(layers)
+            }))
             .children(card.open_mark.map(|mark| {
                 div().flex().child(
                     div()
@@ -682,6 +665,9 @@ impl Shell {
                 )
             }));
         if let Some(unreadable) = &card.unreadable {
+            if unreadable.expanded {
+                text = text.child(Self::unreadable_details(unreadable));
+            }
             let job = card.job.clone();
             text = text.child(
                 link(id(format!("{}-details", card.id)), unreadable.toggle).on_click(cx.listener(

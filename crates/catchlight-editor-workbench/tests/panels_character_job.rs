@@ -876,6 +876,11 @@ fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
     let cards = panel.cards();
     assert_eq!(cards[0].name, "akari");
     assert_eq!(cards[0].note, "Layers ready");
+    let layers = cards[0].layers.clone().unwrap();
+    assert!(
+        layers.contains(" layers · ") && layers.contains('×'),
+        "{layers}"
+    );
     assert_eq!(
         panel.row("mouth_sheet").state,
         FileState::Given,
@@ -1719,4 +1724,45 @@ fn past_jobs_have_a_dialog_of_their_own_and_only_one_dialog_shows() {
     panel.bench.settle();
     assert_eq!(both(&panel), (true, false));
     assert_eq!(panel.selected(), boy);
+}
+
+#[test]
+fn a_record_read_again_unchanged_is_not_checked_again() {
+    let mut panel = Panel::new();
+    let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
+    panel.open_with(vec![folder]);
+    let checking = |panel: &Panel| {
+        panel
+            .bench
+            .workbench
+            .jobs()
+            .iter()
+            .filter(|job| job.label.starts_with("Checking what can be generated"))
+            .count()
+    };
+    assert_eq!(checking(&panel), 0, "none lingers");
+    for _ in 0..3 {
+        panel.wb().reload_jobs();
+    }
+    let deadline = std::time::Instant::now() + common::HUNG;
+    while panel
+        .bench
+        .workbench
+        .jobs()
+        .iter()
+        .any(|job| job.label.starts_with("Reading characters"))
+    {
+        panel.wb().pump();
+        assert!(checking(&panel) == 0, "the same record is checked once");
+        assert!(std::time::Instant::now() < deadline, "jobs hung");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(checking(&panel), 0);
+    assert!(
+        panel
+            .generate_view()
+            .rows
+            .iter()
+            .all(|row| row.checking.is_none())
+    );
 }
