@@ -18,11 +18,12 @@ const PAIRED: [&str; 6] = [
     "eyewhite", "eyebrow", "eyelash", "irides", "ears", "handwear",
 ];
 
-const EXTRAS: [(&str, &str); 4] = [
+const EXTRAS: [(&str, &str); 5] = [
     ("src_img.png", "drawing"),
     ("head.png", "head"),
     ("mouth-sheet.png", "mouth_sheet"),
     ("closed-eyes.png", "closed_eyes"),
+    ("head-graph.png", "head_graph"),
 ];
 
 #[derive(Debug, Clone)]
@@ -542,6 +543,7 @@ mod tests {
                 "girl/face.png",
                 "girl/head.png",
                 "girl/mouth-sheet.png",
+                "girl/head-graph.png",
                 "girl/optimized/info.json",
                 "girl/optimized/face.png",
                 "girl/optimized/face_depth.png",
@@ -553,6 +555,7 @@ mod tests {
                 ("texture:head", "girl/optimized/head.png"),
                 ("head", "girl/head.png"),
                 ("mouth_sheet", "girl/mouth-sheet.png"),
+                ("head_graph", "girl/head-graph.png"),
             ])
         );
         assert_eq!(
