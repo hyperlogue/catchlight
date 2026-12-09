@@ -38,7 +38,8 @@ closed-eye and head-graph art it also takes. `--gpt` (OpenAI) or `--gemini`
 (Gemini) draws that art with three paid image edits, so ask the user first.
 Reading a head graph fetches a 39 MB face landmark network once. Only the
 user sets the key, with `catchlight-editor config set-key [--gemini]` or in
-the Editor's Import a character panel; never ask for the key itself:
+the review step of the Editor's New Character from Drawing dialog; never ask
+for the key itself:
 
 ```sh
 catchlight-editor rig portrait.psd -o portrait.clm
