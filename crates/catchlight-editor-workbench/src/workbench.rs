@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use catchlight_editor_protocol::{
@@ -736,7 +736,8 @@ impl Workbench {
 
     /// Runs `work` against the host on a job thread; `done` runs with its
     /// result on the UI thread during a later [`Self::pump`]. A job that
-    /// panics is reported as a notice instead.
+    /// panics, or whose thread cannot start, is reported as a notice
+    /// instead.
     pub fn spawn_job<R: Send + 'static>(
         &mut self,
         kind: JobKind,
@@ -745,6 +746,31 @@ impl Workbench {
         work: impl FnOnce(&Editor) -> R + Send + 'static,
         done: impl FnOnce(&mut Self, R) + Send + 'static,
     ) -> JobId {
+        self.spawn_job_or(
+            kind,
+            label,
+            session,
+            work,
+            done,
+            move |workbench, failure| {
+                workbench.notices.post(NoticeLevel::Error, session, failure);
+            },
+        )
+    }
+
+    /// As [`Self::spawn_job`], but a job that panics or cannot start runs
+    /// `failed` with what went wrong, on the UI thread during a later
+    /// [`Self::pump`] as `done` would, so its caller can let go of what it
+    /// set up for the job.
+    pub fn spawn_job_or<R: Send + 'static>(
+        &mut self,
+        kind: JobKind,
+        label: impl Into<String>,
+        session: Option<SessionId>,
+        work: impl FnOnce(&Editor) -> R + Send + 'static,
+        done: impl FnOnce(&mut Self, R) + Send + 'static,
+        failed: impl FnOnce(&mut Self, String) + Send + 'static,
+    ) -> JobId {
         let label = label.into();
         let id = self
             .jobs
@@ -752,30 +778,43 @@ impl Workbench {
         self.changes.bump();
         let host = self.host.clone();
         let inbox = self.inbox.clone();
-        let failed = label.clone();
+        let failure = Arc::new(Mutex::new(Some(failed)));
+        let on_panic = failure.clone();
+        let stopped = label.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("workbench: {label}"))
             .spawn(move || {
                 let completion: Completion =
                     match std::panic::catch_unwind(AssertUnwindSafe(|| work(&host))) {
                         Ok(result) => Box::new(move |workbench| done(workbench, result)),
-                        Err(_) => Box::new(move |workbench: &mut Self| {
-                            workbench.notices.post(
-                                NoticeLevel::Error,
-                                session,
-                                format!("{failed} stopped unexpectedly"),
-                            );
-                        }),
+                        Err(panic) => {
+                            let text = panic_text(&*panic);
+                            let failed = take(&on_panic);
+                            Box::new(move |workbench: &mut Self| {
+                                if let Some(failed) = failed {
+                                    failed(
+                                        workbench,
+                                        format!("{stopped} stopped unexpectedly: {text}"),
+                                    );
+                                }
+                            })
+                        }
                     };
                 inbox.push(Message::Job(id, completion));
             });
         if let Err(error) = spawned {
-            self.jobs.finish(id);
-            self.notices.post(
-                NoticeLevel::Error,
-                session,
-                format!("{label} could not start: {error}"),
-            );
+            // As a completion, so it runs after the caller has set up what
+            // it lets go of.
+            let failed = take(&failure);
+            let text = format!("{label} could not start: {error}");
+            self.inbox.push(Message::Job(
+                id,
+                Box::new(move |workbench: &mut Self| {
+                    if let Some(failed) = failed {
+                        failed(workbench, text);
+                    }
+                }),
+            ));
         }
         id
     }
@@ -920,4 +959,19 @@ impl Workbench {
 /// A storage key's last segment, for a person.
 fn display_name(key: &str) -> &str {
     key.rsplit('/').next().unwrap_or(key)
+}
+
+fn take<T>(held: &Mutex<Option<T>>) -> Option<T> {
+    held.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
+/// What a panic said, when it said it in words.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no reason given".to_owned())
 }

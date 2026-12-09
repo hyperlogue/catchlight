@@ -79,6 +79,11 @@ pub struct JobRow {
     pub note: &'static str,
     /// A run goes on it.
     pub running: Option<&'static str>,
+    /// The note with when the job last changed, or that it is generating:
+    /// "Ready to rig · 8 minutes ago".
+    pub detail: String,
+    /// The job's drawing, small; `None` shows a neutral mark.
+    pub thumbnail: Option<super::Picture>,
     pub selected: bool,
     /// Renaming takes the new name through
     /// [`Workbench::rename_character_job`].
@@ -122,10 +127,11 @@ pub struct FileRow {
     /// For the folder: whether it is open.
     pub folder: Option<bool>,
     pub label: String,
-    /// The file's key, `layers/` for the folder, shown beside the label.
-    pub key: String,
+    /// The file's key, `layers/` for the folder, shown beside the label;
+    /// `None` inside the folder, which names it already.
+    pub key: Option<String>,
     pub state: FileState,
-    /// "Needs a file", "Ready", "Generated" or "Your file".
+    /// "Needs a file", "Optional", "Ready", "Generated" or "Your file".
     pub badge: &'static str,
     pub marks: Vec<FileMark>,
     pub selected: bool,
@@ -184,6 +190,8 @@ pub struct UnitRow {
     pub unavailable: Option<String>,
     /// "1 request", or "free" for a kept face only put together.
     pub requests: Option<String>,
+    /// "Checking…" while the store looks at what it is drawn from.
+    pub checking: Option<&'static str>,
     pub service: ServicePick,
 }
 
@@ -257,7 +265,8 @@ pub struct VersionRow {
     pub current: bool,
     /// The preview shows it.
     pub shown: bool,
-    pub outdated: bool,
+    /// "outdated", when made from what is no longer current.
+    pub outdated: Option<&'static str>,
     /// "current", beside the current one.
     pub mark: Option<&'static str>,
 }
@@ -279,6 +288,12 @@ pub struct FileView {
     pub title: String,
     /// The shown version's; `None` while it is read.
     pub content: Option<Content>,
+    /// What shows instead of the content while there is none to show:
+    /// "Reading…", or why it cannot be shown.
+    pub placeholder: Option<&'static str>,
+    /// Shown on white paper, as a drawing or a picture is; a layer shows on
+    /// a well where light and dark art both read.
+    pub paper: bool,
     /// Where the shown version came from, and when.
     pub origin: String,
     /// While an older version shows.
@@ -304,7 +319,7 @@ pub struct SetRow {
     pub size: String,
     pub current: bool,
     pub shown: bool,
-    pub outdated: bool,
+    pub outdated: Option<&'static str>,
     pub mark: Option<&'static str>,
 }
 
@@ -313,6 +328,8 @@ pub struct SetRow {
 pub struct LayersView {
     /// "17 layers · 1024×1536".
     pub summary: String,
+    /// The shown set's layers put together, once the store gives it.
+    pub composite: Option<super::Picture>,
     pub origin: String,
     pub outdated: Option<String>,
     pub sets_title: &'static str,
@@ -403,6 +420,11 @@ pub struct TuningRow {
     pub placeholder: String,
     /// It overrides the rig's own value.
     pub changed: bool,
+    /// "changed", beside the key while it does.
+    pub changed_mark: Option<&'static str>,
+    /// "default 4.5 · any number".
+    pub limits: String,
+    /// What is wrong with the text typed.
     pub invalid: Option<String>,
     pub reset: Option<&'static str>,
 }
@@ -411,6 +433,8 @@ pub struct TuningRow {
 pub struct TuningView {
     /// [`Workbench::show_job_tuning`].
     pub label: &'static str,
+    /// "60 values · 1 changed", beside the label.
+    pub summary: String,
     pub shown: bool,
     /// "2 changed".
     pub changed: Option<String>,
@@ -425,6 +449,9 @@ pub struct TuningView {
 pub struct RigTab {
     pub enabled: bool,
     pub reason: Option<String>,
+    /// What goes into the rig.
+    pub inputs_title: &'static str,
+    pub inputs: Vec<RigInput>,
     /// [`Workbench::set_rig_name`], kept by [`Workbench::commit_rig_name`].
     pub name_label: &'static str,
     pub name: String,
@@ -433,9 +460,44 @@ pub struct RigTab {
     pub tuning: TuningView,
     /// [`Workbench::create_character`].
     pub create: Button,
-    /// "Rigging…" while it rigs.
-    pub status: Option<&'static str>,
+    /// "Rigging…" while it rigs, else when it was last rigged.
+    pub status: Option<String>,
     pub error: Option<String>,
+}
+
+/// One thing the rig is made from, and what of it there is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RigInput {
+    pub label: String,
+    /// "16 layers", "Your file", or "Not given: the head keeps its usual
+    /// motion".
+    pub state: String,
+    pub given: bool,
+    /// The shown layer set put together, beside the layers.
+    pub picture: Option<super::Picture>,
+}
+
+/// The panel's primary action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FooterAction {
+    /// [`Workbench::generate`].
+    Generate,
+    /// [`Workbench::stop_generating`].
+    Stop,
+    /// [`Workbench::create_character`].
+    Create,
+}
+
+/// The row pinned under the panel: what the primary action will do or how
+/// it goes on the left, closing and the primary action on the right.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Footer {
+    pub status: Option<String>,
+    /// The status is a failure.
+    pub failed: bool,
+    /// [`Workbench::close_character_jobs`]: "Hide" while a run goes.
+    pub close: &'static str,
+    pub primary: Option<(FooterAction, Button)>,
 }
 
 /// Deleting a job waits for this: [`Workbench::confirm_character_job_delete`]
@@ -461,12 +523,15 @@ pub struct JobPanelView {
     /// "Reading…" while the store is read or changed.
     pub busy: Option<&'static str>,
     pub jobs: JobList,
+    /// "Files", over the tree.
+    pub files_title: &'static str,
     pub files: Vec<FileRow>,
     /// [`Workbench::set_job_tab`].
     pub tabs: Vec<TabView>,
     pub tab: PanelTab,
     pub preview: PreviewTab,
     pub rig: RigTab,
+    pub footer: Footer,
     pub confirm: Option<ConfirmView>,
 }
 
@@ -496,8 +561,9 @@ fn note(summary: &JobSummary) -> &'static str {
     }
 }
 
-const fn badge(state: FileState) -> &'static str {
+const fn badge(state: FileState, optional: bool) -> &'static str {
     match state {
+        FileState::AwaitingFile if optional => "Optional",
         FileState::AwaitingFile => "Needs a file",
         FileState::ReadyToGenerate => "Ready",
         FileState::Generated => "Generated",
@@ -573,30 +639,42 @@ fn range(range: (f64, f64)) -> String {
 
 const fn rig_text(step: RigStep) -> (&'static str, Option<&'static str>) {
     match step {
-        RigStep::Blush => ("Separate blush", None),
-        RigStep::HairShadow => ("Hair shadow on the face", None),
-        RigStep::ClothingShadows => ("Clothing shadows", None),
-        RigStep::TuneHair => ("Tune hair motion", Some("(slower)")),
+        RigStep::Blush => (
+            "Separate blush",
+            Some("The blush goes on layers of its own, so it can fade."),
+        ),
+        RigStep::HairShadow => (
+            "Hair shadow on the face",
+            Some("Shades the face under the front hair."),
+        ),
+        RigStep::ClothingShadows => (
+            "Clothing shadows",
+            Some("Shades each garment where another overlaps it."),
+        ),
+        RigStep::TuneHair => (
+            "Tune hair motion",
+            Some("Simulates the hair so its swing never folds the art. Slower."),
+        ),
     }
 }
 
-/// The extensions a saved copy takes, from what the bytes are.
-fn save_extensions(key: &str, content: Option<&Content>) -> &'static [&'static str] {
-    match content {
-        Some(Content::Text(_)) => words::JSON,
-        Some(Content::Image(bytes))
-            if bytes.starts_with(&[0xff, 0xd8]) && !key.starts_with(LAYERS) =>
-        {
-            &["jpg", "jpeg"]
-        }
-        Some(Content::Image(bytes))
-            if bytes.get(8..12) == Some(b"WEBP") && !key.starts_with(LAYERS) =>
-        {
-            &["webp"]
-        }
-        _ => words::PNG,
+/// The extensions a saved copy of `key` takes, from what its bytes are: a
+/// layer is always saved as a PNG as large as its canvas.
+pub(super) fn save_extensions(key: &str, bytes: &[u8]) -> &'static [&'static str] {
+    if key.starts_with(LAYERS) {
+        words::PNG
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        &["jpg", "jpeg"]
+    } else if bytes.get(8..12) == Some(b"WEBP") {
+        &["webp"]
+    } else {
+        words::PNG
     }
 }
+
+const OUTDATED: &str = "outdated";
+
+const READING: &str = "Reading…";
 
 impl JobPanel {
     /// The units of the run on the selected job, going or ended.
@@ -609,15 +687,18 @@ impl JobPanel {
         Some((ran.units.clone(), false, &ran.name))
     }
 
-    fn jobs_view(&self) -> JobList {
+    fn jobs_view(&self, wall: SystemTime) -> JobList {
         let mut rows = Vec::new();
         if self.selected == Some(Selected::Draft) {
+            let note = "Needs a drawing or layers";
             rows.push(JobRow {
                 id: "job-new".to_owned(),
                 job: None,
                 name: super::NEW_NAME.to_owned(),
-                note: "Needs a drawing",
+                note,
                 running: None,
+                detail: note.to_owned(),
+                thumbnail: None,
                 selected: true,
                 rename: None,
                 delete: None,
@@ -625,12 +706,18 @@ impl JobPanel {
         }
         for summary in &self.list {
             let running = self.running_on(&summary.id);
+            let generating = running.then_some("Generating…");
             rows.push(JobRow {
                 id: format!("job-{}", summary.id),
                 job: Some(summary.id.clone()),
                 name: summary.name.clone(),
                 note: note(summary),
-                running: running.then_some("Generating…"),
+                running: generating,
+                detail: generating.map_or_else(
+                    || format!("{} · {}", note(summary), words::ago(summary.changed, wall)),
+                    str::to_owned,
+                ),
+                thumbnail: None,
                 selected: self.selected() == Some(&summary.id),
                 rename: Some("Rename"),
                 delete: Some(Button::new(
@@ -687,7 +774,7 @@ impl JobPanel {
         let run = self.run_marks(self.loaded_job());
         let marks_of = |file: &JobFile, keys: &[&str]| {
             let mut marks = Vec::new();
-            if file.optional {
+            if file.optional && file.state != FileState::AwaitingFile {
                 marks.push(FileMark {
                     kind: MarkKind::Optional,
                     text: "optional",
@@ -734,9 +821,9 @@ impl JobPanel {
                     depth: 0,
                     folder: Some(self.expanded),
                     label: words::file_title(LAYERS),
-                    key: LAYERS.to_owned(),
+                    key: Some(LAYERS.to_owned()),
                     state: file.state,
-                    badge: badge(file.state),
+                    badge: badge(file.state, false),
                     marks: marks_of(file, &layer_keys),
                 });
             }
@@ -751,9 +838,9 @@ impl JobPanel {
                 depth: u8::from(inside),
                 folder: None,
                 label: words::file_title(&file.key),
-                key: file.key.clone(),
+                key: (!inside).then(|| file.key.clone()),
                 state: file.state,
-                badge: badge(file.state),
+                badge: badge(file.state, file.optional),
                 marks: marks_of(file, &[file.key.as_str()]),
             });
         }
@@ -915,8 +1002,11 @@ impl JobPanel {
                         enabled: !running,
                     },
                 };
+                let checking =
+                    (loaded.checking() && unit.picture().is_some()).then_some("Checking…");
                 UnitRow {
                     id: format!("unit-{unit:?}").to_lowercase(),
+                    checking,
                     unit,
                     title: unit_title(unit),
                     makes: words::unit_makes(unit),
@@ -1034,15 +1124,22 @@ impl JobPanel {
                     label: words::origin(&version.origin, version.at, wall),
                     current,
                     shown: Some(version.id) == shown_id,
-                    outdated: version.outdated,
+                    outdated: version.outdated.then_some(OUTDATED),
                     mark: current.then_some("current"),
                 }
             })
             .collect();
         history.reverse();
+        let placeholder = match &content {
+            None => Some(READING),
+            Some(Content::Unreadable) => Some("Catchlight cannot show this file."),
+            Some(_) => None,
+        };
         FileView {
             key: key.to_owned(),
             title: words::file_title(key),
+            placeholder,
+            paper: !key.starts_with(LAYERS),
             origin: shown.map_or_else(String::new, |v| words::origin(&v.origin, v.at, wall)),
             use_shown: viewing.map(|id| UseShown {
                 id,
@@ -1063,7 +1160,11 @@ impl JobPanel {
                 label: "Save a copy…",
                 key: key.to_owned(),
                 file_name: words::save_name(key),
-                extensions: save_extensions(key, content.as_ref()),
+                extensions: match &content {
+                    Some(Content::Image { save_as, .. }) => save_as,
+                    Some(Content::Text(_)) => words::JSON,
+                    _ => words::extensions(key),
+                },
             },
             generate_again: makers.then(|| Button::new("Generate again…", None)),
             history_title: "Versions",
@@ -1103,7 +1204,7 @@ impl JobPanel {
                 size: format!("{}×{}", set.size.0, set.size.1),
                 current: set.current,
                 shown: viewing.map_or(set.current, |v| v == set.id),
-                outdated: set.outdated,
+                outdated: set.outdated.then_some(OUTDATED),
                 mark: set.current.then_some("current"),
             })
             .collect();
@@ -1115,6 +1216,7 @@ impl JobPanel {
                 label: "Use this set",
             }),
             summary,
+            composite: None,
             origin: current
                 .map_or_else(String::new, |set| words::origin(&set.origin, set.at, wall)),
             outdated: (info.outdated() || current.is_some_and(|set| set.outdated))
@@ -1137,20 +1239,20 @@ impl JobPanel {
             );
         };
         let Some(target) = &self.target else {
-            return PreviewBody::Empty("Reading…");
+            return PreviewBody::Empty(READING);
         };
         if *selected == Selected::Draft {
             return PreviewBody::Drop(self.drop_view(target, None));
         }
         let Some(loaded) = self.loaded_job() else {
-            return PreviewBody::Empty("Reading…");
+            return PreviewBody::Empty(READING);
         };
         let key = match target {
             Target::Layers => LAYER_INFO,
             Target::File(key) => key.as_str(),
         };
         let Some(file) = loaded.job.file_of(key) else {
-            return PreviewBody::Empty("Reading…");
+            return PreviewBody::Empty(READING);
         };
         let makers = match target {
             Target::Layers => vec![Unit::Face],
@@ -1314,15 +1416,22 @@ impl JobPanel {
                 .map(|key| {
                     let value = form.text(key.key).to_owned();
                     let parsed = tuning_value(key.key, &value);
+                    let changed = matches!(parsed, Ok(Some(_)));
                     TuningRow {
                         id: format!("tuning-{}", key.key),
                         key: key.key,
                         doc: (!key.doc.is_empty()).then_some(key.doc),
                         default: key.default.to_string(),
                         range: range(key.range),
+                        limits: format!("default {} · {}", key.default, range(key.range)),
                         placeholder: key.default.to_string(),
-                        changed: matches!(parsed, Ok(Some(_))),
-                        invalid: parsed.err(),
+                        changed,
+                        changed_mark: changed.then_some("changed"),
+                        // The key is beside the field already.
+                        invalid: parsed.err().map(|why| {
+                            why.strip_prefix(&format!("{}: ", key.key))
+                                .map_or_else(|| why.clone(), str::to_owned)
+                        }),
                         reset: (!value.is_empty()).then_some("Reset"),
                         value,
                     }
@@ -1331,8 +1440,14 @@ impl JobPanel {
         } else {
             Vec::new()
         };
+        let count = tuning_keys().len();
+        let mut summary = plural(count, "value", "values");
+        if changed > 0 {
+            summary.push_str(&format!(" · {changed} changed"));
+        }
         TuningView {
             label: "Tuning",
+            summary,
             shown: form.show_tuning,
             changed: (changed > 0).then(|| format!("{changed} changed")),
             filter_label: "Filter",
@@ -1341,7 +1456,54 @@ impl JobPanel {
         }
     }
 
-    fn rig_view(&self) -> RigTab {
+    /// What the rig is made from, one line each.
+    fn rig_inputs(&self) -> Vec<RigInput> {
+        let Some(loaded) = self.loaded_job() else {
+            return Vec::new();
+        };
+        let files = loaded.job.files();
+        let layers = files
+            .iter()
+            .filter(|f| f.key.starts_with(LAYERS) && f.key != LAYER_INFO && f.current.is_some())
+            .count();
+        let mut inputs = vec![RigInput {
+            label: words::file_title(LAYERS),
+            state: if layers > 0 {
+                plural(layers, "layer", "layers")
+            } else {
+                "Not given yet".to_owned()
+            },
+            given: layers > 0,
+            picture: None,
+        }];
+        for (key, missing) in [
+            (MOUTH_SHEET, "Not given yet"),
+            (CLOSED_EYES, "Not given yet"),
+            (HEAD_GRAPH, "Not given: the head keeps its usual motion"),
+        ] {
+            let file = files.iter().find(|f| f.key == key);
+            let state = file.filter(|f| f.current.is_some()).map(|f| f.state);
+            inputs.push(RigInput {
+                label: words::file_title(key),
+                state: state
+                    .map_or(missing, |state| badge(state, false))
+                    .to_owned(),
+                given: state.is_some(),
+                picture: None,
+            });
+        }
+        inputs
+    }
+
+    fn rig_status(&self, wall: SystemTime) -> Option<String> {
+        if self.form.rigging {
+            return Some("Rigging…".to_owned());
+        }
+        let rigged = self.loaded_job()?.job.rigged()?;
+        Some(format!("Rigged {}", words::ago(rigged, wall)))
+    }
+
+    fn rig_view(&self, wall: SystemTime) -> RigTab {
         let reason = match self.loaded_job() {
             Some(loaded) => loaded.job.can_rig().err(),
             None => Some("Choose or start a character first.".to_owned()),
@@ -1350,6 +1512,8 @@ impl JobPanel {
         RigTab {
             enabled: reason.is_none(),
             reason,
+            inputs_title: "Made from",
+            inputs: self.rig_inputs(),
             name_label: "Name",
             name: self.form.name.clone(),
             steps_title: "Rig details",
@@ -1369,7 +1533,7 @@ impl JobPanel {
                 .collect(),
             tuning: self.tuning_view(),
             create: Button::new("Create character", self.rig_blocked()),
-            status: self.form.rigging.then_some("Rigging…"),
+            status: self.rig_status(wall),
             error: self.form.error.clone(),
         }
     }
@@ -1396,26 +1560,70 @@ impl JobPanel {
     #[must_use]
     pub fn view(&self, now: Instant, wall: SystemTime) -> JobPanelView {
         let no_store = self.store_missing().then_some(super::NO_STORE);
+        let preview = PreviewTab {
+            run: self.run_view(now),
+            body: if no_store.is_some() {
+                PreviewBody::Empty(super::NO_STORE)
+            } else {
+                self.body(wall)
+            },
+        };
+        let rig = self.rig_view(wall);
         JobPanelView {
             title: "Create a character",
             close: if self.run.is_some() { "Hide" } else { "Close" },
             error: self.error.clone(),
             no_store,
-            busy: self.busy().then_some("Reading…"),
-            jobs: self.jobs_view(),
+            busy: self.busy().then_some(READING),
+            jobs: self.jobs_view(wall),
+            files_title: "Files",
             files: self.files_view(),
             tabs: self.tabs_view(),
             tab: self.tab,
-            preview: PreviewTab {
-                run: self.run_view(now),
-                body: if no_store.is_some() {
-                    PreviewBody::Empty(super::NO_STORE)
-                } else {
-                    self.body(wall)
-                },
-            },
-            rig: self.rig_view(),
+            footer: self.footer(&preview, &rig),
+            preview,
+            rig,
             confirm: self.confirm_view(),
+        }
+    }
+
+    /// The pinned row's status and primary action for what shows.
+    fn footer(&self, preview: &PreviewTab, rig: &RigTab) -> Footer {
+        let close = if self.run.is_some() { "Hide" } else { "Close" };
+        let busy = || self.busy().then(|| READING.to_owned());
+        let (status, failed, primary) = match self.tab {
+            PanelTab::Rig => match &rig.error {
+                Some(error) => (Some(error.clone()), true, None),
+                None => (rig.status.clone().or_else(busy), false, None),
+            },
+            PanelTab::Preview => match (&preview.run, &preview.body) {
+                (Some(run), _) if run.dismiss.is_none() => {
+                    let stop = run.stop.clone().unwrap_or_else(|| {
+                        Button::new("Stop", Some("Stopping after this step…".to_owned()))
+                    });
+                    (
+                        Some(run.status.clone()),
+                        false,
+                        Some((FooterAction::Stop, stop)),
+                    )
+                }
+                (_, PreviewBody::Generate(generate)) => (
+                    Some(generate.total.clone()),
+                    false,
+                    Some((FooterAction::Generate, generate.generate.clone())),
+                ),
+                _ => (busy(), false, None),
+            },
+        };
+        let primary = primary.or_else(|| {
+            (self.tab == PanelTab::Rig && self.loaded_job().is_some())
+                .then(|| (FooterAction::Create, rig.create.clone()))
+        });
+        Footer {
+            status,
+            failed,
+            close,
+            primary,
         }
     }
 

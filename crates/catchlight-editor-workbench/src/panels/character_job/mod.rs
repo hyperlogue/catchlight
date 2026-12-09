@@ -53,6 +53,9 @@ const NO_STORE: &str = "This computer names no folder for your characters, so Ca
 const NOT_A_SOURCE: &str =
     "Choose a drawing (PNG, JPG or WebP), a See-through PSD or a folder of layers.";
 
+/// Why Generate waits while the job is read again or checked.
+const CHECKING: &str = "Checking what can be generated…";
+
 /// The name a job started from a file other than a drawing or layers takes.
 const NEW_NAME: &str = "New character";
 
@@ -114,10 +117,72 @@ impl RigStep {
     }
 }
 
-/// The previewed file's current version.
+/// The longest side a picture is decoded to for showing: a well on a
+/// large display, at twice its size in points.
+const SHOWN_SIDE: u32 = 1600;
+
+/// A picture decoded for showing, no larger than 1600 pixels across.
+#[derive(Clone)]
+pub struct Picture {
+    /// Which version of which file of which job: the same id is the same
+    /// picture, so a view decodes it for drawing once.
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+}
+
+impl Picture {
+    /// Decodes `bytes` and makes it small enough to show; `None` for bytes
+    /// that are no picture.
+    #[must_use]
+    pub fn decode(id: String, bytes: &[u8]) -> Option<Self> {
+        let mut decoded = image::load_from_memory(bytes).ok()?;
+        if decoded.width().max(decoded.height()) > SHOWN_SIDE {
+            decoded = decoded.resize(
+                SHOWN_SIDE,
+                SHOWN_SIDE,
+                image::imageops::FilterType::Triangle,
+            );
+        }
+        let rgba = decoded.into_rgba8();
+        Some(Self {
+            id,
+            width: rgba.width(),
+            height: rgba.height(),
+            rgba: rgba.into_raw().into(),
+        })
+    }
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.width == other.width && self.height == other.height
+    }
+}
+
+impl Eq for Picture {}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Picture")
+            .field("id", &self.id)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The previewed file's shown version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Content {
-    Image(Arc<[u8]>),
+    Image {
+        picture: Picture,
+        /// The extensions a saved copy takes, from what the bytes are.
+        save_as: &'static [&'static str],
+    },
+    /// A file that is no picture the editor reads.
+    Unreadable,
     /// `layers/info`.
     Text(String),
 }
@@ -154,19 +219,53 @@ enum Selected {
     Job(CharacterJobId),
 }
 
+type Availability = Vec<(Unit, Result<(), String>)>;
+
 /// The selected job as last read, and which units it can run.
 #[derive(Debug, Clone)]
 struct Loaded {
     job: CharacterJob,
-    units: Vec<(Unit, Result<(), String>)>,
+    /// What the job's files alone say, read with it.
+    recorded: Availability,
+    /// What the store says once it has looked at the layers a picture is
+    /// drawn from, which takes a while the first time; `None` until then.
+    checked: Option<Availability>,
 }
 
 impl Loaded {
     fn available(&self, unit: Unit) -> Result<(), String> {
-        self.units
+        self.checked
+            .as_ref()
+            .unwrap_or(&self.recorded)
             .iter()
             .find(|(u, _)| *u == unit)
             .map_or(Ok(()), |(_, available)| available.clone())
+    }
+
+    const fn checking(&self) -> bool {
+        self.checked.is_none()
+    }
+
+    /// No file `unit` makes is held yet.
+    fn missing(&self, unit: Unit) -> bool {
+        match unit.picture_key() {
+            Some(key) => self
+                .job
+                .file_of(key)
+                .is_none_or(|file| file.current.is_none()),
+            None => !self.job.layer_sets().iter().any(|set| set.current),
+        }
+    }
+
+    /// `target` holds a current version.
+    fn holds(&self, target: &Target) -> bool {
+        match target {
+            Target::Layers => !self.missing(Unit::Face),
+            Target::File(key) => self
+                .job
+                .file_of(key)
+                .is_some_and(|file| file.current.is_some()),
+        }
     }
 }
 
@@ -379,6 +478,11 @@ pub struct JobPanel {
     regenerate: bool,
     /// The units ticked by hand.
     chosen: BTreeSet<Unit>,
+    /// The person ticked or unticked something since the ticks were last
+    /// chosen for them.
+    ticks_touched: bool,
+    /// Files dropped before there was a file to give them to.
+    dropped: Option<Vec<PathBuf>>,
     /// The service the person chose for each picture, by [`Unit::ALL`]'s
     /// order; unchosen, [`JobPanel::default_service`].
     picture_services: [Option<ImageService>; 3],
@@ -419,6 +523,8 @@ impl Default for JobPanel {
             viewing_set: None,
             regenerate: false,
             chosen: BTreeSet::new(),
+            ticks_touched: false,
+            dropped: None,
             picture_services: [None; 3],
             run: None,
             ran: None,
@@ -444,19 +550,32 @@ const fn picture_slot(unit: Unit) -> Option<usize> {
     }
 }
 
-/// The units pre-ticked when `target` is selected: the one that makes it.
+/// The units pre-ticked when `target` is selected: for a held file, the
+/// one that makes it again; else every unit that can run and whose files
+/// are still missing, so the common path is one click.
 fn default_ticks(target: Option<&Target>, loaded: Option<&Loaded>) -> BTreeSet<Unit> {
     let (Some(target), Some(loaded)) = (target, loaded) else {
         return BTreeSet::new();
     };
-    let makers = match target {
-        Target::Layers => vec![Unit::Face],
-        Target::File(key) if key.starts_with(LAYERS) => vec![Unit::Face],
-        Target::File(key) => Unit::making(key),
+    let target = match target {
+        Target::File(key) if key.starts_with(LAYERS) => &Target::Layers,
+        target => target,
     };
-    makers
+    if loaded.holds(target) {
+        let makers = match target {
+            Target::Layers => vec![Unit::Face],
+            Target::File(key) => Unit::making(key),
+        };
+        return makers
+            .into_iter()
+            .filter(|unit| loaded.available(*unit).is_ok())
+            .collect();
+    }
+    let body_kept = loaded.job.has_usable_body();
+    Unit::ALL
         .into_iter()
-        .filter(|unit| loaded.available(*unit).is_ok())
+        .filter(|&unit| loaded.available(unit).is_ok() && loaded.missing(unit))
+        .filter(|&unit| unit != Unit::Body || !body_kept)
         .collect()
 }
 
@@ -503,7 +622,15 @@ fn content_of(
         Ok(bytes) if key == LAYER_INFO => {
             Some(Content::Text(String::from_utf8_lossy(&bytes).into_owned()))
         }
-        Ok(bytes) => Some(Content::Image(bytes.into())),
+        Ok(bytes) => Some(
+            Picture::decode(format!("{}/{key}/{version}", job.id()), &bytes).map_or(
+                Content::Unreadable,
+                |picture| Content::Image {
+                    picture,
+                    save_as: save_extensions(key, &bytes),
+                },
+            ),
+        ),
         Err(error) => {
             tracing::warn!(job = %job.id(), key, "cannot read a job's file: {error}");
             None
@@ -536,14 +663,18 @@ fn snapshot(
             return empty(list, None);
         }
     };
-    let units = store.units(&job);
+    let recorded = job.units();
     let target = target
         .filter(|target| has_target(&job, target))
         .unwrap_or_else(|| default_target(&job));
     let content = content_of(store, &job, &target, viewing);
     Snapshot {
         list,
-        job: Some(Loaded { job, units }),
+        job: Some(Loaded {
+            job,
+            recorded,
+            checked: None,
+        }),
         target: Some(target),
         content,
     }
@@ -712,6 +843,9 @@ impl JobPanel {
         let Some(loaded) = self.loaded_job() else {
             return Some("Choose a drawing first.".to_owned());
         };
+        if self.busy() || loaded.checking() {
+            return Some(CHECKING.to_owned());
+        }
         let closure = self.closure();
         if closure.is_empty() {
             return Some("Tick what to generate.".to_owned());
@@ -863,7 +997,7 @@ impl Workbench {
         let selected = panel.selected().cloned();
         let target = panel.target.clone();
         let viewing = panel.viewing;
-        self.spawn_job(
+        self.spawn_job_or(
             JobKind::CharacterJob,
             label,
             None,
@@ -881,6 +1015,7 @@ impl Workbench {
             move |workbench, (changed, snapshot)| {
                 workbench.jobs_changed(seq, mutates, changed, snapshot);
             },
+            move |workbench, failure| workbench.jobs_changed(seq, mutates, Err(failure), None),
         )
     }
 
@@ -938,18 +1073,110 @@ impl Workbench {
             panel.viewing_set = None;
             return;
         };
-        let moved = panel.target != snapshot.target
-            || panel.job.as_ref().is_none_or(|was| was.job.id() != &id);
+        let mut loaded = loaded;
+        let same = panel.job.as_ref().filter(|was| was.job.id() == &id);
+        // What was checked of the same job shows while it is checked again,
+        // rather than blanking; Generate waits for the new check.
+        loaded.checked = same.and_then(|was| was.checked.clone());
+        let other_job = same.is_none();
+        let moved = panel.target != snapshot.target || other_job;
         if panel.form.job.as_ref() != Some(&id) {
             panel.form.fill(&loaded.job);
         }
         panel.job = Some(loaded);
         panel.target = snapshot.target;
         panel.content = snapshot.content;
+        if other_job {
+            // A selection below a long layer list would show nothing that
+            // is selected.
+            panel.expanded = panel
+                .target
+                .as_ref()
+                .is_none_or(|target| target.key().starts_with(LAYERS));
+        }
         if moved {
             panel.chosen = default_ticks(panel.target.as_ref(), panel.job.as_ref());
+            panel.ticks_touched = false;
             panel.viewing = None;
             panel.viewing_set = None;
+        }
+        self.check_units();
+        self.give_dropped();
+    }
+
+    /// Asks the store which units the selected job can run, which looks at
+    /// the layers pictures are drawn from.
+    fn check_units(&mut self) {
+        let Some(store) = self.job_store() else {
+            return;
+        };
+        let panel = self.panel();
+        let Some(loaded) = panel.loaded_job() else {
+            return;
+        };
+        let job = loaded.job.clone();
+        let id = job.id().clone();
+        let seq = panel.loads;
+        panel.busy += 1;
+        let failed_id = id.clone();
+        self.spawn_job_or(
+            JobKind::CharacterJob,
+            "Checking what can be generated".to_owned(),
+            None,
+            move |_| store.units(&job),
+            move |workbench, units| workbench.units_checked(seq, &id, units),
+            move |workbench, failure| {
+                let units = Unit::ALL
+                    .into_iter()
+                    .map(|unit| (unit, Err(failure.clone())))
+                    .collect();
+                workbench.units_checked(seq, &failed_id, units);
+            },
+        );
+    }
+
+    fn units_checked(&mut self, seq: u64, id: &CharacterJobId, units: Availability) {
+        let panel = self.panel();
+        panel.busy -= 1;
+        if seq != panel.loads {
+            return;
+        }
+        let Some(loaded) = panel.job.as_mut().filter(|loaded| loaded.job.id() == id) else {
+            return;
+        };
+        loaded.checked = Some(units);
+        let loaded = panel.job.as_ref();
+        if panel.ticks_touched {
+            panel
+                .chosen
+                .retain(|&unit| loaded.is_some_and(|l| l.available(unit).is_ok()));
+        } else {
+            panel.chosen = default_ticks(panel.target.as_ref(), loaded);
+        }
+    }
+
+    /// Gives files dropped before there was a file to give them to.
+    fn give_dropped(&mut self) {
+        if self.character_jobs.target.is_none() {
+            return;
+        }
+        if let Some(paths) = self.panel().dropped.take() {
+            self.drop_on_job_panel(paths);
+        }
+    }
+
+    /// Takes files dropped anywhere on the open panel: they go to the
+    /// selected file, or wait until there is one.
+    pub fn drop_on_job_panel(&mut self, paths: Vec<PathBuf>) {
+        if self.character_jobs.selected.is_none() {
+            self.new_character_job();
+        }
+        match self.character_jobs.target.clone() {
+            Some(target) => {
+                // The refusal is shown in the panel.
+                let _ = self.give_job_files(target, paths);
+            }
+            None => self.panel().dropped = Some(paths),
         }
     }
 
@@ -1086,6 +1313,7 @@ impl Workbench {
             return;
         }
         panel.chosen = default_ticks(Some(&target), panel.loaded_job());
+        panel.ticks_touched = false;
         panel.target = Some(target);
         panel.content = None;
         panel.viewing = None;
@@ -1288,6 +1516,7 @@ impl Workbench {
         panel.regenerate = true;
         panel.tab = PanelTab::Preview;
         panel.chosen = default_ticks(panel.target.as_ref(), panel.loaded_job());
+        panel.ticks_touched = false;
     }
 
     /// Back from the generation list to the held file.
@@ -1298,6 +1527,7 @@ impl Workbench {
     /// Ticks a unit on or off. A unit another one brings stays ticked.
     pub fn tick_job_unit(&mut self, unit: Unit, on: bool) {
         let panel = self.panel();
+        panel.ticks_touched = true;
         if on {
             panel.chosen.insert(unit);
         } else {
@@ -1319,6 +1549,7 @@ impl Workbench {
             .filter(|&unit| unit != Unit::Body || !body_kept)
             .collect();
         panel.chosen = chosen;
+        panel.ticks_touched = true;
     }
 
     /// Chooses which service draws a picture; the split is always
@@ -1362,6 +1593,10 @@ impl Workbench {
             .iter()
             .map(|&unit| (unit, panel.service_of(unit)))
             .collect();
+        let plan = loaded
+            .job
+            .plan(&asked)
+            .map_err(|why| Refusal::new(ErrorCode::BadRequest, why))?;
         let records: Records = Arc::new(Mutex::new(
             panel
                 .closure()
@@ -1376,7 +1611,7 @@ impl Workbench {
         let clock = self.clock.clone();
         let (heard, stop, job) = (records.clone(), cancel.clone(), id.clone());
         let label = format!("Generating {name}");
-        let spawned = self.spawn_job(
+        let spawned = self.spawn_job_or(
             JobKind::CharacterJob,
             label,
             None,
@@ -1411,9 +1646,9 @@ impl Workbench {
                     inbox.push(Message::Progress);
                 };
                 let ran = match &services {
-                    Some(services) => store.run(&job, &asked, &**services, &events, &stop),
+                    Some(services) => store.run(&job, &plan, &**services, &events, &stop),
                     None => match host.image_model() {
-                        Some(model) => store.run(&job, &asked, model, &events, &stop),
+                        Some(model) => store.run(&job, &plan, model, &events, &stop),
                         None => Err(catchlight_editor_server::EditorError::BadRequest(
                             "this editor has nowhere to keep an image model".to_owned(),
                         )),
@@ -1422,6 +1657,7 @@ impl Workbench {
                 ran.map_err(|e| e.to_string())
             },
             Self::run_ended,
+            |workbench, failure| workbench.run_ended(Err(failure)),
         );
         let panel = self.panel();
         panel.error = None;
@@ -1552,7 +1788,7 @@ impl Workbench {
     /// is saved, on jobs.
     pub fn refresh_job_image_models(&mut self) {
         for service in SERVICES {
-            self.spawn_job(
+            self.spawn_job_or(
                 JobKind::CharacterJob,
                 "Reading the image model",
                 None,
@@ -1565,6 +1801,7 @@ impl Workbench {
                     })
                 },
                 move |workbench, reply| workbench.job_image_model_read(service, reply, ""),
+                |workbench, failure| workbench.panel().error = Some(failure),
             );
         }
     }
@@ -1614,7 +1851,7 @@ impl Workbench {
         let (service, change) = panel.keys.changes.remove(0);
         panel.keys.changing = true;
         panel.error = None;
-        self.spawn_job(
+        self.spawn_job_or(
             JobKind::CharacterJob,
             "Saving the image model",
             None,
@@ -1640,6 +1877,10 @@ impl Workbench {
             },
             move |workbench, (reply, secret)| {
                 workbench.job_image_model_read(service, reply, &secret);
+                workbench.next_job_model_change();
+            },
+            |workbench, failure| {
+                workbench.panel().error = Some(failure);
                 workbench.next_job_model_change();
             },
         );
@@ -1714,7 +1955,7 @@ impl Workbench {
             return;
         }
         form.saving = true;
-        self.spawn_job(
+        self.spawn_job_or(
             JobKind::CharacterJob,
             "Keeping the rig settings",
             None,
@@ -1723,17 +1964,20 @@ impl Workbench {
                     .set_rig_settings(&id, settings)
                     .map_err(|e| e.to_string())
             },
-            |workbench, saved| {
-                let form = &mut workbench.panel().form;
-                form.saving = false;
-                if let Err(error) = saved {
-                    form.error = Some(error);
-                }
-                if std::mem::take(&mut form.again) {
-                    workbench.save_rig_settings();
-                }
-            },
+            Self::rig_settings_kept,
+            |workbench, failure| workbench.rig_settings_kept(Err(failure)),
         );
+    }
+
+    fn rig_settings_kept(&mut self, saved: Result<(), String>) {
+        let form = &mut self.panel().form;
+        form.saving = false;
+        if let Err(error) = saved {
+            form.error = Some(error);
+        }
+        if std::mem::take(&mut form.again) {
+            self.save_rig_settings();
+        }
     }
 
     /// Rigs the selected job on a job with the Rig tab's settings and opens
@@ -1764,25 +2008,35 @@ impl Workbench {
         form.rigging = true;
         form.error = None;
         let label = format!("Rigging {}", loaded_name(&self.character_jobs));
-        Ok(self.spawn_job(
+        Ok(self.start_rig(label, move |host| {
+            let rigged = (|| {
+                if let Some(name) = &rename {
+                    store.rename(&id, name)?;
+                }
+                store.set_rig_settings(&id, settings)?;
+                let rigged = store.rig(&id)?;
+                let (session, mut warnings) = host.open_model(rigged.model, &rigged.name)?;
+                warnings.extend(rigged.warnings);
+                Ok::<_, catchlight_editor_server::EditorError>((session, rigged.name, warnings))
+            })();
+            rigged.map_err(|e| e.to_string())
+        }))
+    }
+
+    /// Rigs on a job; the Rig tab lets go of rigging however it ends.
+    fn start_rig(
+        &mut self,
+        label: String,
+        rig: impl FnOnce(&Editor) -> Result<(SessionId, String, Vec<String>), String> + Send + 'static,
+    ) -> JobId {
+        self.spawn_job_or(
             JobKind::CharacterJob,
             label,
             None,
-            move |host| {
-                let rigged = (|| {
-                    if let Some(name) = &rename {
-                        store.rename(&id, name)?;
-                    }
-                    store.set_rig_settings(&id, settings)?;
-                    let rigged = store.rig(&id)?;
-                    let (session, mut warnings) = host.open_model(rigged.model, &rigged.name)?;
-                    warnings.extend(rigged.warnings);
-                    Ok::<_, catchlight_editor_server::EditorError>((session, rigged.name, warnings))
-                })();
-                rigged.map_err(|e| e.to_string())
-            },
+            rig,
             Self::rigged,
-        ))
+            |workbench, failure| workbench.rigged(Err(failure)),
+        )
     }
 
     fn rigged(&mut self, rigged: Result<(SessionId, String, Vec<String>), String>) {
@@ -1854,5 +2108,48 @@ impl JobPanel {
             return Some(why);
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use catchlight_editor_server::{Editor, GrantedStorage};
+
+    use crate::{SystemClock, Workbench};
+
+    fn workbench(dir: &std::path::Path) -> Workbench {
+        let storage = Arc::new(GrantedStorage::new(dir).unwrap());
+        let host = Arc::new(Editor::with_storage(storage.clone()));
+        Workbench::new(host, storage, Arc::new(SystemClock), Arc::new(|| {}))
+    }
+
+    fn settle(workbench: &mut Workbench) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !workbench.jobs().is_empty() {
+            assert!(Instant::now() < deadline, "jobs hung");
+            workbench.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        workbench.pump();
+    }
+
+    #[test]
+    fn a_rig_that_panics_lets_go_of_rigging_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut workbench = workbench(dir.path());
+        workbench.set_character_jobs(None);
+        workbench.panel().form.rigging = true;
+        workbench.start_rig("Rigging Lan".to_owned(), |_| panic!("the rig broke"));
+        settle(&mut workbench);
+        let form = &workbench.job_panel().form;
+        assert!(!form.rigging, "Create character works again");
+        let error = form.error.as_deref().unwrap();
+        assert!(
+            error.contains("Rigging Lan stopped unexpectedly") && error.contains("the rig broke"),
+            "{error}"
+        );
     }
 }

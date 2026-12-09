@@ -68,15 +68,22 @@ pub enum Dropped {
     Drawing,
     /// Artwork for the active model, which the artwork import takes.
     Artwork(Vec<PathBuf>),
+    /// The open character jobs panel took them for its selected file.
+    Panel,
 }
 
 impl Workbench {
-    /// Routes files dropped on the window or named at launch: a model file
+    /// Routes files dropped on the window or named at launch: while the
+    /// character jobs panel is open, all of them go to it; else a model file
     /// opens, layers and, with no model open, one drawing open the
     /// character jobs panel on their job, and anything else is handed back
     /// as artwork for the active model. A mesh draft with unapplied changes
     /// asks before a model opens.
     pub fn drop_files(&mut self, paths: Vec<PathBuf>) -> Result<Dropped, Refusal> {
+        if self.job_panel().is_open() {
+            self.drop_on_job_panel(paths);
+            return Ok(Dropped::Panel);
+        }
         if let Some(model) = opens_model(&paths) {
             return self.open_file(model).map(Dropped::Model);
         }

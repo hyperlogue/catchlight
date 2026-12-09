@@ -18,11 +18,11 @@ mod common;
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
-use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter};
+use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter, Reply};
 use catchlight_auto_rig::split::LAYERS as SPLIT_LAYERS;
 use catchlight_auto_rig::{RigError, ServiceFailure};
 use catchlight_editor_protocol::{ErrorCode, ImageService};
@@ -151,7 +151,18 @@ impl Splitter {
 }
 
 impl LayerSplitter for Splitter {
-    fn layers(
+    fn ask_layers(
+        &self,
+        pictures: &[&Rgb8],
+        prompt: &str,
+        size: (usize, usize),
+    ) -> catchlight_auto_rig::Result<Reply> {
+        Reply::of_layers(&self.split(pictures, prompt, size)?)
+    }
+}
+
+impl Splitter {
+    fn split(
         &self,
         pictures: &[&Rgb8],
         _prompt: &str,
@@ -205,17 +216,23 @@ impl LayerSplitter for Splitter {
 #[derive(Debug, Default)]
 struct Drawer {
     calls: AtomicUsize,
+    /// Panics when asked, as a broken service might.
+    panics: AtomicBool,
 }
 
 impl ImageEditor for Drawer {
-    fn edit(
+    fn ask(
         &self,
         _reference: &Rgb8,
         _prompt: &str,
         (w, h): (usize, usize),
-    ) -> catchlight_auto_rig::Result<Rgb8> {
+    ) -> catchlight_auto_rig::Result<Reply> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(Rgb8::new(h.min(64), w.min(64), [200, 180, 170]))
+        assert!(
+            !self.panics.load(Ordering::SeqCst),
+            "the drawing service broke"
+        );
+        Reply::of_picture(&Rgb8::new(h.min(64), w.min(64), [200, 180, 170]))
     }
 }
 
@@ -231,24 +248,24 @@ struct Services {
 struct Shared<T>(Arc<T>);
 
 impl LayerSplitter for Shared<Splitter> {
-    fn layers(
+    fn ask_layers(
         &self,
         pictures: &[&Rgb8],
         prompt: &str,
         size: (usize, usize),
-    ) -> catchlight_auto_rig::Result<Vec<Rgba8>> {
-        self.0.layers(pictures, prompt, size)
+    ) -> catchlight_auto_rig::Result<Reply> {
+        self.0.ask_layers(pictures, prompt, size)
     }
 }
 
 impl ImageEditor for Shared<Drawer> {
-    fn edit(
+    fn ask(
         &self,
         reference: &Rgb8,
         prompt: &str,
         size: (usize, usize),
-    ) -> catchlight_auto_rig::Result<Rgb8> {
-        self.0.edit(reference, prompt, size)
+    ) -> catchlight_auto_rig::Result<Reply> {
+        self.0.ask(reference, prompt, size)
     }
 }
 
@@ -406,11 +423,18 @@ impl Panel {
         self.view().preview.run.unwrap()
     }
 
+    /// Ticks `units` and unticks every other.
+    fn only(&mut self, units: &[Unit]) {
+        for unit in Unit::ALL {
+            self.wb().tick_job_unit(unit, units.contains(&unit));
+        }
+    }
+
     fn row(&self, key: &str) -> FileRow {
         self.view()
             .files
             .into_iter()
-            .find(|row| row.key == key)
+            .find(|row| row.target.key() == key)
             .unwrap_or_else(|| panic!("no row {key}"))
     }
 
@@ -460,7 +484,9 @@ fn a_drawing_starts_a_job_and_the_same_drawing_opens_it_again() {
     assert_eq!(folder.folder, Some(true));
     assert_eq!(folder.state, FileState::ReadyToGenerate);
     assert!(folder.selected);
-    assert!(panel.row("head").marks.iter().any(|m| m.text == "optional"));
+    let head = panel.row("head");
+    assert_eq!(head.badge, "Optional", "an empty optional file says so");
+    assert!(head.marks.is_empty());
     let tabs = &view.tabs;
     assert!(!tabs[1].enabled);
     assert_eq!(
@@ -492,10 +518,15 @@ fn a_drawing_starts_a_job_and_the_same_drawing_opens_it_again() {
     let PreviewBody::File(file) = panel.view().preview.body else {
         panic!("not the drawing");
     };
-    let Some(Content::Image(bytes)) = file.content else {
-        panic!("no bytes");
+    let Some(Content::Image { picture, save_as }) = file.content else {
+        panic!("no picture");
     };
-    assert_eq!(&*bytes, drawing(240).as_slice());
+    let drawn = image::load_from_memory(&drawing(240)).unwrap().into_rgba8();
+    assert_eq!(
+        (picture.width, picture.height, &*picture.rgba),
+        (drawn.width(), drawn.height(), drawn.as_raw().as_slice())
+    );
+    assert_eq!(save_as, ["png"]);
     assert!(file.origin.starts_with("From girl.png"), "{}", file.origin);
     assert_eq!(file.history.len(), 1);
     assert!(file.generate_again.is_none(), "a drawing is only given");
@@ -507,7 +538,18 @@ fn the_generation_list_ticks_what_a_unit_needs_and_asks_for_keys() {
     let girl = panel.drawing_file("girl.png", 240);
     panel.open_with(vec![girl]);
 
-    // The layers folder pre-ticks the face, which brings the body.
+    // A new drawing pre-ticks everything it is missing: one click makes
+    // the whole character.
+    let view = panel.generate_view();
+    assert!(view.rows.iter().all(|row| row.ticked && row.enabled));
+    assert!(
+        view.total.starts_with("5 requests to Gemini"),
+        "{}",
+        view.total
+    );
+
+    // The face alone brings the body.
+    panel.only(&[Unit::Face]);
     let view = panel.generate_view();
     let body = unit_row(&view, Unit::Body);
     assert!(body.ticked && !body.enabled);
@@ -540,6 +582,8 @@ fn the_generation_list_ticks_what_a_unit_needs_and_asks_for_keys() {
         .wb()
         .select_job_file(Target::File(MOUTH_SHEET.to_owned()));
     panel.bench.settle();
+    assert!(panel.generate_view().rows.iter().all(|row| row.ticked));
+    panel.only(&[Unit::MouthSheet]);
     let view = panel.generate_view();
     assert!(unit_row(&view, Unit::MouthSheet).ticked);
     assert_eq!(
@@ -607,6 +651,7 @@ fn a_failed_face_keeps_the_paid_body_and_trying_again_pays_only_the_face() {
     *panel.services.splitter.refuse_face.lock().unwrap() = Some(ServiceFailure::Credit);
     let girl = panel.drawing_file("girl.png", 240);
     panel.open_with(vec![girl]);
+    panel.only(&[Unit::Face]);
     panel.wb().generate().unwrap();
     panel.bench.settle();
 
@@ -664,7 +709,18 @@ fn a_failed_face_keeps_the_paid_body_and_trying_again_pays_only_the_face() {
         .select_job_file(Target::File("closed_eyes".to_owned()));
     panel.bench.settle();
     let view = panel.generate_view();
-    assert_eq!(view.rows.iter().filter(|r| r.ticked).count(), 1);
+    let ticked: Vec<Unit> = view
+        .rows
+        .iter()
+        .filter(|r| r.ticked)
+        .map(|r| r.unit)
+        .collect();
+    assert_eq!(
+        ticked,
+        [Unit::MouthSheet, Unit::ClosedEyes, Unit::HeadGraph],
+        "every missing picture"
+    );
+    panel.only(&[Unit::ClosedEyes]);
     panel.wb().generate().unwrap();
     panel.bench.settle();
     assert_eq!((panel.services.splits(), panel.services.drawings()), (3, 1));
@@ -702,6 +758,7 @@ fn one_run_goes_at_a_time_and_a_stop_keeps_what_was_paid() {
     panel.wb().select_character_job(&first);
     panel.bench.settle();
     panel.services.hold();
+    panel.only(&[Unit::Face]);
     panel.wb().generate().unwrap();
     panel.services.asked_to_split(1);
     panel.settle_beside_run();
@@ -780,6 +837,9 @@ fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
         FileState::Given,
         "found beside"
     );
+    assert_eq!(panel.row("layers/").folder, Some(false), "a long list waits");
+    panel.wb().toggle_job_folder();
+    let view = panel.view();
     assert_eq!(panel.row("layers/info").depth, 1);
     let layers: Vec<String> = view
         .files
@@ -846,7 +906,7 @@ fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
     assert!(file.history[0].current && file.history[0].label.starts_with("From mouth.png"));
     assert_eq!(file.save.file_name, "mouth.png");
     let first = file.history[1].version;
-    let Some(Content::Image(newer)) = file.content.clone() else {
+    let Some(Content::Image { picture: newer, .. }) = file.content.clone() else {
         panic!("no bytes");
     };
     panel.wb().view_job_version(Some(first));
@@ -855,10 +915,10 @@ fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
         panic!("not the layer");
     };
     assert!(file.history[1].shown && !file.history[1].current);
-    let Some(Content::Image(older)) = file.content else {
+    let Some(Content::Image { picture: older, .. }) = file.content else {
         panic!("no bytes");
     };
-    assert_ne!(older, newer, "the older version shows");
+    assert_ne!(older.rgba, newer.rgba, "the older version shows");
     let shown = file.use_shown.unwrap();
     assert_eq!((shown.id, shown.label), (first, "Use this version"));
     panel.wb().use_job_version("layers/mouth", first).unwrap();
@@ -961,7 +1021,7 @@ fn rigging_needs_the_required_files_checks_tuning_and_opens_a_tab() {
 
     panel.wb().set_rig_name("Akari Two");
     panel.wb().create_character().unwrap();
-    assert_eq!(panel.view().rig.status, Some("Rigging…"));
+    assert_eq!(panel.view().rig.status.as_deref(), Some("Rigging…"));
     panel.bench.settle();
     let wb = &panel.bench.workbench;
     assert!(wb.job_panel_view().is_none(), "the panel closes");
@@ -1062,6 +1122,18 @@ fn drops_open_the_panel_on_their_job() {
     assert_eq!(dropped, Dropped::Drawing);
     panel.bench.settle();
     assert_eq!(panel.view().jobs.rows[0].name, "girl");
+
+    // While the panel shows, a drop goes to its selected file.
+    let mouth = panel.drawing_file("mouth.png", 64);
+    panel
+        .wb()
+        .select_job_file(Target::File(MOUTH_SHEET.to_owned()));
+    let dropped = panel.wb().drop_files(vec![mouth]).unwrap();
+    assert_eq!(dropped, Dropped::Panel);
+    panel.bench.settle();
+    assert_eq!(panel.row(MOUTH_SHEET).badge, "Your file");
+
+    panel.wb().close_character_jobs();
     let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
     let dropped = panel.wb().drop_files(vec![folder]).unwrap();
     assert_eq!(dropped, Dropped::Layers);
@@ -1070,6 +1142,7 @@ fn drops_open_the_panel_on_their_job() {
 
     // Two pictures with no model open are refused; a model opens, even
     // beside artwork, and artwork then goes back to the caller.
+    panel.wb().close_character_jobs();
     let arm = panel.drawing_file("arm.png", 9);
     let leg = panel.drawing_file("leg.png", 9);
     assert!(panel.wb().drop_files(vec![arm.clone(), leg]).is_err());
@@ -1143,4 +1216,48 @@ fn pictures_are_drawn_by_gemini_unless_only_openai_has_a_key() {
         ImageService::OpenAi,
         "the person's choice stays"
     );
+}
+
+#[test]
+fn a_service_that_panics_ends_the_run_with_the_failure_shown() {
+    let mut panel = Panel::keyed();
+    let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
+    panel.open_with(vec![folder]);
+    panel
+        .wb()
+        .select_job_file(Target::File("closed_eyes".to_owned()));
+    panel.bench.settle();
+    panel.only(&[Unit::ClosedEyes]);
+    panel.services.drawer.panics.store(true, Ordering::SeqCst);
+    panel.wb().generate().unwrap();
+    panel.bench.settle();
+
+    let view = panel.view();
+    let error = view.error.clone().unwrap_or_default();
+    assert!(error.contains("stopped unexpectedly"), "{error}");
+    assert!(!panel.bench.workbench.job_panel().is_running());
+    assert_eq!(view.footer.close, "Close");
+    panel.services.drawer.panics.store(false, Ordering::SeqCst);
+    assert!(
+        panel.generate_view().generate.enabled,
+        "Generate works again"
+    );
+}
+
+#[test]
+fn generate_waits_while_the_job_is_read_or_checked() {
+    let mut panel = Panel::keyed();
+    let girl = panel.drawing_file("girl.png", 240);
+    panel.open_with(vec![girl]);
+    assert!(panel.generate_view().generate.enabled);
+    panel.wb().reload_jobs();
+    let generate = panel.generate_view().generate;
+    assert!(!generate.enabled);
+    assert_eq!(
+        generate.reason.as_deref(),
+        Some("Checking what can be generated…")
+    );
+    assert!(panel.wb().generate().is_err(), "nothing unseen runs");
+    panel.bench.settle();
+    assert!(panel.generate_view().generate.enabled);
 }
