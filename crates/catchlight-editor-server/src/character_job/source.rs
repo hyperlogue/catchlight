@@ -4,12 +4,12 @@
 use std::collections::BTreeMap;
 
 use catchlight_auto_rig::expressions::{decode, small_enough};
-use catchlight_auto_rig::grid::{Grid, Rgba8};
+use catchlight_auto_rig::grid::{Grid, Rgba8, Window};
 use catchlight_auto_rig::ops::pil;
 use catchlight_auto_rig::{Export, SeeThrough, split};
 use serde::Deserialize;
 
-use super::record::Record;
+use super::record::{Record, Set};
 use super::{
     CLOSED_EYES, CharacterJobs, DRAWING, GivenLayers, HEAD, HEAD_GRAPH, JobId, MOUTH_SHEET, bad,
 };
@@ -26,7 +26,7 @@ struct Info {
 struct InfoPart {
     xyxy: [i64; 4],
     #[serde(rename = "depth_median")]
-    _depth: f64,
+    depth: f64,
 }
 
 fn read_info(bytes: &[u8]) -> Result<Info, EditorError> {
@@ -200,43 +200,121 @@ impl GivenSet {
     }
 }
 
+/// A set's layers as the rig reads them: each part's box and depth, back
+/// to front, and its picture.
+pub struct Effective {
+    pub frame: [usize; 2],
+    pub parts: Vec<(String, [i64; 4], f64, Vec<u8>)>,
+}
+
+impl Effective {
+    fn info(&self) -> Vec<u8> {
+        let parts: serde_json::Map<String, serde_json::Value> = self
+            .parts
+            .iter()
+            .map(|(name, xyxy, depth, _)| {
+                let part = serde_json::json!({ "xyxy": xyxy, "depth_median": depth });
+                (name.clone(), part)
+            })
+            .collect();
+        let [h, w] = self.frame;
+        serde_json::json!({ "frame_size": [h, w], "parts": parts })
+            .to_string()
+            .into_bytes()
+    }
+
+    /// The layers over each other on a transparent canvas.
+    pub fn composed(&self) -> Result<Rgba8, EditorError> {
+        let [h, w] = self.frame;
+        let mut canvas = Rgba8::new(h, w, [0; 4]);
+        for &(_, [left, top, _, _], _, ref png) in &self.parts {
+            let layer = pil::decode_rgba(png).map_err(|e| refused(&e))?;
+            let (x0, y0) = ((-left).max(0) as usize, (-top).max(0) as usize);
+            let (x1, y1) = (
+                (w as i64 - left).clamp(0, layer.w() as i64) as usize,
+                (h as i64 - top).clamp(0, layer.h() as i64) as usize,
+            );
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            let seen = layer.crop(Window { y0, y1, x0, x1 });
+            let at = ((top.max(0)) as usize, (left.max(0)) as usize);
+            pil::alpha_composite(&mut canvas, &seen, at);
+        }
+        Ok(canvas)
+    }
+}
+
+const fn size([x0, y0, x1, y1]: [i64; 4]) -> (i64, i64) {
+    (x1 - x0, y1 - y0)
+}
+
 impl CharacterJobs {
-    /// The current layer set as the export the rig reads: its current info,
-    /// each layer's current version in its own box where it has one, the
-    /// set's drawing and the job's head.
-    pub(super) fn source(&self, id: &JobId, record: &Record) -> Result<SeeThrough, EditorError> {
-        let set = record
-            .current_set()
-            .ok_or_else(|| bad("there are no layers yet"))?;
+    /// `set`'s current info and layers as the rig reads them: each layer in
+    /// its own box where it has one, else the info's, at the info's depth
+    /// or the split's. Refused, naming the part, unless every layer with a
+    /// file has a box its picture fills exactly and every part of the info
+    /// has a file, but for a known-empty optional one.
+    pub(super) fn effective(&self, id: &JobId, set: &Set) -> Result<Effective, EditorError> {
         let info = set
             .info
             .current()
             .ok_or_else(|| bad("the layers have no info"))?;
-        let mut info: serde_json::Value = serde_json::from_slice(&self.content(id, &info.content)?)
-            .map_err(|e| bad(format!("the layers' info: {e}")))?;
-        let parts = info
-            .get_mut("parts")
-            .and_then(serde_json::Value::as_object_mut)
-            .ok_or_else(|| bad("the layers' info lists no parts"))?;
+        let info = read_info(&self.content(id, &info.content)?)?;
+        if info.frame_size != set.frame {
+            return Err(bad("the info's canvas is not the layers' canvas"));
+        }
         let depths: BTreeMap<String, f64> = split::parts().into_iter().collect();
-        let mut images = BTreeMap::new();
+        if let Some(stray) = info.parts.keys().find(|name| set.layer(name).is_none()) {
+            return Err(bad(format!("the info's part {stray:?} has no layer")));
+        }
+        let mut parts = Vec::new();
         for layer in &set.layers {
+            let listed = info.parts.get(&layer.tag);
             let Some(version) = layer.track.current() else {
+                if listed.is_some() && !layer.optional {
+                    return Err(bad(format!("the layer {:?} has no picture", layer.tag)));
+                }
                 continue;
             };
-            if let Some(xyxy) = version.xyxy {
-                let depth = depths.get(&layer.tag).copied().unwrap_or(0.5);
-                let part = parts
-                    .entry(layer.tag.clone())
-                    .or_insert_with(|| serde_json::json!({ "depth_median": depth }));
-                part["xyxy"] = serde_json::json!(xyxy);
+            let xyxy = version.xyxy.or_else(|| listed.map(|part| part.xyxy));
+            let xyxy = xyxy
+                .ok_or_else(|| bad(format!("the layer {:?} has no part in the info", layer.tag)))?;
+            let png = self.content(id, &version.content)?;
+            let (h, w) = pil::shape(&png).map_err(|e| refused(&e))?;
+            let (box_w, box_h) = size(xyxy);
+            if (box_w, box_h) != (w as i64, h as i64) {
+                return Err(bad(format!(
+                    "the part {:?} is {box_w}×{box_h} in the info, but its picture is {w}×{h}",
+                    layer.tag
+                )));
             }
-            images.insert(layer.tag.clone(), self.content(id, &version.content)?);
+            let depth = listed.map_or_else(
+                || depths.get(&layer.tag).copied().unwrap_or(0.5),
+                |part| part.depth,
+            );
+            parts.push((layer.tag.clone(), xyxy, depth, png));
         }
-        if let Some(missing) = parts.keys().find(|name| !images.contains_key(*name)) {
-            return Err(bad(format!("the layer {missing:?} has no file")));
-        }
-        let info = serde_json::to_vec(&info).map_err(|e| bad(e.to_string()))?;
+        parts.sort_by(|a, b| b.2.total_cmp(&a.2));
+        Ok(Effective {
+            frame: set.frame,
+            parts,
+        })
+    }
+
+    /// The current layer set as the export the rig reads, with the set's
+    /// drawing and the job's head.
+    pub(super) fn source(&self, id: &JobId, record: &Record) -> Result<SeeThrough, EditorError> {
+        let set = record
+            .current_set()
+            .ok_or_else(|| bad("there are no layers yet"))?;
+        let effective = self.effective(id, set)?;
+        let info = effective.info();
+        let images = effective
+            .parts
+            .into_iter()
+            .map(|(name, _, _, png)| (name, png))
+            .collect();
         let read =
             |content: Option<&String>| content.map(|content| self.content(id, content)).transpose();
         Ok(SeeThrough {

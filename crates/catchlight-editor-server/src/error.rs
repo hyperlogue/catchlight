@@ -96,6 +96,9 @@ pub enum EditorError {
     Expressions(catchlight_extension_expressions::authoring::AuthoringError),
     #[error("extension {key:?} cannot be read by this editor: {why}")]
     ExtensionUnread { key: &'static str, why: String },
+    /// A character job's run was asked for a plan its job no longer gives.
+    #[error("the character job changed since its run was shown: {0}")]
+    JobChanged(String),
     /// `said` is the image service's own reason.
     #[error("{said}")]
     ImageService {
@@ -136,7 +139,7 @@ impl EditorError {
         match self {
             Self::Operation { source, .. } => source.code(),
             Self::Limit { .. } => ErrorCode::LimitExceeded,
-            Self::RevisionConflict => ErrorCode::RevisionConflict,
+            Self::RevisionConflict | Self::JobChanged(_) => ErrorCode::RevisionConflict,
             Self::NoSession(_) => ErrorCode::NoSession,
             Self::SessionPoisoned(_) => ErrorCode::SessionPoisoned,
             Self::NoNode(_) => ErrorCode::NoNode,

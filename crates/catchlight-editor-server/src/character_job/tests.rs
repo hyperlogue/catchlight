@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
 use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter, Reply};
+use catchlight_auto_rig::ops::pil;
 use catchlight_auto_rig::split::LAYERS as SPLIT_LAYERS;
 use catchlight_auto_rig::{RigError, ServiceFailure};
 use catchlight_editor_protocol::{ErrorCode, ImageService};
@@ -108,6 +109,30 @@ struct Splitter {
     calls: AtomicUsize,
     face_refused: Option<ServiceFailure>,
     face_panics: bool,
+    body_broken: Option<Broken>,
+    face_broken: Option<Broken>,
+    /// Draws the face's layers without the skin, which assembles no face.
+    faceless: bool,
+}
+
+/// What is wrong with a reply that came back paid for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Broken {
+    NineImages,
+    MixedSizes,
+    Undecodable,
+}
+
+fn broken(mut reply: Reply, broken: Option<Broken>) -> Reply {
+    match broken {
+        Some(Broken::NineImages) => reply.images.truncate(9),
+        Some(Broken::MixedSizes) => {
+            reply.images[3] = pil::encode_png(&Rgba8::new(5, 7, [0; 4])).unwrap();
+        }
+        Some(Broken::Undecodable) => reply.images[2] = b"not an image".to_vec(),
+        None => {}
+    }
+    reply
 }
 
 impl LayerSplitter for Splitter {
@@ -117,7 +142,13 @@ impl LayerSplitter for Splitter {
         prompt: &str,
         size: (usize, usize),
     ) -> catchlight_auto_rig::Result<Reply> {
-        Reply::of_layers(&self.drawn(pictures, prompt, size)?)
+        let reply = Reply::of_layers(&self.drawn(pictures, prompt, size)?)?;
+        let fault = if pictures.len() == 1 {
+            self.body_broken
+        } else {
+            self.face_broken
+        };
+        Ok(broken(reply, fault))
     }
 }
 
@@ -158,6 +189,7 @@ impl Splitter {
         Ok((0..SPLIT_LAYERS)
             .map(|layer| {
                 let name = match layer {
+                    1 if self.faceless => "",
                     1 => "face",
                     3 => "eyewhite",
                     4 => "irides",
@@ -178,6 +210,7 @@ impl Splitter {
 struct Editor {
     calls: AtomicUsize,
     refused: Option<ServiceFailure>,
+    broken: Option<Broken>,
 }
 
 impl ImageEditor for Editor {
@@ -187,7 +220,16 @@ impl ImageEditor for Editor {
         prompt: &str,
         size: (usize, usize),
     ) -> catchlight_auto_rig::Result<Reply> {
-        Reply::of_picture(&self.drawn(reference, prompt, size)?)
+        let mut reply = Reply::of_picture(&self.drawn(reference, prompt, size)?)?;
+        match self.broken {
+            Some(Broken::Undecodable) => reply.images[0] = b"not an image".to_vec(),
+            Some(_) => {
+                let extra = pil::encode_png(&Rgba8::new(5, 7, [0; 4])).unwrap();
+                reply.images.extend(vec![extra; 8]);
+            }
+            None => {}
+        }
+        Ok(reply)
     }
 }
 
@@ -285,17 +327,21 @@ fn run(
     services: &Services,
 ) -> (RunOutcome, Vec<UnitEvent>) {
     let heard = Mutex::new(Vec::new());
-    let asked: Vec<_> = units.iter().map(|&u| (u, ImageService::OpenAi)).collect();
     let outcome = jobs
         .run(
             id,
-            &asked,
+            &plan(jobs, id, units),
             services,
             &|event| heard.lock().unwrap().push(event),
             &AtomicBool::new(false),
         )
         .unwrap();
     (outcome, heard.into_inner().unwrap())
+}
+
+fn plan(jobs: &CharacterJobs, id: &JobId, units: &[Unit]) -> RunPlan {
+    let asked: Vec<_> = units.iter().map(|&u| (u, ImageService::OpenAi)).collect();
+    jobs.open(id).unwrap().plan(&asked).unwrap()
 }
 
 fn state(job: &CharacterJob, key: &str) -> FileState {
@@ -443,11 +489,10 @@ fn a_cancelled_run_stops_before_its_next_request() {
     let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
     let services = Services::default();
     let cancel = AtomicBool::new(false);
-    let asked = [(Unit::MouthSheet, ImageService::OpenAi)];
     let outcome = jobs
         .run(
             &id,
-            &asked,
+            &plan(&jobs, &id, &[Unit::MouthSheet]),
             &services,
             &|event| {
                 if event == UnitEvent::Finished(Unit::Body) {
@@ -481,15 +526,8 @@ fn units_say_why_they_cannot_run_and_bring_what_they_need() {
     assert_eq!(state(&job, LAYER_INFO), FileState::AwaitingFile);
     assert_eq!(state(&job, DRAWING), FileState::AwaitingFile);
     let services = Services::default();
-    let refused = jobs.run(
-        &id,
-        &[(Unit::MouthSheet, ImageService::OpenAi)],
-        &services,
-        &|_| {},
-        &AtomicBool::new(false),
-    );
-    assert!(refused.unwrap_err().to_string().contains("no drawing"));
-    assert_eq!(services.splits() + services.drawings(), 0);
+    let refused = job.plan(&[(Unit::MouthSheet, ImageService::OpenAi)]);
+    assert!(refused.unwrap_err().contains("no drawing"));
 
     jobs.give(&id, DRAWING, &drawing(240), "girl.png").unwrap();
     let job = jobs.open(&id).unwrap();
@@ -711,7 +749,7 @@ fn a_job_whose_record_cannot_be_read_is_left_out_of_the_list() {
     let newer = jobs.create("newer").unwrap();
     let path = jobs.dir(&newer).join(RECORD);
     let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replace("\"format\": 1", "\"format\": 99")).unwrap();
+    std::fs::write(&path, text.replace("\"format\": 2", "\"format\": 99")).unwrap();
     std::fs::create_dir_all(jobs.root().join("not-a-job!")).unwrap();
     let listed: Vec<JobId> = jobs.list().into_iter().map(|job| job.id).collect();
     assert_eq!(listed, [kept]);
@@ -841,4 +879,406 @@ fn a_kept_face_response_is_assembled_without_asking_again() {
     assert_eq!(outcome.units, [(Unit::Face, UnitEnd::Done)]);
     assert_eq!(again.splits(), 1, "asking for the face again pays for it");
     assert_eq!(jobs.open(&id).unwrap().layer_sets().len(), 2);
+}
+
+fn failure(outcome: &RunOutcome, unit: Unit) -> UnitFailure {
+    match outcome.end(unit) {
+        Some(UnitEnd::Failed(failure)) => failure.clone(),
+        end => panic!("{unit:?} ended {end:?}"),
+    }
+}
+
+/// The kept reply `failure` names: on disk as it came, and marked.
+fn kept_unusable(jobs: &CharacterJobs, id: &JobId, failure: &UnitFailure, images: usize) {
+    assert!(
+        failure.message.contains("The reply is kept"),
+        "{}",
+        failure.message
+    );
+    let kept = failure.kept.unwrap();
+    let job = jobs.open(id).unwrap();
+    let response = job.responses().into_iter().find(|r| r.id == kept).unwrap();
+    assert!(response.unusable.is_some());
+    assert_eq!(response.images, images);
+    let reply = jobs.reply(id, kept).unwrap();
+    assert_eq!(reply.images.len(), images);
+}
+
+#[test]
+fn a_body_reply_that_cannot_be_read_is_kept_and_not_asked_for_again_unbidden() {
+    for (fault, images) in [
+        (Broken::NineImages, 9),
+        (Broken::MixedSizes, 10),
+        (Broken::Undecodable, 10),
+    ] {
+        let (_dir, jobs) = store();
+        let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+        let services = Services {
+            splitter: Arc::new(Splitter {
+                body_broken: Some(fault),
+                ..Splitter::default()
+            }),
+            ..Services::default()
+        };
+        let (outcome, _) = run(&jobs, &id, &[Unit::Face], &services);
+        kept_unusable(&jobs, &id, &failure(&outcome, Unit::Body), images);
+        assert_eq!(outcome.end(Unit::Face), Some(&UnitEnd::Skipped));
+        assert_eq!(services.splits(), 1, "{fault:?}");
+        let job = jobs.open(&id).unwrap();
+        assert!(!job.has_usable_body() && job.layer_sets().is_empty());
+        let again = job.plan(&[(Unit::Face, ImageService::Gemini)]).unwrap();
+        assert_eq!(again.paid(), 2, "a new body is asked for only when asked");
+    }
+}
+
+#[test]
+fn a_face_reply_that_cannot_be_read_is_kept_and_not_asked_for_again_unbidden() {
+    for (fault, images) in [
+        (Broken::NineImages, 9),
+        (Broken::MixedSizes, 10),
+        (Broken::Undecodable, 10),
+    ] {
+        let (_dir, jobs) = store();
+        let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+        let services = Services {
+            splitter: Arc::new(Splitter {
+                face_broken: Some(fault),
+                ..Splitter::default()
+            }),
+            ..Services::default()
+        };
+        let (outcome, _) = run(&jobs, &id, &[Unit::Face], &services);
+        assert_eq!(outcome.end(Unit::Body), Some(&UnitEnd::Done));
+        kept_unusable(&jobs, &id, &failure(&outcome, Unit::Face), images);
+        assert_eq!(services.splits(), 2);
+        let job = jobs.open(&id).unwrap();
+        assert!(job.has_usable_body() && !job.face_awaits_assembling());
+        assert!(job.layer_sets().is_empty());
+        let again = job.plan(&[(Unit::Face, ImageService::Gemini)]).unwrap();
+        let paid = PlannedUnit {
+            unit: Unit::Face,
+            cost: Cost::Paid,
+            service: ImageService::Gemini,
+        };
+        assert_eq!(again.units, [paid]);
+    }
+}
+
+#[test]
+fn a_picture_reply_that_cannot_be_read_is_kept_and_nothing_else_changes() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    let services = Services {
+        editor: Arc::new(Editor {
+            broken: Some(Broken::Undecodable),
+            ..Editor::default()
+        }),
+        ..Services::default()
+    };
+    let before = jobs.open(&id).unwrap().files();
+    let (outcome, _) = run(&jobs, &id, &[Unit::MouthSheet], &services);
+    kept_unusable(&jobs, &id, &failure(&outcome, Unit::MouthSheet), 1);
+    let job = jobs.open(&id).unwrap();
+    assert_eq!(job.files(), before);
+    assert_eq!(
+        job.plan(&[(Unit::MouthSheet, ImageService::OpenAi)])
+            .unwrap()
+            .paid(),
+        1
+    );
+
+    // A reply with more images than asked for is kept whole; its first is
+    // the picture.
+    let extra = Services {
+        editor: Arc::new(Editor {
+            broken: Some(Broken::NineImages),
+            ..Editor::default()
+        }),
+        ..Services::default()
+    };
+    let (outcome, _) = run(&jobs, &id, &[Unit::MouthSheet], &extra);
+    assert_eq!(outcome.end(Unit::MouthSheet), Some(&UnitEnd::Done));
+    let responses = jobs.open(&id).unwrap().responses();
+    assert_eq!(responses.last().unwrap().images, 9);
+}
+
+#[test]
+fn a_kept_face_that_will_not_assemble_is_marked_and_nothing_is_paid() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+    let faceless = Services {
+        splitter: Arc::new(Splitter {
+            faceless: true,
+            ..Splitter::default()
+        }),
+        ..Services::default()
+    };
+    let (outcome, _) = run(&jobs, &id, &[Unit::Face], &faceless);
+    let failed = failure(&outcome, Unit::Face);
+    assert!(failed.message.contains("no face"), "{}", failed.message);
+    // As if that reply had been kept before the editor stopped.
+    let face = failed.kept.unwrap();
+    jobs.update(&id, |record| {
+        record.response_mut(face).unwrap().unusable = None;
+        Ok(())
+    })
+    .unwrap();
+    let job = jobs.open(&id).unwrap();
+    assert!(job.face_awaits_assembling());
+    let plan = job.plan(&[(Unit::Face, ImageService::Gemini)]).unwrap();
+    assert_eq!((plan.units[0].cost, plan.paid()), (Cost::Free, 0));
+
+    let services = Services::default();
+    let (outcome, _) = run(&jobs, &id, &[Unit::Face], &services);
+    assert_eq!(failure(&outcome, Unit::Face).kept, Some(face));
+    assert_eq!(services.splits(), 0, "assembling a kept face never pays");
+    let job = jobs.open(&id).unwrap();
+    assert!(!job.face_awaits_assembling());
+    assert_eq!(
+        job.plan(&[(Unit::Face, ImageService::Gemini)])
+            .unwrap()
+            .paid(),
+        1
+    );
+}
+
+#[test]
+fn a_run_refuses_a_plan_its_job_no_longer_gives() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+    let services = Services::default();
+    run(&jobs, &id, &[Unit::Body], &services);
+    let shown = plan(&jobs, &id, &[Unit::Face]);
+    assert_eq!(shown.paid(), 1);
+
+    // Another change that leaves the plan as it was does not refuse it.
+    jobs.rename(&id, "Mira").unwrap();
+    assert!(jobs.open(&id).unwrap().revision() > shown.revision);
+    let (outcome, _) = run(&jobs, &id, &[Unit::Face], &Services::default());
+    assert_eq!(outcome.end(Unit::Face), Some(&UnitEnd::Done));
+
+    let shown = plan(&jobs, &id, &[Unit::Face]);
+    jobs.give(&id, DRAWING, &drawing(200), "again.png").unwrap();
+    let services = Services::default();
+    let refused = jobs.run(&id, &shown, &services, &|_| {}, &AtomicBool::new(false));
+    assert!(
+        matches!(refused, Err(EditorError::JobChanged(_))),
+        "{refused:?}"
+    );
+    assert_eq!(services.splits(), 0);
+}
+
+#[test]
+fn layers_info_must_agree_with_its_layers() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    let info = |parts: &[(&str, [i64; 4])]| {
+        let parts: Vec<String> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, (name, xyxy))| {
+                format!(
+                    r#""{name}": {{"xyxy": {xyxy:?}, "depth_median": {}}}"#,
+                    1.0 - i as f64 / 10.0
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"frame_size": [260, 300], "parts": {{{}}}}}"#,
+            parts.join(", ")
+        )
+        .into_bytes()
+    };
+    let whole = [0, 0, 300, 260];
+    let all = |mouth: [i64; 4]| {
+        info(&[
+            ("face", whole),
+            ("eyewhite", whole),
+            ("irides", whole),
+            ("eyelash", whole),
+            ("mouth", mouth),
+        ])
+    };
+    let refused = |bytes: Vec<u8>| {
+        jobs.give(&id, LAYER_INFO, &bytes, "info.json")
+            .unwrap_err()
+            .to_string()
+    };
+
+    let error = refused(all([0, 0, 200, 100]));
+    assert!(
+        error.contains("\"mouth\" is 200×100") && error.contains("300×260"),
+        "{error}"
+    );
+    let error = refused(info(&[
+        ("face", whole),
+        ("eyewhite", whole),
+        ("irides", whole),
+        ("eyelash", whole),
+    ]));
+    assert!(error.contains("\"mouth\" has no part"), "{error}");
+    let mut extra = String::from_utf8(all(whole)).unwrap();
+    extra = extra.replace(
+        r#""parts": {"#,
+        r#""parts": {"nose": {"xyxy": [0, 0, 1, 1], "depth_median": 0.1}, "#,
+    );
+    let error = refused(extra.into_bytes());
+    assert!(error.contains("\"nose\" has no layer"), "{error}");
+    let first_info = jobs
+        .open(&id)
+        .unwrap()
+        .file_of(LAYER_INFO)
+        .unwrap()
+        .current
+        .unwrap();
+    jobs.give(&id, LAYER_INFO, &all(whole), "same.json")
+        .unwrap();
+
+    // A mouth in a box of its own, then an info that moves the mouth: the
+    // older mouth would no longer fill its box.
+    let first_mouth = jobs
+        .open(&id)
+        .unwrap()
+        .file_of("layers/mouth")
+        .unwrap()
+        .current
+        .unwrap();
+    let canvas = png(&image::RgbaImage::from_fn(300, 260, |x, y| {
+        let alpha = if (140..160).contains(&x) && (170..180).contains(&y) {
+            255
+        } else {
+            0
+        };
+        image::Rgba([90, 20, 20, alpha])
+    }));
+    jobs.give(&id, "layers/mouth", &canvas, "mouth.png")
+        .unwrap();
+    jobs.give(&id, LAYER_INFO, &all([140, 170, 160, 180]), "moved.json")
+        .unwrap();
+    let error = jobs
+        .make_current(&id, "layers/mouth", first_mouth)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("\"mouth\" is 20×10") && error.contains("300×260"),
+        "{error}"
+    );
+    jobs.make_current(&id, LAYER_INFO, first_info).unwrap();
+    jobs.make_current(&id, "layers/mouth", first_mouth).unwrap();
+}
+
+#[test]
+fn two_stores_on_one_directory_lose_no_change() {
+    let (dir, jobs) = store();
+    let id = jobs.create("shared").unwrap();
+    let other = CharacterJobs::new(dir.path().join("jobs"));
+    let each = 12;
+    std::thread::scope(|scope| {
+        for (store, shade) in [(&jobs, 0u8), (&other, 100u8)] {
+            let id = &id;
+            scope.spawn(move || {
+                for i in 0..each {
+                    let head = png(&image::RgbaImage::from_pixel(
+                        4,
+                        4,
+                        image::Rgba([shade + i, 0, 0, 255]),
+                    ));
+                    store.give(id, HEAD, &head, "head.png").unwrap();
+                }
+            });
+        }
+    });
+    let job = jobs.open(&id).unwrap();
+    let head = job.file_of(HEAD).unwrap();
+    let mut ids: Vec<u32> = head.versions.iter().map(|v| v.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 2 * usize::from(each));
+    assert_eq!(job.revision(), 2 * u64::from(each));
+}
+
+#[test]
+fn a_deleted_job_takes_no_late_writes() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_drawing(&drawing(240), "a.png").unwrap();
+    jobs.delete(&id).unwrap();
+    let head = png(&image::RgbaImage::from_pixel(
+        4,
+        4,
+        image::Rgba([1, 0, 0, 255]),
+    ));
+    assert!(jobs.give(&id, HEAD, &head, "head.png").is_err());
+    assert!(jobs.thumbnail(&id, DRAWING, None, 8).is_err());
+    assert!(!jobs.dir(&id).exists());
+    jobs.delete(&id).unwrap();
+
+    assert!(jobs.create_from_drawing(b"not a picture", "b.png").is_err());
+    let broken = GivenLayers {
+        title: "broken".to_owned(),
+        file_name: "broken".to_owned(),
+        files: vec![("info".to_owned(), b"{}".to_vec())],
+    };
+    assert!(jobs.create_from_layers(&broken).is_err());
+    assert!(std::fs::read_dir(jobs.root()).unwrap().next().is_none());
+}
+
+#[test]
+fn pictures_for_the_panel_are_small_and_kept() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    let job = jobs.open(&id).unwrap();
+    assert!(
+        job.file_of(DRAWING).unwrap().optional,
+        "given layers need no drawing"
+    );
+    let set = job.layer_sets()[0].id;
+    let composed = jobs.layer_set_picture(&id, set, 64).unwrap();
+    let image = pil::decode_rgba(&composed).unwrap();
+    assert_eq!(image.shape(), (55, 64));
+    assert_eq!(image[(27, 32)][3], 255, "the face covers the middle");
+    assert_eq!(jobs.layer_set_picture(&id, set, 64).unwrap(), composed);
+
+    jobs.give(&id, DRAWING, &drawing(240), "girl.png").unwrap();
+    let thumbnail = jobs.thumbnail(&id, DRAWING, None, 30).unwrap();
+    assert_eq!(pil::decode_rgba(&thumbnail).unwrap().shape(), (30, 20));
+    let derived = jobs.dir(&id).join(DERIVED);
+    assert_eq!(std::fs::read_dir(&derived).unwrap().count(), 1);
+    std::fs::remove_dir_all(&derived).unwrap();
+    assert_eq!(jobs.thumbnail(&id, DRAWING, None, 30).unwrap(), thumbnail);
+    let summary = &jobs.list()[0];
+    assert!(!summary.paid);
+    assert_eq!(
+        summary.drawing_version,
+        jobs.open(&id).unwrap().file_of(DRAWING).unwrap().current
+    );
+
+    let split = jobs.create_from_drawing(&drawing(240), "b.png").unwrap();
+    assert!(
+        !jobs
+            .open(&split)
+            .unwrap()
+            .file_of(DRAWING)
+            .unwrap()
+            .optional
+    );
+}
+
+#[test]
+fn a_record_of_the_first_format_is_still_read() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+    run(&jobs, &id, &[Unit::Body], &Services::default());
+    let path = jobs.dir(&id).join(RECORD);
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["format"] = 1.into();
+    record.as_object_mut().unwrap().remove("revision");
+    for response in record["responses"].as_array_mut().unwrap() {
+        response.as_object_mut().unwrap().remove("reading");
+    }
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let job = jobs.open(&id).unwrap();
+    assert!(job.has_usable_body());
+    let (outcome, _) = run(&jobs, &id, &[Unit::Face], &Services::default());
+    assert_eq!(outcome.end(Unit::Face), Some(&UnitEnd::Done));
 }

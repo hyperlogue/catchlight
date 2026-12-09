@@ -1,18 +1,18 @@
 //! Running a job's units: the split's two paid requests, assembling the
-//! layer set, then the pictures in parallel. Each response is kept on disk
-//! before anything else is done with it.
+//! layer set, then the pictures in parallel. Each reply is kept on disk as
+//! the service sent it before anything is done with it; a reply that then
+//! cannot be used stays kept, marked with why.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
+use catchlight_auto_rig::expressions::{decode, on_white, read_drawn, small_enough};
 use catchlight_auto_rig::grid::{Rgb8, Rgba8};
-use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter};
-use catchlight_auto_rig::ops::{par, pil};
+use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter, Reply};
 use catchlight_auto_rig::{Export, split};
 use catchlight_editor_protocol::{ErrorCode, ImageService};
 
 use super::record::{Fingerprint, Layer, MadeFrom, Origin, Record, Response, Set, Track, Version};
-use super::{CharacterJobs, JobId, Unit, bad, now};
+use super::{CharacterJob, CharacterJobs, JobId, Unit, bad, now};
 use crate::see_through::refused;
 use crate::{EditorError, ImageModel};
 
@@ -56,12 +56,81 @@ impl ImageServices for ImageModel {
     }
 }
 
+/// What a planned unit costs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cost {
+    /// One paid request.
+    Paid,
+    /// Assembling a face reply already paid for.
+    Free,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlannedUnit {
+    pub unit: Unit,
+    pub cost: Cost,
+    /// The service asked; the split always asks Gemini.
+    pub service: ImageService,
+}
+
+/// Exactly what a run does, in run order, as a job at one revision plans
+/// it. A run refuses a plan its job no longer gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunPlan {
+    /// The job's revision the plan was made at.
+    pub revision: u64,
+    pub units: Vec<PlannedUnit>,
+}
+
+impl RunPlan {
+    /// The paid requests the run makes.
+    #[must_use]
+    pub fn paid(&self) -> usize {
+        self.units.iter().filter(|u| u.cost == Cost::Paid).count()
+    }
+}
+
+impl CharacterJob {
+    /// The run of `asked` and the units it brings, each picture with the
+    /// service it is asked with; why not when a unit cannot run.
+    pub fn plan(&self, asked: &[(Unit, ImageService)]) -> Result<RunPlan, String> {
+        let record = &self.record;
+        let wanted: Vec<Unit> = asked.iter().map(|(unit, _)| *unit).collect();
+        let units = record.closure(&wanted);
+        let mut planned = Vec::with_capacity(units.len());
+        for &unit in &units {
+            record.availability(unit)?;
+            let free = unit == Unit::Face
+                && !units.contains(&Unit::Body)
+                && record.face_to_assemble().is_some();
+            let service = match unit.picture() {
+                None => ImageService::Gemini,
+                Some(_) => asked
+                    .iter()
+                    .find(|(u, _)| *u == unit)
+                    .map_or_else(ImageService::default, |(_, service)| *service),
+            };
+            planned.push(PlannedUnit {
+                unit,
+                cost: if free { Cost::Free } else { Cost::Paid },
+                service,
+            });
+        }
+        Ok(RunPlan {
+            revision: record.revision,
+            units: planned,
+        })
+    }
+}
+
 /// Why a unit failed: the editor's code, which tells a refused key, an
 /// account out of credit and a busy service apart, and its message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitFailure {
     pub code: ErrorCode,
     pub message: String,
+    /// The paid reply that is kept but could not be used.
+    pub kept: Option<u32>,
 }
 
 impl From<&EditorError> for UnitFailure {
@@ -69,7 +138,14 @@ impl From<&EditorError> for UnitFailure {
         Self {
             code: error.code(),
             message: error.to_string(),
+            kept: None,
         }
+    }
+}
+
+impl From<EditorError> for UnitFailure {
+    fn from(error: EditorError) -> Self {
+        Self::from(&error)
     }
 }
 
@@ -116,12 +192,7 @@ struct Running<'a> {
     cancel: &'a AtomicBool,
 }
 
-fn png_layers(layers: &[Rgba8]) -> Result<Vec<Vec<u8>>, EditorError> {
-    par::map(layers, pil::encode_png)
-        .into_iter()
-        .map(|png| png.map_err(|e| refused(&e)))
-        .collect()
-}
+type Step<T> = Result<T, UnitFailure>;
 
 impl Running<'_> {
     fn cancelled(&self) -> bool {
@@ -129,40 +200,32 @@ impl Running<'_> {
     }
 
     /// Runs `unit`, telling when it starts and how it ends.
-    fn unit<T>(
-        &self,
-        unit: Unit,
-        work: impl FnOnce() -> Result<T, EditorError>,
-    ) -> Result<T, UnitFailure> {
+    fn unit<T>(&self, unit: Unit, work: impl FnOnce() -> Step<T>) -> Step<T> {
         (self.events)(UnitEvent::Started(unit));
-        match work() {
-            Ok(done) => {
-                (self.events)(UnitEvent::Finished(unit));
-                Ok(done)
-            }
-            Err(error) => {
-                let failure = UnitFailure::from(&error);
-                (self.events)(UnitEvent::Failed(unit, failure.clone()));
-                Err(failure)
-            }
+        let done = work();
+        match &done {
+            Ok(_) => (self.events)(UnitEvent::Finished(unit)),
+            Err(failure) => (self.events)(UnitEvent::Failed(unit, failure.clone())),
         }
+        done
     }
 
-    /// Keeps a paid response: its content, then the record naming it.
+    /// Keeps a paid reply as it came: its images, then the record naming
+    /// them.
     fn keep(
         &self,
         unit: Unit,
         service: ImageService,
         model: String,
         from: MadeFrom,
-        files: &[Vec<u8>],
-        then: impl FnOnce(&mut Record, u32),
+        reply: &Reply,
     ) -> Result<u32, EditorError> {
-        let content = files
-            .iter()
-            .map(|bytes| self.jobs.put(self.id, bytes))
-            .collect::<Result<Vec<_>, _>>()?;
         self.jobs.update(self.id, |record| {
+            let content = reply
+                .images
+                .iter()
+                .map(|bytes| self.jobs.put(self.id, bytes))
+                .collect::<Result<Vec<_>, _>>()?;
             let id = record.take_id();
             record.responses.push(Response {
                 id,
@@ -172,108 +235,133 @@ impl Running<'_> {
                 model,
                 from,
                 content,
+                reading: reply.reading,
+                unusable: None,
             });
-            then(record, id);
             Ok(id)
         })
     }
 
-    fn body(&self, drawing: &Rgb8, from: u32) -> Result<(u32, Vec<Rgba8>), EditorError> {
-        let splitter = self.jobs.splitter(self.services)?;
-        let layers = split::body(&*splitter.client, drawing).map_err(|e| refused(&e))?;
-        let from = MadeFrom::Drawing { drawing: from };
-        let pngs = png_layers(&layers)?;
+    /// Marks the kept reply `response` unusable for `why`, and says so.
+    fn unusable(&self, response: u32, why: &dyn std::fmt::Display) -> UnitFailure {
+        let reason = why.to_string();
+        let marked = self.jobs.update(self.id, |record| {
+            if let Some(kept) = record.response_mut(response) {
+                kept.unusable = Some(reason.clone());
+            }
+            Ok(())
+        });
+        if let Err(error) = marked {
+            tracing::warn!(job = %self.id, "could not mark reply {response} unusable: {error}");
+        }
+        UnitFailure {
+            code: ErrorCode::BadRequest,
+            message: format!("The reply is kept, but it could not be used: {reason}"),
+            kept: Some(response),
+        }
+    }
+
+    /// A paid body request, kept, then read.
+    fn body(&self, drawing: &Rgb8, from: u32) -> Step<(u32, Vec<Rgba8>)> {
+        let splitter = self.services.splitter()?;
+        let reply = split::ask_body(&*splitter.client, drawing).map_err(|e| refused(&e))?;
+        let made = MadeFrom::Drawing { drawing: from };
         let id = self.keep(
             Unit::Body,
             ImageService::Gemini,
             splitter.model,
-            from,
-            &pngs,
-            |_, _| {},
+            made,
+            &reply,
         )?;
-        Ok((id, layers))
+        match split::read_body(&reply) {
+            Ok(layers) => Ok((id, layers)),
+            Err(error) => Err(self.unusable(id, &error)),
+        }
     }
 
-    /// The layer set assembled from `body` and a face response framed on it,
-    /// made current: from `kept`, a face response no set was assembled
-    /// from, when it assembles, and else from a new face request.
+    /// The kept reply `response`, read by `read`; marked unusable when it
+    /// cannot be.
+    fn kept<T>(
+        &self,
+        response: u32,
+        read: impl FnOnce(&Reply) -> catchlight_auto_rig::Result<T>,
+    ) -> Step<T> {
+        let reply = self.jobs.reply(self.id, response)?;
+        read(&reply).map_err(|error| self.unusable(response, &error))
+    }
+
+    /// The layer set made from `body` and a face reply framed on it: the
+    /// kept `face` for free, else a new paid face request.
     fn face(
         &self,
         drawing: &Rgb8,
         from: u32,
         body: (u32, &[Rgba8]),
-        kept: Option<u32>,
-    ) -> Result<(), EditorError> {
-        if let Some(face_id) = kept {
-            let assembled = self
-                .jobs
-                .response_layers(self.id, face_id)
-                .and_then(|face| self.assemble(drawing, from, body, (face_id, &face)));
-            match assembled {
-                Ok(()) => return Ok(()),
-                Err(error) => tracing::warn!(
-                    job = %self.id,
-                    "the kept face response did not assemble, so it is asked for again: {error}"
-                ),
+        face: Option<u32>,
+    ) -> Step<()> {
+        let (face_id, layers) = match face {
+            Some(face_id) => (face_id, self.kept(face_id, split::read_face)?),
+            None => {
+                let splitter = self.services.splitter()?;
+                let reply =
+                    split::ask_face(&*splitter.client, drawing, body.1).map_err(|e| refused(&e))?;
+                let made = MadeFrom::Body {
+                    drawing: from,
+                    body: body.0,
+                };
+                let face_id = self.keep(
+                    Unit::Face,
+                    ImageService::Gemini,
+                    splitter.model,
+                    made,
+                    &reply,
+                )?;
+                match split::read_face(&reply) {
+                    Ok(layers) => (face_id, layers),
+                    Err(error) => return Err(self.unusable(face_id, &error)),
+                }
             }
-        }
-        let splitter = self.jobs.splitter(self.services)?;
-        let face = split::face(&*splitter.client, drawing, body.1).map_err(|e| refused(&e))?;
-        let pngs = png_layers(&face)?;
-        let made = MadeFrom::Body {
-            drawing: from,
-            body: body.0,
         };
-        let face_id = self.keep(
-            Unit::Face,
-            ImageService::Gemini,
-            splitter.model,
-            made,
-            &pngs,
-            |_, _| {},
-        )?;
-        self.assemble(drawing, from, body, (face_id, &face))
+        let assembled = split::assemble(drawing, body.1, &layers, split::ENLARGE);
+        let assembled = assembled.map_err(|error| self.unusable(face_id, &error))?;
+        Ok(self.assemble(assembled, from, body.0, face_id)?)
     }
 
-    /// Assembles the body and face responses into a layer set, kept and
-    /// made current.
+    /// Keeps an assembled split as a layer set, made current.
     fn assemble(
         &self,
-        drawing: &Rgb8,
+        assembled: catchlight_auto_rig::SeeThrough,
         from: u32,
-        (body_id, body): (u32, &[Rgba8]),
-        (face_id, face): (u32, &[Rgba8]),
+        body_id: u32,
+        face_id: u32,
     ) -> Result<(), EditorError> {
-        let assembled =
-            split::assemble(drawing, body, face, split::ENLARGE).map_err(|e| refused(&e))?;
         let Export::Optimized { info, images } = assembled.export else {
             return Err(bad("the split did not come back as layers"));
         };
         let frame = frame_of(&info)?;
-        let info = self.jobs.put(self.id, &info)?;
-        let picture = assembled
-            .drawing
-            .map(|png| self.jobs.put(self.id, &png))
-            .transpose()?;
-        let mut contents = Vec::new();
-        for (tag, png) in images {
-            contents.push((tag, self.jobs.put(self.id, &png)?));
-        }
         let origin = Origin::Generated {
             responses: vec![body_id, face_id],
         };
         let at = now();
         self.jobs.update(self.id, |record| {
+            let info = self.jobs.put(self.id, &info)?;
+            let picture = assembled
+                .drawing
+                .as_deref()
+                .map(|png| self.jobs.put(self.id, png))
+                .transpose()?;
+            let mut contents = Vec::new();
+            for (tag, png) in &images {
+                contents.push((tag.clone(), self.jobs.put(self.id, png)?));
+            }
             let version = |record: &mut Record, content: String| {
-                let mut track = Track::default();
-                track.add(Version {
+                Track::of(Version {
                     id: record.take_id(),
                     at,
                     content,
                     origin: origin.clone(),
                     xyxy: None,
-                });
-                track
+                })
             };
             let info = version(record, info);
             let mut layers = Vec::new();
@@ -306,41 +394,36 @@ impl Running<'_> {
         })
     }
 
-    /// Draws `unit`'s picture from the current layers and keeps it as its
-    /// file's current version.
+    /// Draws `unit`'s picture from the current layers, keeps the reply, and
+    /// the picture read from it as its file's current version.
     fn picture(
         &self,
         unit: Unit,
         service: ImageService,
         request: &catchlight_auto_rig::ArtRequest,
         from: &Fingerprint,
-    ) -> Result<(), EditorError> {
-        let editor = self.services.editor(service)?;
-        let png = request.draw(&*editor.client).map_err(|e| refused(&e))?;
+    ) -> Step<()> {
         let key = unit.picture_key().ok_or_else(|| bad("not a picture"))?;
-        let from = MadeFrom::Layers(from.clone());
-        self.keep(
-            unit,
-            service,
-            editor.model,
-            from,
-            &[png],
-            |record, response| {
-                let id = record.take_id();
-                let content = record.responses.last().map(|r| r.content[0].clone());
-                if let (Some(track), Some(content)) = (record.track_mut(key), content) {
-                    track.add(Version {
-                        id,
-                        at: now(),
-                        content,
-                        origin: Origin::Generated {
-                            responses: vec![response],
-                        },
-                        xyxy: None,
-                    });
-                }
-            },
-        )?;
+        let editor = self.services.editor(service)?;
+        let reply = request.ask(&*editor.client).map_err(|e| refused(&e))?;
+        let made = MadeFrom::Layers(from.clone());
+        let response = self.keep(unit, service, editor.model, made, &reply)?;
+        let png = read_drawn(&reply).map_err(|error| self.unusable(response, &error))?;
+        self.jobs.update(self.id, |record| {
+            let content = self.jobs.put(self.id, &png)?;
+            let id = record.take_id();
+            let track = record.track_mut(key).ok_or_else(|| bad("no such file"))?;
+            track.add(Version {
+                id,
+                at: now(),
+                content,
+                origin: Origin::Generated {
+                    responses: vec![response],
+                },
+                xyxy: None,
+            });
+            Ok(())
+        })?;
         Ok(())
     }
 }
@@ -360,50 +443,50 @@ fn frame_of(info: &[u8]) -> Result<[usize; 2], EditorError> {
 }
 
 impl CharacterJobs {
-    /// The raw layers of the split response `response`.
-    fn response_layers(&self, id: &JobId, response: u32) -> Result<Vec<Rgba8>, EditorError> {
+    /// The kept reply `response`, as the service sent it: its images can
+    /// be saved or looked at even when it could not be used.
+    pub fn reply(&self, id: &JobId, response: u32) -> Result<Reply, EditorError> {
         let record = self.read_record(id)?;
         let response = record
             .response(response)
-            .ok_or_else(|| bad(format!("no response {response}")))?;
-        response
+            .ok_or_else(|| bad(format!("no reply {response}")))?;
+        let images = response
             .content
             .iter()
-            .map(|hash| {
-                let png = self.content(id, hash)?;
-                decode(&png, "split layer", small_enough, pil::decode_rgba).map_err(|e| refused(&e))
-            })
-            .collect()
+            .map(|hash| self.content(id, hash))
+            .collect::<Result<_, _>>()?;
+        Ok(Reply {
+            images,
+            reading: response.reading,
+        })
     }
 
-    fn splitter(
-        &self,
-        services: &dyn ImageServices,
-    ) -> Result<Hired<dyn LayerSplitter + Send + Sync>, EditorError> {
-        services.splitter()
-    }
-
-    /// Runs `asked` and the units they bring (see
-    /// [`CharacterJob::closure`](super::CharacterJob::closure)): the body,
-    /// then the face and its layer set, then the pictures in parallel, each
-    /// with the service it is asked with; the split always asks Gemini.
-    /// `events` hears each unit start and end; `cancel` stops the run
-    /// before its next request. Refused before anything is paid for when a
-    /// unit cannot run.
+    /// Runs `plan`, as [`CharacterJob::plan`] made it: the body, then the
+    /// face and its layer set, then the pictures in parallel. `events`
+    /// hears each unit start and end; `cancel` stops the run before its next
+    /// request. Refused with [`EditorError::JobChanged`], before anything is
+    /// paid for, when the job now plans the run differently.
     pub fn run(
         &self,
         id: &JobId,
-        asked: &[(Unit, ImageService)],
+        plan: &RunPlan,
         services: &dyn ImageServices,
         events: &(dyn Fn(UnitEvent) + Sync),
         cancel: &AtomicBool,
     ) -> Result<RunOutcome, EditorError> {
         let job = self.open(id)?;
-        let units: Vec<Unit> = asked.iter().map(|(unit, _)| *unit).collect();
-        let units = job.closure(&units);
-        for &unit in &units {
-            job.record.availability(unit).map_err(bad)?;
+        let asked: Vec<(Unit, ImageService)> =
+            plan.units.iter().map(|p| (p.unit, p.service)).collect();
+        let fresh = job.plan(&asked).map_err(bad)?;
+        if fresh.units != plan.units {
+            return Err(EditorError::JobChanged(format!(
+                "at revision {} it plans {} paid requests where {} were shown",
+                fresh.revision,
+                fresh.paid(),
+                plan.paid()
+            )));
         }
+        let has = |unit| plan.units.iter().any(|p| p.unit == unit);
         let running = Running {
             jobs: self,
             id,
@@ -413,9 +496,9 @@ impl CharacterJobs {
         };
         let mut ends: Vec<(Unit, UnitEnd)> = Vec::new();
         let stop_rest = |ends: &mut Vec<(Unit, UnitEnd)>, end: UnitEnd| {
-            for &unit in &units {
-                if ends.iter().all(|(u, _)| *u != unit) {
-                    ends.push((unit, end.clone()));
+            for planned in &plan.units {
+                if ends.iter().all(|(u, _)| *u != planned.unit) {
+                    ends.push((planned.unit, end.clone()));
                 }
             }
         };
@@ -425,7 +508,7 @@ impl CharacterJobs {
             Ok(RunOutcome { units })
         };
 
-        if units.contains(&Unit::Face) {
+        if has(Unit::Face) {
             let record = &job.record;
             let from = record
                 .drawing
@@ -434,32 +517,45 @@ impl CharacterJobs {
             let drawing = self.file_bytes(id, super::DRAWING, Some(from))?;
             let drawing =
                 decode(&drawing, "drawing", small_enough, on_white).map_err(|e| refused(&e))?;
-            let body = if units.contains(&Unit::Body) {
-                if running.cancelled() {
-                    stop_rest(&mut ends, UnitEnd::Stopped);
+            if running.cancelled() {
+                stop_rest(&mut ends, UnitEnd::Stopped);
+                return finish(ends);
+            }
+            let body = if has(Unit::Body) {
+                running.unit(Unit::Body, || running.body(&drawing, from))
+            } else {
+                let body = record.usable_body().ok_or_else(|| bad("no body reply"))?.id;
+                running
+                    .kept(body, split::read_body)
+                    .map(|layers| (body, layers))
+            };
+            let body = match body {
+                Ok(body) => {
+                    if has(Unit::Body) {
+                        ends.push((Unit::Body, UnitEnd::Done));
+                    }
+                    body
+                }
+                Err(failure) => {
+                    let unit = if has(Unit::Body) {
+                        Unit::Body
+                    } else {
+                        events(UnitEvent::Failed(Unit::Face, failure.clone()));
+                        Unit::Face
+                    };
+                    ends.push((unit, UnitEnd::Failed(failure)));
+                    stop_rest(&mut ends, UnitEnd::Skipped);
                     return finish(ends);
                 }
-                match running.unit(Unit::Body, || running.body(&drawing, from)) {
-                    Ok(body) => {
-                        ends.push((Unit::Body, UnitEnd::Done));
-                        body
-                    }
-                    Err(failure) => {
-                        ends.push((Unit::Body, UnitEnd::Failed(failure)));
-                        stop_rest(&mut ends, UnitEnd::Skipped);
-                        return finish(ends);
-                    }
-                }
-            } else {
-                let body = record
-                    .usable_body()
-                    .ok_or_else(|| bad("no body response"))?;
-                (body.id, self.response_layers(id, body.id)?)
             };
-            let kept = if units.contains(&Unit::Body) {
-                None
-            } else {
+            let free = plan
+                .units
+                .iter()
+                .any(|p| p.unit == Unit::Face && p.cost == Cost::Free);
+            let kept = if free {
                 record.face_to_assemble().map(|face| face.id)
+            } else {
+                None
             };
             if running.cancelled() {
                 stop_rest(&mut ends, UnitEnd::Stopped);
@@ -478,13 +574,11 @@ impl CharacterJobs {
             }
         }
 
-        let pictures: Vec<(Unit, ImageService)> = units
+        let pictures: Vec<(Unit, ImageService)> = plan
+            .units
             .iter()
-            .filter(|unit| unit.picture().is_some())
-            .map(|&unit| {
-                let service = asked.iter().find(|(u, _)| *u == unit).map(|(_, s)| *s);
-                (unit, service.unwrap_or_default())
-            })
+            .filter(|p| p.unit.picture().is_some())
+            .map(|p| (p.unit, p.service))
             .collect();
         if pictures.is_empty() {
             return finish(ends);
@@ -526,8 +620,8 @@ impl CharacterJobs {
                     let handle = scope.spawn(move || {
                         running.unit(unit, || match request {
                             Some(Ok(request)) => running.picture(unit, service, request, from),
-                            Some(Err(error)) => Err(bad(error.to_string())),
-                            None => Err(bad("that picture cannot be drawn")),
+                            Some(Err(error)) => Err(bad(error.to_string()).into()),
+                            None => Err(bad("that picture cannot be drawn").into()),
                         })
                     });
                     (unit, handle)

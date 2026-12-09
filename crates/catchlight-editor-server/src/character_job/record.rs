@@ -3,17 +3,23 @@
 
 use std::collections::BTreeMap;
 
+use catchlight_auto_rig::image_edit::Reading;
 use catchlight_editor_protocol::{ImageService, RigOptions};
 use serde::{Deserialize, Serialize};
 
 use super::{CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, LAYER_INFO, LAYERS, MOUTH_SHEET, Unit};
 
 /// Raised whenever a record changes in a way an older editor would misread.
-pub const FORMAT: u32 = 1;
+/// Format 1 kept each split response's layers already read, which reads
+/// the same as a reply drawn as it is.
+pub const FORMAT: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
     pub format: u32,
+    /// Raised by every change, so a snapshot can tell it is stale.
+    #[serde(default)]
+    pub revision: u64,
     pub name: String,
     /// Milliseconds since the Unix epoch, as every time in a record.
     pub created: u64,
@@ -66,8 +72,12 @@ pub enum Origin {
     },
 }
 
-/// One paid request's answer: its content files are the ten raw layers of
-/// a split request, or the one picture drawn.
+const fn as_drawn() -> Reading {
+    Reading::AsDrawn
+}
+
+/// One paid request's reply, kept as the service sent it: its content
+/// files are the reply's images.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Response {
     pub id: u32,
@@ -77,6 +87,11 @@ pub struct Response {
     pub model: String,
     pub from: MadeFrom,
     pub content: Vec<String>,
+    #[serde(default = "as_drawn")]
+    pub reading: Reading,
+    /// Why the reply could not be used, once that was found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unusable: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +185,13 @@ impl Track {
         self.current = Some(id);
         id
     }
+
+    /// A track of one version.
+    pub fn of(version: Version) -> Self {
+        let mut track = Self::default();
+        track.add(version);
+        track
+    }
 }
 
 impl Set {
@@ -206,10 +228,17 @@ impl Set {
     }
 }
 
+impl Response {
+    pub const fn usable(&self) -> bool {
+        self.unusable.is_none()
+    }
+}
+
 impl Record {
     pub fn new(name: String, now: u64) -> Self {
         Self {
             format: FORMAT,
+            revision: 0,
             name,
             created: now,
             changed: now,
@@ -233,7 +262,7 @@ impl Record {
         id
     }
 
-    /// The track of a file outside the layer sets.
+    /// The track of a plain file, or of a file in the current set.
     pub fn track(&self, key: &str) -> Option<&Track> {
         Some(match key {
             DRAWING => &self.drawing,
@@ -272,22 +301,28 @@ impl Record {
         self.responses.iter().find(|response| response.id == id)
     }
 
-    /// The latest body response for the current drawing, which a face
-    /// request may be framed on.
+    pub fn response_mut(&mut self, id: u32) -> Option<&mut Response> {
+        self.responses.iter_mut().find(|response| response.id == id)
+    }
+
+    /// The latest usable body response for the current drawing, which a
+    /// face request may be framed on.
     pub fn usable_body(&self) -> Option<&Response> {
         let drawing = self.drawing.current?;
         self.responses
             .iter()
             .rev()
-            .find(|r| r.unit == Unit::Body && r.from == MadeFrom::Drawing { drawing })
+            .find(|r| r.unit == Unit::Body && r.usable() && r.from == MadeFrom::Drawing { drawing })
     }
 
-    /// The latest face response framed on the usable body, when no layer
-    /// set was assembled from it: assembling it costs nothing.
+    /// The latest usable face response framed on the usable body, when no
+    /// layer set was assembled from it: assembling it costs nothing.
     pub fn face_to_assemble(&self) -> Option<&Response> {
         let body = self.usable_body()?;
         let face = self.responses.iter().rev().find(|r| {
-            r.unit == Unit::Face && matches!(r.from, MadeFrom::Body { body: b, .. } if b == body.id)
+            r.unit == Unit::Face
+                && r.usable()
+                && matches!(r.from, MadeFrom::Body { body: b, .. } if b == body.id)
         })?;
         let assembled = self.sets.iter().any(|set| {
             matches!(&set.origin, Origin::Generated { responses } if responses.contains(&face.id))
