@@ -37,8 +37,8 @@ build a rigged model first. This needs no running editor and opens no window;
 closed-eye and head-graph art it also takes. `--gpt` (OpenAI) or `--gemini`
 (Gemini) draws that art with three paid image edits, so ask the user first.
 Reading a head graph fetches a 39 MB face landmark network once. Only the
-user sets the key, with `catchlight-editor config set-key [--gemini]` or, for
-OpenAI, in the Editor's Import from layers; never ask for the key itself:
+user sets the key, with `catchlight-editor config set-key [--gemini]` or in
+the Editor's Import a character panel; never ask for the key itself:
 
 ```sh
 catchlight-editor rig portrait.psd -o portrait.clm
