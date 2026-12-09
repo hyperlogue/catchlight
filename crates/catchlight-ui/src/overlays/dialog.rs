@@ -5,10 +5,10 @@ use std::rc::Rc;
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, Context, DismissEvent, ElementId, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    RenderOnce, SharedString, Styled as _, Subscription, Window, anchored, deferred, div, point,
-    px, relative, rgba,
+    AnyElement, AnyWindowHandle, App, Context, DismissEvent, ElementId, ExternalPaths, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Pixels, RenderOnce, SharedString, Styled as _, Subscription, Window, anchored, deferred, div,
+    point, px, relative, rgba,
 };
 
 use super::popup::{DIALOG_PRIORITY, shadow};
@@ -36,6 +36,7 @@ pub struct Modal {
     footer: Vec<AnyElement>,
     initial_focus: Option<FocusHandle>,
     on_close: Option<ValueHandler<DismissEvent>>,
+    on_drop: Option<ValueHandler<ExternalPaths>>,
 }
 
 impl Modal {
@@ -49,6 +50,7 @@ impl Modal {
             footer: Vec::new(),
             initial_focus: None,
             on_close: None,
+            on_drop: None,
         }
     }
 
@@ -63,6 +65,17 @@ impl Modal {
     /// lays out its own scrolling parts.
     pub const fn size(mut self, width: Pixels, height: Pixels) -> Self {
         self.size = Some((width, height));
+        self
+    }
+
+    /// Takes files dropped from the system anywhere in the window while it
+    /// is open, on the dialog or on the dimmed window around it, which then
+    /// never reach what the dialog covers.
+    pub fn on_external_drop(
+        mut self,
+        handler: impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_drop = Some(Rc::new(handler));
         self
     }
 
@@ -286,6 +299,12 @@ impl RenderOnce for Modal {
             .occlude()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 outside(&DismissEvent, window, cx);
+            })
+            .when_some(self.on_drop, |backdrop, dropped| {
+                backdrop.on_drop(move |paths: &ExternalPaths, window, cx| {
+                    cx.stop_propagation();
+                    dropped(paths, window, cx);
+                })
             })
             .child(dialog);
         cover(window, DIALOG_PRIORITY, backdrop)

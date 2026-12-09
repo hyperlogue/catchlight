@@ -153,7 +153,13 @@ impl RenderOnce for Checkbox {
             .size(px(14.0))
             .rounded(px(3.0))
             .border_1();
-        mark = if self.checked {
+        mark = if self.checked && self.disabled {
+            // Ticked and held so: it must still read as ticked, so the mark
+            // keeps its tick at full strength on a quieter fill.
+            mark.bg(alpha(t.accent, 0.45))
+                .border_color(alpha(t.accent, 0.7))
+                .child(Icon::Check.sized(px(12.0)).text_color(t.text))
+        } else if self.checked {
             mark.bg(t.accent)
                 .border_color(t.accent)
                 .child(Icon::Check.sized(px(12.0)).text_color(t.on_accent))
@@ -175,8 +181,11 @@ impl RenderOnce for Checkbox {
                     .child(label),
             );
         }
-        if self.disabled {
+        if self.disabled && !self.checked {
             return checkbox.opacity(DISABLED_OPACITY);
+        }
+        if self.disabled {
+            return checkbox;
         }
         if let Some(handler) = self.on_change {
             let keyed = handler.clone();

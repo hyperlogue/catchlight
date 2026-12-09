@@ -44,6 +44,7 @@ const fn padding(edge: Option<DefiniteLength>) -> Pixels {
 pub struct ScrollArea {
     id: ElementId,
     axis: ScrollAxis,
+    stable_gutter: bool,
     base: Div,
     children: Vec<AnyElement>,
 }
@@ -53,6 +54,7 @@ impl ScrollArea {
         Self {
             id: id.into(),
             axis: ScrollAxis::Vertical,
+            stable_gutter: false,
             base: div(),
             children: Vec::new(),
         }
@@ -60,6 +62,14 @@ impl ScrollArea {
 
     pub const fn axis(mut self, axis: ScrollAxis) -> Self {
         self.axis = axis;
+        self
+    }
+
+    /// Keeps the scrollbar's room whether or not the content overflows, so
+    /// what lines up at the content's far edge never moves as it starts or
+    /// stops scrolling.
+    pub const fn stable_gutter(mut self, stable: bool) -> Self {
+        self.stable_gutter = stable;
         self
     }
 }
@@ -140,10 +150,10 @@ impl RenderOnce for ScrollArea {
             ScrollAxis::Horizontal => content.w_auto().min_w_full(),
             ScrollAxis::Both => content.size_auto().min_size_full(),
         };
-        if over_y {
+        if over_y || (vertical && self.stable_gutter) {
             content = content.pr(right);
         }
-        if over_x {
+        if over_x || (horizontal && self.stable_gutter) {
             content = content.pb(bottom);
         }
         let mut area = div()
