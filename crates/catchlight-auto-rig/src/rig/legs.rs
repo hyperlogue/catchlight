@@ -14,6 +14,10 @@ fn cut(layer: &Layer) -> Vec<Layer> {
     let (h, w) = layer.alpha.shape();
     let tag = &layer.tag;
     let start = if tag == "legwear" { divider.start } else { 0 };
+    // The hip is drawn under the legs and keeps paint past the cut, so a
+    // small or minified render samples cloth under the legs' soft top edge
+    // rather than a row neither part covers.
+    let under = if start == 0 { 0 } else { (h / 64).max(8) };
     let piece = |name: &str, belongs: &dyn Fn(usize, bool) -> bool| {
         let keep = Grid::from_fn(h, w, |y, x| {
             belongs(y, x as f64 >= divider.columns[y]) && layer.alpha[(y, x)] > 0.0
@@ -21,7 +25,7 @@ fn cut(layer: &Layer) -> Vec<Layer> {
         cut_layer(layer, &keep, name)
     };
     [
-        piece(tag, &|y, _| y < start),
+        piece(tag, &|y, _| y < start + under),
         piece(&format!("{tag}-r"), &|y, left| y >= start && !left),
         piece(&format!("{tag}-l"), &|y, left| y >= start && left),
     ]
@@ -187,7 +191,13 @@ mod tests {
             ["footwear", "legwear", "legwear-r", "legwear-l"]
         );
         assert_eq!(cut.layers[1].blend, Blend::Multiply);
-        assert_eq!(cut.layers[3].place, [100.0, 200.0, 60.0, 20.0]);
+        assert_eq!(cut.layers[3].place, [100.0, 200.0, 60.0, 28.0]);
+        let hip = &cut.layers[3];
+        assert_eq!(
+            hip.image[(27, 10)][3],
+            255,
+            "the hip runs on under the legs"
+        );
         assert_eq!(cut.layers[4].place, [100.0, 220.0, 29.0, 80.0]);
         assert_eq!(cut.layers[5].place[0] + cut.layers[5].place[2], 160.0);
         assert!(cut.layers[4].place[1] < cut.layers[1].place[1] + 3.0);
