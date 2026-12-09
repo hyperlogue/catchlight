@@ -3,8 +3,8 @@
 use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
 use catchlight_auto_rig::face_landmarks::FaceLandmarker;
 use catchlight_auto_rig::{
-    ArtRequest, Character, Drawing, Export, ExpressionArt, HeadFit, Options, RigError, SeeThrough,
-    ServiceFailure,
+    ArtRequest, Character, Drawing, Export, ExpressionArt, HeadFit, Options, Override, RigError,
+    SeeThrough, ServiceFailure,
 };
 use catchlight_core::Model;
 use catchlight_editor_protocol::*;
@@ -12,7 +12,7 @@ use catchlight_editor_protocol::*;
 use crate::lifecycle::{check_source_attachments, required_attachment};
 use crate::{Attachments, EditorError};
 
-fn refused(error: &RigError) -> EditorError {
+pub fn refused(error: &RigError) -> EditorError {
     match error {
         RigError::Service { failure, said } if *failure != ServiceFailure::Other => {
             EditorError::ImageService {
@@ -51,14 +51,14 @@ fn fit_head(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn user_face_landmarker() -> Result<FaceLandmarker, RigError> {
+pub fn user_face_landmarker() -> Result<FaceLandmarker, RigError> {
     crate::face_landmarker(|source| {
         tracing::info!(source, "fetching the face landmark network, 39 MB, once");
     })
 }
 
 #[cfg(target_arch = "wasm32")]
-fn user_face_landmarker() -> Result<FaceLandmarker, RigError> {
+pub fn user_face_landmarker() -> Result<FaceLandmarker, RigError> {
     Err(RigError::Expression(
         "a head graph is only read by an editor on a computer".to_owned(),
     ))
@@ -84,22 +84,46 @@ fn rig_see_through_with(
         closed_eyes: attachments.take("closed_eyes"),
     };
     let graph = attachments.take("head_graph");
-    let options = options.map_or_else(Options::default, |options| Options {
+    let options = options.map_or_else(Options::default, rig_options);
+    rig_source(
+        &source,
+        &art,
+        graph.as_deref(),
+        options,
+        Vec::new(),
+        landmarker,
+    )
+}
+
+pub const fn rig_options(options: RigOptions) -> Options {
+    Options {
         blush: options.blush,
         hair_shadow: options.hair_shadow,
         clothing_shadows: options.clothing_shadows,
         tune_hair: options.tune_hair,
-    });
-    let mut character = Character::new(&source, options).map_err(|error| refused(&error))?;
+    }
+}
+
+/// The rigged model, and why `graph` went unused: it never fails the rig.
+pub fn rig_source(
+    source: &SeeThrough,
+    art: &ExpressionArt,
+    graph: Option<&[u8]>,
+    options: Options,
+    tuning: Vec<Override>,
+    landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
+) -> Result<(Model, Vec<String>), EditorError> {
+    let character = Character::new(source, options).map_err(|error| refused(&error))?;
+    let mut character = character.with_tuning(tuning);
     let mut warnings = Vec::new();
     if let Some(graph) = graph
-        && let Err(error) = fit_head(&mut character, &graph, landmarker)
+        && let Err(error) = fit_head(&mut character, graph, landmarker)
     {
         warnings.push(format!(
             "The head graph was not used, so the head keeps its usual motion: {error}"
         ));
     }
-    let model = character.build(&art).map_err(|error| refused(&error))?;
+    let model = character.build(art).map_err(|error| refused(&error))?;
     Ok((model, warnings))
 }
 
@@ -112,8 +136,12 @@ pub fn expression_art_requests(mut attachments: Attachments) -> Result<ArtReques
         Some(&SessionSource::SeeThrough { options: None }),
         &attachments,
     )?;
-    let character = Character::new(&layers(&mut attachments)?, Options::default())
-        .map_err(|error| refused(&error))?;
+    art_requests_of(&layers(&mut attachments)?)
+}
+
+/// What an image model is asked for to draw each kind of art from `source`.
+pub fn art_requests_of(source: &SeeThrough) -> Result<ArtRequests, EditorError> {
+    let character = Character::new(source, Options::default()).map_err(|error| refused(&error))?;
     let request = |drawing, missing: &str| {
         let found = character
             .request(drawing)
@@ -222,7 +250,14 @@ mod native {
     use crate::{Editor, ImageModel, ImageModelChange, ImageService, Payload};
 
     impl Editor {
-        fn image_model(&self) -> Result<&ImageModel, EditorError> {
+        /// Where this editor keeps its image models' keys and names, which
+        /// a character job's run draws with.
+        #[must_use]
+        pub const fn image_model(&self) -> Option<&ImageModel> {
+            self.image_model.as_ref()
+        }
+
+        fn refusing_image_model(&self) -> Result<&ImageModel, EditorError> {
             self.image_model.as_ref().ok_or_else(|| {
                 EditorError::BadRequest("this editor has nowhere to keep an image model".to_owned())
             })
@@ -232,7 +267,7 @@ mod native {
             &self,
             service: ImageService,
         ) -> Result<Captured<ResponseBody>, EditorError> {
-            let status = self.image_model()?.status_of(service)?;
+            let status = self.refusing_image_model()?.status_of(service)?;
             Ok(Captured::unscoped(ResponseBody::ImageModel {
                 model: status.model,
                 key: status.key,
@@ -266,7 +301,7 @@ mod native {
             let key = key
                 .transpose()
                 .map_err(|_| EditorError::BadRequest(not_a_key.to_owned()))?;
-            self.image_model()?.change(ImageModelChange {
+            self.refusing_image_model()?.change(ImageModelChange {
                 service,
                 model,
                 key,
@@ -282,7 +317,7 @@ mod native {
             attachments: &mut Attachments,
             payload: &mut Option<Payload>,
         ) -> Result<Captured<ResponseBody>, EditorError> {
-            let editor = self.image_model()?.editor(service, None);
+            let editor = self.refusing_image_model()?.editor(service, None);
             let editor = editor.map_err(|error| refused(&error))?;
             let requests = expression_art_requests(std::mem::take(attachments))?;
             let request = requests.into_iter().find(|(kind, _)| *kind == art);
@@ -305,7 +340,7 @@ mod native {
             kept: &mut Option<SplitBody>,
             step: &mut dyn FnMut(SplitStep) -> bool,
         ) -> Result<Option<NamedBytes>, EditorError> {
-            let splitter = self.image_model()?.splitter(None);
+            let splitter = self.refusing_image_model()?.splitter(None);
             let splitter = splitter.map_err(|error| refused(&error))?;
             split_drawing_with(&*splitter, drawing, kept, step)
         }

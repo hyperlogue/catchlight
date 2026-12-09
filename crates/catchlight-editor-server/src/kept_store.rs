@@ -305,11 +305,13 @@ impl KeptStore for UserKeptStore {
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn user_kept_dir() -> Option<PathBuf> {
-    user_kept_dir_from(|name| std::env::var_os(name))
+    Some(user_state_dir(|name| std::env::var_os(name))?.join("kept"))
 }
 
+/// `<base>/catchlight`, as [`user_kept_dir`] finds it, or
+/// `CATCHLIGHT_STATE_DIR`.
 #[cfg(not(target_arch = "wasm32"))]
-fn user_kept_dir_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+pub fn user_state_dir(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     // Relative values are ignored, as the XDG spec requires of its variables.
     let absolute = |name: &str| {
         var(name)
@@ -317,7 +319,7 @@ fn user_kept_dir_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Optio
             .filter(|path| path.is_absolute())
     };
     if let Some(state) = absolute("CATCHLIGHT_STATE_DIR") {
-        return Some(state.join("kept"));
+        return Some(state);
     }
     let base = if cfg!(windows) {
         absolute("LOCALAPPDATA")?
@@ -326,7 +328,7 @@ fn user_kept_dir_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Optio
     } else {
         absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")))?
     };
-    Some(base.join("catchlight").join("kept"))
+    Some(base.join("catchlight"))
 }
 
 /// The layout both file stores share: one file per name in one directory.
@@ -381,7 +383,7 @@ mod tests {
 
     fn dir_from(vars: &[(&str, &str)]) -> Option<PathBuf> {
         let vars: HashMap<&str, OsString> = vars.iter().map(|(k, v)| (*k, v.into())).collect();
-        user_kept_dir_from(|name| vars.get(name).cloned())
+        Some(user_state_dir(|name| vars.get(name).cloned())?.join("kept"))
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

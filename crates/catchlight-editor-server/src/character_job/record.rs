@@ -1,0 +1,336 @@
+//! A character job's record as it is kept on disk, and what is derived from
+//! it: each file's state, what is outdated, which units can run.
+
+use std::collections::BTreeMap;
+
+use catchlight_editor_protocol::{ImageService, RigOptions};
+use serde::{Deserialize, Serialize};
+
+use super::{CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, LAYER_INFO, LAYERS, MOUTH_SHEET, Unit};
+
+/// Raised whenever a record changes in a way an older editor would misread.
+pub const FORMAT: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Record {
+    pub format: u32,
+    pub name: String,
+    /// Milliseconds since the Unix epoch, as every time in a record.
+    pub created: u64,
+    pub changed: u64,
+    /// The next id of a version, a layer set or a response.
+    pub next: u32,
+    pub drawing: Track,
+    pub head: Track,
+    pub mouth_sheet: Track,
+    pub closed_eyes: Track,
+    pub head_graph: Track,
+    /// Every paid response, oldest first.
+    pub responses: Vec<Response>,
+    pub sets: Vec<Set>,
+    pub current_set: Option<u32>,
+    pub rig: RigSettings,
+    /// When the job was last rigged.
+    pub rigged: Option<u64>,
+}
+
+/// A file's versions and which one is current.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Track {
+    pub versions: Vec<Version>,
+    pub current: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Version {
+    pub id: u32,
+    pub at: u64,
+    /// The content file's hash.
+    pub content: String,
+    pub origin: Origin,
+    /// A layer's box on the canvas as left, top, right, bottom, when it is
+    /// not the one the set's info gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xyxy: Option<[i64; 4]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    Given {
+        file_name: String,
+    },
+    /// Made from these paid responses.
+    Generated {
+        responses: Vec<u32>,
+    },
+}
+
+/// One paid request's answer: its content files are the ten raw layers of
+/// a split request, or the one picture drawn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Response {
+    pub id: u32,
+    pub at: u64,
+    pub unit: Unit,
+    pub service: ImageService,
+    pub model: String,
+    pub from: MadeFrom,
+    pub content: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MadeFrom {
+    /// The body request, from this drawing version.
+    Drawing { drawing: u32 },
+    /// The face request, framed on this body response.
+    Body { drawing: u32, body: u32 },
+    /// A picture, drawn from these layers.
+    Layers(Fingerprint),
+}
+
+/// Which layers a picture was drawn from: a set and the version of each of
+/// its files.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Fingerprint {
+    pub set: u32,
+    pub info: u32,
+    pub layers: BTreeMap<String, u32>,
+}
+
+/// One layer set: the See-through layers the rig reads.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Set {
+    pub id: u32,
+    pub at: u64,
+    pub origin: Origin,
+    /// The drawing version the set was made from.
+    pub drawing: Option<u32>,
+    /// The drawing at the canvas's size, which the rig restores details
+    /// from.
+    pub picture: Option<String>,
+    /// The canvas's height and width.
+    pub frame: [usize; 2],
+    pub info: Track,
+    /// Back to front.
+    pub layers: Vec<Layer>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Layer {
+    pub tag: String,
+    pub track: Track,
+    /// A part the split knows that came out empty.
+    pub optional: bool,
+}
+
+/// What the rig is built with, remembered from the last change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RigSettings {
+    pub options: RigOptions,
+    /// Tuning values that replace the rig's own, by key.
+    pub tuning: Vec<(String, f64)>,
+}
+
+impl Default for RigSettings {
+    fn default() -> Self {
+        Self {
+            options: RigOptions {
+                blush: true,
+                hair_shadow: true,
+                clothing_shadows: true,
+                tune_hair: true,
+            },
+            tuning: Vec::new(),
+        }
+    }
+}
+
+impl Track {
+    pub fn version(&self, id: u32) -> Option<&Version> {
+        self.versions.iter().find(|version| version.id == id)
+    }
+
+    pub fn current(&self) -> Option<&Version> {
+        self.version(self.current?)
+    }
+
+    /// The version holding `content`, made current, or `version` added as
+    /// the current one.
+    pub fn add(&mut self, version: Version) -> u32 {
+        let id = match self.versions.iter().find(|v| v.content == version.content) {
+            Some(same) if same.xyxy == version.xyxy => same.id,
+            _ => {
+                let id = version.id;
+                self.versions.push(version);
+                id
+            }
+        };
+        self.current = Some(id);
+        id
+    }
+}
+
+impl Set {
+    pub fn layer(&self, tag: &str) -> Option<&Layer> {
+        self.layers.iter().find(|layer| layer.tag == tag)
+    }
+
+    pub fn track(&self, key: &str) -> Option<&Track> {
+        if key == LAYER_INFO {
+            return Some(&self.info);
+        }
+        Some(&self.layer(key.strip_prefix(LAYERS)?)?.track)
+    }
+
+    pub fn track_mut(&mut self, key: &str) -> Option<&mut Track> {
+        if key == LAYER_INFO {
+            return Some(&mut self.info);
+        }
+        let tag = key.strip_prefix(LAYERS)?;
+        let layer = self.layers.iter_mut().find(|layer| layer.tag == tag)?;
+        Some(&mut layer.track)
+    }
+
+    pub fn fingerprint(&self) -> Option<Fingerprint> {
+        Some(Fingerprint {
+            set: self.id,
+            info: self.info.current?,
+            layers: self
+                .layers
+                .iter()
+                .filter_map(|layer| Some((layer.tag.clone(), layer.track.current?)))
+                .collect(),
+        })
+    }
+}
+
+impl Record {
+    pub fn new(name: String, now: u64) -> Self {
+        Self {
+            format: FORMAT,
+            name,
+            created: now,
+            changed: now,
+            next: 1,
+            drawing: Track::default(),
+            head: Track::default(),
+            mouth_sheet: Track::default(),
+            closed_eyes: Track::default(),
+            head_graph: Track::default(),
+            responses: Vec::new(),
+            sets: Vec::new(),
+            current_set: None,
+            rig: RigSettings::default(),
+            rigged: None,
+        }
+    }
+
+    pub const fn take_id(&mut self) -> u32 {
+        let id = self.next;
+        self.next += 1;
+        id
+    }
+
+    /// The track of a file outside the layer sets.
+    pub fn track(&self, key: &str) -> Option<&Track> {
+        Some(match key {
+            DRAWING => &self.drawing,
+            HEAD => &self.head,
+            MOUTH_SHEET => &self.mouth_sheet,
+            CLOSED_EYES => &self.closed_eyes,
+            HEAD_GRAPH => &self.head_graph,
+            _ => return self.current_set()?.track(key),
+        })
+    }
+
+    pub fn track_mut(&mut self, key: &str) -> Option<&mut Track> {
+        Some(match key {
+            DRAWING => &mut self.drawing,
+            HEAD => &mut self.head,
+            MOUTH_SHEET => &mut self.mouth_sheet,
+            CLOSED_EYES => &mut self.closed_eyes,
+            HEAD_GRAPH => &mut self.head_graph,
+            _ => {
+                let current = self.current_set?;
+                let set = self.sets.iter_mut().find(|set| set.id == current)?;
+                return set.track_mut(key);
+            }
+        })
+    }
+
+    pub fn set(&self, id: u32) -> Option<&Set> {
+        self.sets.iter().find(|set| set.id == id)
+    }
+
+    pub fn current_set(&self) -> Option<&Set> {
+        self.set(self.current_set?)
+    }
+
+    pub fn response(&self, id: u32) -> Option<&Response> {
+        self.responses.iter().find(|response| response.id == id)
+    }
+
+    /// The latest body response for the current drawing, which a face
+    /// request may be framed on.
+    pub fn usable_body(&self) -> Option<&Response> {
+        let drawing = self.drawing.current?;
+        self.responses
+            .iter()
+            .rev()
+            .find(|r| r.unit == Unit::Body && r.from == MadeFrom::Drawing { drawing })
+    }
+
+    /// Made from a drawing version that is no longer current.
+    pub fn set_outdated(&self, set: &Set) -> bool {
+        set.drawing
+            .is_some_and(|drawing| self.drawing.current != Some(drawing))
+    }
+
+    /// Drawn from layers that are no longer the current ones.
+    pub fn picture_outdated(&self, version: &Version) -> bool {
+        let Origin::Generated { responses } = &version.origin else {
+            return false;
+        };
+        let current = self.current_set().and_then(Set::fingerprint);
+        responses.iter().any(|&id| match self.response(id) {
+            Some(Response {
+                from: MadeFrom::Layers(from),
+                ..
+            }) => current.as_ref() != Some(from),
+            _ => false,
+        })
+    }
+
+    /// Whether `unit` can run now, with the units it brings into a run;
+    /// why not when it cannot.
+    pub fn availability(&self, unit: Unit) -> Result<(), String> {
+        match unit {
+            Unit::Body if self.drawing.current.is_none() => {
+                Err("There is no drawing to split yet.".to_owned())
+            }
+            Unit::Body => Ok(()),
+            Unit::Face if self.usable_body().is_some() => Ok(()),
+            Unit::Face => self.availability(Unit::Body),
+            _ if self.current_set.is_some() => Ok(()),
+            _ => self.availability(Unit::Face),
+        }
+    }
+
+    /// `units` with every unit they bring into a run, in run order.
+    pub fn closure(&self, units: &[Unit]) -> Vec<Unit> {
+        let has = |unit| units.contains(&unit);
+        let pictures = units.iter().any(|unit| unit.picture().is_some());
+        let face = has(Unit::Face) || has(Unit::Body) || (pictures && self.current_set.is_none());
+        let body = has(Unit::Body) || (face && self.usable_body().is_none());
+        Unit::ALL
+            .into_iter()
+            .filter(|&unit| match unit {
+                Unit::Body => body,
+                Unit::Face => face,
+                unit => has(unit),
+            })
+            .collect()
+    }
+}

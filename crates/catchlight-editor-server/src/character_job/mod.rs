@@ -1,0 +1,1117 @@
+//! Character jobs: everything made for one character drawing, kept per user
+//! until the person deletes it. A job's files are versioned and its paid
+//! responses are written to disk the moment they arrive, so nothing paid
+//! for is ever lost.
+//!
+//! A job is a directory: `job.json`, its record, and `content/`, files
+//! named by the SHA-256 of their bytes and never changed once written.
+//! Content is written before the record that names it.
+
+mod record;
+mod run;
+mod source;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
+use catchlight_auto_rig::face_landmarks::FaceLandmarker;
+use catchlight_auto_rig::ops::pil;
+use catchlight_auto_rig::{Override, RigError, Tuning, TuningKey};
+use catchlight_core::Model;
+use catchlight_editor_protocol::{ExpressionArtKind, ImageService};
+
+use crate::editor::lock;
+use crate::{EditorError, atomic};
+pub use record::RigSettings;
+use record::{Fingerprint, Origin, Record, Track, Version};
+pub use run::{Hired, ImageServices, RunOutcome, UnitEnd, UnitEvent, UnitFailure};
+
+pub const DRAWING: &str = "drawing";
+/// See-through's head cut-out, which only the person gives.
+pub const HEAD: &str = "head";
+pub const MOUTH_SHEET: &str = "mouth_sheet";
+pub const CLOSED_EYES: &str = "closed_eyes";
+pub const HEAD_GRAPH: &str = "head_graph";
+pub const LAYER_INFO: &str = "layers/info";
+/// The prefix of a layer's key, `layers/<tag>`.
+pub const LAYERS: &str = "layers/";
+
+const RECORD: &str = "job.json";
+const CONTENT: &str = "content";
+
+/// The key of the layer `tag`.
+#[must_use]
+pub fn layer_key(tag: &str) -> String {
+    format!("{LAYERS}{tag}")
+}
+
+/// What one tick box asks for: one paid request.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    /// The drawing's body layers, from Gemini.
+    Body,
+    /// The face's layers from the body's head layer, from Gemini, and the
+    /// layer set assembled from both.
+    Face,
+    MouthSheet,
+    ClosedEyes,
+    HeadGraph,
+}
+
+impl Unit {
+    /// In the order a run goes through them.
+    pub const ALL: [Self; 5] = [
+        Self::Body,
+        Self::Face,
+        Self::MouthSheet,
+        Self::ClosedEyes,
+        Self::HeadGraph,
+    ];
+
+    #[must_use]
+    pub const fn picture(self) -> Option<ExpressionArtKind> {
+        match self {
+            Self::Body | Self::Face => None,
+            Self::MouthSheet => Some(ExpressionArtKind::MouthSheet),
+            Self::ClosedEyes => Some(ExpressionArtKind::ClosedEyes),
+            Self::HeadGraph => Some(ExpressionArtKind::HeadGraph),
+        }
+    }
+
+    #[must_use]
+    pub const fn of_picture(kind: ExpressionArtKind) -> Self {
+        match kind {
+            ExpressionArtKind::MouthSheet => Self::MouthSheet,
+            ExpressionArtKind::ClosedEyes => Self::ClosedEyes,
+            ExpressionArtKind::HeadGraph => Self::HeadGraph,
+        }
+    }
+
+    /// The key of the picture this unit draws.
+    #[must_use]
+    pub const fn picture_key(self) -> Option<&'static str> {
+        match self {
+            Self::Body | Self::Face => None,
+            Self::MouthSheet => Some(MOUTH_SHEET),
+            Self::ClosedEyes => Some(CLOSED_EYES),
+            Self::HeadGraph => Some(HEAD_GRAPH),
+        }
+    }
+
+    /// The units whose runs make the file `key`.
+    #[must_use]
+    pub fn making(key: &str) -> Vec<Self> {
+        if key.starts_with(LAYERS) {
+            return vec![Self::Body, Self::Face];
+        }
+        Self::ALL
+            .into_iter()
+            .filter(|unit| unit.picture_key() == Some(key))
+            .collect()
+    }
+}
+
+/// A job's directory name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct JobId(String);
+
+impl JobId {
+    /// `None` for text no job is named by.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let safe = !text.is_empty()
+            && text.len() <= 64
+            && text.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+        safe.then(|| Self(text.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for JobId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A file's state, derived from its versions and the job's other files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileState {
+    /// Empty, and nothing can make it yet: it waits for a file.
+    AwaitingFile,
+    /// Empty, and a run can make it now.
+    ReadyToGenerate,
+    /// Its current version came from an image model.
+    Generated,
+    /// Its current version is a file the person gave.
+    Given,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionOrigin {
+    /// From paid responses: the picture's, or a layer set's body and face.
+    Generated {
+        service: ImageService,
+        model: String,
+        responses: Vec<u32>,
+    },
+    Given {
+        file_name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileVersion {
+    pub id: u32,
+    pub at: SystemTime,
+    pub origin: VersionOrigin,
+    /// Made from inputs that are no longer the current ones.
+    pub outdated: bool,
+}
+
+/// One of a job's files, with its versions, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobFile {
+    pub key: String,
+    pub state: FileState,
+    pub optional: bool,
+    pub versions: Vec<FileVersion>,
+    pub current: Option<u32>,
+}
+
+impl JobFile {
+    /// The current version is outdated.
+    #[must_use]
+    pub fn outdated(&self) -> bool {
+        self.versions
+            .iter()
+            .any(|version| Some(version.id) == self.current && version.outdated)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerSetInfo {
+    pub id: u32,
+    pub at: SystemTime,
+    pub origin: VersionOrigin,
+    /// Made from a drawing version that is no longer current.
+    pub outdated: bool,
+    pub current: bool,
+    /// The canvas's width and height.
+    pub size: (usize, usize),
+}
+
+/// A job as the list shows it, read without any image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobSummary {
+    pub id: JobId,
+    pub name: String,
+    pub created: SystemTime,
+    pub changed: SystemTime,
+    pub has_drawing: bool,
+    pub has_layers: bool,
+    /// The pictures with a current version.
+    pub pictures: Vec<ExpressionArtKind>,
+    /// When it was last rigged.
+    pub rigged: Option<SystemTime>,
+}
+
+/// A rigged job's model, to open as a session.
+#[derive(Debug)]
+pub struct Rigged {
+    pub model: Model,
+    /// The job's name, the model's name.
+    pub name: String,
+    /// What did not stop the rig but went unused, such as a head graph that
+    /// could not be read.
+    pub warnings: Vec<String>,
+}
+
+/// Layers the person gives, named as
+/// [`catchlight_auto_rig::see_through::attachments`] names them: `psd`, or
+/// `info` and each `texture:<layer>`, then any of `drawing`, `head`,
+/// `mouth_sheet`, `closed_eyes` and `head_graph`.
+#[derive(Debug, Clone, Default)]
+pub struct GivenLayers {
+    /// The PSD's or the folder's name, which a new job is named after.
+    pub title: String,
+    /// The PSD's file name or the folder's, recorded as where the layers
+    /// came from.
+    pub file_name: String,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+/// A snapshot of one job's record, read from disk.
+#[derive(Debug, Clone)]
+pub struct CharacterJob {
+    id: JobId,
+    record: Record,
+}
+
+fn time(ms: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(ms)
+}
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
+}
+
+fn bad(message: impl Into<String>) -> EditorError {
+    EditorError::BadRequest(message.into())
+}
+
+const PLAIN: [&str; 5] = [DRAWING, HEAD, MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH];
+
+impl CharacterJob {
+    #[must_use]
+    pub const fn id(&self) -> &JobId {
+        &self.id
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.record.name
+    }
+
+    #[must_use]
+    pub fn created(&self) -> SystemTime {
+        time(self.record.created)
+    }
+
+    #[must_use]
+    pub fn changed(&self) -> SystemTime {
+        time(self.record.changed)
+    }
+
+    #[must_use]
+    pub fn rigged(&self) -> Option<SystemTime> {
+        self.record.rigged.map(time)
+    }
+
+    #[must_use]
+    pub const fn rig_settings(&self) -> &RigSettings {
+        &self.record.rig
+    }
+
+    fn origin(&self, origin: &Origin) -> VersionOrigin {
+        match origin {
+            Origin::Given { file_name } => VersionOrigin::Given {
+                file_name: file_name.clone(),
+            },
+            Origin::Generated { responses } => {
+                let last = responses.last().and_then(|&id| self.record.response(id));
+                VersionOrigin::Generated {
+                    service: last.map_or(ImageService::Gemini, |r| r.service),
+                    model: last.map_or_else(String::new, |r| r.model.clone()),
+                    responses: responses.clone(),
+                }
+            }
+        }
+    }
+
+    fn file(&self, key: &str, track: Option<&Track>, optional: bool, outdated: bool) -> JobFile {
+        let empty = Track::default();
+        let track = track.unwrap_or(&empty);
+        let versions = track
+            .versions
+            .iter()
+            .map(|version| FileVersion {
+                id: version.id,
+                at: time(version.at),
+                origin: self.origin(&version.origin),
+                outdated: outdated || self.record.picture_outdated(version),
+            })
+            .collect();
+        let state = match track.current().map(|version| &version.origin) {
+            Some(Origin::Given { .. }) => FileState::Given,
+            Some(Origin::Generated { .. }) => FileState::Generated,
+            None => {
+                let makers = Unit::making(key);
+                if makers
+                    .iter()
+                    .any(|&unit| self.record.availability(unit).is_ok())
+                {
+                    FileState::ReadyToGenerate
+                } else {
+                    FileState::AwaitingFile
+                }
+            }
+        };
+        JobFile {
+            key: key.to_owned(),
+            state,
+            optional,
+            versions,
+            current: track.current,
+        }
+    }
+
+    /// Every file: the drawing, the current set's layers back to front, the
+    /// head and the pictures. Without a layer set, `layers/info` stands for
+    /// the layers to come.
+    #[must_use]
+    pub fn files(&self) -> Vec<JobFile> {
+        let record = &self.record;
+        let mut files = vec![self.file(DRAWING, Some(&record.drawing), false, false)];
+        match record.current_set() {
+            Some(set) => {
+                let outdated = record.set_outdated(set);
+                files.push(self.file(LAYER_INFO, Some(&set.info), false, outdated));
+                for layer in &set.layers {
+                    let key = layer_key(&layer.tag);
+                    files.push(self.file(&key, Some(&layer.track), layer.optional, outdated));
+                }
+            }
+            None => files.push(self.file(LAYER_INFO, None, false, false)),
+        }
+        for key in [HEAD, MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH] {
+            let optional = matches!(key, HEAD | HEAD_GRAPH);
+            files.push(self.file(key, record.track(key), optional, false));
+        }
+        files
+    }
+
+    #[must_use]
+    pub fn file_of(&self, key: &str) -> Option<JobFile> {
+        self.files().into_iter().find(|file| file.key == key)
+    }
+
+    /// Every layer set, oldest first.
+    #[must_use]
+    pub fn layer_sets(&self) -> Vec<LayerSetInfo> {
+        let record = &self.record;
+        record
+            .sets
+            .iter()
+            .map(|set| LayerSetInfo {
+                id: set.id,
+                at: time(set.at),
+                origin: self.origin(&set.origin),
+                outdated: record.set_outdated(set),
+                current: record.current_set == Some(set.id),
+                size: (set.frame[1], set.frame[0]),
+            })
+            .collect()
+    }
+
+    /// Each unit, and why it cannot run now when it cannot. A picture is
+    /// only checked against what the files hold: whether the character has
+    /// what it is drawn from is [`CharacterJobs::units`]'s to say.
+    #[must_use]
+    pub fn units(&self) -> Vec<(Unit, Result<(), String>)> {
+        Unit::ALL
+            .into_iter()
+            .map(|unit| (unit, self.record.availability(unit)))
+            .collect()
+    }
+
+    /// `units` with the units a run of them needs too: a face without a
+    /// usable body response brings the body; a body brings the face, whose
+    /// old response it makes unusable; a picture without a layer set brings
+    /// the split.
+    #[must_use]
+    pub fn closure(&self, units: &[Unit]) -> Vec<Unit> {
+        self.record.closure(units)
+    }
+
+    /// A body response is paid for that a face request can be framed on, so
+    /// a split now costs only the face.
+    #[must_use]
+    pub fn has_usable_body(&self) -> bool {
+        self.record.usable_body().is_some()
+    }
+
+    /// The files `unit` makes in this job.
+    #[must_use]
+    pub fn files_of(&self, unit: Unit) -> Vec<String> {
+        if let Some(key) = unit.picture_key() {
+            return vec![key.to_owned()];
+        }
+        let mut keys = vec![LAYER_INFO.to_owned()];
+        match self.record.current_set() {
+            Some(set) => keys.extend(set.layers.iter().map(|layer| layer_key(&layer.tag))),
+            None => keys.extend(
+                catchlight_auto_rig::split::parts()
+                    .into_iter()
+                    .map(|(tag, _)| layer_key(&tag)),
+            ),
+        }
+        keys
+    }
+
+    /// Whether the job can be rigged: a layer set, mouth shapes and closed
+    /// eyes.
+    pub fn can_rig(&self) -> Result<(), String> {
+        let record = &self.record;
+        let mut missing = Vec::new();
+        if record.current_set.is_none() {
+            missing.push("layers");
+        }
+        if record.mouth_sheet.current.is_none() {
+            missing.push("mouth shapes");
+        }
+        if record.closed_eyes.current.is_none() {
+            missing.push("closed eyes");
+        }
+        match missing.as_slice() {
+            [] => Ok(()),
+            [one] => Err(format!("Rigging needs {one}.")),
+            [rest @ .., last] => Err(format!("Rigging needs {} and {last}.", rest.join(", "))),
+        }
+    }
+
+    fn summary(&self) -> JobSummary {
+        let record = &self.record;
+        JobSummary {
+            id: self.id.clone(),
+            name: record.name.clone(),
+            created: self.created(),
+            changed: self.changed(),
+            has_drawing: record.drawing.current.is_some(),
+            has_layers: record.current_set.is_some(),
+            pictures: [
+                (ExpressionArtKind::MouthSheet, &record.mouth_sheet),
+                (ExpressionArtKind::ClosedEyes, &record.closed_eyes),
+                (ExpressionArtKind::HeadGraph, &record.head_graph),
+            ]
+            .into_iter()
+            .filter(|(_, track)| track.current.is_some())
+            .map(|(kind, _)| kind)
+            .collect(),
+            rigged: self.rigged(),
+        }
+    }
+}
+
+/// Every tuning key with its default, range and meaning.
+#[must_use]
+pub fn tuning_keys() -> Vec<TuningKey> {
+    Tuning::described()
+}
+
+/// Tuning overrides as the rig takes them; why not for one it refuses.
+pub fn tuning_overrides(tuning: &[(String, f64)]) -> Result<Vec<Override>, String> {
+    tuning
+        .iter()
+        .map(|(key, value)| Override::of(key, *value))
+        .collect()
+}
+
+type Availability = Vec<(Unit, Result<(), String>)>;
+
+/// The character jobs kept in one directory, one directory each.
+#[derive(Debug)]
+pub struct CharacterJobs {
+    root: PathBuf,
+    /// One lock per job, held while its record is read and rewritten.
+    locks: Mutex<HashMap<JobId, Arc<Mutex<()>>>>,
+    /// Which pictures each set of layers can be drawn from, as building
+    /// the character to find out takes a while.
+    drawable: Mutex<HashMap<(JobId, Fingerprint), Availability>>,
+}
+
+/// This user's jobs directory: `jobs` beside the directory
+/// [`user_kept_dir`](crate::user_kept_dir) names, under
+/// `CATCHLIGHT_STATE_DIR` when it is set.
+#[must_use]
+pub fn user_jobs_dir() -> Option<PathBuf> {
+    Some(crate::kept_store::user_state_dir(|name| std::env::var_os(name))?.join("jobs"))
+}
+
+fn named(path: &Path, e: io::Error) -> EditorError {
+    EditorError::Io(io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
+
+impl CharacterJobs {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            locks: Mutex::default(),
+            drawable: Mutex::default(),
+        }
+    }
+
+    /// This user's, or `None` when the environment names no directory.
+    #[must_use]
+    pub fn for_user() -> Option<Self> {
+        Some(Self::new(user_jobs_dir()?))
+    }
+
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn dir(&self, id: &JobId) -> PathBuf {
+        self.root.join(&id.0)
+    }
+
+    fn job_lock(&self, id: &JobId) -> Arc<Mutex<()>> {
+        lock(&self.locks).entry(id.clone()).or_default().clone()
+    }
+
+    fn read_record(&self, id: &JobId) -> Result<Record, EditorError> {
+        let path = self.dir(id).join(RECORD);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(bad(format!("there is no character job {id}")));
+            }
+            Err(e) => return Err(named(&path, e)),
+        };
+        let format = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|value| value.get("format")?.as_u64());
+        if format.is_some_and(|format| format > u64::from(record::FORMAT)) {
+            return Err(bad(format!(
+                "{}: written by a newer editor (format {})",
+                path.display(),
+                format.unwrap_or_default()
+            )));
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(|e| bad(format!("{}: not a character job: {e}", path.display())))
+    }
+
+    fn write_record(&self, id: &JobId, record: &Record) -> Result<(), EditorError> {
+        let dir = self.dir(id);
+        let path = dir.join(RECORD);
+        let bytes = serde_json::to_vec_pretty(record).map_err(|e| bad(e.to_string()))?;
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| atomic::write(&path, &bytes))
+            .map_err(|e| named(&path, e))
+    }
+
+    /// Reads, changes and writes `id`'s record, holding its lock. Nothing is
+    /// written when `change` fails.
+    fn update<R>(
+        &self,
+        id: &JobId,
+        change: impl FnOnce(&mut Record) -> Result<R, EditorError>,
+    ) -> Result<R, EditorError> {
+        let held = self.job_lock(id);
+        let _held = lock(&held);
+        let mut record = self.read_record(id)?;
+        let changed = change(&mut record)?;
+        record.changed = now().max(record.changed);
+        self.write_record(id, &record)?;
+        Ok(changed)
+    }
+
+    /// Writes `bytes` among `id`'s content, once, and returns their name.
+    fn put(&self, id: &JobId, bytes: &[u8]) -> Result<String, EditorError> {
+        let hash = crate::lifecycle::sha256(bytes);
+        let dir = self.dir(id).join(CONTENT);
+        let path = dir.join(&hash);
+        if !path.is_file() {
+            std::fs::create_dir_all(&dir)
+                .and_then(|()| atomic::write(&path, bytes))
+                .map_err(|e| named(&path, e))?;
+        }
+        Ok(hash)
+    }
+
+    fn content(&self, id: &JobId, hash: &str) -> Result<Vec<u8>, EditorError> {
+        let path = self.dir(id).join(CONTENT).join(hash);
+        std::fs::read(&path).map_err(|e| named(&path, e))
+    }
+
+    /// Starts an empty job named `name`.
+    pub fn create(&self, name: &str) -> Result<JobId, EditorError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(bad("a character job needs a name"));
+        }
+        let mut random = [0u8; 4];
+        getrandom::fill(&mut random).map_err(|e| bad(e.to_string()))?;
+        let stamp = now();
+        let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let id = JobId(format!("{stamp:013x}-{suffix}"));
+        self.write_record(&id, &Record::new(name.to_owned(), stamp))?;
+        Ok(id)
+    }
+
+    /// A new job for `drawing`, named after `file_name`'s stem.
+    pub fn create_from_drawing(
+        &self,
+        drawing: &[u8],
+        file_name: &str,
+    ) -> Result<JobId, EditorError> {
+        check_drawing(drawing)?;
+        let id = self.create(&stem(file_name))?;
+        self.give(&id, DRAWING, drawing, file_name)?;
+        Ok(id)
+    }
+
+    /// A new job for `layers`, named after their title.
+    pub fn create_from_layers(&self, layers: &GivenLayers) -> Result<JobId, EditorError> {
+        let id = self.create(&layers.title)?;
+        if let Err(error) = self.give_layers(&id, layers) {
+            let _ = self.delete(&id);
+            return Err(error);
+        }
+        Ok(id)
+    }
+
+    /// Every job, the most recently changed first, without reading any
+    /// image. A job whose record cannot be read is left out.
+    #[must_use]
+    pub fn list(&self) -> Vec<JobSummary> {
+        let mut jobs: Vec<JobSummary> = self.all().iter().map(CharacterJob::summary).collect();
+        jobs.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| b.id.cmp(&a.id)));
+        jobs
+    }
+
+    fn all(&self) -> Vec<CharacterJob> {
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    tracing::warn!(root = %self.root.display(), "cannot list character jobs: {e}");
+                }
+                return Vec::new();
+            }
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let id = JobId::parse(entry.file_name().to_str()?)?;
+                match self.read_record(&id) {
+                    Ok(record) => Some(CharacterJob { id, record }),
+                    Err(error) => {
+                        tracing::warn!(job = %id, "skipping a character job: {error}");
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// The most recently changed job whose current drawing is `drawing`.
+    #[must_use]
+    pub fn find_by_drawing(&self, drawing: &[u8]) -> Option<JobId> {
+        let hash = crate::lifecycle::sha256(drawing);
+        self.all()
+            .into_iter()
+            .filter(|job| {
+                job.record
+                    .drawing
+                    .current()
+                    .is_some_and(|v| v.content == hash)
+            })
+            .max_by_key(|job| job.record.changed)
+            .map(|job| job.id)
+    }
+
+    pub fn open(&self, id: &JobId) -> Result<CharacterJob, EditorError> {
+        Ok(CharacterJob {
+            id: id.clone(),
+            record: self.read_record(id)?,
+        })
+    }
+
+    /// Removes the job and everything made for it.
+    pub fn delete(&self, id: &JobId) -> Result<(), EditorError> {
+        let held = self.job_lock(id);
+        let _held = lock(&held);
+        let dir = self.dir(id);
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(named(&dir, e)),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn rename(&self, id: &JobId, name: &str) -> Result<(), EditorError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(bad("a character job needs a name"));
+        }
+        self.update(id, |record| {
+            name.clone_into(&mut record.name);
+            Ok(())
+        })
+    }
+
+    /// The current drawing's bytes, for a thumbnail.
+    pub fn drawing(&self, id: &JobId) -> Result<Option<Vec<u8>>, EditorError> {
+        let record = self.read_record(id)?;
+        record
+            .drawing
+            .current()
+            .map(|version| self.content(id, &version.content))
+            .transpose()
+    }
+
+    /// The bytes of `key`'s version `version`, else its current one. A
+    /// layer's are its own box's; see [`Self::full_canvas_layer`].
+    pub fn file_bytes(
+        &self,
+        id: &JobId,
+        key: &str,
+        version: Option<u32>,
+    ) -> Result<Vec<u8>, EditorError> {
+        let record = self.read_record(id)?;
+        let track = record
+            .track(key)
+            .ok_or_else(|| bad(format!("this job has no file {key}")))?;
+        let found = match version {
+            Some(version) => track.version(version),
+            None => track.current(),
+        };
+        let found = found.ok_or_else(|| bad(format!("{key} has no such version")))?;
+        self.content(id, &found.content)
+    }
+
+    /// Makes `version` of `key` current again; a layer's within the current
+    /// layer set.
+    pub fn make_current(&self, id: &JobId, key: &str, version: u32) -> Result<(), EditorError> {
+        self.update(id, |record| {
+            let track = record
+                .track_mut(key)
+                .ok_or_else(|| bad(format!("this job has no file {key}")))?;
+            if track.version(version).is_none() {
+                return Err(bad(format!("{key} has no version {version}")));
+            }
+            track.current = Some(version);
+            Ok(())
+        })
+    }
+
+    pub fn make_set_current(&self, id: &JobId, set: u32) -> Result<(), EditorError> {
+        self.update(id, |record| {
+            if record.set(set).is_none() {
+                return Err(bad(format!("this job has no layer set {set}")));
+            }
+            record.current_set = Some(set);
+            Ok(())
+        })
+    }
+
+    /// Takes the person's file as `key`'s current version: any of the plain
+    /// files, `layers/info` or one layer of the current set. A layer must be
+    /// as large as the canvas, when it is cut to what it draws and placed
+    /// where it was, or as large as the layer's current box, when it stays
+    /// in that box. Giving bytes a version already holds makes that version
+    /// current. Returns the current version.
+    pub fn give(
+        &self,
+        id: &JobId,
+        key: &str,
+        bytes: &[u8],
+        file_name: &str,
+    ) -> Result<u32, EditorError> {
+        let origin = Origin::Given {
+            file_name: file_name.to_owned(),
+        };
+        if PLAIN.contains(&key) {
+            match key {
+                DRAWING => check_drawing(bytes)?,
+                _ => check_picture(bytes, key)?,
+            }
+            let content = self.put(id, bytes)?;
+            return self.update(id, |record| {
+                let version = record.take_id();
+                let track = record.track_mut(key).ok_or_else(|| bad("no such file"))?;
+                Ok(track.add(Version {
+                    id: version,
+                    at: now(),
+                    content,
+                    origin,
+                    xyxy: None,
+                }))
+            });
+        }
+        let record = self.read_record(id)?;
+        let set = record
+            .current_set()
+            .ok_or_else(|| bad("there are no layers yet: give a layer set or split the drawing"))?;
+        let (content, xyxy) = if key == LAYER_INFO {
+            source::check_info(bytes, set.frame)?;
+            (self.put(id, bytes)?, None)
+        } else {
+            let tag = key
+                .strip_prefix(LAYERS)
+                .filter(|tag| set.layer(tag).is_some());
+            let tag = tag.ok_or_else(|| bad(format!("this job has no file {key}")))?;
+            let current = self.layer_box(id, set, tag)?;
+            let (bytes, xyxy) = source::placed_layer(bytes, key, set.frame, current)?;
+            (self.put(id, &bytes)?, Some(xyxy))
+        };
+        let set_id = set.id;
+        self.update(id, |record| {
+            if record.current_set != Some(set_id) {
+                return Err(bad("the layer set changed while the file was read"));
+            }
+            let version = record.take_id();
+            let track = record.track_mut(key).ok_or_else(|| bad("no such file"))?;
+            Ok(track.add(Version {
+                id: version,
+                at: now(),
+                content,
+                origin,
+                xyxy,
+            }))
+        })
+    }
+
+    /// Takes the person's layers as a new current layer set, and the
+    /// pictures given with them as their files' current versions.
+    pub fn give_layers(&self, id: &JobId, layers: &GivenLayers) -> Result<u32, EditorError> {
+        let given = source::GivenSet::read(layers)?;
+        let mut contents = Vec::new();
+        for (key, bytes) in &given.pictures {
+            if *key == DRAWING {
+                check_drawing(bytes)?;
+            } else {
+                check_picture(bytes, key)?;
+            }
+            contents.push((*key, self.put(id, bytes)?));
+        }
+        let info = self.put(id, &given.info)?;
+        let mut images = Vec::new();
+        for (tag, png) in &given.images {
+            images.push((tag.clone(), self.put(id, png)?));
+        }
+        let picture = given
+            .picture
+            .as_deref()
+            .map(|png| self.put(id, png))
+            .transpose()?;
+        let origin = Origin::Given {
+            file_name: layers.file_name.clone(),
+        };
+        let at = now();
+        self.update(id, |record| {
+            let mut drawing = None;
+            for (key, content) in contents {
+                let version = record.take_id();
+                let track = record.track_mut(key).ok_or_else(|| bad("no such file"))?;
+                let current = track.add(Version {
+                    id: version,
+                    at,
+                    content,
+                    origin: origin.clone(),
+                    xyxy: None,
+                });
+                if key == DRAWING {
+                    drawing = Some(current);
+                }
+            }
+            let set = record.take_id();
+            let version = |record: &mut Record, content: String| {
+                let mut track = Track::default();
+                track.add(Version {
+                    id: record.take_id(),
+                    at,
+                    content,
+                    origin: origin.clone(),
+                    xyxy: None,
+                });
+                track
+            };
+            let info = version(record, info);
+            let layers = images
+                .into_iter()
+                .map(|(tag, content)| record::Layer {
+                    tag,
+                    track: version(record, content),
+                    optional: false,
+                })
+                .collect();
+            record.sets.push(record::Set {
+                id: set,
+                at,
+                origin: origin.clone(),
+                drawing,
+                picture,
+                frame: given.frame,
+                info,
+                layers,
+            });
+            record.current_set = Some(set);
+            Ok(set)
+        })
+    }
+
+    /// The layer `tag` of the current set, placed on a transparent canvas
+    /// as large as the set's, as a PNG: a copy to edit and give back.
+    pub fn full_canvas_layer(&self, id: &JobId, tag: &str) -> Result<Vec<u8>, EditorError> {
+        let record = self.read_record(id)?;
+        let set = record
+            .current_set()
+            .ok_or_else(|| bad("there are no layers yet"))?;
+        let layer = set
+            .layer(tag)
+            .ok_or_else(|| bad(format!("this job has no layer {tag:?}")))?;
+        let version = layer.track.current();
+        let version = version.ok_or_else(|| bad(format!("the layer {tag:?} is empty")))?;
+        let at = match version.xyxy {
+            Some(xyxy) => xyxy,
+            None => self.layer_box(id, set, tag)?.unwrap_or_default(),
+        };
+        source::on_canvas(&self.content(id, &version.content)?, at, set.frame)
+    }
+
+    /// The box the current version of `tag` sits in, if it has one.
+    fn layer_box(
+        &self,
+        id: &JobId,
+        set: &record::Set,
+        tag: &str,
+    ) -> Result<Option<[i64; 4]>, EditorError> {
+        let Some(version) = set.layer(tag).and_then(|layer| layer.track.current()) else {
+            return Ok(None);
+        };
+        if version.xyxy.is_some() {
+            return Ok(version.xyxy);
+        }
+        let info = set
+            .info
+            .current()
+            .ok_or_else(|| bad("the layers have no info"))?;
+        source::info_box(&self.content(id, &info.content)?, tag)
+    }
+
+    /// Remembers what the next rig is built with.
+    pub fn set_rig_settings(&self, id: &JobId, settings: RigSettings) -> Result<(), EditorError> {
+        tuning_overrides(&settings.tuning).map_err(bad)?;
+        self.update(id, |record| {
+            record.rig = settings;
+            Ok(())
+        })
+    }
+
+    /// Rigs the job's current files with its rig settings.
+    pub fn rig(&self, id: &JobId) -> Result<Rigged, EditorError> {
+        self.rig_with(id, crate::see_through::user_face_landmarker)
+    }
+
+    /// [`Self::rig`], reading a head graph with the landmarker `landmarker`
+    /// makes; it is only made for a head graph that decodes.
+    pub fn rig_with(
+        &self,
+        id: &JobId,
+        landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
+    ) -> Result<Rigged, EditorError> {
+        let job = self.open(id)?;
+        job.can_rig().map_err(bad)?;
+        let record = &job.record;
+        let source = self.source(id, record)?;
+        let read = |track: &Track| {
+            track
+                .current()
+                .map(|version| self.content(id, &version.content))
+                .transpose()
+        };
+        let art = catchlight_auto_rig::ExpressionArt {
+            mouth_sheet: read(&record.mouth_sheet)?,
+            closed_eyes: read(&record.closed_eyes)?,
+        };
+        let graph = read(&record.head_graph)?;
+        let tuning = tuning_overrides(&record.rig.tuning).map_err(bad)?;
+        let options = crate::see_through::rig_options(record.rig.options);
+        let (model, warnings) = crate::see_through::rig_source(
+            &source,
+            &art,
+            graph.as_deref(),
+            options,
+            tuning,
+            landmarker,
+        )?;
+        self.update(id, |record| {
+            record.rigged = Some(now());
+            Ok(())
+        })?;
+        Ok(Rigged {
+            model,
+            name: record.name.clone(),
+            warnings,
+        })
+    }
+
+    /// [`CharacterJob::units`], with each picture checked against the
+    /// character the current layers make: whether it has the mouth, the
+    /// open eyes and the head the picture is drawn from. The first check of
+    /// a set of layers builds the character, which takes a moment.
+    pub fn units(&self, job: &CharacterJob) -> Availability {
+        let mut units = job.units();
+        let Some(fingerprint) = job.record.current_set().and_then(record::Set::fingerprint) else {
+            return units;
+        };
+        let cached = (job.id.clone(), fingerprint);
+        let drawable = lock(&self.drawable).get(&cached).cloned();
+        let drawable = drawable.unwrap_or_else(|| {
+            let found = self.drawable(job);
+            lock(&self.drawable).insert(cached, found.clone());
+            found
+        });
+        for (unit, available) in &mut units {
+            if let Some((_, drawable)) = drawable.iter().find(|(u, _)| u == unit) {
+                available.clone_from(drawable);
+            }
+        }
+        units
+    }
+
+    fn drawable(&self, job: &CharacterJob) -> Availability {
+        let requests = self
+            .source(&job.id, &job.record)
+            .and_then(|source| crate::see_through::art_requests_of(&source));
+        let pictures = Unit::ALL
+            .into_iter()
+            .filter(|unit| unit.picture().is_some());
+        match requests {
+            Ok(requests) => requests
+                .into_iter()
+                .map(|(kind, request)| {
+                    let unit = Unit::of_picture(kind);
+                    (unit, request.map(|_| ()).map_err(|e| e.to_string()))
+                })
+                .collect(),
+            Err(error) => pictures
+                .map(|unit| (unit, Err(error.to_string())))
+                .collect(),
+        }
+    }
+}
+
+fn stem(file_name: &str) -> String {
+    let name = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(name);
+    if stem.trim().is_empty() {
+        "character".to_owned()
+    } else {
+        stem.to_owned()
+    }
+}
+
+fn check_drawing(bytes: &[u8]) -> Result<(), EditorError> {
+    decode(bytes, "drawing", small_enough, on_white)
+        .map(|_| ())
+        .map_err(|e| crate::see_through::refused(&e))
+}
+
+fn check_picture(bytes: &[u8], key: &str) -> Result<(), EditorError> {
+    let name = key.replace('_', " ");
+    decode(bytes, &name, small_enough, pil::decode_rgba)
+        .map(|_| ())
+        .map_err(|e| crate::see_through::refused(&e))
+}

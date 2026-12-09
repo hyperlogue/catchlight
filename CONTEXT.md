@@ -336,6 +336,31 @@ parts to an open model; or a manifest or a structure with its images made
 into a new session. A structure that is a fragment can instead be installed
 into an existing session.
 
+**Character job**:
+Everything made for one character drawing, kept per user until the person
+deletes it: the drawing, its layer sets, the pictures drawn from them and
+every paid response. Each of its files has versions, one of them current. A
+version is **generated** when it came from an image model, **given** when the
+person supplied it, and **outdated** when what it was made from is no longer
+current. Nothing paid for is lost: a response is on disk before anything else
+is done with it.
+_Avoid_: job (alone — that's background work in the Editor), wizard
+
+**Layer set**:
+A character's See-through layers as the rig reads them: one canvas, an info
+giving each layer's box and depth, and a picture per layer. A set is
+assembled from a body response and the face response framed on it, or comes
+from a PSD or layer folder the person gives; its layers can each be replaced
+and reverted on their own.
+_Avoid_: split (that's making one), export
+
+**Job unit**:
+One paid request a character job can run: the body, the face, the mouth
+shapes, the closed eyes or the head graph. A unit brings the units it needs
+into the same run: a face without a usable body response brings the body, a
+body brings the face, and a picture without a layer set brings both.
+_Avoid_: step, task
+
 **Manifest**:
 A JSON description of a model as loose textures, params and nodes, with
 meshes generated from the textures rather than authored. Written by hand or

@@ -151,6 +151,21 @@ impl Editor {
         Ok(created)
     }
 
+    /// Opens `model`, such as one a character job rigged, as a new unsaved
+    /// session named `name`, as `session_new` opens the model it rigs.
+    /// Returns the session and the warnings its model carries.
+    pub fn open_model(
+        &self,
+        model: Model,
+        name: &str,
+    ) -> Result<(SessionId, Vec<String>), EditorError> {
+        let created = self.publish_session(model, Some(name.to_owned()), None, None)?;
+        match created.value {
+            ResponseBody::Session { session, warnings } => Ok((session, warnings)),
+            _ => unreachable!("a new session without an origin is not a fork"),
+        }
+    }
+
     pub(super) fn open_session(&self, path: String) -> Result<Captured<ResponseBody>, EditorError> {
         let model = Model::from_clm_bytes(&self.storage.read(&path)?)?;
         let title = key_stem(&path);
