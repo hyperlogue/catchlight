@@ -80,7 +80,7 @@ impl Workbench {
     /// as artwork for the active model. A mesh draft with unapplied changes
     /// asks before a model opens.
     pub fn drop_files(&mut self, paths: Vec<PathBuf>) -> Result<Dropped, Refusal> {
-        if self.job_panel().is_open() {
+        if self.job_panel().is_open() || self.job_panel().is_past_open() {
             self.drop_on_job_panel(paths);
             return Ok(Dropped::Panel);
         }

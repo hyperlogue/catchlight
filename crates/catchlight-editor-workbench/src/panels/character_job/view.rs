@@ -104,7 +104,7 @@ pub struct JobCard {
     /// The top of the job's drawing or layers, square; `None` shows a
     /// neutral mark.
     pub thumbnail: Option<super::Picture>,
-    /// The job the steps show, marked with [`Self::open_mark`].
+    /// The job the steps showed last, marked with [`Self::open_mark`].
     pub open: bool,
     pub open_mark: Option<&'static str>,
     /// Renaming takes the new name through
@@ -124,11 +124,20 @@ pub struct EmptyPast {
     pub text: &'static str,
 }
 
-/// The past jobs, in place of the steps: [`Workbench::browse_past_jobs`].
+/// The past jobs' own dialog: [`Workbench::open_past_jobs`]. Closing it
+/// is [`Workbench::close_past_jobs`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PastJobsView {
+    pub title: &'static str,
+    pub close: &'static str,
+    /// [`Workbench::new_character_from_past`].
+    pub new: Button,
+    pub error: Option<String>,
+    pub no_store: Option<&'static str>,
+    pub busy: Option<&'static str>,
     pub cards: Vec<JobCard>,
     pub empty: Option<EmptyPast>,
+    pub confirm: Option<ConfirmView>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -607,12 +616,11 @@ pub struct ConfirmView {
     pub confirm: &'static str,
 }
 
-/// The whole panel: the steps of one job, or the past jobs in their place.
+/// The whole panel: the steps of one job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobPanelView {
-    /// "Create a character", or "Past jobs" while they show.
     pub title: &'static str,
-    /// Beside the title on the steps: the job's name.
+    /// Beside the title: the job's name.
     pub subtitle: Option<String>,
     /// [`Workbench::close_character_jobs`]: "Hide" while a run goes.
     pub close: &'static str,
@@ -621,16 +629,10 @@ pub struct JobPanelView {
     pub no_store: Option<&'static str>,
     /// "Reading…" while the store is read or changed.
     pub busy: Option<&'static str>,
-    /// Past jobs show in place of the steps.
-    pub browsing: bool,
-    /// On the steps: [`Workbench::browse_past_jobs`].
-    pub browse: Option<Button>,
-    /// Among past jobs, the arrow left of the title:
-    /// [`Workbench::close_past_jobs`]; this is its tooltip.
-    pub back: Option<&'static str>,
-    /// Among past jobs: [`Workbench::new_character_job`].
-    pub new: Option<Button>,
-    /// In the title bar, on the steps only.
+    /// [`Workbench::browse_past_jobs`]: the steps' dialog gives way to the
+    /// past jobs' own.
+    pub browse: Button,
+    /// In the middle of the title bar.
     pub steps: Vec<StepView>,
     pub step: JobStep,
     /// "Files", over the tree.
@@ -638,8 +640,6 @@ pub struct JobPanelView {
     pub files: Vec<FileRow>,
     pub assets: AssetsView,
     pub rig: RigView,
-    /// While browsing.
-    pub past: Option<PastJobsView>,
     pub footer: Footer,
     pub confirm: Option<ConfirmView>,
 }
@@ -806,7 +806,9 @@ impl JobPanel {
         Some((ran.units.clone(), false, &ran.name))
     }
 
-    fn past_view(&self, wall: SystemTime) -> PastJobsView {
+    /// The past jobs' dialog, with times as of `wall`.
+    #[must_use]
+    pub fn past_view(&self, wall: SystemTime) -> PastJobsView {
         let mut cards = Vec::new();
         for summary in &self.list {
             let running = self.running_on(&summary.id);
@@ -832,7 +834,7 @@ impl JobPanel {
                     .find(|(job, _)| job == &summary.id)
                     .map(|(_, picture)| picture.clone()),
                 open,
-                open_mark: open.then_some("Open"),
+                open_mark: open.then_some("Last opened"),
                 rename: Some("Rename"),
                 delete: Button::new("Delete", running.then(|| "Stop its run first.".to_owned())),
                 dim: false,
@@ -872,7 +874,17 @@ impl JobPanel {
             title: "No characters yet",
             text: "Start a new character, or drop a drawing or layers here.",
         });
-        PastJobsView { cards, empty }
+        PastJobsView {
+            title: "Past jobs",
+            close: "Close",
+            new: self.new_button(),
+            error: self.error.clone(),
+            no_store: self.store_missing().then_some(super::NO_STORE),
+            busy: self.busy().then_some(READING),
+            cards,
+            empty,
+            confirm: self.confirm_view(),
+        }
     }
 
     fn new_button(&self) -> Button {
@@ -1826,32 +1838,19 @@ impl JobPanel {
             },
         };
         let rig = self.rig_view(wall);
-        let browsing = self.browsing;
         JobPanelView {
-            title: if browsing {
-                "Past jobs"
-            } else {
-                "Create a character"
-            },
-            subtitle: (!browsing).then(|| self.subtitle()).flatten(),
+            title: "Create a character",
+            subtitle: self.subtitle(),
             close: if self.run.is_some() { "Hide" } else { "Close" },
             error: self.error.clone(),
             no_store,
             busy: self.busy().then_some(READING),
-            browsing,
-            browse: (!browsing).then(|| Button::new("Browse past jobs", None)),
-            back: browsing.then_some("Back to the character"),
-            new: browsing.then(|| self.new_button()),
-            steps: if browsing {
-                Vec::new()
-            } else {
-                self.steps_view()
-            },
+            browse: Button::new("Browse past jobs", None),
+            steps: self.steps_view(),
             step: self.step,
             files_title: "Files",
             files: self.files_view(),
             footer: self.footer(&assets, &rig),
-            past: browsing.then(|| self.past_view(wall)),
             assets,
             rig,
             confirm: self.confirm_view(),
@@ -1970,6 +1969,14 @@ impl Workbench {
             self.character_jobs
                 .view(self.clock.now(), SystemTime::now())
         })
+    }
+
+    /// The past jobs' own dialog; `None` while it is closed.
+    #[must_use]
+    pub fn past_jobs_view(&self) -> Option<PastJobsView> {
+        self.character_jobs
+            .is_past_open()
+            .then(|| self.character_jobs.past_view(SystemTime::now()))
     }
 
     /// The chip in the top bar while the panel is hidden and a run goes or

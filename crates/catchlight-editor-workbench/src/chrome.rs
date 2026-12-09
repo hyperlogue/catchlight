@@ -92,6 +92,8 @@ pub enum WindowAction {
     NewFromDrawing,
     /// Opens the character jobs panel on a new character's layers.
     ImportLayers,
+    /// Opens the past character jobs' dialog.
+    PastJobs,
     ImportArtwork,
     Save,
     SaveAs,
@@ -741,6 +743,7 @@ impl Workbench {
                         "New Character from Drawing…",
                         "spark",
                     ),
+                    Control::new(WindowAction::PastJobs, "Past Character Jobs…", "history"),
                     Control::new(WindowAction::ImportLayers, "Import Layers…", "composite"),
                     Control::new(WindowAction::ImportArtwork, "Import artwork…", "upload")
                         .enabled(self.can_import_artwork(active)),
@@ -1079,6 +1082,10 @@ impl Workbench {
             }
             WindowAction::ImportLayers => {
                 self.open_new_character(Target::Layers);
+                Ok(Ran::Done)
+            }
+            WindowAction::PastJobs => {
+                self.open_past_jobs();
                 Ok(Ran::Done)
             }
             WindowAction::Save => self.save(session?).map(|_| Ran::Done),

@@ -47,6 +47,9 @@ const RIG_WIDTH: f32 = 780.0;
 const NARROW: f32 = 1300.0;
 /// A past job's picture.
 const CARD_PICTURE: f32 = 96.0;
+/// The past jobs' dialog, less a margin in a smaller window.
+const PAST_WIDTH: f32 = 760.0;
+const PAST_HEIGHT: f32 = 620.0;
 
 /// What the panel keeps between frames: the fields being typed in and the
 /// pictures made ready for drawing.
@@ -285,6 +288,12 @@ impl Shell {
         self.act(cx, action)
     }
 
+    /// Frees the panels' pictures once neither of their dialogs shows.
+    pub(crate) fn release_job_pictures(&mut self, cx: &mut App) {
+        self.characters.release(cx);
+        self.characters.rename = None;
+    }
+
     /// The panel and its confirmation over the window, while it is open.
     pub(crate) fn characters_panel(
         &mut self,
@@ -293,8 +302,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(view) = view else {
-            self.characters.release(cx);
-            self.characters.rename = None;
             return Vec::new();
         };
         let mut notes = Vec::new();
@@ -310,9 +317,6 @@ impl Shell {
             .on_close(cx.listener(|this, _, _, cx| {
                 this.on_jobs(cx, Workbench::close_character_jobs);
             }))
-            .on_escape(cx.listener(|this, _, _, cx| {
-                this.on_jobs(cx, Workbench::escape_character_jobs);
-            }))
             // Every drop anywhere in the window goes to the panel while it
             // shows, never to the model it covers.
             .on_external_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
@@ -321,31 +325,6 @@ impl Shell {
             }));
         if let Some(subtitle) = &view.subtitle {
             modal = modal.subtitle(format!("· {subtitle}"));
-        }
-        if let Some(back) = view.back {
-            modal = modal.leading(
-                div()
-                    .id("jobs-past-back")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(24.0))
-                    .rounded(TOKENS.radius)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(TOKENS.row_hover))
-                    .tooltip(catchlight_ui::tooltip(back))
-                    .child(
-                        Icon::Arrow
-                            .sized(px(16.0))
-                            .text_color(TOKENS.text_secondary)
-                            .with_transformation(catchlight_ui::gpui::Transformation::rotate(
-                                catchlight_ui::gpui::radians(std::f32::consts::PI),
-                            )),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.on_jobs(cx, Workbench::close_past_jobs);
-                    })),
-            );
         }
         if !view.steps.is_empty() {
             modal = modal.header_center(steps(&view.steps).on_select(cx.listener(
@@ -359,7 +338,8 @@ impl Shell {
                 },
             )));
         }
-        if let Some(browse) = &view.browse {
+        {
+            let browse = &view.browse;
             let open = cx.listener(|this, _, _, cx| {
                 this.on_jobs(cx, Workbench::browse_past_jobs);
             });
@@ -376,25 +356,7 @@ impl Shell {
                 )
             };
         }
-        if let Some(new) = &view.new {
-            modal = modal.header_action(job_button("jobs-past-new", new).compact(true).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.on_jobs(cx, Workbench::new_character_job);
-                }),
-            ));
-        }
-        if let Some(past) = &view.past {
-            let body = self.past_jobs(past, view.new.as_ref(), cx);
-            modal = modal.child(
-                column()
-                    .flex_1()
-                    .min_h_0()
-                    .gap(px(10.0))
-                    .pb(px(20.0))
-                    .children(notes)
-                    .child(body.flex_1().min_h_0()),
-            );
-        } else if view.step == JobStep::Rig {
+        if view.step == JobStep::Rig {
             modal = modal.child(
                 div().flex().flex_col().flex_1().min_h_0().child(
                     ScrollArea::new("jobs-rig").flex_1().min_h_0().child(
@@ -432,10 +394,8 @@ impl Shell {
                     .child(right),
             );
         }
-        if !view.browsing {
-            for part in self.footer(&view.footer, cx) {
-                modal = modal.footer(part);
-            }
+        for part in self.footer(&view.footer, cx) {
+            modal = modal.footer(part);
         }
         let mut shown = vec![modal.into_any_element()];
         if let Some(confirm) = &view.confirm {
@@ -543,49 +503,88 @@ impl Shell {
             )
     }
 
-    /// The past jobs as a grid of cards, with the details of one that
-    /// cannot be read below it.
-    fn past_jobs(
+    /// The past jobs' own dialog and its confirmation, while it is open.
+    pub(crate) fn past_jobs_dialog(
         &mut self,
-        past: &PastJobsView,
-        new: Option<&JobButton>,
+        past: Option<&PastJobsView>,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Vec<AnyElement> {
+        let Some(past) = past else {
+            self.characters.rename = None;
+            return Vec::new();
+        };
+        let mut body = column().flex_1().min_h_0().gap(px(10.0));
+        if let Some(text) = past.no_store {
+            body = body.child(note_box(TOKENS.warn).child(Label::new(text)));
+        }
+        if let Some(error) = &past.error {
+            body = body.child(note_box(TOKENS.danger).child(Label::error(error.clone())));
+        }
         if let Some(empty) = &past.empty {
-            let mut shown = column()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(px(14.0))
-                .child(EmptyState::new(Icon::Face, empty.title).body(empty.text));
-            if let Some(new) = new {
-                shown = shown.child(
-                    job_button("jobs-past-empty-new", new)
-                        .variant(ButtonVariant::Primary)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.on_jobs(cx, Workbench::new_character_job);
-                        })),
-                );
-            }
-            return shown;
-        }
-        let mut grid = auto_columns("jobs-past-grid", px(300.0)).gap(px(12.0));
-        let mut details = None;
-        for card in &past.cards {
-            if let Some(unreadable) = card.unreadable.as_ref().filter(|u| u.expanded) {
-                details = Some(Self::unreadable_details(card, unreadable, cx));
-            }
-            grid = grid.child(self.job_card(card, cx));
-        }
-        div().flex().flex_col().min_h_0().child(
-            ScrollArea::new("jobs-past").flex_1().min_h_0().child(
+            body = body.child(
                 column()
-                    .gap(px(14.0))
-                    .pb(px(4.0))
-                    .child(grid)
-                    .children(details),
-            ),
-        )
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(EmptyState::new(Icon::Face, empty.title).body(empty.text)),
+            );
+        } else {
+            let mut grid = auto_columns("jobs-past-grid", px(300.0)).gap(px(12.0));
+            let mut details = None;
+            for card in &past.cards {
+                if let Some(unreadable) = card.unreadable.as_ref().filter(|u| u.expanded) {
+                    details = Some(Self::unreadable_details(card, unreadable, cx));
+                }
+                grid = grid.child(self.job_card(card, cx));
+            }
+            body = body.child(
+                div().flex().flex_col().flex_1().min_h_0().child(
+                    ScrollArea::new("jobs-past").flex_1().min_h_0().child(
+                        column()
+                            .gap(px(14.0))
+                            .pb(px(4.0))
+                            .child(grid)
+                            .children(details),
+                    ),
+                ),
+            );
+        }
+        let status = past.busy.map(|busy| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Label::new(busy).color(TOKENS.text_secondary))
+        });
+        let modal = Modal::new("jobs-past", past.title)
+            .size(px(PAST_WIDTH), px(PAST_HEIGHT))
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.on_jobs(cx, Workbench::close_past_jobs);
+            }))
+            .on_external_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
+                let paths = dropped.paths().to_vec();
+                this.on_jobs(cx, |wb| wb.drop_on_job_panel(paths));
+            }))
+            .child(body)
+            .footer(status.unwrap_or_else(|| div().flex_1()))
+            .footer(
+                Button::new("jobs-past-close", past.close).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.on_jobs(cx, Workbench::close_past_jobs);
+                    },
+                )),
+            )
+            .footer(
+                job_button("jobs-past-new", &past.new)
+                    .variant(ButtonVariant::Primary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.on_jobs(cx, Workbench::new_character_from_past);
+                    })),
+            );
+        let mut shown = vec![modal.into_any_element()];
+        if let Some(confirm) = &past.confirm {
+            shown.push(Self::confirm(confirm, cx).into_any_element());
+        }
+        shown
     }
 
     fn unreadable_details(

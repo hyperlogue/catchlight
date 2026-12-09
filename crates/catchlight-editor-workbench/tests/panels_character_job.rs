@@ -32,7 +32,8 @@ use catchlight_editor_server::character_job::{
 use catchlight_editor_server::{Editor, EditorError, ImageModel, NoKeptStore, Unit};
 use catchlight_editor_workbench::panels::character_job::{
     CharacterJobId, Content, Dropped, FileRow, FooterAction, GenerateView, JobCard, JobPanelView,
-    JobStep, KeyState, LayersView, PreviewBody, RowState, RunView, ServicePick, Target,
+    JobStep, KeyState, LayersView, PastJobsView, PreviewBody, RowState, RunView, ServicePick,
+    Target,
 };
 use catchlight_editor_workbench::{NoticeLevel, Workbench};
 
@@ -427,15 +428,19 @@ impl Panel {
 
     /// The past jobs, browsed and left again when they were not showing.
     fn cards(&mut self) -> Vec<JobCard> {
-        if let Some(past) = self.view().past {
+        if let Some(past) = self.bench.workbench.past_jobs_view() {
             return past.cards;
         }
         self.wb().browse_past_jobs();
         self.settle_beside_run();
-        let cards = self.view().past.unwrap().cards;
-        self.wb().close_past_jobs();
+        let cards = self.past().cards;
+        self.wb().open_character_jobs();
         self.settle_beside_run();
         cards
+    }
+
+    fn past(&self) -> PastJobsView {
+        self.bench.workbench.past_jobs_view().unwrap()
     }
 
     fn run(&self) -> RunView {
@@ -485,7 +490,7 @@ fn a_drawing_starts_a_job_and_the_same_drawing_opens_it_again() {
     assert_eq!(view.title, "Create a character");
     panel.wb().browse_past_jobs();
     panel.bench.settle();
-    let past = panel.view().past.unwrap();
+    let past = panel.past();
     assert!(past.cards.is_empty() && past.empty.is_some());
     panel.wb().close_past_jobs();
 
@@ -826,6 +831,20 @@ fn one_run_goes_at_a_time_and_a_stop_keeps_what_was_paid() {
         "{}",
         chip.text
     );
+    // The run goes on under the past jobs, and the chip opens its job.
+    panel.wb().open_past_jobs();
+    panel.settle_beside_run();
+    assert!(panel.bench.workbench.job_chip().is_some());
+    assert!(
+        panel
+            .past()
+            .cards
+            .iter()
+            .any(|c| c.running == Some("Generating…"))
+    );
+    panel.wb().open_character_jobs();
+    assert_eq!(panel.selected(), first, "the chip opens the running job");
+    panel.wb().close_character_jobs();
     assert!(panel.wb().stop_generating());
     panel.services.release();
     panel.bench.settle();
@@ -1120,10 +1139,6 @@ fn deleting_a_job_asks_first() {
     panel.bench.settle();
     assert!(matches!(panel.view().assets.body, PreviewBody::Empty(_)));
     assert!(panel.cards().is_empty());
-    assert!(
-        matches!(panel.view().assets.body, PreviewBody::Drop(_)),
-        "back from the past jobs with the job gone, a new character"
-    );
     assert!(panel.store().list().is_empty());
 }
 
@@ -1166,8 +1181,9 @@ fn with_nowhere_to_keep_characters_nothing_is_offered() {
     assert!(view.no_store.unwrap().contains("CATCHLIGHT_STATE_DIR"));
     assert!(view.footer.buttons.iter().all(|b| !b.button.enabled));
     panel.wb().browse_past_jobs();
-    assert!(!panel.view().new.unwrap().enabled);
-    panel.wb().close_past_jobs();
+    let past = panel.past();
+    assert!(!past.new.enabled && past.no_store.is_some());
+    panel.wb().open_character_jobs();
     let view = panel.view();
     assert!(matches!(view.assets.body, PreviewBody::Empty(_)));
     let girl = panel.drawing_file("girl.png", 240);
@@ -1447,9 +1463,7 @@ fn a_job_that_cannot_be_read_is_listed_to_delete() {
     panel.bench.settle();
     let card = |panel: &Panel| {
         panel
-            .view()
-            .past
-            .unwrap()
+            .past()
             .cards
             .into_iter()
             .find(|card| card.note == "Cannot be read")
@@ -1470,7 +1484,7 @@ fn a_job_that_cannot_be_read_is_listed_to_delete() {
         "{}",
         unreadable.detail
     );
-    panel.wb().close_past_jobs();
+    panel.wb().open_character_jobs();
 
     // A job that breaks while it shows says why and offers nothing but
     // deleting it.
@@ -1625,7 +1639,7 @@ fn next_waits_for_the_files_rigging_needs_and_the_rig_step_falls_back() {
 }
 
 #[test]
-fn past_jobs_open_rename_delete_and_give_way_to_escape() {
+fn past_jobs_have_a_dialog_of_their_own_and_only_one_dialog_shows() {
     let mut panel = Panel::new();
     let girl = panel.drawing_file("girl.png", 240);
     panel.open_with(vec![girl]);
@@ -1633,76 +1647,76 @@ fn past_jobs_open_rename_delete_and_give_way_to_escape() {
     let boy = panel.drawing_file("boy.png", 200);
     panel.open_with(vec![boy]);
     let boy = panel.selected();
+    let both = |panel: &Panel| {
+        (
+            panel.bench.workbench.job_panel_view().is_some(),
+            panel.bench.workbench.past_jobs_view().is_some(),
+        )
+    };
 
+    // From the steps to the past jobs: one dialog in place of the other.
+    assert_eq!(panel.view().browse.label, "Browse past jobs");
     panel.wb().browse_past_jobs();
     panel.bench.settle();
-    let view = panel.view();
-    assert_eq!(view.title, "Past jobs");
-    assert!(view.browsing && view.steps.is_empty() && view.subtitle.is_none());
-    assert!(view.back.is_some() && view.new.is_some() && view.browse.is_none());
-    let cards = view.past.unwrap().cards;
-    assert_eq!(cards.len(), 2);
-    let open: Vec<bool> = cards.iter().map(|c| c.open).collect();
-    assert_eq!(open, [true, false], "the job open is marked");
-    assert_eq!(cards[0].open_mark, Some("Open"));
+    assert_eq!(both(&panel), (false, true));
+    let past = panel.past();
+    assert_eq!(past.title, "Past jobs");
+    assert!(past.new.enabled);
+    assert_eq!(past.cards.len(), 2);
+    let open: Vec<bool> = past.cards.iter().map(|c| c.open).collect();
+    assert_eq!(open, [true, false], "the job shown last is marked");
+    assert_eq!(past.cards[0].open_mark, Some("Last opened"));
 
     panel.wb().rename_character_job(&girl, "Mira").unwrap();
     panel.bench.settle();
-    let names: Vec<String> = panel
-        .view()
-        .past
-        .unwrap()
-        .cards
-        .into_iter()
-        .map(|c| c.name)
-        .collect();
-    assert!(names.contains(&"Mira".to_owned()));
+    assert!(panel.past().cards.iter().any(|c| c.name == "Mira"));
 
-    // Escape: the confirmation, then the past jobs, then the panel.
+    // Closing it goes back to the editor, not to the steps.
     panel.wb().delete_character_job(&girl).unwrap();
-    assert!(panel.view().confirm.is_some());
-    panel.wb().escape_character_jobs();
-    let view = panel.view();
-    assert!(view.confirm.is_none() && view.browsing);
-    panel.wb().escape_character_jobs();
-    let view = panel.view();
-    assert!(!view.browsing);
-    assert_eq!(panel.selected(), boy, "back to the job that was open");
+    assert!(panel.past().confirm.is_some());
+    panel.wb().close_past_jobs();
+    assert_eq!(both(&panel), (false, false));
 
-    // Opening a card leaves the past jobs on its files.
-    panel.wb().browse_past_jobs();
+    // A card opens the steps on its job's files, in place of the past jobs.
+    panel.wb().open_past_jobs();
+    panel.bench.settle();
+    assert!(panel.past().confirm.is_none());
     panel.wb().open_past_job(&girl);
     panel.bench.settle();
+    assert_eq!(both(&panel), (true, false));
     let view = panel.view();
-    assert!(!view.browsing);
     assert_eq!(view.step, JobStep::Assets);
     assert_eq!(panel.selected(), girl);
     assert_eq!(view.subtitle.as_deref(), Some("Mira"));
 
-    // Deleting the open job and going back starts a new character.
-    panel.wb().browse_past_jobs();
+    // Reopening the steps closes the past jobs.
+    panel.wb().open_past_jobs();
+    assert_eq!(both(&panel), (false, true));
+    panel.wb().open_character_jobs();
+    assert_eq!(both(&panel), (true, false));
+
+    // Deleting from the past jobs; New character opens the steps on a
+    // new one.
+    panel.wb().open_past_jobs();
     panel.wb().delete_character_job(&girl).unwrap();
-    assert!(panel.view().confirm.unwrap().title.contains("Mira"));
+    assert!(panel.past().confirm.unwrap().title.contains("Mira"));
     panel.wb().confirm_character_job_delete().unwrap();
     panel.bench.settle();
-    assert_eq!(panel.view().past.unwrap().cards.len(), 1);
-    panel.wb().close_past_jobs();
-    assert_eq!(panel.view().subtitle.as_deref(), Some("New character"));
-    panel.wb().browse_past_jobs();
-    panel.bench.settle();
+    let cards = panel.past().cards;
+    assert_eq!(cards.len(), 1);
     assert!(
-        panel.view().past.unwrap().cards[0].thumbnail.is_some(),
-        "pictures are read beside a new character too"
+        cards[0].thumbnail.is_some(),
+        "pictures are read with no job open too"
     );
+    panel.wb().new_character_from_past();
+    assert_eq!(both(&panel), (true, false));
+    assert_eq!(panel.view().subtitle.as_deref(), Some("New character"));
 
-    // A drawing dropped on the past jobs opens its job on its files.
-    panel.wb().browse_past_jobs();
+    // A drawing dropped while the past jobs show opens its job's steps.
+    panel.wb().open_past_jobs();
     let again = panel.drawing_file("again.png", 200);
-    panel.wb().drop_on_job_panel(vec![again]);
+    assert_eq!(panel.wb().drop_files(vec![again]).unwrap(), Dropped::Panel);
     panel.bench.settle();
-    assert!(!panel.view().browsing);
+    assert_eq!(both(&panel), (true, false));
     assert_eq!(panel.selected(), boy);
-
-    panel.wb().escape_character_jobs();
-    assert!(panel.bench.workbench.job_panel_view().is_none());
 }

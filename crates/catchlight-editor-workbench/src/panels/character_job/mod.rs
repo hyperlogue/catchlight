@@ -691,8 +691,8 @@ pub struct JobPanel {
     target: Option<Target>,
     expanded: bool,
     step: JobStep,
-    /// Past jobs show in place of the steps.
-    browsing: bool,
+    /// The past jobs' own dialog shows; never with the steps' one.
+    past_open: bool,
     /// The job that cannot be read whose details are shown among the past
     /// jobs.
     details: Option<CharacterJobId>,
@@ -752,7 +752,7 @@ impl Default for JobPanel {
             target: None,
             expanded: true,
             step: JobStep::Assets,
-            browsing: false,
+            past_open: false,
             details: None,
             content: None,
             viewing: None,
@@ -984,6 +984,12 @@ impl JobPanel {
         self.open
     }
 
+    /// The past jobs' own dialog shows.
+    #[must_use]
+    pub const fn is_past_open(&self) -> bool {
+        self.past_open
+    }
+
     #[must_use]
     pub const fn is_running(&self) -> bool {
         self.run.is_some()
@@ -1176,10 +1182,20 @@ impl Workbench {
         Refusal::new(ErrorCode::BadRequest, NO_STORE)
     }
 
-    /// Opens the panel where it was, reading the jobs again.
+    /// Opens the panel where it was, reading the jobs again; on the job
+    /// whose run goes, if one does. The past jobs' dialog gives way to it.
     pub fn open_character_jobs(&mut self) {
         let panel = self.panel();
         panel.open = true;
+        panel.past_open = false;
+        panel.confirm = None;
+        panel.details = None;
+        if let Some(running) = panel.run.as_ref().map(|run| run.job.clone())
+            && panel.selected() != Some(&running)
+        {
+            self.select_character_job(&running);
+        }
+        let panel = self.panel();
         if let Some(ran) = &panel.ran
             && panel.run.is_none()
             && panel.selected.is_none()
@@ -1236,8 +1252,6 @@ impl Workbench {
         let panel = self.panel();
         panel.open = false;
         panel.confirm = None;
-        panel.browsing = false;
-        panel.details = None;
     }
 
     /// Runs `change` on the store on a job, then reads the snapshot again:
@@ -1314,7 +1328,6 @@ impl Workbench {
         if let Then::Select(id) = then {
             panel.selected = Some(Selected::Job(id));
             panel.step = JobStep::Assets;
-            panel.browsing = false;
         }
         self.apply_snapshot(snapshot);
     }
@@ -1490,9 +1503,10 @@ impl Workbench {
     /// Takes files dropped anywhere on the open panel: they go to the
     /// selected file, or wait until there is one.
     pub fn drop_on_job_panel(&mut self, paths: Vec<PathBuf>) {
-        if self.character_jobs.browsing {
+        if self.character_jobs.past_open {
             // Among past jobs nothing is selected to give it to: a drawing
-            // or layers start or reopen their job. The refusal is shown.
+            // or layers start or reopen their job on the steps. The refusal
+            // is shown.
             let _ = self.open_character_jobs_with(paths);
             return;
         }
@@ -1521,7 +1535,6 @@ impl Workbench {
     /// Shows the job, with the first file it still needs selected.
     pub fn select_character_job(&mut self, id: &CharacterJobId) {
         let panel = self.panel();
-        panel.browsing = false;
         panel.confirm = None;
         if panel.selected() == Some(id) {
             return;
@@ -1563,7 +1576,6 @@ impl Workbench {
         panel.regenerate = false;
         panel.chosen.clear();
         panel.step = JobStep::Assets;
-        panel.browsing = false;
         panel.form = RigForm::default();
     }
 
@@ -1693,29 +1705,50 @@ impl Workbench {
         self.panel().step = JobStep::Assets;
     }
 
-    /// Shows the past jobs in place of the steps, read again.
-    pub fn browse_past_jobs(&mut self) {
+    /// Opens the past jobs' own dialog, read again, in place of the
+    /// steps' one; a run carries on.
+    pub fn open_past_jobs(&mut self) {
+        if !self.character_jobs.keys_read {
+            self.character_jobs.keys_read = true;
+            self.refresh_job_image_models();
+        }
         let panel = self.panel();
-        panel.browsing = true;
+        panel.open = false;
+        panel.past_open = true;
+        panel.confirm = None;
+        panel.details = None;
         panel.error = None;
         self.reload_jobs();
     }
 
-    /// Back from the past jobs to the job that was open, or to a new
-    /// character when it is gone.
-    pub fn close_past_jobs(&mut self) {
-        let panel = self.panel();
-        panel.browsing = false;
-        panel.details = None;
-        if panel.selected.is_none() {
-            self.new_character_job();
-        }
+    /// From the steps to the past jobs: "Browse past jobs".
+    pub fn browse_past_jobs(&mut self) {
+        self.open_past_jobs();
     }
 
-    /// Opens a past job on its files.
+    /// Closes the past jobs' dialog, back to the editor.
+    pub fn close_past_jobs(&mut self) {
+        let panel = self.panel();
+        panel.past_open = false;
+        panel.confirm = None;
+        panel.details = None;
+    }
+
+    /// Opens a past job on its files, the steps' dialog in place of the
+    /// past jobs'.
     pub fn open_past_job(&mut self, id: &CharacterJobId) {
+        self.close_past_jobs();
+        let panel = self.panel();
+        panel.open = true;
         self.select_character_job(id);
         self.panel().step = JobStep::Assets;
+    }
+
+    /// Starts a new character on the steps' dialog, in place of the past
+    /// jobs'.
+    pub fn new_character_from_past(&mut self) {
+        self.close_past_jobs();
+        self.open_new_character(Target::file(DRAWING));
     }
 
     /// Shows or hides why a job cannot be read, among the past jobs.
@@ -1726,19 +1759,6 @@ impl Workbench {
         } else {
             Some(id.clone())
         };
-    }
-
-    /// Escape: a confirmation closes first, then the past jobs give way to
-    /// the steps, then the panel hides.
-    pub fn escape_character_jobs(&mut self) {
-        let panel = &self.character_jobs;
-        if panel.confirm.is_some() {
-            self.cancel_character_job_delete();
-        } else if panel.browsing {
-            self.close_past_jobs();
-        } else {
-            self.close_character_jobs();
-        }
     }
 
     /// Gives the files the person chose or dropped as `target`: one file

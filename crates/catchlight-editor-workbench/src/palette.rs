@@ -145,6 +145,13 @@ impl Workbench {
                 true,
             ),
             command(
+                WindowAction::PastJobs,
+                "Past Character Jobs…",
+                "Reopen, rename or delete a character you started",
+                "history",
+                true,
+            ),
+            command(
                 WindowAction::ImportLayers,
                 "Import Layers…",
                 "Rig a See-through PSD or folder of layers",

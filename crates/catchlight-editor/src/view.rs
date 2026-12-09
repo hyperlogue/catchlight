@@ -44,6 +44,7 @@ pub struct Seen {
     jobs: Vec<String>,
     /// The character jobs panel, while it is open.
     pub(crate) job_panel: Option<JobPanelView>,
+    pub(crate) past_jobs: Option<catchlight_editor_workbench::panels::character_job::PastJobsView>,
     /// A run going on while the panel is hidden, in the top bar.
     job_chip: Option<JobChip>,
     /// The active tab's banner over the stage.
@@ -96,6 +97,7 @@ impl Seen {
             status: workbench.status_bar(),
             session,
             job_panel: workbench.job_panel_view(),
+            past_jobs: workbench.past_jobs_view(),
             job_chip: workbench.job_chip(),
             jobs: workbench
                 .jobs()
@@ -172,6 +174,9 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _timed = crate::frames::timed("shell");
         let seen = self.seen(cx);
+        if seen.job_panel.is_none() && seen.past_jobs.is_none() {
+            self.release_job_pictures(cx);
+        }
         self.panels.begin();
         let toolbar = self.toolbar(&seen, cx);
         let center = self.center(&seen, window, cx);
@@ -227,6 +232,7 @@ impl Render for Shell {
             .child(div().flex_1().min_h_0().child(body))
             .child(status)
             .children(self.characters_panel(seen.job_panel.as_ref(), window, cx))
+            .children(self.past_jobs_dialog(seen.past_jobs.as_ref(), cx))
             .children(self.prompt_dialog(&seen, cx))
             .children(self.palette(&seen, cx))
             .children(self.toast(&seen, cx))
