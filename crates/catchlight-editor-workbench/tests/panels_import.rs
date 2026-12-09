@@ -27,8 +27,8 @@ use catchlight_editor_server::{
     Attachments, Editor, ImageModel, NamedBytes, NoKeptStore, SplitBody, split_drawing_with,
 };
 use catchlight_editor_workbench::panels::import::{
-    ART, ArtAction, ArtDrawer, ArtSource, Dropped, ImportView, KeyView, MISSING_PICTURE, Picture,
-    RigStep, SplitStep, file_key,
+    ART, ArtAction, ArtDrawer, ArtSource, Dropped, ImportView, KeyView, MISSING_PICTURE, Phase,
+    Picture, RigStep, SplitStep, file_key,
 };
 use catchlight_editor_workbench::{Answer, Guarded, NoticeLevel, Workbench};
 
@@ -922,6 +922,70 @@ fn another_drawing_forgets_the_kept_body() {
     import.bench.settle();
     assert_eq!(*import.drawer.requests.lock().unwrap(), ["body", "face"]);
     assert_eq!(import.bench.workbench.tabs()[0].title, "other.clm");
+}
+
+/// Tells the body and face steps, says so, then waits to be let go.
+#[derive(Debug)]
+struct Pausing {
+    at_face: Mutex<std::sync::mpsc::Sender<()>>,
+    let_go: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl ArtDrawer for Pausing {
+    fn draw(
+        &self,
+        _host: &Editor,
+        _art: ExpressionArtKind,
+        _service: ImageService,
+        _artwork: Attachments,
+    ) -> Result<Vec<u8>, String> {
+        Err("nothing is drawn here".to_owned())
+    }
+
+    fn split(
+        &self,
+        _host: &Editor,
+        _drawing: &[u8],
+        _kept: &mut Option<SplitBody>,
+        step: &mut dyn FnMut(SplitStep) -> bool,
+    ) -> Result<Option<NamedBytes>, String> {
+        assert!(step(SplitStep::Body) && step(SplitStep::Face));
+        self.at_face.lock().unwrap().send(()).unwrap();
+        self.let_go.lock().unwrap().recv().unwrap();
+        Err("stopped by the test".to_owned())
+    }
+}
+
+#[test]
+fn a_split_moving_on_redraws_the_panel() {
+    let mut import = Import::drawn(false);
+    import
+        .wb()
+        .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
+    import.bench.settle();
+    let (at_face, reached) = std::sync::mpsc::channel();
+    let (release, let_go) = std::sync::mpsc::channel();
+    import.wb().set_art_drawer(Arc::new(Pausing {
+        at_face: Mutex::new(at_face),
+        let_go: Mutex::new(let_go),
+    }));
+    import.wb().start_import().unwrap();
+    let before = import.bench.workbench.changes();
+    reached.recv().unwrap();
+    assert!(import.wb().pump(), "the phase change woke the views");
+    let wb = &import.bench.workbench;
+    assert_eq!(
+        wb.importer().phase(),
+        Some(Phase::Splitting(SplitStep::Face))
+    );
+    assert!(wb.changes() > before);
+    assert_eq!(
+        import.view().hint.as_deref(),
+        Some("Splitting the drawing: Gemini draws the face's layers.")
+    );
+    release.send(()).unwrap();
+    import.bench.settle();
+    assert_eq!(import.view().error.as_deref(), Some("stopped by the test"));
 }
 
 #[test]

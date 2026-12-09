@@ -21,6 +21,8 @@ pub enum Message {
     Job(JobId, Completion),
     /// Another launch of the Editor handed over to this one.
     Launched(Option<SessionId>),
+    /// A running job changed what the views show.
+    Progress,
 }
 
 /// Pushed to by any thread, drained only by the UI thread. The lock is held

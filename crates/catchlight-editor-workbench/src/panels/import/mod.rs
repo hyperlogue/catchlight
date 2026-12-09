@@ -25,6 +25,7 @@ use catchlight_editor_protocol::{
 pub use catchlight_editor_server::SplitStep;
 use catchlight_editor_server::{Attachments, Editor, SplitBody};
 
+use crate::inbox::{Inbox, Message};
 use crate::jobs::JobId;
 use crate::modes::Guarded;
 use crate::notices::NoticeLevel;
@@ -864,6 +865,7 @@ impl Workbench {
             Source::Drawing(_) => Phase::Splitting(SplitStep::Body),
         }));
         let body = importer.body.clone();
+        let inbox = self.inbox();
         let cancel = Arc::new(AtomicBool::new(false));
         let label = format!("Importing {}", source.title());
         let (at, stop) = (phase.clone(), cancel.clone());
@@ -886,6 +888,7 @@ impl Workbench {
                     drawer: &*drawer,
                     service,
                     body: &body,
+                    inbox: &inbox,
                     phase: &at,
                     cancel: &stop,
                 };
@@ -1026,6 +1029,7 @@ struct Running<'a> {
     drawer: &'a dyn ArtDrawer,
     service: ImageService,
     body: &'a std::sync::Mutex<Option<SplitBody>>,
+    inbox: &'a Inbox,
     phase: &'a std::sync::Mutex<Phase>,
     cancel: &'a AtomicBool,
 }
@@ -1040,6 +1044,7 @@ impl Running<'_> {
             .phase
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = phase;
+        self.inbox.push(Message::Progress);
     }
 
     fn import(

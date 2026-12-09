@@ -227,6 +227,11 @@ impl Workbench {
         self.changes.bump();
     }
 
+    /// Where a job tells the views it changed what they show.
+    pub(crate) fn inbox(&self) -> Arc<Inbox> {
+        self.inbox.clone()
+    }
+
     /// Moves whenever something a view shows may have changed.
     #[must_use]
     pub fn changes(&self) -> u64 {
@@ -267,6 +272,7 @@ impl Workbench {
                     self.apply(&mut heard);
                     self.launched(session);
                 }
+                Message::Progress => self.changes.bump(),
             }
         }
         self.apply(&mut heard);
