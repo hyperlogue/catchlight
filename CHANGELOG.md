@@ -1,5 +1,50 @@
 # Changelog
 
+## [0.10.0] - 2026-12-09
+
+Catchlight 0.10.0 takes one drawing to a rigged model inside the native
+Editor: Nano Banana 3 splits the drawing into layers, so See-through layers
+no longer have to be prepared by hand.
+
+### New
+
+- **A character from one drawing, in the Editor.** Drop a drawing on the
+  native Editor, or choose *File › New Character from Drawing…*. A two-step
+  wizard splits it into layers, draws the mouth shapes, closed eyes and head
+  turns, and opens the rig. It shows a rough price before anything is paid
+  for, and takes your own file for any part.
+  - **Nothing paid for is lost.** Every paid reply is saved with its
+    versions, and a failed run asks again only for what is missing.
+  - **Past jobs.** *File › Past Character Jobs…* reopens, renames or
+    deletes a character.
+  - **Layered art too.** A See-through PSD or layer folder opens in the same
+    wizard, which replaces the import dialog. Rigging in the Editor now
+    needs mouth shapes and closed eyes.
+- **Split a drawing from the command line.** `catchlight-editor split
+  drawing.png -o layers/` writes the folder `catchlight-editor rig` reads,
+  in two Nano Banana 3 requests.
+- **Head turns fitted to the art.** `--gpt`, `--gemini` and the wizard draw
+  a nine-angle head reference, so turns and nods match the character's
+  proportions. Reuse one with `--head-graph`, or skip it with `--without
+  head-graph`. Reading one downloads a 39 MB face-landmark model once.
+- **Gemini beside OpenAI.** Gemini can draw a rig's art: choose it per
+  picture in the Editor, or pass `--gemini` to `catchlight-editor rig`. Save
+  a key with `catchlight-editor config set-key --gemini` or
+  `GEMINI_API_KEY`. The editor protocol's image commands take a `service`.
+
+### Fixed
+
+- **Lip-sync warnings on auto-rigged models.** A fresh rig no longer opens
+  with a warning on every viseme setting. Motion is unchanged.
+- **Dropping files on the native Editor.** Drops on the welcome card, the
+  viewport and the canvas toolbars are now taken.
+- **Seam across the hips.** Auto-rigged legs no longer show a thin light
+  line where they meet the hips when the model is drawn small.
+- **Stripes under the jaw.** A turned or raised head no longer uncovers
+  striped, half-transparent skin under the chin.
+- **Square viewport corners.** The native Editor's viewport is now rounded
+  like the panels around it.
+
 ## [0.9.0] - 2026-12-07
 
 Catchlight 0.9.0 wires up standard controls and five emotions on every
@@ -492,6 +537,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.10.0]: https://github.com/hyperlogue/catchlight/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/hyperlogue/catchlight/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/hyperlogue/catchlight/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/hyperlogue/catchlight/compare/v0.6.0...v0.7.0
