@@ -44,7 +44,14 @@ setup_keychain() {
   curl -fsSL -o "$secrets/DeveloperIDG2CA.cer" \
     https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
   echo "$g2_sha256  $secrets/DeveloperIDG2CA.cer" | shasum -a 256 -c -
-  security import "$secrets/DeveloperIDG2CA.cer" -k "$keychain"
+  # A .p12 exported from Keychain Access usually carries this intermediate.
+  local imported
+  if ! imported=$(security import "$secrets/DeveloperIDG2CA.cer" -k "$keychain" 2>&1); then
+    if ! grep -qF 'already exists' <<<"$imported"; then
+      echo "$imported" >&2
+      exit 1
+    fi
+  fi
   local existing
   existing=$(security list-keychains -d user | tr -d '"' | xargs)
   # shellcheck disable=SC2086 # word-split the existing search list
