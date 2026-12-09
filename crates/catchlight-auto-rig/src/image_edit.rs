@@ -11,7 +11,7 @@ pub use gemini::GeminiEditor;
 pub use gpt::GptEditor;
 
 use crate::error::Result;
-use crate::grid::Rgb8;
+use crate::grid::{Rgb8, Rgba8};
 
 pub const DEFAULT_MODEL: &str = "gpt-image-2.6-sunburst";
 pub const GEMINI_DEFAULT_MODEL: &str = "gemini-nano-banana-3";
@@ -23,6 +23,15 @@ const MAX_ASPECT: f64 = 3.0;
 
 pub trait ImageEditor: std::fmt::Debug {
     fn edit(&self, reference: &Rgb8, prompt: &str, size: (usize, usize)) -> Result<Rgb8>;
+}
+
+/// An image model that takes a picture apart into registered layers.
+pub trait LayerSplitter: std::fmt::Debug {
+    /// The layers `prompt` asks for of `pictures[0]`, in the order it lists
+    /// them; later pictures are references in the same framing. `size` is
+    /// the width and height the pictures are sent at. The layers all have
+    /// one shape, as large as the model drew them, and cover what was sent.
+    fn layers(&self, pictures: &[&Rgb8], prompt: &str, size: (usize, usize)) -> Result<Vec<Rgba8>>;
 }
 
 #[must_use]

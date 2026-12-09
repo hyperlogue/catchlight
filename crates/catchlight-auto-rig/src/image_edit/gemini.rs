@@ -5,10 +5,10 @@ use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::ImageEditor;
 use super::service::{self, failed};
+use super::{ImageEditor, LayerSplitter};
 use crate::error::{Result, RigError};
-use crate::grid::{Rgb8, Window};
+use crate::grid::{Rgb8, Rgba8, Window};
 use crate::ops::pil;
 
 const SERVICE: &str = "https://generativelanguage.googleapis.com/v1beta";
@@ -145,7 +145,13 @@ impl GeminiEditor {
     }
 
     /// The pictures the model drew for `prompt` from `pictures`, as base64.
-    fn ask(&self, pictures: &[Rgb8], prompt: &str, frame: &Frame) -> Result<Vec<String>> {
+    fn ask(
+        &self,
+        pictures: &[Rgb8],
+        prompt: &str,
+        frame: &Frame,
+        thinking: Option<&str>,
+    ) -> Result<Vec<String>> {
         let mut input = Vec::new();
         for picture in pictures {
             let data = STANDARD.encode(pil::encode_rgb_png(picture)?);
@@ -153,7 +159,7 @@ impl GeminiEditor {
         }
         input.push(json!({"type": "text", "text": prompt}));
         let (rw, rh) = frame.ratio;
-        let body = json!({
+        let mut body = json!({
             "model": self.model,
             "input": input,
             "response_format": {
@@ -163,6 +169,9 @@ impl GeminiEditor {
                 "image_size": frame.image_size,
             },
         });
+        if let Some(level) = thinking {
+            body["generation_config"] = json!({"thinking_level": level});
+        }
         let request = self
             .agent
             .post(&self.url)
@@ -222,7 +231,7 @@ impl ImageEditor for GeminiEditor {
         } else {
             reference.clone()
         };
-        let drawn = self.ask(&[sent], prompt, &frame)?;
+        let drawn = self.ask(&[sent], prompt, &frame, None)?;
         let picture = pil::on_white(&service::picture(&drawn[0])?);
         let picture = pil::resize(&picture, (canvas_h, canvas_w), pil::Filter::Lanczos);
         Ok(picture.crop(Window {
@@ -231,6 +240,49 @@ impl ImageEditor for GeminiEditor {
             x0: left,
             x1: left + width,
         }))
+    }
+}
+
+impl LayerSplitter for GeminiEditor {
+    fn layers(
+        &self,
+        pictures: &[&Rgb8],
+        prompt: &str,
+        (width, height): (usize, usize),
+    ) -> Result<Vec<Rgba8>> {
+        let frame = frame((width, height));
+        let (canvas_w, canvas_h) = frame.canvas;
+        let sent: Vec<Rgb8> = pictures
+            .iter()
+            .map(|picture| {
+                let sized = pil::resize(picture, (height, width), pil::Filter::Lanczos);
+                page(&sized, frame.canvas)
+            })
+            .collect();
+        let drawn = self.ask(&sent, prompt, &frame, Some("high"))?;
+        let mut layers = Vec::with_capacity(drawn.len());
+        for picture in &drawn {
+            let layer = service::picture(picture)?;
+            // The model draws at its own size for the ratio; the page's
+            // margins are cut off at that size.
+            let (h, w) = layer.shape();
+            let across = |at: usize, of: usize, drawn: usize| (at * drawn + of / 2) / of;
+            let window = Window {
+                y0: across((canvas_h - height) / 2, canvas_h, h),
+                y1: across((canvas_h - height) / 2 + height, canvas_h, h),
+                x0: across((canvas_w - width) / 2, canvas_w, w),
+                x1: across((canvas_w - width) / 2 + width, canvas_w, w),
+            };
+            let layer = layer.crop(window);
+            if layers
+                .first()
+                .is_some_and(|first: &Rgba8| first.shape() != layer.shape())
+            {
+                return Err(failed("the layers are not all one size"));
+            }
+            layers.push(layer);
+        }
+        Ok(layers)
     }
 }
 
@@ -370,6 +422,53 @@ mod tests {
         let format = &body["response_format"];
         assert_eq!(format["aspect_ratio"], "9:16");
         assert_eq!(format["image_size"], "1K");
+    }
+
+    #[test]
+    fn layers_come_back_at_the_models_size_without_the_pages_margins() {
+        let drawing = Grid::from_fn(20, 8, |y, x| [y as u8, x as u8, 7]);
+        let reference = Rgb8::new(5, 2, [3; 3]);
+        let layer = |shade: u8| picture(&Rgba8::from_fn(40, 24, |_, x| [x as u8, shade, 0, 200]));
+        let reply = steps(&format!(
+            r#"{{"type":"thought"}},{},{{"type":"thought"}},{}"#,
+            output(&layer(1)),
+            output(&layer(2)),
+        ));
+        let (address, server) = serve("200 OK", reply);
+        let editor = editor(&address);
+        let layers = editor
+            .layers(&[&drawing, &reference], "take it apart", (4, 10))
+            .unwrap();
+        assert_eq!(layers.len(), 2);
+        for (layer, shade) in layers.iter().zip([1, 2]) {
+            assert_eq!(layer.shape(), (40, 16));
+            assert_eq!(layer[(0, 0)], [4, shade, 0, 200]);
+            assert_eq!(layer[(39, 15)], [19, shade, 0, 200]);
+        }
+
+        let (_, body) = sent(&server.join().unwrap());
+        let page = |picture: &Rgb8| {
+            let sized = pil::resize(picture, (10, 4), pil::Filter::Lanczos);
+            let mut page = Rgb8::new(10, 6, [255; 3]);
+            page.paste(0, 1, &sized);
+            STANDARD.encode(pil::encode_rgb_png(&page).unwrap())
+        };
+        assert_eq!(body["input"][0]["data"], Value::from(page(&drawing)));
+        assert_eq!(body["input"][1]["data"], Value::from(page(&reference)));
+        assert_eq!(body["input"][2]["text"], "take it apart");
+        assert_eq!(body["generation_config"]["thinking_level"], "high");
+        assert_eq!(body["response_format"]["aspect_ratio"], "9:16");
+    }
+
+    #[test]
+    fn layers_of_different_sizes_are_refused() {
+        let layer = |side: usize| picture(&Rgba8::new(side, side, [0; 4]));
+        let reply = steps(&format!("{},{}", output(&layer(4)), output(&layer(8))));
+        let (address, server) = serve("200 OK", reply);
+        let drawing = Rgb8::new(4, 4, [9; 3]);
+        let error = editor(&address).layers(&[&drawing], "split", (4, 4));
+        server.join().unwrap();
+        assert!(error.unwrap_err().to_string().contains("not all one size"));
     }
 
     #[test]
