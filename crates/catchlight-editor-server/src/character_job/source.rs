@@ -184,7 +184,7 @@ impl GivenSet {
             .flatten()
             .map(|(name, part)| (part["depth_median"].as_f64().unwrap_or(0.0), name.clone()))
             .collect();
-        order.sort_by(|a, b| b.0.total_cmp(&a.0));
+        order.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let mut images = images;
         let images = order
             .into_iter()

@@ -1361,3 +1361,37 @@ fn the_stores_caches_keep_only_the_latest_few() {
     recent.put(3, 'c');
     assert_eq!((recent.get(&2), recent.get(&1)), (None, Some('a')));
 }
+
+#[test]
+fn layers_of_one_depth_are_ordered_by_name() {
+    let (_dir, jobs) = store();
+    let mut layers = given_face();
+    // The irides come first in the file and share the eye whites' depth.
+    let info = r#"{"frame_size": [260, 300], "parts": {
+        "irides": {"xyxy": [0, 0, 300, 260], "depth_median": 0.9},
+        "face": {"xyxy": [0, 0, 300, 260], "depth_median": 1.0},
+        "eyewhite": {"xyxy": [0, 0, 300, 260], "depth_median": 0.9},
+        "eyelash": {"xyxy": [0, 0, 300, 260], "depth_median": 0.7},
+        "mouth": {"xyxy": [0, 0, 300, 260], "depth_median": 0.6}}}"#;
+    layers.files[0].1 = info.as_bytes().to_vec();
+    let id = jobs.create_from_layers(&layers).unwrap();
+    let keys: Vec<String> = jobs
+        .open(&id)
+        .unwrap()
+        .files()
+        .into_iter()
+        .map(|file| file.key)
+        .filter(|key| key.starts_with(LAYERS))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "layers/info",
+            "layers/face",
+            "layers/eyewhite",
+            "layers/irides",
+            "layers/eyelash",
+            "layers/mouth"
+        ]
+    );
+}
