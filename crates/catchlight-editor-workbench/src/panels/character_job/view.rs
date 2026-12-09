@@ -247,16 +247,29 @@ pub struct GenerateView {
     pub back: Option<&'static str>,
 }
 
-/// One version of a file, newest first. "Use this version" is
-/// [`Workbench::use_job_version`].
+/// One version of a file, newest first. Selecting it is
+/// [`Workbench::view_job_version`]: `None` for the current one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionRow {
     pub id: String,
     pub version: u32,
     pub label: String,
     pub current: bool,
+    /// The preview shows it.
+    pub shown: bool,
     pub outdated: bool,
-    pub use_this: Option<&'static str>,
+    /// "current", beside the current one.
+    pub mark: Option<&'static str>,
+}
+
+/// Making the version or the set shown current:
+/// [`Workbench::use_job_version`] or [`Workbench::use_job_layer_set`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UseShown {
+    pub id: u32,
+    /// "Showing an older version."
+    pub note: &'static str,
+    pub label: &'static str,
 }
 
 /// A held file.
@@ -264,10 +277,12 @@ pub struct VersionRow {
 pub struct FileView {
     pub key: String,
     pub title: String,
-    /// `None` while it is read.
+    /// The shown version's; `None` while it is read.
     pub content: Option<Content>,
-    /// Where the current version came from, and when.
+    /// Where the shown version came from, and when.
     pub origin: String,
+    /// While an older version shows.
+    pub use_shown: Option<UseShown>,
     /// Made from what is no longer current.
     pub outdated: Option<String>,
     pub replace: PickButton,
@@ -278,8 +293,8 @@ pub struct FileView {
     pub history: Vec<VersionRow>,
 }
 
-/// One layer set, newest first. "Use this set" is
-/// [`Workbench::use_job_layer_set`].
+/// One layer set, newest first. Selecting it is
+/// [`Workbench::view_job_layer_set`]: `None` for the current one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetRow {
     pub id: String,
@@ -288,8 +303,9 @@ pub struct SetRow {
     /// "300×260".
     pub size: String,
     pub current: bool,
+    pub shown: bool,
     pub outdated: bool,
-    pub use_this: Option<&'static str>,
+    pub mark: Option<&'static str>,
 }
 
 /// The `layers` folder.
@@ -301,6 +317,8 @@ pub struct LayersView {
     pub outdated: Option<String>,
     pub sets_title: &'static str,
     pub sets: Vec<SetRow>,
+    /// While an older set is picked out.
+    pub use_shown: Option<UseShown>,
     pub generate_again: Option<Button>,
     pub replace: Vec<PickButton>,
 }
@@ -999,7 +1017,11 @@ impl JobPanel {
 
     fn file_view(&self, key: &str, file: &JobFile, wall: SystemTime) -> FileView {
         let makers = !Unit::making(key).is_empty();
-        let current = file.versions.iter().find(|v| Some(v.id) == file.current);
+        let viewing = self
+            .viewing
+            .filter(|v| file.versions.iter().any(|version| version.id == *v));
+        let shown_id = viewing.or(file.current);
+        let shown = file.versions.iter().find(|v| Some(v.id) == shown_id);
         let content = self.content.clone();
         let mut history: Vec<VersionRow> = file
             .versions
@@ -1011,8 +1033,9 @@ impl JobPanel {
                     version: version.id,
                     label: words::origin(&version.origin, version.at, wall),
                     current,
+                    shown: Some(version.id) == shown_id,
                     outdated: version.outdated,
-                    use_this: (!current).then_some("Use this version"),
+                    mark: current.then_some("current"),
                 }
             })
             .collect();
@@ -1020,8 +1043,15 @@ impl JobPanel {
         FileView {
             key: key.to_owned(),
             title: words::file_title(key),
-            origin: current.map_or_else(String::new, |v| words::origin(&v.origin, v.at, wall)),
-            outdated: file.outdated().then(|| Self::outdated_text(key)),
+            origin: shown.map_or_else(String::new, |v| words::origin(&v.origin, v.at, wall)),
+            use_shown: viewing.map(|id| UseShown {
+                id,
+                note: "Showing an older version.",
+                label: "Use this version",
+            }),
+            outdated: shown
+                .is_some_and(|v| v.outdated)
+                .then(|| Self::outdated_text(key)),
             replace: PickButton {
                 label: "Replace with a file…",
                 dialog: "Choose a file",
@@ -1061,6 +1091,9 @@ impl JobPanel {
                 )
             },
         );
+        let viewing = self
+            .viewing_set
+            .filter(|v| sets.iter().any(|set| set.id == *v && !set.current));
         let mut rows: Vec<SetRow> = sets
             .iter()
             .map(|set| SetRow {
@@ -1069,12 +1102,18 @@ impl JobPanel {
                 label: words::origin(&set.origin, set.at, wall),
                 size: format!("{}×{}", set.size.0, set.size.1),
                 current: set.current,
+                shown: viewing.map_or(set.current, |v| v == set.id),
                 outdated: set.outdated,
-                use_this: (!set.current).then_some("Use this set"),
+                mark: set.current.then_some("current"),
             })
             .collect();
         rows.reverse();
         LayersView {
+            use_shown: viewing.map(|id| UseShown {
+                id,
+                note: "An older layer set is picked out.",
+                label: "Use this set",
+            }),
             summary,
             origin: current
                 .map_or_else(String::new, |set| words::origin(&set.origin, set.at, wall)),

@@ -368,12 +368,19 @@ pub struct JobPanel {
     expanded: bool,
     tab: PanelTab,
     content: Option<Content>,
+    /// The version of the selected file shown, when it is not the current
+    /// one.
+    viewing: Option<u32>,
+    /// The layer set picked out in the layers folder, when it is not the
+    /// current one.
+    viewing_set: Option<u32>,
     /// "Generate again…" was pressed on the held file.
     regenerate: bool,
     /// The units ticked by hand.
     chosen: BTreeSet<Unit>,
-    /// The service each picture is drawn with, by [`Unit::ALL`]'s order.
-    picture_services: [ImageService; 3],
+    /// The service the person chose for each picture, by [`Unit::ALL`]'s
+    /// order; unchosen, [`JobPanel::default_service`].
+    picture_services: [Option<ImageService>; 3],
     run: Option<Run>,
     ran: Option<Ran>,
     form: RigForm,
@@ -407,9 +414,11 @@ impl Default for JobPanel {
             expanded: true,
             tab: PanelTab::Preview,
             content: None,
+            viewing: None,
+            viewing_set: None,
             regenerate: false,
             chosen: BTreeSet::new(),
-            picture_services: [ImageService::OpenAi; 3],
+            picture_services: [None; 3],
             run: None,
             ran: None,
             form: RigForm::default(),
@@ -474,12 +483,22 @@ fn has_target(job: &CharacterJob, target: &Target) -> bool {
     }
 }
 
-fn content_of(store: &CharacterJobs, job: &CharacterJob, target: &Target) -> Option<Content> {
+/// The bytes of `target`'s version `viewing` when it has one, else of its
+/// current version.
+fn content_of(
+    store: &CharacterJobs,
+    job: &CharacterJob,
+    target: &Target,
+    viewing: Option<u32>,
+) -> Option<Content> {
     let Target::File(key) = target else {
         return None;
     };
-    job.file_of(key)?.current?;
-    match store.file_bytes(job.id(), key, None) {
+    let file = job.file_of(key)?;
+    let version = viewing
+        .filter(|v| file.versions.iter().any(|version| version.id == *v))
+        .or(file.current)?;
+    match store.file_bytes(job.id(), key, Some(version)) {
         Ok(bytes) if key == LAYER_INFO => {
             Some(Content::Text(String::from_utf8_lossy(&bytes).into_owned()))
         }
@@ -497,6 +516,7 @@ fn snapshot(
     store: &CharacterJobs,
     id: Option<&CharacterJobId>,
     target: Option<Target>,
+    viewing: Option<u32>,
 ) -> Snapshot {
     let list = store.list();
     let empty = |list, target| Snapshot {
@@ -519,7 +539,7 @@ fn snapshot(
     let target = target
         .filter(|target| has_target(&job, target))
         .unwrap_or_else(|| default_target(&job));
-    let content = content_of(store, &job, &target);
+    let content = content_of(store, &job, &target, viewing);
     Snapshot {
         list,
         job: Some(Loaded { job, units }),
@@ -622,7 +642,26 @@ impl JobPanel {
     }
 
     fn service_of(&self, unit: Unit) -> ImageService {
-        picture_slot(unit).map_or(ImageService::Gemini, |at| self.picture_services[at])
+        picture_slot(unit).map_or(ImageService::Gemini, |at| {
+            self.picture_services[at].unwrap_or_else(|| self.default_service())
+        })
+    }
+
+    /// Gemini, which splits anyway, so one key does everything, unless
+    /// only the other service has a key.
+    fn default_service(&self) -> ImageService {
+        let keyed = |service: ImageService| {
+            let at = service_slot(service);
+            !self.keys.refused[at]
+                && self.keys.models[at].as_ref().is_some_and(|model| {
+                    matches!(model.key, ApiKeySource::Saved | ApiKeySource::Environment)
+                })
+        };
+        if keyed(ImageService::OpenAi) && !keyed(ImageService::Gemini) {
+            ImageService::OpenAi
+        } else {
+            ImageService::Gemini
+        }
     }
 
     fn loaded_job(&self) -> Option<&Loaded> {
@@ -851,17 +890,18 @@ impl Workbench {
         let seq = panel.loads;
         let selected = panel.selected().cloned();
         let target = panel.target.clone();
+        let viewing = panel.viewing;
         self.spawn_job(
             JobKind::CharacterJob,
             label,
             None,
             move |host| match change(host) {
                 Ok((store, then)) => {
-                    let (id, target) = match &then {
-                        Then::Select(id) => (Some(id.clone()), None),
-                        Then::Stay => (selected, target),
+                    let (id, target, viewing) = match &then {
+                        Then::Select(id) => (Some(id.clone()), None, None),
+                        Then::Stay => (selected, target, viewing),
                     };
-                    let snapshot = snapshot(&store, id.as_ref(), target);
+                    let snapshot = snapshot(&store, id.as_ref(), target, viewing);
                     (Ok(then), Some(snapshot))
                 }
                 Err(error) => (Err(error), None),
@@ -922,6 +962,8 @@ impl Workbench {
             panel.job = None;
             panel.target = None;
             panel.content = None;
+            panel.viewing = None;
+            panel.viewing_set = None;
             return;
         };
         let moved = panel.target != snapshot.target
@@ -934,6 +976,8 @@ impl Workbench {
         panel.content = snapshot.content;
         if moved {
             panel.chosen = default_ticks(panel.target.as_ref(), panel.job.as_ref());
+            panel.viewing = None;
+            panel.viewing_set = None;
         }
     }
 
@@ -957,6 +1001,8 @@ impl Workbench {
         panel.job = None;
         panel.target = None;
         panel.content = None;
+        panel.viewing = None;
+        panel.viewing_set = None;
         panel.regenerate = false;
         panel.chosen.clear();
         panel.confirm = None;
@@ -970,6 +1016,8 @@ impl Workbench {
         panel.job = None;
         panel.target = Some(Target::file(DRAWING));
         panel.content = None;
+        panel.viewing = None;
+        panel.viewing_set = None;
         panel.regenerate = false;
         panel.chosen.clear();
         panel.tab = PanelTab::Preview;
@@ -1032,6 +1080,8 @@ impl Workbench {
             panel.job = None;
             panel.target = None;
             panel.content = None;
+            panel.viewing = None;
+            panel.viewing_set = None;
         }
         if panel.ran.as_ref().is_some_and(|ran| ran.job == id) {
             panel.ran = None;
@@ -1058,6 +1108,8 @@ impl Workbench {
         panel.chosen = default_ticks(Some(&target), panel.loaded_job());
         panel.target = Some(target);
         panel.content = None;
+        panel.viewing = None;
+        panel.viewing_set = None;
         if matches!(panel.selected, Some(Selected::Job(_))) {
             self.reload_jobs();
         }
@@ -1184,6 +1236,30 @@ impl Workbench {
         ))
     }
 
+    /// Shows another version of the selected file, or its current one
+    /// with `None`.
+    pub fn view_job_version(&mut self, version: Option<u32>) {
+        let panel = self.panel();
+        let current = panel
+            .target
+            .as_ref()
+            .and_then(|target| panel.loaded_job()?.job.file_of(target.key()))
+            .and_then(|file| file.current);
+        let version = version.filter(|v| Some(*v) != current);
+        if panel.viewing == version {
+            return;
+        }
+        panel.viewing = version;
+        panel.content = None;
+        self.reload_jobs();
+    }
+
+    /// Picks out another layer set in the layers folder, or the current one
+    /// with `None`.
+    pub fn view_job_layer_set(&mut self, set: Option<u32>) {
+        self.panel().viewing_set = set;
+    }
+
     /// Makes an older version of the selected job's file current again.
     pub fn use_job_version(&mut self, key: &str, version: u32) -> Result<JobId, Refusal> {
         let Some(store) = self.job_store() else {
@@ -1196,6 +1272,7 @@ impl Workbench {
             ));
         };
         let key = key.to_owned();
+        self.panel().viewing = None;
         Ok(self.change_jobs("Changing a file", true, move |_| {
             store
                 .make_current(&id, &key, version)
@@ -1215,6 +1292,7 @@ impl Workbench {
                 "no character is chosen",
             ));
         };
+        self.panel().viewing_set = None;
         Ok(self.change_jobs("Changing the layers", true, move |_| {
             store
                 .make_set_current(&id, set)
@@ -1276,7 +1354,7 @@ impl Workbench {
                 "the layers are always split by Gemini",
             ));
         };
-        self.panel().picture_services[at] = service;
+        self.panel().picture_services[at] = Some(service);
         Ok(())
     }
 

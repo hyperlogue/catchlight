@@ -164,8 +164,32 @@ pub fn ago(at: SystemTime, now: SystemTime) -> String {
         0..60 => "just now".to_owned(),
         60..3600 => format!("{} ago", plural(n(60), "minute", "minutes")),
         3600..86_400 => format!("{} ago", plural(n(3600), "hour", "hours")),
-        _ => format!("{} ago", plural(n(86_400), "day", "days")),
+        _ => date(at),
     }
+}
+
+/// `at` as a day in UTC: "9 Dec 2026".
+pub fn date(at: SystemTime) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let seconds = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
+    // Howard Hinnant's days-to-civil, in the proleptic Gregorian calendar.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let name = usize::try_from(month - 1).map_or("", |at| MONTHS[at]);
+    format!("{day} {name} {year}")
 }
 
 /// Where a version or a layer set came from, and when.
@@ -357,6 +381,13 @@ mod tests {
         assert_eq!(ago(now, now), "just now");
         assert_eq!(ago(now - Duration::from_secs(150), now), "2 minutes ago");
         assert_eq!(ago(now - Duration::from_secs(7200), now), "2 hours ago");
+        let day = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_774_400);
+        assert_eq!(date(day), "9 Dec 2026");
+        assert_eq!(
+            ago(day, day + Duration::from_secs(3 * 86_400)),
+            "9 Dec 2026"
+        );
+        assert_eq!(date(SystemTime::UNIX_EPOCH), "1 Jan 1970");
         assert_eq!(minutes_left(30), "less than a minute");
         assert_eq!(minutes_left(130), "about 3 minutes");
         let names = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
