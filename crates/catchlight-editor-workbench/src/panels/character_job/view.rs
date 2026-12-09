@@ -132,7 +132,8 @@ pub struct FileRow {
     pub key: Option<String>,
     pub state: FileState,
     /// "Needs a file", "Optional", "Ready", "Generated" or "Your file".
-    pub badge: &'static str,
+    /// The file's state, when there is one worth saying.
+    pub badge: Option<&'static str>,
     pub marks: Vec<FileMark>,
     pub selected: bool,
 }
@@ -244,14 +245,16 @@ pub struct GenerateView {
     pub rows: Vec<UnitRow>,
     /// [`Workbench::tick_all_job_units`].
     pub select_all: Button,
-    /// "3 requests · about 4 minutes · roughly US$1.04 at Gemini".
+    /// "3 requests to Gemini · about 4 minutes · roughly US$1.04".
     pub total: String,
     pub note: &'static str,
     /// For each service the ticked units pay.
     pub keys: Vec<KeyCard>,
     /// [`Workbench::generate`].
     pub generate: Button,
-    /// "or choose a file…".
+    /// "Already have layers?", before [`GenerateView::choose`].
+    pub already: &'static str,
+    /// "Choose a PSD…" and "or a folder…", or "Choose a file…".
     pub choose: Vec<PickButton>,
     /// Back to the held file: [`Workbench::back_from_generate`].
     pub back: Option<&'static str>,
@@ -324,6 +327,8 @@ pub struct SetRow {
     pub shown: bool,
     pub outdated: Option<&'static str>,
     pub mark: Option<&'static str>,
+    /// The set put together, small.
+    pub thumbnail: Option<super::Picture>,
 }
 
 /// The `layers` folder.
@@ -567,13 +572,21 @@ fn note(summary: &JobSummary) -> &'static str {
     }
 }
 
-const fn badge(state: FileState, optional: bool) -> &'static str {
+const fn badge(state: FileState) -> &'static str {
     match state {
-        FileState::AwaitingFile if optional => "Optional",
         FileState::AwaitingFile => "Needs a file",
         FileState::ReadyToGenerate => "Ready",
         FileState::Generated => "Generated",
         FileState::Given => "Your file",
+    }
+}
+
+/// A tree row's badge: an empty optional file says only that it is
+/// optional, which its mark does.
+const fn row_badge(state: FileState, optional: bool) -> Option<&'static str> {
+    match state {
+        FileState::AwaitingFile if optional => None,
+        state => Some(badge(state)),
     }
 }
 
@@ -720,7 +733,10 @@ impl JobPanel {
                 note: note(summary),
                 running: generating,
                 detail: generating.map_or_else(
-                    || format!("{} · {}", note(summary), words::ago(summary.changed, wall)),
+                    || {
+                        let when = summary.rigged.unwrap_or(summary.changed);
+                        format!("{} · {}", note(summary), words::ago(when, wall))
+                    },
                     str::to_owned,
                 ),
                 thumbnail: self
@@ -785,7 +801,7 @@ impl JobPanel {
         let run = self.run_marks(self.loaded_job());
         let marks_of = |file: &JobFile, keys: &[&str]| {
             let mut marks = Vec::new();
-            if file.optional && file.state != FileState::AwaitingFile {
+            if file.optional {
                 marks.push(FileMark {
                     kind: MarkKind::Optional,
                     text: "optional",
@@ -834,7 +850,7 @@ impl JobPanel {
                     label: words::file_title(LAYERS),
                     key: Some(LAYERS.to_owned()),
                     state: file.state,
-                    badge: badge(file.state, false),
+                    badge: row_badge(file.state, false),
                     marks: marks_of(file, &layer_keys),
                 });
             }
@@ -851,7 +867,7 @@ impl JobPanel {
                 label: words::file_title(&file.key),
                 key: (!inside).then(|| file.key.clone()),
                 state: file.state,
-                badge: badge(file.state, file.optional),
+                badge: row_badge(file.state, file.optional),
                 marks: marks_of(file, &[file.key.as_str()]),
             });
         }
@@ -1079,15 +1095,42 @@ impl JobPanel {
         } else if requests == 0 {
             "No paid requests · about a minute".to_owned()
         } else {
-            let names: Vec<String> = paid.iter().map(|s| service_name(*s).to_owned()).collect();
-            let mut total = format!(
-                "{} to {} · {}",
-                plural(requests, "request", "requests"),
-                words::listed(&names),
-                words::minutes_left(time),
-            );
+            let asked = if let [service] = paid[..] {
+                format!(
+                    "{} to {}",
+                    plural(requests, "request", "requests"),
+                    service_name(service)
+                )
+            } else {
+                let each: Vec<String> = paid
+                    .iter()
+                    .map(|&service| {
+                        let count = plan.map_or(0, |plan| {
+                            plan.units
+                                .iter()
+                                .filter(|u| {
+                                    u.service == service && Self::requests(u.unit, Some(plan)) > 0
+                                })
+                                .count()
+                        });
+                        format!("{count} to {}", service_name(service))
+                    })
+                    .collect();
+                format!(
+                    "{}: {}",
+                    plural(requests, "request", "requests"),
+                    words::listed(&each)
+                )
+            };
+            let mut total = format!("{asked} · {}", words::minutes_left(time));
             if price > 0.0 {
-                total.push_str(&format!(" · roughly US${price:.2} at Gemini"));
+                // Only Gemini's price is known; with one service it goes
+                // without saying.
+                if paid.len() == 1 {
+                    total.push_str(&format!(" · roughly US${price:.2}"));
+                } else {
+                    total.push_str(&format!(" · roughly US${price:.2} at Gemini"));
+                }
             }
             total
         };
@@ -1119,11 +1162,12 @@ impl JobPanel {
             note: "Each service bills your own key. Nothing is charged until you press Generate.",
             keys,
             generate: Button::new("Generate", self.generate_blocked()),
-            choose: self.pickers(
-                target,
-                "or choose a file…",
-                ["or choose a PSD…", "or choose a folder…"],
-            ),
+            already: if *target == Target::Layers {
+                "Already have layers?"
+            } else {
+                "Already have one?"
+            },
+            choose: self.pickers(target, "Choose a file…", ["Choose a PSD…", "or a folder…"]),
             back: back.then_some("Back"),
         }
     }
@@ -1244,6 +1288,13 @@ impl JobPanel {
                 shown: viewing.map_or(set.current, |v| v == set.id),
                 outdated: set.outdated.then_some(OUTDATED),
                 mark: set.current.then_some("current"),
+                thumbnail: self.job_picture(|pictures| {
+                    pictures
+                        .sets
+                        .iter()
+                        .find(|(id, _)| *id == set.id)
+                        .map(|(_, picture)| picture.clone())
+                }),
             })
             .collect();
         rows.reverse();
@@ -1533,9 +1584,7 @@ impl JobPanel {
             let state = file.filter(|f| f.current.is_some()).map(|f| f.state);
             inputs.push(RigInput {
                 label: words::file_title(key),
-                state: state
-                    .map_or(missing, |state| badge(state, false))
-                    .to_owned(),
+                state: state.map_or(missing, badge).to_owned(),
                 given: state.is_some(),
                 picture: None,
             });

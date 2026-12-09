@@ -466,15 +466,28 @@ impl Shell {
         if let (Some(field), Some(job_id)) = (renaming, job.job.clone()) {
             return div()
                 .p(px(4.0))
-                .child(TextField::new(&field).compact(true).on_commit(cx.listener(
-                    move |this, name: &SharedString, _, cx| {
-                        let name = name.to_string();
-                        let job = job_id.clone();
-                        this.characters.rename = None;
-                        this.on_jobs(cx, |wb| drop(wb.rename_character_job(&job, &name)));
-                        cx.notify();
-                    },
-                )))
+                .child(
+                    TextField::new(&field)
+                        .compact(true)
+                        .on_commit(cx.listener(move |this, name: &SharedString, _, cx| {
+                            let name = name.to_string();
+                            let job = job_id.clone();
+                            this.characters.rename = None;
+                            this.on_jobs(cx, |wb| drop(wb.rename_character_job(&job, &name)));
+                            cx.notify();
+                        }))
+                        .on_escape({
+                            let shell = cx.entity().downgrade();
+                            move |_, cx| {
+                                shell
+                                    .update(cx, |this, cx| {
+                                        this.characters.rename = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            }
+                        }),
+                )
                 .into_any_element();
         }
         let thumbnail = self.thumbnail(job.thumbnail.as_ref(), 34.0, cx);
@@ -621,13 +634,13 @@ impl Shell {
                 }))
                 .when(file.key.is_none(), |row| row.child(div().flex_1()))
                 .children(file.marks.iter().map(mark))
-                .child(
+                .children(file.badge.map(|badge| {
                     div()
                         .flex_none()
                         .text_size(px(10.0))
                         .text_color(badge_color(file.state))
-                        .child(file.badge),
-                );
+                        .child(badge)
+                }));
             rows = rows.child(
                 ListRow::new(id(file.id.clone()))
                     .selected(file.selected)
@@ -665,6 +678,22 @@ impl Shell {
                     drop(wb.give_job_files(target, paths));
                 });
             }))
+    }
+
+    /// A picker as a link inside a sentence.
+    fn pick_link(key: &str, pick: &PickButton, cx: &mut Context<Self>) -> AnyElement {
+        let (want, dialog, target) = (files_want(pick.want), pick.dialog, pick.target.clone());
+        if !pick.enabled {
+            return dim(pick.label).into_any_element();
+        }
+        link(id(key.to_owned()), pick.label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let target = target.clone();
+                files::pick(&this.bench, want, dialog, cx, move |wb, paths| {
+                    drop(wb.give_job_files(target, paths));
+                });
+            }))
+            .into_any_element()
     }
 
     fn preview(&mut self, view: &JobPanelView, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -830,13 +859,18 @@ impl Shell {
         for key in &generate.keys {
             keys = keys.children(self.key_card(key, window, cx));
         }
-        let mut other = row().gap(px(6.0)).items_center();
+        // A quiet sentence: "Already have layers? Choose a PSD… or a folder…".
+        let mut other = row()
+            .gap(px(5.0))
+            .items_center()
+            .px(px(2.0))
+            .child(dim(generate.already));
         for (index, pick) in generate.choose.iter().enumerate() {
-            other = other.child(
-                self.pick_button(&format!("jobs-generate-pick-{index}"), pick, cx)
-                    .variant(ButtonVariant::Text)
-                    .compact(true),
-            );
+            other = other.child(Self::pick_link(
+                &format!("jobs-generate-pick-{index}"),
+                pick,
+                cx,
+            ));
         }
         other = other.child(div().flex_1());
         if let Some(back) = generate.back {
@@ -860,9 +894,9 @@ impl Shell {
                     ),
             )
             .child(rows)
+            .child(other)
             .child(dim(generate.note))
             .child(keys)
-            .child(other)
     }
 
     fn key_card(
@@ -925,6 +959,7 @@ impl Shell {
                             .child(
                                 div().flex_1().min_w_0().child(
                                     TextField::new(&field)
+                                        .on_escape(|_, _| {})
                                         .password(true)
                                         .compact(true)
                                         .on_commit(cx.listener(
@@ -1150,9 +1185,11 @@ impl Shell {
         let mut sets = column().gap(px(1.0)).p(px(4.0));
         for set in &layers.sets {
             let which = (!set.current).then_some(set.set);
+            let thumbnail = self.thumbnail(set.thumbnail.as_ref(), 32.0, cx);
             sets = sets.child(
                 ListRow::new(id(format!("jobs-{}", set.id)))
                     .selected(set.shown)
+                    .child(thumbnail)
                     .child(
                         column()
                             .flex_1()
@@ -1394,6 +1431,7 @@ impl Shell {
             .child(
                 div().w(px(150.0)).flex_none().child(
                     TextField::new(&field)
+                        .on_escape(|_, _| {})
                         .compact(true)
                         .invalid(tuning.invalid.clone().map(SharedString::from))
                         .on_change(cx.listener(move |this, text: &SharedString, _, cx| {
@@ -1427,6 +1465,7 @@ impl Shell {
             column().gap(px(6.0)).child(section(rig.name_label)).child(
                 div().w(px(360.0)).child(
                     TextField::new(&name)
+                        .on_escape(|_, _| {})
                         .disabled(!rig.enabled)
                         .on_change(cx.listener(|this, text: &SharedString, _, cx| {
                             let text = text.to_string();
@@ -1534,14 +1573,17 @@ impl Shell {
                 window,
                 cx,
             );
-            disclosure = disclosure.child(div().px(px(14.0)).pb(px(10.0)).w(px(300.0)).child(
-                TextField::new(&filter).compact(true).on_change(cx.listener(
-                    |this, text: &SharedString, _, cx| {
-                        let text = text.to_string();
-                        this.on_jobs(cx, |wb| wb.set_job_tuning_filter(&text));
-                    },
-                )),
-            ));
+            disclosure = disclosure.child(
+                div().px(px(14.0)).pb(px(10.0)).w(px(300.0)).child(
+                    TextField::new(&filter)
+                        .on_escape(|_, _| {})
+                        .compact(true)
+                        .on_change(cx.listener(|this, text: &SharedString, _, cx| {
+                            let text = text.to_string();
+                            this.on_jobs(cx, |wb| wb.set_job_tuning_filter(&text));
+                        })),
+                ),
+            );
             for row_view in &tuning.rows {
                 disclosure = disclosure.child(self.tuning_row(row_view, window, cx));
             }

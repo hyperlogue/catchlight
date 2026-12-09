@@ -293,8 +293,10 @@ const SUMMARY_SIDE: usize = 160;
 struct Pictures {
     /// The job whose pictures these are, besides the list's thumbnails.
     job: Option<CharacterJobId>,
-    /// Each listed job's drawing.
+    /// Each listed job's drawing, else its layers put together.
     thumbnails: Vec<(CharacterJobId, Picture)>,
+    /// Each layer set, small, while the layers folder shows.
+    sets: Vec<(u32, Picture)>,
     /// The versions of the selected file.
     versions: Vec<(u32, Picture)>,
     /// The shown layer set, put together.
@@ -309,6 +311,7 @@ impl Pictures {
             .iter()
             .map(|(_, p)| p)
             .chain(self.versions.iter().map(|(_, p)| p))
+            .chain(self.sets.iter().map(|(_, p)| p))
             .chain(self.composite.iter().map(|(_, p)| p))
             .chain(self.summary.iter())
             .find(|p| p.id == id)
@@ -334,6 +337,13 @@ fn picture_of(
     }
 }
 
+fn current_set(job: &CharacterJob) -> Option<u32> {
+    job.layer_sets()
+        .iter()
+        .find(|set| set.current)
+        .map(|set| set.id)
+}
+
 /// Reads the pictures for the list and for `loaded`'s `target`.
 fn pictures_of(
     store: &CharacterJobs,
@@ -346,12 +356,22 @@ fn pictures_of(
     let thumbnails = list
         .iter()
         .filter_map(|summary| {
-            let version = summary.drawing_version?;
-            let id = format!("{}/{DRAWING}/{version}@{THUMBNAIL_SIDE}", summary.id);
-            let picture = picture_of(held, id, || {
-                store.thumbnail(&summary.id, DRAWING, Some(version), THUMBNAIL_SIDE)
-            })?;
-            Some((summary.id.clone(), picture))
+            let job = &summary.id;
+            let picture = if let Some(version) = summary.drawing_version {
+                let id = format!("{job}/{DRAWING}/{version}@{THUMBNAIL_SIDE}");
+                picture_of(held, id, || {
+                    store.thumbnail(job, DRAWING, Some(version), THUMBNAIL_SIDE)
+                })?
+            } else if summary.has_layers {
+                let set = current_set(&store.open(job).ok()?)?;
+                let id = format!("{job}/set/{set}@{THUMBNAIL_SIDE}");
+                picture_of(held, id, || {
+                    store.layer_set_picture(job, set, THUMBNAIL_SIDE)
+                })?
+            } else {
+                return None;
+            };
+            Some((job.clone(), picture))
         })
         .collect();
     let Some(job) = loaded else {
@@ -379,7 +399,20 @@ fn pictures_of(
         _ => Vec::new(),
     };
     let sets = job.layer_sets();
-    let current = sets.iter().find(|set| set.current).map(|set| set.id);
+    let current = current_set(job);
+    let small_sets = match target {
+        Some(Target::Layers) => sets
+            .iter()
+            .filter_map(|set| {
+                let name = format!("{id}/set/{}@{THUMBNAIL_SIDE}", set.id);
+                let picture = picture_of(held, name, || {
+                    store.layer_set_picture(id, set.id, THUMBNAIL_SIDE)
+                })?;
+                Some((set.id, picture))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     let composite = match target {
         Some(Target::Layers) => shown_set
             .filter(|set| sets.iter().any(|s| s.id == *set))
@@ -403,6 +436,7 @@ fn pictures_of(
         job: Some(id.clone()),
         thumbnails,
         versions,
+        sets: small_sets,
         composite,
         summary,
     }

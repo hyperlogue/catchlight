@@ -485,14 +485,17 @@ fn a_drawing_starts_a_job_and_the_same_drawing_opens_it_again() {
         Some(&Target::Layers)
     );
     let drawn = panel.row("drawing");
-    assert_eq!((drawn.state, drawn.badge), (FileState::Given, "Your file"));
+    assert_eq!(
+        (drawn.state, drawn.badge),
+        (FileState::Given, Some("Your file"))
+    );
     let folder = panel.row("layers/");
     assert_eq!(folder.folder, Some(true));
     assert_eq!(folder.state, FileState::ReadyToGenerate);
     assert!(folder.selected);
     let head = panel.row("head");
-    assert_eq!(head.badge, "Optional", "an empty optional file says so");
-    assert!(head.marks.is_empty());
+    assert_eq!(head.badge, None, "an empty optional file says only that");
+    assert!(head.marks.iter().any(|m| m.text == "optional"));
     let tabs = &view.tabs;
     assert!(!tabs[1].enabled);
     assert_eq!(
@@ -568,11 +571,7 @@ fn the_generation_list_ticks_what_a_unit_needs_and_asks_for_keys() {
         "{}",
         view.total
     );
-    assert!(
-        view.total.ends_with("roughly US$0.96 at Gemini"),
-        "{}",
-        view.total
-    );
+    assert!(view.total.ends_with("roughly US$0.96"), "{}", view.total);
     if !key_in_environment(ImageService::Gemini) {
         assert_eq!(view.keys.len(), 1);
         assert!(matches!(view.keys[0].state, KeyState::Connect(_)));
@@ -598,7 +597,7 @@ fn the_generation_list_ticks_what_a_unit_needs_and_asks_for_keys() {
     );
     assert_eq!(
         view.total,
-        "3 requests to Gemini · about 5 minutes · roughly US$1.04 at Gemini"
+        "3 requests to Gemini · about 5 minutes · roughly US$1.04"
     );
     panel
         .wb()
@@ -606,7 +605,8 @@ fn the_generation_list_ticks_what_a_unit_needs_and_asks_for_keys() {
         .unwrap();
     let view = panel.generate_view();
     assert!(
-        view.total.starts_with("3 requests to Gemini and OpenAI"),
+        view.total
+            .starts_with("3 requests: 2 to Gemini and 1 to OpenAI"),
         "{}",
         view.total
     );
@@ -1047,9 +1047,24 @@ fn rigging_needs_the_required_files_checks_tuning_and_opens_a_tab() {
     assert_eq!(kept.name(), "Akari Two");
     assert!(kept.rigged().is_some());
 
-    // Again: another tab.
+    // Reopened, the job says it was just rigged.
     panel.wb().open_character_jobs();
     panel.bench.settle();
+    let view = panel.view();
+    assert_eq!(panel.selected(), id);
+    let row = view.jobs.rows.iter().find(|row| row.selected).unwrap();
+    assert!(row.detail.starts_with("Rigged · "), "{}", row.detail);
+    assert_eq!(view.tab, PanelTab::Rig);
+    assert!(
+        view.footer
+            .status
+            .as_deref()
+            .is_some_and(|status| status.starts_with("Rigged ")),
+        "{:?}",
+        view.footer.status
+    );
+
+    // Again: another tab.
     panel.wb().create_character().unwrap();
     panel.bench.settle();
     assert_eq!(panel.bench.workbench.tabs().len(), 2);
@@ -1141,7 +1156,7 @@ fn drops_open_the_panel_on_their_job() {
     let dropped = panel.wb().drop_files(vec![mouth]).unwrap();
     assert_eq!(dropped, Dropped::Panel);
     panel.bench.settle();
-    assert_eq!(panel.row(MOUTH_SHEET).badge, "Your file");
+    assert_eq!(panel.row(MOUTH_SHEET).badge, Some("Your file"));
 
     panel.wb().close_character_jobs();
     let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
