@@ -5,6 +5,7 @@ use glam::DVec2;
 
 use super::fields::{self, Feature, Override, Tuning};
 use super::frame::Anchors;
+use super::head_track::{Follow, Track};
 use crate::face_landmarks::POINTS;
 use crate::ops::math::least_squares;
 
@@ -66,6 +67,8 @@ pub struct HeadFit {
     /// The landmarks' RMS miss on the canvas before and after.
     pub before: f64,
     pub after: f64,
+    /// The miss once the face's tracked motion is added, where it is.
+    pub tracked: Option<f64>,
 }
 
 const fn feature(point: usize) -> Option<Feature> {
@@ -78,12 +81,26 @@ const fn feature(point: usize) -> Option<Feature> {
     }
 }
 
-fn posed(a: &Anchors, point: usize, p: DVec2, view: &View, t: &Tuning) -> DVec2 {
+fn posed(
+    a: &Anchors,
+    point: usize,
+    p: DVec2,
+    view: &View,
+    t: &Tuning,
+    track: Option<&Track>,
+) -> DVec2 {
     let (yaw, pitch) = (view.yaw, view.pitch);
-    let moved = p + match feature(point) {
-        Some(kind) => fields::feature(a, kind, p, yaw, pitch, t),
-        None => fields::face(a, p, yaw, pitch, t),
+    let (field, follow) = match feature(point) {
+        Some(kind) => (
+            fields::feature(a, kind, p, yaw, pitch, t),
+            Follow::Feature(kind),
+        ),
+        None => (fields::face(a, p, yaw, pitch, t), Follow::Skin),
     };
+    let tracked = track.map_or(DVec2::ZERO, |track| {
+        track.at(follow, p, yaw, pitch) * t.head_track
+    });
+    let moved = p + field + tracked;
     moved + fields::head_placement(a, moved, yaw, pitch, t)
 }
 
@@ -93,6 +110,7 @@ struct Problem<'a> {
     views: &'a [View],
     start: &'a Tuning,
     knobs: Vec<(&'static str, f64, f64)>,
+    track: Option<&'a Track>,
 }
 
 impl Problem<'_> {
@@ -126,8 +144,8 @@ impl Problem<'_> {
                     } else {
                         trust * OUTLINE_WEIGHT
                     };
-                    let miss =
-                        posed(self.a, point, rest, view, tuning) - self.a.roll.to_aligned(at);
+                    let miss = posed(self.a, point, rest, view, tuning, self.track)
+                        - self.a.roll.to_aligned(at);
                     Some((miss, weight))
                 })
                 .collect();
@@ -263,6 +281,7 @@ pub fn fit(a: &Anchors, rest: &[DVec2; POINTS], views: &[View], start: &Tuning) 
         views,
         start,
         knobs,
+        track: None,
     };
     let home = problem.unit();
     let found = minimise(|unit| problem.residual(unit, &home), &home, SOFT * a.ry);
@@ -273,6 +292,7 @@ pub fn fit(a: &Anchors, rest: &[DVec2; POINTS], views: &[View], start: &Tuning) 
             tuning: Vec::new(),
             before,
             after: before,
+            tracked: None,
         };
     }
     let changed = problem.knobs.iter().filter_map(|&(key, ..)| {
@@ -283,15 +303,37 @@ pub fn fit(a: &Anchors, rest: &[DVec2; POINTS], views: &[View], start: &Tuning) 
         tuning: changed.collect(),
         before,
         after,
+        tracked: None,
     }
 }
 
+/// The landmarks' RMS miss on the canvas once `track` corrects the head's
+/// motion under `t`.
+#[must_use]
+pub fn tracked_miss(
+    a: &Anchors,
+    rest: &[DVec2; POINTS],
+    views: &[View],
+    t: &Tuning,
+    track: &Track,
+) -> f64 {
+    let problem = Problem {
+        a,
+        rest: rest.iter().map(|&p| a.roll.to_aligned(p)).collect(),
+        views,
+        start: t,
+        knobs: Vec::new(),
+        track: Some(track),
+    };
+    problem.rms(t)
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::rig::frame::{self, tests::portrait};
 
-    fn rest(a: &Anchors) -> [DVec2; POINTS] {
+    pub fn rest(a: &Anchors) -> [DVec2; POINTS] {
         let at = |u: f64, v: f64| DVec2::new(a.cx + u * a.rx, a.eye_y + v * (a.chin_y - a.eye_y));
         let mut points = [DVec2::ZERO; POINTS];
         let outline = [
@@ -323,7 +365,7 @@ mod tests {
         points
     }
 
-    fn views(a: &Anchors, rest: &[DVec2; POINTS], drawn: &Tuning, placed: bool) -> Vec<View> {
+    pub fn views(a: &Anchors, rest: &[DVec2; POINTS], drawn: &Tuning, placed: bool) -> Vec<View> {
         let mut views = Vec::new();
         for yaw in [-1.0, 0.0, 1.0] {
             for pitch in [-1.0, 0.0, 1.0] {
@@ -342,7 +384,7 @@ mod tests {
                     DVec2::new(7.0, -3.0)
                 };
                 view.points = std::array::from_fn(|point| {
-                    let at = posed(a, point, rest[point], &view, drawn) + slide;
+                    let at = posed(a, point, rest[point], &view, drawn, None) + slide;
                     Some((a.roll.to_canvas(at), 1.0))
                 });
                 views.push(view);

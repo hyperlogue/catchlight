@@ -232,8 +232,11 @@ impl Rig {
             .and_then(|landmarker| character.fit_head(graph, &landmarker));
             match fitted {
                 Ok(fit) => eprintln!(
-                    "head graph: face points {:.1} px off, from {:.1}",
-                    fit.after, fit.before
+                    "head graph: face points {:.1} px off, from {:.1}{}",
+                    fit.after,
+                    fit.before,
+                    fit.tracked
+                        .map_or_else(String::new, |miss| format!(", {miss:.1} once tracked"))
                 ),
                 Err(error) if given => return Err(error).context("--head-graph"),
                 Err(error) => eprintln!(

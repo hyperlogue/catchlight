@@ -13,6 +13,7 @@ use crate::rig::fields::{self, Override};
 use crate::rig::fits::{fit_hair, fit_mouth};
 use crate::rig::frame::{self, Anchors};
 use crate::rig::head_fit::{self, HeadFit};
+use crate::rig::head_track::{self, Track};
 use crate::rig::layers::{Stack, with_chest_shadow_join, with_neck_under_face, with_side_face};
 use crate::see_through::SeeThrough;
 
@@ -29,6 +30,7 @@ pub struct Character {
     anchors: Anchors,
     options: Options,
     head: Vec<Override>,
+    track: Option<Track>,
     tuning: Vec<Override>,
 }
 
@@ -45,6 +47,7 @@ impl Character {
             anchors,
             options,
             head: Vec::new(),
+            track: None,
             tuning: Vec::new(),
         })
     }
@@ -73,7 +76,14 @@ impl Character {
             )));
         }
         let start = fields::single_image_tuning(&anchors);
-        let fit = head_fit::fit(&anchors, &read.rest, &read.views, &start);
+        let mut fit = head_fit::fit(&anchors, &read.rest, &read.views, &start);
+        let mut fitted = start;
+        fitted.apply(&fit.tuning);
+        self.track = head_track::track(&anchors, &read.rest, &read.views, &fitted);
+        fit.tracked = self
+            .track
+            .as_ref()
+            .map(|track| head_fit::tracked_miss(&anchors, &read.rest, &read.views, &fitted, track));
         self.head.clone_from(&fit.tuning);
         Ok(fit)
     }
@@ -104,7 +114,7 @@ impl Character {
         )?;
         let stack = self.prepared();
         let tuning = [self.head, self.tuning].concat();
-        let rig = Rig::tuned(&stack, Some(&guides), &tuning)?;
+        let rig = Rig::tuned(&stack, Some(&guides), &tuning)?.with_track(self.track);
         let mut model = Model::from_clm_file(&document(&rig)?)?;
         fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
         if self.options.tune_hair {

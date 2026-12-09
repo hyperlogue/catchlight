@@ -122,6 +122,9 @@ tuning! {
     brow_keep: 0.5,
     /// How far headwear follows the face rather than the front hair, 0..1.
     headwear_follow: 0.5,
+    /// How much of the face's motion tracked in a head graph the turn and
+    /// nod follow, beyond what the other tunings give them, 0..1.
+    head_track: 1.0,
 }
 
 /// A tuning key as [`Tuning::described`] lists it. `doc` is empty for a key
@@ -136,7 +139,7 @@ pub struct TuningKey {
 
 fn range(key: &str) -> (f64, f64) {
     match key {
-        "gaze_x" | "gaze_y" | "headwear_follow" | "brow_keep" => (0.0, 1.0),
+        "gaze_x" | "gaze_y" | "headwear_follow" | "brow_keep" | "head_track" => (0.0, 1.0),
         "brow_scale" => (0.0, 4.0),
         _ => (f64::MIN, f64::MAX),
     }

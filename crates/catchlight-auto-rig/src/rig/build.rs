@@ -12,6 +12,7 @@ use super::expression_guides::{Contour, ExpressionGuides};
 use super::fields::{self, Feature, Override, Tuning};
 use super::frame::{self, Anchors, Roll, SIDES};
 use super::gaze_rotation::{self, Gaze, Travel};
+use super::head_track::{Follow, Track};
 use super::layers::{
     FACE_LINE, FACE_OUT, FEATURES, HEADBACK, Layer, REST_BLUSH, Rect, SOLID, Stack, rest_blush,
 };
@@ -104,6 +105,7 @@ pub struct Rig {
     tuning: Tuning,
     figure: Rect,
     hair_unit: f64,
+    track: Option<Track>,
 }
 
 impl Rig {
@@ -150,7 +152,16 @@ impl Rig {
             anchors,
             tuning,
             figure,
+            track: None,
         })
+    }
+
+    /// The rig with the face's parts following `track` as the head turns
+    /// and nods.
+    #[must_use]
+    pub fn with_track(mut self, track: Option<Track>) -> Self {
+        self.track = track;
+        self
     }
 
     #[must_use]
@@ -455,6 +466,25 @@ impl<'a> Builder<'a> {
         })
     }
 
+    /// [`Self::turned`], with the head graph's tracked motion for `follow`
+    /// added where the rig has one.
+    fn tracked(
+        &self,
+        follow: Follow,
+        field: impl Fn(&'a Anchors, DVec2, f64, f64, &'a Tuning) -> DVec2 + 'a,
+    ) -> Deform<'a> {
+        let Some(track) = &self.rig.track else {
+            return self.turned(field);
+        };
+        let (a, tuning) = (self.a, self.tuning);
+        let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
+        self.aligned(axes, move |p, v| {
+            let (yaw, pitch) = (v[0] / 30.0, v[1] / 30.0);
+            p + field(a, p, yaw, pitch, tuning)
+                + track.at(follow, p, yaw, pitch) * tuning.head_track
+        })
+    }
+
     fn feature_group(
         &self,
         kind: Feature,
@@ -462,7 +492,7 @@ impl<'a> Builder<'a> {
         cells: (usize, usize),
         children: Vec<Node<'a>>,
     ) -> Group<'a> {
-        let turned = self.turned(move |a, p, yaw, pitch, tuning| {
+        let turned = self.tracked(Follow::Feature(kind), move |a, p, yaw, pitch, tuning| {
             fields::feature(a, kind, p, yaw, pitch, tuning)
         });
         Group::new(name, [turned], cells, children)
@@ -795,7 +825,7 @@ impl<'a> Builder<'a> {
         for side in self.a.ears.keys() {
             let members = self.take_side(Detail::Skin, &["ears", "earwear"], side);
             let name = format!("Ear {}", side.to_uppercase());
-            let turned = self.turned(fields::ear);
+            let turned = self.tracked(Follow::Skin, fields::ear);
             out.push(Group::new(name, [turned], (3, 3), nodes(members)));
         }
         out
@@ -827,7 +857,7 @@ impl<'a> Builder<'a> {
         for part in &mut members {
             part.deforms.extend(carried.iter().cloned());
         }
-        let turned = self.turned(fields::skin);
+        let turned = self.tracked(Follow::Skin, fields::skin);
         Group::new("Face", [turned], (24, 24), nodes(members))
     }
 
@@ -1016,7 +1046,7 @@ impl<'a> Builder<'a> {
 
     fn headback(&mut self) -> Option<Group<'a>> {
         let part = self.part(self.stack.get(HEADBACK)?, Detail::Skin);
-        let turned = self.turned(fields::face);
+        let turned = self.tracked(Follow::Skin, fields::face);
         Some(Group::new(
             "Head Side",
             [turned],
