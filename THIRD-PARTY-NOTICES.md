@@ -214,6 +214,24 @@ Apache-2.0.
 
 > Copyright 2023 The MediaPipe Authors.
 
+## HRNetV2 and mmpose — MIT License and Apache License 2.0
+
+`catchlight-auto-rig`'s `face_landmarks` runs the HRNetV2-W18 network of
+[HRNet-Facial-Landmark-Detection](https://github.com/HRNet/HRNet-Facial-Landmark-Detection)
+(MIT) as [mmpose](https://github.com/open-mmlab/mmpose) v0.29.0 builds it,
+and follows that version's top-down pipeline: the face crop, the flip test
+(which mmpose adapted from Microsoft's MIT-licensed
+[deep-high-resolution-net.pytorch](https://github.com/leoxiaobin/deep-high-resolution-net.pytorch))
+and the unbiased heatmap decoding. Those derived portions remain Apache-2.0;
+see [LICENSE-APACHE].
+
+> Copyright 2018-2020 Open-MMLab.
+
+The weights it reads are hysts' anime-face HRNetV2 checkpoint from
+[anime-face-detector](https://github.com/hysts/anime-face-detector) (MIT),
+published at <https://huggingface.co/hysts/anime-face-detector-hrnetv2>.
+Catchlight does not distribute them.
+
 ## OpenCV — Apache License 2.0
 
 <https://github.com/opencv/opencv>. The derived operations remain

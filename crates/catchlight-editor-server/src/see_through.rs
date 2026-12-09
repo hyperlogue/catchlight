@@ -81,7 +81,7 @@ pub fn expression_art_requests(mut attachments: Attachments) -> Result<ArtReques
 mod native {
     use super::*;
     use crate::session::Captured;
-    use crate::{Editor, ImageModel, ImageModelChange, Payload};
+    use crate::{Editor, ImageModel, ImageModelChange, ImageService, Payload};
 
     impl Editor {
         fn image_model(&self) -> Result<&ImageModel, EditorError> {
@@ -108,6 +108,7 @@ mod native {
                 model,
                 key,
                 remove_key,
+                ..ImageModelChange::default()
             })?;
             self.image_model_status()
         }
@@ -118,7 +119,7 @@ mod native {
             attachments: &mut Attachments,
             payload: &mut Option<Payload>,
         ) -> Result<Captured<ResponseBody>, EditorError> {
-            let editor = self.image_model()?.editor(None);
+            let editor = self.image_model()?.editor(ImageService::OpenAi, None);
             let editor = editor.map_err(|error| refused(&error))?;
             let requests = expression_art_requests(std::mem::take(attachments))?;
             let request = requests.into_iter().find(|(kind, _)| *kind == art);
@@ -128,7 +129,7 @@ mod native {
             let request = request?;
             *payload = Some(Payload {
                 content_type: "image/png",
-                bytes: request.draw(&editor).map_err(|error| refused(&error))?,
+                bytes: request.draw(&*editor).map_err(|error| refused(&error))?,
             });
             Ok(Captured::unscoped(ResponseBody::ExpressionArt { art }))
         }

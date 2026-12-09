@@ -11,6 +11,7 @@ description = "Builds a rigged catchlight model from See-through layers"
 
 [features]
 gpt = ["dep:base64", "dep:ureq"]
+gemini = ["dep:base64", "dep:ureq"]
 
 [dependencies]
 catchlight-core.workspace = true

@@ -37,8 +37,8 @@ With an Editor already running, it opens the model there instead.
 rig builds a rigged model from See-through's layers; see
 `catchlight-editor rig --help`.
 
-config saves the OpenAI API key and model that draw a rig's mouth shapes and
-closed eyes; see `catchlight-editor config --help`.
+config saves the OpenAI or Gemini API key and model that draw a rig's mouth
+shapes, closed eyes and head graph; see `catchlight-editor config --help`.
 
 gc removes the threads and versions kept for models that no longer exist; see
 `catchlight-editor gc --help`.

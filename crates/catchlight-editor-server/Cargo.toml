@@ -27,11 +27,13 @@ tracing.workspace = true
 # The headless preview renderer is native-only; the wasm build keeps just the
 # model/session core (the browser GUI renders on its own device).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-catchlight-auto-rig = { workspace = true, features = ["gpt"] }
+catchlight-auto-rig = { workspace = true, features = ["gpt", "gemini"] }
 catchlight-wgpu.workspace = true
 glam.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
+# Fetches the face landmark weights a head graph is read with.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 # WebSocket framing for the browser transport. Default features carry the
 # handshake helpers (`derive_accept_key`); no TLS -- this listens on loopback.
 tungstenite = "0.30"

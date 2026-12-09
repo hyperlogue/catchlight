@@ -1,0 +1,135 @@
+use std::fmt;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use ureq::typestate::WithBody;
+
+use crate::error::{Result, RigError};
+use crate::expressions::{decode, small_enough};
+use crate::grid::Rgba8;
+use crate::ops::pil;
+
+const MAX_REPLY: u64 = 1 << 27;
+const MAX_MESSAGE: usize = 500;
+const KEY_PART: usize = 4;
+const CONNECT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(600);
+
+pub fn failed(message: impl fmt::Display) -> RigError {
+    RigError::Expression(format!("the image edit failed: {message}"))
+}
+
+pub fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_connect(Some(CONNECT))
+        .timeout_recv_response(Some(WAIT))
+        .timeout_recv_body(Some(WAIT))
+        .build()
+        .into()
+}
+
+/// The key from `var`, else the saved one; blank values count as absent.
+pub fn key(
+    var: impl Fn(&str) -> Option<String>,
+    name: &str,
+    saved: Option<String>,
+) -> Option<String> {
+    let trimmed = |value: String| {
+        let value = value.trim().to_owned();
+        (!value.is_empty()).then_some(value)
+    };
+    var(name)
+        .and_then(trimmed)
+        .or_else(|| saved.and_then(trimmed))
+}
+
+/// `kinds` are the key's public prefixes, which are not secret.
+pub fn quoted_in(key: &str, kinds: &[&str], message: &str) -> bool {
+    let secret = kinds.iter().find_map(|kind| key.strip_prefix(kind));
+    let key = secret.unwrap_or(key).as_bytes();
+    let part = KEY_PART.min(key.len());
+    let mut parts = message.as_bytes().windows(part);
+    parts.any(|part| key.windows(part.len()).any(|of_key| of_key == part))
+}
+
+pub fn told(message: &str, key: &str, kinds: &[&str]) -> String {
+    if quoted_in(key, kinds, message) {
+        "the reason quotes the API key".to_owned()
+    } else {
+        message.chars().take(MAX_MESSAGE).collect()
+    }
+}
+
+/// `base` names the variable that overrides the service address.
+pub fn send(
+    request: ureq::RequestBuilder<WithBody>,
+    body: &[u8],
+    base: &str,
+) -> Result<(u16, Vec<u8>)> {
+    let unsent = |error: ureq::Error| match error {
+        ureq::Error::BadUri(_) | ureq::Error::Http(_) => {
+            failed(format_args!("{base} or the API key is not usable"))
+        }
+        error => failed(error),
+    };
+    let mut response = request.send(body).map_err(unsent)?;
+    let reply = response.body_mut().with_config().limit(MAX_REPLY);
+    let reply = reply.read_to_vec().map_err(unsent)?;
+    Ok((response.status().as_u16(), reply))
+}
+
+pub fn picture(base64: &str) -> Result<Rgba8> {
+    let picture = STANDARD
+        .decode(base64)
+        .map_err(|_| failed("the picture is not base64"))?;
+    decode(&picture, "image edit", small_enough, pil::decode_rgba)
+}
+
+pub fn no_picture() -> RigError {
+    RigError::Expression("the image edit returned no picture".to_owned())
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread::{self, JoinHandle};
+
+    pub fn serve(status: &'static str, reply: String) -> (String, JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (mut seen, mut chunk) = (Vec::new(), [0; 4096]);
+            loop {
+                let read = stream.read(&mut chunk).unwrap();
+                assert!(read > 0);
+                seen.extend_from_slice(&chunk[..read]);
+                let Some(head) = find(&seen, b"\r\n\r\n") else {
+                    continue;
+                };
+                let text = String::from_utf8_lossy(&seen[..head]).to_lowercase();
+                let (_, length) = text.split_once("content-length: ").unwrap();
+                let length: usize = length.lines().next().unwrap().parse().unwrap();
+                if seen.len() >= head + 4 + length {
+                    break;
+                }
+            }
+            let length = reply.len();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{reply}"
+            )
+            .unwrap();
+            seen
+        });
+        (address, server)
+    }
+
+    pub fn find(data: &[u8], part: &[u8]) -> Option<usize> {
+        data.windows(part.len()).position(|window| window == part)
+    }
+}

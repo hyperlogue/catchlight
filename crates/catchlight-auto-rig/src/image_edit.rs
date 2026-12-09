@@ -1,6 +1,12 @@
+#[cfg(all(feature = "gemini", not(target_arch = "wasm32")))]
+mod gemini;
 #[cfg(all(feature = "gpt", not(target_arch = "wasm32")))]
 mod gpt;
+#[cfg(all(any(feature = "gpt", feature = "gemini"), not(target_arch = "wasm32")))]
+mod service;
 
+#[cfg(all(feature = "gemini", not(target_arch = "wasm32")))]
+pub use gemini::GeminiEditor;
 #[cfg(all(feature = "gpt", not(target_arch = "wasm32")))]
 pub use gpt::GptEditor;
 
@@ -8,6 +14,7 @@ use crate::error::Result;
 use crate::grid::Rgb8;
 
 pub const DEFAULT_MODEL: &str = "gpt-image-2.6-sunburst";
+pub const GEMINI_DEFAULT_MODEL: &str = "gemini-nano-banana-3";
 
 const MAX_EDGE: f64 = 3840.0;
 const BUDGET: f64 = 3840.0 * 2160.0;

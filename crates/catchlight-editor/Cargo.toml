@@ -17,7 +17,7 @@ description = "The Catchlight Editor: one native window holding the workbench, i
 frame-spans = ["dep:profiling", "profiling/profile-with-tracing"]
 
 [dependencies]
-catchlight-auto-rig = { workspace = true, features = ["gpt"] }
+catchlight-auto-rig = { workspace = true, features = ["gpt", "gemini"] }
 catchlight-core.workspace = true
 catchlight-editor-frame = { path = "../catchlight-editor-frame" }
 catchlight-editor-protocol.workspace = true

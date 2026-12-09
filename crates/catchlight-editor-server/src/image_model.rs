@@ -4,7 +4,10 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use catchlight_auto_rig::image_edit::{DEFAULT_MODEL, GptEditor};
+use catchlight_auto_rig::RigError;
+use catchlight_auto_rig::image_edit::{
+    DEFAULT_MODEL, GEMINI_DEFAULT_MODEL, GeminiEditor, GptEditor, ImageEditor,
+};
 use catchlight_editor_protocol::{ApiKeySource, ResponseBody};
 use serde::{Deserialize, Serialize};
 
@@ -22,11 +25,56 @@ struct Saved {
     openai_api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gemini_api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gemini_image_model: Option<String>,
+}
+
+impl Saved {
+    /// The saved key and model.
+    const fn of(&mut self, service: ImageService) -> (&mut Option<String>, &mut Option<String>) {
+        match service {
+            ImageService::OpenAi => (&mut self.openai_api_key, &mut self.image_model),
+            ImageService::Gemini => (&mut self.gemini_api_key, &mut self.gemini_image_model),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ImageService {
+    #[default]
+    OpenAi,
+    Gemini,
+}
+
+impl ImageService {
+    const fn default_model(self) -> &'static str {
+        match self {
+            Self::OpenAi => DEFAULT_MODEL,
+            Self::Gemini => GEMINI_DEFAULT_MODEL,
+        }
+    }
+
+    #[must_use]
+    pub const fn key_variable(self) -> &'static str {
+        match self {
+            Self::OpenAi => "OPENAI_API_KEY",
+            Self::Gemini => "GEMINI_API_KEY",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageServiceStatus {
+    pub model: String,
+    pub key: ApiKeySource,
 }
 
 /// A change to what is saved; an absent field is left alone.
 #[derive(Default)]
 pub struct ImageModelChange {
+    pub service: ImageService,
     pub model: Option<String>,
     pub key: Option<String>,
     pub remove_key: bool,
@@ -41,6 +89,7 @@ impl std::fmt::Debug for ImageModel {
 impl std::fmt::Debug for ImageModelChange {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ImageModelChange")
+            .field("service", &self.service)
             .field("model", &self.model)
             .field("remove_key", &self.remove_key)
             .finish_non_exhaustive()
@@ -105,17 +154,22 @@ impl ImageModel {
         static CHANGING: Mutex<()> = Mutex::new(());
         let _changing = lock(&CHANGING);
         let mut saved = self.read()?;
+        let service = change.service;
+        let (saved_key, saved_model) = saved.of(service);
         if let Some(model) = change.model {
-            saved.image_model = trimmed(&model).filter(|model| model != DEFAULT_MODEL);
+            *saved_model = trimmed(&model).filter(|model| model != service.default_model());
         }
         if change.remove_key {
-            saved.openai_api_key = None;
+            *saved_key = None;
         }
         if let Some(key) = change.key {
             let key = trimmed(&key).filter(|key| key.bytes().all(|byte| byte.is_ascii_graphic()));
-            saved.openai_api_key = Some(key.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "that is not an OpenAI API key")
-            })?);
+            let refused = match service {
+                ImageService::OpenAi => "that is not an OpenAI API key",
+                ImageService::Gemini => "that is not a Gemini API key",
+            };
+            *saved_key =
+                Some(key.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, refused))?);
         }
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -124,30 +178,42 @@ impl ImageModel {
         atomic::write_with_mode(&self.path, &bytes, 0o600)
     }
 
+    /// The `ImageService::OpenAi` settings, in the protocol's reply.
     pub fn status(&self) -> io::Result<ResponseBody> {
-        let saved = self.read()?;
-        let environment = std::env::var("OPENAI_API_KEY").ok();
+        let ImageServiceStatus { model, key } = self.status_of(ImageService::OpenAi)?;
+        Ok(ResponseBody::ImageModel { model, key })
+    }
+
+    pub fn status_of(&self, service: ImageService) -> io::Result<ImageServiceStatus> {
+        let mut saved = self.read()?;
+        let (saved_key, saved_model) = saved.of(service);
+        let environment = std::env::var(service.key_variable()).ok();
         let key = if environment.is_some_and(|key| trimmed(&key).is_some()) {
             ApiKeySource::Environment
-        } else if saved.openai_api_key.is_some() {
+        } else if saved_key.is_some() {
             ApiKeySource::Saved
         } else {
             ApiKeySource::Missing
         };
-        Ok(ResponseBody::ImageModel {
-            model: saved
-                .image_model
-                .unwrap_or_else(|| DEFAULT_MODEL.to_owned()),
-            key,
-        })
+        let model = saved_model.take();
+        let model = model.unwrap_or_else(|| service.default_model().to_owned());
+        Ok(ImageServiceStatus { model, key })
     }
 
     /// `model` in place of the saved one.
-    pub fn editor(&self, model: Option<&str>) -> Result<GptEditor, catchlight_auto_rig::RigError> {
-        let saved = self.read()?;
-        let model = model.map(str::to_owned).or(saved.image_model);
-        let model = model.unwrap_or_else(|| DEFAULT_MODEL.to_owned());
-        GptEditor::new(model, saved.openai_api_key)
+    pub fn editor(
+        &self,
+        service: ImageService,
+        model: Option<&str>,
+    ) -> Result<Box<dyn ImageEditor + Send + Sync>, RigError> {
+        let mut saved = self.read()?;
+        let (key, saved_model) = saved.of(service);
+        let model = model.map(str::to_owned).or_else(|| saved_model.take());
+        let model = model.unwrap_or_else(|| service.default_model().to_owned());
+        Ok(match service {
+            ImageService::OpenAi => Box::new(GptEditor::new(model, key.take())?),
+            ImageService::Gemini => Box::new(GeminiEditor::new(model, key.take())?),
+        })
     }
 }
 
@@ -197,6 +263,55 @@ mod tests {
         model.change(removed).unwrap();
         let saved = model.read().unwrap();
         assert_eq!((saved.openai_api_key, saved.image_model), (None, None));
+        clean(&model);
+    }
+
+    #[test]
+    fn each_service_keeps_its_own_key_and_model() {
+        let model = model("services");
+        clean(&model);
+        let gemini = |change: ImageModelChange| ImageModelChange {
+            service: ImageService::Gemini,
+            ..change
+        };
+        model
+            .change(gemini(ImageModelChange {
+                model: Some("a-gemini-model".to_owned()),
+                key: Some(KEY.to_owned()),
+                ..ImageModelChange::default()
+            }))
+            .unwrap();
+        let saved = model.read().unwrap();
+        assert_eq!(saved.gemini_api_key.as_deref(), Some(KEY));
+        assert_eq!(saved.gemini_image_model.as_deref(), Some("a-gemini-model"));
+        assert_eq!((saved.openai_api_key, saved.image_model), (None, None));
+        let status = model.status_of(ImageService::Gemini).unwrap();
+        assert_eq!(status.model, "a-gemini-model");
+        let status = model.status_of(ImageService::OpenAi).unwrap();
+        assert_eq!(status.model, DEFAULT_MODEL);
+
+        model
+            .change(gemini(ImageModelChange {
+                model: Some(GEMINI_DEFAULT_MODEL.to_owned()),
+                remove_key: true,
+                ..ImageModelChange::default()
+            }))
+            .unwrap();
+        let saved = model.read().unwrap();
+        assert_eq!(
+            (saved.gemini_api_key, saved.gemini_image_model),
+            (None, None)
+        );
+        let refused = model.change(gemini(ImageModelChange {
+            key: Some("two words".to_owned()),
+            ..ImageModelChange::default()
+        }));
+        assert!(
+            refused
+                .unwrap_err()
+                .to_string()
+                .contains("not a Gemini API key")
+        );
         clean(&model);
     }
 

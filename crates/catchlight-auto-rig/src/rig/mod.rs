@@ -13,6 +13,7 @@ pub mod frame;
 pub mod gaze_rotation;
 pub mod hair_regions;
 pub mod hair_sway;
+pub mod head_fit;
 pub mod layers;
 pub mod legs;
 pub mod material;

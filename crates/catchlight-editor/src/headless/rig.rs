@@ -5,7 +5,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use catchlight_auto_rig::{
     ArtRequest, Character, Drawing, ExpressionArt, Options, Override, SeeThrough,
 };
-use catchlight_editor_server::{FileStorage, ImageModel, Storage};
+use catchlight_editor_server::{FileStorage, ImageModel, ImageService, Storage, face_landmarker};
 
 const USAGE: &str = "\
 usage: catchlight-editor rig <source> -o <model.clm> [options]
@@ -18,22 +18,47 @@ To split a drawing, run See-through from its checkout, then rig its output:
   catchlight-editor rig out/portrait -o portrait.clm
 
   -o, --output <file>          the .clm to write
-  --without <step>             skip blush, hair-shadow, clothing-shadows or
-                               hair-tuning; repeat it to skip more
+  --without <step>             skip blush, hair-shadow, clothing-shadows,
+                               hair-tuning or head-graph; repeat it to skip
+                               more
   --tune <name=value>          replace one value of the rig's tuning, such as
                                gaze_x=0.3 or headwear_follow=0.8; repeat it
                                to replace more. An unknown name lists them
-  --gpt                        draw the mouth shapes and closed eyes with an
-                               OpenAI image model and keep them beside the
-                               output: two paid edits, one for each. See
+  --gpt                        draw the mouth shapes, the closed eyes and
+                               the head graph with an OpenAI image model and
+                               keep them beside the output: three paid
+                               edits, one for each. See
                                `catchlight-editor config --help`
   --gpt-model <model>          use this model instead of the saved one
+  --gemini                     draw them with a Gemini image model (Nano
+                               Banana) instead; its key is set with
+                               `catchlight-editor config set-key --gemini`
+  --gemini-model <model>       use this Gemini model instead of the saved one
   --mouth-sheet <file>         use this nine-mouth sheet; not drawn again
-  --closed-eyes <file>         use this closed-eye picture; not drawn again";
+  --closed-eyes <file>         use this closed-eye picture; not drawn again
+  --head-graph <file>          use this head graph, the bald head drawn three
+                               by three: turned left, ahead and right across,
+                               looking up, level and down. The head's turn
+                               and nod are fitted to it, and --tune still
+                               wins. Reading one fetches a 39 MB face
+                               landmark network once and keeps it;
+                               CATCHLIGHT_HRNETV2 names a local copy instead";
 
-#[derive(Debug, Default, PartialEq)]
-struct Gpt {
+#[derive(Debug, PartialEq)]
+struct Draw {
+    service: ImageService,
     model: Option<String>,
+}
+
+fn draw_with(draw: &mut Option<Draw>, service: ImageService) -> Result<&mut Draw> {
+    let draw = draw.get_or_insert(Draw {
+        service,
+        model: None,
+    });
+    if draw.service != service {
+        bail!("choose one of --gpt and --gemini\n\n{USAGE}");
+    }
+    Ok(draw)
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -41,9 +66,11 @@ struct Rig {
     source: PathBuf,
     output: PathBuf,
     options: Options,
-    gpt: Option<Gpt>,
+    draw: Option<Draw>,
     mouth_sheet: Option<PathBuf>,
     closed_eyes: Option<PathBuf>,
+    head_graph: Option<PathBuf>,
+    no_head_graph: bool,
     tuning: Vec<Override>,
 }
 
@@ -65,18 +92,25 @@ fn parse(args: &[OsString]) -> Result<Rig> {
             "-o" | "--output" => output = Some(PathBuf::from(value()?)),
             "--without" => {
                 let step = text(value()?)?;
+                let mut head_graph = true;
                 let on = match step.as_str() {
                     "blush" => &mut rig.options.blush,
                     "hair-shadow" => &mut rig.options.hair_shadow,
                     "clothing-shadows" => &mut rig.options.clothing_shadows,
                     "hair-tuning" => &mut rig.options.tune_hair,
+                    "head-graph" => &mut head_graph,
                     _ => bail!("there is no step {step:?}\n\n{USAGE}"),
                 };
                 *on = false;
+                rig.no_head_graph |= !head_graph;
             }
-            "--gpt" => drop(rig.gpt.get_or_insert_default()),
+            "--gpt" => drop(draw_with(&mut rig.draw, ImageService::OpenAi)?),
+            "--gemini" => drop(draw_with(&mut rig.draw, ImageService::Gemini)?),
             "--gpt-model" => {
-                rig.gpt.get_or_insert_default().model = Some(text(value()?)?);
+                draw_with(&mut rig.draw, ImageService::OpenAi)?.model = Some(text(value()?)?);
+            }
+            "--gemini-model" => {
+                draw_with(&mut rig.draw, ImageService::Gemini)?.model = Some(text(value()?)?);
             }
             "--tune" => {
                 let pair = text(value()?)?;
@@ -85,6 +119,7 @@ fn parse(args: &[OsString]) -> Result<Rig> {
             }
             "--mouth-sheet" => rig.mouth_sheet = Some(value()?.into()),
             "--closed-eyes" => rig.closed_eyes = Some(value()?.into()),
+            "--head-graph" => rig.head_graph = Some(value()?.into()),
             _ if flag.starts_with('-') => bail!("unknown flag {flag}\n\n{USAGE}"),
             _ if source.is_none() => source = Some(PathBuf::from(arg)),
             _ => bail!("unexpected argument {}\n\n{USAGE}", arg.to_string_lossy()),
@@ -98,6 +133,9 @@ fn parse(args: &[OsString]) -> Result<Rig> {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("clm"))
     {
         bail!("the output must have the .clm extension");
+    }
+    if rig.no_head_graph && rig.head_graph.is_some() {
+        bail!("--head-graph is given and skipped\n\n{USAGE}");
     }
     Ok(rig)
 }
@@ -119,18 +157,21 @@ impl Rig {
             mouth_sheet: read(self.mouth_sheet.as_ref())?,
             closed_eyes: read(self.closed_eyes.as_ref())?,
         };
-        let supplied = art.mouth_sheet.is_some() && art.closed_eyes.is_some();
-        let editor = match &self.gpt {
-            Some(gpt) if !supplied => {
+        let mut head_graph = read(self.head_graph.as_ref())?;
+        let given = head_graph.is_some();
+        let supplied =
+            art.mouth_sheet.is_some() && art.closed_eyes.is_some() && (given || self.no_head_graph);
+        let editor = match &self.draw {
+            Some(draw) if !supplied => {
                 let image_model = ImageModel::for_user()
                     .ok_or_else(|| anyhow!("no per-user directory for settings; set HOME"))?;
-                Some(image_model.editor(gpt.model.as_deref())?)
+                Some(image_model.editor(draw.service, draw.model.as_deref())?)
             }
             _ => None,
         };
         let source =
             SeeThrough::read(&self.source).with_context(|| self.source.display().to_string())?;
-        let character = Character::new(&source, self.options)?.with_tuning(self.tuning.clone());
+        let mut character = Character::new(&source, self.options)?.with_tuning(self.tuning.clone());
         if let Some(parent) = self.output.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -140,31 +181,64 @@ impl Rig {
                     eprintln!("no {name} drawn: there is nothing in this artwork to draw from");
                     return Ok(None);
                 };
-                let page = request.draw(editor).with_context(|| name.to_owned())?;
+                let page = request.draw(&**editor).with_context(|| name.to_owned())?;
                 let path = self.beside(ending);
                 std::fs::write(&path, &page).with_context(|| path.display().to_string())?;
                 eprintln!("{name}: {}", path.display());
                 Ok(Some(page))
             };
-            let (mouth, eyes) = std::thread::scope(|scope| {
-                let mouth = art.mouth_sheet.is_none().then(|| {
-                    scope.spawn(|| draw(Drawing::MouthSheet, "mouth sheet", "-mouth-sheet.png"))
-                });
-                let eyes = art
-                    .closed_eyes
-                    .is_none()
-                    .then(|| draw(Drawing::ClosedEyes, "closed eyes", "-closed-eyes.png"));
-                let mouth = mouth.map(|mouth| {
-                    let drawn = mouth.join();
-                    drawn.unwrap_or_else(|_| Err(anyhow!("drawing the mouth sheet failed")))
-                });
-                (mouth, eyes)
-            });
-            if let Some(mouth) = mouth {
-                art.mouth_sheet = mouth?;
+            let draw = &draw;
+            let mut wanted = vec![
+                (
+                    Drawing::MouthSheet,
+                    "mouth sheet",
+                    "-mouth-sheet.png",
+                    &mut art.mouth_sheet,
+                ),
+                (
+                    Drawing::ClosedEyes,
+                    "closed eyes",
+                    "-closed-eyes.png",
+                    &mut art.closed_eyes,
+                ),
+            ];
+            if !self.no_head_graph {
+                wanted.push((
+                    Drawing::HeadGraph,
+                    "head graph",
+                    "-head-graph.png",
+                    &mut head_graph,
+                ));
             }
-            if let Some(eyes) = eyes {
-                art.closed_eyes = eyes?;
+            std::thread::scope(|scope| -> Result<()> {
+                let drawing: Vec<_> = wanted
+                    .into_iter()
+                    .filter(|(.., slot)| slot.is_none())
+                    .map(|(drawing, name, ending, slot)| {
+                        (name, slot, scope.spawn(move || draw(drawing, name, ending)))
+                    })
+                    .collect();
+                for (name, slot, drawn) in drawing {
+                    let drawn = drawn.join();
+                    *slot = drawn.unwrap_or_else(|_| Err(anyhow!("drawing the {name} failed")))?;
+                }
+                Ok(())
+            })?;
+        }
+        if let Some(graph) = &head_graph {
+            let fitted = face_landmarker(|source| {
+                eprintln!("fetching the face landmark network, 39 MB, once: {source}");
+            })
+            .and_then(|landmarker| character.fit_head(graph, &landmarker));
+            match fitted {
+                Ok(fit) => eprintln!(
+                    "head graph: face points {:.1} px off, from {:.1}",
+                    fit.after, fit.before
+                ),
+                Err(error) if given => return Err(error).context("--head-graph"),
+                Err(error) => eprintln!(
+                    "the drawn head graph is not used, and the head keeps its usual motion: {error}"
+                ),
             }
         }
         let model = character.build(&art)?.to_clm_bytes()?;
@@ -220,6 +294,8 @@ mod tests {
             "mouths.png",
             "--closed-eyes",
             "eyes.png",
+            "--head-graph",
+            "heads.png",
             "--tune",
             "gaze-x=0.3",
         ]);
@@ -232,14 +308,36 @@ mod tests {
                 clothing_shadows: false,
                 tune_hair: false,
             },
-            gpt: Some(Gpt {
+            draw: Some(Draw {
+                service: ImageService::OpenAi,
                 model: Some("image-model".to_owned()),
             }),
             mouth_sheet: Some("mouths.png".into()),
             closed_eyes: Some("eyes.png".into()),
+            head_graph: Some("heads.png".into()),
+            no_head_graph: false,
             tuning: vec!["gaze_x=0.3".parse().unwrap()],
         };
         assert_eq!(rig.unwrap(), wanted);
+    }
+
+    #[test]
+    fn a_gemini_drawing_is_read() {
+        for list in [
+            &["girl.psd", "-o", "girl.clm", "--gemini"] as &[_],
+            &[
+                "girl.psd",
+                "-o",
+                "girl.clm",
+                "--gemini-model",
+                "m",
+                "--gemini",
+            ],
+        ] {
+            let draw = parsed(list).unwrap().draw.unwrap();
+            assert_eq!(draw.service, ImageService::Gemini);
+            assert_eq!(draw.model.is_some(), list.contains(&"m"));
+        }
     }
 
     #[test]
@@ -253,6 +351,23 @@ mod tests {
             (&["girl.psd", "--fast"], "unknown flag"),
             (&["girl.psd", "--without", "face"], "no step \"face\""),
             (&["girl.psd", "--tune", "nope=1"], "no tuning \"nope\""),
+            (&["girl.psd", "--gpt", "--gemini"], "choose one of"),
+            (
+                &[
+                    "girl.psd",
+                    "-o",
+                    "girl.clm",
+                    "--head-graph",
+                    "heads.png",
+                    "--without",
+                    "head-graph",
+                ],
+                "given and skipped",
+            ),
+            (
+                &["girl.psd", "--gemini", "--gpt-model", "m"],
+                "choose one of",
+            ),
         ] {
             let message = parsed(list).unwrap_err().to_string();
             assert!(message.contains(wanted), "{message}");

@@ -22,9 +22,16 @@ macro_rules! tuning {
         impl Tuning {
             pub const KEYS: &[&str] = &[$(stringify!($field)),*];
 
-            fn slot(&mut self, key: &str) -> Option<&mut f64> {
+            pub(crate) fn slot(&mut self, key: &str) -> Option<&mut f64> {
                 match key {
                     $(stringify!($field) => Some(&mut self.$field),)*
+                    _ => None,
+                }
+            }
+
+            pub(crate) fn value(&self, key: &str) -> Option<f64> {
+                match key {
+                    $(stringify!($field) => Some(self.$field),)*
                     _ => None,
                 }
             }
@@ -137,6 +144,12 @@ impl std::str::FromStr for Override {
             return Err(format!("{key}={value} is outside {lo}..={hi}"));
         }
         Ok(Self { key, value })
+    }
+}
+
+impl Override {
+    pub(crate) const fn new(key: &'static str, value: f64) -> Self {
+        Self { key, value }
     }
 }
 

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use crate::error::{Result, RigError};
 use crate::eyesheet::{self, Frame, Marks};
 use crate::grid::{Gray, Grid, Mask, Rgb8, Rgba8, Window};
+use crate::headgraph;
 use crate::image_edit::ImageEditor;
 use crate::layers::Layers;
 use crate::mouthsheet;
@@ -121,6 +122,7 @@ pub fn decode<T>(
 pub enum Drawing {
     MouthSheet,
     ClosedEyes,
+    HeadGraph,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,11 +165,16 @@ pub fn request(
                 size: sent.size,
             })
         }
+        Drawing::HeadGraph => Some(ArtRequest {
+            picture: headgraph::frame(reference, anchors)?.picture,
+            prompt: headgraph::PROMPT,
+            size: headgraph::SIZE,
+        }),
         _ => None,
     })
 }
 
-fn on_white(bytes: &[u8]) -> Result<Rgb8> {
+pub fn on_white(bytes: &[u8]) -> Result<Rgb8> {
     Ok(pil::on_white(&pil::decode_rgba(bytes)?))
 }
 

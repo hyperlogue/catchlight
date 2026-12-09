@@ -1,25 +1,17 @@
 use std::fmt;
-use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::ImageEditor;
+use super::service::{self, failed};
 use crate::error::{Result, RigError};
-use crate::expressions::{decode, small_enough};
 use crate::grid::Rgb8;
 use crate::ops::pil;
 
 const SERVICE: &str = "https://api.openai.com/v1";
-const MAX_REPLY: u64 = 1 << 27;
-const MAX_MESSAGE: usize = 500;
-const KEY_PART: usize = 4;
-/// Not secret, and found in ordinary words such as "project".
+/// Found in ordinary words such as "project".
 const KEY_KINDS: [&str; 4] = ["sk-proj-", "sk-svcacct-", "sk-admin-", "sk-"];
-const CONNECT: Duration = Duration::from_secs(5);
-const WAIT: Duration = Duration::from_secs(600);
 const ACCOUNT: [(&str, &str); 2] = [
     ("OpenAI-Organization", "OPENAI_ORG_ID"),
     ("OpenAI-Project", "OPENAI_PROJECT_ID"),
@@ -51,19 +43,6 @@ impl fmt::Debug for GptEditor {
     }
 }
 
-fn failed(message: impl fmt::Display) -> RigError {
-    RigError::Expression(format!("the image edit failed: {message}"))
-}
-
-fn unsent(error: &ureq::Error) -> RigError {
-    match error {
-        ureq::Error::BadUri(_) | ureq::Error::Http(_) => {
-            failed("OPENAI_BASE_URL or the API key is not usable")
-        }
-        error => failed(error),
-    }
-}
-
 impl GptEditor {
     /// `OPENAI_API_KEY` wins over `saved_key`.
     pub fn new(model: impl Into<String>, saved_key: Option<String>) -> Result<Self> {
@@ -76,24 +55,12 @@ impl GptEditor {
         saved_key: Option<String>,
         var: impl Fn(&str) -> Option<String>,
     ) -> Result<Self> {
-        let trimmed = |value: String| {
-            let value = value.trim().to_owned();
-            (!value.is_empty()).then_some(value)
-        };
-        let var = |name: &str| var(name).and_then(trimmed);
-        let key = var("OPENAI_API_KEY").or_else(|| saved_key.and_then(trimmed));
-        let key = key.ok_or_else(|| {
+        let key = service::key(&var, "OPENAI_API_KEY", saved_key).ok_or_else(|| {
             RigError::Expression("save an OpenAI API key or set OPENAI_API_KEY first".to_owned())
         })?;
+        let var = |name: &str| service::key(&var, name, None);
         let service = var("OPENAI_BASE_URL").unwrap_or_else(|| SERVICE.to_owned());
         let account = ACCOUNT.into_iter();
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_connect(Some(CONNECT))
-            .timeout_recv_response(Some(WAIT))
-            .timeout_recv_body(Some(WAIT))
-            .build();
         Ok(Self {
             model,
             url: format!("{}/images/edits", service.trim_end_matches('/')),
@@ -101,7 +68,7 @@ impl GptEditor {
             account: account
                 .filter_map(|(header, name)| Some((header, var(name)?)))
                 .collect(),
-            agent: config.into(),
+            agent: service::agent(),
         })
     }
 
@@ -113,21 +80,8 @@ impl GptEditor {
         let message = reply["error"]["message"]
             .as_str()
             .unwrap_or("no reason given");
-        let message: String = if self.quoted_in(message) {
-            "the reason quotes the API key".to_owned()
-        } else {
-            message.chars().take(MAX_MESSAGE).collect()
-        };
+        let message = service::told(message, &self.key, &KEY_KINDS);
         failed(format_args!("{message} (status {status})"))
-    }
-
-    fn quoted_in(&self, message: &str) -> bool {
-        let mut kinds = KEY_KINDS.iter();
-        let secret = kinds.find_map(|kind| self.key.strip_prefix(kind));
-        let key = secret.unwrap_or(&self.key).as_bytes();
-        let part = KEY_PART.min(key.len());
-        let mut parts = message.as_bytes().windows(part);
-        parts.any(|part| key.windows(part.len()).any(|of_key| of_key == part))
     }
 }
 
@@ -185,12 +139,9 @@ impl ImageEditor for GptEditor {
         for (name, value) in &self.account {
             request = request.header(*name, value);
         }
-        let mut response = request.send(&body[..]).map_err(|error| unsent(&error))?;
-        let reply = response.body_mut().with_config().limit(MAX_REPLY);
-        let reply = reply.read_to_vec().map_err(|error| unsent(&error))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(self.refused(status.as_u16(), &reply));
+        let (status, reply) = service::send(request, &body, "OPENAI_BASE_URL")?;
+        if !(200..300).contains(&status) {
+            return Err(self.refused(status, &reply));
         }
         let reply: Reply =
             serde_json::from_slice(&reply).map_err(|_| failed("the reply is not an image edit"))?;
@@ -198,12 +149,8 @@ impl ImageEditor for GptEditor {
             .data
             .and_then(|data| data.into_iter().next()?.b64_json)
             .filter(|picture| !picture.is_empty())
-            .ok_or_else(|| RigError::Expression("the image edit returned no picture".to_owned()))?;
-        let picture = STANDARD
-            .decode(picture)
-            .map_err(|_| failed("the picture is not base64"))?;
-        let picture = decode(&picture, "image edit", small_enough, pil::decode_rgba)?;
-        Ok(pil::on_white(&picture))
+            .ok_or_else(service::no_picture)?;
+        Ok(pil::on_white(&service::picture(&picture)?))
     }
 }
 
@@ -211,46 +158,11 @@ impl ImageEditor for GptEditor {
 mod tests {
     use super::*;
     use crate::grid::{Grid, Rgba8};
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread::{self, JoinHandle};
+    use crate::image_edit::service::tests::{find, serve};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
 
     const KEY: &str = "test-Zq7Xw9Kv3Jm5";
-
-    fn serve(status: &'static str, reply: String) -> (String, JoinHandle<Vec<u8>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}/v1", listener.local_addr().unwrap());
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let (mut seen, mut chunk) = (Vec::new(), [0; 4096]);
-            loop {
-                let read = stream.read(&mut chunk).unwrap();
-                assert!(read > 0);
-                seen.extend_from_slice(&chunk[..read]);
-                let Some(head) = find(&seen, b"\r\n\r\n") else {
-                    continue;
-                };
-                let text = String::from_utf8_lossy(&seen[..head]).to_lowercase();
-                let (_, length) = text.split_once("content-length: ").unwrap();
-                let length: usize = length.lines().next().unwrap().parse().unwrap();
-                if seen.len() >= head + 4 + length {
-                    break;
-                }
-            }
-            let length = reply.len();
-            write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{reply}"
-            )
-            .unwrap();
-            seen
-        });
-        (address, server)
-    }
-
-    fn find(data: &[u8], part: &[u8]) -> Option<usize> {
-        data.windows(part.len()).position(|window| window == part)
-    }
 
     fn editor(base: &str) -> GptEditor {
         let vars = |name: &str| match name {
@@ -387,9 +299,16 @@ mod tests {
             let key = format!("{kind}{KEY}");
             let editor = GptEditor::from_vars("m".to_owned(), Some(key), |_| None).unwrap();
             for reason in ["Project proj_abc has no access", "sk-admin-, sk-svcacct-"] {
-                assert!(!editor.quoted_in(reason), "{kind}: {reason}");
+                assert!(
+                    !service::quoted_in(&editor.key, &KEY_KINDS, reason),
+                    "{kind}: {reason}"
+                );
             }
-            assert!(editor.quoted_in(&format!("{kind}***3Jm5")));
+            assert!(service::quoted_in(
+                &editor.key,
+                &KEY_KINDS,
+                &format!("{kind}***3Jm5")
+            ));
         }
     }
 

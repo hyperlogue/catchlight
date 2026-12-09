@@ -59,10 +59,14 @@ Keep the drawing, the split and the model together in one working directory.
 
    `catchlight-editor rig --help` lists its options: steps it can skip and
    the mouth and closed-eye art it takes. Without that art the model has no
-   mouth shapes and no drawn closed eyes. `--gpt` draws both with two paid
-   OpenAI image edits; ask the user first unless they already cleared paid
-   image edits. Only the user sets the key (`catchlight-editor config
-   set-key`); never ask for the key itself. Done when the `.clm` is written.
+   mouth shapes and no drawn closed eyes. `--gpt` or `--gemini` draws both,
+   and a head graph the head's turn and nod are fitted to, with three paid
+   OpenAI or Gemini image edits; ask the user first unless they already
+   cleared paid image edits. The pictures are kept beside the output: pass
+   them back with `--mouth-sheet`, `--closed-eyes` and `--head-graph` to rig
+   again without paying. Only the user sets the key
+   (`catchlight-editor config set-key [--gemini]`); never ask for the key
+   itself. Done when the `.clm` is written.
 3. **Rest pose.** The model at its defaults must render as the original
    drawing. Frame it with the overall box from
    `catchlight-cli bounds model.clm` and render with `catchlight-cli render`.

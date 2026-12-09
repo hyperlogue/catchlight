@@ -311,7 +311,10 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
-fn least_squares(columns: &[Vec<f64>], targets: &[Vec<f64>], rcond: f64) -> Vec<Vec<f64>> {
+/// The minimum-norm solution for each of `targets`, with `columns` the
+/// matrix's columns.
+#[must_use]
+pub fn least_squares(columns: &[Vec<f64>], targets: &[Vec<f64>], rcond: f64) -> Vec<Vec<f64>> {
     let n = columns.len();
     let mut turned = columns.to_vec();
     let mut basis: Vec<Vec<f64>> = (0..n)

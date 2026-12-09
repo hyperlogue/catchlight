@@ -10,6 +10,8 @@ mod edit;
 mod editor;
 mod error;
 #[cfg(not(target_arch = "wasm32"))]
+mod face_weights;
+#[cfg(not(target_arch = "wasm32"))]
 mod http;
 #[cfg(not(target_arch = "wasm32"))]
 mod image_model;
@@ -34,9 +36,11 @@ mod versions;
 pub use editor::{Attachments, Editor, Observer, Payload, Subscription};
 pub use error::EditorError;
 #[cfg(not(target_arch = "wasm32"))]
+pub use face_weights::{LOCAL_FACE_WEIGHTS, face_landmarker};
+#[cfg(not(target_arch = "wasm32"))]
 pub use http::{HttpOptions, HttpServer, OnLaunch, bind_http, serve_http};
 #[cfg(not(target_arch = "wasm32"))]
-pub use image_model::{ImageModel, ImageModelChange};
+pub use image_model::{ImageModel, ImageModelChange, ImageService, ImageServiceStatus};
 pub use kept_store::{KeptStore, NoKeptStore};
 #[cfg(not(target_arch = "wasm32"))]
 pub use kept_store::{SidecarKeptStore, UnusedKept, UserKeptStore, user_kept_dir};

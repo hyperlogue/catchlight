@@ -1,13 +1,18 @@
 use catchlight_core::Model;
 
-use crate::error::Result;
-use crate::expressions::{self, ArtRequest, Drawing, enhance, reference};
+use crate::error::{Result, RigError};
+use crate::expressions::{
+    self, ArtRequest, Drawing, decode, enhance, on_white, reference, small_enough,
+};
+use crate::face_landmarks::FaceLandmarker;
 use crate::grid::Rgb8;
+use crate::headgraph;
 use crate::repair::Options;
 use crate::rig::build::{Rig, document};
-use crate::rig::fields::Override;
+use crate::rig::fields::{self, Override};
 use crate::rig::fits::{fit_hair, fit_mouth};
 use crate::rig::frame::{self, Anchors};
+use crate::rig::head_fit::{self, HeadFit};
 use crate::rig::layers::{Stack, with_chest_shadow_join, with_neck_under_face, with_side_face};
 use crate::see_through::SeeThrough;
 
@@ -23,6 +28,7 @@ pub struct Character {
     stack: Stack,
     anchors: Anchors,
     options: Options,
+    head: Vec<Override>,
     tuning: Vec<Override>,
 }
 
@@ -38,15 +44,43 @@ impl Character {
             stack,
             anchors,
             options,
+            head: Vec::new(),
             tuning: Vec::new(),
         })
     }
 
-    /// Values that replace the rig's measured tuning.
+    /// Values that replace the rig's measured tuning, and what
+    /// [`Self::fit_head`] found.
     #[must_use]
     pub fn with_tuning(mut self, tuning: Vec<Override>) -> Self {
         self.tuning = tuning;
         self
+    }
+
+    /// Fits the head's turn and nod to a head graph, the picture
+    /// [`Drawing::HeadGraph`] asks for.
+    pub fn fit_head(&mut self, graph: &[u8], landmarker: &FaceLandmarker) -> Result<HeadFit> {
+        let graph = decode(graph, "head graph", small_enough, on_white)?;
+        let anchors = frame::measure(&self.prepared())?;
+        let sent = headgraph::frame(&self.picture, &anchors)?;
+        let read = headgraph::read(&graph, &sent, |picture, region| {
+            landmarker.locate(picture, region)
+        });
+        if !read.doubts.is_empty() {
+            let doubts = read.doubts.join(", ");
+            return Err(RigError::Expression(format!(
+                "unreadable head graph: {doubts}"
+            )));
+        }
+        let start = fields::single_image_tuning(&anchors);
+        let fit = head_fit::fit(&anchors, &read.rest, &read.views, &start);
+        self.head.clone_from(&fit.tuning);
+        Ok(fit)
+    }
+
+    fn prepared(&self) -> Stack {
+        let stack = with_side_face(self.stack.clone());
+        with_neck_under_face(with_chest_shadow_join(stack))
     }
 
     pub fn request(&self, drawing: Drawing) -> Result<Option<ArtRequest>> {
@@ -61,9 +95,9 @@ impl Character {
             art.mouth_sheet.as_deref(),
             art.closed_eyes.as_deref(),
         )?;
-        let stack = with_side_face(self.stack);
-        let stack = with_neck_under_face(with_chest_shadow_join(stack));
-        let rig = Rig::tuned(&stack, Some(&guides), &self.tuning)?;
+        let stack = self.prepared();
+        let tuning = [self.head, self.tuning].concat();
+        let rig = Rig::tuned(&stack, Some(&guides), &tuning)?;
         let mut model = Model::from_clm_file(&document(&rig)?)?;
         fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
         if self.options.tune_hair {
