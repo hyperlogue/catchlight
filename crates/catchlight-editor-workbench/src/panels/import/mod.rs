@@ -15,7 +15,7 @@
 mod art;
 mod dialog;
 mod drop;
-mod layers;
+pub(super) mod layers;
 mod run;
 
 use std::path::PathBuf;

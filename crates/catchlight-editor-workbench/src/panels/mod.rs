@@ -7,6 +7,7 @@ use crate::workbench::Workbench;
 
 pub mod animations;
 pub mod bindings;
+pub mod character_job;
 pub mod controls;
 pub mod export;
 pub mod expressions;

@@ -124,6 +124,8 @@ pub struct Workbench {
     pub(crate) reviewer: Option<crate::panels::review::Reviewer>,
     /// Layer import, which makes a session rather than working in one.
     pub(crate) importer: crate::panels::import::Importer,
+    /// Character jobs, which make sessions rather than working in one.
+    pub(crate) character_jobs: crate::panels::character_job::JobPanel,
     /// The command palette is open.
     pub(crate) palette: bool,
     /// The window's tabs and focus mode.
@@ -187,6 +189,7 @@ impl Workbench {
             resumed: None,
             reviewer: None,
             importer: crate::panels::import::Importer::default(),
+            character_jobs: crate::panels::character_job::JobPanel::default(),
             next_request: 1,
             raise: false,
             quitting: false,
@@ -289,6 +292,7 @@ impl Workbench {
         self.poll_review();
         self.follow_mode();
         self.import_tick();
+        self.job_panel_tick();
         self.changes.get() != before
     }
 
@@ -307,6 +311,7 @@ impl Workbench {
             .flatten()
             .chain(self.review_wake())
             .chain(self.import_wake())
+            .chain(self.job_panel_wake())
             .min()
     }
 
