@@ -1412,8 +1412,27 @@ fn a_job_that_cannot_be_read_is_listed_to_delete() {
         .into_iter()
         .find(|row| row.note == "Cannot be read")
         .unwrap();
-    assert!(!row.selectable && row.actions && row.rename.is_none());
+    assert!(row.dim && row.actions && row.rename.is_none());
+    assert_eq!(row.name, "Cannot be read");
+    assert!(row.detail.starts_with("Its record"), "{}", row.detail);
+    assert!(row.tooltip.unwrap().contains(&id.to_string()), "the folder");
     assert_eq!(row.job, Some(id.clone()));
+
+    // Selected, it shows why and offers nothing but deleting it.
+    panel.wb().select_character_job(&id);
+    panel.bench.settle();
+    let view = panel.view();
+    assert_eq!(
+        view.jobs.rows.iter().find(|r| r.selected).unwrap().note,
+        "Cannot be read"
+    );
+    let PreviewBody::Unreadable(shown) = &view.preview.body else {
+        panic!("not the reason: {:?}", view.preview.body);
+    };
+    assert!(shown.folder.contains(&id.to_string()));
+    assert!(view.files.is_empty());
+    assert!(!view.tabs[1].enabled);
+    assert!(view.footer.primary.is_none());
     panel.wb().delete_character_job(&id).unwrap();
     assert!(
         panel.view().confirm.unwrap().warning.is_some(),
@@ -1422,4 +1441,55 @@ fn a_job_that_cannot_be_read_is_listed_to_delete() {
     panel.wb().confirm_character_job_delete().unwrap();
     panel.bench.settle();
     assert!(!broken.exists());
+}
+
+#[test]
+fn a_changed_layer_reads_the_layers_put_together_again() {
+    let mut panel = Panel::new();
+    let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
+    panel.open_with(vec![folder]);
+    panel.wb().select_job_file(Target::Layers);
+    panel.bench.settle();
+    let before = panel.layers_view().composite.unwrap();
+    let sets = panel.layers_view().sets;
+    assert!(sets[0].thumbnail.is_some(), "each set shows small");
+    assert!(sets[0].label.starts_with("From akari"), "{}", sets[0].label);
+    assert!(!sets[0].when.is_empty());
+
+    let mouth = panel.dir.path().join("new-mouth.png");
+    image::RgbaImage::from_pixel(300, 260, image::Rgba([10, 200, 10, 255]))
+        .save(&mouth)
+        .unwrap();
+    panel
+        .wb()
+        .give_job_files(Target::File("layers/mouth".to_owned()), vec![mouth])
+        .unwrap();
+    panel.bench.settle();
+    panel.wb().select_job_file(Target::Layers);
+    panel.bench.settle();
+    let after = panel.layers_view().composite.unwrap();
+    assert_ne!(before.id, after.id, "read again");
+    assert_ne!(before.rgba, after.rgba, "with the new mouth");
+}
+
+#[test]
+fn a_drop_held_for_one_job_never_lands_in_another() {
+    let mut panel = Panel::new();
+    let girl = panel.drawing_file("girl.png", 240);
+    panel.open_with(vec![girl]);
+    let first = panel.selected();
+    let boy = panel.drawing_file("boy.png", 200);
+    panel.open_with(vec![boy]);
+    let second = panel.selected();
+
+    // Dropped while the first job is still being read, then left.
+    panel.wb().select_character_job(&first);
+    let other = panel.drawing_file("other.png", 120);
+    panel.wb().drop_on_job_panel(vec![other]);
+    panel.wb().select_character_job(&second);
+    panel.bench.settle();
+    for id in [&first, &second] {
+        let job = panel.store().open(id).unwrap();
+        assert_eq!(job.file_of("drawing").unwrap().versions.len(), 1);
+    }
 }

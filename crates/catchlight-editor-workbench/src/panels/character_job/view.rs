@@ -96,6 +96,10 @@ pub struct JobRow {
     /// Rename and Delete show: on the selected row, and always on a job
     /// that cannot be read.
     pub actions: bool,
+    /// Drawn quieter: a job that cannot be read.
+    pub dim: bool,
+    /// On hover: why a job cannot be read, and its folder.
+    pub tooltip: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,7 +276,10 @@ pub struct GenerateView {
 pub struct VersionRow {
     pub id: String,
     pub version: u32,
+    /// Where it came from: "From girl.png".
     pub label: String,
+    /// When: "8 minutes ago".
+    pub when: String,
     pub current: bool,
     /// The preview shows it.
     pub shown: bool,
@@ -326,7 +333,10 @@ pub struct FileView {
 pub struct SetRow {
     pub id: String,
     pub set: u32,
+    /// Where it came from: "From akari".
     pub label: String,
+    /// When: "8 minutes ago".
+    pub when: String,
     /// "300×260".
     pub size: String,
     pub current: bool,
@@ -403,6 +413,17 @@ pub enum PreviewBody {
     Generate(Box<GenerateView>),
     File(Box<FileView>),
     Layers(Box<LayersView>),
+    /// A job whose record cannot be read: only deleting it is offered.
+    Unreadable(UnreadableView),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableView {
+    pub title: &'static str,
+    pub reason: String,
+    /// "Its folder: …".
+    pub folder: String,
+    pub note: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -699,7 +720,18 @@ pub(super) fn save_extensions(key: &str, bytes: &[u8]) -> &'static [&'static str
 
 const OUTDATED: &str = "outdated";
 
+/// `text` with its first letter capitalised.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 const READING: &str = "Reading…";
+
+/// The most characters of a file name a version's row shows.
+const ROW_NAME: usize = 26;
 
 impl JobPanel {
     /// The units of the run on the selected job, going or ended.
@@ -729,6 +761,8 @@ impl JobPanel {
                 delete: None,
                 selectable: true,
                 actions: false,
+                dim: false,
+                tooltip: None,
             });
         }
         for summary in &self.list {
@@ -761,22 +795,26 @@ impl JobPanel {
                 )),
                 selectable: true,
                 actions: self.selected() == Some(&summary.id),
+                dim: false,
+                tooltip: None,
             });
         }
         for job in &self.unreadable {
             rows.push(JobRow {
                 id: format!("job-{}", job.id),
                 job: Some(job.id.clone()),
-                name: job.id.to_string(),
+                name: "Cannot be read".to_owned(),
                 note: "Cannot be read",
                 running: None,
-                detail: format!("Cannot be read: {}", job.reason),
+                detail: sentence(&job.reason),
                 thumbnail: None,
-                selected: false,
+                selected: self.selected() == Some(&job.id),
                 rename: None,
                 delete: Some(Button::new("Delete", None)),
-                selectable: false,
+                selectable: true,
                 actions: true,
+                dim: true,
+                tooltip: Some(format!("{}\n{}", job.reason, job.dir.display())),
             });
         }
         let empty = (rows.is_empty() && self.listed)
@@ -1222,7 +1260,8 @@ impl JobPanel {
                 VersionRow {
                     id: format!("version-{}", version.id),
                     version: version.id,
-                    label: words::origin(&version.origin, version.at, wall),
+                    label: words::source(&version.origin, ROW_NAME),
+                    when: words::ago(version.at, wall),
                     current,
                     shown: Some(version.id) == shown_id,
                     outdated: version.outdated.then_some(OUTDATED),
@@ -1308,7 +1347,8 @@ impl JobPanel {
             .map(|set| SetRow {
                 id: format!("set-{}", set.id),
                 set: set.id,
-                label: words::origin(&set.origin, set.at, wall),
+                label: words::source(&set.origin, ROW_NAME),
+                when: words::ago(set.at, wall),
                 size: format!("{}×{}", set.size.0, set.size.1),
                 current: set.current,
                 shown: viewing.map_or(set.current, |v| v == set.id),
@@ -1363,6 +1403,19 @@ impl JobPanel {
                 "Choose a character, or start a new one from a drawing or layers.",
             );
         };
+        if let Some(job) = self
+            .unreadable
+            .iter()
+            .find(|job| self.selected() == Some(&job.id))
+        {
+            return PreviewBody::Unreadable(UnreadableView {
+                title: "This character cannot be read",
+                reason: sentence(&job.reason),
+                folder: format!("Its folder: {}", job.dir.display()),
+                note: "It may still hold replies that were paid for. Catchlight can only \
+                       delete it.",
+            });
+        }
         let Some(target) = &self.target else {
             return PreviewBody::Empty(READING);
         };
@@ -1713,7 +1766,13 @@ impl JobPanel {
     /// The pinned row's status and primary action for what shows.
     fn footer(&self, preview: &PreviewTab, rig: &RigTab) -> Footer {
         let close = if self.run.is_some() { "Hide" } else { "Close" };
-        let busy = || self.busy().then(|| READING.to_owned());
+        let busy = || {
+            if self.checks > 0 {
+                Some(super::CHECKING.to_owned())
+            } else {
+                self.busy().then(|| READING.to_owned())
+            }
+        };
         let (status, failed, primary) = match self.tab {
             PanelTab::Rig => match &rig.error {
                 Some(error) => (Some(error.clone()), true, None),

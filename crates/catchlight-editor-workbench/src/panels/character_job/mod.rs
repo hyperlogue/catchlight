@@ -339,6 +339,12 @@ fn picture_of(
     }
 }
 
+/// A layer set's picture's id: a set's layers can change under the same
+/// set id, and every change raises the job's revision.
+fn set_id(job: &CharacterJob, set: u32) -> String {
+    format!("{}/set/{set}/{}", job.id(), job.revision())
+}
+
 fn current_set(job: &CharacterJob) -> Option<u32> {
     job.layer_sets()
         .iter()
@@ -365,8 +371,9 @@ fn pictures_of(
                     store.thumbnail(job, DRAWING, Some(version), THUMBNAIL_SIDE)
                 })?
             } else if summary.has_layers {
-                let set = current_set(&store.open(job).ok()?)?;
-                let id = format!("{job}/set/{set}@{THUMBNAIL_SIDE}");
+                let opened = store.open(job).ok()?;
+                let set = current_set(&opened)?;
+                let id = format!("{}@{THUMBNAIL_SIDE}", set_id(&opened, set));
                 picture_of(held, id, || {
                     store.layer_set_picture(job, set, THUMBNAIL_SIDE)
                 })?
@@ -406,7 +413,7 @@ fn pictures_of(
         Some(Target::Layers) => sets
             .iter()
             .filter_map(|set| {
-                let name = format!("{id}/set/{}@{THUMBNAIL_SIDE}", set.id);
+                let name = format!("{}@{THUMBNAIL_SIDE}", set_id(job, set.id));
                 let picture = picture_of(held, name, || {
                     store.layer_set_picture(id, set.id, THUMBNAIL_SIDE)
                 })?;
@@ -420,7 +427,7 @@ fn pictures_of(
             .filter(|set| sets.iter().any(|s| s.id == *set))
             .or(current)
             .and_then(|set| {
-                let name = format!("{id}/set/{set}@{SHOWN_SIDE}");
+                let name = format!("{}@{SHOWN_SIDE}", set_id(job, set));
                 let picture = picture_of(held, name, || {
                     store.layer_set_picture(id, set, SHOWN_SIDE as usize)
                 })?;
@@ -429,7 +436,7 @@ fn pictures_of(
         _ => None,
     };
     let summary = current.and_then(|set| {
-        let name = format!("{id}/set/{set}@{SUMMARY_SIDE}");
+        let name = format!("{}@{SUMMARY_SIDE}", set_id(job, set));
         picture_of(held, name, || {
             store.layer_set_picture(id, set, SUMMARY_SIDE)
         })
@@ -663,6 +670,8 @@ pub struct JobPanel {
     keys: Keys,
     /// Jobs reading or changing the store.
     busy: usize,
+    /// Of those, the checks of what can be generated.
+    checks: usize,
     /// Counts reads of the store; only the latest one's snapshot is shown.
     loads: u64,
     error: Option<String>,
@@ -704,6 +713,7 @@ impl Default for JobPanel {
             form: RigForm::default(),
             keys: Keys::default(),
             busy: 0,
+            checks: 0,
             loads: 0,
             error: None,
             confirm: None,
@@ -1261,6 +1271,13 @@ impl Workbench {
             return;
         };
         let Some(loaded) = snapshot.job.filter(|loaded| loaded.job.id() == &id) else {
+            if panel.unreadable.iter().any(|job| job.id == id) {
+                // Shown for its reason; nothing else of it can be read.
+                panel.job = None;
+                panel.target = None;
+                panel.content = None;
+                return;
+            }
             panel.selected = None;
             panel.job = None;
             panel.target = None;
@@ -1351,6 +1368,7 @@ impl Workbench {
         let id = job.id().clone();
         let seq = panel.loads;
         panel.busy += 1;
+        panel.checks += 1;
         let failed_id = id.clone();
         self.spawn_job_or(
             JobKind::CharacterJob,
@@ -1371,6 +1389,7 @@ impl Workbench {
     fn units_checked(&mut self, seq: u64, id: &CharacterJobId, units: Availability) {
         let panel = self.panel();
         panel.busy -= 1;
+        panel.checks -= 1;
         if seq != panel.loads {
             return;
         }
@@ -1439,6 +1458,8 @@ impl Workbench {
         panel.chosen.clear();
         panel.confirm = None;
         panel.error = None;
+        // A drop held for the job shown before is not this job's.
+        panel.dropped = None;
         self.reload_jobs();
     }
 
@@ -1454,6 +1475,7 @@ impl Workbench {
     pub fn new_character_job(&mut self) {
         let panel = self.panel();
         panel.selected = Some(Selected::Draft);
+        panel.dropped = None;
         panel.job = None;
         panel.target = Some(Target::file(DRAWING));
         panel.content = None;
@@ -1517,6 +1539,7 @@ impl Workbench {
         };
         let panel = self.panel();
         if panel.selected() == Some(&id) {
+            panel.dropped = None;
             panel.selected = None;
             panel.job = None;
             panel.target = None;
@@ -2088,6 +2111,11 @@ impl Workbench {
         let (service, change) = panel.keys.changes.remove(0);
         panel.keys.changing = true;
         panel.error = None;
+        // A failure, even a panic, may quote what was typed.
+        let typed = match &change {
+            ModelChange::Key(key) => key.clone(),
+            _ => String::new(),
+        };
         self.spawn_job_or(
             JobKind::CharacterJob,
             "Saving the image model",
@@ -2116,8 +2144,8 @@ impl Workbench {
                 workbench.job_image_model_read(service, reply, &secret);
                 workbench.next_job_model_change();
             },
-            |workbench, failure| {
-                workbench.panel().error = Some(failure);
+            move |workbench, failure| {
+                workbench.panel().error = Some(words::redact(&failure, &typed));
                 workbench.next_job_model_change();
             },
         );

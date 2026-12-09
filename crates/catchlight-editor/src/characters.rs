@@ -491,30 +491,34 @@ impl Shell {
                 .into_any_element();
         }
         let thumbnail = self.thumbnail(job.thumbnail.as_ref(), 34.0, cx);
+        let content = row()
+            .id(id(format!("{}-content", job.id)))
+            .flex_1()
+            .min_w_0()
+            .gap(px(10.0))
+            .py(px(4.0))
+            .when(job.dim, |row| row.opacity(0.6))
+            .when_some(job.tooltip.clone(), |row, text| {
+                row.tooltip(catchlight_ui::tooltip(text))
+            });
         let mut drawn = ListRow::new(id(job.id.clone()))
             .selected(job.selected)
             .child(
-                row()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(10.0))
-                    .py(px(4.0))
-                    .child(thumbnail)
-                    .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .child(line(job.name.clone()))
-                            .child(
-                                line(job.detail.clone())
-                                    .text_size(TOKENS.font_size_small)
-                                    .text_color(if job.running.is_some() {
-                                        TOKENS.accent
-                                    } else {
-                                        TOKENS.text_dim
-                                    }),
-                            ),
-                    ),
+                content.child(thumbnail).child(
+                    column()
+                        .flex_1()
+                        .min_w_0()
+                        .child(line(job.name.clone()))
+                        .child(
+                            line(job.detail.clone())
+                                .text_size(TOKENS.font_size_small)
+                                .text_color(if job.running.is_some() {
+                                    TOKENS.accent
+                                } else {
+                                    TOKENS.text_dim
+                                }),
+                        ),
+                ),
             );
         if let Some(job_id) = job.job.clone() {
             if job.selectable {
@@ -718,6 +722,16 @@ impl Shell {
         }
         let body = match &view.preview.body {
             PreviewBody::Empty(text) => div().p(px(20.0)).child(dim(*text)),
+            PreviewBody::Unreadable(unreadable) => note_box(TOKENS.warn)
+                .gap(px(6.0))
+                .child(title(unreadable.title))
+                .child(Label::new(unreadable.reason.clone()))
+                .child(dim(unreadable.folder.clone()))
+                .child(
+                    Label::new(unreadable.note)
+                        .small(true)
+                        .color(TOKENS.text_secondary),
+                ),
             PreviewBody::Drop(drop) => self.drop_view(drop, cx),
             PreviewBody::Generate(generate) => self.generate_view(generate, window, cx),
             PreviewBody::Layers(_) | PreviewBody::File(_) => div(),
@@ -1109,11 +1123,13 @@ impl Shell {
                             .py(px(3.0))
                             .child(line(version.label.clone()).text_size(TOKENS.font_size_small))
                             .child(
-                                row().gap(px(6.0)).children(version.mark.map(dim)).children(
-                                    version.outdated.map(|text| {
+                                row()
+                                    .gap(px(6.0))
+                                    .child(dim(version.when.clone()))
+                                    .children(version.mark.map(dim))
+                                    .children(version.outdated.map(|text| {
                                         Label::new(text).small(true).color(TOKENS.warn)
-                                    }),
-                                ),
+                                    })),
                             ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1201,6 +1217,7 @@ impl Shell {
                             .child(
                                 row()
                                     .gap(px(6.0))
+                                    .child(dim(set.when.clone()))
                                     .child(dim(set.size.clone()))
                                     .children(set.mark.map(dim))
                                     .children(set.outdated.map(|text| {
