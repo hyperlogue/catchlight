@@ -16,19 +16,26 @@ const SERVICE: &str = "https://generativelanguage.googleapis.com/v1beta";
 const REVISION: &str = "2026-05-20";
 /// Every Google API key starts with it.
 const KEY_KINDS: [&str; 1] = ["AIza"];
-const RATIOS: [(usize, usize); 10] = [
+const RATIOS: [(usize, usize); 14] = [
     (1, 1),
+    (1, 4),
+    (1, 8),
     (2, 3),
     (3, 2),
     (3, 4),
+    (4, 1),
     (4, 3),
     (4, 5),
     (5, 4),
+    (8, 1),
     (9, 16),
     (16, 9),
     (21, 9),
 ];
 const IMAGE_SIZES: [(usize, &str); 2] = [(1_200_000, "1K"), (4_600_000, "2K")];
+/// A reply with ten layers carries, beside them, as much again in the
+/// model's signed thoughts.
+const LAYERS_REPLY: u64 = 1 << 30;
 
 pub struct GeminiEditor {
     model: String,
@@ -83,16 +90,18 @@ fn frame((w, h): (usize, usize)) -> Frame {
     } else {
         ((h * rw).div_ceil(rh), h)
     };
-    let pixels = canvas.0 * canvas.1;
-    let mut sizes = IMAGE_SIZES.into_iter();
-    let image_size = sizes
-        .find(|&(most, _)| pixels <= most)
-        .map_or("4K", |(_, size)| size);
     Frame {
         ratio,
         canvas,
-        image_size,
+        image_size: image_size(canvas.0 * canvas.1),
     }
+}
+
+fn image_size(pixels: usize) -> &'static str {
+    let mut sizes = IMAGE_SIZES.into_iter();
+    sizes
+        .find(|&(most, _)| pixels <= most)
+        .map_or("4K", |(_, size)| size)
 }
 
 impl fmt::Debug for GeminiEditor {
@@ -150,7 +159,7 @@ impl GeminiEditor {
         pictures: &[Rgb8],
         prompt: &str,
         frame: &Frame,
-        thinking: Option<&str>,
+        layers: bool,
     ) -> Result<Vec<String>> {
         let mut input = Vec::new();
         for picture in pictures {
@@ -169,9 +178,14 @@ impl GeminiEditor {
                 "image_size": frame.image_size,
             },
         });
-        if let Some(level) = thinking {
-            body["generation_config"] = json!({"thinking_level": level});
+        if layers {
+            body["generation_config"] = json!({"thinking_level": "high"});
         }
+        let limit = if layers {
+            LAYERS_REPLY
+        } else {
+            service::MAX_REPLY
+        };
         let request = self
             .agent
             .post(&self.url)
@@ -183,6 +197,7 @@ impl GeminiEditor {
             request,
             body.to_string().as_bytes(),
             "GOOGLE_GEMINI_BASE_URL",
+            limit,
         )?;
         if !(200..300).contains(&status) {
             return Err(self.refused(status, &reply));
@@ -231,7 +246,7 @@ impl ImageEditor for GeminiEditor {
         } else {
             reference.clone()
         };
-        let drawn = self.ask(&[sent], prompt, &frame, None)?;
+        let drawn = self.ask(&[sent], prompt, &frame, false)?;
         let picture = pil::on_white(&service::picture(&drawn[0])?);
         let picture = pil::resize(&picture, (canvas_h, canvas_w), pil::Filter::Lanczos);
         Ok(picture.crop(Window {
@@ -250,7 +265,12 @@ impl LayerSplitter for GeminiEditor {
         prompt: &str,
         (width, height): (usize, usize),
     ) -> Result<Vec<Rgba8>> {
-        let frame = frame((width, height));
+        // The size class is for what is sent: the page's margins must not
+        // push ten layers into the next, far heavier class.
+        let frame = Frame {
+            image_size: image_size(width * height),
+            ..frame((width, height))
+        };
         let (canvas_w, canvas_h) = frame.canvas;
         let sent: Vec<Rgb8> = pictures
             .iter()
@@ -259,7 +279,7 @@ impl LayerSplitter for GeminiEditor {
                 page(&sized, frame.canvas)
             })
             .collect();
-        let drawn = self.ask(&sent, prompt, &frame, Some("high"))?;
+        let drawn = self.ask(&sent, prompt, &frame, true)?;
         let mut layers = Vec::with_capacity(drawn.len());
         for picture in &drawn {
             let layer = service::picture(picture)?;
@@ -346,6 +366,7 @@ mod tests {
             ((2048, 2048), (1, 1), (2048, 2048), "2K"),
             ((900, 2000), (9, 16), (1125, 2000), "2K"),
             ((3840, 2160), (16, 9), (3840, 2160), "4K"),
+            ((1024, 3880), (1, 4), (1024, 4096), "2K"),
         ] {
             let wanted = Frame {
                 ratio,
@@ -458,6 +479,17 @@ mod tests {
         assert_eq!(body["input"][2]["text"], "take it apart");
         assert_eq!(body["generation_config"]["thinking_level"], "high");
         assert_eq!(body["response_format"]["aspect_ratio"], "9:16");
+    }
+
+    #[test]
+    fn a_pages_margins_do_not_raise_the_size_layers_are_drawn_at() {
+        let (address, server) = serve("200 OK", steps(""));
+        let drawing = Rgb8::new(4, 2, [9; 3]);
+        // 9:16 is the nearest ratio, on a page of 5.8 million pixels.
+        let asked = editor(&address).layers(&[&drawing], "split", (1250, 3200));
+        assert!(asked.is_err());
+        let (_, body) = sent(&server.join().unwrap());
+        assert_eq!(body["response_format"]["image_size"], "2K");
     }
 
     #[test]

@@ -139,7 +139,7 @@ impl ImageEditor for GptEditor {
         for (name, value) in &self.account {
             request = request.header(*name, value);
         }
-        let (status, reply) = service::send(request, &body, "OPENAI_BASE_URL")?;
+        let (status, reply) = service::send(request, &body, "OPENAI_BASE_URL", service::MAX_REPLY)?;
         if !(200..300).contains(&status) {
             return Err(self.refused(status, &reply));
         }

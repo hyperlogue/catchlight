@@ -10,7 +10,7 @@ use crate::expressions::{decode, small_enough};
 use crate::grid::Rgba8;
 use crate::ops::pil;
 
-const MAX_REPLY: u64 = 1 << 27;
+pub const MAX_REPLY: u64 = 1 << 27;
 const MAX_MESSAGE: usize = 500;
 const KEY_PART: usize = 4;
 const CONNECT: Duration = Duration::from_secs(5);
@@ -63,11 +63,13 @@ pub fn told(message: &str, key: &str, kinds: &[&str]) -> String {
     }
 }
 
-/// `base` names the variable that overrides the service address.
+/// `base` names the variable that overrides the service address; `limit` is
+/// the most bytes a reply may have.
 pub fn send(
     request: ureq::RequestBuilder<WithBody>,
     body: &[u8],
     base: &str,
+    limit: u64,
 ) -> Result<(u16, Vec<u8>)> {
     let unsent = |error: ureq::Error| match error {
         ureq::Error::BadUri(_) | ureq::Error::Http(_) => {
@@ -76,7 +78,7 @@ pub fn send(
         error => failed(error),
     };
     let mut response = request.send(body).map_err(unsent)?;
-    let reply = response.body_mut().with_config().limit(MAX_REPLY);
+    let reply = response.body_mut().with_config().limit(limit);
     let reply = reply.read_to_vec().map_err(unsent)?;
     Ok((response.status().as_u16(), reply))
 }
