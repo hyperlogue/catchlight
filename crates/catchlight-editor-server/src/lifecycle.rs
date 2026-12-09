@@ -66,6 +66,7 @@ impl Editor {
             validate_title(name)?;
         }
         check_source_attachments(source.as_ref(), attachments)?;
+        let mut warnings = Vec::new();
         let (model, derived_name) = match source {
             None => (Model::new(), None),
             Some(SessionSource::Clm {}) => {
@@ -138,10 +139,16 @@ impl Editor {
                 (model, name)
             }
             Some(SessionSource::SeeThrough { options }) => {
-                (rig_see_through(options, attachments)?, None)
+                let (model, unused) = rig_see_through(options, attachments)?;
+                warnings = unused;
+                (model, None)
             }
         };
-        self.publish_session(model, name.or(derived_name), None, None)
+        let mut created = self.publish_session(model, name.or(derived_name), None, None)?;
+        if let ResponseBody::Session { warnings: told, .. } = &mut created.value {
+            told.extend(warnings);
+        }
+        Ok(created)
     }
 
     pub(super) fn open_session(&self, path: String) -> Result<Captured<ResponseBody>, EditorError> {
@@ -508,7 +515,13 @@ pub fn check_source_attachments(
         Some(SessionSource::Manifest {}) => (Some("manifest"), &[], true),
         Some(SessionSource::SeeThrough { .. }) => (
             Some(if layered { "info" } else { "psd" }),
-            &["drawing", "head", "mouth_sheet", "closed_eyes"],
+            &[
+                "drawing",
+                "head",
+                "mouth_sheet",
+                "closed_eyes",
+                "head_graph",
+            ],
             layered,
         ),
     };

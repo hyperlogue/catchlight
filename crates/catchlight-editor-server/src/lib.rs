@@ -49,7 +49,9 @@ pub use kept_store::{SidecarKeptStore, UnusedKept, UserKeptStore, user_kept_dir}
 pub use preview::PreviewError;
 pub use query::{extension_value_info, model_query, replica_query, replica_reply};
 pub use review::MAX_COMMENT_IMAGES;
-pub use see_through::{ArtRequests, expression_art_requests};
+#[cfg(not(target_arch = "wasm32"))]
+pub use see_through::split_drawing_with;
+pub use see_through::{ArtRequests, NamedBytes, SplitStep, expression_art_requests};
 pub use session::SessionStatus;
 #[cfg(not(target_arch = "wasm32"))]
 pub use storage::{FileStorage, GrantedStorage};

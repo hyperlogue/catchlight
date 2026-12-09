@@ -447,15 +447,21 @@ impl Editor {
         match cmd {
             Command::SessionNew { name, source } => self.create_session(name, source, attachments),
             #[cfg(not(target_arch = "wasm32"))]
-            Command::ExpressionArtDraw { art, .. } => {
-                self.draw_expression_art(art, attachments, payload)
+            Command::ExpressionArtDraw { art, service } => {
+                self.draw_expression_art(art, service.unwrap_or_default(), attachments, payload)
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Command::ImageModelGet { .. } => self.image_model_status(),
+            Command::ImageModelGet { service } => {
+                self.image_model_status(service.unwrap_or_default())
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Command::ImageModelSet {
-                model, remove_key, ..
-            } => self.change_image_model(model, remove_key, attachments),
+                service,
+                model,
+                remove_key,
+            } => {
+                self.change_image_model(service.unwrap_or_default(), model, remove_key, attachments)
+            }
             #[cfg(target_arch = "wasm32")]
             Command::ExpressionArtDraw { .. }
             | Command::ImageModelGet { .. }

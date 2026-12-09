@@ -1,7 +1,9 @@
 //! Rigging See-through layers, and drawing their expression art.
 
+use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
+use catchlight_auto_rig::face_landmarks::FaceLandmarker;
 use catchlight_auto_rig::{
-    ArtRequest, Character, Drawing, Export, ExpressionArt, Options, RigError, SeeThrough,
+    ArtRequest, Character, Drawing, Export, ExpressionArt, HeadFit, Options, RigError, SeeThrough,
 };
 use catchlight_core::Model;
 use catchlight_editor_protocol::*;
@@ -28,22 +30,68 @@ fn layers(attachments: &mut Attachments) -> Result<SeeThrough, EditorError> {
     })
 }
 
+/// Fits the head to `graph`, fetching the landmarker only for a graph that
+/// decodes.
+fn fit_head(
+    character: &mut Character,
+    graph: &[u8],
+    landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
+) -> Result<HeadFit, RigError> {
+    decode(graph, "head graph", small_enough, on_white)?;
+    character.fit_head(graph, &landmarker()?)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn user_face_landmarker() -> Result<FaceLandmarker, RigError> {
+    crate::face_landmarker(|source| {
+        tracing::info!(source, "fetching the face landmark network, 39 MB, once");
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn user_face_landmarker() -> Result<FaceLandmarker, RigError> {
+    Err(RigError::Expression(
+        "a head graph is only read by an editor on a computer".to_owned(),
+    ))
+}
+
+/// The rigged model, and why a head graph given with the layers went
+/// unused: it never fails the rig.
 pub fn rig_see_through(
     options: Option<RigOptions>,
     attachments: &mut Attachments,
-) -> Result<Model, EditorError> {
+) -> Result<(Model, Vec<String>), EditorError> {
+    rig_see_through_with(options, attachments, user_face_landmarker)
+}
+
+fn rig_see_through_with(
+    options: Option<RigOptions>,
+    attachments: &mut Attachments,
+    landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
+) -> Result<(Model, Vec<String>), EditorError> {
     let source = layers(attachments)?;
     let art = ExpressionArt {
         mouth_sheet: attachments.take("mouth_sheet"),
         closed_eyes: attachments.take("closed_eyes"),
     };
+    let graph = attachments.take("head_graph");
     let options = options.map_or_else(Options::default, |options| Options {
         blush: options.blush,
         hair_shadow: options.hair_shadow,
         clothing_shadows: options.clothing_shadows,
         tune_hair: options.tune_hair,
     });
-    catchlight_auto_rig::build_model(&source, &art, options).map_err(|error| refused(&error))
+    let mut character = Character::new(&source, options).map_err(|error| refused(&error))?;
+    let mut warnings = Vec::new();
+    if let Some(graph) = graph
+        && let Err(error) = fit_head(&mut character, &graph, landmarker)
+    {
+        warnings.push(format!(
+            "The head graph was not used, so the head keeps its usual motion: {error}"
+        ));
+    }
+    let model = character.build(&art).map_err(|error| refused(&error))?;
+    Ok((model, warnings))
 }
 
 pub type ArtRequests = Vec<(ExpressionArtKind, Result<ArtRequest, EditorError>)>;
@@ -74,7 +122,64 @@ pub fn expression_art_requests(mut attachments: Attachments) -> Result<ArtReques
             ExpressionArtKind::ClosedEyes,
             request(Drawing::ClosedEyes, "pair of open eyes"),
         ),
+        (
+            ExpressionArtKind::HeadGraph,
+            request(Drawing::HeadGraph, "head"),
+        ),
     ])
+}
+
+/// Which request of a drawing's split runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitStep {
+    /// The paid request for the body's layers.
+    Body,
+    /// The paid request for the face's layers.
+    Face,
+    /// Putting the layers together, which costs nothing.
+    Assembling,
+}
+
+/// Named attachments, in the order they were made.
+pub type NamedBytes = Vec<(String, Vec<u8>)>;
+
+/// The attachments a [`SessionSource::SeeThrough`] takes, `info`, each
+/// `texture:<name>` and `drawing`, from `drawing` split by `splitter`.
+/// `step` is told each step before it runs, and stops the split with
+/// `false`; `None` is a split stopped.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn split_drawing_with(
+    splitter: &dyn catchlight_auto_rig::image_edit::LayerSplitter,
+    drawing: &[u8],
+    step: &mut dyn FnMut(SplitStep) -> bool,
+) -> Result<Option<NamedBytes>, EditorError> {
+    use catchlight_auto_rig::split;
+    let drawing = decode(drawing, "drawing", small_enough, on_white).map_err(|e| refused(&e))?;
+    if !step(SplitStep::Body) {
+        return Ok(None);
+    }
+    let body = split::body(splitter, &drawing).map_err(|e| refused(&e))?;
+    if !step(SplitStep::Face) {
+        return Ok(None);
+    }
+    let face = split::face(splitter, &drawing, &body).map_err(|e| refused(&e))?;
+    if !step(SplitStep::Assembling) {
+        return Ok(None);
+    }
+    let split = split::assemble(&drawing, &body, &face, split::ENLARGE).map_err(|e| refused(&e))?;
+    let Export::Optimized { info, images } = split.export else {
+        return Err(EditorError::BadRequest(
+            "the split did not come back as layers".to_owned(),
+        ));
+    };
+    let mut attachments = vec![("info".to_owned(), info)];
+    attachments.extend(
+        images
+            .into_iter()
+            .map(|(name, png)| (format!("texture:{name}"), png)),
+    );
+    attachments.extend(split.drawing.map(|png| ("drawing".to_owned(), png)));
+    Ok(Some(attachments))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -90,36 +195,61 @@ mod native {
             })
         }
 
-        pub(crate) fn image_model_status(&self) -> Result<Captured<ResponseBody>, EditorError> {
-            Ok(Captured::unscoped(self.image_model()?.status()?))
+        pub(crate) fn image_model_status(
+            &self,
+            service: ImageService,
+        ) -> Result<Captured<ResponseBody>, EditorError> {
+            let status = self.image_model()?.status_of(service)?;
+            Ok(Captured::unscoped(ResponseBody::ImageModel {
+                model: status.model,
+                key: status.key,
+            }))
         }
 
         pub(crate) fn change_image_model(
             &self,
+            service: ImageService,
             model: Option<String>,
             remove_key: bool,
             attachments: &mut Attachments,
         ) -> Result<Captured<ResponseBody>, EditorError> {
-            let key = attachments.take("openai_key").map(String::from_utf8);
+            let other = match service {
+                ImageService::OpenAi => ImageService::Gemini,
+                ImageService::Gemini => ImageService::OpenAi,
+            };
+            if attachments.0.contains_key(other.key_attachment()) {
+                return Err(EditorError::BadRequest(format!(
+                    "attachment {} is not the key of the service being changed",
+                    other.key_attachment()
+                )));
+            }
+            let not_a_key = match service {
+                ImageService::OpenAi => "that is not an OpenAI API key",
+                ImageService::Gemini => "that is not a Gemini API key",
+            };
+            let key = attachments
+                .take(service.key_attachment())
+                .map(String::from_utf8);
             let key = key
                 .transpose()
-                .map_err(|_| EditorError::BadRequest("that is not an OpenAI API key".to_owned()))?;
+                .map_err(|_| EditorError::BadRequest(not_a_key.to_owned()))?;
             self.image_model()?.change(ImageModelChange {
+                service,
                 model,
                 key,
                 remove_key,
-                ..ImageModelChange::default()
             })?;
-            self.image_model_status()
+            self.image_model_status(service)
         }
 
         pub(crate) fn draw_expression_art(
             &self,
             art: ExpressionArtKind,
+            service: ImageService,
             attachments: &mut Attachments,
             payload: &mut Option<Payload>,
         ) -> Result<Captured<ResponseBody>, EditorError> {
-            let editor = self.image_model()?.editor(ImageService::OpenAi, None);
+            let editor = self.image_model()?.editor(service, None);
             let editor = editor.map_err(|error| refused(&error))?;
             let requests = expression_art_requests(std::mem::take(attachments))?;
             let request = requests.into_iter().find(|(kind, _)| *kind == art);
@@ -133,5 +263,201 @@ mod native {
             });
             Ok(Captured::unscoped(ResponseBody::ExpressionArt { art }))
         }
+
+        /// Splits a character drawing into layers with this user's Gemini
+        /// image model, as [`split_drawing_with`] does: two paid requests.
+        pub fn split_drawing(
+            &self,
+            drawing: &[u8],
+            step: &mut dyn FnMut(SplitStep) -> bool,
+        ) -> Result<Option<NamedBytes>, EditorError> {
+            let splitter = self.image_model()?.splitter(None);
+            let splitter = splitter.map_err(|error| refused(&error))?;
+            split_drawing_with(&*splitter, drawing, step)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::sync::Mutex;
+
+    use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
+    use catchlight_auto_rig::image_edit::LayerSplitter;
+    use catchlight_auto_rig::split::LAYERS;
+
+    use super::*;
+
+    fn png(image: &image::RgbaImage) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    /// A face, its eyes and mouth, as See-through's layer folder.
+    fn export() -> Attachments {
+        let ellipse = |[cx, cy, rx, ry]: [f32; 4]| {
+            move |x: f32, y: f32| ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.0
+        };
+        let both = |at: [f32; 4]| {
+            let (a, b) = (ellipse(at), ellipse([300.0 - at[0], at[1], at[2], at[3]]));
+            move |x, y| a(x, y) || b(x, y)
+        };
+        let (outer, inner) = (
+            both([95.0, 108.0, 29.0, 14.0]),
+            both([95.0, 110.0, 27.0, 12.0]),
+        );
+        type Shape = Box<dyn Fn(f32, f32) -> bool>;
+        let parts: [(&str, [u8; 3], Shape); 5] = [
+            (
+                "face",
+                [250, 226, 214],
+                Box::new(ellipse([150.0, 130.0, 130.0, 115.0])),
+            ),
+            (
+                "eyewhite",
+                [246, 244, 242],
+                Box::new(both([95.0, 108.0, 28.0, 12.0])),
+            ),
+            (
+                "irides",
+                [40, 95, 195],
+                Box::new(both([95.0, 108.0, 10.0, 11.0])),
+            ),
+            (
+                "eyelash",
+                [70, 30, 30],
+                Box::new(move |x, y| y < 108.0 && outer(x, y) && !inner(x, y)),
+            ),
+            (
+                "mouth",
+                [70, 30, 30],
+                Box::new(ellipse([150.0, 175.0, 22.0, 2.0])),
+            ),
+        ];
+        let mut attachments = Attachments::none();
+        let mut listed = Vec::new();
+        for (index, (name, [r, g, b], covers)) in parts.into_iter().enumerate() {
+            let image = image::RgbaImage::from_fn(300, 260, |x, y| {
+                let alpha = if covers(x as f32, y as f32) { 255 } else { 0 };
+                image::Rgba([r, g, b, alpha])
+            });
+            attachments.insert(format!("texture:{name}"), png(&image));
+            let depth = 1.0 - index as f32 / 10.0;
+            listed.push(format!(
+                r#""{name}": {{"xyxy": [0, 0, 300, 260], "depth_median": {depth}}}"#
+            ));
+        }
+        let info = format!(
+            r#"{{"parts": {{{}}}, "frame_size": [260, 300]}}"#,
+            listed.join(", ")
+        );
+        attachments.insert("info", info.into_bytes());
+        attachments
+    }
+
+    fn no_weights() -> Result<FaceLandmarker, RigError> {
+        Err(RigError::Source("no weights in a test".to_owned()))
+    }
+
+    #[test]
+    fn a_head_graph_that_cannot_be_read_only_warns() {
+        let graph = png(&image::RgbaImage::from_pixel(64, 64, image::Rgba([255; 4])));
+        let mut attachments = export();
+        attachments.insert("head_graph", graph);
+        let (_, warnings) = rig_see_through_with(None, &mut attachments, no_weights).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("no weights in a test"), "{warnings:?}");
+
+        let mut attachments = export();
+        attachments.insert("head_graph", b"not a picture".to_vec());
+        let never = || -> Result<FaceLandmarker, RigError> {
+            panic!("weights are fetched for a graph that does not decode")
+        };
+        let (_, warnings) = rig_see_through_with(None, &mut attachments, never).unwrap();
+        assert!(warnings[0].contains("usual motion"), "{warnings:?}");
+
+        let (_, warnings) = rig_see_through_with(None, &mut export(), never).unwrap();
+        assert!(warnings.is_empty());
+    }
+
+    /// Draws every layer as a block, the head's where the face request
+    /// expects it.
+    #[derive(Debug, Default)]
+    struct Splitter {
+        asked: Mutex<usize>,
+    }
+
+    impl LayerSplitter for Splitter {
+        fn layers(
+            &self,
+            pictures: &[&Rgb8],
+            _prompt: &str,
+            (w, h): (usize, usize),
+        ) -> catchlight_auto_rig::Result<Vec<Rgba8>> {
+            *self.asked.lock().unwrap() += 1;
+            let body = pictures.len() == 1;
+            Ok((0..LAYERS)
+                .map(|layer| {
+                    Grid::from_fn(h, w, |y, x| {
+                        let inside = if body {
+                            (h / 8..h / 3).contains(&y) && (w / 3..2 * w / 3).contains(&x)
+                        } else {
+                            (h / 4..3 * h / 4).contains(&y) && (w / 4..3 * w / 4).contains(&x)
+                        };
+                        if inside && layer > 0 {
+                            [layer as u8 * 20, 90, 90, 255]
+                        } else {
+                            [0; 4]
+                        }
+                    })
+                })
+                .collect())
+        }
+    }
+
+    fn drawing() -> Vec<u8> {
+        png(&image::RgbaImage::from_pixel(
+            200,
+            300,
+            image::Rgba([240, 240, 240, 255]),
+        ))
+    }
+
+    #[test]
+    fn a_split_tells_each_step_and_hands_back_a_see_through_export() {
+        let splitter = Splitter::default();
+        let mut told = Vec::new();
+        let mut step = |at| {
+            told.push(at);
+            true
+        };
+        let found = split_drawing_with(&splitter, &drawing(), &mut step)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            told,
+            [SplitStep::Body, SplitStep::Face, SplitStep::Assembling]
+        );
+        assert_eq!(*splitter.asked.lock().unwrap(), 2);
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names.first(), Some(&"info"));
+        assert_eq!(names.last(), Some(&"drawing"));
+        assert!(names.contains(&"texture:face"), "{names:?}");
+        let attachments: Attachments = found.into_iter().collect();
+        let source = SessionSource::SeeThrough { options: None };
+        check_source_attachments(Some(&source), &attachments).unwrap();
+    }
+
+    #[test]
+    fn a_split_stops_between_requests_when_told() {
+        let splitter = Splitter::default();
+        let mut step = |at| at != SplitStep::Face;
+        let stopped = split_drawing_with(&splitter, &drawing(), &mut step).unwrap();
+        assert!(stopped.is_none());
+        assert_eq!(*splitter.asked.lock().unwrap(), 1);
+        let error = split_drawing_with(&splitter, b"not a picture", &mut |_| true).unwrap_err();
+        assert!(error.to_string().contains("drawing"), "{error}");
     }
 }
