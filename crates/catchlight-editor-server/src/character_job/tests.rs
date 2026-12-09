@@ -776,9 +776,15 @@ fn a_job_whose_record_cannot_be_read_is_listed_and_can_only_be_deleted() {
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, text.replace("\"format\": 2", "\"format\": 1")).unwrap();
     std::fs::create_dir_all(jobs.root().join("not-a-job!")).unwrap();
+    let lost = jobs.create("lost").unwrap();
+    std::fs::remove_file(jobs.dir(&lost).join(RECORD)).unwrap();
+    std::fs::write(jobs.dir(&lost).join("left.png"), b"x").unwrap();
+    let empty = jobs.create("empty").unwrap();
+    std::fs::remove_dir_all(jobs.dir(&empty)).unwrap();
+    std::fs::create_dir(jobs.dir(&empty)).unwrap();
 
     let listed = jobs.list();
-    assert_eq!(listed.len(), 4);
+    assert_eq!(listed.len(), 5, "an empty folder holds nothing to list");
     assert!(matches!(&listed[0], JobEntry::Job(job) if job.id == kept));
     let reason = |id: &JobId| {
         listed
@@ -789,13 +795,20 @@ fn a_job_whose_record_cannot_be_read_is_listed_and_can_only_be_deleted() {
             })
             .unwrap()
     };
-    assert!(reason(&torn).reason.contains("cannot be read"));
-    assert!(reason(&newer).reason.contains("newer version"));
-    assert!(reason(&older).reason.contains("earlier version"));
+    assert_eq!(reason(&torn).reason, "Its record is damaged.");
+    assert!(
+        reason(&torn).detail.contains("EOF"),
+        "{}",
+        reason(&torn).detail
+    );
+    assert_eq!(reason(&newer).reason, "It was made by a newer Catchlight.");
+    assert!(reason(&newer).detail.contains("format 99"));
+    assert_eq!(reason(&older).reason, "It was made by an older Catchlight.");
+    assert_eq!(reason(&lost).reason, "Its record is missing.");
     assert_eq!(reason(&torn).dir, jobs.dir(&torn));
 
     let error = jobs.open(&newer).unwrap_err().to_string();
-    assert!(error.contains("newer version"), "{error}");
+    assert!(error.contains("newer Catchlight"), "{error}");
     let head = png(&image::RgbaImage::from_pixel(
         4,
         4,
@@ -804,7 +817,7 @@ fn a_job_whose_record_cannot_be_read_is_listed_and_can_only_be_deleted() {
     assert!(jobs.give(&torn, HEAD, &head, "head.png").is_err());
     jobs.delete(&torn).unwrap();
     assert!(!jobs.dir(&torn).exists());
-    assert_eq!(jobs.list().len(), 3);
+    assert_eq!(jobs.list().len(), 4);
 }
 
 #[test]

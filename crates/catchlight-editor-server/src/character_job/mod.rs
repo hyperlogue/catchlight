@@ -252,8 +252,10 @@ pub enum JobEntry {
 pub struct UnreadableJob {
     /// The directory's name.
     pub id: JobId,
-    /// Why, in plain words.
+    /// Why, as one plain sentence.
     pub reason: String,
+    /// The technical cause, for whoever looks into the folder.
+    pub detail: String,
     pub dir: PathBuf,
 }
 
@@ -261,7 +263,34 @@ pub struct UnreadableJob {
 enum Unreadable {
     Missing,
     Io(io::Error),
-    Said(String),
+    Newer(u64),
+    Older(u64),
+    Damaged(String),
+}
+
+impl Unreadable {
+    /// A plain sentence, then the technical cause.
+    fn words(&self) -> (&'static str, String) {
+        match self {
+            Self::Missing => ("Its record is missing.", format!("there is no {RECORD}")),
+            Self::Io(e) => ("Its record cannot be opened.", e.to_string()),
+            Self::Newer(format) => (
+                "It was made by a newer Catchlight.",
+                format!(
+                    "record format {format}; this Catchlight reads {}",
+                    record::FORMAT
+                ),
+            ),
+            Self::Older(format) => (
+                "It was made by an older Catchlight.",
+                format!(
+                    "record format {format}; this Catchlight reads {}",
+                    record::FORMAT
+                ),
+            ),
+            Self::Damaged(why) => ("Its record is damaged.", why.clone()),
+        }
+    }
 }
 
 /// A paid reply the job keeps, usable or not.
@@ -714,7 +743,12 @@ impl CharacterJobs {
         self.record_of(id).map_err(|why| match why {
             Unreadable::Missing => bad(format!("there is no character job {id}")),
             Unreadable::Io(e) => named(&self.dir(id).join(RECORD), e),
-            Unreadable::Said(why) => bad(format!("the character job {id} cannot be used: {why}")),
+            why => {
+                let (reason, detail) = why.words();
+                bad(format!(
+                    "the character job {id} cannot be used. {reason} ({detail})"
+                ))
+            }
         })
     }
 
@@ -728,21 +762,11 @@ impl CharacterJobs {
         let format = serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .and_then(|value| value.get("format")?.as_u64());
-        let said = |why: String| Err(Unreadable::Said(why));
         match format {
-            Some(format) if format > u64::from(record::FORMAT) => {
-                return said(format!(
-                    "it was written by a newer version of the editor (record format {format})"
-                ));
-            }
-            Some(format) if format < u64::from(record::FORMAT) => {
-                return said(format!(
-                    "it was written by an earlier version of the editor (record format {format})"
-                ));
-            }
-            _ => {}
+            Some(format) if format > u64::from(record::FORMAT) => Err(Unreadable::Newer(format)),
+            Some(format) if format < u64::from(record::FORMAT) => Err(Unreadable::Older(format)),
+            _ => serde_json::from_slice(&bytes).map_err(|e| Unreadable::Damaged(e.to_string())),
         }
-        serde_json::from_slice(&bytes).or_else(|e| said(format!("its record cannot be read: {e}")))
     }
 
     fn write_record(&self, id: &JobId, record: &Record) -> Result<(), EditorError> {
@@ -868,22 +892,26 @@ impl CharacterJobs {
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
             .filter_map(|entry| {
                 let id = JobId::parse(entry.file_name().to_str()?)?;
-                Some(match self.record_of(&id) {
-                    Ok(record) => Ok(CharacterJob { id, record }),
+                match self.record_of(&id) {
+                    Ok(record) => Some(Ok(CharacterJob { id, record })),
+                    // A folder with nothing in it holds nothing to lose.
+                    Err(Unreadable::Missing)
+                        if std::fs::read_dir(entry.path())
+                            .is_ok_and(|mut inside| inside.next().is_none()) =>
+                    {
+                        None
+                    }
                     Err(why) => {
-                        let reason = match why {
-                            Unreadable::Missing => "it has no record".to_owned(),
-                            Unreadable::Io(e) => format!("its record cannot be read: {e}"),
-                            Unreadable::Said(why) => why,
-                        };
-                        tracing::warn!(job = %id, "a character job cannot be read: {reason}");
-                        Err(UnreadableJob {
+                        let (reason, detail) = why.words();
+                        tracing::warn!(job = %id, "a character job cannot be read: {reason} {detail}");
+                        Some(Err(UnreadableJob {
                             dir: self.dir(&id),
                             id,
-                            reason,
-                        })
+                            reason: reason.to_owned(),
+                            detail,
+                        }))
                     }
-                })
+                }
             })
             .collect()
     }
