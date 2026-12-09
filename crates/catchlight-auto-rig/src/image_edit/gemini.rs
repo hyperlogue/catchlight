@@ -12,6 +12,8 @@ use crate::grid::{Rgb8, Window};
 use crate::ops::pil;
 
 const SERVICE: &str = "https://generativelanguage.googleapis.com/v1beta";
+/// The Interactions API's dated revision these requests are written for.
+const REVISION: &str = "2026-05-20";
 /// Every Google API key starts with it.
 const KEY_KINDS: [&str; 1] = ["AIza"];
 const RATIOS: [(usize, usize); 10] = [
@@ -36,44 +38,25 @@ pub struct GeminiEditor {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Reply {
     #[serde(default)]
-    candidates: Vec<Candidate>,
-    prompt_feedback: Option<Feedback>,
+    steps: Vec<Step>,
+    status: Option<String>,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Candidate {
-    content: Option<Content>,
-    finish_reason: Option<String>,
+struct Step {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    content: Vec<Content>,
 }
 
 #[derive(Deserialize)]
 struct Content {
-    #[serde(default)]
-    parts: Vec<Part>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Part {
-    #[serde(alias = "inline_data")]
-    inline_data: Option<Inline>,
-    #[serde(default)]
-    thought: bool,
-}
-
-#[derive(Deserialize)]
-struct Inline {
+    #[serde(rename = "type")]
+    kind: String,
     data: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Feedback {
-    block_reason: Option<String>,
 }
 
 /// What the service is asked to draw: it takes a ratio and a size class, not
@@ -138,10 +121,7 @@ impl GeminiEditor {
         let service = service::key(&var, "GOOGLE_GEMINI_BASE_URL", None);
         let service = service.unwrap_or_else(|| SERVICE.to_owned());
         Ok(Self {
-            url: format!(
-                "{}/models/{model}:generateContent",
-                service.trim_end_matches('/')
-            ),
+            url: format!("{}/interactions", service.trim_end_matches('/')),
             model,
             key,
             agent: service::agent(),
@@ -150,6 +130,7 @@ impl GeminiEditor {
 
     fn refused(&self, status: u16, reply: &[u8]) -> RigError {
         let reply: Value = serde_json::from_slice(reply).unwrap_or_default();
+        let reply = reply.get(0).unwrap_or(&reply);
         let error = &reply["error"];
         let invalid = error["details"].as_array().is_some_and(|details| {
             let mut reasons = details.iter().map(|detail| &detail["reason"]);
@@ -163,27 +144,67 @@ impl GeminiEditor {
         failed(format_args!("{message} (status {status})"))
     }
 
-    fn picture(&self, reply: Reply) -> Result<String> {
-        let blocked = reply
-            .prompt_feedback
-            .and_then(|feedback| feedback.block_reason);
-        let candidate = reply.candidates.into_iter().next();
-        let finished = candidate.as_ref().and_then(|c| c.finish_reason.clone());
-        let content = candidate.and_then(|candidate| candidate.content);
-        let parts = content.into_iter().flat_map(|content| content.parts);
-        let mut pictures = parts.filter(|part| !part.thought);
-        let picture = pictures.find_map(|part| part.inline_data?.data.filter(|d| !d.is_empty()));
-        if let Some(picture) = picture {
-            return Ok(picture);
+    /// The pictures the model drew for `prompt` from `pictures`, as base64.
+    fn ask(&self, pictures: &[Rgb8], prompt: &str, frame: &Frame) -> Result<Vec<String>> {
+        let mut input = Vec::new();
+        for picture in pictures {
+            let data = STANDARD.encode(pil::encode_rgb_png(picture)?);
+            input.push(json!({"type": "image", "mime_type": "image/png", "data": data}));
         }
-        Err(match blocked.or(finished) {
-            Some(reason) => RigError::Expression(format!(
+        input.push(json!({"type": "text", "text": prompt}));
+        let (rw, rh) = frame.ratio;
+        let body = json!({
+            "model": self.model,
+            "input": input,
+            "response_format": {
+                "type": "image",
+                "aspect_ratio": format!("{rw}:{rh}"),
+                "mime_type": "image/png",
+                "image_size": frame.image_size,
+            },
+        });
+        let request = self
+            .agent
+            .post(&self.url)
+            .header("Accept", "application/json")
+            .header("x-goog-api-key", &self.key)
+            .header("Api-Revision", REVISION)
+            .header("Content-Type", "application/json");
+        let (status, reply) = service::send(
+            request,
+            body.to_string().as_bytes(),
+            "GOOGLE_GEMINI_BASE_URL",
+        )?;
+        if !(200..300).contains(&status) {
+            return Err(self.refused(status, &reply));
+        }
+        let reply: Reply =
+            serde_json::from_slice(&reply).map_err(|_| failed("the reply is not an image edit"))?;
+        let drawn = reply.steps.into_iter().filter(|s| s.kind == "model_output");
+        let drawn = drawn.flat_map(|step| step.content);
+        let drawn = drawn.filter(|content| content.kind == "image");
+        let pictures: Vec<String> = drawn
+            .filter_map(|content| content.data.filter(|data| !data.is_empty()))
+            .collect();
+        if !pictures.is_empty() {
+            return Ok(pictures);
+        }
+        Err(match reply.status.filter(|status| status != "completed") {
+            Some(status) => RigError::Expression(format!(
                 "the image edit returned no picture: {}",
-                service::told(&reason, &self.key, &KEY_KINDS)
+                service::told(&status, &self.key, &KEY_KINDS)
             )),
             None => service::no_picture(),
         })
     }
+}
+
+/// `picture` in the middle of a white page of `canvas`.
+fn page(picture: &Rgb8, (canvas_w, canvas_h): (usize, usize)) -> Rgb8 {
+    let (h, w) = picture.shape();
+    let mut page = Rgb8::new(canvas_h, canvas_w, [255; 3]);
+    page.paste((canvas_h - h) / 2, (canvas_w - w) / 2, picture);
+    page
 }
 
 impl ImageEditor for GeminiEditor {
@@ -197,40 +218,12 @@ impl ImageEditor for GeminiEditor {
         let (canvas_w, canvas_h) = frame.canvas;
         let (top, left) = ((canvas_h - height) / 2, (canvas_w - width) / 2);
         let sent = if reference.shape() == (height, width) {
-            let mut page = Rgb8::new(canvas_h, canvas_w, [255; 3]);
-            page.paste(top, left, reference);
-            pil::encode_rgb_png(&page)?
+            page(reference, frame.canvas)
         } else {
-            pil::encode_rgb_png(reference)?
+            reference.clone()
         };
-        let (rw, rh) = frame.ratio;
-        let body = json!({
-            "contents": [{"parts": [
-                {"text": prompt},
-                {"inlineData": {"mimeType": "image/png", "data": STANDARD.encode(sent)}},
-            ]}],
-            "generationConfig": {
-                "responseModalities": ["IMAGE"],
-                "imageConfig": {"aspectRatio": format!("{rw}:{rh}"), "imageSize": frame.image_size},
-            },
-        });
-        let request = self
-            .agent
-            .post(&self.url)
-            .header("Accept", "application/json")
-            .header("x-goog-api-key", &self.key)
-            .header("Content-Type", "application/json");
-        let (status, reply) = service::send(
-            request,
-            body.to_string().as_bytes(),
-            "GOOGLE_GEMINI_BASE_URL",
-        )?;
-        if !(200..300).contains(&status) {
-            return Err(self.refused(status, &reply));
-        }
-        let reply: Reply =
-            serde_json::from_slice(&reply).map_err(|_| failed("the reply is not an image edit"))?;
-        let picture = pil::on_white(&service::picture(&self.picture(reply)?)?);
+        let drawn = self.ask(&[sent], prompt, &frame)?;
+        let picture = pil::on_white(&service::picture(&drawn[0])?);
         let picture = pil::resize(&picture, (canvas_h, canvas_w), pil::Filter::Lanczos);
         Ok(picture.crop(Window {
             y0: top,
@@ -262,13 +255,17 @@ mod tests {
         STANDARD.encode(pil::encode_png(image).unwrap())
     }
 
-    fn parts(parts: &str) -> String {
-        format!(r#"{{"candidates":[{{"content":{{"parts":[{parts}]}}}}]}}"#)
+    fn steps(steps: &str) -> String {
+        format!(r#"{{"status":"completed","steps":[{steps}]}}"#)
+    }
+
+    fn output(content: &str) -> String {
+        format!(r#"{{"type":"model_output","content":[{content}]}}"#)
     }
 
     fn picture(image: &Rgba8) -> String {
         format!(
-            r#"{{"inlineData":{{"mimeType":"image/png","data":"{}"}}}}"#,
+            r#"{{"type":"image","mime_type":"image/png","data":"{}"}}"#,
             png(image)
         )
     }
@@ -312,7 +309,7 @@ mod tests {
         let reference = Grid::from_fn(10, 4, |y, x| [y as u8, x as u8, 7]);
         let answer = Rgba8::from_fn(10, 6, |_, x| [x as u8 * 10, 0, 100, 255]);
         for end in ["", "/"] {
-            let (address, server) = serve("200 OK", parts(&picture(&answer)));
+            let (address, server) = serve("200 OK", steps(&output(&picture(&answer))));
             let editor = editor(&(address + end));
             let edited = editor.edit(&reference, "draw \"it\"", (4, 10)).unwrap();
             assert_eq!(edited.shape(), (10, 4));
@@ -322,9 +319,10 @@ mod tests {
             );
 
             let (headers, body) = sent(&server.join().unwrap());
-            assert!(headers.starts_with("post /v1/models/a-model:generatecontent http/1.1\r\n"));
+            assert!(headers.starts_with("post /v1/interactions http/1.1\r\n"));
             for header in [
                 &format!("x-goog-api-key: {}", KEY.to_lowercase()),
+                "api-revision: 2026-05-20",
                 "content-type: application/json",
             ] {
                 assert!(headers.lines().any(|line| line == header), "{header}");
@@ -332,16 +330,20 @@ mod tests {
             let mut page = Rgb8::new(10, 6, [255; 3]);
             page.paste(0, 1, &reference);
             let wanted = json!({
-                "contents": [{"parts": [
-                    {"text": "draw \"it\""},
-                    {"inlineData": {
-                        "mimeType": "image/png",
+                "model": "a-model",
+                "input": [
+                    {
+                        "type": "image",
+                        "mime_type": "image/png",
                         "data": STANDARD.encode(pil::encode_rgb_png(&page).unwrap()),
-                    }},
-                ]}],
-                "generationConfig": {
-                    "responseModalities": ["IMAGE"],
-                    "imageConfig": {"aspectRatio": "9:16", "imageSize": "1K"},
+                    },
+                    {"type": "text", "text": "draw \"it\""},
+                ],
+                "response_format": {
+                    "type": "image",
+                    "aspect_ratio": "9:16",
+                    "mime_type": "image/png",
+                    "image_size": "1K",
                 },
             });
             assert_eq!(body, wanted);
@@ -349,23 +351,25 @@ mod tests {
     }
 
     #[test]
-    fn the_picture_may_follow_text_and_thoughts() {
+    fn the_picture_may_follow_thoughts_and_text() {
         let reference = Rgb8::new(2, 3, [9; 3]);
-        let thought = Rgba8::new(1, 1, [0, 255, 0, 255]);
-        let thought = picture(&thought).replacen('{', r#"{"thought":true,"#, 1);
         let answer = picture(&Rgba8::new(1, 1, [200, 0, 100, 255]));
-        let reply = parts(&format!(r#"{{"text":"Here it is"}},{thought},{answer}"#));
+        let reply = steps(&format!(
+            r#"{{"type":"thought","signature":"abc"}},{},{}"#,
+            output(r#"{"type":"text","text":"Here it is"}"#),
+            output(&answer),
+        ));
         let (address, server) = serve("200 OK", reply);
         let edited = editor(&address).edit(&reference, "draw", (16, 32)).unwrap();
         assert_eq!(edited.shape(), (32, 16));
         assert!(edited.data().iter().all(|&pixel| pixel == [200, 0, 100]));
 
         let (_, body) = sent(&server.join().unwrap());
-        let data = &body["contents"][0]["parts"][1]["inlineData"]["data"];
         let reference = STANDARD.encode(pil::encode_rgb_png(&reference).unwrap());
-        assert_eq!(data, &Value::from(reference));
-        let config = &body["generationConfig"]["imageConfig"];
-        assert_eq!(config, &json!({"aspectRatio": "9:16", "imageSize": "1K"}));
+        assert_eq!(body["input"][0]["data"], Value::from(reference));
+        let format = &body["response_format"];
+        assert_eq!(format["aspect_ratio"], "9:16");
+        assert_eq!(format["image_size"], "1K");
     }
 
     #[test]
@@ -385,25 +389,29 @@ mod tests {
             ),
             ("200 OK", "{".to_owned(), "the reply is not an image edit"),
             (
-                "200 OK",
-                r#"{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}"#.to_owned(),
-                "returned no picture: PROHIBITED_CONTENT",
+                "400 Bad",
+                format!("[{invalid}]"),
+                "did not accept the API key",
             ),
             (
                 "200 OK",
-                r#"{"candidates":[{"finishReason":"IMAGE_SAFETY"}]}"#.to_owned(),
-                "returned no picture: IMAGE_SAFETY",
+                r#"{"status":"failed","steps":[]}"#.to_owned(),
+                "returned no picture: failed",
             ),
             ("200 OK", "{}".to_owned(), "returned no picture"),
-            ("200 OK", parts(r#"{"text":"no"}"#), "returned no picture"),
             (
                 "200 OK",
-                parts(r#"{"inlineData":{"data":"dGV4dA=="}}"#),
+                steps(&output(r#"{"type":"text","text":"no"}"#)),
+                "returned no picture",
+            ),
+            (
+                "200 OK",
+                steps(&output(r#"{"type":"image","data":"dGV4dA=="}"#)),
                 "not a readable PNG or JPEG",
             ),
             (
                 "200 OK",
-                parts(r#"{"inlineData":{"data":"!!!"}}"#),
+                steps(&output(r#"{"type":"image","data":"!!!"}"#)),
                 "not base64",
             ),
         ] {
