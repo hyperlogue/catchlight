@@ -1394,3 +1394,32 @@ fn the_total_is_the_store_plan_and_a_changed_plan_is_not_run() {
     );
     assert!(unit_row(&view, Unit::Face).kept.is_some());
 }
+
+#[test]
+fn a_job_that_cannot_be_read_is_listed_to_delete() {
+    let mut panel = Panel::new();
+    let girl = panel.drawing_file("girl.png", 240);
+    panel.open_with(vec![girl]);
+    let id = panel.selected();
+    let broken = panel.dir.path().join("jobs").join(id.to_string());
+    std::fs::write(broken.join("job.json"), b"{ not json").unwrap();
+    panel.wb().reload_jobs();
+    panel.bench.settle();
+    let row = panel
+        .view()
+        .jobs
+        .rows
+        .into_iter()
+        .find(|row| row.note == "Cannot be read")
+        .unwrap();
+    assert!(!row.selectable && row.actions && row.rename.is_none());
+    assert_eq!(row.job, Some(id.clone()));
+    panel.wb().delete_character_job(&id).unwrap();
+    assert!(
+        panel.view().confirm.unwrap().warning.is_some(),
+        "it may hold paid replies"
+    );
+    panel.wb().confirm_character_job_delete().unwrap();
+    panel.bench.settle();
+    assert!(!broken.exists());
+}

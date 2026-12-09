@@ -90,6 +90,12 @@ pub struct JobRow {
     pub rename: Option<&'static str>,
     /// Asks through [`Workbench::delete_character_job`].
     pub delete: Option<Button>,
+    /// Selecting it is [`Workbench::select_character_job`]; a job that
+    /// cannot be read is not selected.
+    pub selectable: bool,
+    /// Rename and Delete show: on the selected row, and always on a job
+    /// that cannot be read.
+    pub actions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -721,6 +727,8 @@ impl JobPanel {
                 selected: true,
                 rename: None,
                 delete: None,
+                selectable: true,
+                actions: false,
             });
         }
         for summary in &self.list {
@@ -751,6 +759,24 @@ impl JobPanel {
                     "Delete",
                     running.then(|| "Stop its run first.".to_owned()),
                 )),
+                selectable: true,
+                actions: self.selected() == Some(&summary.id),
+            });
+        }
+        for job in &self.unreadable {
+            rows.push(JobRow {
+                id: format!("job-{}", job.id),
+                job: Some(job.id.clone()),
+                name: job.id.to_string(),
+                note: "Cannot be read",
+                running: None,
+                detail: format!("Cannot be read: {}", job.reason),
+                thumbnail: None,
+                selected: false,
+                rename: None,
+                delete: Some(Button::new("Delete", None)),
+                selectable: false,
+                actions: true,
             });
         }
         let empty = (rows.is_empty() && self.listed)
@@ -1637,21 +1663,16 @@ impl JobPanel {
 
     fn confirm_view(&self) -> Option<ConfirmView> {
         let id = self.confirm.as_ref()?;
-        let name = self
-            .list
-            .iter()
-            .find(|summary| &summary.id == id)
-            .map_or("this character", |summary| summary.name.as_str());
+        let unreadable = self.unreadable.iter().any(|job| &job.id == id);
+        let summary = self.list.iter().find(|summary| &summary.id == id);
+        let name = summary.map_or("this character", |summary| summary.name.as_str());
+        // A record that cannot be read may still hold paid replies.
+        let paid = summary.is_some_and(|summary| summary.paid) || unreadable;
         Some(ConfirmView {
             title: format!("Delete {name}?"),
             text: "Its drawing, layers, pictures and every version of them are removed from \
                    this computer.",
-            warning: self
-                .list
-                .iter()
-                .find(|summary| &summary.id == id)
-                .is_some_and(|summary| summary.paid)
-                .then_some("What was paid for to generate them is gone for good."),
+            warning: paid.then_some("What was paid for to generate them is gone for good."),
             cancel: "Keep it",
             confirm: "Delete",
         })

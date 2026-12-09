@@ -26,8 +26,9 @@ use catchlight_editor_protocol::{
     ResponseBody, RigOptions, SessionId,
 };
 use catchlight_editor_server::character_job::{
-    CharacterJob, CharacterJobs, Cost, DRAWING, GivenLayers, ImageServices, JobSummary, LAYER_INFO,
-    LAYERS, RigSettings, RunOutcome, RunPlan, UnitEnd, UnitEvent, tuning_overrides,
+    CharacterJob, CharacterJobs, Cost, DRAWING, GivenLayers, ImageServices, JobEntry, JobSummary,
+    LAYER_INFO, LAYERS, RigSettings, RunOutcome, RunPlan, UnitEnd, UnitEvent, UnreadableJob,
+    tuning_overrides,
 };
 use catchlight_editor_server::{Attachments, Editor, EditorError, Unit};
 
@@ -277,6 +278,7 @@ impl Loaded {
 #[derive(Debug)]
 struct Snapshot {
     list: Vec<JobSummary>,
+    unreadable: Vec<UnreadableJob>,
     job: Option<Loaded>,
     target: Option<Target>,
     content: Option<Content>,
@@ -625,6 +627,9 @@ pub struct JobPanel {
     /// `None`: the host's own image model, with the person's keys.
     services: Option<Arc<dyn ImageServices>>,
     list: Vec<JobSummary>,
+    /// Job directories whose record cannot be read, which can only be
+    /// deleted.
+    unreadable: Vec<UnreadableJob>,
     listed: bool,
     selected: Option<Selected>,
     job: Option<Loaded>,
@@ -678,6 +683,7 @@ impl Default for JobPanel {
             store: Store::Unresolved,
             services: None,
             list: Vec::new(),
+            unreadable: Vec::new(),
             listed: false,
             selected: None,
             job: None,
@@ -813,9 +819,16 @@ fn snapshot(
     target: Option<Target>,
     viewing: Option<u32>,
 ) -> Snapshot {
-    let list = store.list();
+    let (mut list, mut unreadable) = (Vec::new(), Vec::new());
+    for entry in store.list() {
+        match entry {
+            JobEntry::Job(summary) => list.push(summary),
+            JobEntry::Unreadable(job) => unreadable.push(job),
+        }
+    }
     let empty = |list, target| Snapshot {
         list,
+        unreadable: unreadable.clone(),
         job: None,
         target,
         content: None,
@@ -837,6 +850,7 @@ fn snapshot(
     let content = content_of(store, &job, &target, viewing);
     Snapshot {
         list,
+        unreadable,
         job: Some(Loaded {
             job,
             recorded,
@@ -1240,6 +1254,7 @@ impl Workbench {
     fn apply_snapshot(&mut self, snapshot: Snapshot) {
         let panel = self.panel();
         panel.list = snapshot.list;
+        panel.unreadable = snapshot.unreadable;
         panel.listed = true;
         let Some(Selected::Job(id)) = panel.selected.clone() else {
             panel.job = None;

@@ -517,12 +517,14 @@ impl Shell {
                     ),
             );
         if let Some(job_id) = job.job.clone() {
-            let selected = job_id.clone();
-            drawn = drawn.on_click(cx.listener(move |this, _, _, cx| {
-                let job = selected.clone();
-                this.on_jobs(cx, |wb| wb.select_character_job(&job));
-            }));
-            if job.selected {
+            if job.selectable {
+                let selected = job_id.clone();
+                drawn = drawn.on_click(cx.listener(move |this, _, _, cx| {
+                    let job = selected.clone();
+                    this.on_jobs(cx, |wb| wb.select_character_job(&job));
+                }));
+            }
+            if job.actions {
                 if let Some(rename) = job.rename {
                     let (renamed, name) = (job_id.clone(), job.name.clone());
                     drawn = drawn.action(
