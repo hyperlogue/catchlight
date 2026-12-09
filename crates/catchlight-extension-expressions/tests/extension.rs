@@ -252,6 +252,80 @@ fn check_warns_of_each_setting_that_does_not_fit() {
     );
 }
 
+fn mapped_param_messages(model: &Model) -> Vec<String> {
+    let mut out: Vec<String> = model
+        .extension_warnings()
+        .into_iter()
+        .filter(|w| w.warning.code == "catchlight.expressions/mapped-param")
+        .map(|w| w.warning.message)
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_mapped_param_warns_only_when_its_control_reaches_every_setting_on_it() {
+    register_official::<Expressions>().unwrap();
+    register_official::<Humanoid>().unwrap();
+    let mut model = rig();
+    let humanoid = model.extension_or_default::<Humanoid>().unwrap();
+    // mouth_open is one-sided, so it reaches 0..1 of tears and nothing below.
+    humanoid.set(
+        "mouth_open",
+        ControlMapping {
+            param: pid("tears"),
+            stops: [0.0, 0.0, 1.0],
+        },
+    );
+    humanoid.set("mouth_smile", map("smile"));
+    let expressions = [Expression::new(
+        "a",
+        vec![
+            Setting::param(pid("tears"), 0.5),
+            Setting::param(pid("smile"), 0.4),
+        ],
+    )];
+    let visemes = |tears: f32| {
+        [Expression::new(
+            "b",
+            vec![
+                Setting::param(pid("tears"), tears),
+                Setting::param(pid("smile"), -0.3),
+            ],
+        )]
+    };
+
+    *model.extension_or_default::<Expressions>().unwrap() =
+        Expressions::from_groups(expressions.clone(), visemes(0.25));
+    assert_eq!(
+        mapped_param_messages(&model),
+        [
+            "expression \"a\" sets param \"smile\", which control mouth_smile maps; set the \
+             control instead",
+            "expression \"a\" sets param \"tears\", which control mouth_open maps; set the \
+             control instead",
+            "viseme \"b\" sets param \"smile\", which control mouth_smile maps; set the control \
+             instead",
+            "viseme \"b\" sets param \"tears\", which control mouth_open maps; set the control \
+             instead",
+        ]
+    );
+
+    // One value below the control's reach keeps every setting on tears a
+    // param, so none of them warns; smile still does.
+    *model.extension_or_default::<Expressions>().unwrap() =
+        Expressions::from_groups(expressions, visemes(-0.2));
+    assert_eq!(
+        mapped_param_messages(&model),
+        [
+            "expression \"a\" sets param \"smile\", which control mouth_smile maps; set the \
+             control instead",
+            "viseme \"b\" sets param \"smile\", which control mouth_smile maps; set the control \
+             instead",
+        ]
+    );
+}
+
 #[test]
 fn without_humanoid_data_unmapped_controls_warn_once_in_total() {
     register_official::<Expressions>().unwrap();

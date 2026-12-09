@@ -716,8 +716,13 @@ impl Expressions {
                         else {
                             continue;
                         };
-                        let controls: Vec<&str> = h.controls_for(param).collect();
-                        if !controls.is_empty() {
+                        // The control layer is posed first and param settings fold
+                        // on top of it (`Player::pose` in the animations extension),
+                        // so a param some members set as a param and others through
+                        // the control blends differently. Moving one setting is only
+                        // right when the whole param can move.
+                        if self.movable_to(h, param).is_some() {
+                            let controls: Vec<&str> = h.controls_for(param).collect();
                             out.push(
                                 Warning::new(
                                     codes::MAPPED_PARAM,
@@ -754,6 +759,38 @@ impl Expressions {
             ));
         }
         out
+    }
+
+    /// A control that maps `param` and could take every setting on it, across
+    /// both groups, with no blend changing: it reaches each value
+    /// ([`Humanoid::reach`]) and no member sets both it and `param`.
+    #[must_use]
+    pub fn movable_to(&self, humanoid: &Humanoid, param: &ParamId) -> Option<String> {
+        humanoid
+            .controls_for(param)
+            .find(|&control| {
+                self.groups.iter().flatten().all(|e| {
+                    let mut sets_control = false;
+                    let mut sets_param = false;
+                    for s in &e.settings {
+                        match s {
+                            stored::Setting::Control(s) => sets_control |= s.control == control,
+                            stored::Setting::Param(s) => {
+                                if self.refs.param(s.param) != Some(param) {
+                                    continue;
+                                }
+                                sets_param = true;
+                                if s.value.is_finite() && humanoid.reach(control, s.value).is_none()
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                    !(sets_control && sets_param)
+                })
+            })
+            .map(str::to_string)
     }
 
     /// Whether a setting in `group` names `r`, removed or not.

@@ -69,6 +69,32 @@ impl ControlMapping {
     }
 }
 
+/// The control value in `min..=max` that `stops` land on `value`, checked
+/// by mapping it back, so f32 rounding in the inversion is tolerated.
+fn reach(stops: [f32; 3], value: f32, (min, max): (f32, f32)) -> Option<f32> {
+    let [low, mid, high] = stops;
+    if !value.is_finite() {
+        return None;
+    }
+    let candidates = [
+        (value == mid).then_some(0.0),
+        (high != mid)
+            .then(|| (value - mid) / (high - mid))
+            .filter(|c| *c >= 0.0),
+        (low != mid)
+            .then(|| (mid - value) / (low - mid))
+            .filter(|c| *c <= 0.0),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .map(|c| c.clamp(min, max))
+        .find(|&c| {
+            let back = value_at(stops, c);
+            (back - value).abs() <= 1e-5 * back.abs().max(value.abs()).max(1.0)
+        })
+}
+
 fn value_at([low, mid, high]: [f32; 3], control: f32) -> f32 {
     let t = control.clamp(-1.0, 1.0);
     if t < 0.0 {
@@ -255,6 +281,16 @@ impl Humanoid {
             .iter()
             .filter(move |(_, m)| self.refs.param(m.param) == Some(param))
             .map(|(name, _)| name.as_str())
+    }
+
+    /// The value of `control`, within its range (a standard control's own,
+    /// -1..1 for any other name), that poses its mapped param to `value`;
+    /// `None` when `control` is unmapped or no value in range reaches it.
+    #[must_use]
+    pub fn reach(&self, control: &str, value: f32) -> Option<f32> {
+        let stops = self.controls.get(control)?.stops;
+        let range = crate::control(control).map_or((-1.0, 1.0), |c| (c.min(), c.max()));
+        reach(stops, value, range)
     }
 
     /// Maps `control`, replacing and returning its previous mapping. A name
