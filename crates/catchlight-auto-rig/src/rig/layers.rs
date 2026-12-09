@@ -560,8 +560,14 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
                 *value += (f64::from(skin) - *value) * k;
             }
             let under = f64::from(out[(row, x)][3]);
-            paint[3] = under.max(paint[3].min(f64::from(support)));
+            paint[3] = under.max(paint[3]);
             out[(row, x)] = paint.map(|v| v as f32);
+            if row + 1 == top {
+                for edge in top..(top + 2).min(h) {
+                    let alpha = &mut out[(edge, x)][3];
+                    *alpha = alpha.max(paint[3] as f32);
+                }
+            }
         }
     }
     let [x, y, w, height] = neck.place;
@@ -705,6 +711,33 @@ mod tests {
         assert_eq!(neck.image[(15, 10)][3], 255);
         assert_eq!(neck.image[(12, 0)][3], 0);
         assert_eq!(neck.image[(13, 0)][3], 255);
+    }
+
+    #[test]
+    fn a_neck_grown_from_a_soft_edge_is_opaque() {
+        let face = layer(
+            "face",
+            [0.0, 0.0, 60.0, 60.0],
+            (60, 60),
+            [200, 150, 120, 255],
+        );
+        let mut image = Rgba8::new(30, 20, [180, 130, 100, 255]);
+        for x in 0..20 {
+            for (y, alpha) in [100, 140, 160, [150, 220, 190, 240][x % 4]]
+                .into_iter()
+                .enumerate()
+            {
+                image[(y, x)][3] = alpha;
+            }
+        }
+        let neck = Layer::new("neck", [20.0, 50.0, 20.0, 30.0], image);
+        let stack = with_neck_under_face(Stack::new(dvec2(60.0, 80.0), vec![neck, face]));
+        let neck = &stack.layers[0];
+        for x in 4..16 {
+            for y in 15..23 {
+                assert_eq!(neck.image[(y, x)][3], 255, "row {y}, column {x}");
+            }
+        }
     }
 
     #[test]
