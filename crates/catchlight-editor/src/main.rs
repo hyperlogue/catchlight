@@ -23,6 +23,7 @@ catchlight-editor: the Catchlight Editor, which local agents drive with catchlig
 usage:
   catchlight-editor [<model.clm> | <layers>...]
   catchlight-editor --check <model.clm>
+  catchlight-editor split <drawing> -o <folder> [options]
   catchlight-editor rig <source> -o <model.clm> [options]
   catchlight-editor config [set-key | remove-key | set-model <model>]
   catchlight-editor gc [--dry-run] [--unused-days <n>] [--keep <user|dir>]
@@ -34,6 +35,9 @@ With an Editor already running, it opens the model there instead.
   --check <model.clm>  open the model, present one frame of it and exit:
                        zero if it did, non-zero with the reason
 
+split takes a character drawing apart into See-through's layers with a
+Gemini image model; see `catchlight-editor split --help`.
+
 rig builds a rigged model from See-through's layers; see
 `catchlight-editor rig --help`.
 
@@ -43,7 +47,7 @@ shapes, closed eyes and head graph; see `catchlight-editor config --help`.
 gc removes the threads and versions kept for models that no longer exist; see
 `catchlight-editor gc --help`.
 
-rig, config and gc open no window. Agents drive a running Editor with
+split, rig, config and gc open no window. Agents drive a running Editor with
 `catchlight-editor-cli`; run `catchlight-editor-cli guide` first.";
 
 fn main() -> ExitCode {
@@ -66,6 +70,7 @@ fn main() -> ExitCode {
             println!("{NAME} {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        Some("split") => finish(headless::split::command(rest).map(|()| true)),
         Some("rig") => finish(headless::rig::command(rest).map(|()| true)),
         Some("config") => finish(headless::config::command(rest).map(|()| true)),
         Some("gc") => finish(headless::gc::command(rest)),

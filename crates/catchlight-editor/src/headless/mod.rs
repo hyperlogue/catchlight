@@ -4,5 +4,6 @@
 pub mod config;
 pub mod gc;
 pub mod rig;
+pub mod split;
 
 const NAME: &str = "catchlight-editor";
