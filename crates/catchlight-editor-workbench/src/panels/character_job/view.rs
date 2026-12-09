@@ -101,7 +101,8 @@ pub struct JobCard {
     /// The note with when the job last changed, or that it is generating:
     /// "Ready to rig · 8 minutes ago".
     pub detail: String,
-    /// "16 layers · 1024×3880", telling apart jobs of one name.
+    /// What it holds, telling apart jobs of one name: "drawing · 17
+    /// layers · mouth, eyes, head turns".
     pub layers: Option<String>,
     /// The top of the job's drawing or layers, square; `None` shows a
     /// neutral mark.
@@ -672,6 +673,31 @@ fn note(summary: &JobSummary) -> &'static str {
     }
 }
 
+/// What a job holds, short: "drawing · 17 layers · mouth, eyes".
+fn holds(summary: &JobSummary) -> Option<String> {
+    use catchlight_editor_protocol::ExpressionArtKind::{ClosedEyes, HeadGraph, MouthSheet};
+    let mut parts = Vec::new();
+    if summary.has_drawing {
+        parts.push("drawing".to_owned());
+    }
+    if let Some((count, _)) = summary.layers {
+        parts.push(plural(count, "layer", "layers"));
+    }
+    let pictures: Vec<&str> = [
+        (MouthSheet, "mouth"),
+        (ClosedEyes, "eyes"),
+        (HeadGraph, "head turns"),
+    ]
+    .into_iter()
+    .filter(|(kind, _)| summary.pictures.contains(kind))
+    .map(|(_, name)| name)
+    .collect();
+    if !pictures.is_empty() {
+        parts.push(pictures.join(", "));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 const fn badge(state: FileState) -> &'static str {
     match state {
         FileState::AwaitingFile => "Needs a file",
@@ -733,11 +759,17 @@ fn left(unit: Unit, state: &UnitState, now: Instant) -> u64 {
     }
 }
 
-/// Seconds left, pictures counted once as they run together.
+/// Seconds left, pictures counted once as they run together; never less
+/// than the slowest unfinished request usually takes, which a request
+/// running late still may.
 fn time_left(units: &[(Unit, ImageService, UnitState)], now: Instant) -> u64 {
     let mut remaining = 0;
     let mut pictures = 0;
+    let mut slowest = 0;
     for (unit, _, state) in units {
+        if matches!(state, UnitState::Waiting | UnitState::Running { .. }) {
+            slowest = slowest.max(words::expected(*unit).as_secs());
+        }
         let left = left(*unit, state, now);
         if unit.picture().is_some() {
             pictures = pictures.max(left);
@@ -745,7 +777,7 @@ fn time_left(units: &[(Unit, ImageService, UnitState)], now: Instant) -> u64 {
             remaining += left;
         }
     }
-    remaining + pictures
+    (remaining + pictures).max(slowest)
 }
 
 fn range(range: (f64, f64)) -> Option<String> {
@@ -829,9 +861,7 @@ impl JobPanel {
                     },
                     str::to_owned,
                 ),
-                layers: summary.layers.map(|(count, (width, height))| {
-                    format!("{} · {width}×{height}", plural(count, "layer", "layers"))
-                }),
+                layers: holds(summary),
                 thumbnail: self
                     .pictures
                     .thumbnails
@@ -982,11 +1012,19 @@ impl JobPanel {
             .iter()
             .any(|file| file.key == LAYER_INFO && file.current.is_some());
         let selected = |target: &Target| self.target.as_ref() == Some(target);
+        // While a file is generated its mark says so; its badge would say
+        // what it was before.
+        let badge = |marks: &[FileMark], state, optional| {
+            (!marks.iter().any(|m| m.kind == MarkKind::Running))
+                .then(|| row_badge(state, optional))
+                .flatten()
+        };
         let mut rows = Vec::new();
         for file in &files {
             let target = Target::File(file.key.clone());
             if file.key == LAYER_INFO {
                 let folder = Target::Layers;
+                let marks = marks_of(file, &layer_keys);
                 rows.push(FileRow {
                     id: "file-layers".to_owned(),
                     selected: selected(&folder),
@@ -996,14 +1034,15 @@ impl JobPanel {
                     label: words::file_title(LAYERS),
                     key: Some(LAYERS.to_owned()),
                     state: file.state,
-                    badge: row_badge(file.state, false),
-                    marks: marks_of(file, &layer_keys),
+                    badge: badge(&marks, file.state, false),
+                    marks,
                 });
             }
             let inside = file.key.starts_with(LAYERS);
             if inside && (!self.expanded || !has_set) {
                 continue;
             }
+            let marks = marks_of(file, &[file.key.as_str()]);
             rows.push(FileRow {
                 id: format!("file-{}", file.key),
                 selected: selected(&target),
@@ -1013,8 +1052,8 @@ impl JobPanel {
                 label: words::file_title(&file.key),
                 key: (!inside).then(|| file.key.clone()),
                 state: file.state,
-                badge: row_badge(file.state, file.optional),
-                marks: marks_of(file, &[file.key.as_str()]),
+                badge: badge(&marks, file.state, file.optional),
+                marks,
             });
         }
         rows
@@ -1799,7 +1838,15 @@ impl JobPanel {
                 })
                 .collect(),
             tuning: self.tuning_view(),
-            create: Button::new("Create character", self.rig_blocked()),
+            // A model was made from this job already: another is a new tab.
+            create: Button::new(
+                if self.loaded_job().is_some_and(|l| l.job.rigged().is_some()) {
+                    "Create character again"
+                } else {
+                    "Create character"
+                },
+                self.rig_blocked(),
+            ),
             status: self.rig_status(wall),
             error: self.form.error.clone(),
         }
@@ -2019,6 +2066,15 @@ mod tests {
             (Unit::ClosedEyes, ImageService::OpenAi, UnitState::Waiting),
         ];
         assert_eq!(time_left(&units, now), 50 + 45);
+        // The face running late: never less than it usually takes.
+        let late = [(
+            Unit::Face,
+            ImageService::Gemini,
+            UnitState::Running {
+                since: now - Duration::from_secs(150),
+            },
+        )];
+        assert_eq!(time_left(&late, now), 70);
         assert_eq!(seconds(Duration::from_secs(125)), "2 min 5 s");
         assert_eq!(range((0.0, 1.0)).as_deref(), Some("0 to 1"));
         assert_eq!(range((f64::MIN, f64::MAX)), None);

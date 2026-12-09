@@ -810,6 +810,11 @@ fn one_run_goes_at_a_time_and_a_stop_keeps_what_was_paid() {
             .iter()
             .any(|m| m.text == "generating")
     );
+    assert_eq!(
+        panel.row("layers/").badge,
+        None,
+        "generating, not also what it was"
+    );
     assert!(panel.cards().iter().any(|c| c.running.is_some()));
 
     // The other job is browsable, and its Generate waits.
@@ -877,10 +882,7 @@ fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
     assert_eq!(cards[0].name, "akari");
     assert_eq!(cards[0].note, "Layers ready");
     let layers = cards[0].layers.clone().unwrap();
-    assert!(
-        layers.contains(" layers · ") && layers.contains('×'),
-        "{layers}"
-    );
+    assert!(layers.ends_with(" layers · mouth"), "{layers}");
     assert_eq!(
         panel.row("mouth_sheet").state,
         FileState::Given,
@@ -1117,6 +1119,8 @@ fn rigging_needs_the_required_files_checks_tuning_and_opens_a_tab() {
         "{:?}",
         view.footer.status
     );
+
+    assert_eq!(view.rig.create.label, "Create character again");
 
     // Again: another tab.
     panel.wb().create_character().unwrap();
