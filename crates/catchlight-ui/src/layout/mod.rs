@@ -5,6 +5,7 @@ mod dock;
 mod scroll;
 mod segmented;
 mod split;
+mod steps;
 mod tabs;
 
 use gpui_kit::{Div, Styled as _, div};
@@ -15,6 +16,7 @@ pub use dock::Dock;
 pub use scroll::{ScrollArea, ScrollAxis};
 pub use segmented::{Segment, Segmented};
 pub use split::{Edge, Split};
+pub use steps::{Step, Steps};
 pub use tabs::{DocumentTab, DocumentTabs, Tab, TabStrip};
 
 /// A flex row with its children centred across it.

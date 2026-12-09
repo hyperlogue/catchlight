@@ -30,12 +30,21 @@ into_element!(Modal);
 pub struct Modal {
     id: ElementId,
     title: SharedString,
+    /// Small and quiet beside the title.
+    subtitle: Option<SharedString>,
+    /// Left of the title, as a back arrow.
+    leading: Option<AnyElement>,
+    /// In the middle of the title bar, as a step indicator.
+    center: Option<AnyElement>,
+    /// Right of the middle, before the close button.
+    actions: Vec<AnyElement>,
     wide: bool,
     size: Option<(Pixels, Pixels)>,
     body: Vec<AnyElement>,
     footer: Vec<AnyElement>,
     initial_focus: Option<FocusHandle>,
     on_close: Option<ValueHandler<DismissEvent>>,
+    on_escape: Option<ValueHandler<DismissEvent>>,
     on_drop: Option<ValueHandler<ExternalPaths>>,
 }
 
@@ -44,12 +53,17 @@ impl Modal {
         Self {
             id: id.into(),
             title: title.into(),
+            subtitle: None,
+            leading: None,
+            center: None,
+            actions: Vec::new(),
             wide: false,
             size: None,
             body: Vec::new(),
             footer: Vec::new(),
             initial_focus: None,
             on_close: None,
+            on_escape: None,
             on_drop: None,
         }
     }
@@ -90,6 +104,42 @@ impl Modal {
     /// of the dialog itself. The focus goes back where it was as it closes.
     pub fn initial_focus(mut self, focus: &FocusHandle) -> Self {
         self.initial_focus = Some(focus.clone());
+        self
+    }
+
+    /// Quiet text beside the title, cut short rather than pushing what is
+    /// right of it.
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// Something left of the title, as a back arrow.
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading = Some(element.into_any_element());
+        self
+    }
+
+    /// Something centred in the title bar whatever the title's width, as a
+    /// step indicator.
+    pub fn header_center(mut self, element: impl IntoElement) -> Self {
+        self.center = Some(element.into_any_element());
+        self
+    }
+
+    /// Adds something to the title bar's right, before the close button.
+    pub fn header_action(mut self, element: impl IntoElement) -> Self {
+        self.actions.push(element.into_any_element());
+        self
+    }
+
+    /// Escape asks this rather than [`Modal::on_close`], as to step back
+    /// inside the dialog before closing it.
+    pub fn on_escape(
+        mut self,
+        handler: impl Fn(&DismissEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_escape = Some(Rc::new(handler));
         self
     }
 
@@ -206,29 +256,63 @@ impl RenderOnce for Modal {
             .map_or_else(|| px(720.0), |(_, h)| h)
             .min(viewport.height - px(64.0));
         let close = self.on_close.unwrap_or_else(|| Rc::new(|_, _, _| {}));
-        let (escaped, clicked, outside) = (close.clone(), close.clone(), close);
+        let escaped = self.on_escape.unwrap_or_else(|| close.clone());
+        let (clicked, outside) = (close.clone(), close);
 
-        let header = div()
+        let title = div()
             .flex()
-            .flex_none()
             .items_center()
-            .justify_between()
-            .py(px(16.0))
-            .px(px(20.0))
-            .border_b_1()
-            .border_color(t.border)
+            .gap(px(8.0))
+            .min_w_0()
+            .children(self.leading)
             .child(
                 div()
+                    .flex_none()
                     .text_size(px(15.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(relative(1.5))
                     .text_color(t.text)
                     .child(self.title),
             )
+            .children(self.subtitle.map(|subtitle| {
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(t.font_size)
+                    .text_color(t.text_dim)
+                    .child(subtitle)
+            }));
+        let right = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(8.0))
+            .children(self.actions)
             .child(
                 IconButton::new("close", Icon::Close, "Close dialog")
                     .on_click(move |_, window, cx| clicked(&DismissEvent, window, cx)),
             );
+        // With something in the middle, both sides take equal shares, so
+        // the middle stays centred whatever the title's width.
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0))
+            .py(px(16.0))
+            .px(px(20.0))
+            .border_b_1()
+            .border_color(t.border);
+        let header = match self.center {
+            Some(center) => header
+                .child(title.flex_1().flex_basis(px(0.0)))
+                .child(div().flex_none().child(center))
+                .child(right.flex_1().flex_basis(px(0.0))),
+            None => header.child(title).child(right.flex_none()),
+        };
         let actions = !self.footer.is_empty();
         let fills = self.size.is_some();
         let body = div()

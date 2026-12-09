@@ -29,7 +29,7 @@ pub use inputs::{
 };
 pub use layout::{
     AutoColumns, Dock, DocumentTab, DocumentTabs, Edge, ScrollArea, ScrollAxis, Segment, Segmented,
-    Split, Tab, TabStrip, auto_columns, column, row,
+    Split, Step, Steps, Tab, TabStrip, auto_columns, column, row,
 };
 pub use lists::{
     Card, Disclosure, DropZone, EmptyState, GridSection, ListRow, Tree, TreeEvent, TreeRow,
