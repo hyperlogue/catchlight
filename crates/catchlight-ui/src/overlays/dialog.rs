@@ -32,8 +32,6 @@ pub struct Modal {
     title: SharedString,
     /// Small and quiet beside the title.
     subtitle: Option<SharedString>,
-    /// Left of the title, as a back arrow.
-    leading: Option<AnyElement>,
     /// In the middle of the title bar, as a step indicator.
     center: Option<AnyElement>,
     /// Right of the middle, before the close button.
@@ -44,7 +42,6 @@ pub struct Modal {
     footer: Vec<AnyElement>,
     initial_focus: Option<FocusHandle>,
     on_close: Option<ValueHandler<DismissEvent>>,
-    on_escape: Option<ValueHandler<DismissEvent>>,
     on_drop: Option<ValueHandler<ExternalPaths>>,
 }
 
@@ -54,7 +51,6 @@ impl Modal {
             id: id.into(),
             title: title.into(),
             subtitle: None,
-            leading: None,
             center: None,
             actions: Vec::new(),
             wide: false,
@@ -63,7 +59,6 @@ impl Modal {
             footer: Vec::new(),
             initial_focus: None,
             on_close: None,
-            on_escape: None,
             on_drop: None,
         }
     }
@@ -114,12 +109,6 @@ impl Modal {
         self
     }
 
-    /// Something left of the title, as a back arrow.
-    pub fn leading(mut self, element: impl IntoElement) -> Self {
-        self.leading = Some(element.into_any_element());
-        self
-    }
-
     /// Something centred in the title bar whatever the title's width, as a
     /// step indicator.
     pub fn header_center(mut self, element: impl IntoElement) -> Self {
@@ -130,16 +119,6 @@ impl Modal {
     /// Adds something to the title bar's right, before the close button.
     pub fn header_action(mut self, element: impl IntoElement) -> Self {
         self.actions.push(element.into_any_element());
-        self
-    }
-
-    /// Escape asks this rather than [`Modal::on_close`], as to step back
-    /// inside the dialog before closing it.
-    pub fn on_escape(
-        mut self,
-        handler: impl Fn(&DismissEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_escape = Some(Rc::new(handler));
         self
     }
 
@@ -256,15 +235,13 @@ impl RenderOnce for Modal {
             .map_or_else(|| px(720.0), |(_, h)| h)
             .min(viewport.height - px(64.0));
         let close = self.on_close.unwrap_or_else(|| Rc::new(|_, _, _| {}));
-        let escaped = self.on_escape.unwrap_or_else(|| close.clone());
-        let (clicked, outside) = (close.clone(), close);
+        let (escaped, clicked, outside) = (close.clone(), close.clone(), close);
 
         let title = div()
             .flex()
             .items_center()
             .gap(px(8.0))
             .min_w_0()
-            .children(self.leading)
             .child(
                 div()
                     .flex_none()
