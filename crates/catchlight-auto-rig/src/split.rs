@@ -212,7 +212,7 @@ fn cut(picture: &Rgb8, (left, top, side): (i64, i64, i64)) -> Rgb8 {
 }
 
 /// The face request: the ten layers of the body's head layer, on the square
-/// [`head_box`] frames.
+/// `head_box` frames.
 pub fn face(splitter: &dyn LayerSplitter, drawing: &Rgb8, body: &[Rgba8]) -> Result<Vec<Rgba8>> {
     let at = head_box(body)?;
     let canvas = body[HEAD].shape();
