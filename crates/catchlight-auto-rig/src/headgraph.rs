@@ -48,7 +48,7 @@ const VIEWS: usize = 4;
 /// Shares of a cell: the shoulders' band, and how far it is looked for.
 const BAND: [f64; 4] = [0.1, 0.72, 0.9, 0.96];
 const REACH: f64 = 0.12;
-const SAME_BODY: f64 = 0.5;
+const SAME_BODY: f64 = 0.4;
 /// Eyes that rise and drop this far apart against the shoulders, in eye
 /// spans, are a nod.
 const SLIDE: f64 = 0.16;
