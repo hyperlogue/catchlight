@@ -357,7 +357,7 @@ mod guide_tests {
         );
         for word in named("catchlight-editor ") {
             assert!(
-                matches!(word.as_str(), "rig" | "config" | "gc"),
+                matches!(word.as_str(), "split" | "rig" | "config" | "gc"),
                 "the guide names `catchlight-editor {word}`, which the app has not"
             );
         }
