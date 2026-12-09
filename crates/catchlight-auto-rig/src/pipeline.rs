@@ -88,6 +88,13 @@ impl Character {
     }
 
     pub fn build(self, art: &ExpressionArt) -> Result<Model> {
+        let mut model = self.assemble(art)?;
+        crate::standard::move_to_controls(&mut model)?;
+        Ok(model)
+    }
+
+    /// The model with its visemes still written as param settings.
+    fn assemble(self, art: &ExpressionArt) -> Result<Model> {
         let guides = enhance(
             &self.stack,
             &self.anchors,
@@ -158,13 +165,9 @@ mod tests {
         let expressions = model.extension::<Expressions>().unwrap();
         assert_eq!(expressions.count(Group::Viseme), 21);
         let value = |viseme: &str, param: &str| {
-            let param = Target::Param(ParamId::new(param).unwrap());
-            let settings = expressions.get(Group::Viseme, viseme).unwrap().settings;
-            settings
-                .iter()
-                .find(|set| set.target == param)
-                .unwrap()
-                .value
+            let param = ParamId::new(param).unwrap();
+            let posed = evaluate(&model, &[], &[(viseme, 1.0)]);
+            posed.into_iter().find(|(p, _)| *p == param).unwrap().1
         };
         assert!(value("aa", "mouth_open") > value("pp", "mouth_open"));
         assert!(value("uw", "mouth_funnel") > value("aa", "mouth_funnel"));
@@ -259,6 +262,119 @@ mod tests {
         }
         assert_eq!(expression_warnings(&model), Vec::<String>::new());
         assert_eq!(expressions.count(Group::Viseme), 21);
+    }
+
+    /// Every param's value once a player has applied the weighted
+    /// expressions and visemes, as a frame would.
+    fn evaluate(
+        model: &Model,
+        expressions: &[(&str, f32)],
+        visemes: &[(&str, f32)],
+    ) -> Vec<(ParamId, f32)> {
+        use catchlight_core::Puppet;
+        use catchlight_extension_animations::{AnimationPlayer, LiveInputs, Rig};
+        let mut inputs = LiveInputs::default();
+        for &(name, weight) in expressions {
+            inputs.expressions.set(name, weight);
+        }
+        for &(name, weight) in visemes {
+            inputs.visemes.set(name, weight);
+        }
+        let mut puppet = Puppet::new(model);
+        AnimationPlayer::default().advance_with(&mut puppet, 0.0, Rig::of(model), &inputs);
+        let ids: Vec<ParamId> = puppet.param_ids().cloned().collect();
+        ids.into_iter()
+            .map(|p| {
+                let value = puppet
+                    .param_value_posed(&p)
+                    .or_else(|| puppet.param_limits(&p).map(|l| l.default))
+                    .unwrap();
+                (p, value)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn visemes_move_to_controls_only_where_every_setting_fits_and_play_the_same() {
+        use catchlight_core::extension::Extension;
+        let art = ExpressionArt {
+            mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
+            ..ExpressionArt::default()
+        };
+        let source = export();
+        let before = Character::new(&source, Options::default())
+            .unwrap()
+            .assemble(&art)
+            .unwrap();
+        let after = build_model(&source, &art, Options::default()).unwrap();
+
+        let data = after.extension::<Expressions>().unwrap();
+        let targets = |kind: fn(&Target) -> Option<String>| {
+            let mut names: Vec<String> = data
+                .all(Group::Viseme)
+                .flat_map(|v| v.settings)
+                .filter_map(|s| kind(&s.target))
+                .collect();
+            names.sort();
+            names.dedup();
+            names
+        };
+        assert_eq!(
+            targets(|t| match t {
+                Target::Control(c) => Some(c.clone()),
+                Target::Param(_) => None,
+            }),
+            ["mouth_funnel", "mouth_open", "mouth_smile", "mouth_width"]
+        );
+        // Some value of each lies below rest, out of its one-sided control's
+        // reach, and speech_weight has no control.
+        assert_eq!(
+            targets(|t| match t {
+                Target::Param(p) => Some(p.as_str().to_string()),
+                Target::Control(_) => None,
+            }),
+            [
+                "lip_lower_drop",
+                "speech_weight",
+                "teeth_upper_raise",
+                "tongue_out"
+            ]
+        );
+        let codes: Vec<String> = after
+            .extension_warnings()
+            .into_iter()
+            .filter(|w| w.key.as_str() == Expressions::KEY)
+            .map(|w| w.warning.code.into_owned())
+            .collect();
+        assert_eq!(codes, Vec::<String>::new());
+
+        let visemes: Vec<String> = data.names(Group::Viseme).map(String::from).collect();
+        type Weighted<'a> = Vec<(&'a str, f32)>;
+        let mut cases: Vec<(Weighted, Weighted)> = Vec::new();
+        for v in &visemes {
+            cases.push((vec![], vec![(v, 1.0)]));
+            cases.push((vec![], vec![(v, 0.3)]));
+            cases.push((vec![("happy", 1.0)], vec![(v, 0.5)]));
+            cases.push((vec![("surprised", 0.6)], vec![(v, 0.3)]));
+        }
+        // ae/eh and ll/ao give teeth_upper_raise and tongue_out values on
+        // both sides of rest.
+        for pair in [["ae", "eh"], ["ll", "ao"], ["aa", "uw"], ["ss", "oy"]] {
+            cases.push((vec![], vec![(pair[0], 0.5), (pair[1], 0.5)]));
+            cases.push((vec![], vec![(pair[0], 0.3), (pair[1], 0.3)]));
+            cases.push((vec![("sad", 0.5)], vec![(pair[0], 0.5), (pair[1], 0.5)]));
+        }
+        for (expressions, visemes) in &cases {
+            let was = evaluate(&before, expressions, visemes);
+            let is = evaluate(&after, expressions, visemes);
+            assert_eq!(was.len(), is.len());
+            for ((param, a), (_, b)) in was.iter().zip(&is) {
+                assert!(
+                    (a - b).abs() <= 1e-5,
+                    "{param} {expressions:?} {visemes:?}: {a} before, {b} after"
+                );
+            }
+        }
     }
 
     #[test]
