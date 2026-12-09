@@ -1,11 +1,12 @@
 """Archive layout for the downloadable editor."""
 from pathlib import Path
+import plistlib
 import tarfile
 import tempfile
 import unittest
 import zipfile
 
-from editor_app import TARGETS, asset_name, package
+from editor_app import TARGETS, asset_name, bundle, package
 
 
 class EditorAppTests(unittest.TestCase):
@@ -39,6 +40,51 @@ class EditorAppTests(unittest.TestCase):
             folder = 'catchlight-editor-x86_64-pc-windows-msvc'
             self.assertIn(f'{folder}/catchlight-editor.exe', names)
             self.assertIn(f'{folder}/catchlight-editor-cli.exe', names)
+
+    def test_the_app_bundle_carries_both_executables_and_describes_itself(self):
+        with tempfile.TemporaryDirectory() as temp:
+            bins = Path(temp) / 'bin'
+            bins.mkdir()
+            for name in ['catchlight-editor', 'catchlight-editor-cli']:
+                (bins / name).write_bytes(b'\xca\xfe\xba\xbe')
+            # The real icon is in Git LFS, which this test's checkout may lack.
+            icon = Path(temp) / 'AppIcon.icns'
+            icon.write_bytes(b'icns\0\0\0\x08')
+            with self.assertRaises(SystemExit):
+                bundle(bins, temp, '1.2.3', icon=bins / 'catchlight-editor')
+            app = bundle(bins, temp, '1.2.3', icon=icon)
+            self.assertEqual(app.name, 'Catchlight Editor.app')
+            files = {str(path.relative_to(app)) for path in app.rglob('*') if path.is_file()}
+            self.assertEqual(files, {
+                'Contents/Info.plist',
+                'Contents/MacOS/catchlight-editor',
+                'Contents/MacOS/catchlight-editor-cli',
+                'Contents/Resources/AppIcon.icns',
+                'Contents/Resources/LICENSE-MIT',
+                'Contents/Resources/LICENSE-APACHE',
+                'Contents/Resources/THIRD-PARTY-NOTICES.md',
+            })
+            self.assertEqual((app / 'Contents/MacOS/catchlight-editor-cli').stat().st_mode & 0o777, 0o755)
+            self.assertEqual((app / 'Contents/Info.plist').stat().st_mode & 0o777, 0o644)
+            self.assertEqual((app / 'Contents/Resources/AppIcon.icns').read_bytes()[:4], b'icns')
+            with open(app / 'Contents/Info.plist', 'rb') as plist:
+                info = plistlib.load(plist)
+            self.assertEqual(info['CFBundleExecutable'], 'catchlight-editor')
+            self.assertEqual(info['CFBundleIdentifier'], 'tech.hyperlogue.catchlight.editor')
+            self.assertEqual(info['CFBundleName'], 'Catchlight Editor')
+            self.assertEqual(info['CFBundleDisplayName'], 'Catchlight Editor')
+            self.assertEqual(info['CFBundleShortVersionString'], '1.2.3')
+            self.assertEqual(info['CFBundleVersion'], '1.2.3')
+            self.assertEqual(info['CFBundlePackageType'], 'APPL')
+            self.assertEqual(info['CFBundleIconFile'], 'AppIcon')
+            self.assertIs(info['NSHighResolutionCapable'], True)
+            self.assertEqual(info['LSApplicationCategoryType'], 'public.app-category.graphics-design')
+            self.assertEqual(info['LSMinimumSystemVersion'], '11.0')
+
+            # A rebuild replaces the bundle rather than nesting into it.
+            bundle(bins, temp, '1.2.4', icon=icon)
+            with open(app / 'Contents/Info.plist', 'rb') as plist:
+                self.assertEqual(plistlib.load(plist)['CFBundleVersion'], '1.2.4')
 
 
 if __name__ == '__main__':

@@ -2,9 +2,13 @@
 `catchlight-editor` app and the `catchlight-editor-cli` client.
 
     python editor_app.py smoke <bin-dir>
+    python editor_app.py smoke <bin-dir> --arch x86_64
     python editor_app.py package <target> <bin-dir> <out-dir>
+    python editor_app.py bundle <bin-dir> <out-dir>
 
 `<bin-dir>` holds both binaries, as `cargo build --release` leaves them.
+`--arch` runs a universal macOS binary's slice for that architecture.
+`bundle` writes the macOS `Catchlight Editor.app`, unsigned.
 
 Runs on every release runner (Linux, macOS, Windows) with only the standard
 library. Asset names carry the target but not the version, so
@@ -13,6 +17,8 @@ library. Asset names carry the target but not the version, so
 """
 import os
 from pathlib import Path
+import plistlib
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -30,7 +36,15 @@ TARGETS = {
     'x86_64-apple-darwin': 'darwin-x64',
     'x86_64-pc-windows-msvc': 'win32-x64',
 }
-EXTRAS = ['README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-NOTICES.md']
+NOTICES = ['LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-NOTICES.md']
+EXTRAS = ['README.md', *NOTICES]
+APP = 'Catchlight Editor'
+BUNDLE_ID = 'tech.hyperlogue.catchlight.editor'
+# The higher of rustc's default deployment targets for the two slices:
+# 11.0 for aarch64-apple-darwin, 10.12 for x86_64-apple-darwin. gpui compiles
+# its Metal shaders at runtime here (`runtime_shaders`), so it sets no floor.
+MINIMUM_MACOS = '11.0'
+ICON = ROOT / 'crates' / NAME / 'macos' / 'AppIcon.icns'
 
 
 def asset_name(target):
@@ -71,7 +85,56 @@ def package(target, bin_dir, out_dir):
     return asset
 
 
-def smoke(bin_dir):
+def workspace_version():
+    return subprocess.run([sys.executable, str(ROOT / 'scripts/release/check.py')],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def info_plist(version):
+    return {
+        'CFBundleDevelopmentRegion': 'en',
+        'CFBundleDisplayName': APP,
+        'CFBundleExecutable': NAME,
+        'CFBundleIconFile': 'AppIcon',
+        'CFBundleIdentifier': BUNDLE_ID,
+        'CFBundleInfoDictionaryVersion': '6.0',
+        'CFBundleName': APP,
+        'CFBundlePackageType': 'APPL',
+        'CFBundleShortVersionString': version,
+        'CFBundleVersion': version,
+        'LSApplicationCategoryType': 'public.app-category.graphics-design',
+        'LSMinimumSystemVersion': MINIMUM_MACOS,
+        'NSHighResolutionCapable': True,
+    }
+
+
+def bundle(bin_dir, out_dir, version, icon=ICON):
+    """Write `<out-dir>/Catchlight Editor.app` holding both binaries, the icon
+    and the notices. The client ships in the app beside the editor."""
+    icon = Path(icon)
+    if icon.read_bytes()[:4] != b'icns':
+        raise SystemExit(f'{icon} is not an icns file; fetch it with git lfs pull')
+    app = Path(out_dir) / f'{APP}.app'
+    if app.exists():
+        shutil.rmtree(app)
+    executables = app / 'Contents' / 'MacOS'
+    resources = app / 'Contents' / 'Resources'
+    executables.mkdir(parents=True)
+    resources.mkdir()
+    for name in (NAME, CLIENT):
+        shutil.copyfile(Path(bin_dir) / name, executables / name)
+    shutil.copyfile(icon, resources / 'AppIcon.icns')
+    for notice in NOTICES:
+        shutil.copyfile(ROOT / 'crates' / NAME / notice, resources / notice)
+    with open(app / 'Contents' / 'Info.plist', 'wb') as plist:
+        plistlib.dump(info_plist(version), plist)
+    # Readable by every account, whoever installs it, whatever the umask.
+    for path in [app, *app.rglob('*')]:
+        path.chmod(0o755 if path.is_dir() or path.parent == executables else 0o644)
+    return app
+
+
+def smoke(bin_dir, arch=None):
     """Run what needs no window or GPU: each binary's help and version, the
     client's guide, and the app's `config` reading no settings."""
     windows = sys.platform == 'win32'
@@ -83,7 +146,8 @@ def smoke(bin_dir):
         env.pop('OPENAI_API_KEY', None)
 
         def run(binary, *args):
-            done = subprocess.run([binary, *args], env=env, capture_output=True, text=True,
+            prefix = ['arch', f'-{arch}'] if arch else []
+            done = subprocess.run([*prefix, binary, *args], env=env, capture_output=True, text=True,
                                   timeout=60)
             if done.returncode != 0:
                 raise SystemExit(f'{binary.name} {" ".join(args)} failed:\n{done.stderr}')
@@ -100,14 +164,18 @@ def smoke(bin_dir):
             raise SystemExit('the client carries no guide')
         if 'OpenAI API key: not set' not in run(app, 'config'):
             raise SystemExit('the app did not read its settings')
-    print(f'{bin_dir}: both binaries run headless')
+    print(f'{bin_dir}: both binaries run headless{f" as {arch}" if arch else ""}')
 
 
 def main(argv):
     if argv[:1] == ['smoke'] and len(argv) == 2:
         smoke(argv[1])
+    elif argv[:1] == ['smoke'] and len(argv) == 4 and argv[2] == '--arch':
+        smoke(argv[1], argv[3])
     elif argv[:1] == ['package'] and len(argv) == 4:
         print(package(argv[1], argv[2], argv[3]))
+    elif argv[:1] == ['bundle'] and len(argv) == 3:
+        print(bundle(argv[1], argv[2], workspace_version()))
     else:
         raise SystemExit(__doc__)
 

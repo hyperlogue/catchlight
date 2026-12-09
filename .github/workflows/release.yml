@@ -95,6 +95,9 @@ jobs:
   app:
     needs: check
     uses: ./.github/workflows/editor-app.yml
+    with:
+      sign: true
+    secrets: inherit
 
   publish:
     name: publish
