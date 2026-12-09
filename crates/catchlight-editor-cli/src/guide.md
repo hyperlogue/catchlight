@@ -44,6 +44,14 @@ OpenAI, in the Editor's Import from layers; never ask for the key itself:
 catchlight-editor rig portrait.psd -o portrait.clm
 ```
 
+A drawing with no layers is split first, with two paid Gemini requests that
+take about four minutes together, into a folder `rig` reads:
+
+```sh
+catchlight-editor split portrait.png -o portrait-layers
+catchlight-editor rig portrait-layers -o portrait.clm
+```
+
 ## 2. Pick the session
 
 ```sh
