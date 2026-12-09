@@ -1,10 +1,13 @@
-//! Importing See-through layers into a new model: the artwork, the rigging
-//! steps to run, and expression art that is drawn or picked. Drawn pictures
-//! cost money, so they are kept until other artwork is chosen, even when an
-//! import fails or is cancelled. Also where dropped files are routed.
+//! Importing a character into a new model: a drawing that Gemini splits
+//! into layers, or the layers See-through split one into; the rigging steps
+//! to run; and expression art and a head graph that are drawn or picked.
+//! The split and drawn pictures cost money, so they are kept until other
+//! artwork is chosen, even when an import fails or is cancelled. Also where
+//! dropped files are routed.
 //!
 //! The React editor's `layer-import.ts`, `import-panel.tsx` and the drop
-//! handling in `CatchlightEditor.tsx` are the record of what it does.
+//! handling in `CatchlightEditor.tsx` are the record of what layer import
+//! does there; drawings and head graphs are the native Editor's alone.
 
 mod art;
 mod drop;
@@ -16,9 +19,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use catchlight_editor_protocol::{
-    ApiKeySource, Command, ErrorCode, ExpressionArtKind, Reply, Request, ResponseBody, RigOptions,
-    SessionId, SessionSource,
+    ApiKeySource, Command, ErrorCode, ExpressionArtKind, ImageService, Reply, Request,
+    ResponseBody, RigOptions, SessionId, SessionSource,
 };
+pub use catchlight_editor_server::SplitStep;
 use catchlight_editor_server::{Attachments, Editor};
 
 use crate::jobs::JobId;
@@ -27,11 +31,19 @@ use crate::notices::NoticeLevel;
 use crate::workbench::{Refusal, Workbench};
 
 pub use art::{ArtDrawer, HostDrawer};
-pub use drop::{Dropped, opens_layers, opens_model};
+pub use drop::{DRAWING_EXTENSIONS, Dropped, opens_drawing, opens_layers, opens_model};
 pub use layers::{Layers, file_key};
 pub use view::{
     ArtAction, ArtRow, ImageModelView, ImportView, KeyView, LayersSection, PictureRow, StepRow,
 };
+
+/// A character drawing to split into layers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drawing {
+    /// The file's stem: the new model's name.
+    pub title: String,
+    pub bytes: Arc<[u8]>,
+}
 
 /// The rigging steps, each on by default as on the web.
 pub const DEFAULT_OPTIONS: RigOptions = RigOptions {
@@ -41,8 +53,13 @@ pub const DEFAULT_OPTIONS: RigOptions = RigOptions {
     tune_hair: true,
 };
 
-pub const ART: [ExpressionArtKind; 2] =
-    [ExpressionArtKind::MouthSheet, ExpressionArtKind::ClosedEyes];
+pub const ART: [ExpressionArtKind; 3] = [
+    ExpressionArtKind::MouthSheet,
+    ExpressionArtKind::ClosedEyes,
+    ExpressionArtKind::HeadGraph,
+];
+
+pub const SERVICES: [ImageService; 2] = [ImageService::OpenAi, ImageService::Gemini];
 
 pub const MISSING_PICTURE: &str = "An expression picture is missing, so nothing was imported.";
 pub const READY_IN_ITS_TAB: &str = "The import is ready in its own tab.";
@@ -142,6 +159,7 @@ impl std::fmt::Debug for ModelChange {
 /// What an import that runs is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
+    Splitting(SplitStep),
     Drawing,
     Rigging,
 }
@@ -160,18 +178,24 @@ enum Step {
     Start,
 }
 
-/// Layer import's working state. It belongs to no session: an import makes
-/// a new one.
+/// Import's working state. It belongs to no session: an import makes a new
+/// one.
 #[derive(Debug)]
 pub struct Importer {
     open: bool,
+    /// The layers to rig: See-through's, or the drawing's once split.
     layers: Option<Layers>,
+    /// The drawing chosen to split, kept beside its split.
+    drawing: Option<Drawing>,
+    /// Which service draws the art.
+    service: ImageService,
     options: RigOptions,
-    art: [ArtChoice; 2],
+    art: [ArtChoice; 3],
     /// Art last turned off by hand; pictures found beside layers do not
     /// turn paid drawing back on.
-    opted_out: [bool; 2],
-    image_model: Option<ImageModelInfo>,
+    opted_out: [bool; 3],
+    /// Each service's settings, by [`SERVICES`].
+    image_models: [Option<ImageModelInfo>; 2],
     /// Files being read.
     reads: usize,
     run: Option<Run>,
@@ -180,7 +204,7 @@ pub struct Importer {
     /// dropped.
     artwork: u64,
     /// Image model changes not yet sent, in order; one runs at a time.
-    changes: Vec<ModelChange>,
+    changes: Vec<(ImageService, ModelChange)>,
     changing: bool,
     resume: Option<Step>,
     drawer: Arc<dyn ArtDrawer>,
@@ -191,10 +215,12 @@ impl Default for Importer {
         Self {
             open: false,
             layers: None,
+            drawing: None,
+            service: ImageService::OpenAi,
             options: DEFAULT_OPTIONS,
             art: Default::default(),
-            opted_out: [false; 2],
-            image_model: None,
+            opted_out: [false; 3],
+            image_models: [None, None],
             reads: 0,
             run: None,
             error: None,
@@ -210,7 +236,37 @@ impl Default for Importer {
 const fn slot(kind: ExpressionArtKind) -> usize {
     match kind {
         ExpressionArtKind::MouthSheet => 0,
-        ExpressionArtKind::ClosedEyes | ExpressionArtKind::HeadGraph => 1,
+        ExpressionArtKind::ClosedEyes => 1,
+        ExpressionArtKind::HeadGraph => 2,
+    }
+}
+
+const fn service_slot(service: ImageService) -> usize {
+    match service {
+        ImageService::OpenAi => 0,
+        ImageService::Gemini => 1,
+    }
+}
+
+/// The `session_create` attachment a picture goes in.
+const fn art_attachment(kind: ExpressionArtKind) -> &'static str {
+    match kind {
+        ExpressionArtKind::MouthSheet => "mouth_sheet",
+        ExpressionArtKind::ClosedEyes => "closed_eyes",
+        ExpressionArtKind::HeadGraph => "head_graph",
+    }
+}
+
+/// Why an import cannot start without `service`'s key.
+fn key_wanted(service: ImageService, split: bool) -> String {
+    match (service, split) {
+        (ImageService::Gemini, true) => "Save a Gemini API key to split the drawing.".to_owned(),
+        (ImageService::OpenAi, _) => {
+            "Save an OpenAI API key to draw, or turn drawing off.".to_owned()
+        }
+        (ImageService::Gemini, false) => {
+            "Save a Gemini API key to draw, or turn drawing off.".to_owned()
+        }
     }
 }
 
@@ -249,6 +305,16 @@ impl Importer {
     }
 
     #[must_use]
+    pub const fn drawing(&self) -> Option<&Drawing> {
+        self.drawing.as_ref()
+    }
+
+    #[must_use]
+    pub const fn service(&self) -> ImageService {
+        self.service
+    }
+
+    #[must_use]
     pub const fn art(&self, kind: ExpressionArtKind) -> &ArtChoice {
         &self.art[slot(kind)]
     }
@@ -271,12 +337,53 @@ impl Importer {
             .count()
     }
 
-    fn key_missing(&self) -> bool {
-        self.to_draw() > 0
-            && self
-                .image_model
-                .as_ref()
-                .is_some_and(|m| m.key == ApiKeySource::Missing)
+    /// A drawing is chosen and not split yet.
+    const fn to_split(&self) -> bool {
+        self.drawing.is_some() && self.layers.is_none()
+    }
+
+    const fn image_model(&self, service: ImageService) -> Option<&ImageModelInfo> {
+        self.image_models[service_slot(service)].as_ref()
+    }
+
+    fn key_missing_for(&self, service: ImageService) -> bool {
+        self.image_model(service)
+            .is_some_and(|m| m.key == ApiKeySource::Missing)
+    }
+
+    /// Why the import cannot start for want of a key, naming the service.
+    fn key_missing(&self) -> Option<String> {
+        if self.to_split() && self.key_missing_for(ImageService::Gemini) {
+            Some(key_wanted(ImageService::Gemini, true))
+        } else if self.to_draw() > 0 && self.key_missing_for(self.service) {
+            Some(key_wanted(self.service, false))
+        } else {
+            None
+        }
+    }
+
+    /// Other artwork was taken: the pictures beside it become the art, and
+    /// pictures picked for the old artwork are let go.
+    fn took_artwork(&mut self, beside: &[(ExpressionArtKind, Arc<[u8]>)], had: bool) {
+        self.forget_drawn();
+        for kind in ART {
+            let at = slot(kind);
+            let picked = beside.iter().find(|(k, _)| *k == kind);
+            let art = &mut self.art[at];
+            if let Some((_, bytes)) = picked {
+                art.source = ArtSource::File;
+                art.picked = Some(bytes.clone());
+            } else if had {
+                if art.source == ArtSource::File {
+                    art.source = if self.opted_out[at] {
+                        ArtSource::None
+                    } else {
+                        ArtSource::Draw
+                    };
+                }
+                art.picked = None;
+            }
+        }
     }
 
     fn forget_drawn(&mut self) {
@@ -346,7 +453,7 @@ impl Workbench {
                 let first = !self.importer.open;
                 self.importer_mut().open = true;
                 if first {
-                    self.refresh_image_model();
+                    self.refresh_image_models();
                 }
                 if !paths.is_empty() && !self.importer.busy() {
                     self.choose_layers(paths)?;
@@ -363,9 +470,13 @@ impl Workbench {
     }
 
     /// Reads the See-through export among `paths`, files or a folder, on a
-    /// job. Its pictures beside the layers become the expression art.
+    /// job. Its pictures beside the layers become the expression art. One
+    /// image alone is instead the drawing to split, which Gemini draws for.
     pub fn choose_layers(&mut self, paths: Vec<PathBuf>) -> Result<JobId, Refusal> {
         self.refuse_busy()?;
+        if let Some(drawing) = opens_drawing(&paths) {
+            return Ok(self.choose_drawing(drawing.to_path_buf()));
+        }
         let importer = self.importer_mut();
         importer.reads += 1;
         importer.error = None;
@@ -388,26 +499,45 @@ impl Workbench {
                 return;
             }
         };
-        let had = importer.layers.replace(found.layers).is_some();
-        importer.forget_drawn();
-        for kind in ART {
-            let at = slot(kind);
-            let picked = found.beside.iter().find(|(k, _)| *k == kind);
-            let art = &mut importer.art[at];
-            if let Some((_, bytes)) = picked {
-                art.source = ArtSource::File;
-                art.picked = Some(bytes.clone());
-            } else if had {
-                if art.source == ArtSource::File {
-                    art.source = if importer.opted_out[at] {
-                        ArtSource::None
-                    } else {
-                        ArtSource::Draw
-                    };
-                }
-                art.picked = None;
+        let had = importer.layers.replace(found.layers).is_some() || importer.drawing.is_some();
+        importer.drawing = None;
+        importer.took_artwork(&found.beside, had);
+    }
+
+    fn choose_drawing(&mut self, path: PathBuf) -> JobId {
+        let importer = self.importer_mut();
+        importer.reads += 1;
+        importer.error = None;
+        let title = path.file_stem().map_or_else(
+            || "drawing".to_owned(),
+            |s| s.to_string_lossy().into_owned(),
+        );
+        self.spawn_job(
+            crate::JobKind::LayerImport,
+            "Reading a drawing",
+            None,
+            move |_| std::fs::read(&path).map_err(|e| e.to_string()),
+            move |workbench, read| workbench.drawing_read(title, read),
+        )
+    }
+
+    fn drawing_read(&mut self, title: String, read: Result<Vec<u8>, String>) {
+        let importer = self.importer_mut();
+        importer.reads -= 1;
+        let bytes = match read {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                importer.error = Some(error);
+                return;
             }
-        }
+        };
+        let had = importer.layers.take().is_some() || importer.drawing.is_some();
+        importer.drawing = Some(Drawing {
+            title,
+            bytes: bytes.into(),
+        });
+        importer.service = ImageService::Gemini;
+        importer.took_artwork(&[], had);
     }
 
     /// Sets the drawing or the head cut-out that goes with the layers, or
@@ -418,10 +548,10 @@ impl Workbench {
         path: Option<PathBuf>,
     ) -> Result<Option<JobId>, Refusal> {
         self.refuse_busy()?;
-        if self.importer.layers.is_none() {
+        if self.importer.layers.is_none() || self.importer.drawing.is_some() {
             return Err(Refusal::new(
                 ErrorCode::BadRequest,
-                "choose the layers first",
+                "choose See-through's layers first",
             ));
         }
         let Some(path) = path else {
@@ -538,6 +668,7 @@ impl Workbench {
         let artwork = attachments(&layers.artwork);
         let drawer = importer.drawer.clone();
         let from = importer.artwork;
+        let service = importer.service;
         let art = &mut self.importer_mut().art[slot(kind)];
         art.drawing = true;
         art.error = None;
@@ -545,7 +676,7 @@ impl Workbench {
             crate::JobKind::LayerImport,
             "Drawing an expression picture",
             None,
-            move |host| drawer.draw(host, kind, artwork),
+            move |host| drawer.draw(host, kind, service, artwork),
             move |workbench, drawn| workbench.art_drawn(kind, from, drawn),
         ))
     }
@@ -563,41 +694,61 @@ impl Workbench {
         }
     }
 
-    /// Reads which image model draws, and whether a key is saved, on a job.
-    pub fn refresh_image_model(&mut self) -> JobId {
-        self.spawn_job(
-            crate::JobKind::LayerImport,
-            "Reading the image model",
-            None,
-            |host| {
-                host.handle(Request {
-                    id: 0,
-                    command: Command::ImageModelGet { service: None },
-                })
-            },
-            |workbench, reply| workbench.image_model_read(reply, ""),
-        )
+    /// Reads which image model each service draws with, and whether its key
+    /// is saved, on jobs.
+    pub fn refresh_image_models(&mut self) {
+        for service in SERVICES {
+            self.spawn_job(
+                crate::JobKind::LayerImport,
+                "Reading the image model",
+                None,
+                move |host| {
+                    host.handle(Request {
+                        id: 0,
+                        command: Command::ImageModelGet {
+                            service: Some(service),
+                        },
+                    })
+                },
+                move |workbench, reply| workbench.image_model_read(service, reply, ""),
+            );
+        }
     }
 
-    fn image_model_read(&mut self, reply: Reply, secret: &str) {
+    /// Chooses which service draws the art. A drawing is split by Gemini,
+    /// so while one is chosen Gemini draws too.
+    pub fn set_image_service(&mut self, service: ImageService) -> Result<(), Refusal> {
+        if self.importer.drawing.is_some() && service != ImageService::Gemini {
+            return Err(Refusal::new(
+                ErrorCode::BadRequest,
+                "a drawing is split by Gemini, which draws its pictures too",
+            ));
+        }
+        self.importer_mut().service = service;
+        Ok(())
+    }
+
+    fn image_model_read(&mut self, service: ImageService, reply: Reply, secret: &str) {
         let importer = self.importer_mut();
         match reply {
             Reply::Ok {
                 body: ResponseBody::ImageModel { model, key },
                 ..
-            } => importer.image_model = Some(ImageModelInfo { model, key }),
+            } => importer.image_models[service_slot(service)] = Some(ImageModelInfo { model, key }),
             Reply::Err { message, .. } => importer.error = Some(redact(&message, secret)),
             other => tracing::error!(?other, "the image model answered with something else"),
         }
     }
 
-    /// Names the image model that draws from now on; blank is the default.
+    /// Names the chosen service's image model from now on; blank is its
+    /// default.
     pub fn set_image_model(&mut self, model: &str) {
         self.change_image_model(ModelChange::Model(model.to_owned()));
     }
 
-    /// Saves the person's `OpenAI` API key in their user settings. The key
-    /// goes to the host as bytes and appears in no notice, error or log.
+    /// Saves the person's API key for the chosen service in their user
+    /// settings. The key goes to the host as bytes and appears in no notice,
+    /// error or log.
     pub fn save_image_key(&mut self, key: String) {
         self.change_image_model(ModelChange::Key(key));
     }
@@ -608,7 +759,7 @@ impl Workbench {
 
     fn change_image_model(&mut self, change: ModelChange) {
         let importer = self.importer_mut();
-        importer.changes.push(change);
+        importer.changes.push((importer.service, change));
         if !importer.changing {
             self.next_model_change();
         }
@@ -620,7 +771,7 @@ impl Workbench {
             importer.changing = false;
             return;
         }
-        let change = importer.changes.remove(0);
+        let (service, change) = importer.changes.remove(0);
         importer.changing = true;
         importer.error = None;
         self.spawn_job(
@@ -633,31 +784,33 @@ impl Workbench {
                     ModelChange::Model(model) => (Some(model), false, String::new()),
                     ModelChange::RemoveKey => (None, true, String::new()),
                     ModelChange::Key(key) => {
-                        attachments.insert("openai_key", key.as_bytes().to_vec());
+                        attachments.insert(service.key_attachment(), key.as_bytes().to_vec());
                         (None, false, key)
                     }
                 };
                 let request = Request {
                     id: 0,
                     command: Command::ImageModelSet {
-                        service: None,
+                        service: Some(service),
                         model,
                         remove_key,
                     },
                 };
                 (host.handle_with(request, attachments).0, secret)
             },
-            |workbench, (reply, secret)| {
-                workbench.image_model_read(reply, &secret);
+            move |workbench, (reply, secret)| {
+                workbench.image_model_read(service, reply, &secret);
                 workbench.next_model_change();
             },
         );
     }
 
-    /// Draws what is still missing, then rigs the layers into a new session,
-    /// on a job; nothing is rigged if a drawing fails. The new session is
-    /// shown unless a mesh draft with unapplied changes is open. A mesh
-    /// draft with unapplied changes asks before it starts.
+    /// Splits the drawing if it is not split yet, draws what is still
+    /// missing, then rigs the layers into a new session, all on one job;
+    /// nothing is rigged if a step fails. The new session is shown unless a
+    /// mesh draft with unapplied changes is open, and a head graph that
+    /// went unused is told as a warning. A mesh draft with unapplied
+    /// changes asks before it starts.
     pub fn start_import(&mut self) -> Result<(), Refusal> {
         self.import_step(Step::Start)
     }
@@ -665,15 +818,18 @@ impl Workbench {
     fn start_import_now(&mut self) -> Result<JobId, Refusal> {
         self.refuse_busy()?;
         let importer = &self.importer;
-        let layers = importer
-            .layers
-            .clone()
-            .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, "choose the layers first"))?;
-        if importer.key_missing() {
-            return Err(Refusal::new(
-                ErrorCode::BadRequest,
-                "Save an OpenAI API key to draw, or turn drawing off.",
-            ));
+        let source = match (&importer.layers, &importer.drawing) {
+            (Some(layers), _) => Source::Layers(layers.clone()),
+            (None, Some(drawing)) => Source::Drawing(drawing.clone()),
+            (None, None) => {
+                return Err(Refusal::new(
+                    ErrorCode::BadRequest,
+                    "choose a drawing or layers first",
+                ));
+            }
+        };
+        if let Some(wanted) = importer.key_missing() {
+            return Err(Refusal::new(ErrorCode::BadRequest, wanted));
         }
         let plan: Vec<(ExpressionArtKind, Plan)> = ART
             .into_iter()
@@ -689,10 +845,14 @@ impl Workbench {
             .collect();
         let drawer = importer.drawer.clone();
         let options = importer.options;
+        let service = importer.service;
         let from = importer.artwork;
-        let phase = Arc::new(std::sync::Mutex::new(Phase::Drawing));
+        let phase = Arc::new(std::sync::Mutex::new(match source {
+            Source::Layers(_) => Phase::Drawing,
+            Source::Drawing(_) => Phase::Splitting(SplitStep::Body),
+        }));
         let cancel = Arc::new(AtomicBool::new(false));
-        let label = format!("Importing {}", layers.title);
+        let label = format!("Importing {}", source.title());
         let (at, stop) = (phase.clone(), cancel.clone());
         let importer = self.importer_mut();
         importer.error = None;
@@ -707,15 +867,24 @@ impl Workbench {
             crate::JobKind::LayerImport,
             label,
             None,
-            move |host| run_import(host, &*drawer, &layers, plan, options, &at, &stop),
+            move |host| {
+                let run = Running {
+                    host,
+                    drawer: &*drawer,
+                    service,
+                    phase: &at,
+                    cancel: &stop,
+                };
+                run.import(source, plan, options)
+            },
             move |workbench, outcome| workbench.imported(from, outcome),
         );
         self.importer_mut().run = Some(Run { job, phase, cancel });
         Ok(job)
     }
 
-    /// Stops a running import before its next step; drawings already paid
-    /// for are kept, and a model already rigged is discarded.
+    /// Stops a running import before its next step; a split and drawings
+    /// already paid for are kept, and a model already rigged is discarded.
     pub fn cancel_import(&mut self) -> bool {
         let Some(run) = &self.importer.run else {
             return false;
@@ -732,6 +901,9 @@ impl Workbench {
             .take()
             .is_some_and(|run| run.cancel.load(Ordering::Relaxed));
         let fresh = from == importer.artwork;
+        if fresh && let Some(split) = outcome.split {
+            importer.layers = Some(split);
+        }
         for (kind, drawn) in outcome.drawn {
             let art = &mut importer.art[slot(kind)];
             if fresh {
@@ -749,14 +921,17 @@ impl Workbench {
             }
         }
         match outcome.rigged {
-            Rigged::Session(session) if cancelled => {
+            Rigged::Session(session, _) if cancelled => {
                 if let Err(refusal) = self.send_quiet(Command::SessionClose { session }) {
                     tracing::debug!(%refusal, "a cancelled import's session would not close");
                 }
                 self.notify(NoticeLevel::Info, None, "Import cancelled.");
             }
-            Rigged::Session(session) => {
+            Rigged::Session(session, warnings) => {
                 self.importer_mut().open = false;
+                for warning in warnings {
+                    self.notify(NoticeLevel::Warning, Some(session), warning);
+                }
                 let drafting = self
                     .active_replica()
                     .and_then(crate::Replica::mesh)
@@ -787,96 +962,186 @@ enum Plan {
     Missing,
 }
 
+/// What an import rigs from.
+#[derive(Debug, Clone)]
+enum Source {
+    Layers(Layers),
+    /// Split first.
+    Drawing(Drawing),
+}
+
+impl Source {
+    fn title(&self) -> &str {
+        match self {
+            Self::Layers(layers) => &layers.title,
+            Self::Drawing(drawing) => &drawing.title,
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Rigged {
-    Session(SessionId),
+    /// With the warnings the host gave.
+    Session(SessionId, Vec<String>),
     Cancelled,
     NotRun(String),
 }
 
 #[derive(Debug)]
 struct Outcome {
+    /// The drawing's layers, when this import split it.
+    split: Option<Layers>,
     /// What was drawn, or why not.
     drawn: Vec<(ExpressionArtKind, Result<Vec<u8>, String>)>,
     rigged: Rigged,
 }
 
-/// The import's job: draw in parallel, then rig.
-fn run_import(
-    host: &Editor,
-    drawer: &dyn ArtDrawer,
-    layers: &Layers,
-    plan: Vec<(ExpressionArtKind, Plan)>,
-    options: RigOptions,
-    phase: &std::sync::Mutex<Phase>,
-    cancel: &AtomicBool,
-) -> Outcome {
-    let drawn: Vec<(ExpressionArtKind, Result<Vec<u8>, String>)> = std::thread::scope(|scope| {
-        let drawing: Vec<_> = plan
-            .iter()
-            .filter(|(_, plan)| matches!(plan, Plan::Draw))
-            .map(|(kind, _)| {
-                let kind = *kind;
-                let artwork = attachments(&layers.artwork);
-                (kind, scope.spawn(move || drawer.draw(host, kind, artwork)))
-            })
-            .collect();
-        drawing
-            .into_iter()
-            .map(|(kind, handle)| {
-                let drawn = handle
-                    .join()
-                    .unwrap_or_else(|_| Err("the drawing stopped unexpectedly".to_owned()));
-                (kind, drawn)
-            })
-            .collect()
-    });
-    let mut artwork = attachments(&layers.artwork);
-    let mut missing = false;
-    for (kind, plan) in plan {
-        let name = match kind {
-            ExpressionArtKind::MouthSheet => "mouth_sheet",
-            ExpressionArtKind::ClosedEyes | ExpressionArtKind::HeadGraph => "closed_eyes",
-        };
-        let bytes = match plan {
-            Plan::Without => continue,
-            Plan::Have(bytes) => Some(bytes.to_vec()),
-            Plan::Draw => drawn
-                .iter()
-                .find(|(k, _)| *k == kind)
-                .and_then(|(_, d)| d.as_ref().ok().cloned()),
-            Plan::Missing => None,
-        };
-        match bytes {
-            Some(bytes) => artwork.insert(name, bytes),
-            None => missing = true,
+impl Outcome {
+    const fn stopped(split: Option<Layers>, rigged: Rigged) -> Self {
+        Self {
+            split,
+            drawn: Vec::new(),
+            rigged,
         }
     }
-    let rigged = if cancel.load(Ordering::Relaxed) {
-        Rigged::Cancelled
-    } else if missing {
-        Rigged::NotRun(MISSING_PICTURE.to_owned())
-    } else {
-        *phase
+}
+
+/// The import's job: split, draw in parallel, then rig.
+struct Running<'a> {
+    host: &'a Editor,
+    drawer: &'a dyn ArtDrawer,
+    service: ImageService,
+    phase: &'a std::sync::Mutex<Phase>,
+    cancel: &'a AtomicBool,
+}
+
+impl Running<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn enter(&self, phase: Phase) {
+        *self
+            .phase
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Phase::Rigging;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = phase;
+    }
+
+    fn import(
+        &self,
+        source: Source,
+        plan: Vec<(ExpressionArtKind, Plan)>,
+        options: RigOptions,
+    ) -> Outcome {
+        let (layers, split) = match source {
+            Source::Layers(layers) => (layers, None),
+            Source::Drawing(drawing) => {
+                let mut step = |at| {
+                    if self.cancelled() {
+                        return false;
+                    }
+                    self.enter(Phase::Splitting(at));
+                    true
+                };
+                match self.drawer.split(self.host, &drawing.bytes, &mut step) {
+                    Ok(Some(found)) => {
+                        let layers = Layers {
+                            title: drawing.title,
+                            artwork: found
+                                .into_iter()
+                                .map(|(name, bytes)| (name, bytes.into()))
+                                .collect(),
+                        };
+                        (layers.clone(), Some(layers))
+                    }
+                    Ok(None) => return Outcome::stopped(None, Rigged::Cancelled),
+                    Err(error) => return Outcome::stopped(None, Rigged::NotRun(error)),
+                }
+            }
+        };
+        if self.cancelled() {
+            return Outcome::stopped(split, Rigged::Cancelled);
+        }
+        self.enter(Phase::Drawing);
+        let drawn = self.draw(&layers, &plan);
+        let mut artwork = attachments(&layers.artwork);
+        let mut missing = false;
+        for (kind, plan) in plan {
+            let bytes = match plan {
+                Plan::Without => continue,
+                Plan::Have(bytes) => Some(bytes.to_vec()),
+                Plan::Draw => drawn
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .and_then(|(_, d)| d.as_ref().ok().cloned()),
+                Plan::Missing => None,
+            };
+            match bytes {
+                Some(bytes) => artwork.insert(art_attachment(kind), bytes),
+                None => missing = true,
+            }
+        }
+        let rigged = if self.cancelled() {
+            Rigged::Cancelled
+        } else if missing {
+            Rigged::NotRun(MISSING_PICTURE.to_owned())
+        } else {
+            self.enter(Phase::Rigging);
+            self.rig(&layers.title, artwork, options)
+        };
+        Outcome {
+            split,
+            drawn,
+            rigged,
+        }
+    }
+
+    fn draw(
+        &self,
+        layers: &Layers,
+        plan: &[(ExpressionArtKind, Plan)],
+    ) -> Vec<(ExpressionArtKind, Result<Vec<u8>, String>)> {
+        std::thread::scope(|scope| {
+            let drawing: Vec<_> = plan
+                .iter()
+                .filter(|(_, plan)| matches!(plan, Plan::Draw))
+                .map(|(kind, _)| {
+                    let kind = *kind;
+                    let artwork = attachments(&layers.artwork);
+                    let drawn = scope
+                        .spawn(move || self.drawer.draw(self.host, kind, self.service, artwork));
+                    (kind, drawn)
+                })
+                .collect();
+            drawing
+                .into_iter()
+                .map(|(kind, handle)| {
+                    let drawn = handle
+                        .join()
+                        .unwrap_or_else(|_| Err("the drawing stopped unexpectedly".to_owned()));
+                    (kind, drawn)
+                })
+                .collect()
+        })
+    }
+
+    fn rig(&self, title: &str, artwork: Attachments, options: RigOptions) -> Rigged {
         let request = Request {
             id: 0,
             command: Command::SessionNew {
-                name: Some(file_key(&format!("{}.clm", layers.title))),
+                name: Some(file_key(&format!("{title}.clm"))),
                 source: Some(SessionSource::SeeThrough {
                     options: Some(options),
                 }),
             },
         };
-        match host.handle_with(request, artwork).0 {
+        match self.host.handle_with(request, artwork).0 {
             Reply::Ok {
-                body: ResponseBody::Session { session, .. },
+                body: ResponseBody::Session { session, warnings },
                 ..
-            } => Rigged::Session(session),
+            } => Rigged::Session(session, warnings),
             Reply::Err { message, .. } => Rigged::NotRun(message),
             _ => Rigged::NotRun("the host did not answer with a session".to_owned()),
         }
-    };
-    Outcome { drawn, rigged }
+    }
 }

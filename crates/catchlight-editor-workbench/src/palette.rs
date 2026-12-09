@@ -139,8 +139,8 @@ impl Workbench {
             ),
             command(
                 WindowAction::ImportLayers,
-                "Import from layers…",
-                "Rig a See-through PSD or folder",
+                "Import a character…",
+                "Rig a drawing, or a See-through PSD or folder",
                 "spark",
                 true,
             ),

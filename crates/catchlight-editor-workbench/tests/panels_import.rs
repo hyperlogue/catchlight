@@ -4,12 +4,14 @@
     reason = "a test aborts on a broken fixture"
 )]
 
-//! Layer import through a stand-in for the paid image model: choosing the
-//! layers, the options, drawing, an import that succeeds, fails and is
-//! cancelled, the key kept out of every message, and where drops go.
+//! Import through a stand-in for the paid image models: choosing the
+//! layers or a drawing, the options, splitting and drawing, an import that
+//! succeeds, fails and is cancelled, the keys kept out of every message, and
+//! where drops go.
 //!
-//! No test here reaches the real image model: every bench draws through
-//! [`StandIn`].
+//! No test here reaches a real image model or fetches the face landmark
+//! weights: every bench splits and draws through [`StandIn`], whose head
+//! graph never decodes.
 
 mod common;
 
@@ -17,23 +19,29 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
-use catchlight_editor_protocol::{ExpressionArtKind, SessionId};
-use catchlight_editor_server::{Attachments, Editor, ImageModel, NoKeptStore};
+use catchlight_editor_protocol::{ExpressionArtKind, ImageService, SessionId};
+use catchlight_editor_server::{Attachments, Editor, ImageModel, NamedBytes, NoKeptStore};
 use catchlight_editor_workbench::panels::import::{
-    ArtAction, ArtDrawer, ArtSource, Dropped, ImportView, KeyView, MISSING_PICTURE, Picture,
-    RigStep, file_key,
+    ART, ArtAction, ArtDrawer, ArtSource, Dropped, ImportView, KeyView, MISSING_PICTURE, Picture,
+    RigStep, SplitStep, file_key,
 };
 use catchlight_editor_workbench::{Answer, Guarded, NoticeLevel, Workbench};
 
 use common::{Bench, model_file};
 
-/// What the stand-in draws, and whether it holds each drawing until let go.
+/// What the stand-in draws and splits a drawing into, and whether it holds
+/// each call until let go.
 #[derive(Debug, Default)]
 struct StandIn {
     fail: bool,
     held: Mutex<bool>,
     let_go: Condvar,
     calls: Mutex<Vec<ExpressionArtKind>>,
+    services: Mutex<Vec<ImageService>>,
+    /// What a split hands back.
+    split: Mutex<NamedBytes>,
+    splits: Mutex<usize>,
+    steps: Mutex<Vec<SplitStep>>,
 }
 
 impl StandIn {
@@ -45,6 +53,25 @@ impl StandIn {
         *self.held.lock().unwrap() = false;
         self.let_go.notify_all();
     }
+
+    /// Until `count` pictures were asked for.
+    fn asked(&self, count: usize) {
+        for _ in 0..1000 {
+            if self.calls.lock().unwrap().len() >= count {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("never asked for {count} pictures");
+    }
+
+    fn wait(&self) {
+        drop(
+            self.let_go
+                .wait_while(self.held.lock().unwrap(), |held| *held)
+                .unwrap(),
+        );
+    }
 }
 
 impl ArtDrawer for StandIn {
@@ -52,22 +79,54 @@ impl ArtDrawer for StandIn {
         &self,
         _host: &Editor,
         art: ExpressionArtKind,
+        service: ImageService,
         artwork: Attachments,
     ) -> Result<Vec<u8>, String> {
         assert!(artwork.names().contains(&"info"), "drawn from the layers");
         self.calls.lock().unwrap().push(art);
-        drop(
-            self.let_go
-                .wait_while(self.held.lock().unwrap(), |held| *held)
-                .unwrap(),
-        );
+        self.services.lock().unwrap().push(service);
+        self.wait();
         if self.fail {
             Err("the image model refused".to_owned())
+        } else if art == ExpressionArtKind::HeadGraph {
+            // One that decoded would fetch the landmark weights to read it.
+            Ok(b"not a picture".to_vec())
         } else {
             // Not art a rig accepts: an import with it fails at the rig.
             Ok(png(300, 260, [250, 226, 214]))
         }
     }
+
+    fn split(
+        &self,
+        _host: &Editor,
+        drawing: &[u8],
+        step: &mut dyn FnMut(SplitStep) -> bool,
+    ) -> Result<Option<NamedBytes>, String> {
+        assert!(drawing.starts_with(b"\x89PNG"), "the drawing's bytes");
+        *self.splits.lock().unwrap() += 1;
+        self.wait();
+        for at in [SplitStep::Body, SplitStep::Face, SplitStep::Assembling] {
+            if !step(at) {
+                return Ok(None);
+            }
+            self.steps.lock().unwrap().push(at);
+        }
+        Ok(Some(self.split.lock().unwrap().clone()))
+    }
+}
+
+/// The attachments of the export in `folder`, as a split hands them back.
+fn split_of(folder: &Path) -> NamedBytes {
+    let mut found = vec![(
+        "info".to_owned(),
+        std::fs::read(folder.join("info.json")).unwrap(),
+    )];
+    for name in ["face", "eyewhite", "irides", "eyelash", "mouth"] {
+        let bytes = std::fs::read(folder.join(format!("{name}.png"))).unwrap();
+        found.push((format!("texture:{name}"), bytes));
+    }
+    found
 }
 
 fn png(width: u32, height: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
@@ -174,6 +233,25 @@ impl Import {
         self.bench.workbench.import_view().unwrap()
     }
 
+    /// The panel open on a drawing, read, which splits into the export.
+    fn drawn(fail: bool) -> Self {
+        let mut import = Self::new(fail);
+        let folder = export(import.dir.path());
+        *import.drawer.split.lock().unwrap() = split_of(&folder);
+        let drawing = import.dir.path().join("portrait.png");
+        std::fs::write(&drawing, png(30, 40, [200, 180, 170])).unwrap();
+        import.wb().open_import().unwrap();
+        import.wb().choose_layers(vec![drawing]).unwrap();
+        import.bench.settle();
+        import
+    }
+
+    fn turn_off(&mut self, kinds: &[ExpressionArtKind]) {
+        for kind in kinds {
+            self.wb().set_art_source(*kind, ArtSource::None);
+        }
+    }
+
     /// The panel open on the export, read.
     fn chosen(fail: bool) -> Self {
         let mut import = Self::new(fail);
@@ -199,6 +277,10 @@ fn key_in_environment() -> bool {
     std::env::var("OPENAI_API_KEY").is_ok_and(|key| !key.trim().is_empty())
 }
 
+fn gemini_key_in_environment() -> bool {
+    std::env::var("GEMINI_API_KEY").is_ok_and(|key| !key.trim().is_empty())
+}
+
 #[test]
 fn the_panel_shows_the_layers_the_steps_and_what_will_be_drawn() {
     let mut import = Import::new(false);
@@ -206,11 +288,11 @@ fn the_panel_shows_the_layers_the_steps_and_what_will_be_drawn() {
     import.wb().open_import().unwrap();
     import.bench.settle();
     let shown = import.view();
-    assert_eq!(shown.title, "Import from layers");
-    assert_eq!(shown.layers.choose_psd, "Choose PSD…");
+    assert_eq!(shown.title, "Import a character");
+    assert_eq!(shown.layers.choose_psd, "Choose drawing or PSD…");
     assert_eq!(
         (shown.layers.psd_dialog, shown.layers.pictures[0].dialog),
-        ("Choose PSD", "Choose image")
+        ("Choose a drawing or PSD", "Choose image")
     );
     assert!(shown.layers.chosen.is_none());
     assert!(!shown.layers.pictures[0].enabled, "no layers yet");
@@ -235,6 +317,10 @@ fn the_panel_shows_the_layers_the_steps_and_what_will_be_drawn() {
     }
     assert_eq!(shown.art[0].label, "Mouth shapes");
     assert_eq!(shown.art[0].source, ArtSource::Draw);
+    assert_eq!(shown.art[0].sources[1].1, "Draw with GPT");
+    assert_eq!(shown.art[2].label, "Head graph");
+    assert!(shown.art[2].detail.contains("39 MB"));
+    assert_eq!(shown.art[2].source, ArtSource::Draw);
     assert_eq!(
         shown.art[0].action,
         Some(ArtAction::Draw {
@@ -250,14 +336,12 @@ fn the_panel_shows_the_layers_the_steps_and_what_will_be_drawn() {
     import.bench.settle();
     let shown = import.view();
     assert_eq!(shown.layers.chosen.as_deref(), Some("akari (5 layers)"));
-    assert_eq!(shown.layers.choose_psd, "Choose another PSD…");
+    assert_eq!(shown.layers.choose_psd, "Choose another drawing or PSD…");
     assert!(shown.layers.pictures[0].enabled);
     assert_eq!(shown.layers.pictures[0].action, "Choose…");
 
-    // Turning both pictures off leaves nothing to draw.
-    import
-        .wb()
-        .set_art_source(ExpressionArtKind::MouthSheet, ArtSource::None);
+    // Turning every picture off leaves nothing to draw.
+    import.turn_off(&[ExpressionArtKind::MouthSheet, ExpressionArtKind::HeadGraph]);
     import
         .wb()
         .set_art_source(ExpressionArtKind::ClosedEyes, ArtSource::File);
@@ -292,9 +376,7 @@ fn the_panel_shows_the_layers_the_steps_and_what_will_be_drawn() {
 #[test]
 fn an_import_rigs_the_layers_into_a_new_tab() {
     let mut import = Import::chosen(false);
-    for kind in [ExpressionArtKind::MouthSheet, ExpressionArtKind::ClosedEyes] {
-        import.wb().set_art_source(kind, ArtSource::None);
-    }
+    import.turn_off(&ART);
     import.wb().set_rig_step(RigStep::TuneHair, false);
     assert!(import.bench.workbench.tabs().is_empty());
     import.wb().start_import().unwrap();
@@ -319,9 +401,7 @@ fn an_import_rigs_the_layers_into_a_new_tab() {
 #[test]
 fn a_drawing_that_fails_imports_nothing_and_keeps_the_layers() {
     let mut import = Import::chosen(true);
-    import
-        .wb()
-        .set_art_source(ExpressionArtKind::MouthSheet, ArtSource::None);
+    import.turn_off(&[ExpressionArtKind::MouthSheet, ExpressionArtKind::HeadGraph]);
     import
         .wb()
         .save_image_key("sk-test-WORKBENCH-SECRET".to_owned());
@@ -353,15 +433,14 @@ fn a_drawing_that_fails_imports_nothing_and_keeps_the_layers() {
 #[test]
 fn a_cancelled_import_keeps_what_was_drawn_and_makes_no_model() {
     let mut import = Import::chosen(false);
-    import
-        .wb()
-        .set_art_source(ExpressionArtKind::MouthSheet, ArtSource::None);
+    import.turn_off(&[ExpressionArtKind::MouthSheet, ExpressionArtKind::HeadGraph]);
     import
         .wb()
         .save_image_key("sk-test-WORKBENCH-SECRET".to_owned());
     import.bench.settle();
     import.drawer.hold();
     import.wb().start_import().unwrap();
+    import.drawer.asked(1);
     let shown = import.view();
     assert_eq!(shown.submit, "Drawing…");
     assert_eq!(
@@ -417,7 +496,7 @@ fn drawing_one_picture_and_new_artwork_forgets_it() {
     assert!(shown.art[0].picture.is_some());
     assert_eq!(
         shown.hint.as_deref(),
-        Some("Draws 1 picture first. OpenAI charges for each.")
+        Some("Draws 2 pictures first. OpenAI charges for each.")
     );
 
     let folder = import.dir.path().join("akari");
@@ -501,12 +580,22 @@ fn drops_go_where_the_web_sends_them() {
     let art = dir.join("arm.png");
     std::fs::write(&art, png(4, 4, [9, 9, 9])).unwrap();
 
-    // Artwork with no model open is refused.
-    assert!(import.wb().drop_files(vec![art.clone()]).is_err());
+    // Artwork with no model open is refused, unless it is one drawing.
+    let leg = dir.join("leg.png");
+    std::fs::write(&leg, png(4, 4, [9, 9, 9])).unwrap();
+    assert!(import.wb().drop_files(vec![art.clone(), leg]).is_err());
     assert_eq!(
         import.notices().last().unwrap().1,
         "Create a model first, then drop your artwork here."
     );
+    let dropped = import.wb().drop_files(vec![art.clone()]).unwrap();
+    assert_eq!(dropped, Dropped::Drawing);
+    import.bench.settle();
+    assert_eq!(
+        import.view().layers.chosen.as_deref(),
+        Some("arm (drawing)")
+    );
+    import.wb().close_import();
 
     // A model file opens, even beside artwork.
     let model = dir.join("Hero.CLM");
@@ -536,9 +625,7 @@ fn drops_go_where_the_web_sends_them() {
     assert_eq!(import.wb().drop_files(vec![psd]).unwrap(), Dropped::Layers);
     import.bench.settle();
     assert_eq!(import.view().layers.chosen.as_deref(), Some("bad"));
-    for kind in [ExpressionArtKind::MouthSheet, ExpressionArtKind::ClosedEyes] {
-        import.wb().set_art_source(kind, ArtSource::None);
-    }
+    import.turn_off(&ART);
     import.wb().start_import().unwrap();
     import.bench.settle();
     let error = import.view().error.unwrap();
@@ -548,9 +635,7 @@ fn drops_go_where_the_web_sends_them() {
 #[test]
 fn the_guard_holds_an_import_back_until_answered() {
     let mut import = Import::chosen(false);
-    for kind in [ExpressionArtKind::MouthSheet, ExpressionArtKind::ClosedEyes] {
-        import.wb().set_art_source(kind, ArtSource::None);
-    }
+    import.turn_off(&ART);
     import.wb().set_rig_step(RigStep::TuneHair, false);
     import.wb().start_import().unwrap();
     import.bench.settle();
@@ -599,6 +684,174 @@ fn the_guard_holds_an_import_back_until_answered() {
         wb.notices().last().unwrap().text,
         "The import is ready in its own tab."
     );
+}
+
+#[test]
+fn a_drawing_is_split_drawn_and_rigged_in_one_job() {
+    let mut import = Import::drawn(false);
+    let shown = import.view();
+    assert_eq!(shown.layers.chosen.as_deref(), Some("portrait (drawing)"));
+    assert!(shown.layers.drawing.is_some() && shown.layers.pictures.is_empty());
+    let model = shown.image_model.unwrap();
+    assert_eq!(model.service, ImageService::Gemini);
+    assert!(!model.service_enabled && model.service_hint.is_some());
+    assert_eq!(model.label, "Gemini image model");
+    assert_eq!(shown.art[0].sources[1].1, "Draw with Gemini");
+    assert!(import.wb().set_image_service(ImageService::OpenAi).is_err());
+    if !gemini_key_in_environment() {
+        assert!(matches!(
+            model.key,
+            KeyView::Missing {
+                label: "Gemini API key",
+                ..
+            }
+        ));
+        assert_eq!(
+            shown.hint.as_deref(),
+            Some("Save a Gemini API key to split the drawing.")
+        );
+        let refused = import.wb().start_import().unwrap_err();
+        assert!(refused.message.contains("Gemini"), "{}", refused.message);
+    }
+    import
+        .wb()
+        .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
+    import.bench.settle();
+    import.turn_off(&[ExpressionArtKind::MouthSheet, ExpressionArtKind::ClosedEyes]);
+    import.wb().set_rig_step(RigStep::TuneHair, false);
+    assert_eq!(
+        import.view().hint.as_deref(),
+        Some("Splits the drawing in two requests, then draws 1 picture. Gemini charges for each.")
+    );
+
+    import.drawer.hold();
+    import.wb().start_import().unwrap();
+    let shown = import.view();
+    assert_eq!(shown.submit, "Splitting…");
+    assert_eq!(
+        shown.art[2].action,
+        Some(ArtAction::Draw {
+            label: "After the split",
+            enabled: false
+        })
+    );
+    import.drawer.release();
+    import.bench.settle();
+
+    assert_eq!(
+        *import.drawer.steps.lock().unwrap(),
+        [SplitStep::Body, SplitStep::Face, SplitStep::Assembling]
+    );
+    assert_eq!(
+        *import.drawer.calls.lock().unwrap(),
+        [ExpressionArtKind::HeadGraph]
+    );
+    assert_eq!(
+        *import.drawer.services.lock().unwrap(),
+        [ImageService::Gemini]
+    );
+    let wb = &import.bench.workbench;
+    let tab = &wb.tabs()[0];
+    assert_eq!(tab.title, "portrait.clm");
+    let warned: Vec<_> = wb
+        .notices()
+        .iter()
+        .filter(|n| n.level == NoticeLevel::Warning)
+        .map(|n| n.text.clone())
+        .collect();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("head graph"), "{warned:?}");
+}
+
+#[test]
+fn a_split_is_kept_when_a_later_step_fails() {
+    let mut import = Import::drawn(true);
+    import
+        .wb()
+        .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
+    import.bench.settle();
+    import.turn_off(&[ExpressionArtKind::MouthSheet, ExpressionArtKind::HeadGraph]);
+    import.wb().start_import().unwrap();
+    import.bench.settle();
+    let shown = import.view();
+    assert_eq!(shown.error.as_deref(), Some(MISSING_PICTURE));
+    assert_eq!(
+        shown.layers.chosen.as_deref(),
+        Some("portrait (drawing, split into 5 layers)")
+    );
+    assert_eq!(
+        shown.art[1].action,
+        Some(ArtAction::Draw {
+            label: "Draw now",
+            enabled: true
+        }),
+        "the split's layers draw now"
+    );
+
+    import.turn_off(&[ExpressionArtKind::ClosedEyes]);
+    import.wb().set_rig_step(RigStep::TuneHair, false);
+    import.wb().start_import().unwrap();
+    import.bench.settle();
+    assert_eq!(*import.drawer.splits.lock().unwrap(), 1, "split once");
+    assert_eq!(import.bench.workbench.tabs().len(), 1);
+
+    // Other artwork lets the split go.
+    let folder = import.dir.path().join("akari");
+    import.wb().open_import().unwrap();
+    import.wb().choose_layers(vec![folder]).unwrap();
+    import.bench.settle();
+    let shown = import.view();
+    assert_eq!(shown.layers.chosen.as_deref(), Some("akari (5 layers)"));
+    assert!(shown.layers.drawing.is_none() && !shown.layers.pictures.is_empty());
+    assert!(import.wb().set_image_service(ImageService::OpenAi).is_ok());
+}
+
+#[test]
+fn a_split_cancelled_before_it_asks_makes_nothing() {
+    let mut import = Import::drawn(false);
+    import
+        .wb()
+        .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
+    import.bench.settle();
+    import.drawer.hold();
+    import.wb().start_import().unwrap();
+    assert!(import.wb().cancel_import());
+    import.drawer.release();
+    import.bench.settle();
+    assert!(import.drawer.steps.lock().unwrap().is_empty());
+    assert!(import.drawer.calls.lock().unwrap().is_empty());
+    let shown = import.view();
+    assert_eq!(shown.layers.chosen.as_deref(), Some("portrait (drawing)"));
+    assert!(import.bench.workbench.tabs().is_empty());
+    assert_eq!(
+        import.notices(),
+        [(NoticeLevel::Info, "Import cancelled.".to_owned())]
+    );
+}
+
+#[test]
+fn each_service_keeps_its_own_key() {
+    let mut import = Import::new(false);
+    import.wb().open_import().unwrap();
+    import.bench.settle();
+    import.wb().set_image_service(ImageService::Gemini).unwrap();
+    import
+        .wb()
+        .save_image_key("gemini-test-WORKBENCH-SECRET".to_owned());
+    import.wb().set_image_model("a-gemini-model");
+    import.bench.settle();
+    let model = import.view().image_model.unwrap();
+    assert_eq!(model.model, "a-gemini-model");
+    assert!(matches!(
+        model.key,
+        KeyView::Saved { .. } | KeyView::Environment { .. }
+    ));
+    import.wb().set_image_service(ImageService::OpenAi).unwrap();
+    let model = import.view().image_model.unwrap();
+    assert_ne!(model.model, "a-gemini-model");
+    if !key_in_environment() {
+        assert!(matches!(model.key, KeyView::Missing { .. }));
+    }
 }
 
 fn tga() -> Vec<u8> {

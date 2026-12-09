@@ -1,10 +1,11 @@
-//! The seam in front of the paid image model that draws expression art.
+//! The seam in front of the paid image models that split a drawing and draw
+//! expression art.
 
-use catchlight_editor_protocol::{Command, ExpressionArtKind, Reply, Request};
-use catchlight_editor_server::{Attachments, Editor};
+use catchlight_editor_protocol::{Command, ExpressionArtKind, ImageService, Reply, Request};
+use catchlight_editor_server::{Attachments, Editor, NamedBytes, SplitStep};
 
-/// Draws one expression picture from a See-through export's artwork.
-/// Every call may cost money. Tests stand in for it; nothing else should.
+/// Splits drawings and draws expression pictures. Every call may cost
+/// money. Tests stand in for it; nothing else should.
 pub trait ArtDrawer: Send + Sync + std::fmt::Debug {
     /// The picture as PNG bytes, or why there is none, worded for a person.
     /// The message must never carry an API key.
@@ -12,12 +13,25 @@ pub trait ArtDrawer: Send + Sync + std::fmt::Debug {
         &self,
         host: &Editor,
         art: ExpressionArtKind,
+        service: ImageService,
         artwork: Attachments,
     ) -> Result<Vec<u8>, String>;
+
+    /// The layers Gemini splits `drawing` into, as the attachments a
+    /// See-through `session_create` takes, or why there are none, worded as
+    /// [`Self::draw`]'s. `step` is told each step before it runs, and stops
+    /// the split with `false`, which is `Ok(None)`.
+    fn split(
+        &self,
+        host: &Editor,
+        drawing: &[u8],
+        step: &mut dyn FnMut(SplitStep) -> bool,
+    ) -> Result<Option<NamedBytes>, String>;
 }
 
-/// The host's own image model, through `expression_art_draw`, which reads
-/// the key the person saved or `OPENAI_API_KEY`.
+/// The host's own image models: `expression_art_draw`, which reads the key
+/// the person saved or the service's key variable, and the host's split,
+/// which reads the saved Gemini key.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct HostDrawer;
 
@@ -26,11 +40,15 @@ impl ArtDrawer for HostDrawer {
         &self,
         host: &Editor,
         art: ExpressionArtKind,
+        service: ImageService,
         artwork: Attachments,
     ) -> Result<Vec<u8>, String> {
         let request = Request {
             id: 0,
-            command: Command::ExpressionArtDraw { art, service: None },
+            command: Command::ExpressionArtDraw {
+                art,
+                service: Some(service),
+            },
         };
         match host.handle_with(request, artwork) {
             (Reply::Ok { .. }, Some(payload)) => Ok(payload.bytes),
@@ -38,5 +56,15 @@ impl ArtDrawer for HostDrawer {
             (Reply::Err { message, .. }, _) => Err(message),
             (Reply::Event(_), _) => Err("the host answered with an event".to_owned()),
         }
+    }
+
+    fn split(
+        &self,
+        host: &Editor,
+        drawing: &[u8],
+        step: &mut dyn FnMut(SplitStep) -> bool,
+    ) -> Result<Option<NamedBytes>, String> {
+        host.split_drawing(drawing, step)
+            .map_err(|error| error.to_string())
     }
 }

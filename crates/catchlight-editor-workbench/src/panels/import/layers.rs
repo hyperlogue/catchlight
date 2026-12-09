@@ -35,7 +35,8 @@ impl Layers {
     }
 }
 
-/// What reading found: the layers, and the expression pictures beside them.
+/// What reading found: the layers, and the expression pictures and head
+/// graph beside them.
 #[derive(Debug)]
 pub struct Found {
     pub layers: Layers,
@@ -91,6 +92,7 @@ pub fn read(paths: &[PathBuf]) -> Result<Found, String> {
         match attachment.as_str() {
             "mouth_sheet" => beside.push((ExpressionArtKind::MouthSheet, bytes)),
             "closed_eyes" => beside.push((ExpressionArtKind::ClosedEyes, bytes)),
+            "head_graph" => beside.push((ExpressionArtKind::HeadGraph, bytes)),
             _ => {
                 if attachment == "psd" {
                     let file = name.rsplit('/').next().unwrap_or(name);

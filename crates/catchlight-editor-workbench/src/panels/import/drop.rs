@@ -1,5 +1,6 @@
 //! Where files dropped on the Editor go: a model file opens, a See-through
-//! export imports, and anything else is artwork for the active model.
+//! export imports, and anything else is artwork for the active model, or,
+//! with no model open, one image alone is a drawing to import.
 //!
 //! The rules are the web's `opensModel` and `opensLayers`, in
 //! `packages/editor-core/src/editor.ts`, and its drop handler.
@@ -11,6 +12,9 @@ use crate::notices::NoticeLevel;
 use crate::workbench::{Refusal, Workbench};
 
 pub const NO_MODEL_FOR_ARTWORK: &str = "Create a model first, then drop your artwork here.";
+
+/// The image formats a drawing to split may be in.
+pub const DRAWING_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
 fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension()
@@ -38,6 +42,20 @@ pub fn opens_layers(paths: &[PathBuf]) -> bool {
     })
 }
 
+/// The drawing among these files: one image alone, no export beside it.
+#[must_use]
+pub fn opens_drawing(paths: &[PathBuf]) -> Option<&Path> {
+    match paths {
+        [path]
+            if !opens_layers(paths)
+                && DRAWING_EXTENSIONS.iter().any(|e| has_extension(path, e)) =>
+        {
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
 /// What a drop came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dropped {
@@ -45,6 +63,8 @@ pub enum Dropped {
     Model(Option<JobId>),
     /// The import panel opens on the export, reading it.
     Layers,
+    /// With no model open, the import panel opens on the drawing.
+    Drawing,
     /// Artwork for the active model, which the artwork import takes.
     Artwork(Vec<PathBuf>),
 }
@@ -62,6 +82,10 @@ impl Workbench {
             return Ok(Dropped::Layers);
         }
         if self.active().is_none() {
+            if opens_drawing(&paths).is_some() {
+                self.import_step(super::Step::Open(paths))?;
+                return Ok(Dropped::Drawing);
+            }
             self.notify(NoticeLevel::Error, None, NO_MODEL_FOR_ARTWORK);
             return Err(Refusal::new(
                 catchlight_editor_protocol::ErrorCode::NoSession,

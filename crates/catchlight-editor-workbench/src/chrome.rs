@@ -726,7 +726,7 @@ impl Workbench {
                 vec![
                     Control::new(WindowAction::NewModel, "New model", "plus"),
                     Control::new(WindowAction::OpenModel, "Open model…", "group"),
-                    Control::new(WindowAction::ImportLayers, "Import from layers…", "spark"),
+                    Control::new(WindowAction::ImportLayers, "Import a character…", "spark"),
                     Control::new(WindowAction::ImportArtwork, "Import artwork…", "upload")
                         .enabled(self.can_import_artwork(active)),
                 ],
@@ -882,9 +882,10 @@ impl Workbench {
                 actions: [
                     Control::new(WindowAction::NewModel, "Create a model", "plus"),
                     Control::new(WindowAction::OpenModel, "Open a model", "group"),
-                    Control::new(WindowAction::ImportLayers, "Import from layers", "spark"),
+                    Control::new(WindowAction::ImportLayers, "Import a character", "spark"),
                 ],
-                footnote: "Or drop a .clm file or a See-through PSD anywhere on the canvas",
+                footnote: "Or drop a .clm file, a character drawing or a See-through PSD anywhere \
+                           on the canvas",
             }),
         }
     }
