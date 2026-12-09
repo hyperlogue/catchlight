@@ -7,6 +7,7 @@ use catchlight_editor_workbench::chrome::{
     CanvasChrome, Menus, PromptWording, StatusBar, Toolbar, WindowAction,
 };
 use catchlight_editor_workbench::palette::Palette;
+use catchlight_editor_workbench::panels::import::ImportChip;
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
 use catchlight_editor_workbench::panels::versions::Banner;
 use catchlight_editor_workbench::workspace::{
@@ -41,6 +42,8 @@ pub struct Seen {
     status: StatusBar,
     pub(crate) session: Option<Shown>,
     jobs: Vec<String>,
+    /// The hidden import dialog, in the top bar.
+    import_chip: Option<ImportChip>,
     /// The active tab's banner over the stage.
     pub(crate) banner: Option<Banner>,
     pub(crate) prompt: Option<(Prompt, PromptWording)>,
@@ -90,6 +93,7 @@ impl Seen {
             canvas: workbench.canvas_chrome(),
             status: workbench.status_bar(),
             session,
+            import_chip: workbench.import_chip(),
             jobs: workbench
                 .jobs()
                 .iter()
@@ -298,6 +302,30 @@ impl Shell {
                     .child(self.icon_button("redo", &toolbar.redo, cx)),
             )
             .child(div().flex_1())
+            .children(seen.import_chip.as_ref().map(|chip| {
+                div()
+                    .id("import-chip")
+                    .flex_none()
+                    .px(px(10.0))
+                    .py(px(3.0))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .text_size(TOKENS.font_size_small)
+                    .bg(if chip.failed {
+                        catchlight_ui::alpha(TOKENS.danger, 0.16)
+                    } else {
+                        TOKENS.accent_soft
+                    })
+                    .text_color(if chip.failed {
+                        TOKENS.danger
+                    } else {
+                        TOKENS.accent
+                    })
+                    .child(chip.text.clone())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.act(cx, |workbench| drop(workbench.open_import()));
+                    }))
+            }))
             .child(status)
             .child(
                 self.button("save", &toolbar.save, cx)

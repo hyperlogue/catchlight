@@ -17,7 +17,6 @@ mod dialog;
 mod drop;
 mod layers;
 mod run;
-mod view;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,9 +41,6 @@ pub use drop::{DRAWING_EXTENSIONS, Dropped, opens_drawing, opens_layers, opens_m
 pub use layers::{Layers, file_key};
 use run::{Outcome, Plan, Rigged, Running, Source, Tasks};
 pub use run::{Problem, Task, TaskState};
-pub use view::{
-    ArtAction, ArtRow, ImageModelView, ImportView, KeyView, LayersSection, PictureRow, StepRow,
-};
 
 /// A character drawing to split into layers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,7 +202,6 @@ impl std::fmt::Debug for ModelChange {
 
 #[derive(Debug)]
 struct Run {
-    job: JobId,
     cancel: Arc<AtomicBool>,
 }
 
@@ -1141,7 +1136,7 @@ impl Workbench {
             },
             move |workbench, outcome| workbench.imported(from, outcome),
         );
-        self.importer_mut().run = Some(Run { job, cancel });
+        self.importer_mut().run = Some(Run { cancel });
         Ok(job)
     }
 
