@@ -3,7 +3,7 @@ use std::fmt;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::service::{self, failed};
+use super::service::{self, NO_PICTURE, NOT_AN_EDIT};
 use super::{ImageEditor, Reading, Reply};
 use crate::error::{Result, RigError, ServiceFailure};
 use crate::grid::Rgb8;
@@ -147,16 +147,20 @@ impl ImageEditor for GptEditor {
         if !(200..300).contains(&status) {
             return Err(self.refused(status, &reply));
         }
-        let reply: Answer =
-            serde_json::from_slice(&reply).map_err(|_| failed("the reply is not an image edit"))?;
-        let picture = reply
+        let Ok(answer) = serde_json::from_slice::<Answer>(&reply) else {
+            return Ok(Reply::unread(reply, NOT_AN_EDIT, Reading::AsDrawn));
+        };
+        let picture = answer
             .data
             .and_then(|data| data.into_iter().next()?.b64_json)
-            .filter(|picture| !picture.is_empty())
-            .ok_or_else(service::no_picture)?;
-        Ok(Reply {
-            images: vec![service::image(picture)],
-            reading: Reading::AsDrawn,
+            .filter(|picture| !picture.is_empty());
+        Ok(match picture {
+            Some(picture) => Reply {
+                images: vec![service::image(picture)],
+                reading: Reading::AsDrawn,
+                unread: None,
+            },
+            None => Reply::unread(reply, NO_PICTURE, Reading::AsDrawn),
         })
     }
 }
@@ -374,6 +378,26 @@ mod tests {
         for (saved, env) in [(None, None), (blank(), blank())] {
             let error = key(saved, env).unwrap_err().to_string();
             assert_eq!(error, "save an OpenAI API key or set OPENAI_API_KEY first");
+        }
+    }
+
+    #[test]
+    fn a_reply_accepted_without_an_image_is_handed_back_whole() {
+        for (body, why) in [
+            ("{".to_owned(), "the reply is not an image edit"),
+            (
+                r#"{"data":[]}"#.to_owned(),
+                "the image edit returned no picture",
+            ),
+        ] {
+            let (address, server) = serve("200 OK", body.clone());
+            let reply =
+                ImageEditor::ask(&editor(&address), &reference(), "draw", (16, 32)).unwrap();
+            server.join().unwrap();
+            let unread = reply.unread.clone().unwrap();
+            assert_eq!((unread.body, unread.why.as_str()), (body.into_bytes(), why));
+            assert!(reply.images.is_empty());
+            assert!(reply.picture().unwrap_err().to_string().contains(why));
         }
     }
 }

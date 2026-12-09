@@ -96,9 +96,23 @@ pub fn send(
         error => refused(ServiceFailure::Other, error),
     };
     let mut response = request.send(body).map_err(unsent)?;
+    let status = response.status().as_u16();
     let reply = response.body_mut().with_config().limit(limit);
-    let reply = reply.read_to_vec().map_err(unsent)?;
-    Ok((response.status().as_u16(), reply))
+    let reply = reply.read_to_vec().map_err(|error| {
+        if !(200..300).contains(&status) {
+            return unsent(error);
+        }
+        let failure = match unsent(error) {
+            RigError::Service { failure, .. } => failure,
+            _ => ServiceFailure::Other,
+        };
+        refused(
+            failure,
+            "the reply could not be read in full, so nothing of it could be kept, though the \
+             service may have charged for it",
+        )
+    })?;
+    Ok((status, reply))
 }
 
 /// A reply's image as its bytes; one that is not base64 stays its text, so
@@ -109,9 +123,9 @@ pub fn image(base64: String) -> Vec<u8> {
         .unwrap_or_else(|_| base64.into_bytes())
 }
 
-pub fn no_picture() -> RigError {
-    RigError::Expression("the image edit returned no picture".to_owned())
-}
+/// Why a reply the service accepted holds no image.
+pub const NO_PICTURE: &str = "the image edit returned no picture";
+pub const NOT_AN_EDIT: &str = "the reply is not an image edit";
 
 #[cfg(test)]
 pub mod tests {

@@ -81,6 +81,9 @@ pub struct Response {
     pub from: MadeFrom,
     pub content: Vec<String>,
     pub reading: Reading,
+    /// The reply's whole body, kept when no image could be taken from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
     /// Why the reply could not be used, once that was found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unusable: Option<String>,

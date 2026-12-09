@@ -48,6 +48,17 @@ pub enum Reading {
 pub struct Reply {
     pub images: Vec<Vec<u8>>,
     pub reading: Reading,
+    /// The whole body of a reply the service accepted but no image could
+    /// be taken from, and why.
+    pub unread: Option<Unread>,
+}
+
+/// A paid reply without an image to take: its body as it came, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unread {
+    pub body: Vec<u8>,
+    /// Such as what the service said instead of drawing.
+    pub why: String,
 }
 
 fn unusable(message: impl Into<String>) -> RigError {
@@ -60,6 +71,7 @@ impl Reply {
         Ok(Self {
             images: layers.iter().map(pil::encode_png).collect::<Result<_>>()?,
             reading: Reading::AsDrawn,
+            unread: None,
         })
     }
 
@@ -68,7 +80,29 @@ impl Reply {
         Ok(Self {
             images: vec![pil::encode_rgb_png(picture)?],
             reading: Reading::AsDrawn,
+            unread: None,
         })
+    }
+
+    /// A reply whose `body` holds no image to take, for `why`.
+    #[must_use]
+    pub fn unread(body: Vec<u8>, why: impl Into<String>, reading: Reading) -> Self {
+        Self {
+            images: Vec::new(),
+            reading,
+            unread: Some(Unread {
+                body,
+                why: why.into(),
+            }),
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        match &self.unread {
+            Some(unread) => Err(unusable(unread.why.clone())),
+            None if self.images.is_empty() => Err(unusable("the reply has no image")),
+            None => Ok(()),
+        }
     }
 
     fn image(&self, index: usize) -> Result<Rgba8> {
@@ -79,9 +113,7 @@ impl Reply {
 
     /// The reply's first image as the picture asked for, on white.
     pub fn picture(&self) -> Result<Rgb8> {
-        if self.images.is_empty() {
-            return Err(unusable("the reply has no image"));
-        }
+        self.check()?;
         let picture = pil::on_white(&self.image(0)?);
         Ok(match self.reading {
             Reading::AsDrawn => picture,
@@ -105,6 +137,7 @@ impl Reply {
     /// Every image as a layer of the picture asked for, at the size the
     /// model drew it; refused unless they are all one size.
     pub fn layers(&self) -> Result<Vec<Rgba8>> {
+        self.check()?;
         let mut layers: Vec<Rgba8> = Vec::with_capacity(self.images.len());
         for index in 0..self.images.len() {
             let layer = self.image(index)?;
@@ -197,6 +230,7 @@ mod tests {
                 height: 2,
                 canvas: (8, 4),
             },
+            unread: None,
         }
     }
 
@@ -224,18 +258,21 @@ mod tests {
         let mixed = Reply {
             images: vec![small.clone(), large],
             reading: Reading::AsDrawn,
+            unread: None,
         };
         let error = mixed.layers().unwrap_err().to_string();
         assert!(error.contains("2×2 and 2×3"), "{error}");
         let broken = Reply {
             images: vec![small, b"text".to_vec()],
             reading: Reading::AsDrawn,
+            unread: None,
         };
         let error = broken.layers().unwrap_err().to_string();
         assert!(error.contains("image 2 of the reply"), "{error}");
         let empty = Reply {
             images: Vec::new(),
             reading: Reading::AsDrawn,
+            unread: None,
         };
         assert!(empty.picture().is_err());
     }

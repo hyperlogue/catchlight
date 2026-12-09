@@ -223,23 +223,44 @@ impl Effective {
             .into_bytes()
     }
 
-    /// The layers over each other on a transparent canvas.
-    pub fn composed(&self) -> Result<Rgba8, EditorError> {
+    /// The layers over each other on a transparent canvas fitting
+    /// `max_side`. Each layer is scaled down before it is laid on, so only
+    /// one layer is ever held at full size.
+    pub fn composed(&self, max_side: usize) -> Result<Rgba8, EditorError> {
         let [h, w] = self.frame;
-        let mut canvas = Rgba8::new(h, w, [0; 4]);
-        for &(_, [left, top, _, _], _, ref png) in &self.parts {
+        let side = max_side.max(1);
+        let (out_h, out_w) = pil::thumbnail_size((h, w), (side, side));
+        let (sx, sy) = (out_w as f64 / w as f64, out_h as f64 / h as f64);
+        let mut canvas = Rgba8::new(out_h, out_w, [0; 4]);
+        for &(_, [x0, y0, x1, y1], _, ref png) in &self.parts {
+            let at = |v: i64, scale: f64| (v as f64 * scale).round() as i64;
+            let (left, top) = (at(x0, sx), at(y0, sy));
+            let (lw, lh) = ((at(x1, sx) - left).max(1), (at(y1, sy) - top).max(1));
             let layer = pil::decode_rgba(png).map_err(|e| refused(&e))?;
-            let (x0, y0) = ((-left).max(0) as usize, (-top).max(0) as usize);
-            let (x1, y1) = (
-                (w as i64 - left).clamp(0, layer.w() as i64) as usize,
-                (h as i64 - top).clamp(0, layer.h() as i64) as usize,
+            let layer = if layer.shape() == (lh as usize, lw as usize) {
+                layer
+            } else {
+                pil::resize(&layer, (lh as usize, lw as usize), pil::Filter::Lanczos)
+            };
+            let (cx0, cy0) = ((-left).max(0) as usize, (-top).max(0) as usize);
+            let (cx1, cy1) = (
+                (out_w as i64 - left).clamp(0, lw) as usize,
+                (out_h as i64 - top).clamp(0, lh) as usize,
             );
-            if x0 >= x1 || y0 >= y1 {
+            if cx0 >= cx1 || cy0 >= cy1 {
                 continue;
             }
-            let seen = layer.crop(Window { y0, y1, x0, x1 });
-            let at = ((top.max(0)) as usize, (left.max(0)) as usize);
-            pil::alpha_composite(&mut canvas, &seen, at);
+            let seen = layer.crop(Window {
+                y0: cy0,
+                y1: cy1,
+                x0: cx0,
+                x1: cx1,
+            });
+            pil::alpha_composite(
+                &mut canvas,
+                &seen,
+                (top.max(0) as usize, left.max(0) as usize),
+            );
         }
         Ok(canvas)
     }

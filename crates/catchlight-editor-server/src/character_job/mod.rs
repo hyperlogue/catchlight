@@ -15,7 +15,7 @@ mod source;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -237,6 +237,31 @@ pub struct JobSummary {
     pub paid: bool,
     /// The current drawing's version, to ask for its thumbnail.
     pub drawing_version: Option<u32>,
+}
+
+/// One row of [`CharacterJobs::list`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobEntry {
+    Job(JobSummary),
+    /// A job directory whose record cannot be read; it can only be
+    /// deleted.
+    Unreadable(UnreadableJob),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableJob {
+    /// The directory's name.
+    pub id: JobId,
+    /// Why, in plain words.
+    pub reason: String,
+    pub dir: PathBuf,
+}
+
+/// Why a record cannot be read.
+enum Unreadable {
+    Missing,
+    Io(io::Error),
+    Said(String),
 }
 
 /// A paid reply the job keeps, usable or not.
@@ -577,6 +602,42 @@ pub fn tuning_overrides(tuning: &[(String, f64)]) -> Result<Vec<Override>, Strin
 
 type Availability = Vec<(Unit, Result<(), String>)>;
 
+/// How many results each of the store's caches holds.
+const RECENT: usize = 8;
+
+/// The few results used most recently.
+#[derive(Debug)]
+struct Recent<K, V> {
+    most: usize,
+    /// The most recently used last.
+    entries: VecDeque<(K, V)>,
+}
+
+impl<K: PartialEq, V: Clone> Recent<K, V> {
+    const fn new(most: usize) -> Self {
+        Self {
+            most,
+            entries: VecDeque::new(),
+        }
+    }
+
+    fn get(&mut self, key: &K) -> Option<V> {
+        let at = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(at)?;
+        let value = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(value)
+    }
+
+    fn put(&mut self, key: K, value: V) {
+        self.entries.retain(|(k, _)| *k != key);
+        self.entries.push_back((key, value));
+        while self.entries.len() > self.most {
+            self.entries.pop_front();
+        }
+    }
+}
+
 /// A set's picture: the job, the set's layers and the largest side.
 type Composed = (JobId, Fingerprint, usize);
 
@@ -586,8 +647,8 @@ pub struct CharacterJobs {
     root: PathBuf,
     /// Which pictures each set of layers can be drawn from, as building
     /// the character to find out takes a while.
-    drawable: Mutex<HashMap<(JobId, Fingerprint), Availability>>,
-    composed: Mutex<HashMap<Composed, Vec<u8>>>,
+    drawable: Mutex<Recent<(JobId, Fingerprint), Availability>>,
+    composed: Mutex<Recent<Composed, Vec<u8>>>,
 }
 
 /// This user's jobs directory: `jobs` beside the directory
@@ -606,8 +667,8 @@ impl CharacterJobs {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
-            drawable: Mutex::default(),
-            composed: Mutex::default(),
+            drawable: Mutex::new(Recent::new(RECENT)),
+            composed: Mutex::new(Recent::new(RECENT)),
         }
     }
 
@@ -650,26 +711,38 @@ impl CharacterJobs {
     }
 
     fn read_record(&self, id: &JobId) -> Result<Record, EditorError> {
+        self.record_of(id).map_err(|why| match why {
+            Unreadable::Missing => bad(format!("there is no character job {id}")),
+            Unreadable::Io(e) => named(&self.dir(id).join(RECORD), e),
+            Unreadable::Said(why) => bad(format!("the character job {id} cannot be used: {why}")),
+        })
+    }
+
+    fn record_of(&self, id: &JobId) -> Result<Record, Unreadable> {
         let path = self.dir(id).join(RECORD);
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(bad(format!("there is no character job {id}")));
-            }
-            Err(e) => return Err(named(&path, e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Unreadable::Missing),
+            Err(e) => return Err(Unreadable::Io(e)),
         };
         let format = serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
             .and_then(|value| value.get("format")?.as_u64());
-        if format.is_some_and(|format| format > u64::from(record::FORMAT)) {
-            return Err(bad(format!(
-                "{}: written by a newer editor (format {})",
-                path.display(),
-                format.unwrap_or_default()
-            )));
+        let said = |why: String| Err(Unreadable::Said(why));
+        match format {
+            Some(format) if format > u64::from(record::FORMAT) => {
+                return said(format!(
+                    "it was written by a newer version of the editor (record format {format})"
+                ));
+            }
+            Some(format) if format < u64::from(record::FORMAT) => {
+                return said(format!(
+                    "it was written by an earlier version of the editor (record format {format})"
+                ));
+            }
+            _ => {}
         }
-        serde_json::from_slice(&bytes)
-            .map_err(|e| bad(format!("{}: not a character job: {e}", path.display())))
+        serde_json::from_slice(&bytes).or_else(|e| said(format!("its record cannot be read: {e}")))
     }
 
     fn write_record(&self, id: &JobId, record: &Record) -> Result<(), EditorError> {
@@ -762,15 +835,25 @@ impl CharacterJobs {
     }
 
     /// Every job, the most recently changed first, without reading any
-    /// image. A job whose record cannot be read is left out.
+    /// image; then every job directory whose record cannot be read, which
+    /// may still hold paid replies.
     #[must_use]
-    pub fn list(&self) -> Vec<JobSummary> {
-        let mut jobs: Vec<JobSummary> = self.all().iter().map(CharacterJob::summary).collect();
+    pub fn list(&self) -> Vec<JobEntry> {
+        let (mut jobs, mut unreadable): (Vec<_>, Vec<_>) = (Vec::new(), Vec::new());
+        for job in self.all() {
+            match job {
+                Ok(job) => jobs.push(job.summary()),
+                Err(job) => unreadable.push(job),
+            }
+        }
         jobs.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| b.id.cmp(&a.id)));
-        jobs
+        unreadable.sort_by(|a, b| a.id.cmp(&b.id));
+        let jobs = jobs.into_iter().map(JobEntry::Job);
+        jobs.chain(unreadable.into_iter().map(JobEntry::Unreadable))
+            .collect()
     }
 
-    fn all(&self) -> Vec<CharacterJob> {
+    fn all(&self) -> Vec<Result<CharacterJob, UnreadableJob>> {
         let entries = match std::fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(e) => {
@@ -782,15 +865,25 @@ impl CharacterJobs {
         };
         entries
             .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
             .filter_map(|entry| {
                 let id = JobId::parse(entry.file_name().to_str()?)?;
-                match self.read_record(&id) {
-                    Ok(record) => Some(CharacterJob { id, record }),
-                    Err(error) => {
-                        tracing::warn!(job = %id, "skipping a character job: {error}");
-                        None
+                Some(match self.record_of(&id) {
+                    Ok(record) => Ok(CharacterJob { id, record }),
+                    Err(why) => {
+                        let reason = match why {
+                            Unreadable::Missing => "it has no record".to_owned(),
+                            Unreadable::Io(e) => format!("its record cannot be read: {e}"),
+                            Unreadable::Said(why) => why,
+                        };
+                        tracing::warn!(job = %id, "a character job cannot be read: {reason}");
+                        Err(UnreadableJob {
+                            dir: self.dir(&id),
+                            id,
+                            reason,
+                        })
                     }
-                }
+                })
             })
             .collect()
     }
@@ -801,6 +894,7 @@ impl CharacterJobs {
         let hash = crate::lifecycle::sha256(drawing);
         self.all()
             .into_iter()
+            .flatten()
             .filter(|job| {
                 job.record
                     .drawing
@@ -818,19 +912,21 @@ impl CharacterJobs {
         })
     }
 
-    /// Removes the job and everything made for it. Its record goes first,
-    /// holding its lock, so a change that comes after finds no job and
-    /// writes nothing.
+    /// Removes the job and everything made for it, or the directory of a
+    /// job whose record cannot be read. Its record goes first, holding its
+    /// lock, so a change that comes after finds no job and writes nothing.
     pub fn delete(&self, id: &JobId) -> Result<(), EditorError> {
         let dir = self.dir(id);
+        if !dir.exists() {
+            return Ok(());
+        }
         {
-            let _held = match self.hold(id) {
-                Ok(held) => held,
-                Err(_) if !dir.join(RECORD).exists() => return Ok(()),
-                Err(error) => return Err(error),
-            };
+            let _held = self.hold(id).ok();
             let record = dir.join(RECORD);
-            std::fs::remove_file(&record).map_err(|e| named(&record, e))?;
+            match std::fs::remove_file(&record) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(named(&record, e)),
+                _ => {}
+            }
         }
         match std::fs::remove_dir_all(&dir) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(named(&dir, e)),
@@ -1118,13 +1214,11 @@ impl CharacterJobs {
             .ok_or_else(|| bad("the layers have no info"))?;
         let cached = (id.clone(), fingerprint, max_side);
         if let Some(png) = lock(&self.composed).get(&cached) {
-            return Ok(png.clone());
+            return Ok(png);
         }
-        let composed = self.effective(id, set)?.composed()?;
-        let side = max_side.max(1);
-        let small = pil::thumbnail(&composed, (side, side), pil::Filter::Lanczos);
-        let png = pil::encode_png(&small).map_err(|e| crate::see_through::refused(&e))?;
-        lock(&self.composed).insert(cached, png.clone());
+        let composed = self.effective(id, set)?.composed(max_side)?;
+        let png = pil::encode_png(&composed).map_err(|e| crate::see_through::refused(&e))?;
+        lock(&self.composed).put(cached, png.clone());
         Ok(png)
     }
 
@@ -1236,10 +1330,10 @@ impl CharacterJobs {
             return units;
         };
         let cached = (job.id.clone(), fingerprint);
-        let drawable = lock(&self.drawable).get(&cached).cloned();
+        let drawable = lock(&self.drawable).get(&cached);
         let drawable = drawable.unwrap_or_else(|| {
             let found = self.drawable(job);
-            lock(&self.drawable).insert(cached, found.clone());
+            lock(&self.drawable).put(cached, found.clone());
             found
         });
         for (unit, available) in &mut units {

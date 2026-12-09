@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use catchlight_auto_rig::expressions::{decode, on_white, read_drawn, small_enough};
 use catchlight_auto_rig::grid::{Rgb8, Rgba8};
-use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter, Reply};
+use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter, Reply, Unread};
 use catchlight_auto_rig::{Export, split};
 use catchlight_editor_protocol::{ErrorCode, ImageService};
 
@@ -226,6 +226,11 @@ impl Running<'_> {
                 .iter()
                 .map(|bytes| self.jobs.put(self.id, bytes))
                 .collect::<Result<Vec<_>, _>>()?;
+            let body = reply
+                .unread
+                .as_ref()
+                .map(|unread| self.jobs.put(self.id, &unread.body))
+                .transpose()?;
             let id = record.take_id();
             record.responses.push(Response {
                 id,
@@ -236,6 +241,7 @@ impl Running<'_> {
                 from,
                 content,
                 reading: reply.reading,
+                body,
                 unusable: None,
             });
             Ok(id)
@@ -455,9 +461,20 @@ impl CharacterJobs {
             .iter()
             .map(|hash| self.content(id, hash))
             .collect::<Result<_, _>>()?;
+        let unread = match &response.body {
+            Some(body) => Some(Unread {
+                body: self.content(id, body)?,
+                why: response
+                    .unusable
+                    .clone()
+                    .unwrap_or_else(|| "no image could be taken from the reply".to_owned()),
+            }),
+            None => None,
+        };
         Ok(Reply {
             images,
             reading: response.reading,
+            unread,
         })
     }
 

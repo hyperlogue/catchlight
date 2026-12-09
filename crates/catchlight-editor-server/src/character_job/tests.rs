@@ -118,6 +118,8 @@ struct Splitter {
 /// What is wrong with a reply that came back paid for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Broken {
+    /// Accepted, but with something other than images.
+    NoImage,
     NineImages,
     MixedSizes,
     Undecodable,
@@ -125,6 +127,14 @@ enum Broken {
 
 fn broken(mut reply: Reply, broken: Option<Broken>) -> Reply {
     match broken {
+        Some(Broken::NoImage) => {
+            let body = br#"{"status": "failed", "steps": []}"#.to_vec();
+            return Reply::unread(
+                body,
+                "the image edit returned no picture: failed",
+                reply.reading,
+            );
+        }
         Some(Broken::NineImages) => reply.images.truncate(9),
         Some(Broken::MixedSizes) => {
             reply.images[3] = pil::encode_png(&Rgba8::new(5, 7, [0; 4])).unwrap();
@@ -223,6 +233,7 @@ impl ImageEditor for Editor {
         let mut reply = Reply::of_picture(&self.drawn(reference, prompt, size)?)?;
         match self.broken {
             Some(Broken::Undecodable) => reply.images[0] = b"not an image".to_vec(),
+            Some(Broken::NoImage) => reply = broken(reply, Some(Broken::NoImage)),
             Some(_) => {
                 let extra = pil::encode_png(&Rgba8::new(5, 7, [0; 4])).unwrap();
                 reply.images.extend(vec![extra; 8]);
@@ -339,6 +350,16 @@ fn run(
     (outcome, heard.into_inner().unwrap())
 }
 
+fn summaries(jobs: &CharacterJobs) -> Vec<JobSummary> {
+    jobs.list()
+        .into_iter()
+        .filter_map(|entry| match entry {
+            JobEntry::Job(job) => Some(job),
+            JobEntry::Unreadable(_) => None,
+        })
+        .collect()
+}
+
 fn plan(jobs: &CharacterJobs, id: &JobId, units: &[Unit]) -> RunPlan {
     let asked: Vec<_> = units.iter().map(|&u| (u, ImageService::OpenAi)).collect();
     jobs.open(id).unwrap().plan(&asked).unwrap()
@@ -387,7 +408,7 @@ fn a_job_and_its_files_outlast_the_store() {
     assert_eq!(again.file_bytes(&id, HEAD, None).unwrap(), head);
 
     again.rename(&id, "Mira").unwrap();
-    let listed = jobs.list();
+    let listed = summaries(&jobs);
     assert_eq!(listed.len(), 1);
     let summary = &listed[0];
     assert_eq!(summary.name, "Mira");
@@ -395,7 +416,7 @@ fn a_job_and_its_files_outlast_the_store() {
     assert!(summary.pictures.is_empty());
 
     jobs.delete(&id).unwrap();
-    assert!(jobs.list().is_empty());
+    assert!(summaries(&jobs).is_empty());
     assert!(jobs.open(&id).is_err());
 }
 
@@ -579,7 +600,7 @@ fn a_split_and_its_pictures_run_together_and_the_pictures_go_with_their_layers()
     let sheet = job.file_of(MOUTH_SHEET).unwrap();
     assert_eq!(sheet.state, FileState::Generated);
     assert!(!sheet.outdated());
-    let summary = &jobs.list()[0];
+    let summary = &summaries(&jobs)[0];
     assert!(summary.has_layers);
     assert_eq!(
         summary.pictures,
@@ -741,20 +762,49 @@ fn the_same_drawing_finds_its_job() {
 }
 
 #[test]
-fn a_job_whose_record_cannot_be_read_is_left_out_of_the_list() {
+fn a_job_whose_record_cannot_be_read_is_listed_and_can_only_be_deleted() {
     let (_dir, jobs) = store();
     let kept = jobs.create_from_drawing(&drawing(240), "a.png").unwrap();
     let torn = jobs.create("torn").unwrap();
-    std::fs::write(jobs.dir(&torn).join(RECORD), b"{\"format\": 1, \"na").unwrap();
+    std::fs::write(jobs.dir(&torn).join(RECORD), b"{\"format\": 2, \"na").unwrap();
     let newer = jobs.create("newer").unwrap();
     let path = jobs.dir(&newer).join(RECORD);
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, text.replace("\"format\": 2", "\"format\": 99")).unwrap();
+    let older = jobs.create("older").unwrap();
+    let path = jobs.dir(&older).join(RECORD);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("\"format\": 2", "\"format\": 1")).unwrap();
     std::fs::create_dir_all(jobs.root().join("not-a-job!")).unwrap();
-    let listed: Vec<JobId> = jobs.list().into_iter().map(|job| job.id).collect();
-    assert_eq!(listed, [kept]);
+
+    let listed = jobs.list();
+    assert_eq!(listed.len(), 4);
+    assert!(matches!(&listed[0], JobEntry::Job(job) if job.id == kept));
+    let reason = |id: &JobId| {
+        listed
+            .iter()
+            .find_map(|entry| match entry {
+                JobEntry::Unreadable(job) if job.id == *id => Some(job.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert!(reason(&torn).reason.contains("cannot be read"));
+    assert!(reason(&newer).reason.contains("newer version"));
+    assert!(reason(&older).reason.contains("earlier version"));
+    assert_eq!(reason(&torn).dir, jobs.dir(&torn));
+
     let error = jobs.open(&newer).unwrap_err().to_string();
-    assert!(error.contains("newer editor"), "{error}");
+    assert!(error.contains("newer version"), "{error}");
+    let head = png(&image::RgbaImage::from_pixel(
+        4,
+        4,
+        image::Rgba([1, 0, 0, 255]),
+    ));
+    assert!(jobs.give(&torn, HEAD, &head, "head.png").is_err());
+    jobs.delete(&torn).unwrap();
+    assert!(!jobs.dir(&torn).exists());
+    assert_eq!(jobs.list().len(), 3);
 }
 
 #[test]
@@ -823,7 +873,7 @@ fn a_job_is_rigged_from_its_current_files_with_its_settings() {
     );
     let job = jobs.open(&id).unwrap();
     assert_eq!(job.rig_settings(), &settings);
-    assert!(job.rigged().is_some() && jobs.list()[0].rigged.is_some());
+    assert!(job.rigged().is_some() && summaries(&jobs)[0].rigged.is_some());
 
     let editor = crate::Editor::new();
     let (session, _) = editor.open_model(rigged.model, &rigged.name).unwrap();
@@ -902,11 +952,17 @@ fn kept_unusable(jobs: &CharacterJobs, id: &JobId, failure: &UnitFailure, images
     assert_eq!(response.images, images);
     let reply = jobs.reply(id, kept).unwrap();
     assert_eq!(reply.images.len(), images);
+    if images == 0 {
+        let unread = reply.unread.unwrap();
+        assert!(unread.body.starts_with(b"{"), "the body is kept as it came");
+        assert!(response.unusable.unwrap().contains("no picture"));
+    }
 }
 
 #[test]
 fn a_body_reply_that_cannot_be_read_is_kept_and_not_asked_for_again_unbidden() {
     for (fault, images) in [
+        (Broken::NoImage, 0),
         (Broken::NineImages, 9),
         (Broken::MixedSizes, 10),
         (Broken::Undecodable, 10),
@@ -934,6 +990,7 @@ fn a_body_reply_that_cannot_be_read_is_kept_and_not_asked_for_again_unbidden() {
 #[test]
 fn a_face_reply_that_cannot_be_read_is_kept_and_not_asked_for_again_unbidden() {
     for (fault, images) in [
+        (Broken::NoImage, 0),
         (Broken::NineImages, 9),
         (Broken::MixedSizes, 10),
         (Broken::Undecodable, 10),
@@ -978,6 +1035,15 @@ fn a_picture_reply_that_cannot_be_read_is_kept_and_nothing_else_changes() {
     let before = jobs.open(&id).unwrap().files();
     let (outcome, _) = run(&jobs, &id, &[Unit::MouthSheet], &services);
     kept_unusable(&jobs, &id, &failure(&outcome, Unit::MouthSheet), 1);
+    let refused = Services {
+        editor: Arc::new(Editor {
+            broken: Some(Broken::NoImage),
+            ..Editor::default()
+        }),
+        ..Services::default()
+    };
+    let (outcome, _) = run(&jobs, &id, &[Unit::MouthSheet], &refused);
+    kept_unusable(&jobs, &id, &failure(&outcome, Unit::MouthSheet), 0);
     let job = jobs.open(&id).unwrap();
     assert_eq!(job.files(), before);
     assert_eq!(
@@ -1245,7 +1311,7 @@ fn pictures_for_the_panel_are_small_and_kept() {
     assert_eq!(std::fs::read_dir(&derived).unwrap().count(), 1);
     std::fs::remove_dir_all(&derived).unwrap();
     assert_eq!(jobs.thumbnail(&id, DRAWING, None, 30).unwrap(), thumbnail);
-    let summary = &jobs.list()[0];
+    let summary = &summaries(&jobs)[0];
     assert!(!summary.paid);
     assert_eq!(
         summary.drawing_version,
@@ -1261,4 +1327,24 @@ fn pictures_for_the_panel_are_small_and_kept() {
             .unwrap()
             .optional
     );
+}
+
+#[test]
+fn the_stores_caches_keep_only_the_latest_few() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    let set = jobs.open(&id).unwrap().layer_sets()[0].id;
+    for side in 1..=2 * RECENT {
+        let png = jobs.layer_set_picture(&id, set, side * 8).unwrap();
+        let (h, w) = pil::decode_rgba(&png).unwrap().shape();
+        assert_eq!(h.max(w), side * 8);
+    }
+    assert_eq!(lock(&jobs.composed).entries.len(), RECENT);
+
+    let mut recent = Recent::new(2);
+    recent.put(1, 'a');
+    recent.put(2, 'b');
+    assert_eq!(recent.get(&1), Some('a'));
+    recent.put(3, 'c');
+    assert_eq!((recent.get(&2), recent.get(&1)), (None, Some('a')));
 }

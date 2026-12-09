@@ -5,7 +5,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::service::{self, failed};
+use super::service::{self, NO_PICTURE, NOT_AN_EDIT};
 use super::{ImageEditor, LayerSplitter, Reading, Reply};
 use crate::error::{Result, RigError, ServiceFailure};
 use crate::grid::Rgb8;
@@ -154,14 +154,15 @@ impl GeminiEditor {
         service::refused(service::failure_of(status), said)
     }
 
-    /// The pictures the model drew for `prompt` from `pictures`, as base64.
+    /// The reply to `prompt` with `pictures`, read as `reading`.
     fn send(
         &self,
         pictures: &[Rgb8],
         prompt: &str,
         frame: &Frame,
         layers: bool,
-    ) -> Result<Vec<String>> {
+        reading: Reading,
+    ) -> Result<Reply> {
         let mut input = Vec::new();
         for picture in pictures {
             let data = STANDARD.encode(pil::encode_rgb_png(picture)?);
@@ -203,24 +204,34 @@ impl GeminiEditor {
         if !(200..300).contains(&status) {
             return Err(self.refused(status, &reply));
         }
-        let reply: Answer =
-            serde_json::from_slice(&reply).map_err(|_| failed("the reply is not an image edit"))?;
-        let drawn = reply.steps.into_iter().filter(|s| s.kind == "model_output");
+        let Ok(answer) = serde_json::from_slice::<Answer>(&reply) else {
+            return Ok(Reply::unread(reply, NOT_AN_EDIT, reading));
+        };
+        let drawn = answer
+            .steps
+            .into_iter()
+            .filter(|s| s.kind == "model_output");
         let drawn = drawn.flat_map(|step| step.content);
         let drawn = drawn.filter(|content| content.kind == "image");
-        let pictures: Vec<String> = drawn
+        let pictures: Vec<Vec<u8>> = drawn
             .filter_map(|content| content.data.filter(|data| !data.is_empty()))
+            .map(service::image)
             .collect();
         if !pictures.is_empty() {
-            return Ok(pictures);
+            return Ok(Reply {
+                images: pictures,
+                reading,
+                unread: None,
+            });
         }
-        Err(match reply.status.filter(|status| status != "completed") {
-            Some(status) => RigError::Expression(format!(
-                "the image edit returned no picture: {}",
+        let why = match answer.status.filter(|status| status != "completed") {
+            Some(status) => format!(
+                "{NO_PICTURE}: {}",
                 service::told(&status, &self.key, &KEY_KINDS)
-            )),
-            None => service::no_picture(),
-        })
+            ),
+            None => NO_PICTURE.to_owned(),
+        };
+        Ok(Reply::unread(reply, why, reading))
     }
 }
 
@@ -245,15 +256,12 @@ impl ImageEditor for GeminiEditor {
         } else {
             reference.clone()
         };
-        let drawn = self.send(&[sent], prompt, &frame, false)?;
-        Ok(Reply {
-            images: drawn.into_iter().map(service::image).collect(),
-            reading: Reading::OnPage {
-                width,
-                height,
-                canvas: frame.canvas,
-            },
-        })
+        let reading = Reading::OnPage {
+            width,
+            height,
+            canvas: frame.canvas,
+        };
+        self.send(&[sent], prompt, &frame, false, reading)
     }
 }
 
@@ -277,15 +285,12 @@ impl LayerSplitter for GeminiEditor {
                 page(&sized, frame.canvas)
             })
             .collect();
-        let drawn = self.send(&sent, prompt, &frame, true)?;
-        Ok(Reply {
-            images: drawn.into_iter().map(service::image).collect(),
-            reading: Reading::OnPage {
-                width,
-                height,
-                canvas: frame.canvas,
-            },
-        })
+        let reading = Reading::OnPage {
+            width,
+            height,
+            canvas: frame.canvas,
+        };
+        self.send(&sent, prompt, &frame, true, reading)
     }
 }
 
@@ -612,6 +617,31 @@ mod tests {
         for (saved, env) in [(None, None), (blank(), blank())] {
             let error = key(saved, env).unwrap_err().to_string();
             assert_eq!(error, "save a Gemini API key or set GEMINI_API_KEY first");
+        }
+    }
+
+    #[test]
+    fn a_reply_accepted_without_an_image_is_handed_back_whole() {
+        for (body, why) in [
+            ("{".to_owned(), "the reply is not an image edit"),
+            (
+                r#"{"status":"failed","steps":[]}"#.to_owned(),
+                "the image edit returned no picture: failed",
+            ),
+        ] {
+            let (address, server) = serve("200 OK", body.clone());
+            let reply = ImageEditor::ask(
+                &editor(&address),
+                &Rgb8::new(2, 3, [9; 3]),
+                "draw",
+                (16, 32),
+            )
+            .unwrap();
+            server.join().unwrap();
+            let unread = reply.unread.clone().unwrap();
+            assert_eq!((unread.body, unread.why.as_str()), (body.into_bytes(), why));
+            assert!(reply.images.is_empty());
+            assert!(reply.picture().unwrap_err().to_string().contains(why));
         }
     }
 }
