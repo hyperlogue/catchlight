@@ -490,7 +490,7 @@ mod tests {
             .iter()
             .map(|(name, part)| (part["depth_median"].as_f64().unwrap(), name.clone()))
             .collect();
-        by_depth.sort_by(|a, b| b.0.total_cmp(&a.0));
+        by_depth.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         assert_eq!(images.len(), by_depth.len());
         (info, by_depth.into_iter().map(|(_, name)| name).collect())
     }
