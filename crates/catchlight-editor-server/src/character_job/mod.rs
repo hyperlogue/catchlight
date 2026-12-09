@@ -436,6 +436,14 @@ impl CharacterJob {
         self.record.usable_body().is_some()
     }
 
+    /// A face response is paid for that no layer set was assembled from, so
+    /// a run of [`Unit::Face`] makes the set without a request. Asking for
+    /// the face again once a set is made pays again.
+    #[must_use]
+    pub fn face_awaits_assembling(&self) -> bool {
+        self.record.face_to_assemble().is_some()
+    }
+
     /// The files `unit` makes in this job.
     #[must_use]
     pub fn files_of(&self, unit: Unit) -> Vec<String> {

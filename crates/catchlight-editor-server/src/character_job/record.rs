@@ -282,6 +282,19 @@ impl Record {
             .find(|r| r.unit == Unit::Body && r.from == MadeFrom::Drawing { drawing })
     }
 
+    /// The latest face response framed on the usable body, when no layer
+    /// set was assembled from it: assembling it costs nothing.
+    pub fn face_to_assemble(&self) -> Option<&Response> {
+        let body = self.usable_body()?;
+        let face = self.responses.iter().rev().find(|r| {
+            r.unit == Unit::Face && matches!(r.from, MadeFrom::Body { body: b, .. } if b == body.id)
+        })?;
+        let assembled = self.sets.iter().any(|set| {
+            matches!(&set.origin, Origin::Generated { responses } if responses.contains(&face.id))
+        });
+        (!assembled).then_some(face)
+    }
+
     /// Made from a drawing version that is no longer current.
     pub fn set_outdated(&self, set: &Set) -> bool {
         set.drawing

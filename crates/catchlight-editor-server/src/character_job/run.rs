@@ -194,20 +194,35 @@ impl Running<'_> {
         Ok((id, layers))
     }
 
-    /// The face request framed on `body`, and the layer set assembled from
-    /// both, made current.
+    /// The layer set assembled from `body` and a face response framed on it,
+    /// made current: from `kept`, a face response no set was assembled
+    /// from, when it assembles, and else from a new face request.
     fn face(
         &self,
         drawing: &Rgb8,
         from: u32,
-        (body_id, body): (u32, &[Rgba8]),
+        body: (u32, &[Rgba8]),
+        kept: Option<u32>,
     ) -> Result<(), EditorError> {
+        if let Some(face_id) = kept {
+            let assembled = self
+                .jobs
+                .response_layers(self.id, face_id)
+                .and_then(|face| self.assemble(drawing, from, body, (face_id, &face)));
+            match assembled {
+                Ok(()) => return Ok(()),
+                Err(error) => tracing::warn!(
+                    job = %self.id,
+                    "the kept face response did not assemble, so it is asked for again: {error}"
+                ),
+            }
+        }
         let splitter = self.jobs.splitter(self.services)?;
-        let face = split::face(&*splitter.client, drawing, body).map_err(|e| refused(&e))?;
+        let face = split::face(&*splitter.client, drawing, body.1).map_err(|e| refused(&e))?;
         let pngs = png_layers(&face)?;
         let made = MadeFrom::Body {
             drawing: from,
-            body: body_id,
+            body: body.0,
         };
         let face_id = self.keep(
             Unit::Face,
@@ -217,8 +232,20 @@ impl Running<'_> {
             &pngs,
             |_, _| {},
         )?;
+        self.assemble(drawing, from, body, (face_id, &face))
+    }
+
+    /// Assembles the body and face responses into a layer set, kept and
+    /// made current.
+    fn assemble(
+        &self,
+        drawing: &Rgb8,
+        from: u32,
+        (body_id, body): (u32, &[Rgba8]),
+        (face_id, face): (u32, &[Rgba8]),
+    ) -> Result<(), EditorError> {
         let assembled =
-            split::assemble(drawing, body, &face, split::ENLARGE).map_err(|e| refused(&e))?;
+            split::assemble(drawing, body, face, split::ENLARGE).map_err(|e| refused(&e))?;
         let Export::Optimized { info, images } = assembled.export else {
             return Err(bad("the split did not come back as layers"));
         };
@@ -333,6 +360,22 @@ fn frame_of(info: &[u8]) -> Result<[usize; 2], EditorError> {
 }
 
 impl CharacterJobs {
+    /// The raw layers of the split response `response`.
+    fn response_layers(&self, id: &JobId, response: u32) -> Result<Vec<Rgba8>, EditorError> {
+        let record = self.read_record(id)?;
+        let response = record
+            .response(response)
+            .ok_or_else(|| bad(format!("no response {response}")))?;
+        response
+            .content
+            .iter()
+            .map(|hash| {
+                let png = self.content(id, hash)?;
+                decode(&png, "split layer", small_enough, pil::decode_rgba).map_err(|e| refused(&e))
+            })
+            .collect()
+    }
+
     fn splitter(
         &self,
         services: &dyn ImageServices,
@@ -411,23 +454,19 @@ impl CharacterJobs {
                 let body = record
                     .usable_body()
                     .ok_or_else(|| bad("no body response"))?;
-                let layers = body
-                    .content
-                    .iter()
-                    .map(|hash| {
-                        let png = self.content(id, hash)?;
-                        decode(&png, "body layer", small_enough, pil::decode_rgba)
-                            .map_err(|e| refused(&e))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                (body.id, layers)
+                (body.id, self.response_layers(id, body.id)?)
+            };
+            let kept = if units.contains(&Unit::Body) {
+                None
+            } else {
+                record.face_to_assemble().map(|face| face.id)
             };
             if running.cancelled() {
                 stop_rest(&mut ends, UnitEnd::Stopped);
                 return finish(ends);
             }
             let face = running.unit(Unit::Face, || {
-                running.face(&drawing, from, (body.0, &body.1))
+                running.face(&drawing, from, (body.0, &body.1), kept)
             });
             match face {
                 Ok(()) => ends.push((Unit::Face, UnitEnd::Done)),

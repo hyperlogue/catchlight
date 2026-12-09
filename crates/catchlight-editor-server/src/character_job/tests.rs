@@ -779,3 +779,44 @@ fn tuning_keys_say_their_defaults_and_ranges() {
     assert_eq!(keys.len(), Tuning::KEYS.len());
     assert!(tuning_overrides(&[("nope".to_owned(), 1.0)]).is_err());
 }
+
+#[test]
+fn a_kept_face_response_is_assembled_without_asking_again() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+    let services = Services::default();
+    run(&jobs, &id, &[Unit::Face], &services);
+    assert!(!jobs.open(&id).unwrap().face_awaits_assembling());
+    // As if the editor stopped between keeping the face and assembling it.
+    jobs.update(&id, |record| {
+        record.sets.clear();
+        record.current_set = None;
+        Ok(())
+    })
+    .unwrap();
+    let job = jobs.open(&id).unwrap();
+    assert!(job.face_awaits_assembling() && job.has_usable_body());
+    assert_eq!(job.closure(&[Unit::Face]), [Unit::Face]);
+    assert_eq!(state(&job, LAYER_INFO), FileState::ReadyToGenerate);
+
+    let kept = Services::default();
+    let (outcome, heard) = run(&jobs, &id, &[Unit::MouthSheet], &kept);
+    assert_eq!(outcome.end(Unit::Face), Some(&UnitEnd::Done));
+    assert_eq!(
+        heard[..2],
+        [
+            UnitEvent::Started(Unit::Face),
+            UnitEvent::Finished(Unit::Face)
+        ]
+    );
+    assert_eq!(kept.splits(), 0, "the kept face is assembled for free");
+    let job = jobs.open(&id).unwrap();
+    assert!(!job.face_awaits_assembling());
+    assert_eq!(job.layer_sets().len(), 1);
+
+    let again = Services::default();
+    let (outcome, _) = run(&jobs, &id, &[Unit::Face], &again);
+    assert_eq!(outcome.units, [(Unit::Face, UnitEnd::Done)]);
+    assert_eq!(again.splits(), 1, "asking for the face again pays for it");
+    assert_eq!(jobs.open(&id).unwrap().layer_sets().len(), 2);
+}
