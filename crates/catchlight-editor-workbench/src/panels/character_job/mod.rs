@@ -2102,6 +2102,12 @@ impl Workbench {
         }
     }
 
+    /// A key's save failed or panicked: what is shown never holds the key.
+    fn key_save_failed(&mut self, failure: &str, typed: &str) {
+        self.panel().error = Some(words::redact(failure, typed));
+        self.next_job_model_change();
+    }
+
     fn next_job_model_change(&mut self) {
         let panel = self.panel();
         if panel.keys.changes.is_empty() {
@@ -2144,10 +2150,7 @@ impl Workbench {
                 workbench.job_image_model_read(service, reply, &secret);
                 workbench.next_job_model_change();
             },
-            move |workbench, failure| {
-                workbench.panel().error = Some(words::redact(&failure, &typed));
-                workbench.next_job_model_change();
-            },
+            move |workbench, failure| workbench.key_save_failed(&failure, &typed),
         );
     }
 
@@ -2399,6 +2402,19 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         workbench.pump();
+    }
+
+    #[test]
+    fn a_failed_key_save_never_shows_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut workbench = workbench(dir.path());
+        workbench.key_save_failed(
+            "Saving the image model stopped unexpectedly: bad key sk-test-SECRET-1",
+            "sk-test-SECRET-1",
+        );
+        let error = workbench.job_panel().error.clone().unwrap();
+        assert!(!error.contains("SECRET"), "{error}");
+        assert!(error.contains("stopped unexpectedly"), "{error}");
     }
 
     #[test]

@@ -731,7 +731,19 @@ impl Shell {
                     Label::new(unreadable.note)
                         .small(true)
                         .color(TOKENS.text_secondary),
-                ),
+                )
+                .child({
+                    let job = unreadable.job.clone();
+                    row().pt(px(4.0)).child(
+                        job_button("jobs-unreadable-delete", &unreadable.delete)
+                            .variant(ButtonVariant::Danger)
+                            .compact(true)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let job = job.clone();
+                                this.on_jobs(cx, |wb| drop(wb.delete_character_job(&job)));
+                            })),
+                    )
+                }),
             PreviewBody::Drop(drop) => self.drop_view(drop, cx),
             PreviewBody::Generate(generate) => self.generate_view(generate, window, cx),
             PreviewBody::Layers(_) | PreviewBody::File(_) => div(),

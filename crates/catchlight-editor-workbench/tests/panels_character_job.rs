@@ -1006,8 +1006,18 @@ fn rigging_needs_the_required_files_checks_tuning_and_opens_a_tab() {
     assert!(tuning.rows.iter().any(|row| row.key == "gaze_x"));
     let gaze = tuning.rows.iter().find(|row| row.key == "gaze_x").unwrap();
     assert_eq!(
-        (gaze.default.as_str(), gaze.range.as_str()),
+        (
+            gaze.default.as_str(),
+            gaze.range.as_deref().unwrap_or_default()
+        ),
         ("0.6", "0 to 1")
+    );
+    assert_eq!(gaze.limits, "default 0.6 · 0 to 1");
+    let open = tuning.rows.iter().find(|row| row.range.is_none()).unwrap();
+    assert_eq!(
+        open.limits,
+        format!("default {}", open.default),
+        "no range, no words for it"
     );
     panel.wb().set_job_tuning("gaze_x", "lots");
     let rig = panel.view().rig;
@@ -1430,6 +1440,8 @@ fn a_job_that_cannot_be_read_is_listed_to_delete() {
         panic!("not the reason: {:?}", view.preview.body);
     };
     assert!(shown.folder.contains(&id.to_string()));
+    assert_eq!(shown.job, id);
+    assert!(shown.delete.enabled, "deleting it is offered beside why");
     assert!(view.files.is_empty());
     assert!(!view.tabs[1].enabled);
     assert!(view.footer.primary.is_none());

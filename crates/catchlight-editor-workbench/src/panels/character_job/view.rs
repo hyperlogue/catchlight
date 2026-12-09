@@ -419,11 +419,14 @@ pub enum PreviewBody {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadableView {
+    /// Deleting it asks through [`Workbench::delete_character_job`].
+    pub job: CharacterJobId,
     pub title: &'static str,
     pub reason: String,
     /// "Its folder: …".
     pub folder: String,
     pub note: &'static str,
+    pub delete: Button,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -450,8 +453,8 @@ pub struct TuningRow {
     pub key: &'static str,
     pub doc: Option<&'static str>,
     pub default: String,
-    /// "0 to 1", or "any number".
-    pub range: String,
+    /// "0 to 1", when the key has a range.
+    pub range: Option<String>,
     /// As typed; blank is the default.
     pub value: String,
     pub placeholder: String,
@@ -459,7 +462,7 @@ pub struct TuningRow {
     pub changed: bool,
     /// "changed", beside the key while it does.
     pub changed_mark: Option<&'static str>,
-    /// "default 4.5 · any number".
+    /// "default 0.6 · 0 to 1", or "default 4.5" without a range.
     pub limits: String,
     /// What is wrong with the text typed.
     pub invalid: Option<String>,
@@ -675,12 +678,8 @@ fn time_left(units: &[(Unit, ImageService, UnitState)], now: Instant) -> u64 {
     remaining + pictures
 }
 
-fn range(range: (f64, f64)) -> String {
-    if range.0 <= f64::MIN && range.1 >= f64::MAX {
-        "any number".to_owned()
-    } else {
-        format!("{} to {}", range.0, range.1)
-    }
+fn range(range: (f64, f64)) -> Option<String> {
+    (range.0 > f64::MIN || range.1 < f64::MAX).then(|| format!("{} to {}", range.0, range.1))
 }
 
 const fn rig_text(step: RigStep) -> (&'static str, Option<&'static str>) {
@@ -1409,6 +1408,8 @@ impl JobPanel {
             .find(|job| self.selected() == Some(&job.id))
         {
             return PreviewBody::Unreadable(UnreadableView {
+                job: job.id.clone(),
+                delete: Button::new("Delete…", None),
                 title: "This character cannot be read",
                 reason: sentence(&job.reason),
                 folder: format!("Its folder: {}", job.dir.display()),
@@ -1601,7 +1602,10 @@ impl JobPanel {
                         doc: (!key.doc.is_empty()).then_some(key.doc),
                         default: key.default.to_string(),
                         range: range(key.range),
-                        limits: format!("default {} · {}", key.default, range(key.range)),
+                        limits: range(key.range).map_or_else(
+                            || format!("default {}", key.default),
+                            |range| format!("default {} · {range}", key.default),
+                        ),
                         placeholder: key.default.to_string(),
                         changed,
                         changed_mark: changed.then_some("changed"),
@@ -1892,7 +1896,7 @@ mod tests {
         ];
         assert_eq!(time_left(&units, now), 50 + 45);
         assert_eq!(seconds(Duration::from_secs(125)), "2 min 5 s");
-        assert_eq!(range((0.0, 1.0)), "0 to 1");
-        assert_eq!(range((f64::MIN, f64::MAX)), "any number");
+        assert_eq!(range((0.0, 1.0)).as_deref(), Some("0 to 1"));
+        assert_eq!(range((f64::MIN, f64::MAX)), None);
     }
 }

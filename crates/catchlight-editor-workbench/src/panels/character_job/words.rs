@@ -371,6 +371,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_long_file_name_keeps_its_start_and_its_extension() {
+        let given = |name: &str| VersionOrigin::Given {
+            file_name: name.to_owned(),
+        };
+        assert_eq!(source(&given("girl.png"), 26), "From girl.png");
+        let cut = source(&given("dir/mouth-sheet-redder-final-version-3.png"), 26);
+        assert_eq!(cut, "From mouth-sheet-r…ersion-3.png");
+        assert_eq!(cut.chars().count(), "From ".len() + 26);
+    }
+
+    #[test]
     fn a_problem_names_what_failed_in_plain_words() {
         let problem = Problem::of(
             Unit::Face,
