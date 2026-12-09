@@ -413,6 +413,7 @@ fn a_job_and_its_files_outlast_the_store() {
     let summary = &listed[0];
     assert_eq!(summary.name, "Mira");
     assert!(summary.has_drawing && !summary.has_layers && summary.rigged.is_none());
+    assert_eq!(summary.layers, None);
     assert!(summary.pictures.is_empty());
 
     jobs.delete(&id).unwrap();
@@ -602,6 +603,13 @@ fn a_split_and_its_pictures_run_together_and_the_pictures_go_with_their_layers()
     assert!(!sheet.outdated());
     let summary = &summaries(&jobs)[0];
     assert!(summary.has_layers);
+    let set = &job.layer_sets()[0];
+    let held = job
+        .files()
+        .iter()
+        .filter(|f| f.key.starts_with("layers/") && f.key != LAYER_INFO && f.current.is_some())
+        .count();
+    assert_eq!(summary.layers, Some((held, set.size)));
     assert_eq!(
         summary.pictures,
         [ExpressionArtKind::MouthSheet, ExpressionArtKind::ClosedEyes]

@@ -237,6 +237,9 @@ pub struct JobSummary {
     pub paid: bool,
     /// The current drawing's version, to ask for its thumbnail.
     pub drawing_version: Option<u32>,
+    /// The current layer set's layers that hold a picture, and its canvas,
+    /// width by height.
+    pub layers: Option<(usize, (usize, usize))>,
 }
 
 /// One row of [`CharacterJobs::list`].
@@ -611,6 +614,10 @@ impl CharacterJob {
             rigged: self.rigged(),
             paid: !record.responses.is_empty(),
             drawing_version: record.drawing.current,
+            layers: record.current_set().map(|set| {
+                let held = set.layers.iter().filter(|l| l.track.current.is_some());
+                (held.count(), (set.frame[1], set.frame[0]))
+            }),
         }
     }
 }
