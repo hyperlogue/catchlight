@@ -49,6 +49,9 @@ const VIEWS: usize = 4;
 const BAND: [f64; 4] = [0.1, 0.72, 0.9, 0.96];
 const REACH: f64 = 0.12;
 const SAME_BODY: f64 = 0.5;
+/// Eyes that rise and drop this far apart against the shoulders, in eye
+/// spans, are a nod.
+const SLIDE: f64 = 0.16;
 /// The band's longer side while it is looked for, in pixels.
 const COARSE: f64 = 96.0;
 
@@ -261,9 +264,8 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
         doubts.push("the columns do not turn from the viewer's left to the right".to_owned());
     }
     let down = nodded(1);
-    if !(down[0] < down[1] - 0.03 && down[2] > down[1] + 0.03) {
-        doubts.push("the rows do not nod from up to down".to_owned());
-    }
+    // One of the two rows is often drawn nodding far less than the other.
+    let leans = down[0] < down[1] && down[1] < down[2] && down[2] - down[0] > 0.06;
     let carry = carried(middle, &rest);
     let mut views = Vec::new();
     for (at, seen) in found.iter().enumerate() {
@@ -294,6 +296,28 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
             placed: slide.is_some(),
         });
     }
+    // A drawn nod may slide the features over the skull and leave the nose
+    // as far below the eyes as it was.
+    let eyes = 11..23;
+    let span = mean(&rest[11..17].iter().map(|p| p.at).collect::<Vec<_>>())
+        .distance(mean(&rest[17..23].iter().map(|p| p.at).collect::<Vec<_>>()));
+    let dropped = |pitch: f64| {
+        let view = views
+            .iter()
+            .find(|view| view.yaw == 0.0 && view.pitch == pitch && view.placed)?;
+        let drops: Vec<f64> = eyes
+            .clone()
+            .filter_map(|point| Some(view.points[point]?.0.y - rest[point].at.y))
+            .collect();
+        (!drops.is_empty()).then(|| drops.iter().sum::<f64>() / drops.len() as f64 / span.max(1e-6))
+    };
+    let slides = matches!(
+        (dropped(1.0), dropped(-1.0)),
+        (Some(up), Some(down)) if up < 0.0 && down > 0.0 && down - up > SLIDE
+    );
+    if !(leans || slides) {
+        doubts.push("the rows do not nod from up to down".to_owned());
+    }
     if views.len() < VIEWS {
         doubts.push(format!(
             "only {} of the eight turned views show a face",
@@ -317,6 +341,12 @@ mod tests {
 
     /// A face's points about its middle, the nose leading the rest by `lead`.
     fn face(middle: DVec2, size: f64, lead: DVec2) -> Landmarks {
+        leading(middle, size, lead, lead * 2.0)
+    }
+
+    /// A face whose points all sit `lead` from where they rest, but the
+    /// nose, which sits `nose` from it.
+    fn leading(middle: DVec2, size: f64, lead: DVec2, nose: DVec2) -> Landmarks {
         std::array::from_fn(|point| {
             let across = (point % 6) as f64 / 5.0 - 0.5;
             let at = match point {
@@ -330,7 +360,7 @@ mod tests {
                 23 => dvec2(0.0, 0.2),
                 _ => dvec2(across * 0.4, 0.6),
             };
-            let lead = if point == 23 { lead * 2.0 } else { lead };
+            let lead = if point == 23 { nose } else { lead };
             Landmark {
                 at: middle + at * size + lead,
                 score: 1.0,
@@ -367,6 +397,12 @@ mod tests {
     }
 
     fn located(swap: bool) -> impl Fn(&Rgb8, &Rect) -> Landmarks {
+        drawn(swap, dvec2(1.0, 1.0), 2.0)
+    }
+
+    /// A graph whose views lead by `nod` times the usual, the nose `nose`
+    /// times as far down as the rest.
+    fn drawn(swap: bool, nod: DVec2, nose: f64) -> impl Fn(&Rgb8, &Rect) -> Landmarks {
         move |picture, region| {
             if picture.w() == 200 {
                 return face(dvec2(100.0, 90.0), 40.0, DVec2::ZERO);
@@ -375,7 +411,8 @@ mod tests {
             let drawn = if swap { 2 - column } else { column };
             let corner = dvec2((column * CELL) as f64, (row * CELL) as f64);
             let middle = corner + dvec2(120.0, 90.0) + slide(row, column);
-            face(middle, 20.0, lead(row, drawn))
+            let lead = lead(row, drawn) * nod;
+            leading(middle, 20.0, lead, lead * dvec2(2.0, nose))
         }
     }
 
@@ -406,6 +443,14 @@ mod tests {
     fn a_graph_laid_out_the_other_way_round_is_doubted() {
         let read = read(&graph(), &sent(), located(true));
         assert!(read.doubts[0].contains("columns"), "{:?}", read.doubts);
+    }
+
+    #[test]
+    fn a_nod_may_slide_the_features_over_the_skull() {
+        let slid = read(&graph(), &sent(), drawn(false, dvec2(1.0, 1.0), 1.0));
+        assert_eq!((slid.doubts.as_slice(), slid.views.len()), (&[][..], 8));
+        let level = read(&graph(), &sent(), drawn(false, dvec2(1.0, 0.0), 2.0));
+        assert_eq!(level.doubts, ["the rows do not nod from up to down"]);
     }
 
     #[test]
