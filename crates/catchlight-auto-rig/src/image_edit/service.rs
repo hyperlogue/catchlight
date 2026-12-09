@@ -6,9 +6,6 @@ use base64::engine::general_purpose::STANDARD;
 use ureq::typestate::WithBody;
 
 use crate::error::{Result, RigError, ServiceFailure};
-use crate::expressions::{decode, small_enough};
-use crate::grid::Rgba8;
-use crate::ops::pil;
 
 pub const MAX_REPLY: u64 = 1 << 27;
 const MAX_MESSAGE: usize = 500;
@@ -104,11 +101,12 @@ pub fn send(
     Ok((response.status().as_u16(), reply))
 }
 
-pub fn picture(base64: &str) -> Result<Rgba8> {
-    let picture = STANDARD
-        .decode(base64)
-        .map_err(|_| failed("the picture is not base64"))?;
-    decode(&picture, "image edit", small_enough, pil::decode_rgba)
+/// A reply's image as its bytes; one that is not base64 stays its text, so
+/// the reply is kept as it came.
+pub fn image(base64: String) -> Vec<u8> {
+    STANDARD
+        .decode(&base64)
+        .unwrap_or_else(|_| base64.into_bytes())
 }
 
 pub fn no_picture() -> RigError {

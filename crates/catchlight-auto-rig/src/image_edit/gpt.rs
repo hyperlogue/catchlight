@@ -3,8 +3,8 @@ use std::fmt;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::ImageEditor;
 use super::service::{self, failed};
+use super::{ImageEditor, Reading, Reply};
 use crate::error::{Result, RigError, ServiceFailure};
 use crate::grid::Rgb8;
 use crate::ops::pil;
@@ -26,7 +26,7 @@ pub struct GptEditor {
 }
 
 #[derive(Deserialize)]
-struct Reply {
+struct Answer {
     data: Option<Vec<Picture>>,
 }
 
@@ -119,12 +119,12 @@ fn form(fields: &[(&str, &str)], png: &[u8]) -> (String, Vec<u8>) {
 }
 
 impl ImageEditor for GptEditor {
-    fn edit(
+    fn ask(
         &self,
         reference: &Rgb8,
         prompt: &str,
         (width, height): (usize, usize),
-    ) -> Result<Rgb8> {
+    ) -> Result<Reply> {
         let size = format!("{width}x{height}");
         let fields = [
             ("prompt", prompt),
@@ -147,14 +147,17 @@ impl ImageEditor for GptEditor {
         if !(200..300).contains(&status) {
             return Err(self.refused(status, &reply));
         }
-        let reply: Reply =
+        let reply: Answer =
             serde_json::from_slice(&reply).map_err(|_| failed("the reply is not an image edit"))?;
         let picture = reply
             .data
             .and_then(|data| data.into_iter().next()?.b64_json)
             .filter(|picture| !picture.is_empty())
             .ok_or_else(service::no_picture)?;
-        Ok(pil::on_white(&service::picture(&picture)?))
+        Ok(Reply {
+            images: vec![service::image(picture)],
+            reading: Reading::AsDrawn,
+        })
     }
 }
 
@@ -306,7 +309,8 @@ mod tests {
             (
                 "200 OK",
                 pictured(b"text").replace("dGV", "!!!"),
-                "not base64",
+                // Kept as its text, which no image decoder reads.
+                "not a readable PNG or JPEG",
             ),
         ] {
             let error = error(status, &reply);

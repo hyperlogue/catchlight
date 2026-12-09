@@ -4,7 +4,7 @@ use crate::error::{Result, RigError};
 use crate::eyesheet::{self, Frame, Marks};
 use crate::grid::{Gray, Grid, Mask, Rgb8, Rgba8, Window};
 use crate::headgraph;
-use crate::image_edit::ImageEditor;
+use crate::image_edit::{ImageEditor, Reply};
 use crate::layers::Layers;
 use crate::mouthsheet;
 use crate::ops::{cv, pil};
@@ -137,9 +137,19 @@ impl ArtRequest {
         pil::encode_rgb_png(&self.picture)
     }
 
-    pub fn draw(&self, editor: &dyn ImageEditor) -> Result<Vec<u8>> {
-        pil::encode_rgb_png(&editor.edit(&self.picture, self.prompt, self.size)?)
+    /// Asks `editor` for the picture; the reply is as the service sent it.
+    pub fn ask(&self, editor: &dyn ImageEditor) -> Result<Reply> {
+        editor.ask(&self.picture, self.prompt, self.size)
     }
+
+    pub fn draw(&self, editor: &dyn ImageEditor) -> Result<Vec<u8>> {
+        read_drawn(&self.ask(editor)?)
+    }
+}
+
+/// A picture's reply as the PNG the rig reads.
+pub fn read_drawn(reply: &Reply) -> Result<Vec<u8>> {
+    pil::encode_rgb_png(&reply.picture()?)
 }
 
 fn has_eyes(anchors: &Anchors) -> bool {
@@ -299,14 +309,14 @@ pub(crate) mod tests {
     }
 
     impl ImageEditor for Pages {
-        fn edit(&self, _: &Rgb8, prompt: &str, (w, h): (usize, usize)) -> Result<Rgb8> {
+        fn ask(&self, _: &Rgb8, prompt: &str, (w, h): (usize, usize)) -> Result<Reply> {
             if prompt == mouthsheet::PROMPT {
                 assert_eq!((w, h), mouthsheet::SIZE);
-                return Ok(self.sheet.clone());
+                return Reply::of_picture(&self.sheet);
             }
             assert_eq!(prompt, eyesheet::PROMPT);
             assert_eq!((h, w), self.shut.shape());
-            Ok(self.shut.clone())
+            Reply::of_picture(&self.shut)
         }
     }
 

@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::error::{Result, RigError};
 use crate::grid::{Rgb8, Rgba8, Window};
-use crate::image_edit::LayerSplitter;
+use crate::image_edit::{LayerSplitter, Reply};
 use crate::ops::{par, pil};
 use crate::see_through::{Export, SeeThrough};
 
@@ -167,16 +167,23 @@ fn counted(layers: Vec<Rgba8>, of: &str) -> Result<Vec<Rgba8>> {
 /// The body request: the drawing's ten layers, as large as the model drew
 /// them. Their shape is the canvas of everything that follows.
 pub fn body(splitter: &dyn LayerSplitter, drawing: &Rgb8) -> Result<Vec<Rgba8>> {
+    read_body(&ask_body(splitter, drawing)?)
+}
+
+/// The body request's reply, as the service sent it.
+pub fn ask_body(splitter: &dyn LayerSplitter, drawing: &Rgb8) -> Result<Reply> {
     let (h, w) = drawing.shape();
     if h == 0 || w == 0 {
         return Err(refused("the drawing is empty"));
     }
     let scale = (BODY_PIXELS / (h * w) as f64).sqrt();
     let size = |side: usize| ((side as f64 * scale).round() as usize).max(1);
-    counted(
-        splitter.layers(&[drawing], BODY_PROMPT, (size(w), size(h)))?,
-        "body",
-    )
+    splitter.ask_layers(&[drawing], BODY_PROMPT, (size(w), size(h)))
+}
+
+/// The body request's reply as its ten layers.
+pub fn read_body(reply: &Reply) -> Result<Vec<Rgba8>> {
+    counted(reply.layers()?, "body")
 }
 
 /// The square around the head layer the face request is framed on, as left,
@@ -214,16 +221,23 @@ fn cut(picture: &Rgb8, (left, top, side): (i64, i64, i64)) -> Rgb8 {
 /// The face request: the ten layers of the body's head layer, on the square
 /// `head_box` frames.
 pub fn face(splitter: &dyn LayerSplitter, drawing: &Rgb8, body: &[Rgba8]) -> Result<Vec<Rgba8>> {
+    read_face(&ask_face(splitter, drawing, body)?)
+}
+
+/// The face request's reply, as the service sent it.
+pub fn ask_face(splitter: &dyn LayerSplitter, drawing: &Rgb8, body: &[Rgba8]) -> Result<Reply> {
     let at = head_box(body)?;
     let canvas = body[HEAD].shape();
     let side = (FACE_SIDE, FACE_SIDE);
     let framed = |picture: &Rgb8| pil::resize(&cut(picture, at), side, pil::Filter::Lanczos);
     let head = framed(&pil::on_white(&body[HEAD]));
     let reference = framed(&pil::resize(drawing, canvas, pil::Filter::Lanczos));
-    counted(
-        splitter.layers(&[&head, &reference], FACE_PROMPT, side)?,
-        "face",
-    )
+    splitter.ask_layers(&[&head, &reference], FACE_PROMPT, side)
+}
+
+/// The face request's reply as its ten layers.
+pub fn read_face(reply: &Reply) -> Result<Vec<Rgba8>> {
+    counted(reply.layers()?, "face")
 }
 
 /// One part of the export: its name, box on the canvas and PNG.
@@ -442,12 +456,12 @@ mod tests {
     }
 
     impl LayerSplitter for Model {
-        fn layers(
+        fn ask_layers(
             &self,
             pictures: &[&Rgb8],
             prompt: &str,
             size: (usize, usize),
-        ) -> Result<Vec<Rgba8>> {
+        ) -> Result<Reply> {
             let shapes = pictures.iter().map(|picture| picture.shape()).collect();
             let mut asked = self.asked.lock().unwrap();
             asked.push((shapes, prompt.to_owned(), size));
@@ -457,7 +471,7 @@ mod tests {
                 face_layers(self.face_side)
             };
             layers.truncate(self.drawn);
-            Ok(layers)
+            Reply::of_layers(&layers)
         }
     }
 

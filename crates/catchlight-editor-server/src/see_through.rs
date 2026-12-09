@@ -353,7 +353,7 @@ mod tests {
     use std::sync::Mutex;
 
     use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
-    use catchlight_auto_rig::image_edit::LayerSplitter;
+    use catchlight_auto_rig::image_edit::{LayerSplitter, Reply};
     use catchlight_auto_rig::split::LAYERS;
 
     use super::*;
@@ -485,12 +485,12 @@ mod tests {
     }
 
     impl LayerSplitter for Splitter {
-        fn layers(
+        fn ask_layers(
             &self,
             pictures: &[&Rgb8],
             _prompt: &str,
             (w, h): (usize, usize),
-        ) -> catchlight_auto_rig::Result<Vec<Rgba8>> {
+        ) -> catchlight_auto_rig::Result<Reply> {
             *self.asked.lock().unwrap() += 1;
             let body = pictures.len() == 1;
             if !body && self.no_face {
@@ -499,7 +499,7 @@ mod tests {
                     said: "credits are depleted (status 402)".to_owned(),
                 });
             }
-            Ok((0..LAYERS)
+            let layers = (0..LAYERS)
                 .map(|layer| {
                     Grid::from_fn(h, w, |y, x| {
                         let inside = if body {
@@ -514,7 +514,8 @@ mod tests {
                         }
                     })
                 })
-                .collect())
+                .collect::<Vec<Rgba8>>();
+            Reply::of_layers(&layers)
         }
     }
 

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
-use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter};
+use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter, Reply};
 use catchlight_auto_rig::split::LAYERS as SPLIT_LAYERS;
 use catchlight_auto_rig::{RigError, ServiceFailure};
 use catchlight_editor_protocol::{ErrorCode, ImageService};
@@ -111,7 +111,18 @@ struct Splitter {
 }
 
 impl LayerSplitter for Splitter {
-    fn layers(
+    fn ask_layers(
+        &self,
+        pictures: &[&Rgb8],
+        prompt: &str,
+        size: (usize, usize),
+    ) -> catchlight_auto_rig::Result<Reply> {
+        Reply::of_layers(&self.drawn(pictures, prompt, size)?)
+    }
+}
+
+impl Splitter {
+    fn drawn(
         &self,
         pictures: &[&Rgb8],
         _prompt: &str,
@@ -170,7 +181,18 @@ struct Editor {
 }
 
 impl ImageEditor for Editor {
-    fn edit(
+    fn ask(
+        &self,
+        reference: &Rgb8,
+        prompt: &str,
+        size: (usize, usize),
+    ) -> catchlight_auto_rig::Result<Reply> {
+        Reply::of_picture(&self.drawn(reference, prompt, size)?)
+    }
+}
+
+impl Editor {
+    fn drawn(
         &self,
         _reference: &Rgb8,
         _prompt: &str,
@@ -199,24 +221,24 @@ struct Services {
 struct Shared<T>(Arc<T>);
 
 impl LayerSplitter for Shared<Splitter> {
-    fn layers(
+    fn ask_layers(
         &self,
         pictures: &[&Rgb8],
         prompt: &str,
         size: (usize, usize),
-    ) -> catchlight_auto_rig::Result<Vec<Rgba8>> {
-        self.0.layers(pictures, prompt, size)
+    ) -> catchlight_auto_rig::Result<Reply> {
+        self.0.ask_layers(pictures, prompt, size)
     }
 }
 
 impl ImageEditor for Shared<Editor> {
-    fn edit(
+    fn ask(
         &self,
         reference: &Rgb8,
         prompt: &str,
         size: (usize, usize),
-    ) -> catchlight_auto_rig::Result<Rgb8> {
-        self.0.edit(reference, prompt, size)
+    ) -> catchlight_auto_rig::Result<Reply> {
+        self.0.ask(reference, prompt, size)
     }
 }
 

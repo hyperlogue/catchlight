@@ -6,9 +6,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::service::{self, failed};
-use super::{ImageEditor, LayerSplitter};
+use super::{ImageEditor, LayerSplitter, Reading, Reply};
 use crate::error::{Result, RigError, ServiceFailure};
-use crate::grid::{Rgb8, Rgba8, Window};
+use crate::grid::Rgb8;
 use crate::ops::pil;
 
 const SERVICE: &str = "https://generativelanguage.googleapis.com/v1beta";
@@ -45,7 +45,7 @@ pub struct GeminiEditor {
 }
 
 #[derive(Deserialize)]
-struct Reply {
+struct Answer {
     #[serde(default)]
     steps: Vec<Step>,
     status: Option<String>,
@@ -155,7 +155,7 @@ impl GeminiEditor {
     }
 
     /// The pictures the model drew for `prompt` from `pictures`, as base64.
-    fn ask(
+    fn send(
         &self,
         pictures: &[Rgb8],
         prompt: &str,
@@ -203,7 +203,7 @@ impl GeminiEditor {
         if !(200..300).contains(&status) {
             return Err(self.refused(status, &reply));
         }
-        let reply: Reply =
+        let reply: Answer =
             serde_json::from_slice(&reply).map_err(|_| failed("the reply is not an image edit"))?;
         let drawn = reply.steps.into_iter().filter(|s| s.kind == "model_output");
         let drawn = drawn.flat_map(|step| step.content);
@@ -233,46 +233,43 @@ fn page(picture: &Rgb8, (canvas_w, canvas_h): (usize, usize)) -> Rgb8 {
 }
 
 impl ImageEditor for GeminiEditor {
-    fn edit(
+    fn ask(
         &self,
         reference: &Rgb8,
         prompt: &str,
         (width, height): (usize, usize),
-    ) -> Result<Rgb8> {
+    ) -> Result<Reply> {
         let frame = frame((width, height));
-        let (canvas_w, canvas_h) = frame.canvas;
-        let (top, left) = ((canvas_h - height) / 2, (canvas_w - width) / 2);
         let sent = if reference.shape() == (height, width) {
             page(reference, frame.canvas)
         } else {
             reference.clone()
         };
-        let drawn = self.ask(&[sent], prompt, &frame, false)?;
-        let picture = pil::on_white(&service::picture(&drawn[0])?);
-        let picture = pil::resize(&picture, (canvas_h, canvas_w), pil::Filter::Lanczos);
-        Ok(picture.crop(Window {
-            y0: top,
-            y1: top + height,
-            x0: left,
-            x1: left + width,
-        }))
+        let drawn = self.send(&[sent], prompt, &frame, false)?;
+        Ok(Reply {
+            images: drawn.into_iter().map(service::image).collect(),
+            reading: Reading::OnPage {
+                width,
+                height,
+                canvas: frame.canvas,
+            },
+        })
     }
 }
 
 impl LayerSplitter for GeminiEditor {
-    fn layers(
+    fn ask_layers(
         &self,
         pictures: &[&Rgb8],
         prompt: &str,
         (width, height): (usize, usize),
-    ) -> Result<Vec<Rgba8>> {
+    ) -> Result<Reply> {
         // The size class is for what is sent: the page's margins must not
         // push ten layers into the next, far heavier class.
         let frame = Frame {
             image_size: image_size(width * height),
             ..frame((width, height))
         };
-        let (canvas_w, canvas_h) = frame.canvas;
         let sent: Vec<Rgb8> = pictures
             .iter()
             .map(|picture| {
@@ -280,30 +277,15 @@ impl LayerSplitter for GeminiEditor {
                 page(&sized, frame.canvas)
             })
             .collect();
-        let drawn = self.ask(&sent, prompt, &frame, true)?;
-        let mut layers = Vec::with_capacity(drawn.len());
-        for picture in &drawn {
-            let layer = service::picture(picture)?;
-            // The model draws at its own size for the ratio; the page's
-            // margins are cut off at that size.
-            let (h, w) = layer.shape();
-            let across = |at: usize, of: usize, drawn: usize| (at * drawn + of / 2) / of;
-            let window = Window {
-                y0: across((canvas_h - height) / 2, canvas_h, h),
-                y1: across((canvas_h - height) / 2 + height, canvas_h, h),
-                x0: across((canvas_w - width) / 2, canvas_w, w),
-                x1: across((canvas_w - width) / 2 + width, canvas_w, w),
-            };
-            let layer = layer.crop(window);
-            if layers
-                .first()
-                .is_some_and(|first: &Rgba8| first.shape() != layer.shape())
-            {
-                return Err(failed("the layers are not all one size"));
-            }
-            layers.push(layer);
-        }
-        Ok(layers)
+        let drawn = self.send(&sent, prompt, &frame, true)?;
+        Ok(Reply {
+            images: drawn.into_iter().map(service::image).collect(),
+            reading: Reading::OnPage {
+                width,
+                height,
+                canvas: frame.canvas,
+            },
+        })
     }
 }
 
@@ -548,7 +530,8 @@ mod tests {
             (
                 "200 OK",
                 steps(&output(r#"{"type":"image","data":"!!!"}"#)),
-                "not base64",
+                // Kept as its text, which no image decoder reads.
+                "not a readable PNG or JPEG",
             ),
         ] {
             let error = error(status, &reply);
