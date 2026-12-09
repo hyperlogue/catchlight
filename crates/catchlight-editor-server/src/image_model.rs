@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use catchlight_auto_rig::RigError;
 use catchlight_auto_rig::image_edit::{
-    DEFAULT_MODEL, GEMINI_DEFAULT_MODEL, GeminiEditor, GptEditor, ImageEditor,
+    DEFAULT_MODEL, GEMINI_DEFAULT_MODEL, GeminiEditor, GptEditor, ImageEditor, LayerSplitter,
 };
 use catchlight_editor_protocol::{ApiKeySource, ResponseBody};
 use serde::{Deserialize, Serialize};
@@ -214,6 +214,18 @@ impl ImageModel {
             ImageService::OpenAi => Box::new(GptEditor::new(model, key.take())?),
             ImageService::Gemini => Box::new(GeminiEditor::new(model, key.take())?),
         })
+    }
+
+    /// The model that splits a drawing into layers, which only Gemini's
+    /// does; `model` in place of the saved one.
+    pub fn splitter(
+        &self,
+        model: Option<&str>,
+    ) -> Result<Box<dyn LayerSplitter + Send + Sync>, RigError> {
+        let saved = self.read()?;
+        let model = model.map(str::to_owned).or(saved.gemini_image_model);
+        let model = model.unwrap_or_else(|| GEMINI_DEFAULT_MODEL.to_owned());
+        Ok(Box::new(GeminiEditor::new(model, saved.gemini_api_key)?))
     }
 }
 
