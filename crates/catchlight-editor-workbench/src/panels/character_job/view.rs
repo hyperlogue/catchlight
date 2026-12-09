@@ -192,6 +192,8 @@ pub struct UnitRow {
     pub requests: Option<String>,
     /// "Checking…" while the store looks at what it is drawn from.
     pub checking: Option<&'static str>,
+    /// A paid reply for it that is kept but could not be used, and why.
+    pub kept: Option<String>,
     pub service: ServicePick,
 }
 
@@ -269,6 +271,7 @@ pub struct VersionRow {
     pub outdated: Option<&'static str>,
     /// "current", beside the current one.
     pub mark: Option<&'static str>,
+    pub thumbnail: Option<super::Picture>,
 }
 
 /// Making the version or the set shown current:
@@ -330,6 +333,8 @@ pub struct LayersView {
     pub summary: String,
     /// The shown set's layers put together, once the store gives it.
     pub composite: Option<super::Picture>,
+    /// Instead of the composite, until it is read.
+    pub placeholder: Option<&'static str>,
     pub origin: String,
     pub outdated: Option<String>,
     pub sets_title: &'static str,
@@ -506,7 +511,8 @@ pub struct Footer {
 pub struct ConfirmView {
     pub title: String,
     pub text: &'static str,
-    pub warning: &'static str,
+    /// Only when the job holds paid replies.
+    pub warning: Option<&'static str>,
     pub cancel: &'static str,
     pub confirm: &'static str,
 }
@@ -717,7 +723,12 @@ impl JobPanel {
                     || format!("{} · {}", note(summary), words::ago(summary.changed, wall)),
                     str::to_owned,
                 ),
-                thumbnail: None,
+                thumbnail: self
+                    .pictures
+                    .thumbnails
+                    .iter()
+                    .find(|(job, _)| job == &summary.id)
+                    .map(|(_, picture)| picture.clone()),
                 selected: self.selected() == Some(&summary.id),
                 rename: Some("Rename"),
                 delete: Some(Button::new(
@@ -961,6 +972,17 @@ impl JobPanel {
     }
 
     /// Why a unit was brought into the run by another.
+    /// A picture read for the selected job, as `pick` finds it.
+    fn job_picture(
+        &self,
+        pick: impl FnOnce(&super::Pictures) -> Option<super::Picture>,
+    ) -> Option<super::Picture> {
+        let selected = self.selected()?;
+        (self.pictures.job.as_ref() == Some(selected))
+            .then(|| pick(&self.pictures))
+            .flatten()
+    }
+
     fn brought_by(&self, unit: Unit, closure: &[Unit]) -> String {
         match unit {
             Unit::Body => "Needed by the face layers".to_owned(),
@@ -978,6 +1000,9 @@ impl JobPanel {
 
     fn generate_view(&self, target: &Target, loaded: &Loaded, back: bool) -> GenerateView {
         let closure = self.closure();
+        let plan = self.plan();
+        let plan = plan.as_ref();
+        let responses = loaded.job.responses();
         let running = self.run.is_some();
         let rows = Unit::ALL
             .into_iter()
@@ -986,7 +1011,12 @@ impl JobPanel {
                 let ticked = closure.contains(&unit);
                 let locked = (ticked && !self.chosen.contains(&unit))
                     .then(|| self.brought_by(unit, &closure));
-                let requests = match self.requests(unit, &closure) {
+                let kept = responses
+                    .iter()
+                    .rfind(|response| response.unit == unit)
+                    .and_then(|response| response.unusable.as_ref())
+                    .map(|why| format!("The reply is kept, but it could not be used: {why}"));
+                let requests = match Self::requests(unit, plan) {
                     _ if unavailable.is_some() => None,
                     0 => Some("free".to_owned()),
                     n => Some(plural(n, "request", "requests")),
@@ -1007,6 +1037,7 @@ impl JobPanel {
                 UnitRow {
                     id: format!("unit-{unit:?}").to_lowercase(),
                     checking,
+                    kept,
                     unit,
                     title: unit_title(unit),
                     makes: words::unit_makes(unit),
@@ -1019,12 +1050,12 @@ impl JobPanel {
                 }
             })
             .collect();
-        let requests: usize = closure.iter().map(|&u| self.requests(u, &closure)).sum();
-        let paid = self.paid_services(&closure);
+        let requests: usize = closure.iter().map(|&u| Self::requests(u, plan)).sum();
+        let paid = Self::paid_services(plan);
         let mut time: u64 = closure
             .iter()
             .filter(|u| u.picture().is_none())
-            .filter(|&&u| self.requests(u, &closure) > 0)
+            .filter(|&&u| Self::requests(u, plan) > 0)
             .map(|&u| words::expected(u).as_secs())
             .sum();
         if closure.iter().any(|u| u.picture().is_some()) {
@@ -1040,7 +1071,7 @@ impl JobPanel {
                 } else {
                     words::SPLIT_REQUEST_PRICE
                 };
-                each * self.requests(u, &closure) as f64
+                each * Self::requests(u, plan) as f64
             })
             .sum();
         let total = if closure.is_empty() {
@@ -1126,6 +1157,13 @@ impl JobPanel {
                     shown: Some(version.id) == shown_id,
                     outdated: version.outdated.then_some(OUTDATED),
                     mark: current.then_some("current"),
+                    thumbnail: self.job_picture(|pictures| {
+                        pictures
+                            .versions
+                            .iter()
+                            .find(|(v, _)| *v == version.id)
+                            .map(|(_, picture)| picture.clone())
+                    }),
                 }
             })
             .collect();
@@ -1209,14 +1247,24 @@ impl JobPanel {
             })
             .collect();
         rows.reverse();
+        let shown_set = viewing.or_else(|| current.map(|set| set.id));
+        let composite = self.job_picture(|pictures| {
+            pictures
+                .composite
+                .as_ref()
+                .filter(|(set, _)| Some(*set) == shown_set)
+                .map(|(_, picture)| picture.clone())
+        });
         LayersView {
+            placeholder: (composite.is_none() && shown_set.is_some())
+                .then_some("Putting the layers together…"),
             use_shown: viewing.map(|id| UseShown {
                 id,
                 note: "An older layer set is picked out.",
                 label: "Use this set",
             }),
             summary,
-            composite: None,
+            composite,
             origin: current
                 .map_or_else(String::new, |set| words::origin(&set.origin, set.at, wall)),
             outdated: (info.outdated() || current.is_some_and(|set| set.outdated))
@@ -1474,7 +1522,7 @@ impl JobPanel {
                 "Not given yet".to_owned()
             },
             given: layers > 0,
-            picture: None,
+            picture: self.job_picture(|pictures| pictures.summary.clone()),
         }];
         for (key, missing) in [
             (MOUTH_SHEET, "Not given yet"),
@@ -1549,7 +1597,12 @@ impl JobPanel {
             title: format!("Delete {name}?"),
             text: "Its drawing, layers, pictures and every version of them are removed from \
                    this computer.",
-            warning: "What was paid for to generate them is gone for good.",
+            warning: self
+                .list
+                .iter()
+                .find(|summary| &summary.id == id)
+                .is_some_and(|summary| summary.paid)
+                .then_some("What was paid for to generate them is gone for good."),
             cancel: "Keep it",
             confirm: "Delete",
         })
@@ -1594,7 +1647,7 @@ impl JobPanel {
         let (status, failed, primary) = match self.tab {
             PanelTab::Rig => match &rig.error {
                 Some(error) => (Some(error.clone()), true, None),
-                None => (rig.status.clone().or_else(busy), false, None),
+                None => (rig.status.clone(), false, None),
             },
             PanelTab::Preview => match (&preview.run, &preview.body) {
                 (Some(run), _) if run.dismiss.is_none() => {

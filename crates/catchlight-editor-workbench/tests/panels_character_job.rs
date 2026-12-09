@@ -136,6 +136,8 @@ struct Splitter {
     calls: AtomicUsize,
     /// The next face request is refused this way.
     refuse_face: Mutex<Option<ServiceFailure>>,
+    /// The next face reply is one layer short, so it cannot be used.
+    short_face: AtomicBool,
     held: Mutex<bool>,
     let_go: Condvar,
 }
@@ -157,7 +159,11 @@ impl LayerSplitter for Splitter {
         prompt: &str,
         size: (usize, usize),
     ) -> catchlight_auto_rig::Result<Reply> {
-        Reply::of_layers(&self.split(pictures, prompt, size)?)
+        let mut layers = self.split(pictures, prompt, size)?;
+        if pictures.len() > 1 && self.short_face.swap(false, Ordering::SeqCst) {
+            layers.pop();
+        }
+        Reply::of_layers(&layers)
     }
 }
 
@@ -837,7 +843,11 @@ fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
         FileState::Given,
         "found beside"
     );
-    assert_eq!(panel.row("layers/").folder, Some(false), "a long list waits");
+    assert_eq!(
+        panel.row("layers/").folder,
+        Some(false),
+        "a long list waits"
+    );
     panel.wb().toggle_job_folder();
     let view = panel.view();
     assert_eq!(panel.row("layers/info").depth, 1);
@@ -1055,7 +1065,7 @@ fn deleting_a_job_asks_first() {
     panel.wb().delete_character_job(&id).unwrap();
     let confirm = panel.view().confirm.unwrap();
     assert_eq!(confirm.title, "Delete girl?");
-    assert!(confirm.warning.contains("paid for"));
+    assert!(confirm.warning.is_none(), "nothing was paid for");
     panel.wb().cancel_character_job_delete();
     assert!(panel.view().confirm.is_none());
     assert!(panel.store().open(&id).is_ok());
@@ -1260,4 +1270,112 @@ fn generate_waits_while_the_job_is_read_or_checked() {
     assert!(panel.wb().generate().is_err(), "nothing unseen runs");
     panel.bench.settle();
     assert!(panel.generate_view().generate.enabled);
+}
+
+#[test]
+fn a_kept_reply_that_could_not_be_used_shows_on_its_row() {
+    let mut panel = Panel::keyed();
+    panel
+        .services
+        .splitter
+        .short_face
+        .store(true, Ordering::SeqCst);
+    let girl = panel.drawing_file("girl.png", 240);
+    panel.open_with(vec![girl]);
+    panel.only(&[Unit::Face]);
+    panel.wb().generate().unwrap();
+    panel.bench.settle();
+
+    let run = panel.run();
+    let face = run.rows.iter().find(|row| row.unit == Unit::Face).unwrap();
+    assert_eq!(face.state, RowState::Failed);
+    let said = &face.problem.as_ref().unwrap().said;
+    assert!(
+        said.starts_with("The reply is kept, but it could not be used:"),
+        "{said}"
+    );
+    let view = panel.generate_view();
+    let kept = unit_row(&view, Unit::Face).kept.clone().unwrap();
+    assert!(
+        kept.starts_with("The reply is kept, but it could not be used:"),
+        "{kept}"
+    );
+    assert!(unit_row(&panel.generate_view(), Unit::Body).kept.is_none());
+    let delete = panel.selected();
+    panel.wb().delete_character_job(&delete).unwrap();
+    assert!(
+        panel.view().confirm.unwrap().warning.is_some(),
+        "it was paid for"
+    );
+}
+
+#[test]
+fn the_total_is_the_store_plan_and_a_changed_plan_is_not_run() {
+    let mut panel = Panel::keyed();
+    let girl = panel.drawing_file("girl.png", 240);
+    panel.open_with(vec![girl]);
+    let id = panel.selected();
+    panel.wb().delete_character_job(&id).unwrap();
+    assert!(
+        panel.view().confirm.unwrap().warning.is_none(),
+        "nothing paid"
+    );
+    panel.wb().cancel_character_job_delete();
+    panel.only(&[Unit::Face]);
+    panel.wb().generate().unwrap();
+    panel.bench.settle();
+    assert_eq!(panel.services.splits(), 2);
+
+    // As if the editor stopped between keeping the face and putting the
+    // layers together.
+    let record = panel
+        .dir
+        .path()
+        .join("jobs")
+        .join(id.to_string())
+        .join("job.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    json["sets"] = serde_json::json!([]);
+    json["current_set"] = serde_json::Value::Null;
+    std::fs::write(&record, serde_json::to_vec(&json).unwrap()).unwrap();
+    panel.wb().reload_jobs();
+    panel.bench.settle();
+    panel.wb().dismiss_job_run();
+    panel.wb().select_job_file(Target::Layers);
+    panel.bench.settle();
+    panel.only(&[Unit::Face]);
+
+    let view = panel.generate_view();
+    assert_eq!(
+        unit_row(&view, Unit::Face).requests.as_deref(),
+        Some("free")
+    );
+    assert!(view.total.starts_with("No paid requests"), "{}", view.total);
+    assert!(view.keys.is_empty(), "a free run needs no key");
+
+    // Behind the panel's back the kept face turns out unusable: the shown
+    // run would now pay, so it is refused before asking for anything.
+    let responses = json["responses"].as_array_mut().unwrap();
+    responses.last_mut().unwrap()["unusable"] = serde_json::json!("it has no face");
+    std::fs::write(&record, serde_json::to_vec(&json).unwrap()).unwrap();
+    panel.wb().generate().unwrap();
+    panel.bench.settle();
+    assert_eq!(panel.services.splits(), 2, "nothing is asked for");
+    let view = panel.view();
+    assert!(
+        view.error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("This character changed")),
+        "{:?}",
+        view.error
+    );
+    assert!(view.preview.run.is_none());
+    let view = panel.generate_view();
+    assert!(
+        view.total.starts_with("1 request to Gemini"),
+        "{}",
+        view.total
+    );
+    assert!(unit_row(&view, Unit::Face).kept.is_some());
 }

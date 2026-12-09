@@ -26,10 +26,10 @@ use catchlight_editor_protocol::{
     ResponseBody, RigOptions, SessionId,
 };
 use catchlight_editor_server::character_job::{
-    CharacterJob, CharacterJobs, DRAWING, GivenLayers, ImageServices, JobSummary, LAYER_INFO,
-    LAYERS, RigSettings, RunOutcome, UnitEnd, UnitEvent, tuning_overrides,
+    CharacterJob, CharacterJobs, Cost, DRAWING, GivenLayers, ImageServices, JobSummary, LAYER_INFO,
+    LAYERS, RigSettings, RunOutcome, RunPlan, UnitEnd, UnitEvent, tuning_overrides,
 };
-use catchlight_editor_server::{Attachments, Editor, Unit};
+use catchlight_editor_server::{Attachments, Editor, EditorError, Unit};
 
 use crate::inbox::Message;
 use crate::jobs::{JobId, JobKind};
@@ -55,6 +55,10 @@ const NOT_A_SOURCE: &str =
 
 /// Why Generate waits while the job is read again or checked.
 const CHECKING: &str = "Checking what can be generated…";
+
+/// Why a run was refused before it asked for anything.
+const JOB_CHANGED: &str = "This character changed since Generate was shown, so nothing was \
+                           asked for. Check what Generate will do now and press it again.";
 
 /// The name a job started from a file other than a drawing or layers takes.
 const NEW_NAME: &str = "New character";
@@ -278,6 +282,132 @@ struct Snapshot {
     content: Option<Content>,
 }
 
+/// The longest side of a job's thumbnail in the list and of a version's.
+const THUMBNAIL_SIDE: usize = 96;
+/// The longest side of the layers' composite in the Rig tab's summary.
+const SUMMARY_SIDE: usize = 160;
+
+/// The pictures read after a snapshot, which may take a while: a layer set
+/// is composed the first time it is shown.
+#[derive(Debug, Default, Clone)]
+struct Pictures {
+    /// The job whose pictures these are, besides the list's thumbnails.
+    job: Option<CharacterJobId>,
+    /// Each listed job's drawing.
+    thumbnails: Vec<(CharacterJobId, Picture)>,
+    /// The versions of the selected file.
+    versions: Vec<(u32, Picture)>,
+    /// The shown layer set, put together.
+    composite: Option<(u32, Picture)>,
+    /// The current layer set, small.
+    summary: Option<Picture>,
+}
+
+impl Pictures {
+    fn held(&self, id: &str) -> Option<Picture> {
+        self.thumbnails
+            .iter()
+            .map(|(_, p)| p)
+            .chain(self.versions.iter().map(|(_, p)| p))
+            .chain(self.composite.iter().map(|(_, p)| p))
+            .chain(self.summary.iter())
+            .find(|p| p.id == id)
+            .cloned()
+    }
+}
+
+/// What the store gives as `id`, decoded; `held` when it was read before.
+fn picture_of(
+    held: &Pictures,
+    id: String,
+    read: impl FnOnce() -> Result<Vec<u8>, EditorError>,
+) -> Option<Picture> {
+    if let Some(picture) = held.held(&id) {
+        return Some(picture);
+    }
+    match read() {
+        Ok(bytes) => Picture::decode(id, &bytes),
+        Err(error) => {
+            tracing::debug!("a job's picture cannot be shown: {error}");
+            None
+        }
+    }
+}
+
+/// Reads the pictures for the list and for `loaded`'s `target`.
+fn pictures_of(
+    store: &CharacterJobs,
+    list: &[JobSummary],
+    loaded: Option<&CharacterJob>,
+    target: Option<&Target>,
+    shown_set: Option<u32>,
+    held: &Pictures,
+) -> Pictures {
+    let thumbnails = list
+        .iter()
+        .filter_map(|summary| {
+            let version = summary.drawing_version?;
+            let id = format!("{}/{DRAWING}/{version}@{THUMBNAIL_SIDE}", summary.id);
+            let picture = picture_of(held, id, || {
+                store.thumbnail(&summary.id, DRAWING, Some(version), THUMBNAIL_SIDE)
+            })?;
+            Some((summary.id.clone(), picture))
+        })
+        .collect();
+    let Some(job) = loaded else {
+        return Pictures {
+            thumbnails,
+            ..Pictures::default()
+        };
+    };
+    let id = job.id();
+    let versions = match target {
+        Some(Target::File(key)) if key != LAYER_INFO => {
+            job.file_of(key).map_or_else(Vec::new, |file| {
+                file.versions
+                    .iter()
+                    .filter_map(|version| {
+                        let name = format!("{id}/{key}/{}@{THUMBNAIL_SIDE}", version.id);
+                        let picture = picture_of(held, name, || {
+                            store.thumbnail(id, key, Some(version.id), THUMBNAIL_SIDE)
+                        })?;
+                        Some((version.id, picture))
+                    })
+                    .collect()
+            })
+        }
+        _ => Vec::new(),
+    };
+    let sets = job.layer_sets();
+    let current = sets.iter().find(|set| set.current).map(|set| set.id);
+    let composite = match target {
+        Some(Target::Layers) => shown_set
+            .filter(|set| sets.iter().any(|s| s.id == *set))
+            .or(current)
+            .and_then(|set| {
+                let name = format!("{id}/set/{set}@{SHOWN_SIDE}");
+                let picture = picture_of(held, name, || {
+                    store.layer_set_picture(id, set, SHOWN_SIDE as usize)
+                })?;
+                Some((set, picture))
+            }),
+        _ => None,
+    };
+    let summary = current.and_then(|set| {
+        let name = format!("{id}/set/{set}@{SUMMARY_SIDE}");
+        picture_of(held, name, || {
+            store.layer_set_picture(id, set, SUMMARY_SIDE)
+        })
+    });
+    Pictures {
+        job: Some(id.clone()),
+        thumbnails,
+        versions,
+        composite,
+        summary,
+    }
+}
+
 /// Each unit of a run, the service it asks and how it goes.
 type Units = Vec<(Unit, ImageService, UnitState)>;
 
@@ -483,6 +613,8 @@ pub struct JobPanel {
     ticks_touched: bool,
     /// Files dropped before there was a file to give them to.
     dropped: Option<Vec<PathBuf>>,
+    /// Thumbnails and composites, read after the snapshot.
+    pictures: Pictures,
     /// The service the person chose for each picture, by [`Unit::ALL`]'s
     /// order; unchosen, [`JobPanel::default_service`].
     picture_services: [Option<ImageService>; 3],
@@ -525,6 +657,7 @@ impl Default for JobPanel {
             chosen: BTreeSet::new(),
             ticks_touched: false,
             dropped: None,
+            pictures: Pictures::default(),
             picture_services: [None; 3],
             run: None,
             ran: None,
@@ -803,23 +936,33 @@ impl JobPanel {
             .map_or_else(Vec::new, |loaded| loaded.job.closure(&chosen))
     }
 
-    /// The paid requests `unit` makes in a run of `closure`.
-    fn requests(&self, unit: Unit, closure: &[Unit]) -> usize {
-        let assembles = unit == Unit::Face
-            && !closure.contains(&Unit::Body)
-            && self
-                .loaded_job()
-                .is_some_and(|loaded| loaded.job.face_awaits_assembling());
-        usize::from(!assembles)
+    /// The ticked units, each with the service it is asked with.
+    fn asked(&self) -> Vec<(Unit, ImageService)> {
+        self.chosen
+            .iter()
+            .map(|&unit| (unit, self.service_of(unit)))
+            .collect()
     }
 
-    /// The services a run of `closure` pays.
-    fn paid_services(&self, closure: &[Unit]) -> Vec<ImageService> {
+    /// What Generate would run, as the store plans it; `None` while a
+    /// ticked unit cannot run.
+    fn plan(&self) -> Option<RunPlan> {
+        self.loaded_job()?.job.plan(&self.asked()).ok()
+    }
+
+    /// The paid requests `unit` makes in `plan`; one when nothing is
+    /// planned.
+    fn requests(unit: Unit, plan: Option<&RunPlan>) -> usize {
+        plan.and_then(|plan| plan.units.iter().find(|planned| planned.unit == unit))
+            .map_or(1, |planned| usize::from(planned.cost == Cost::Paid))
+    }
+
+    /// The services `plan` pays.
+    fn paid_services(plan: Option<&RunPlan>) -> Vec<ImageService> {
         let mut services = Vec::new();
-        for &unit in closure {
-            let service = self.service_of(unit);
-            if self.requests(unit, closure) > 0 && !services.contains(&service) {
-                services.push(service);
+        for planned in plan.map_or(&[][..], |plan| &plan.units) {
+            if planned.cost == Cost::Paid && !services.contains(&planned.service) {
+                services.push(planned.service);
             }
         }
         services
@@ -858,7 +1001,11 @@ impl JobPanel {
         if self.keys.changing {
             return Some("Saving the key…".to_owned());
         }
-        for service in self.paid_services(&closure) {
+        let plan = match loaded.job.plan(&self.asked()) {
+            Ok(plan) => plan,
+            Err(why) => return Some(why),
+        };
+        for service in Self::paid_services(Some(&plan)) {
             match self.key_state(service) {
                 KeyState::Unknown => return Some("Reading the image model…".to_owned()),
                 KeyState::Connect(_) => {
@@ -1101,7 +1248,44 @@ impl Workbench {
             panel.viewing_set = None;
         }
         self.check_units();
+        self.read_pictures();
         self.give_dropped();
+    }
+
+    /// Reads the thumbnails and the composites the snapshot shows.
+    fn read_pictures(&mut self) {
+        let Some(store) = self.job_store() else {
+            return;
+        };
+        let panel = &self.character_jobs;
+        let list = panel.list.clone();
+        let job = panel.loaded_job().map(|loaded| loaded.job.clone());
+        let target = panel.target.clone();
+        let shown_set = panel.viewing_set;
+        let held = panel.pictures.clone();
+        let seq = panel.loads;
+        self.spawn_job_or(
+            JobKind::CharacterJob,
+            "Reading pictures".to_owned(),
+            None,
+            move |_| {
+                pictures_of(
+                    &store,
+                    &list,
+                    job.as_ref(),
+                    target.as_ref(),
+                    shown_set,
+                    &held,
+                )
+            },
+            move |workbench, pictures| {
+                let panel = workbench.panel();
+                if seq == panel.loads {
+                    panel.pictures = pictures;
+                }
+            },
+            |_, failure| tracing::warn!("{failure}"),
+        );
     }
 
     /// Asks the store which units the selected job can run, which looks at
@@ -1205,6 +1389,7 @@ impl Workbench {
         panel.regenerate = false;
         panel.chosen.clear();
         panel.confirm = None;
+        panel.error = None;
         self.reload_jobs();
     }
 
@@ -1316,6 +1501,7 @@ impl Workbench {
         panel.ticks_touched = false;
         panel.target = Some(target);
         panel.content = None;
+        panel.error = None;
         panel.viewing = None;
         panel.viewing_set = None;
         if matches!(panel.selected, Some(Selected::Job(_))) {
@@ -1465,7 +1651,11 @@ impl Workbench {
     /// Picks out another layer set in the layers folder, or the current one
     /// with `None`.
     pub fn view_job_layer_set(&mut self, set: Option<u32>) {
-        self.panel().viewing_set = set;
+        let panel = self.panel();
+        if panel.viewing_set != set {
+            panel.viewing_set = set;
+            self.read_pictures();
+        }
     }
 
     /// Makes an older version of the selected job's file current again.
@@ -1588,14 +1778,9 @@ impl Workbench {
         };
         let id = loaded.job.id().clone();
         let name = loaded.job.name().to_owned();
-        let asked: Vec<(Unit, ImageService)> = panel
-            .chosen
-            .iter()
-            .map(|&unit| (unit, panel.service_of(unit)))
-            .collect();
         let plan = loaded
             .job
-            .plan(&asked)
+            .plan(&panel.asked())
             .map_err(|why| Refusal::new(ErrorCode::BadRequest, why))?;
         let records: Records = Arc::new(Mutex::new(
             panel
@@ -1649,12 +1834,15 @@ impl Workbench {
                     Some(services) => store.run(&job, &plan, &**services, &events, &stop),
                     None => match host.image_model() {
                         Some(model) => store.run(&job, &plan, model, &events, &stop),
-                        None => Err(catchlight_editor_server::EditorError::BadRequest(
+                        None => Err(EditorError::BadRequest(
                             "this editor has nowhere to keep an image model".to_owned(),
                         )),
                     },
                 };
-                ran.map_err(|e| e.to_string())
+                ran.map_err(|error| match error {
+                    EditorError::JobChanged(_) => JOB_CHANGED.to_owned(),
+                    error => error.to_string(),
+                })
             },
             Self::run_ended,
             |workbench, failure| workbench.run_ended(Err(failure)),
@@ -2017,7 +2205,7 @@ impl Workbench {
                 let rigged = store.rig(&id)?;
                 let (session, mut warnings) = host.open_model(rigged.model, &rigged.name)?;
                 warnings.extend(rigged.warnings);
-                Ok::<_, catchlight_editor_server::EditorError>((session, rigged.name, warnings))
+                Ok::<_, EditorError>((session, rigged.name, warnings))
             })();
             rigged.map_err(|e| e.to_string())
         }))

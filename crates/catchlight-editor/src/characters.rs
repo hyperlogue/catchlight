@@ -30,9 +30,9 @@ use crate::files::{self, Want};
 use crate::panels::official::id;
 use crate::shell::Shell;
 
-/// The most pictures kept on the GPU between frames: what shows, and what
-/// showed a moment ago.
-const KEPT_PICTURES: usize = 6;
+/// The most picture bytes kept on the GPU between frames: what shows, and
+/// what showed a moment ago.
+const KEPT_BYTES: usize = 96 << 20;
 
 /// The dialog's size, less a margin in a smaller window.
 const WIDTH: f32 = 1120.0;
@@ -53,7 +53,8 @@ pub struct Characters {
     rename: Option<(CharacterJobId, TextFieldState)>,
     tuning: Vec<(&'static str, TextFieldState)>,
     /// By the workbench's picture id, oldest first.
-    pictures: Vec<(String, ImageData)>,
+    /// With each picture's size in bytes.
+    pictures: Vec<(String, ImageData, usize)>,
 }
 
 impl std::fmt::Debug for Characters {
@@ -68,23 +69,30 @@ impl Characters {
     /// The workbench decoded and sized the picture on a job; this only
     /// hands its pixels to the GPU, once per picture.
     fn image(&mut self, picture: &Picture, cx: &mut App) -> Option<ImageData> {
-        if let Some(at) = self.pictures.iter().position(|(id, _)| *id == picture.id) {
+        if let Some(at) = self
+            .pictures
+            .iter()
+            .position(|(id, _, _)| *id == picture.id)
+        {
             let held = self.pictures.remove(at);
             let data = held.1.clone();
             self.pictures.push(held);
             return Some(data);
         }
         let data = ImageData::from_rgba(picture.width, picture.height, picture.rgba.to_vec())?;
-        if self.pictures.len() >= KEPT_PICTURES {
-            let (_, old) = self.pictures.remove(0);
+        let mut kept: usize = self.pictures.iter().map(|(_, _, bytes)| bytes).sum();
+        while kept + picture.rgba.len() > KEPT_BYTES && !self.pictures.is_empty() {
+            let (_, old, bytes) = self.pictures.remove(0);
+            kept -= bytes;
             old.release(cx);
         }
-        self.pictures.push((picture.id.clone(), data.clone()));
+        self.pictures
+            .push((picture.id.clone(), data.clone(), picture.rgba.len()));
         Some(data)
     }
 
     fn release(&mut self, cx: &mut App) {
-        for (_, data) in self.pictures.drain(..) {
+        for (_, data, _) in self.pictures.drain(..) {
             data.release(cx);
         }
     }
@@ -407,7 +415,7 @@ impl Shell {
                 column()
                     .gap(px(8.0))
                     .child(Label::new(confirm.text))
-                    .child(Label::warning(confirm.warning)),
+                    .children(confirm.warning.map(Label::warning)),
             )
             .footer(
                 Button::new("jobs-confirm-cancel", confirm.cancel).on_click(cx.listener(
@@ -469,29 +477,7 @@ impl Shell {
                 )))
                 .into_any_element();
         }
-        let thumbnail = job
-            .thumbnail
-            .as_ref()
-            .and_then(|picture| self.characters.image(picture, cx));
-        let thumbnail = div()
-            .relative()
-            .flex_none()
-            .size(px(34.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(TOKENS.radius)
-            .bg(TOKENS.well)
-            .border_1()
-            .border_color(TOKENS.border)
-            .overflow_hidden()
-            .child(match thumbnail {
-                Some(data) => Image::new(&data).into_any_element(),
-                None => Icon::Face
-                    .sized(px(16.0))
-                    .text_color(TOKENS.text_dim)
-                    .into_any_element(),
-            });
+        let thumbnail = self.thumbnail(job.thumbnail.as_ref(), 34.0, cx);
         let mut drawn = ListRow::new(id(job.id.clone()))
             .selected(job.selected)
             .child(
@@ -557,6 +543,30 @@ impl Shell {
             }
         }
         drawn.into_any_element()
+    }
+
+    /// A small framed picture, or a neutral glyph without one.
+    fn thumbnail(&mut self, picture: Option<&Picture>, side: f32, cx: &mut App) -> Div {
+        let data = picture.and_then(|picture| self.characters.image(picture, cx));
+        div()
+            .relative()
+            .flex_none()
+            .size(px(side))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(TOKENS.radius)
+            .bg(TOKENS.well)
+            .border_1()
+            .border_color(TOKENS.border)
+            .overflow_hidden()
+            .child(match data {
+                Some(data) => Image::new(&data).into_any_element(),
+                None => Icon::Face
+                    .sized(px(side * 0.45))
+                    .text_color(TOKENS.text_dim)
+                    .into_any_element(),
+            })
     }
 
     fn file_tree(&self, heading: &'static str, files: &[FileRow], cx: &mut Context<Self>) -> Div {
@@ -659,19 +669,27 @@ impl Shell {
 
     fn preview(&mut self, view: &JobPanelView, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let run = view.preview.run.as_ref().map(|run| Self::run_view(run, cx));
-        // A held file fills the tab: its picture as large as it goes.
-        if let PreviewBody::File(file) = &view.preview.body {
-            return column()
-                .gap(px(12.0))
-                .children(run)
-                .child(self.file_view(file, cx).flex_1().min_h_0());
+        // A held file or set fills the tab: its picture as large as it goes.
+        match &view.preview.body {
+            PreviewBody::File(file) => {
+                return column()
+                    .gap(px(12.0))
+                    .children(run)
+                    .child(self.file_view(file, cx).flex_1().min_h_0());
+            }
+            PreviewBody::Layers(layers) => {
+                return column()
+                    .gap(px(12.0))
+                    .children(run)
+                    .child(self.layers_view(layers, cx).flex_1().min_h_0());
+            }
+            _ => {}
         }
         let body = match &view.preview.body {
             PreviewBody::Empty(text) => div().p(px(20.0)).child(dim(*text)),
             PreviewBody::Drop(drop) => self.drop_view(drop, cx),
             PreviewBody::Generate(generate) => self.generate_view(generate, window, cx),
-            PreviewBody::Layers(layers) => self.layers_view(layers, cx),
-            PreviewBody::File(_) => div(),
+            PreviewBody::Layers(_) | PreviewBody::File(_) => div(),
         };
         Self::scrolled(
             "jobs-preview",
@@ -740,6 +758,9 @@ impl Shell {
             .child(dim(unit.makes));
         if let Some(locked) = &unit.locked {
             what = what.child(Label::new(locked.clone()).small(true).color(TOKENS.accent));
+        }
+        if let Some(kept) = &unit.kept {
+            what = what.child(Label::new(kept.clone()).small(true).color(TOKENS.warn));
         }
         if let Some(checking) = unit.checking {
             what = what.child(dim(checking));
@@ -1039,9 +1060,11 @@ impl Shell {
         let mut history = column().gap(px(1.0)).p(px(4.0));
         for version in &file.history {
             let which = (!version.current).then_some(version.version);
+            let thumbnail = self.thumbnail(version.thumbnail.as_ref(), 32.0, cx);
             history = history.child(
                 ListRow::new(id(format!("jobs-{}", version.id)))
                     .selected(version.shown)
+                    .child(thumbnail)
                     .child(
                         column()
                             .flex_1()
@@ -1121,6 +1144,8 @@ impl Shell {
         .detach();
     }
 
+    /// The layers folder: the shown set put together on the left; what it
+    /// is, what can be done with it and every set in a column beside it.
     fn layers_view(&mut self, layers: &LayersView, cx: &mut Context<Self>) -> Div {
         let mut sets = column().gap(px(1.0)).p(px(4.0));
         for set in &layers.sets {
@@ -1128,57 +1153,88 @@ impl Shell {
             sets = sets.child(
                 ListRow::new(id(format!("jobs-{}", set.id)))
                     .selected(set.shown)
-                    .child(line(set.label.clone()).flex_1())
-                    .child(dim(set.size.clone()))
-                    .children(set.mark.map(dim))
-                    .children(
-                        set.outdated
-                            .map(|text| Label::new(text).small(true).color(TOKENS.warn)),
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .py(px(3.0))
+                            .child(line(set.label.clone()).text_size(TOKENS.font_size_small))
+                            .child(
+                                row()
+                                    .gap(px(6.0))
+                                    .child(dim(set.size.clone()))
+                                    .children(set.mark.map(dim))
+                                    .children(set.outdated.map(|text| {
+                                        Label::new(text).small(true).color(TOKENS.warn)
+                                    })),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.on_jobs(cx, |wb| wb.view_job_layer_set(which));
                     })),
             );
         }
-        let mut actions = row().gap(px(8.0)).flex_wrap();
+        let mut actions = column().gap(px(6.0));
         for (index, pick) in layers.replace.iter().enumerate() {
-            actions =
-                actions.child(self.pick_button(&format!("jobs-layers-pick-{index}"), pick, cx));
+            actions = actions.child(
+                self.pick_button(&format!("jobs-layers-pick-{index}"), pick, cx)
+                    .full_width(true),
+            );
         }
         if let Some(again) = &layers.generate_again {
-            actions = actions.child(job_button("jobs-layers-again", again).on_click(
-                cx.listener(|this, _, _, cx| this.on_jobs(cx, Workbench::generate_again)),
-            ));
+            actions = actions.child(
+                job_button("jobs-layers-again", again)
+                    .full_width(true)
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.on_jobs(cx, Workbench::generate_again)),
+                    ),
+            );
         }
         let composite = layers
             .composite
             .as_ref()
-            .and_then(|picture| self.characters.image(picture, cx))
-            .map(|data| well(false).h(px(360.0)).child(Image::new(&data)));
-        column()
+            .and_then(|picture| self.characters.image(picture, cx));
+        let shown = well(false)
+            .size_full()
+            .children(composite.map(|data| Image::new(&data)))
+            .children(layers.placeholder.map(dim));
+        let side = column()
+            .w(px(SIDE))
+            .flex_none()
+            .min_h_0()
             .gap(px(12.0))
-            .children(composite)
+            .child(title(layers.summary.clone()))
             .child(
-                column()
-                    .gap(px(2.0))
-                    .child(title(layers.summary.clone()))
-                    .child(dim(layers.origin.clone())),
+                Label::new(layers.origin.clone())
+                    .small(true)
+                    .color(TOKENS.text_secondary),
             )
-            .children(
-                layers
-                    .outdated
-                    .clone()
-                    .map(|text| note_box(TOKENS.warn).child(Label::new(text))),
-            )
-            .child(actions)
-            .child(row().h(px(24.0)).child(section(layers.sets_title)))
             .children(
                 layers
                     .use_shown
                     .as_ref()
                     .map(|shown| Self::use_shown(shown, true, cx)),
             )
-            .child(framed(ScrollArea::new("jobs-sets").child(sets)))
+            .children(
+                layers
+                    .outdated
+                    .clone()
+                    .map(|text| note_box(TOKENS.warn).child(Label::new(text).small(true))),
+            )
+            .child(actions)
+            .child(
+                column()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(8.0))
+                    .child(section(layers.sets_title))
+                    .child(framed(ScrollArea::new("jobs-sets").child(sets)).flex_shrink(1.0)),
+            );
+        row()
+            .items_stretch()
+            .gap(px(16.0))
+            .child(div().flex_1().min_w_0().h_full().child(shown))
+            .child(side)
     }
 
     fn run_view(run: &RunView, cx: &mut Context<Self>) -> Div {
@@ -1409,6 +1465,9 @@ impl Shell {
                                 TOKENS.text_dim
                             }),
                     );
+                if input.picture.is_some() {
+                    drawn = drawn.child(self.thumbnail(input.picture.as_ref(), 22.0, cx));
+                }
                 if index > 0 {
                     drawn = drawn.border_t_1().border_color(TOKENS.border);
                 }
