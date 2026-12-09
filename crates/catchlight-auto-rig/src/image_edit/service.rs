@@ -5,7 +5,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ureq::typestate::WithBody;
 
-use crate::error::{Result, RigError};
+use crate::error::{Result, RigError, ServiceFailure};
 use crate::expressions::{decode, small_enough};
 use crate::grid::Rgba8;
 use crate::ops::pil;
@@ -18,6 +18,23 @@ const WAIT: Duration = Duration::from_secs(600);
 
 pub fn failed(message: impl fmt::Display) -> RigError {
     RigError::Expression(format!("the image edit failed: {message}"))
+}
+
+pub fn refused(failure: ServiceFailure, said: impl fmt::Display) -> RigError {
+    RigError::Service {
+        failure,
+        said: said.to_string(),
+    }
+}
+
+/// What an HTTP status says about a refusal, before the reply is read.
+pub const fn failure_of(status: u16) -> ServiceFailure {
+    match status {
+        401 => ServiceFailure::Key,
+        402 => ServiceFailure::Credit,
+        408 | 429 | 500..=599 => ServiceFailure::Busy,
+        _ => ServiceFailure::Other,
+    }
 }
 
 pub fn agent() -> ureq::Agent {
@@ -75,7 +92,11 @@ pub fn send(
         ureq::Error::BadUri(_) | ureq::Error::Http(_) => {
             failed(format_args!("{base} or the API key is not usable"))
         }
-        error => failed(error),
+        ureq::Error::Timeout(_) | ureq::Error::BodyStalled => refused(ServiceFailure::Busy, error),
+        ureq::Error::Io(ref io) if io.kind() == std::io::ErrorKind::TimedOut => {
+            refused(ServiceFailure::Busy, error)
+        }
+        error => refused(ServiceFailure::Other, error),
     };
     let mut response = request.send(body).map_err(unsent)?;
     let reply = response.body_mut().with_config().limit(limit);

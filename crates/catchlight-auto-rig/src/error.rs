@@ -19,6 +19,25 @@ pub enum RigError {
     Geometry(#[from] catchlight_core::geometry::GeometryError),
     #[error("i/o: {0}")]
     Io(#[from] std::io::Error),
+    /// An image service refused a request or could not be reached; `said`
+    /// is the service's own reason, with the key never in it.
+    #[error("the image edit failed: {said}")]
+    Service {
+        failure: ServiceFailure,
+        said: String,
+    },
+}
+
+/// Why an image service did not answer with a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceFailure {
+    /// The key is missing, wrong or revoked.
+    Key,
+    /// The account has no credit or quota left.
+    Credit,
+    /// Rate-limited, overloaded or too slow: worth trying again later.
+    Busy,
+    Other,
 }
 
 pub type Result<T> = std::result::Result<T, RigError>;

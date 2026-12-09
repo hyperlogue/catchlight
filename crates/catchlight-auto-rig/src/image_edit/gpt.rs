@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::ImageEditor;
 use super::service::{self, failed};
-use crate::error::{Result, RigError};
+use crate::error::{Result, RigError, ServiceFailure};
 use crate::grid::Rgb8;
 use crate::ops::pil;
 
@@ -74,14 +74,18 @@ impl GptEditor {
 
     fn refused(&self, status: u16, reply: &[u8]) -> RigError {
         if status == 401 {
-            return failed("OpenAI did not accept the API key");
+            return service::refused(ServiceFailure::Key, "OpenAI did not accept the API key");
         }
         let reply: Value = serde_json::from_slice(reply).unwrap_or_default();
-        let message = reply["error"]["message"]
-            .as_str()
-            .unwrap_or("no reason given");
+        let error = &reply["error"];
+        let failure = if error["code"] == "insufficient_quota" {
+            ServiceFailure::Credit
+        } else {
+            service::failure_of(status)
+        };
+        let message = error["message"].as_str().unwrap_or("no reason given");
         let message = service::told(message, &self.key, &KEY_KINDS);
-        failed(format_args!("{message} (status {status})"))
+        service::refused(failure, format_args!("{message} (status {status})"))
     }
 }
 
@@ -183,13 +187,17 @@ mod tests {
         format!(r#"{{"data":[{{"b64_json":"{}"}}]}}"#, STANDARD.encode(png))
     }
 
-    fn error(status: &'static str, reply: &str) -> String {
+    fn refusal(status: &'static str, reply: &str) -> RigError {
         let (address, server) = serve(status, reply.to_owned());
         let edited = editor(&address).edit(&reference(), "draw", (16, 32));
         server.join().unwrap();
         let error = edited.unwrap_err();
         assert!(!format!("{error} {error:?}").contains(KEY));
-        error.to_string()
+        error
+    }
+
+    fn error(status: &'static str, reply: &str) -> String {
+        refusal(status, reply).to_string()
     }
 
     #[test]
@@ -250,6 +258,26 @@ mod tests {
         );
         assert_eq!(kind, "multipart/form-data; boundary=catchlight-auto-rig00");
         assert!(body.ends_with(b"\r\n--catchlight-auto-rig00--\r\n"));
+    }
+
+    #[test]
+    fn a_refusal_says_whether_the_key_the_credit_or_the_service_failed() {
+        let quota = r#"{"error":{"message":"You exceeded your current quota.","code":"insufficient_quota"}}"#;
+        let reason = |text: &str| format!(r#"{{"error":{{"message":"{text}"}}}}"#);
+        for (status, reply, wanted) in [
+            ("401 No", reason("bad"), ServiceFailure::Key),
+            ("429 Quota", quota.to_owned(), ServiceFailure::Credit),
+            ("402 Pay", reason("pay"), ServiceFailure::Credit),
+            ("429 Slow", reason("slow"), ServiceFailure::Busy),
+            ("502 Gateway", String::new(), ServiceFailure::Busy),
+            ("403 No", reason("not here"), ServiceFailure::Other),
+        ] {
+            let error = refusal(status, &reply);
+            let RigError::Service { failure, .. } = error else {
+                panic!("{status}: {error:?}");
+            };
+            assert_eq!(failure, wanted, "{status}");
+        }
     }
 
     #[test]

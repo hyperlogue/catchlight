@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::service::{self, failed};
 use super::{ImageEditor, LayerSplitter};
-use crate::error::{Result, RigError};
+use crate::error::{Result, RigError, ServiceFailure};
 use crate::grid::{Rgb8, Rgba8, Window};
 use crate::ops::pil;
 
@@ -146,11 +146,12 @@ impl GeminiEditor {
             reasons.any(|reason| reason == "API_KEY_INVALID")
         });
         if invalid || matches!(status, 401 | 403) {
-            return failed("Gemini did not accept the API key");
+            return service::refused(ServiceFailure::Key, "Gemini did not accept the API key");
         }
         let message = error["message"].as_str().unwrap_or("no reason given");
         let message = service::told(message, &self.key, &KEY_KINDS);
-        failed(format_args!("{message} (status {status})"))
+        let said = format_args!("{message} (status {status})");
+        service::refused(service::failure_of(status), said)
     }
 
     /// The pictures the model drew for `prompt` from `pictures`, as base64.
@@ -348,14 +349,18 @@ mod tests {
         (headers, serde_json::from_slice(&seen[head + 4..]).unwrap())
     }
 
-    fn error(status: &'static str, reply: &str) -> String {
+    fn refusal(status: &'static str, reply: &str) -> RigError {
         let (address, server) = serve(status, reply.to_owned());
         let reference = Rgb8::new(2, 3, [9; 3]);
         let edited = editor(&address).edit(&reference, "draw", (16, 32));
         server.join().unwrap();
         let error = edited.unwrap_err();
         assert!(!format!("{error} {error:?}").contains(KEY));
-        error.to_string()
+        error
+    }
+
+    fn error(status: &'static str, reply: &str) -> String {
+        refusal(status, reply).to_string()
     }
 
     #[test]
@@ -557,6 +562,57 @@ mod tests {
         let error = editor.edit(&Rgb8::new(2, 3, [9; 3]), "draw", (16, 32));
         let error = error.unwrap_err().to_string();
         assert!(error.contains("GOOGLE_GEMINI_BASE_URL"), "{error}");
+    }
+
+    #[test]
+    fn a_refusal_says_whether_the_key_the_credit_or_the_service_failed() {
+        let reason = |text: &str| format!(r#"{{"error":{{"message":"{text}"}}}}"#);
+        let depleted = "Your prepayment credits are depleted.";
+        for (status, reply, wanted, said) in [
+            (
+                "401 No",
+                reason("bad"),
+                ServiceFailure::Key,
+                "did not accept",
+            ),
+            (
+                "403 No",
+                reason("denied"),
+                ServiceFailure::Key,
+                "did not accept",
+            ),
+            (
+                "402 Pay",
+                reason(depleted),
+                ServiceFailure::Credit,
+                "Your prepayment credits are depleted. (status 402)",
+            ),
+            ("429 Slow", reason("slow"), ServiceFailure::Busy, "slow"),
+            (
+                "503 Busy",
+                reason("overloaded"),
+                ServiceFailure::Busy,
+                "overloaded",
+            ),
+            (
+                "400 Bad",
+                reason("no drawing"),
+                ServiceFailure::Other,
+                "no drawing",
+            ),
+        ] {
+            let error = refusal(status, &reply);
+            let RigError::Service {
+                failure,
+                said: told,
+            } = &error
+            else {
+                panic!("{status}: {error:?}");
+            };
+            assert_eq!(*failure, wanted, "{status}");
+            assert!(told.contains(said), "{status}: {told}");
+            assert_eq!(error.to_string(), format!("the image edit failed: {told}"));
+        }
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub mod split;
 mod standard;
 pub mod tags;
 
-pub use error::{Result, RigError};
+pub use error::{Result, RigError, ServiceFailure};
 pub use expressions::{ArtRequest, Drawing};
 pub use pipeline::{Character, ExpressionArt, build_model};
 pub use repair::{Options, repair};
