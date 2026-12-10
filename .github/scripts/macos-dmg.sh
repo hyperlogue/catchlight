@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Build the universal macOS Editor app and its DMG on a macOS runner.
+# Build one target's macOS Editor app and its DMG on a macOS runner.
 #
-#   macos-dmg.sh build <binaries-dir> <out-dir> [--sign]
+#   macos-dmg.sh build <binaries-dir> <target> <out-dir> [--sign]
 #   macos-dmg.sh cleanup
 #
-# `<binaries-dir>/<target>/` holds each darwin target's release binaries; the
-# DMG lands at `<out-dir>/catchlight-editor-macos.dmg`. Without `--sign` the
-# app is signed ad hoc and nothing is notarized. With it, the Developer ID
+# `<binaries-dir>/<target>/` holds the target's release binaries, and the DMG
+# lands at `<out-dir>/catchlight-editor-<target>.dmg`. Each architecture gets
+# its own DMG: a universal app would double every download. Without `--sign`
+# the app is signed ad hoc and nothing is notarized. With it, the Developer ID
 # identity and notary API key come from the environment: MACOS_CERT_P12 and
 # APPLE_API_KEY_P8 (base64), MACOS_CERT_PASSWORD, APPLE_API_KEY_ID,
 # APPLE_API_ISSUER_ID and APPLE_TEAM_ID. `cleanup` deletes the keychain and
@@ -90,23 +91,28 @@ notarize() {
 }
 
 build() {
-  local bins=$1 out=$2 sign=${3:-}
-  local work universal stage app dmg mount
+  local bins=$1 target=$2 out=$3 sign=${4:-}
+  local work binaries_dir stage app dmg mount arch
+  case $target in
+    aarch64-apple-darwin) arch=arm64 ;;
+    x86_64-apple-darwin) arch=x86_64 ;;
+    *) echo "not a macOS target: $target" >&2; exit 2 ;;
+  esac
   identity=-
   work=$(mktemp -d)
-  universal="$work/universal"
+  binaries_dir="$work/bin"
   stage="$work/stage"
   app="$stage/$app_name.app"
-  mkdir -p "$universal" "$stage" "$out"
-  dmg="$(cd "$out" && pwd)/catchlight-editor-macos.dmg"
+  mkdir -p "$binaries_dir" "$stage" "$out"
+  dmg="$(cd "$out" && pwd)/catchlight-editor-$target.dmg"
 
   for name in "${binaries[@]}"; do
-    lipo -create -output "$universal/$name" \
-      "$bins/aarch64-apple-darwin/$name" "$bins/x86_64-apple-darwin/$name"
-    lipo "$universal/$name" -verify_arch arm64 x86_64
-    chmod 755 "$universal/$name"
+    cp "$bins/$target/$name" "$binaries_dir/$name"
+    lipo "$binaries_dir/$name" -verify_arch "$arch"
+    # download-artifact drops the exec bit.
+    chmod 755 "$binaries_dir/$name"
   done
-  python3 "$root/scripts/release/editor_app.py" bundle "$universal" "$stage"
+  python3 "$root/scripts/release/editor_app.py" bundle "$binaries_dir" "$stage"
 
   local codesign=(codesign --force)
   if [[ $sign == --sign ]]; then
@@ -121,9 +127,8 @@ build() {
   codesign --verify --strict --verbose=2 "$app"
   codesign --display --verbose=2 "$app"
 
-  # The signed binaries, natively and under Rosetta.
-  python3 "$root/scripts/release/editor_app.py" smoke "$app/Contents/MacOS"
-  python3 "$root/scripts/release/editor_app.py" smoke "$app/Contents/MacOS" --arch x86_64
+  # The signed binaries; Intel ones run under Rosetta on Apple silicon runners.
+  python3 "$root/scripts/release/editor_app.py" smoke "$app/Contents/MacOS" --arch "$arch"
 
   ln -s /Applications "$stage/Applications"
   rm -f "$dmg"
@@ -162,10 +167,10 @@ build() {
 
 case ${1:-} in
   build)
-    if [[ $# -lt 3 || $# -gt 4 || ( $# -eq 4 && $4 != --sign ) ]]; then
-      sed -n '2,13p' "$0" >&2; exit 2
+    if [[ $# -lt 4 || $# -gt 5 || ( $# -eq 5 && $5 != --sign ) ]]; then
+      sed -n '2,14p' "$0" >&2; exit 2
     fi
-    build "$2" "$3" "${4:-}" ;;
+    build "$2" "$3" "$4" "${5:-}" ;;
   cleanup) cleanup ;;
-  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,14p' "$0" >&2; exit 2 ;;
 esac

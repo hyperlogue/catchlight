@@ -3,8 +3,8 @@ name: Editor app
 # The native app and its agents' client, built per target. Binaries are
 # built with rustup on stock runners, not Nix, whose glibc and loader paths a
 # downloaded Linux binary cannot carry; ubuntu-22.04 keeps the glibc floor at
-# 2.35. Smoke tests open no window: release runners have no display. macOS
-# also gets one universal app in a DMG, signed ad hoc unless `sign` is set.
+# 2.35. Smoke tests open no window: release runners have no display. Each
+# macOS target also gets the app in a DMG, signed ad hoc unless `sign` is set.
 on:
   pull_request:
     paths:
@@ -110,9 +110,13 @@ jobs:
 
   # Two jobs, so that only a signing run names the macos-signing environment,
   # which admits only main and v* tags. Exactly one runs; both upload the
-  # same artifact.
+  # same artifacts.
   macos-dmg:
-    name: macOS DMG (ad hoc)
+    name: macOS DMG (ad hoc, ${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     if: ${{ !inputs.sign }}
     needs: binary
     runs-on: macos-15
@@ -127,18 +131,21 @@ jobs:
           python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
-          pattern: editor-*-apple-darwin
+          name: editor-${{ matrix.target }}
           path: dist
-          merge-multiple: true
-      - run: bash .github/scripts/macos-dmg.sh build dist/binaries dmg/editor-app
+      - run: bash .github/scripts/macos-dmg.sh build dist/binaries ${{ matrix.target }} dmg/editor-app
       - uses: actions/upload-artifact@v4
         with:
-          name: editor-macos-dmg
+          name: editor-dmg-${{ matrix.target }}
           path: dmg
           if-no-files-found: error
 
   macos-dmg-signed:
-    name: macOS DMG (Developer ID)
+    name: macOS DMG (Developer ID, ${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     if: ${{ inputs.sign }}
     needs: binary
     runs-on: macos-15
@@ -154,9 +161,8 @@ jobs:
           python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
-          pattern: editor-*-apple-darwin
+          name: editor-${{ matrix.target }}
           path: dist
-          merge-multiple: true
       - env:
           MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -164,12 +170,12 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: bash .github/scripts/macos-dmg.sh build dist/binaries dmg/editor-app --sign
+        run: bash .github/scripts/macos-dmg.sh build dist/binaries ${{ matrix.target }} dmg/editor-app --sign
       - if: always()
         run: bash .github/scripts/macos-dmg.sh cleanup
       - uses: actions/upload-artifact@v4
         with:
-          name: editor-macos-dmg
+          name: editor-dmg-${{ matrix.target }}
           path: dmg
           if-no-files-found: error
 

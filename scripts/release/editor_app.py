@@ -7,7 +7,7 @@
     python editor_app.py bundle <bin-dir> <out-dir>
 
 `<bin-dir>` holds both binaries, as `cargo build --release` leaves them.
-`--arch` runs a universal macOS binary's slice for that architecture.
+`--arch` runs the binaries through `arch`, so x86_64 ones run under Rosetta.
 `bundle` writes the macOS `Catchlight Editor.app`, unsigned.
 
 Runs on every release runner (Linux, macOS, Windows) with only the standard
@@ -40,9 +40,10 @@ NOTICES = ['LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-NOTICES.md']
 EXTRAS = ['README.md', *NOTICES]
 APP = 'Catchlight Editor'
 BUNDLE_ID = 'tech.hyperlogue.catchlight.editor'
-# The higher of rustc's default deployment targets for the two slices:
-# 11.0 for aarch64-apple-darwin, 10.12 for x86_64-apple-darwin. gpui compiles
-# its Metal shaders at runtime here (`runtime_shaders`), so it sets no floor.
+# rustc's default deployment target for aarch64-apple-darwin. The Intel build
+# could claim rustc's 10.12, but nothing older than 11.0 is tested, so both
+# DMGs ask for 11.0. gpui compiles its Metal shaders at runtime here
+# (`runtime_shaders`), so it sets no floor.
 MINIMUM_MACOS = '11.0'
 ICON = ROOT / 'crates' / NAME / 'macos' / 'AppIcon.icns'
 
