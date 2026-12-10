@@ -490,6 +490,145 @@ pub fn face(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
         )
 }
 
+/// The back of the head seen as a ball on each side: the rest skull above
+/// its widest row, straight down to the ears' middle, then a quarter ellipse
+/// closing a little below their lobes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cranium {
+    /// The widest row of the skull above the ears.
+    pub equator: f64,
+    /// How far the ball reaches from the face's middle at the equator, on
+    /// the left then the right.
+    pub width: [f64; 2],
+    /// Where the ball starts to close, and where the ears end.
+    pub waist: f64,
+    pub lobe: f64,
+    /// Where the ball closes.
+    pub bottom: f64,
+}
+
+/// How far below the ears' lobes the ball closes, as a share of the way
+/// from their middle down to the lobes.
+const BALL_BELOW: f64 = 0.5;
+
+impl Cranium {
+    #[must_use]
+    pub fn of(a: &Anchors) -> Self {
+        let ears: Vec<&Rect> = a.ears.values().collect();
+        let (top, lobe) = if ears.is_empty() {
+            (a.eye_y, a.eye_y + 0.5 * (a.mouth_y - a.eye_y))
+        } else {
+            let count = ears.len() as f64;
+            (
+                ears.iter().map(|ear| ear.y0).sum::<f64>() / count,
+                ears.iter().map(|ear| ear.y1).sum::<f64>() / count,
+            )
+        };
+        let widest = |left: bool| {
+            a.head_outline
+                .ys
+                .iter()
+                .filter(|&&y| y <= top && y >= a.face.y0)
+                .map(|&y| (y, a.head_outline.half(left, y)))
+                .fold((top, a.head_outline.half(left, top)), |best, row| {
+                    if row.1 > best.1 { row } else { best }
+                })
+        };
+        let (left, right) = (widest(true), widest(false));
+        let equator = left.0.max(right.0);
+        let waist = f64::midpoint(top, lobe).max(equator);
+        Self {
+            equator,
+            width: [left.1, right.1],
+            waist,
+            lobe,
+            bottom: lobe + BALL_BELOW * (lobe - waist).max(0.0),
+        }
+    }
+
+    /// How far the ball reaches from the face's middle at row `y`; past the
+    /// equator upward it is unbounded, the rest skull bounding it there.
+    #[must_use]
+    pub fn half(&self, left: bool, y: f64) -> f64 {
+        if y <= self.equator {
+            return f64::INFINITY;
+        }
+        let width = self.width[usize::from(!left)];
+        if y <= self.waist {
+            return width;
+        }
+        let down = (y - self.waist) / (self.bottom - self.waist).max(1.0);
+        width * (1.0 - down * down).max(0.0).sqrt()
+    }
+
+    /// Whether the ball, cut from the face at rest, holds `p` on the face.
+    #[must_use]
+    pub fn holds(&self, a: &Anchors, p: DVec2) -> bool {
+        p.y <= self.lobe || (p.x - a.cx).abs() <= self.half(p.x < a.cx, p.y)
+    }
+}
+
+/// The back of the head: the face's side swung out, and on the side the
+/// head turns from, filled out to the ball where the face narrows inside it.
+#[must_use]
+pub fn ball(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
+    let moved = face(a, p, yaw, pitch, t);
+    let skin = skin(a, p, yaw, pitch, t);
+    // Where the face rides the skin, the ball must move with it to stay
+    // hidden: on the near side, and down by the lobes where it meets the jaw.
+    let hidden = skin + (moved - skin) * on_ball(a, p);
+    let left = yaw > 0.0;
+    let x = p.x - a.cx;
+    if yaw == 0.0 || (x < 0.0) != left {
+        return hidden;
+    }
+    let cranium = Cranium::of(a);
+    if p.y <= cranium.equator {
+        return moved;
+    }
+    let rest = a.head_outline.half(left, p.y).max(1.0);
+    let full = (cranium.half(left, p.y) / rest).clamp(1.0, 2.0);
+    let near = x.abs() / rest;
+    let swollen = moved
+        + dvec2(
+            x * (full - 1.0) * yaw.abs() * smoothstep((near - 0.35) / 0.5),
+            0.0,
+        );
+    let above = 1.0 - smoothstep((p.y - cranium.lobe) / (cranium.bottom - cranium.lobe).max(1.0));
+    hidden + (swollen - hidden) * above
+}
+
+/// How far the face at `p` rides the ball rather than the skin: its top
+/// does, down to the brows.
+#[must_use]
+pub fn on_ball(a: &Anchors, p: DVec2) -> f64 {
+    on_ball_between(crown_rows(a), p.y)
+}
+
+/// The rows between which the face leaves the ball for the skin.
+#[must_use]
+pub fn crown_rows(a: &Anchors) -> (f64, f64) {
+    let brows = a
+        .brows
+        .values()
+        .map(|brow| brow.y0)
+        .reduce(f64::min)
+        .unwrap_or(a.eye_y - 0.3 * (a.eye_y - a.face.y0));
+    (a.face.y0 + 0.35 * (brows - a.face.y0), brows)
+}
+
+#[must_use]
+pub fn on_ball_between((top, brows): (f64, f64), y: f64) -> f64 {
+    1.0 - smoothstep((y - top) / (brows - top).max(1.0))
+}
+
+/// The face: its top on the ball, the rest on the skin.
+#[must_use]
+pub fn crowned(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
+    let skin = skin(a, p, yaw, pitch, t);
+    skin + (ball(a, p, yaw, pitch, t) - skin) * on_ball(a, p)
+}
+
 #[must_use]
 pub fn skull(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
     skin(a, p, yaw, pitch, t) * dvec2(t.headback_follow / 100.0, 1.0)
@@ -498,7 +637,7 @@ pub fn skull(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
 /// The share of the head side's swing the ear the head turns from follows:
 /// it sits nearer the turn's axis than the back of the head, which shows
 /// past it.
-pub const EAR_SWING: f64 = 0.6;
+pub const EAR_SWING: f64 = 0.2;
 
 /// The ear the head turns toward tucks behind the face; the other keeps
 /// between the face and the head's side.
@@ -747,5 +886,46 @@ mod tests {
         assert!((ear(left, 1.0) - EAR_SWING * side(left, 1.0)).abs() < 1e-9);
         assert!((ear(right, 1.0) - t.ear_tuck * side(right, 1.0)).abs() < 1e-9);
         assert!(ear(left, 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_ball_closes_smoothly_below_the_ears() {
+        let a = measure(&portrait()).unwrap();
+        let ball = Cranium::of(&a);
+        assert!(ball.equator < ball.waist && ball.waist < ball.lobe && ball.lobe < ball.bottom);
+        assert!(ball.half(true, ball.equator - 1.0).is_infinite());
+        let width = ball.half(true, ball.waist);
+        let steps: Vec<f64> = (0..=20)
+            .map(|i| ball.waist + (ball.bottom - ball.waist) * f64::from(i) / 20.0)
+            .map(|y| ball.half(true, y))
+            .collect();
+        assert!(steps.windows(2).all(|pair| pair[1] <= pair[0] + 1e-9));
+        assert!((steps[0] - width).abs() < 1e-9 && steps[20] < 1e-6);
+        assert!(ball.holds(&a, dvec2(a.face.x0, ball.lobe - 1.0)));
+        assert!(!ball.holds(&a, dvec2(a.cx - width, ball.bottom - 1.0)));
+    }
+
+    #[test]
+    fn the_ball_fills_out_only_on_the_side_the_head_turns_from() {
+        let a = measure(&portrait()).unwrap();
+        let t = Tuning::default();
+        let ball_at = Cranium::of(&a);
+        let y = ball_at.waist;
+        let (left, right) = (
+            dvec2(a.cx - 0.95 * a.head_outline.half(true, y), y),
+            dvec2(a.cx + 0.95 * a.head_outline.half(false, y), y),
+        );
+        let swell = |p: DVec2, yaw: f64| (ball(&a, p, yaw, 0.0, &t) - face(&a, p, yaw, 0.0, &t)).x;
+        assert!(swell(left, 1.0) <= 0.0);
+        assert!((ball(&a, right, 1.0, 0.0, &t) - skin(&a, right, 1.0, 0.0, &t)).length() < 1e-12);
+        assert!(swell(right, -1.0) >= 0.0);
+        assert!(swell(left, 0.0).abs() < 1e-12);
+        let top = dvec2(a.cx - 0.5 * a.rx, ball_at.equator - 1.0);
+        assert!(swell(top, 1.0).abs() < 1e-12);
+        let jaw = dvec2(
+            a.cx - 0.9 * a.head_outline.half(true, ball_at.bottom),
+            ball_at.bottom,
+        );
+        assert!((ball(&a, jaw, 1.0, 0.0, &t) - skin(&a, jaw, 1.0, 0.0, &t)).length() < 1e-12);
     }
 }

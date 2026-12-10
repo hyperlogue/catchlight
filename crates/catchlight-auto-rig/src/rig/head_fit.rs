@@ -128,7 +128,7 @@ fn posed(
             fields::feature(a, kind, p, yaw, pitch, t),
             Follow::Feature(kind),
         ),
-        None => (fields::face(a, p, yaw, pitch, t), Follow::Shell),
+        None => (fields::crowned(a, p, yaw, pitch, t), Follow::Shell),
     };
     let tracked = track.map_or(DVec2::ZERO, |track| {
         track.at(follow, p, yaw, pitch) * t.head_track

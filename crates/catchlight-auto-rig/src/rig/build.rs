@@ -14,7 +14,7 @@ use super::frame::{self, Anchors, Roll, SIDES};
 use super::gaze_rotation::{self, Gaze, Travel};
 use super::head_track::{Follow, Track};
 use super::layers::{
-    FACE_LINE, FACE_OUT, FEATURES, HEADBACK, Layer, REST_BLUSH, Rect, SOLID, Stack, rest_blush,
+    FACE_LINE, FACE_OUT, FEATURES, HEADBACK, JAW, Layer, REST_BLUSH, Rect, SOLID, Stack, rest_blush,
 };
 use super::mouth::{self, Mouth};
 use super::mouth_art::is_mouth;
@@ -838,7 +838,10 @@ impl<'a> Builder<'a> {
             part.fades.push(blush_fade(part.layer));
         }
         let mut lines = self.take_where(Detail::Skin, |layer| layer.tag.starts_with(FACE_LINE));
-        for part in &mut lines {
+        for part in lines
+            .iter_mut()
+            .filter(|part| !part.layer.tag.contains(JAW))
+        {
             let sign = if part.layer.tag.ends_with('r') {
                 -1.0
             } else {
@@ -857,7 +860,7 @@ impl<'a> Builder<'a> {
         for part in &mut members {
             part.deforms.extend(carried.iter().cloned());
         }
-        let turned = self.tracked(Follow::Shell, fields::skin);
+        let turned = self.tracked(Follow::Shell, fields::crowned);
         Group::new("Face", [turned], (24, 24), nodes(members))
     }
 
@@ -1047,7 +1050,7 @@ impl<'a> Builder<'a> {
 
     fn headback(&mut self) -> Option<Group<'a>> {
         let part = self.part(self.stack.get(HEADBACK)?, Detail::Skin);
-        let turned = self.tracked(Follow::Shell, fields::face);
+        let turned = self.tracked(Follow::Ball, fields::ball);
         Some(Group::new(
             "Head Side",
             [turned],

@@ -49,6 +49,9 @@ const JAW: usize = 3;
 /// The skull's outline is read at these shares of the way from its top down
 /// to the ears' tops, above which the drawn outline is the skull's own.
 const RIM: [f64; 4] = [0.2, 0.45, 0.7, 0.9];
+/// The ball's outline is read again at these shares of the way from the
+/// ears' tops to their lobes, on the side the head turns from.
+const LOW_RIM: [f64; 3] = [0.25, 0.6, 0.95];
 /// The longest correction of the skull's outline, in eye spans.
 const RIM_MOST: f64 = 0.5;
 /// How far around a predicted outline the drawn one is looked for, as a share
@@ -65,9 +68,11 @@ const SIZE: f64 = 0.15;
 pub enum Follow {
     /// The skin as the face's landmarks move it.
     Skin,
-    /// The skin with the skull's drawn outline: the face and the head's side.
+    /// The face: its top on the ball, the rest on the skin.
     Shell,
-    /// Between the skin and the shell, as the ears sit.
+    /// The back of the head, moving as one piece.
+    Ball,
+    /// Between the skin and the ball, as the ears sit.
     Ear,
     /// The hair, pushed out where the skull would show past it.
     Hair,
@@ -108,6 +113,11 @@ struct Rim {
     at: DVec2,
     out: DVec2,
     hair: f64,
+    /// Which side the rim is on, left or right; none at the crown.
+    side: Option<bool>,
+    /// Whether the rim is beside the ears, where only the side the head
+    /// turns from shows the skull.
+    low: bool,
 }
 
 /// The correction at each of the graph's nine views, on the roll-aligned
@@ -115,8 +125,15 @@ struct Rim {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
     skin: Spread,
-    /// How far past the skin the skull's outline moves.
-    skull: Spread,
+    /// How the ball moves past its fields in each view, about `ball_centre`.
+    ball: [[Motion; 3]; 3],
+    ball_centre: DVec2,
+    /// The face's half width.
+    half: f64,
+    /// The rows of the ears' middle and lobes.
+    ears: (f64, f64),
+    /// The rows between which the face leaves the ball for the skin.
+    crown: (f64, f64),
     hair: Spread,
     centres: [DVec2; PARTS.len()],
     /// How far from its centre each part carries the skin with it.
@@ -172,9 +189,8 @@ fn seen(a: &Anchors, rest: &[DVec2], view: &View, t: &Tuning) -> (Marks, DVec2) 
             q = wanted - fields::head_placement(a, q, yaw, pitch, t);
         }
         let p = rest[point];
-        // The outline is seen where the head's side widens past the face.
         let field = feature(point).map_or_else(
-            || fields::face(a, p, yaw, pitch, t),
+            || fields::crowned(a, p, yaw, pitch, t),
             |kind| fields::feature(a, kind, p, yaw, pitch, t),
         );
         Some(Seen {
@@ -387,19 +403,35 @@ fn skull_low(a: &Anchors) -> f64 {
     }
 }
 
-/// The skull's rest outline: its top, then the left and right sides at each
-/// of [`RIM`]'s heights.
+/// The ball's rest outline: its top, then the left and right sides at each
+/// of [`RIM`]'s heights above the ears and [`LOW_RIM`]'s beside them.
 fn rims(a: &Anchors) -> Vec<Rim> {
     let (top, low) = (a.face.y0, skull_low(a));
+    let cranium = fields::Cranium::of(a);
+    let lobe = a
+        .ears
+        .values()
+        .map(|ear| ear.y1)
+        .reduce(f64::max)
+        .unwrap_or(low);
     let mut out = vec![Rim {
         at: dvec2(a.cx, top),
         out: dvec2(0.0, -1.0),
         hair: (top - a.crown_y).max(0.0),
+        side: None,
+        low: false,
     }];
-    for share in RIM {
-        let y = top + share * (low - top);
+    let heights = RIM
+        .iter()
+        .map(|share| (top + share * (low - top), false))
+        .chain(
+            LOW_RIM
+                .iter()
+                .map(|share| (low + share * (lobe - low), true)),
+        );
+    for (y, beside) in heights {
         for left in [true, false] {
-            let half = |y: f64| a.head_outline.half(left, y);
+            let half = |y: f64| a.head_outline.half(left, y).min(cranium.half(left, y));
             let step = 0.02 * a.ry;
             let slope = (half(y + step) - half(y - step)) / (2.0 * step);
             let sign = if left { -1.0 } else { 1.0 };
@@ -407,6 +439,8 @@ fn rims(a: &Anchors) -> Vec<Rim> {
                 at: dvec2(a.cx + sign * half(y), y),
                 out: dvec2(sign, -slope).normalize_or(dvec2(sign, 0.0)),
                 hair: (a.outline.half(left, y) - half(y)).max(0.0),
+                side: Some(left),
+                low: beside,
             });
         }
     }
@@ -414,12 +448,25 @@ fn rims(a: &Anchors) -> Vec<Rim> {
 }
 
 /// The same place on the rim's other side.
-const fn across(rim: usize) -> usize {
-    match rim {
-        0 => 0,
-        _ if rim % 2 == 1 => rim + 1,
-        _ => rim - 1,
+fn across(rims: &[Rim], rim: usize) -> usize {
+    let own = &rims[rim];
+    rims.iter()
+        .position(|other| other.at.y == own.at.y && other.side != own.side)
+        .unwrap_or(rim)
+}
+
+/// The rim whose middle view tells how the rest picture's skull is drawn
+/// against the graph's at `rim`: beside the ears the middle view draws the
+/// ear, so the lowest rim above them on its side stands in.
+fn reference(rims: &[Rim], rim: usize) -> usize {
+    if !rims[rim].low {
+        return rim;
     }
+    rims.iter()
+        .enumerate()
+        .filter(|(_, other)| !other.low && other.side == rims[rim].side)
+        .max_by(|(_, a), (_, b)| a.at.y.total_cmp(&b.at.y))
+        .map_or(rim, |(index, _)| index)
 }
 
 /// How far out along `out` from `from` the drawn head ends, nearest `from`.
@@ -459,6 +506,18 @@ impl Track {
         under
     }
 
+    /// The ball's move as one piece.
+    fn whole(&self, p: DVec2, yaw: f64, pitch: f64) -> DVec2 {
+        let mut out = DVec2::ZERO;
+        for (column, across) in between(yaw) {
+            for (row, down) in between(pitch) {
+                let motion = self.ball[column][row];
+                out += across * down * (motion.shift + motion.bend * (p - self.ball_centre));
+            }
+        }
+        out
+    }
+
     fn moved(&self, part: usize, p: DVec2, column: usize, row: usize) -> DVec2 {
         let motion = self.parts[column][row][part];
         motion.shift + motion.bend * (p - self.centres[part])
@@ -491,19 +550,39 @@ impl Track {
     /// with the head `yaw` and `pitch` of the way to its full turn and nod.
     #[must_use]
     pub fn at(&self, follow: Follow, p: DVec2, yaw: f64, pitch: f64) -> DVec2 {
-        if follow == Follow::Ear {
-            let skin = self.at(Follow::Skin, p, yaw, pitch);
-            return skin + (self.at(Follow::Shell, p, yaw, pitch) - skin) * fields::EAR_SWING;
+        match follow {
+            Follow::Ear => {
+                let skin = self.at(Follow::Skin, p, yaw, pitch);
+                return skin + (self.at(Follow::Ball, p, yaw, pitch) - skin) * fields::EAR_SWING;
+            }
+            Follow::Shell => {
+                let skin = self.at(Follow::Skin, p, yaw, pitch);
+                let on = fields::on_ball_between(self.crown, p.y);
+                return skin + (self.whole(p, yaw, pitch) - skin) * on;
+            }
+            Follow::Ball => {
+                let out = self.whole(p, yaw, pitch);
+                // The ball shows behind the face only at its crown and on the
+                // side the head turns from, above the ears' lobes; elsewhere
+                // it keeps behind the face's edge, which rides the skin.
+                let from = -yaw.signum() * (p.x - self.ball_centre.x) / self.half;
+                let (waist, lobe) = self.ears;
+                let above = 1.0 - smoothstep((p.y - waist) / (lobe - waist).max(1.0));
+                let shows = fields::on_ball_between(self.crown, p.y)
+                    .max(smoothstep(from / 0.3 + 0.5) * (yaw.abs() * 3.0).min(1.0) * above);
+                let skin = self.at(Follow::Skin, p, yaw, pitch);
+                return skin + (out - skin) * shows;
+            }
+            _ => {}
         }
         let spread = match follow {
-            Follow::Skin | Follow::Ear | Follow::Shell => Some(&self.skin),
             Follow::Hair => Some(&self.hair),
             Follow::Feature(_) => None,
+            _ => Some(&self.skin),
         };
         let mut out = DVec2::ZERO;
         let mut pulls = None;
         let mut weights = None;
-        let mut skull = None;
         for (column, across) in between(yaw) {
             for (row, down) in between(pitch) {
                 let share = across * down;
@@ -526,16 +605,9 @@ impl Track {
                                 spread_out
                             } else {
                                 let holds = weights.get_or_insert_with(|| self.holds(p));
-                                let skin = holds.iter().fold(spread_out, |out, &(part, w)| {
+                                holds.iter().fold(spread_out, |out, &(part, w)| {
                                     out + (self.moved(part, p, column, row) - spread_out) * w
-                                });
-                                if follow == Follow::Shell {
-                                    let held: f64 = holds.iter().map(|&(_, w)| w).sum();
-                                    let skull = skull.get_or_insert_with(|| self.skull.pulls(p));
-                                    skin + self.skull.view(skull, column, row) * (1.0 - held)
-                                } else {
-                                    skin
-                                }
+                                })
                             }
                         }
                         (_, None) => DVec2::ZERO,
@@ -643,8 +715,7 @@ pub fn track(
     let skin = Spread::solve(skin_sites.clone(), reach, &values);
     let rims = rims(a);
     let pose = |column: usize, row: usize| (column as f64 - 1.0, row as f64 - 1.0);
-    let skin_at = |p: DVec2, column: usize, row: usize| skin.view(&skin.pulls(p), column, row);
-    // How far past where the skin carries it each view draws the skull.
+    // How far past where its field carries it each view draws the ball.
     let mut past: [[Option<Vec<Option<DVec2>>>; 3]; 3] = Default::default();
     for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
         let Some((silhouette, offset)) = outlines[column][row] else {
@@ -654,9 +725,11 @@ pub fn track(
         past[column][row] = Some(
             rims.iter()
                 .map(|rim| {
-                    let base = rim.at
-                        + fields::face(a, rim.at, yaw, pitch, t)
-                        + skin_at(rim.at, column, row);
+                    let turned_from = rim.side == Some(yaw > 0.0) && yaw != 0.0;
+                    if rim.low && !turned_from && (column, row) != (1, 1) {
+                        return None;
+                    }
+                    let base = rim.at + fields::ball(a, rim.at, yaw, pitch, t);
                     let placed = base + fields::head_placement(a, base, yaw, pitch, t);
                     Some(rim.out * drawn_edge(a, silhouette, placed, rim.out, offset)?)
                 })
@@ -666,69 +739,58 @@ pub fn track(
     // The rest picture's skull may be drawn smaller than the graph's, cut
     // off by its hair; only how the outline moves from the middle view counts.
     let moved = |column: usize, row: usize, rim: usize| -> Option<DVec2> {
-        let middle = past[1][1].as_ref()?[rim]?;
+        let middle = past[1][1].as_ref()?[reference(&rims, rim)]?;
+        let middle = rims[rim].out * middle.dot(rims[reference(&rims, rim)].out);
         Some((past[column][row].as_ref()?[rim]? - middle).clamp_length_max(RIM_MOST * span))
     };
     let measured = |column: usize, row: usize, rim: usize| -> Option<DVec2> {
         let own = moved(column, row, rim);
-        let mirror = moved(2 - column, row, across(rim)).map(flip);
+        let mirror = moved(2 - column, row, across(&rims, rim)).map(flip);
         match (own, mirror) {
             (Some(own), Some(mirror)) => Some((own + mirror * MIRROR) / (1.0 + MIRROR)),
             (one, other) => one.or(other),
         }
     };
-    let middle = centre(rims.iter().map(|rim| rim.at));
-    let mut pasts: [[Vec<DVec2>; 3]; 3] = Default::default();
-    let mut rim_values: [[Vec<DVec2>; 3]; 3] = Default::default();
+    let middle = dvec2(a.cx, centre(rims.iter().map(|rim| rim.at)).y);
+    let mut ball = [[Motion::default(); 3]; 3];
     for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
-        let mut motion = Motion::default();
-        if (column, row) != (1, 1) {
-            // The skull moves as one piece, so a misread stretch of the
-            // outline cannot dent it.
-            let seen: Vec<_> = (0..rims.len())
-                .filter_map(|rim| {
-                    let past = measured(column, row, rim)
-                        .or_else(|| Some(measured(column, 1, rim)? + measured(1, row, rim)?))?;
-                    Some((rims[rim].at - middle, past, 1.0))
-                })
-                .collect();
-            if !seen.is_empty() {
-                motion = affine(&seen, span);
-            }
+        if (column, row) == (1, 1) {
+            continue;
         }
-        pasts[column][row] = rims
-            .iter()
-            .map(|rim| motion.shift + motion.bend * (rim.at - middle))
+        // The ball moves as one piece, so a misread stretch of its outline
+        // cannot dent it.
+        let seen: Vec<_> = (0..rims.len())
+            .filter_map(|rim| {
+                let past = measured(column, row, rim).or_else(|| {
+                    (!rims[rim].low)
+                        .then(|| Some(measured(column, 1, rim)? + measured(1, row, rim)?))
+                        .flatten()
+                })?;
+                Some((rims[rim].at - middle, past, 1.0))
+            })
             .collect();
-        rim_values[column][row] = rims
-            .iter()
-            .zip(&pasts[column][row])
-            .map(|(rim, past)| skin_at(rim.at, column, row) + *past)
-            .collect();
+        if !seen.is_empty() {
+            ball[column][row] = affine(&seen, span);
+        }
     }
+    let ball_at = |p: DVec2, column: usize, row: usize| {
+        let motion = ball[column][row];
+        motion.shift + motion.bend * (p - middle)
+    };
     let rim_sites: Vec<DVec2> = rims.iter().map(|rim| rim.at).collect();
-    // The skin's own sites hold still, so the skull's move fades before the
-    // jaw and features.
-    let held = skin_sites.len();
-    for view in pasts.iter_mut().flatten() {
-        view.splice(0..0, std::iter::repeat_n(DVec2::ZERO, held));
-    }
-    let mut sites = skin_sites;
-    sites.extend(rim_sites.iter().copied());
-    let skull = Spread::solve(sites, reach, &pasts);
-    // The front and back hair together cover the skull: where neither keeps
+    // The front and back hair together cover the ball: where neither keeps
     // enough over it, both move out.
     let mut pushes: [[Vec<DVec2>; 3]; 3] = Default::default();
     for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
         let (yaw, pitch) = pose(column, row);
         pushes[column][row] = rims
             .iter()
-            .zip(&rim_values[column][row])
-            .map(|(rim, past)| {
+            .map(|rim| {
                 if (column, row) == (1, 1) {
                     return DVec2::ZERO;
                 }
-                let skull = rim.out.dot(fields::face(a, rim.at, yaw, pitch, t) + *past);
+                let skull = fields::ball(a, rim.at, yaw, pitch, t) + ball_at(rim.at, column, row);
+                let skull = rim.out.dot(skull);
                 let hair = [true, false]
                     .map(|front| rim.out.dot(fields::hair(a, rim.at, yaw, pitch, front, t)));
                 let short = skull - hair[0].max(hair[1]) - (1.0 - HAIR_KEEP) * rim.hair;
@@ -739,7 +801,14 @@ pub fn track(
     let hair = Spread::solve(rim_sites, reach, &pushes);
     Some(Track {
         skin,
-        skull,
+        ball,
+        ball_centre: middle,
+        half: a.rx,
+        ears: {
+            let cranium = fields::Cranium::of(a);
+            (cranium.waist, cranium.lobe)
+        },
+        crown: fields::crown_rows(a),
         hair,
         centres,
         sizes,
@@ -943,24 +1012,27 @@ mod tests {
     }
 
     #[test]
-    fn a_skull_drawn_wider_on_one_side_widens_the_shell_there() {
+    fn a_skull_drawn_wider_on_the_side_turned_from_swells_the_ball_there() {
         let mut plain = Case::new();
-        let middle = drawn(&mut plain, 1.0, 0.0, 0.0);
+        let middle = drawn(&mut plain, -1.0, 0.0, 0.0);
         let mut wide = Case::new();
         let by = 0.2 * wide.a.rx;
-        drawn(&mut wide, 1.0, by, 0.0);
+        drawn(&mut wide, -1.0, by, 0.0);
         let at = |case: &Case, middle: &Silhouette, left: bool| {
             let track = track(&case.a, &case.rest, &case.views, Some(middle), &case.t).unwrap();
             let a = &case.a;
-            let y = a.face.y0 + 0.5 * (skull_low(a) - a.face.y0);
+            let y = a.eye_y;
             let half = a.head_outline.half(left, y);
             let p = dvec2(a.cx + if left { -half } else { half }, y);
-            track.at(Follow::Shell, p, 1.0, 0.0).x
+            (
+                track.at(Follow::Ball, p, -1.0, 0.0),
+                track.at(Follow::Skin, p, -1.0, 0.0),
+            )
         };
-        let gained = at(&wide, &middle, false) - at(&plain, &middle, false);
+        let gained = at(&wide, &middle, false).0.x - at(&plain, &middle, false).0.x;
         assert!(gained > 0.4 * by, "{gained} of {by}");
-        let left = at(&wide, &middle, true) - at(&plain, &middle, true);
-        assert!(left.abs() < gained, "{left} against {gained}");
+        let (ball, skin) = at(&wide, &middle, true);
+        close(ball, skin, 1e-6);
     }
 
     #[test]
