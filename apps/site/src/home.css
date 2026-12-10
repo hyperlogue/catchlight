@@ -870,6 +870,16 @@ html[data-page="home"] .loading {
 @keyframes home-made-timer {
   from { transform: scaleX(0); }
 }
+/* A stack taken apart keeps turning a little, which shows its depth. */
+@media (prefers-reduced-motion: no-preference) {
+  .home-made-stage:not([data-step="0"]) .home-made-shot[data-on] .home-made-scene {
+    animation: home-made-sway 9s ease-in-out infinite;
+  }
+}
+@keyframes home-made-sway {
+  25% { rotate: y 6deg; }
+  75% { rotate: y -6deg; }
+}
 @media (prefers-reduced-motion: reduce) {
   .home-made-shot,
   .home-made-scene,
