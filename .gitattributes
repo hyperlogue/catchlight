@@ -7,3 +7,4 @@
 assets/title.jpg filter=lfs diff=lfs merge=lfs -text
 apps/site/public/og.jpg filter=lfs diff=lfs merge=lfs -text
 *.icns filter=lfs diff=lfs merge=lfs -text
+apps/site/src/made/*.mp4 filter=lfs diff=lfs merge=lfs -text

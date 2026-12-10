@@ -4,6 +4,7 @@ import studioIcon from "../../../assets/app-icons/studio.svg";
 import logo from "../../../assets/logo-transparent.svg";
 import editorIcon from "../../../crates/catchlight-editor/macos/AppIcon.svg";
 import { HeroStage } from "./hero-stage.js";
+import { MakingOf } from "./making-of.js";
 
 const REPO = "https://github.com/hyperlogue/catchlight";
 const DISCUSSIONS = `${REPO}/discussions`;
@@ -245,6 +246,8 @@ export function Home() {
             <HeroDownload platform={platform} />
           </div>
         </section>
+
+        <MakingOf />
 
         <section className="home-section home-wrap" id="apps" aria-labelledby="apps-title">
           <h2 id="apps-title">Apps</h2>
