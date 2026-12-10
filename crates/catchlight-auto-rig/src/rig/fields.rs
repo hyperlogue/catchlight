@@ -95,6 +95,9 @@ tuning! {
     ear_tuck: 2.0,
     hair_roll_hold: 80.0,
     roll_degrees: 15.0,
+    /// How far the neck leans after the chin at a full head turn, in
+    /// degrees, pinned where it widens into the shoulders.
+    neck_follow_degrees: 19.0,
     body_roll_degrees: 10.0,
     body_turn_degrees: 30.0,
     torso_depth: 65.0,
@@ -759,6 +762,12 @@ pub fn neck_lean(p: DVec2, pivot: DVec2, jaw_y: f64, join_y: f64, degrees: f64) 
     p + moved * smoothstep((join_y - p.y) / (join_y - jaw_y).max(1.0))
 }
 
+/// `p` on the neck sheared `degrees` toward +x going up from `base_y`.
+#[must_use]
+pub fn neck_follow(p: DVec2, base_y: f64, degrees: f64) -> DVec2 {
+    p + dvec2(degrees.to_radians().tan() * (base_y - p.y).max(0.0), 0.0)
+}
+
 #[must_use]
 pub fn breath(
     p: DVec2,
@@ -871,6 +880,18 @@ mod tests {
         close(held, down);
         close(neck_lean(down, pivot, 20.0, 30.0, 90.0), down);
         close(neck_lean(up, pivot, 20.0, 30.0, 90.0), dvec2(-10.0, 20.0));
+    }
+
+    #[test]
+    fn the_neck_leans_after_a_turn_as_one_column_from_its_base() {
+        let base = 50.0;
+        let at = |y: f64, degrees| neck_follow(dvec2(7.0, y), base, degrees) - dvec2(7.0, y);
+        let slope = 20f64.to_radians().tan();
+        for y in [0.0, 20.0, 35.0, 50.0, 70.0] {
+            close(at(y, 0.0), DVec2::ZERO);
+            close(at(y, -20.0), -at(y, 20.0));
+            close(at(y, 20.0), dvec2(slope * (base - y).max(0.0), 0.0));
+        }
     }
 
     #[test]

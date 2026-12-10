@@ -42,6 +42,9 @@ const BODY_MOVE_Y: Param = Param::new("body_move_y", 0.0, 1.0, 0.0);
 const FACE_BLUSH: Param = Param::new("blush", 0.0, 1.0, REST_BLUSH);
 
 const TURN_KEYS: [f64; 5] = [-30.0, -15.0, 0.0, 15.0, 30.0];
+/// How much more the neck leans after a turn with the head lowered, and
+/// less with it raised, at a full nod.
+const NECK_NOD: f64 = 0.25;
 const ROLL_KEYS: [f64; 3] = [-30.0, 0.0, 30.0];
 const MOVE_KEYS: [f64; 3] = [-10.0, 0.0, 10.0];
 const UNIT: [f64; 2] = [0.0, 1.0];
@@ -237,6 +240,51 @@ impl Rig {
         let degrees = self.tuning.roll_degrees;
         Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
             fields::neck_lean(p, pivot, jaw, join, v[0] / 30.0 * degrees)
+        })
+    }
+
+    /// The row where the neck below `jaw_y` widens into the shoulders or
+    /// meets the clothes.
+    fn neck_base(&self, jaw_y: f64, join_y: f64) -> f64 {
+        let Some(neck) = self.stack.get("neck") else {
+            return join_y;
+        };
+        let x = self.chin().x;
+        let solid = |x: f64, y: f64| neck.sample(dvec2(x, y + 0.5)) >= SOLID;
+        let width = |y: f64| {
+            if !solid(x, y) {
+                return None;
+            }
+            let reach = |step: f64| {
+                let mut at = x;
+                while solid(at + step, y) && (at - x).abs() < 4.0 * self.anchors.rx {
+                    at += step;
+                }
+                at
+            };
+            Some(reach(1.0) - reach(-1.0))
+        };
+        let rows = arange(jaw_y.ceil(), join_y, 1.0);
+        let mut first = None;
+        for &y in &rows {
+            match (width(y), first) {
+                (None, Some(_)) => return y,
+                (Some(w), None) => first = Some(w),
+                (Some(w), Some(first)) if w > 1.3 * first => return y,
+                _ => {}
+            }
+        }
+        join_y
+    }
+
+    fn neck_follow<'a>(&self) -> Deform<'a> {
+        let chin_y = self.chin().y;
+        let base = self.neck_base(self.neck_jaw(chin_y), self.neck_join(chin_y));
+        let degrees = self.tuning.neck_follow_degrees;
+        let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
+        Deform::each(axes, move |p, v| {
+            let nod = 1.0 - NECK_NOD * v[1] / 30.0;
+            fields::neck_follow(p, base, v[0] / 30.0 * nod * degrees)
         })
     }
 }
@@ -1115,12 +1163,14 @@ impl<'a> Builder<'a> {
         let mut rest = self.take_where(Detail::Body, |_| true);
         swing_legs(&mut rest);
         let neck_roll = self.rig.neck_roll();
+        let neck_follow = self.rig.neck_follow();
         let motion = &self.rig.body;
         let mut torso = Vec::new();
         let mut arms: BTreeMap<&str, Vec<Node<'a>>> = BTreeMap::new();
         for mut part in rest {
             if part.layer.tag == "neck" {
                 part.deforms.push(neck_roll.clone());
+                part.deforms.push(neck_follow.clone());
             }
             let side = part.layer.motion_tag().strip_prefix("handwear-");
             match side.filter(|side| motion.arms.contains_key(side)) {
