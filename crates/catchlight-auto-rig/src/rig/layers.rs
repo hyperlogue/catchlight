@@ -598,6 +598,10 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
     let extra = (((neck.place[1] - target) * texels.y).ceil() + 2.0).max(0.0) as usize;
     let mut out = floats(&neck.image).pad(extra, 0, 0, 0, [0.0; 4]);
     let h = out.h();
+    // The neck's tone is read a little inside its drawn edges: its top may
+    // be ink, a soft edge or the jaw's shadow line, and its sides are
+    // outlined, none of which should be carried up as lines.
+    let inside = ((0.02 * bounds.h() * texels.y).round() as usize).max(3);
 
     let mut solid_tops = Vec::new();
     let mut columns: Vec<Option<(usize, [f32; 4])>> = (0..out.w())
@@ -611,7 +615,8 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
             if most >= (SOLID * 255.0) as f32 {
                 solid_tops.push(top as f64);
             }
-            let band = &column[(top + 2).min(h)..(top + 10).min(h)];
+            let from = (top + inside).min(h - 1);
+            let band = &column[from..(from + inside).min(h)];
             Some((top, math::median_rgb(band)))
         })
         .collect();
@@ -629,8 +634,6 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
     let neck_top = math::median(&solid_tops) + 2.0;
     let target_row = (target - neck.place[1]) * texels.y + extra as f64;
     let rise = (neck_top - target_row).max(1.0);
-    let lit = (bounds.h() * 0.1 * texels.y).max(1.0);
-    let skin = lit_skin(face);
     let own: Vec<usize> = columns
         .iter()
         .map(|column| column.map_or(1, |(top, _)| top + 2))
@@ -653,15 +656,13 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
             if row >= top || u.abs() >= 1.0 || support <= 0.0 || face.sample(point) < 0.95 {
                 continue;
             }
-            let source = (middle + u * half - 0.5 - first as f64).clamp(0.0, (count - 1) as f64);
+            let side = inside.min(count.saturating_sub(1) / 2) as f64;
+            let source =
+                (middle + u * half - 0.5 - first as f64).clamp(side, (count - 1) as f64 - side);
             let low = (source as usize).min(count.saturating_sub(2));
             let f = source - low as f64;
             let (a, b) = (colour(low), colour((low + 1).min(count - 1)));
             let mut paint: [f64; 4] = std::array::from_fn(|c| a[c] * (1.0 - f) + b[c] * f);
-            let k = (up / lit).clamp(0.0, 1.0) * (1.0 - u * u);
-            for (value, skin) in paint.iter_mut().zip(skin.into_iter().flatten()) {
-                *value += (f64::from(skin) - *value) * k;
-            }
             let under = f64::from(out[(row, x)][3]);
             paint[3] = under.max(paint[3]);
             out[(row, x)] = paint.map(|v| v as f32);
@@ -682,29 +683,6 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
         ..neck.clone()
     };
     Some((index, neck))
-}
-
-fn lit_skin(face: &Layer) -> Option<[f32; 3]> {
-    let deep: Vec<[f32; 3]> = face
-        .image
-        .data()
-        .iter()
-        .zip(face.alpha.data())
-        .filter(|&(_, &alpha)| alpha >= 0.95)
-        .map(|(&[r, g, b, _], _)| [r, g, b].map(f32::from))
-        .collect();
-    if deep.len() <= 50 {
-        return None;
-    }
-    let brightness: Vec<f32> = deep.iter().map(|[r, g, b]| (r + g + b) / 3.0).collect();
-    let bright = math::percentile_f32(&brightness, 40.0);
-    let lit: Vec<[f32; 3]> = deep
-        .iter()
-        .zip(&brightness)
-        .filter(|&(_, &value)| value >= bright)
-        .map(|(&colour, _)| colour)
-        .collect();
-    Some(math::median_rgb(&lit).map(|v| v * 0.9))
 }
 
 #[must_use]
@@ -824,6 +802,40 @@ mod tests {
         assert_eq!(neck.image[(15, 10)][3], 255);
         assert_eq!(neck.image[(12, 0)][3], 0);
         assert_eq!(neck.image[(13, 0)][3], 255);
+    }
+
+    #[test]
+    fn a_neck_grown_behind_a_lighter_face_keeps_the_necks_own_tone() {
+        let face = layer(
+            "face",
+            [0.0, 0.0, 60.0, 60.0],
+            (60, 60),
+            [252, 242, 236, 255],
+        );
+        let tone = [200, 120, 100, 255];
+        let ink = [60, 30, 30, 255];
+        let mut image = Rgba8::new(30, 20, tone);
+        for x in 0..20 {
+            image[(0, x)] = ink;
+        }
+        for y in 0..30 {
+            image[(y, 0)] = ink;
+            image[(y, 19)] = ink;
+        }
+        let neck = Layer::new("neck", [20.0, 50.0, 20.0, 30.0], image);
+        let stack = with_neck_under_face(Stack::new(dvec2(60.0, 80.0), vec![neck, face]));
+        let neck = &stack.layers[0];
+        let mut grown = 0;
+        for y in 0..18 {
+            for x in 0..20 {
+                let pixel = neck.image[(y, x)];
+                if pixel[3] == 255 {
+                    grown += 1;
+                    assert_eq!(pixel, tone, "row {y}, column {x}");
+                }
+            }
+        }
+        assert!(grown > 100, "{grown}");
     }
 
     #[test]
