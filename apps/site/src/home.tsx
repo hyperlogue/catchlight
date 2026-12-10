@@ -22,6 +22,7 @@ const INSTALL = {
   npm: "npm install -g @catchlight/editor @catchlight/editor-cli",
 };
 const MACOS = "macOS 11 or later";
+const GITHUB_MARK = "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z";
 
 type Os = "mac" | "windows" | "linux";
 type Arch = "arm" | "x86";
@@ -63,25 +64,48 @@ function usePlatform(): Platform {
   return platform;
 }
 
-function heroDownload({ os, arch }: Platform): { href: string; note: ReactNode } {
-  const all = <a href="#download">All downloads</a>;
+type Target = keyof typeof DOWNLOADS;
+const TARGETS: { value: Target; label: string; note: string }[] = [
+  { value: "macArm", label: "macOS · Apple silicon", note: `For Apple silicon Macs, ${MACOS}` },
+  { value: "macIntel", label: "macOS · Intel", note: `For Intel Macs, ${MACOS}` },
+  { value: "windows", label: "Windows · x64", note: "For Windows on x64" },
+  { value: "linuxX86", label: "Linux · x86_64", note: "For Linux on x86_64" },
+  { value: "linuxArm", label: "Linux · ARM64", note: "For Linux on ARM64" },
+];
+
+// A Mac whose chip the browser hides gets Apple silicon, which most Macs sold
+// today carry; the platform menu offers Intel.
+function detectedTarget({ os, arch }: Platform): Target | undefined {
   switch (os) {
-    case "mac":
-      if (arch === "x86") return { href: DOWNLOADS.macIntel, note: <>For Intel Macs, {MACOS} · {all}</> };
-      if (arch === "arm") return { href: DOWNLOADS.macArm, note: <>For Apple silicon Macs, {MACOS} · {all}</> };
-      return {
-        href: DOWNLOADS.macArm,
-        note: <>For Apple silicon Macs, {MACOS} · <a href={DOWNLOADS.macIntel}>Download for Intel Macs</a></>,
-      };
-    case "windows":
-      return { href: DOWNLOADS.windows, note: <>For Windows on x64 · {all}</> };
-    case "linux":
-      return arch === "arm"
-        ? { href: DOWNLOADS.linuxArm, note: <>For Linux on ARM64 · {all}</> }
-        : { href: DOWNLOADS.linuxX86, note: <>For Linux on x86_64 · {all}</> };
-    default:
-      return { href: "#download", note: "For macOS, Windows and Linux." };
+    case "mac": return arch === "x86" ? "macIntel" : "macArm";
+    case "windows": return "windows";
+    case "linux": return arch === "arm" ? "linuxArm" : "linuxX86";
+    default: return undefined;
   }
+}
+
+function HeroDownload({ platform }: { platform: Platform }) {
+  const [chosen, setChosen] = useState<Target>();
+  const target = chosen ?? detectedTarget(platform);
+  const note = TARGETS.find(({ value }) => value === target)?.note ?? "For macOS, Windows and Linux";
+  return (
+    <>
+      <div className="home-actions">
+        <a className="home-button primary large" href={target ? DOWNLOADS[target] : "#download"}>
+          Download Catchlight Editor
+        </a>
+        <a className="home-button secondary large" href="?demo=editor">Try it in your browser</a>
+      </div>
+      <div className="home-platform">
+        <label htmlFor="home-platform">Platform</label>
+        <select id="home-platform" value={target ?? ""} onChange={event => setChosen(event.target.value as Target)}>
+          {!target && <option value="" disabled>Choose your platform</option>}
+          {TARGETS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </div>
+      <p className="home-note">{note} · <a href="#download">All downloads</a> · <a href={REPO}>Source on GitHub</a></p>
+    </>
+  );
 }
 
 function Command({ label, command }: { label: string; command: string }) {
@@ -171,7 +195,6 @@ const DEMOS = [
 
 export function Home() {
   const platform = usePlatform();
-  const hero = heroDownload(platform);
   const { os, arch } = platform;
   return (
     <div className="home">
@@ -184,7 +207,12 @@ export function Home() {
             <li><a href="#apps">Apps</a></li>
             <li><a href="#download">Download</a></li>
             <li><a href="#demos">Demos</a></li>
-            <li><a href={REPO}>GitHub</a></li>
+            <li>
+              <a href={REPO}>
+                <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d={GITHUB_MARK} />
+                </svg>GitHub
+              </a>
+            </li>
           </ul>
         </nav>
       </header>
@@ -194,11 +222,7 @@ export function Home() {
           <div>
             <h1 id="home-title">Bring a character to life.</h1>
             <p className="home-lede">Catchlight is open-source 2.5D character animation by mesh deformation.</p>
-            <div className="home-actions">
-              <a className="home-button primary large" href={hero.href}>Download Catchlight Editor</a>
-              <a className="home-button secondary large" href="?demo=editor">Try it in your browser</a>
-            </div>
-            <p className="home-note">{hero.note}</p>
+            <HeroDownload platform={platform} />
           </div>
           <img className="home-hero-art" src={editorIcon} alt="" width="320" height="320" />
         </section>
