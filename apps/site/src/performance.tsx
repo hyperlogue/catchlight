@@ -17,7 +17,7 @@ export async function start(mode: "face" | "lipsync"): Promise<void> {
   root.render(
     <StrictMode>
       <div className="demo-shell">
-        <nav className="demo-nav"><a href={import.meta.env.BASE_URL}>← All demos</a><span>{mode === "face" ? "Face tracking" : "Lip sync"}</span>
+        <nav className="demo-nav"><a href={import.meta.env.BASE_URL}>← Catchlight</a><span>{mode === "face" ? "Face tracking" : "Lip sync"}</span>
           <a className="repo-link" href="https://github.com/hyperlogue/catchlight">GitHub ↗</a></nav>
         {mode === "face" ? <FaceDemo player={player} canvas={canvas} /> : <LipSyncDemo player={player} canvas={canvas} />}
       </div>

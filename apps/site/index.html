@@ -3,13 +3,26 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#17191c" />
+    <meta name="theme-color" content="#f4f2ee" />
     <meta
       name="description"
-      content="A home for your next character. Build, shape, and bring your artwork to life with Catchlight."
+      content="Catchlight is open-source 2.5D character animation. Download the Catchlight Editor for macOS, Windows and Linux, or try it in your browser."
     />
     <link rel="icon" type="image/svg+xml" href="../../assets/logo-transparent.svg" />
-    <title>Catchlight — Interactive demos</title>
+    <title>Catchlight — 2.5D character animation</title>
+    <script>
+      // Chosen before the first paint, so the homepage never flashes the
+      // demos' loading screen; main.tsx follows it. Connected and probe URLs
+      // open the editor demo.
+      {
+        const query = new URLSearchParams(location.search);
+        if (["editor", "face", "lipsync"].includes(query.get("demo")) || query.has("server") || query.has("probe")) {
+          document.querySelector('meta[name="theme-color"]').content = "#17191c";
+        } else {
+          document.documentElement.dataset.page = "home";
+        }
+      }
+    </script>
   </head>
   <body>
     <div id="root">

@@ -56,7 +56,7 @@ test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empt
     expect(models).toHaveLength(2);
     expect(models[1]).toBe(models[0]);
     expect(errors).toEqual([]);
-    await page.getByRole("link", { name: "← All demos" }).click();
+    await page.getByRole("link", { name: "← Catchlight" }).click();
     await page.getByRole("link", { name: /Try face tracking/ }).click();
     await page.getByRole("button", { name: "Start camera" }).waitFor();
     expect(await wasmFiles()).toEqual(["player_bg.wasm"]);
@@ -131,7 +131,7 @@ test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empt
       return state.detectorClosed && state.poserClosed && state.testStream.getTracks().every(t => t.readyState === "ended");
     })).toBe(true);
     for (const param of await readPose()) expect(param.value).toBe(param.default);
-    await page.getByRole("link", { name: "← All demos" }).click();
+    await page.getByRole("link", { name: "← Catchlight" }).click();
     await page.getByRole("heading", { name: "Bring a character to life." }).waitFor();
     await page.getByRole("link", { name: /Try lip sync/ }).click();
     await page.getByRole("heading", { name: /Any voice/ }).waitFor();

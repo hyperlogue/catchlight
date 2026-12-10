@@ -58,7 +58,7 @@ function mount(editor: Editor): void {
   createRoot(host).render(
     <StrictMode>
       <div className="demo-shell">
-        <nav className="demo-nav"><a href={import.meta.env.BASE_URL}>← All demos</a><span>Editor demo</span></nav>
+        <nav className="demo-nav"><a href={import.meta.env.BASE_URL}>← Catchlight</a><span>Editor demo</span></nav>
         <CatchlightEditor
           editor={editor}
           onOpenStarter={() => openStarter(editor, example)}

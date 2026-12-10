@@ -1,0 +1,535 @@
+/* The homepage. index.html marks it before the first paint; the demos keep site.css alone. */
+html[data-page="home"],
+html[data-page="home"] body {
+  background: #f4f2ee;
+}
+html[data-page="home"] #root {
+  display: block;
+  block-size: auto;
+}
+html[data-page="home"] .loading {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-page="home"] {
+    scroll-behavior: smooth;
+  }
+}
+
+.home {
+  --ink: #1a2430;
+  --muted: #56606b;
+  --line: #e3dfd7;
+  --surface: #ffffff;
+  --accent: #1c6db5;
+  --accent-strong: #155a97;
+  --ball: #72bffb;
+  color: var(--ink);
+  font: 20px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+.home,
+.home * {
+  box-sizing: border-box;
+}
+.home a {
+  color: var(--accent);
+}
+.home a:hover {
+  color: var(--accent-strong);
+}
+.home a:focus-visible,
+.home button:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.home h1,
+.home h2,
+.home h3 {
+  color: var(--ink);
+  text-wrap: balance;
+}
+.home code,
+.home pre {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+.home-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.home-wrap {
+  inline-size: min(1200px, 100% - 48px);
+  margin-inline: auto;
+}
+
+.home-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 40px;
+  padding-block: 28px;
+}
+.home-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+.home .home-brand {
+  color: var(--ink);
+}
+.home-header ul,
+.home-footer ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 36px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-header nav a {
+  font-size: 18px;
+  font-weight: 550;
+  text-decoration: none;
+}
+.home .home-header nav a {
+  color: var(--ink);
+}
+.home .home-header nav a:hover {
+  color: var(--accent);
+}
+
+.home-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 64px;
+  padding-block: 72px 120px;
+}
+.home-hero h1 {
+  margin: 0;
+  font-size: clamp(40px, 4.5vw + 20px, 64px);
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+}
+.home-lede {
+  max-inline-size: 36ch;
+  margin: 24px 0 0;
+  color: var(--muted);
+  font-size: clamp(21px, 0.6vw + 18px, 26px);
+  line-height: 1.45;
+}
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 44px;
+}
+.home-note {
+  margin: 18px 0 0;
+  color: var(--muted);
+  font-size: 17px;
+}
+.home-hero-art {
+  inline-size: clamp(220px, 24vw, 340px);
+  block-size: auto;
+  filter: drop-shadow(0 28px 44px rgb(26 36 48 / 0.16));
+}
+
+.home-button {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 10px;
+  min-block-size: 56px;
+  padding: 13px 24px;
+  border: 1.5px solid transparent;
+  border-radius: 14px;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+}
+.home-button.large {
+  min-block-size: 64px;
+  padding: 16px 30px;
+  font-size: 20px;
+}
+.home-button small {
+  font-size: 15px;
+  font-weight: 500;
+  opacity: 0.75;
+}
+.home .home-button.primary {
+  background: var(--accent);
+  color: #ffffff;
+}
+.home .home-button.primary:hover {
+  background: var(--accent-strong);
+}
+.home .home-button.secondary {
+  border-color: #d5d0c6;
+  background: var(--surface);
+  color: var(--ink);
+}
+.home .home-button.secondary:hover {
+  border-color: #a9b2bb;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .home-button,
+  .home-demo {
+    transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s;
+  }
+}
+
+.home-section {
+  padding-block: 88px;
+  border-top: 1px solid var(--line);
+  scroll-margin-top: 16px;
+}
+.home-section > h2 {
+  margin: 0;
+  font-size: clamp(36px, 2vw + 26px, 52px);
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+}
+.home-section-lede {
+  max-inline-size: 48ch;
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 22px;
+}
+
+.home-apps,
+.home-demos {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  margin-top: 56px;
+}
+.home-app,
+.home-system,
+.home-demo {
+  border-radius: 28px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(26 36 48 / 0.05), 0 10px 30px rgb(26 36 48 / 0.05);
+}
+.home-app {
+  display: flex;
+  flex-direction: column;
+  padding: 36px 36px 40px;
+}
+.home-app-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.home-app-top img {
+  inline-size: 112px;
+  block-size: 112px;
+  /* The icon's plate leaves a margin inside its square. */
+  margin: -10px 0 0 -10px;
+}
+.home-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.home-badge::before {
+  content: "";
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.home-badge[data-status="available"] {
+  background: #e2f3e6;
+  color: #1b6b35;
+}
+.home-badge[data-status="beta"] {
+  background: #fcefd6;
+  color: #85520a;
+}
+.home-badge[data-status="planned"] {
+  background: #ebe9e5;
+  color: #4f5660;
+}
+.home-app h3 {
+  margin: 20px 0 0;
+  font-size: 40px;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+}
+.home-tagline {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 20px;
+  font-weight: 550;
+}
+.home-app-summary {
+  margin: 20px 0 0;
+}
+.home-app ul {
+  display: grid;
+  gap: 10px;
+  margin: 24px 0 0;
+  padding: 24px 0 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+.home-app li {
+  display: flex;
+  gap: 14px;
+}
+.home-app li::before {
+  content: "";
+  flex: none;
+  inline-size: 8px;
+  block-size: 8px;
+  margin-top: 0.7em;
+  border-radius: 50%;
+  background: var(--ball);
+}
+
+.home-systems {
+  display: grid;
+  gap: 20px;
+  margin-top: 56px;
+}
+.home-system {
+  display: grid;
+  gap: 20px;
+  padding: 36px 40px;
+  border: 2px solid transparent;
+  scroll-margin-top: 16px;
+}
+.home-system[data-current] {
+  border-color: var(--ball);
+}
+.home-system-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.home-system h3 {
+  margin: 0;
+  font-size: 32px;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+.home-here {
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #e4f2fe;
+  color: #14507f;
+  font-size: 15px;
+  font-weight: 600;
+}
+.home-system-body {
+  display: grid;
+  gap: 16px;
+  min-inline-size: 0;
+}
+.home-system-body > .home-fine {
+  margin: 0;
+}
+.home-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.home-fine {
+  margin: 24px 0 0;
+  color: var(--muted);
+  font-size: 17px;
+}
+.home-fine code {
+  color: var(--ink);
+  font-size: 0.95em;
+  white-space: nowrap;
+}
+.home-command {
+  display: flex;
+  align-items: stretch;
+  border-radius: 14px;
+  background: #18222c;
+  overflow: hidden;
+}
+.home-command pre {
+  flex: 1;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 16px 20px;
+  overflow-x: auto;
+  color: #e8eef2;
+  font-size: 16px;
+  line-height: 1.6;
+}
+.home-command button {
+  flex: none;
+  min-inline-size: 88px;
+  padding: 0 20px;
+  border: 0;
+  border-inline-start: 1px solid #ffffff1f;
+  background: #223140;
+  color: #e8eef2;
+  font: 600 16px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  cursor: pointer;
+}
+.home-command button:hover {
+  background: #2c3f52;
+}
+.home .home-command button:focus-visible {
+  outline-color: var(--ball);
+  outline-offset: -3px;
+}
+.home-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 32px;
+  margin: 32px 0 0;
+  font-size: 18px;
+}
+
+.home-demo {
+  display: flex;
+  flex-direction: column;
+  padding: 36px;
+  border: 2px solid transparent;
+  text-decoration: none;
+}
+.home .home-demo {
+  color: var(--ink);
+}
+.home .home-demo:hover {
+  border-color: var(--ball);
+  color: var(--ink);
+}
+.home-demo-number {
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
+.home-demo h3 {
+  margin: 16px 0 0;
+  font-size: 32px;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+.home-demo p {
+  margin: 16px 0 32px;
+  color: var(--muted);
+}
+.home-demo strong {
+  display: flex;
+  justify-content: space-between;
+  margin-top: auto;
+  color: var(--accent);
+}
+
+.home-footer {
+  padding-block: 48px 64px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 18px;
+}
+.home-footer .home-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 40px;
+}
+.home-footer p {
+  margin: 0;
+}
+.home-footer .home-brand {
+  font-size: 20px;
+}
+
+@media (max-width: 960px) {
+  .home-apps,
+  .home-demos {
+    grid-template-columns: minmax(0, 1fr);
+    max-inline-size: 640px;
+  }
+}
+@media (max-width: 800px) {
+  .home-hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+    padding-block: 32px 80px;
+  }
+  .home-hero-art {
+    order: -1;
+    inline-size: 128px;
+  }
+  .home-section {
+    padding-block: 64px;
+  }
+  .home-system {
+    padding: 28px 24px;
+  }
+}
+@media (max-width: 520px) {
+  .home-wrap {
+    inline-size: min(1200px, 100% - 32px);
+  }
+  .home-header nav a {
+    font-size: 17px;
+  }
+  .home-header ul {
+    gap: 8px 24px;
+  }
+  .home-actions .home-button {
+    inline-size: 100%;
+  }
+  .home-app,
+  .home-demo {
+    padding: 28px 24px 32px;
+  }
+  .home-app h3 {
+    font-size: 36px;
+  }
+  .home-app-top img {
+    inline-size: 96px;
+    block-size: 96px;
+  }
+  .home-badge {
+    font-size: 15px;
+  }
+  .home-system h3 {
+    font-size: 28px;
+  }
+  /* A phone cannot run these; show them whole rather than scrolled. */
+  .home-command {
+    flex-direction: column;
+  }
+  .home-command pre {
+    font-size: 15px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .home-command button {
+    min-block-size: 48px;
+    border-inline-start: 0;
+    border-block-start: 1px solid #ffffff1f;
+  }
+}
