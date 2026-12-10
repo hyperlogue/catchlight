@@ -603,8 +603,7 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
     // outlined, none of which should be carried up as lines.
     let inside = ((0.02 * bounds.h() * texels.y).round() as usize).max(3);
 
-    let mut solid_tops = Vec::new();
-    let mut columns: Vec<Option<(usize, [f32; 4])>> = (0..out.w())
+    let found: Vec<Option<(usize, [f32; 4], bool)>> = (0..out.w())
         .map(|x| {
             let column = out.column(x);
             let most = column.iter().map(|pixel| pixel[3]).fold(0.0, f32::max);
@@ -612,17 +611,43 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
             if most == 0.0 {
                 return None;
             }
-            if most >= (SOLID * 255.0) as f32 {
-                solid_tops.push(top as f64);
-            }
             let from = (top + inside).min(h - 1);
             let band = &column[from..(from + inside).min(h)];
-            Some((top, math::median_rgb(band)))
+            Some((top, math::median_rgb(band), most >= (SOLID * 255.0) as f32))
         })
         .collect();
-    if solid_tops.is_empty() {
-        return None;
-    }
+    // Only the neck itself grows: the run of columns whose drawn top lies
+    // near its highest, between its side outlines, not the shoulders the
+    // layer widens into below.
+    let (seed, highest) = found
+        .iter()
+        .enumerate()
+        .filter_map(|(x, column)| column.filter(|c| c.2).map(|c| (x, c.0)))
+        .min_by_key(|&(_, top)| top)?;
+    let near = |x: usize| {
+        found[x].is_some_and(|(top, ..)| top as f64 <= highest as f64 + 0.1 * bounds.h() * texels.y)
+    };
+    let low = (0..seed)
+        .rev()
+        .take_while(|&x| near(x))
+        .last()
+        .unwrap_or(seed);
+    let high = (seed..found.len())
+        .take_while(|&x| near(x))
+        .last()
+        .unwrap_or(seed);
+    let solid_tops: Vec<f64> = (low..=high)
+        .filter_map(|x| found[x].filter(|c| c.2).map(|c| c.0 as f64))
+        .collect();
+    let mut columns: Vec<Option<(usize, [f32; 4])>> = found
+        .iter()
+        .enumerate()
+        .map(|(x, column)| {
+            column
+                .filter(|_| (low..=high).contains(&x))
+                .map(|(top, colour, _)| (top, colour))
+        })
+        .collect();
     let first = columns.iter().position(Option::is_some)?;
     columns.drain(..first);
     while columns.last()?.is_none() {
@@ -836,6 +861,33 @@ mod tests {
             }
         }
         assert!(grown > 100, "{grown}");
+    }
+
+    #[test]
+    fn nothing_grows_above_the_shoulders_the_neck_layer_widens_into() {
+        let face = layer(
+            "face",
+            [0.0, 0.0, 80.0, 60.0],
+            (60, 80),
+            [252, 242, 236, 255],
+        );
+        let mut image = Rgba8::new(30, 40, [200, 120, 100, 255]);
+        for y in 0..20 {
+            for x in (0..10).chain(30..40) {
+                image[(y, x)][3] = 0;
+            }
+        }
+        let neck = Layer::new("neck", [20.0, 50.0, 40.0, 30.0], image);
+        let stack = with_neck_under_face(Stack::new(dvec2(80.0, 80.0), vec![neck, face]));
+        let neck = &stack.layers[0];
+        let grown = neck.image.shape().0 - 30;
+        assert!(grown > 10, "{grown}");
+        for y in 0..grown + 20 {
+            for x in (0..10).chain(30..40) {
+                assert_eq!(neck.image[(y, x)][3], 0, "row {y}, column {x}");
+            }
+        }
+        assert_eq!(neck.image[(grown - 2, 20)][3], 255);
     }
 
     #[test]
