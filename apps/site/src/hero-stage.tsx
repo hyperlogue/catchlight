@@ -2,7 +2,7 @@
 import type { FrameOptions, HitTester, LipSync, Player } from "@catchlight/player";
 import { useEffect, useRef, useState } from "react";
 import poster from "../../../assets/home-poster.webp";
-import { lan } from "./examples.js";
+import { lanHero as lan } from "./examples.js";
 import { downloadModel } from "./loading.js";
 import en from "./voices/en.m4a?url";
 import ja from "./voices/ja.m4a?url";
@@ -23,8 +23,8 @@ const MESH = "#2f95ee";
 const SPRING = "#f2711c";
 /** CSS pixels under which an edge is too short to read as a line; the eyelids' would paint the eyes solid. */
 const FINE = 4;
-/** The frame the mesh is shown in, pulled back so the hair's whole length and its springs show. */
-const PULLED = { zoom: 0.56, rise: 0.19 };
+/** The frame the mesh is shown in, pulled back to the waist, where this Lan ends, so the hair's springs show. */
+const PULLED = { zoom: 0.69, rise: 0.133 };
 
 /** The bust's frame, pulled back by `amount` of the way to the mesh's. */
 function framed(amount: number, height: number): FrameOptions {
