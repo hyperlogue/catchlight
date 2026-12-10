@@ -613,7 +613,10 @@ pub fn ball(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
             x * (full - 1.0) * yaw.abs() * smoothstep((near - 0.35) / 0.5),
             0.0,
         );
-    let above = 1.0 - smoothstep((p.y - cranium.lobe) / (cranium.bottom - cranium.lobe).max(1.0));
+    // A quarter ellipse from the waist to the lobes, so the swell closes
+    // behind the ear in a round edge instead of a step below it.
+    let down = ((p.y - cranium.waist) / (cranium.lobe - cranium.waist).max(1.0)).clamp(0.0, 1.0);
+    let above = (1.0 - down * down).sqrt();
     hidden + (swollen - hidden) * above
 }
 
