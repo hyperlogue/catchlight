@@ -251,6 +251,68 @@ fn affine(points: &[(DVec2, DVec2, f64)], span: f64) -> Motion {
     motion
 }
 
+/// The motion that best moves each of a ball's outline places, given as its
+/// place from the ball's centre, the way out there and how far out it is
+/// drawn, with outlying ones counting less. A place only says how far its
+/// outline moved out: sliding along the outline is free.
+fn across_outline(points: &[(DVec2, DVec2, f64)], span: f64) -> Motion {
+    let rows: Vec<[f64; 6]> = points
+        .iter()
+        .map(|&(at, out, _)| {
+            let at = at / span;
+            [
+                out.x,
+                out.y,
+                out.x * at.x,
+                out.y * at.x,
+                out.x * at.y,
+                out.y * at.y,
+            ]
+        })
+        .collect();
+    let mut weights = vec![1.0; points.len()];
+    let mut motion = Motion::default();
+    for _ in 0..3 {
+        let total: f64 = weights.iter().sum();
+        // Each unknown is held a little, so what the outline leaves open
+        // stays still; the bend as firmly as a part's.
+        let hold = [1e-3, 1e-3, STIFF, STIFF, STIFF, STIFF];
+        let columns: Vec<Vec<f64>> = (0..6)
+            .map(|k| {
+                let mut column: Vec<f64> = rows
+                    .iter()
+                    .zip(&weights)
+                    .map(|(row, w)| row[k] * w.sqrt())
+                    .collect();
+                column.extend((0..6).map(|j| if j == k { hold[k] * total.sqrt() } else { 0.0 }));
+                column
+            })
+            .collect();
+        let mut target: Vec<f64> = points
+            .iter()
+            .zip(&weights)
+            .map(|(&(.., far), w)| far * w.sqrt())
+            .collect();
+        target.resize(points.len() + 6, 0.0);
+        let x = &least_squares(&columns, &[target], 1e-12)[0];
+        motion = Motion {
+            shift: dvec2(x[0], x[1]),
+            bend: DMat2::from_cols(dvec2(x[2], x[3]), dvec2(x[4], x[5])) / span,
+        };
+        for (&(at, out, far), w) in points.iter().zip(&mut weights) {
+            let miss = (out.dot(motion.shift + motion.bend * at) - far) / (NOISE * span);
+            *w = 1.0 / (1.0 + miss * miss);
+        }
+    }
+    let gram = motion.bend.transpose() * motion.bend;
+    let half = f64::midpoint(gram.x_axis.x, gram.y_axis.y);
+    let widest = (half + (half * half - gram.determinant()).max(0.0).sqrt()).sqrt();
+    if widest > BEND {
+        motion.bend *= BEND / widest;
+    }
+    motion
+}
+
 fn centre(points: impl Iterator<Item = DVec2>) -> DVec2 {
     let (sum, count) = points.fold((DVec2::ZERO, 0.0), |(sum, n), p| (sum + p, n + 1.0));
     sum / f64::max(count, 1.0)
@@ -715,63 +777,77 @@ pub fn track(
     let skin = Spread::solve(skin_sites.clone(), reach, &values);
     let rims = rims(a);
     let pose = |column: usize, row: usize| (column as f64 - 1.0, row as f64 - 1.0);
-    // How far past where its field carries it each view draws the ball.
-    let mut past: [[Option<Vec<Option<DVec2>>>; 3]; 3] = Default::default();
-    for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
-        let Some((silhouette, offset)) = outlines[column][row] else {
-            continue;
-        };
-        let (yaw, pitch) = pose(column, row);
-        past[column][row] = Some(
-            rims.iter()
-                .map(|rim| {
-                    let turned_from = rim.side == Some(yaw > 0.0) && yaw != 0.0;
-                    if rim.low && !turned_from && (column, row) != (1, 1) {
-                        return None;
-                    }
-                    let base = rim.at + fields::ball(a, rim.at, yaw, pitch, t);
-                    let placed = base + fields::head_placement(a, base, yaw, pitch, t);
-                    Some(rim.out * drawn_edge(a, silhouette, placed, rim.out, offset)?)
-                })
-                .collect(),
-        );
-    }
-    // The rest picture's skull may be drawn smaller than the graph's, cut
-    // off by its hair; only how the outline moves from the middle view counts.
-    let moved = |column: usize, row: usize, rim: usize| -> Option<DVec2> {
-        let middle = past[1][1].as_ref()?[reference(&rims, rim)]?;
-        let middle = rims[rim].out * middle.dot(rims[reference(&rims, rim)].out);
-        Some((past[column][row].as_ref()?[rim]? - middle).clamp_length_max(RIM_MOST * span))
-    };
-    let measured = |column: usize, row: usize, rim: usize| -> Option<DVec2> {
-        let own = moved(column, row, rim);
-        let mirror = moved(2 - column, row, across(&rims, rim)).map(flip);
-        match (own, mirror) {
-            (Some(own), Some(mirror)) => Some((own + mirror * MIRROR) / (1.0 + MIRROR)),
-            (one, other) => one.or(other),
-        }
-    };
     let middle = dvec2(a.cx, centre(rims.iter().map(|rim| rim.at)).y);
+    // The drawn outline is read where the ball's motion so far carries each
+    // place, and read again: a place read off the curve's crest where the
+    // view draws the head beside it would read as a drop.
     let mut ball = [[Motion::default(); 3]; 3];
-    for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
-        if (column, row) == (1, 1) {
-            continue;
+    for _ in 0..3 {
+        // How far past where its field carries it each view draws the ball.
+        let mut past: [[Option<Vec<Option<DVec2>>>; 3]; 3] = Default::default();
+        for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
+            let Some((silhouette, offset)) = outlines[column][row] else {
+                continue;
+            };
+            let (yaw, pitch) = pose(column, row);
+            past[column][row] = Some(
+                rims.iter()
+                    .map(|rim| {
+                        let turned_from = rim.side == Some(yaw > 0.0) && yaw != 0.0;
+                        if rim.low && !turned_from && (column, row) != (1, 1) {
+                            return None;
+                        }
+                        let base = rim.at + fields::ball(a, rim.at, yaw, pitch, t);
+                        let placed = base + fields::head_placement(a, base, yaw, pitch, t);
+                        let ahead =
+                            ball[column][row].shift + ball[column][row].bend * (rim.at - middle);
+                        let edge = drawn_edge(a, silhouette, placed + ahead, rim.out, offset)?;
+                        Some(rim.out * (edge + rim.out.dot(ahead)))
+                    })
+                    .collect(),
+            );
         }
-        // The ball moves as one piece, so a misread stretch of its outline
-        // cannot dent it.
-        let seen: Vec<_> = (0..rims.len())
-            .filter_map(|rim| {
-                let past = measured(column, row, rim).or_else(|| {
-                    (!rims[rim].low)
-                        .then(|| Some(measured(column, 1, rim)? + measured(1, row, rim)?))
-                        .flatten()
-                })?;
-                Some((rims[rim].at - middle, past, 1.0))
-            })
-            .collect();
-        if !seen.is_empty() {
-            ball[column][row] = affine(&seen, span);
+        // The rest picture's skull may be drawn smaller than the graph's, cut
+        // off by its hair; only how the outline moves from the middle view counts.
+        let moved = |column: usize, row: usize, rim: usize| -> Option<DVec2> {
+            let middle = past[1][1].as_ref()?[reference(&rims, rim)]?;
+            let middle = rims[rim].out * middle.dot(rims[reference(&rims, rim)].out);
+            Some((past[column][row].as_ref()?[rim]? - middle).clamp_length_max(RIM_MOST * span))
+        };
+        let measured = |column: usize, row: usize, rim: usize| -> Option<DVec2> {
+            let own = moved(column, row, rim);
+            let mirror = moved(2 - column, row, across(&rims, rim)).map(flip);
+            match (own, mirror) {
+                (Some(own), Some(mirror)) => Some((own + mirror * MIRROR) / (1.0 + MIRROR)),
+                (one, other) => one.or(other),
+            }
+        };
+        let mut fitted = [[Motion::default(); 3]; 3];
+        for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
+            if (column, row) == (1, 1) {
+                continue;
+            }
+            // The ball moves as one piece, so a misread stretch of its outline
+            // cannot dent it.
+            let seen: Vec<_> = (0..rims.len())
+                .filter_map(|rim| {
+                    let past = measured(column, row, rim).or_else(|| {
+                        (!rims[rim].low)
+                            .then(|| Some(measured(column, 1, rim)? + measured(1, row, rim)?))
+                            .flatten()
+                    })?;
+                    Some((
+                        rims[rim].at - middle,
+                        rims[rim].out,
+                        past.dot(rims[rim].out),
+                    ))
+                })
+                .collect();
+            if !seen.is_empty() {
+                fitted[column][row] = across_outline(&seen, span);
+            }
         }
+        ball = fitted;
     }
     let ball_at = |p: DVec2, column: usize, row: usize| {
         let motion = ball[column][row];
@@ -1033,6 +1109,34 @@ mod tests {
         assert!(gained > 0.4 * by, "{gained} of {by}");
         let (ball, skin) = at(&wide, &middle, true);
         close(ball, skin, 1e-6);
+    }
+
+    #[test]
+    fn a_crown_drawn_lower_lowers_the_ball_as_far() {
+        let mut case = Case::new();
+        let by = 0.2 * case.a.rx;
+        let middle = drawn(&mut case, 1.0, 0.0, -by);
+        let track = track(&case.a, &case.rest, &case.views, Some(&middle), &case.t).unwrap();
+        let crown = dvec2(case.a.cx, case.a.face.y0);
+        let lowered = track.at(Follow::Ball, crown, 1.0, 0.0).y;
+        assert!(lowered > 0.7 * by, "{lowered} of {by}");
+    }
+
+    #[test]
+    fn an_outline_drawn_where_the_fields_put_it_moves_no_ball() {
+        let places: Vec<_> = (0..8)
+            .map(|i| {
+                let angle = f64::from(i) * std::f64::consts::FRAC_PI_4;
+                let out = dvec2(angle.cos(), angle.sin());
+                (out * 30.0, out, 0.0)
+            })
+            .collect();
+        assert_eq!(across_outline(&places, 20.0), Motion::default());
+        let moved: Vec<_> = places
+            .iter()
+            .map(|&(at, out, _)| (at, out, out.dot(dvec2(2.0, -3.0))))
+            .collect();
+        close(across_outline(&moved, 20.0).shift, dvec2(2.0, -3.0), 1e-4);
     }
 
     #[test]
