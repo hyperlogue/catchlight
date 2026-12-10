@@ -25,6 +25,8 @@ const SPRING = "#f2711c";
 const FINE = 4;
 /** The frame the mesh is shown in, pulled back to the waist, where this Lan ends, so the hair's springs show. */
 const PULLED = { zoom: 0.69, rise: 0.133 };
+/** How far Lan's head follows the cursor, against how far a head turns by itself. */
+const HEAD_TURN = 1.5;
 
 /** The bust's frame, pulled back by `amount` of the way to the mesh's. */
 function framed(amount: number, height: number): FrameOptions {
@@ -133,6 +135,7 @@ export function HeroStage() {
       made = created;
       created.frame("head", BUST);
       created.setBlinking(true);
+      created.setHeadTurn(HEAD_TURN);
       created.express(mood.current, { fade: 0 });
       // Under the overlay and the labels, which come after the poster.
       host.current!.querySelector("img")!.after(canvas);
