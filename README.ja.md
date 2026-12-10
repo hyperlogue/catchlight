@@ -16,46 +16,39 @@
 [![stars](https://img.shields.io/github/stars/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/stargazers)
 [![discussions](https://img.shields.io/github/discussions/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/discussions)
 
-**イラスト 1 枚から、動くキャラクターへ。** Catchlight は 2.5D
-キャラクターアニメーションのためのオープンソースのスタックです。イラストをレイヤーに分け、変形するメッシュとしてリグを組み、髪の物理・表情・リップシンクを付けて、WebGPU、WebGL2、ネイティブの
-Rust で再生します。
+**1 枚のイラストから、生き生きと動く 2.5D キャラクターへ。** Catchlight はオープンソースの 2.5D キャラクターアニメーションツールキットです。イラストをレイヤーに分け、変形するメッシュとしてリグを組み、髪の揺れ・表情・リップシンクを付けて、ブラウザ（WebGPU / WebGL2）やネイティブの Rust で滑らかに再生できます。
 
 <p align="center">
   <a href="https://catchlight.hyperlogue.tech/">
     <picture>
       <source type="image/avif" srcset="assets/live.avif">
-      <img src="assets/live.webp" alt="Catchlight のホームページの Lan：ポインターを目で追い、タップすると微笑み、驚き、リップシンクで話す" width="400">
+      <img src="assets/live.webp" alt="Catchlight ホームページのサンプルキャラクター Lan：カーソルを目で追い、クリックすると微笑んだり驚いたりし、リップシンクで話します" width="400">
     </picture>
   </a>
   <br>
-  <a href="https://catchlight.hyperlogue.tech/"><strong>ブラウザで Lan に会う →</strong></a>
+  <a href="https://catchlight.hyperlogue.tech/"><strong>ブラウザで Lan と遊んでみる →</strong></a>
 </p>
 
 ## 試してみる
 
-インストールは不要です。どのデモもサンプルキャラクターの Lan を読み込みます。
+インストールは不要です。どのデモもサンプルキャラクターの Lan を使ってブラウザ上でそのまま動きます。
 
 | デモ | 内容 | リンク |
 | --- | --- | --- |
-| **Lan に会う** | ポインターを目で追い、タップに反応し、英語・中国語・日本語で話します。 | [ホームページを開く](https://catchlight.hyperlogue.tech/) |
-| **エディター** | Lan のレイヤー、メッシュ、パラメーターを見て、ポーズを付けられます。 | [エディターを開く](https://catchlight.hyperlogue.tech/?demo=editor) |
-| **フェイストラッキング** | カメラを通して、頭の向き・まばたき・肩の動きに追従します。 | [フェイストラッキングを試す](https://catchlight.hyperlogue.tech/?demo=face) |
-| **リップシンク** | サンプル音声、手元の音声ファイル、マイクで口を動かせます。 | [リップシンクを試す](https://catchlight.hyperlogue.tech/?demo=lipsync) |
+| **Lan に会う** | カーソルを目で追い、クリックやタップに反応して、英語・中国語・日本語で話します。 | [ホームページを開く](https://catchlight.hyperlogue.tech/) |
+| **エディター** | Lan のレイヤー・メッシュ・パラメーターを確認したり、自由にポーズを付けたりできます。 | [エディターを開く](https://catchlight.hyperlogue.tech/?demo=editor) |
+| **フェイストラッキング** | Web カメラで頭の動き・まばたき・肩の傾きをリアルタイムに反映します。 | [フェイストラッキングを試す](https://catchlight.hyperlogue.tech/?demo=face) |
+| **リップシンク** | サンプル音声、手元の音声ファイル、マイク入力に合わせて口の動きを同期します。 | [リップシンクを試す](https://catchlight.hyperlogue.tech/?demo=lipsync) |
 
-カメラの映像と音声はブラウザの外に出ません。
+処理はすべてローカルで完結します。カメラ映像や音声がブラウザの外に送信されることはありません。
 
 ## 特長
 
-### イラスト 1 枚からキャラクターを作る
+### 1 枚のイラストからリグ済みキャラクターを作成
 
-イラストをエディターにドロップするか、**File › New Character from
-Drawing…** を選びます。Nano Banana 3
-がレイヤー分けを行い、口の形・閉じた目・頭の向きの参考画を描き、Catchlight
-がメッシュ、頭と体の回転、髪の揺れ、まばたき、瞳のハイライト、21
-種類の口形素を組み上げます。課金の前におおよその料金が表示され、生成後もすべてのレイヤーを編集できます。[See-through](https://github.com/shitagaki-lab/see-through)
-の PSD など、手元のレイヤー分け済み素材も同じウィザードで開けます。
+イラストをエディターにドラッグ＆ドロップするか、**File › New Character from Drawing…** を選びます。Nano Banana 3 がレイヤー分けと口の形・閉じた目・顔の向きの参考画を生成し、Catchlight がメッシュ、頭や体の回転、髪の揺れ、まばたき、瞳のハイライト、21 種類の口形素を自動で組み上げます。実行前に費用の目安を確認でき、生成後もすべてのレイヤーを自由に編集できます。[See-through](https://github.com/shitagaki-lab/see-through) の PSD など、すでにレイヤー分けされた素材も同じウィザードから読み込めます。
 
-同じ手順をターミナルからも実行できます（ご自身の Gemini キーを使います）。
+コマンドライン派の方は、ご自身の Gemini API キーを使って同じ手順をターミナルから実行できます。
 
 ```sh
 catchlight-editor split drawing.png -o layers/
@@ -69,39 +62,29 @@ catchlight-editor rig layers/ -o character.clm --gemini
   </picture>
 </p>
 
-### 細部はエディターで
+### 細部まで作り込めるデスクトップエディター
 
-Catchlight Editor は macOS・Windows・Linux
-向けのデスクトップアプリです。レイヤーツリーの閲覧、パラメーターと表情の調整、メッシュの編集、キーポイントの記録ができ、モデルの部位にレビューコメントを付けられます。
+Catchlight Editor は macOS・Windows・Linux 向けのネイティブアプリです。レイヤーツリーの確認、パラメーターや表情の調整、メッシュの編集、キーポイントの記録ができるほか、モデルの各部位にレビューコメントをピン留めして残せます。
 
 <p align="center">
   <img src="assets/editor-overview.png" alt="Catchlight Editor：構造ツリー、メッシュを重ねたキャンバス、キーポイントのドック、プロパティパネル" width="840">
 </p>
 
-### どんな声でもリップシンク
+### どんな声にも対応するリアルタイムリップシンク
 
-`startLipSync` は、マイク、通話、`<audio>` や `<video>`
-要素の音からキャラクターの口を動かします。台本は不要です。27 KB
-のニューラルモデルが音から直接口の形を予測し、遅延は約 50
-ミリ秒、言語を問いません。
+`startLipSync` は、マイク入力、通話音声、`<audio>` や `<video>` 要素から直接キャラクターの口を動かします。台本や文字起こしは不要です。27 KB の軽量なニューラルモデルが音声から口の形を直接予測し、約 50 ミリ秒の低遅延であらゆる言語に対応します。
 
-### コーディングエージェントのために
+### AI コーディングエージェントとの連携
 
-`catchlight-editor-cli`
-は起動中のエディターを自動で見つけるので、エージェントはあなたが見ているモデルをそのまま編集します。モデルの編集（`edit-catchlight-model`）、イラスト
-1
-枚からのモデル作成（`catchlight-model-from-illustration`）、モデルの動画撮影（`film-with-catchlight-model`）の
-3 つのスキルを同梱しています。
+`catchlight-editor-cli` は起動中のエディターに自動で接続するため、画面で開いているモデルをエージェントがそのまま編集できます。モデルの編集（`edit-catchlight-model`）、1 枚のイラストからのモデル作成（`catchlight-model-from-illustration`）、モデルの動画書き出し（`film-with-catchlight-model`）の 3 つのスキルを同梱しています。
 
 ```sh
 npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 ```
 
-### 商用でも自由に
+### 商用利用も安心
 
-ソフトウェアは MIT または Apache-2.0 です。Lan
-と同梱の画像はすべて CC0
-なので、製品・配信・ゲームに許可なくお使いいただけます。
+ソフトウェアは MIT / Apache-2.0 のデュアルライセンスです。Lan や同梱の画像はすべて CC0 のため、製品・配信・ゲームなどに許可なく自由にご利用いただけます。
 
 ## クイックスタート
 
@@ -125,34 +108,27 @@ addEventListener('pointermove', (event) => {
   const box = canvas.getBoundingClientRect();
   player.lookAt(event.clientX - box.left, event.clientY - box.top);
 });
-button.onclick = () => startLipSync(player); // マイク
+button.onclick = () => startLipSync(player); // マイク入力を使う場合
 ```
 
 ### エディターを入手する
 
-[ダウンロードページ](https://catchlight.hyperlogue.tech/#download)から macOS・Windows・Linux
-版を入手するか、ターミナルからインストールします。
+[ダウンロードページ](https://catchlight.hyperlogue.tech/#download)から macOS・Windows・Linux 版を入手するか、ターミナルからインストールしてください。
 
 ```sh
 curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh  # macOS と Linux
 irm https://github.com/hyperlogue/catchlight/releases/latest/download/install.ps1 | iex       # Windows
-npm install -g @catchlight/editor @catchlight/editor-cli                                      # どの OS でも
+npm install -g @catchlight/editor @catchlight/editor-cli                                      # すべての OS 対応
 ```
 
-npm パッケージと Rust クレートの使い分けは[英語版 README](README.md#what-to-use)をご覧ください。
+各 npm パッケージと Rust クレートの使い分けは[英語版 README](README.md#what-to-use)をご覧ください。
 
 ## コミュニティ
 
-- **作ったキャラクターを見せてください。**
-  [Show and tell](https://github.com/hyperlogue/catchlight/discussions/categories/show-and-tell)
-  に投稿された作品は README で紹介します。
-- **質問と提案。** 質問は
-  [Q&A](https://github.com/hyperlogue/catchlight/discussions/categories/q-a)、アイデアは
-  [Ideas](https://github.com/hyperlogue/catchlight/discussions/categories/ideas)
-  へ。日本語で大丈夫です。
-- **バグ報告**は [Issues](https://github.com/hyperlogue/catchlight/issues) へお願いします。
+- **作ったキャラクターをシェアしよう。** [Show and tell](https://github.com/hyperlogue/catchlight/discussions/categories/show-and-tell) に投稿いただいた作品は、README でも紹介しています。
+- **質問・アイデア。** 質問は [Q&A](https://github.com/hyperlogue/catchlight/discussions/categories/q-a)、機能アイデアは [Ideas](https://github.com/hyperlogue/catchlight/discussions/categories/ideas) へどうぞ。日本語でお気軽に投稿できます。
+- **バグ報告。** 不具合を見つけたら [Issues](https://github.com/hyperlogue/catchlight/issues) からお知らせください。
 
 ## ライセンス
 
-モデルと画像は [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)、ソフトウェアは
-MIT または Apache-2.0 のデュアルライセンスです。全文は[英語版 README](README.md#license)をご覧ください。
+モデルと画像は [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)、ソフトウェアは MIT / Apache-2.0 のデュアルライセンスです。全文は[英語版 README](README.md#license)をご覧ください。

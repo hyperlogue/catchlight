@@ -4,29 +4,29 @@ body:
     id: show
     attributes:
       label: Your character
-      description: A picture, a recording, or a link to where it lives. Post only art you have the right to share.
+      description: Share an image, video, or link to your character. Please only post artwork you have permission to share.
     validations:
       required: true
   - type: dropdown
     id: path
     attributes:
-      label: How it was made
+      label: How did you make it?
       options:
         - New Character from Drawing in the Editor
-        - catchlight-editor split and rig
-        - An agent with the catchlight-model-from-illustration skill
+        - CLI (catchlight-editor split and rig)
+        - AI agent (catchlight-model-from-illustration skill)
         - Rigged by hand in the Editor
-        - Something else
+        - Other
     validations:
       required: true
   - type: textarea
     id: notes
     attributes:
       label: Notes
-      description: What worked, what you had to fix, and what you would tell the next person.
+      description: Tell us what worked well, anything you tweaked by hand, or tips for other creators.
   - type: checkboxes
     id: feature
     attributes:
-      label: Featuring
+      label: Feature permission
       options:
-        - label: Catchlight may show this character, with credit and a link back, in its README and on its site.
+        - label: Feel free to feature this character in the Catchlight README and website (with credit and a link back).

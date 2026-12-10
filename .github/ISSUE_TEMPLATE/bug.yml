@@ -1,36 +1,36 @@
 name: Bug report
-description: Something in the Editor, the player, a crate or the site does the wrong thing.
+description: Report a bug in the Editor, web player, Rust crates, CLI, or website.
 labels: ["bug"]
 body:
   - type: textarea
     id: what
     attributes:
-      label: What happened
-      description: What you did, what you expected, and what you saw instead. A screenshot or recording helps.
+      label: What happened?
+      description: Describe what you did, what you expected, and what actually happened. Screenshots or screen recordings are very helpful.
     validations:
       required: true
   - type: dropdown
     id: where
     attributes:
-      label: Where
+      label: Where did this happen?
       options:
         - Catchlight Editor (desktop app)
-        - Browser editor or demos
+        - Web editor or browser demos
         - "@catchlight/player or another npm package"
         - Rust crates
         - Command-line tools
-        - Something else
+        - Other
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: Version and platform
-      placeholder: 0.11.0 on macOS 15, Apple silicon, Chrome 143
+      placeholder: e.g. 0.11.0 on macOS 15 (Apple silicon), Chrome 143
     validations:
       required: true
   - type: textarea
     id: model
     attributes:
       label: Model or steps to reproduce
-      description: The bundled Lan, or a `.clm` you can share. Leave out art you have no right to post.
+      description: Does this happen with the bundled Lan model, or a specific `.clm` file you can attach? Please only share artwork you have permission to post.

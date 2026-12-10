@@ -89,7 +89,7 @@ function detectedTarget({ os, arch }: Platform): Target | undefined {
 function HeroDownload({ platform }: { platform: Platform }) {
   const [chosen, setChosen] = useState<Target>();
   const target = chosen ?? detectedTarget(platform);
-  const note = TARGETS.find(({ value }) => value === target)?.note ?? "For macOS, Windows and Linux";
+  const note = TARGETS.find(({ value }) => value === target)?.note ?? "For macOS, Windows, and Linux";
   return (
     <>
       <div className="home-actions">
@@ -176,34 +176,34 @@ function System({ id, name, current, children }: { id: string; name: string; cur
 
 const APPS = [
   {
-    name: "Editor", icon: editorIcon, tagline: "Author a model", status: "available", badge: "Available",
-    summary: "Turn layered art into a rigged, animated character.",
-    points: ["Auto-rig from layered art", "Expressions, visemes, controls", "Agents edit alongside you"],
+    name: "Editor", icon: editorIcon, tagline: "Build & rig", status: "available", badge: "Available",
+    summary: "Turn a single illustration or layered art into a rigged, animated character.",
+    points: ["Auto-rig from a drawing or layered PSD", "Expressions, lip-sync visemes, and controls", "Works alongside AI coding agents"],
   },
   {
     name: "Stage", icon: stageIcon, tagline: "Perform live", status: "beta", badge: "Beta · coming soon",
-    summary: "Perform your character live from face and body tracking.",
-    points: ["Real-time tracking", "Frames out to streaming apps", "Loads any Editor model"],
+    summary: "Bring your character to life in real time with face and body tracking.",
+    points: ["Real-time face and body tracking", "Direct output to streaming apps", "Works with any Editor model"],
   },
   {
-    name: "Studio", icon: studioIcon, tagline: "Film offline", status: "planned", badge: "Planned",
-    summary: "Film your character offline, exact frame by frame.",
-    points: ["Render animations as shots", "Compose shots into a video", "Loads any Editor model"],
+    name: "Studio", icon: studioIcon, tagline: "Render video", status: "planned", badge: "Planned",
+    summary: "Render frame-accurate character animations into finished videos.",
+    points: ["Render animations as individual shots", "Sequence shots into a finished video", "Works with any Editor model"],
   },
 ];
 
 const DEMOS = [
   {
     href: "?demo=editor", number: "01 / CREATE", title: "Editor demo", action: "Open the editor",
-    text: "Explore Lan’s rig, pose the character, and shape your own animation in the editor.",
+    text: "Explore Lan’s layers and rig, pose her, and try out animations right in your browser.",
   },
   {
     href: "?demo=face", number: "02 / PERFORM", title: "Face tracking", action: "Try face tracking",
-    text: "Turn your head, blink, and speak. Watch Lan follow your expressions through your camera.",
+    text: "Turn your head, blink, and speak—Lan mirrors your expressions in real time through your webcam.",
   },
   {
     href: "?demo=lipsync", number: "03 / SPEAK", title: "Lip sync", action: "Try lip sync",
-    text: "Play a voice in any language, or speak into your microphone, and watch Lan’s mouth follow.",
+    text: "Play a sample voice in any language, or speak into your microphone, to see Lan’s mouth sync in real time.",
   },
 ];
 
@@ -240,7 +240,7 @@ export function Home() {
           <HeroStage />
           <div className="home-hero-body">
             <p className="home-lede">
-              Open-source 2.5D animation. One illustration becomes a character that turns, talks and looks back at you.
+              Open-source 2.5D character animation. Turn a single illustration into a character that moves, speaks, and looks back at you.
             </p>
             <HeroDownload platform={platform} />
           </div>
@@ -248,7 +248,7 @@ export function Home() {
 
         <section className="home-section home-wrap" id="apps" aria-labelledby="apps-title">
           <h2 id="apps-title">Apps</h2>
-          <p className="home-section-lede">Author a character once, then perform it live or film it.</p>
+          <p className="home-section-lede">Build your character once, then perform live or render videos.</p>
           <div className="home-apps">
             {APPS.map(app => (
               <article className="home-app" key={app.name} aria-labelledby={`app-${app.name.toLowerCase()}`}>
@@ -267,7 +267,7 @@ export function Home() {
 
         <section className="home-section home-wrap" id="download" aria-labelledby="download-title">
           <h2 id="download-title">Download Catchlight Editor</h2>
-          <p className="home-section-lede">Free and open source, for macOS, Windows and Linux.</p>
+          <p className="home-section-lede">Free and open source for macOS, Windows, and Linux.</p>
           <div className="home-systems">
             <System id="download-macos" name="macOS" current={os === "mac"}>
               <div className="home-buttons">
@@ -296,9 +296,9 @@ export function Home() {
               <p className="home-fine">Or install from a terminal:</p>
               <Command label="Linux install" command={INSTALL.linux} />
             </System>
-            <System id="download-npm" name="For agents" current={false}>
+            <System id="download-npm" name="CLI & AI agents" current={false}>
               <p className="home-fine">
-                Agents drive the Editor through <code>catchlight-editor-cli</code>. Install both from npm:
+                Let AI agents and scripts control the Editor through <code>catchlight-editor-cli</code>. Install both with npm:
               </p>
               <Command label="npm" command={INSTALL.npm} />
             </System>
@@ -322,7 +322,7 @@ export function Home() {
               </a>
             ))}
           </div>
-          <p className="home-fine">Face tracking needs a camera; lip sync can use a microphone or a sample voice.</p>
+          <p className="home-fine">Face tracking uses your webcam; lip sync works with your microphone or built-in voice samples. Everything stays in your browser.</p>
         </section>
       </main>
 

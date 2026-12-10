@@ -1,47 +1,47 @@
-name: A character came out wrong
-description: A drawing or layered art was split or rigged, and the result looks or moves wrong.
+name: Character split or rig issue
+description: An illustration or layered file didn't split or rig as expected.
 title: "Character: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: A finished character belongs in [Show and tell](https://github.com/hyperlogue/catchlight/discussions/categories/show-and-tell). This form is for one that went wrong.
+      value: Want to share a finished character instead? Head over to [Show and tell](https://github.com/hyperlogue/catchlight/discussions/categories/show-and-tell). Use this form when splitting or rigging produces visual or motion issues.
   - type: dropdown
     id: path
     attributes:
-      label: How it was made
+      label: How was it created?
       options:
         - New Character from Drawing in the Editor
-        - catchlight-editor split, then rig
-        - catchlight-editor rig on See-through or my own layers
-        - The catchlight-model-from-illustration skill with an agent
+        - CLI (catchlight-editor split, then rig)
+        - CLI (catchlight-editor rig on See-through or custom layers)
+        - AI agent (catchlight-model-from-illustration skill)
     validations:
       required: true
   - type: dropdown
     id: step
     attributes:
-      label: Where it went wrong
+      label: Which stage had the issue?
       options:
-        - Splitting into layers
-        - Mouth shapes, closed eyes or head reference
-        - Rest pose differs from the drawing
+        - Layer splitting
+        - Generated mouth shapes, closed eyes, or head references
+        - Rest pose doesn't match the original illustration
         - Head or body turns
-        - Hair or clothing motion
-        - Eyes, blinks or mouth
-        - Something else
+        - Hair or clothing physics
+        - Eyes, blinking, or mouth movement
+        - Other
     validations:
       required: true
   - type: textarea
     id: what
     attributes:
-      label: What you saw
-      description: Pictures of the drawing and of the result say the most. Post only art you have the right to share.
+      label: What looks or moves wrong?
+      description: Before-and-after screenshots or a short recording help the most. Please only post artwork you have permission to share.
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: Version and platform
-      placeholder: 0.11.0 on Windows 11
+      placeholder: e.g. 0.11.0 on Windows 11
     validations:
       required: true
