@@ -2,6 +2,7 @@
 
 import { Playback } from "./playback.js";
 import type { LiveInputs, Param, Playing, ShapeReader } from "./playback.js";
+import type { MotionResponseSample } from "./player.js";
 import type {
   PlayerModule,
   WasmGpu,
@@ -188,6 +189,36 @@ export class FakePlayer implements WasmPlayer {
 
   bounds(): Float32Array | undefined {
     return this.box ? new Float32Array(this.box) : undefined;
+  }
+
+  /** Mesh edges, `x0, y0, x1, y1` each in world units. */
+  edges: number[] = [];
+  meshEdges(viewport: WasmViewport): Float32Array | undefined {
+    const edges = new Float32Array(this.edges.length);
+    for (let i = 0; i < edges.length; i += 2) {
+      const at = viewport.canvasAt(this.edges[i]!, this.edges[i + 1]!);
+      if (!at) return undefined;
+      edges.set(at, i);
+    }
+    return edges;
+  }
+
+  /** Motion responses, their points in world units. */
+  responses: MotionResponseSample[] = [];
+  motionResponses(viewport: WasmViewport): string | undefined {
+    const drawn: MotionResponseSample[] = [];
+    for (const response of this.responses) {
+      const sample = { ...response };
+      for (const point of ["origin", "anchor"] as const) {
+        const world = response[point];
+        if (!world) continue;
+        const at = viewport.canvasAt(world[0], world[1]);
+        if (!at) return undefined;
+        sample[point] = [at[0]!, at[1]!];
+      }
+      drawn.push(sample);
+    }
+    return JSON.stringify(drawn);
   }
 
   free(): void {

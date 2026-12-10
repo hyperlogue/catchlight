@@ -287,6 +287,52 @@ describe("a player", () => {
     expect(player.zoneRect("head")).toBeUndefined();
   });
 
+  test("gives its mesh edges in CSS pixels of the canvas", async () => {
+    const { player, fake, canvas, view } = await open();
+    expect(player.meshEdges()).toEqual(new Float32Array(0));
+
+    player.setCamera({ center: [0, 4], height: 4 });
+    fake.edges = [-1, 5, 1, 3, 0, 4, 2, 6];
+    canvas.clientWidth = 400;
+    expect(player.meshEdges()).toEqual(new Float32Array([100, 50, 300, 150, 200, 100, 400, 0]));
+
+    view.drawing = true;
+    expect(player.meshEdges()).toEqual(new Float32Array(0));
+    view.drawing = false;
+    canvas.clientHeight = 0;
+    expect(player.meshEdges()).toEqual(new Float32Array(0));
+    canvas.clientHeight = 200;
+    player.dispose();
+    expect(player.meshEdges()).toEqual(new Float32Array(0));
+  });
+
+  test("gives its motion responses with their points in CSS pixels of the canvas", async () => {
+    const { player, fake, canvas, view } = await open();
+    expect(player.motionResponses()).toEqual([]);
+
+    player.setCamera({ center: [0, 4], height: 4 });
+    fake.responses = [
+      { id: "root", lag: -0.25, output: -0.5, origin: [0, 5], anchor: [1, 3] },
+      { id: "tip", parent: "root", lag: 0.5, output: 1, anchor: [-1, 2] },
+      { id: "idle", lag: 0, output: 0 },
+    ];
+    canvas.clientWidth = 400;
+    expect(player.motionResponses()).toEqual([
+      { id: "root", lag: -0.25, output: -0.5, origin: [200, 50], anchor: [300, 150] },
+      { id: "tip", parent: "root", lag: 0.5, output: 1, anchor: [100, 200] },
+      { id: "idle", lag: 0, output: 0 },
+    ]);
+
+    view.drawing = true;
+    expect(player.motionResponses()).toEqual([]);
+    view.drawing = false;
+    canvas.clientWidth = 0;
+    expect(player.motionResponses()).toEqual([]);
+    canvas.clientWidth = 400;
+    player.dispose();
+    expect(player.motionResponses()).toEqual([]);
+  });
+
   test("blinks only once asked to", async () => {
     const { player, fake } = await open();
     expect(player.blinking()).toBe(false);

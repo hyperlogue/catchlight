@@ -678,7 +678,7 @@ impl HitTester {
 
 /// Whether drawing `composite`'s parts straight into its scope gives the
 /// picture its own slot would.
-fn passes_through(puppet: &Puppet, idx: NodeIdx, composite: &CompositeData) -> bool {
+pub fn passes_through(puppet: &Puppet, idx: NodeIdx, composite: &CompositeData) -> bool {
     composite.blend_mode == BlendMode::Normal
         && composite.masks.is_empty()
         && composite.opacity == 1.0

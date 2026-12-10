@@ -81,6 +81,18 @@ export interface WasmPlayer extends WasmOwned {
    * nothing draws.
    */
   bounds(): Float32Array | undefined;
+  /**
+   * The edges of every drawn part's mesh as posed now, the parts back to
+   * front: `x0, y0, x1, y1` per edge in fractions of `viewport`'s canvas from
+   * its top-left, without those wholly off it. `undefined` while a frame is
+   * being drawn.
+   */
+  meshEdges(viewport: WasmViewport): Float32Array | undefined;
+  /**
+   * JSON `MotionResponseSample[]`, its points in fractions of `viewport`'s
+   * canvas; `undefined` while a frame is being drawn.
+   */
+  motionResponses(viewport: WasmViewport): string | undefined;
 }
 
 export interface WasmFrame {

@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 
 use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
-use catchlight_core::{LoadError, Model, ModelFormat, NodeKind, ParamId, Puppet, Vec2, load_model};
+use catchlight_core::{LoadError, Model, ModelFormat, ParamId, Puppet, Vec2, load_model};
 use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
 use catchlight_extension_expressions::{Expressions, Fades, Group, LipSync, ShapeReader};
 use catchlight_extension_humanoid::{Blink, Body, Gaze, Humanoid};
 use serde::{Deserialize, Serialize};
+
+use crate::readout::{MotionResponseSample, Readout, drawables, posed};
 
 /// The clip that plays and where it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,6 +86,7 @@ pub struct Playback {
     driven: LiveInputs,
     held: bool,
     motion_paused: bool,
+    readout: Readout,
 }
 
 /// The model is left out.
@@ -138,6 +141,7 @@ impl Playback {
             driven: LiveInputs::default(),
             held: false,
             motion_paused: false,
+            readout: Readout::default(),
         };
         playback.model_changed();
         playback
@@ -547,63 +551,16 @@ impl Playback {
     /// `None` when nothing is drawn. Drawn means what the render list counts,
     /// ignoring upload state.
     pub fn bounds(&self) -> Option<Bounds2> {
-        let tree = self.puppet.tree();
         let transforms = self.puppet.transforms();
-        // `enabled` is ANDed down the tree; depth-first visits parents first.
-        let mut enabled_cum = vec![true; self.puppet.len()];
         let mut min = Vec2::splat(f32::INFINITY);
         let mut max = Vec2::splat(f32::NEG_INFINITY);
-
-        tree.traverse_depth_first(|idx| {
-            let Some(node) = self.puppet.get(idx) else {
+        drawables(&self.model, &self.puppet, |_, idx, part| {
+            let Some(part) = part else {
                 return;
             };
-            let slot = idx.0 as usize;
-            let enabled = node.enabled
-                && tree
-                    .get_parent(idx)
-                    .and_then(|p| enabled_cum.get(p.0 as usize).copied())
-                    .unwrap_or(true);
-            if let Some(cell) = enabled_cum.get_mut(slot) {
-                *cell = enabled;
-            }
-            if !enabled {
-                return;
-            }
-            let part = match &node.kind {
-                NodeKind::Part(part) => part,
-                // A hidden composite hides its subtree, as the collector
-                // decides it.
-                NodeKind::Composite(composite)
-                    if composite.blend_mode.hides_at(composite.opacity) =>
-                {
-                    if let Some(cell) = enabled_cum.get_mut(slot) {
-                        *cell = false;
-                    }
-                    return;
-                }
-                _ => return,
-            };
-            if part
-                .albedo_texture
-                .is_none_or(|t| t.0 as usize >= self.model.texture_ids().len())
-            {
-                return;
-            }
-            if part.blend_mode.hides_at(part.opacity) {
-                return;
-            }
-            let deform = part
-                .deform_stack
-                .is_active()
-                .then(|| part.deform_stack.combined());
-            let world = transforms.get(idx);
-            let origin = part.mesh.origin;
-            for (i, vertex) in part.mesh.vertices.iter().enumerate() {
-                let offset = deform.and_then(|d| d.get(i).copied()).unwrap_or(Vec2::ZERO);
-                let p = world.transform_point3((*vertex - origin + offset).extend(0.0));
-                min = min.min(p.truncate());
-                max = max.max(p.truncate());
+            for p in posed(part, transforms.get(idx)) {
+                min = min.min(p);
+                max = max.max(p);
             }
         });
 
@@ -611,6 +568,20 @@ impl Playback {
         // also poison the box, and a camera fitted to NaN shows nothing at all.
         (min.x <= max.x && min.y <= max.y && min.is_finite() && max.is_finite())
             .then_some(Bounds2 { min, max })
+    }
+
+    /// The edges of every drawn part's mesh in the pose of the last tick, the
+    /// parts back to front and each edge of a part once: `x0, y0, x1, y1` per
+    /// edge, in world units. Drawn as [`Self::bounds`] counts it.
+    pub fn mesh_edges(&mut self) -> Vec<f32> {
+        self.readout.mesh_edges(&self.model, &self.puppet)
+    }
+
+    /// The model's motion responses as the last tick left them, in the order
+    /// they are evaluated, which puts a parent before the responses that
+    /// follow it.
+    pub fn motion_responses(&mut self) -> Vec<MotionResponseSample> {
+        self.readout.motion_responses(&self.model, &self.puppet)
     }
 }
 

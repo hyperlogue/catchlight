@@ -28,6 +28,28 @@ export interface Rect {
   height: number;
 }
 
+/** A motion response, such as one link of a chain that sways hair, as posed now. */
+export interface MotionResponseSample {
+  id: string;
+  /** The response it follows: the link before it in a chain. Unset when it follows none. */
+  parent?: string;
+  /** How far it trails what it follows, in its own units; zero once settled. */
+  lag: number;
+  /**
+   * What it gives the param it drives, -1..1 of that param's range either
+   * side of zero. Zero when it drives none.
+   */
+  output: number;
+  /** Where the vertex whose movement it reads is drawn. Unset when it reads none. */
+  origin?: [x: number, y: number];
+  /**
+   * Where it starts to move the model: the middle of what it is first to
+   * move, which for a link of a chain is its hinge. Unset when its param
+   * deforms nothing.
+   */
+  anchor?: [x: number, y: number];
+}
+
 export interface FrameOptions {
   /** The margin around what is framed, as a fraction of its size. 0.35 when unset. */
   padding?: number;
@@ -247,6 +269,53 @@ export class Player extends Playback {
       width: (to[0]! - from[0]!) * clientWidth,
       height: (to[1]! - from[1]!) * clientHeight,
     };
+  }
+
+  /**
+   * The edges of every drawn part's mesh as posed now, for a page to stroke
+   * over the model: `x0, y0, x1, y1` per edge in CSS pixels from the canvas's
+   * top-left, the parts back to front and each edge of a part once. Edges
+   * wholly off the canvas are left out. Tens of thousands for a detailed
+   * model, and cheap enough to ask for every frame. Empty once disposed, on a
+   * canvas with no box, and while a frame is being drawn.
+   */
+  meshEdges(): Float32Array {
+    const { clientWidth, clientHeight } = this.#canvas;
+    const edges =
+      !this.#closed && clientWidth > 0 && clientHeight > 0
+        ? this.player.meshEdges(this.#view)
+        : undefined;
+    if (!edges) return new Float32Array(0);
+    for (let i = 0; i < edges.length; i += 2) {
+      edges[i] = edges[i]! * clientWidth;
+      edges[i + 1] = edges[i + 1]! * clientHeight;
+    }
+    return edges;
+  }
+
+  /**
+   * The model's motion responses as posed now, a parent before the responses
+   * that follow it, their points in CSS pixels from the canvas's top-left as
+   * [`meshEdges`] are; a point may lie outside the canvas. Empty for a model
+   * with none, once disposed, on a canvas with no box, and while a frame is
+   * being drawn.
+   */
+  motionResponses(): MotionResponseSample[] {
+    const { clientWidth, clientHeight } = this.#canvas;
+    const json =
+      !this.#closed && clientWidth > 0 && clientHeight > 0
+        ? this.player.motionResponses(this.#view)
+        : undefined;
+    if (json === undefined) return [];
+    const responses = JSON.parse(json) as MotionResponseSample[];
+    for (const { origin, anchor } of responses) {
+      for (const at of [origin, anchor]) {
+        if (!at) continue;
+        at[0] *= clientWidth;
+        at[1] *= clientHeight;
+      }
+    }
+    return responses;
   }
 
   /**

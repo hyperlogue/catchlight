@@ -10,7 +10,7 @@ use catchlight_extension_expressions::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
 use catchlight_wgpu::{Pipelines, PrepareOptions, RenderCache, RenderList, WgpuRenderer};
 use wasm_bindgen::prelude::*;
 
-use crate::{Gpu, Playback};
+use crate::{Gpu, Playback, Viewport};
 
 struct Render {
     renderer: WgpuRenderer,
@@ -445,6 +445,56 @@ impl Player {
             .bounds()
             .map(flat_bounds)
     }
+
+    /// The edges of every drawn part's mesh as posed now, the parts back to
+    /// front: `x0, y0, x1, y1` per edge in fractions of `viewport`'s canvas,
+    /// `(0, 0)` its top-left and `(1, 1)` its bottom-right. An edge wholly
+    /// off the canvas is left out. `undefined` while a frame is being drawn.
+    #[must_use]
+    #[wasm_bindgen(js_name = meshEdges)]
+    pub fn mesh_edges(&self, viewport: &Viewport) -> Option<Vec<f32>> {
+        let (center, extent) = viewport.world()?;
+        let mut scene = self.scene.try_borrow_mut().ok()?;
+        let world = scene.scene.playback_mut().mesh_edges();
+        let mut edges = Vec::with_capacity(world.len());
+        for &[x0, y0, x1, y1] in world.as_chunks::<4>().0 {
+            let from = on_canvas(glam::Vec2::new(x0, y0), center, extent);
+            let to = on_canvas(glam::Vec2::new(x1, y1), center, extent);
+            // False for an edge that is nowhere, too.
+            let reaches = |from: f32, to: f32| from.max(to) >= 0.0 && from.min(to) <= 1.0;
+            if reaches(from.x, to.x) && reaches(from.y, to.y) {
+                edges.extend_from_slice(&[from.x, from.y, to.x, to.y]);
+            }
+        }
+        Some(edges)
+    }
+
+    /// The model's motion responses as posed now, in the order they are
+    /// evaluated: JSON `[{ id, parent, lag, output, origin, anchor }]`, as
+    /// [`catchlight_player::MotionResponseSample`] has them, with `origin`
+    /// and `anchor` each `[x, y]` in fractions of `viewport`'s canvas as
+    /// [`Self::mesh_edges`] gives them. `undefined` while a frame is being
+    /// drawn.
+    #[must_use]
+    #[wasm_bindgen(js_name = motionResponses)]
+    pub fn motion_responses(&self, viewport: &Viewport) -> Option<String> {
+        let (center, extent) = viewport.world()?;
+        let mut scene = self.scene.try_borrow_mut().ok()?;
+        let mut responses = scene.scene.playback_mut().motion_responses();
+        for response in &mut responses {
+            for at in [&mut response.origin, &mut response.anchor] {
+                *at = at.map(|at| on_canvas(at, center, extent));
+            }
+        }
+        serde_json::to_string(&responses).ok()
+    }
+}
+
+/// Where a world point is drawn on a canvas whose centre shows `center` and
+/// which spans `extent`: fractions of it from its top-left.
+fn on_canvas(world: glam::Vec2, center: glam::Vec2, extent: glam::Vec2) -> glam::Vec2 {
+    let at = (world - center) / extent;
+    glam::Vec2::new(at.x + 0.5, 0.5 - at.y)
 }
 
 fn flat_bounds(bounds: Bounds2) -> Vec<f32> {

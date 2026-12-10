@@ -183,3 +183,50 @@ fn eyes_blink_only_when_asked_and_keep_the_puppet_moving() {
     assert!(!playback.tick(1.0 / 60.0));
     assert_eq!(mapped(&playback, "eye_left_open"), open);
 }
+
+#[test]
+fn the_posed_meshes_and_motion_responses_of_a_file_are_read() {
+    let mut playback = lan();
+    let bounds = playback.bounds().unwrap();
+    let edges = playback.mesh_edges();
+    assert!(edges.len() > 4 * 10_000 && edges.len().is_multiple_of(4));
+    let within = edges.chunks(2).all(|at| {
+        let at = catchlight_core::Vec2::new(at[0], at[1]);
+        at.cmpge(bounds.min).all() && at.cmple(bounds.max).all()
+    });
+    assert!(within, "`bounds` holds every vertex of what is drawn");
+
+    // Only what a rig of Lan cannot lose is asked of her: the art may be rigged again.
+    let rest = playback.motion_responses();
+    assert!(rest.iter().any(|response| response.origin.is_some()));
+    for (index, response) in rest.iter().enumerate() {
+        let id = &response.id;
+        if let Some(parent) = &response.parent {
+            let before = rest[..index].iter().any(|other| &other.id == parent);
+            assert!(before, "{id} follows a response evaluated before it");
+        }
+        for at in [response.origin, response.anchor].into_iter().flatten() {
+            assert!(bounds_hold(&bounds, at), "{id}");
+        }
+        assert_eq!((response.lag, response.output), (0.0, 0.0), "{id} at rest");
+    }
+
+    let head = playback.zone_bounds("head").unwrap();
+    let beside =
+        catchlight_core::Vec2::new(head.max.x + 3.0 * (head.max.x - head.min.x), head.min.y);
+    playback.look_at(Some(beside));
+    let swung = (0..30).any(|_| {
+        playback.tick(1.0 / 60.0);
+        let now = playback.motion_responses();
+        now.iter()
+            .zip(&rest)
+            .any(|(now, rest)| now.output.abs() > 0.1 && now.anchor != rest.anchor)
+    });
+    assert!(swung, "a turning head swings the hair");
+}
+
+/// Whether a point is no further outside a box than its own size.
+fn bounds_hold(bounds: &catchlight_core::geometry::Bounds2, at: catchlight_core::Vec2) -> bool {
+    let size = bounds.max - bounds.min;
+    at.cmpge(bounds.min - size).all() && at.cmple(bounds.max + size).all()
+}
