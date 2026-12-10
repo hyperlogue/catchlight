@@ -13,13 +13,14 @@ description: Prepare or cut a Catchlight release with changelog review, a shared
    user-visible bullets with bold lead-ins, and only `New`, `Fixed`, and
    `Removed` sections (omit empty sections). Preserve existing changelog entries
    and include the version's compare link.
-2. Following the available `publish-artifacts-to-r3` skill, publish the draft as
-   a files artifact titled `Catchlight vX.Y.Z changelog`, version label `vX.Y.Z`.
-   Share its URL and revise that artifact during review; keep repository release
-   files unchanged until approval. The human archives the artifact to approve
-   it. Verify the archived state and read final comments and the archive message;
-   proceed after approval without asking for a second confirmation. If r3 is
-   unavailable, report the blocker and ask for an alternative review channel.
+2. Following the `allgather` skill, publish the draft as a files doc titled
+   `Catchlight vX.Y.Z changelog` in the catchlight project, holding the
+   complete proposed `CHANGELOG.md`. Share its link and revise that doc during
+   review; keep repository release files unchanged until approval. The human
+   approves in chat or in a comment on the doc. Read the doc's comments once
+   more, then proceed without asking for a second confirmation. If allgather
+   is unavailable, report the blocker and ask for an alternative review
+   channel.
 3. Apply approved notes to `CHANGELOG.md` (create it for the first release).
    `Cargo.toml`'s workspace package version is the release source of truth.
    Update its internal path dependency versions and every public npm manifest
