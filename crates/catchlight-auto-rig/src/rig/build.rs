@@ -474,15 +474,10 @@ impl<'a> Builder<'a> {
         follow: Follow,
         field: impl Fn(&'a Anchors, DVec2, f64, f64, &'a Tuning) -> DVec2 + 'a,
     ) -> Deform<'a> {
-        let Some(track) = &self.rig.track else {
-            return self.turned(field);
-        };
-        let (a, tuning) = (self.a, self.tuning);
-        let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
-        self.aligned(axes, move |p, v| {
-            let (yaw, pitch) = (v[0] / 30.0, v[1] / 30.0);
-            p + field(a, p, yaw, pitch, tuning)
-                + track.at(follow, p, yaw, pitch) * tuning.head_track
+        let track = self.rig.track.as_ref();
+        self.turned(move |a, p, yaw, pitch, tuning| {
+            let tracked = track.map_or(DVec2::ZERO, |track| track.at(follow, p, yaw, pitch));
+            field(a, p, yaw, pitch, tuning) + tracked * tuning.head_track
         })
     }
 

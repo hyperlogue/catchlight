@@ -77,7 +77,6 @@ tuning! {
     back_shell: 1.0,
     hang_depth: 0.2,
     hair_blur: 0.3,
-    side_face: 1.0,
     crown_hold: 0.5,
     shell_depth: 1.1,
     crown_depth: 1.6,
@@ -88,7 +87,6 @@ tuning! {
     jaw_down: 0.1,
     cheek_bulge: 0.2,
     chin_relief: 0.3,
-    headback_follow: 60.0,
     nod_shear: 1.0,
     head_depth: 1.3,
     iris_shift: 5.5,
@@ -651,11 +649,6 @@ pub fn crowned(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2
     skin + (ball(a, p, yaw, pitch, t) - skin) * on_ball(a, p)
 }
 
-#[must_use]
-pub fn skull(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
-    skin(a, p, yaw, pitch, t) * dvec2(t.headback_follow / 100.0, 1.0)
-}
-
 /// The share of the head side's swing the ear the head turns from follows:
 /// it sits nearer the turn's axis than the back of the head, which shows
 /// past it.
@@ -825,7 +818,6 @@ mod tests {
             for moved in [
                 skin(&a, p, 0.0, 0.0, &t),
                 face(&a, p, 0.0, 0.0, &t),
-                skull(&a, p, 0.0, 0.0, &t),
                 ear(&a, p, 0.0, 0.0, &t),
                 hair(&a, p, 0.0, 0.0, true, &t),
                 hair(&a, p, 0.0, 0.0, false, &t),
@@ -851,7 +843,6 @@ mod tests {
             for field in [
                 skin,
                 face,
-                skull,
                 ear,
                 |a: &Anchors, p, yaw, pitch, t: &Tuning| hair(a, p, yaw, pitch, true, t),
                 |a: &Anchors, p, yaw, pitch, t: &Tuning| hair(a, p, yaw, pitch, false, t),

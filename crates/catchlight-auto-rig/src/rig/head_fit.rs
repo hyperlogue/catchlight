@@ -1,13 +1,13 @@
 //! Fits the tuning of the head's turn and nod to landmarks of the head drawn
 //! turned and nodded.
 
-use glam::{DVec2, dvec2};
+use glam::DVec2;
 
-use super::fields::{self, Feature, Override, Tuning};
+use super::fields::{self, Override, Tuning};
 use super::frame::Anchors;
-use super::head_track::{Follow, Track};
+use super::head_track::{Follow, Track, feature};
 use crate::face_landmarks::POINTS;
-use crate::grid::Mask;
+use crate::headgraph::View;
 use crate::ops::math::least_squares;
 
 /// Each tuning a fit may move, and the range it stays in.
@@ -48,51 +48,6 @@ const SOFT: f64 = 0.03;
 const STEP: f64 = 1e-4;
 const ROUNDS: usize = 60;
 
-/// The head drawn `yaw` and `pitch` of the way to its full turn and nod.
-#[derive(Debug, Clone, PartialEq)]
-pub struct View {
-    pub yaw: f64,
-    pub pitch: f64,
-    /// Where each rest landmark is drawn, on the canvas, and how far to
-    /// trust it; `None` where the view does not show it.
-    pub points: [Option<(DVec2, f64)>; POINTS],
-    /// Whether the view is registered to the rest picture. One that is not
-    /// tells the head's shape but not its place.
-    pub placed: bool,
-    pub silhouette: Option<Silhouette>,
-}
-
-/// Where a view draws the bald head, read through the canvas.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Silhouette {
-    head: Mask,
-    /// Carries a canvas point onto `head`: `turn * p + shift`, `turn` as a
-    /// complex factor.
-    turn: DVec2,
-    shift: DVec2,
-}
-
-impl Silhouette {
-    #[must_use]
-    pub const fn new(head: Mask, turn: DVec2, shift: DVec2) -> Self {
-        Self { head, turn, shift }
-    }
-
-    /// Whether the head covers `p` on the canvas.
-    #[must_use]
-    pub fn covers(&self, p: DVec2) -> bool {
-        let at = dvec2(
-            self.turn.x * p.x - self.turn.y * p.y,
-            self.turn.y * p.x + self.turn.x * p.y,
-        ) + self.shift;
-        at.x >= 0.0
-            && at.y >= 0.0
-            && (at.x as usize) < self.head.w()
-            && (at.y as usize) < self.head.h()
-            && self.head[(at.y as usize, at.x as usize)]
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeadFit {
     pub tuning: Vec<Override>,
@@ -101,16 +56,6 @@ pub struct HeadFit {
     pub after: f64,
     /// The miss once the face's tracked motion is added, where it is.
     pub tracked: Option<f64>,
-}
-
-const fn feature(point: usize) -> Option<Feature> {
-    match point {
-        5..=10 => Some(Feature::Brow),
-        11..=22 => Some(Feature::Eye),
-        23 => Some(Feature::Nose),
-        24..=27 => Some(Feature::Mouth),
-        _ => None,
-    }
 }
 
 fn posed(

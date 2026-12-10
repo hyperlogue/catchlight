@@ -8,8 +8,52 @@ use crate::face_landmarks::{Landmarks, POINTS};
 use crate::grid::{Gray, Grid, Mask, Rgb8, Window};
 use crate::ops::{morph, par, pil};
 use crate::rig::frame::Anchors;
-use crate::rig::head_fit::{Silhouette, View};
 use crate::rig::layers::Rect;
+
+/// The head drawn `yaw` and `pitch` of the way to its full turn and nod.
+#[derive(Debug, Clone, PartialEq)]
+pub struct View {
+    pub yaw: f64,
+    pub pitch: f64,
+    /// Where each rest landmark is drawn, on the canvas, and how far to
+    /// trust it; `None` where the view does not show it.
+    pub points: [Option<(DVec2, f64)>; POINTS],
+    /// Whether the view is registered to the rest picture. One that is not
+    /// tells the head's shape but not its place.
+    pub placed: bool,
+    pub silhouette: Option<Silhouette>,
+}
+
+/// Where a view draws the bald head, read through the canvas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Silhouette {
+    head: Mask,
+    /// Carries a canvas point onto `head`: `turn * p + shift`, `turn` as a
+    /// complex factor.
+    turn: DVec2,
+    shift: DVec2,
+}
+
+impl Silhouette {
+    #[must_use]
+    pub const fn new(head: Mask, turn: DVec2, shift: DVec2) -> Self {
+        Self { head, turn, shift }
+    }
+
+    /// Whether the head covers `p` on the canvas.
+    #[must_use]
+    pub fn covers(&self, p: DVec2) -> bool {
+        let at = dvec2(
+            self.turn.x * p.x - self.turn.y * p.y,
+            self.turn.y * p.x + self.turn.x * p.y,
+        ) + self.shift;
+        at.x >= 0.0
+            && at.y >= 0.0
+            && (at.x as usize) < self.head.w()
+            && (at.y as usize) < self.head.h()
+            && self.head[(at.y as usize, at.x as usize)]
+    }
+}
 
 pub const SIZE: (usize, usize) = (2048, 2048);
 pub const PROMPT: &str = "\

@@ -1,9 +1,8 @@
-//! Follows each part of the face through the head graph's views: where the
-//! head's fields leave a landmark short of where the graph draws it, the rig
-//! adds the difference. A feature moves as one piece; the skin follows the
-//! landmarks smoothly between them, so the features keep their place on it.
-//! The bald head's drawn outline moves the skull the same way, and the hair
-//! is pushed out where the skull would show past it.
+//! Follows the face through the head graph's views: where the head's fields
+//! leave a piece of it short of where the graph draws it, the rig adds the
+//! difference. Each feature, the jaw line and the back of the head move as
+//! measured once in each view; the skin takes a share of the pieces nearest
+//! it, and the hair is pushed out where the skull would show past it.
 
 use std::ops::Range;
 
@@ -11,12 +10,12 @@ use glam::{DMat2, DMat3, DVec2, DVec3, dvec2};
 
 use super::fields::{self, Feature, Tuning};
 use super::frame::Anchors;
-use super::head_fit::{Silhouette, View};
-use crate::face_landmarks::{PAIRS, POINTS};
+use crate::face_landmarks::POINTS;
+use crate::headgraph::{Silhouette, View};
 use crate::ops::math::{least_squares, smoothstep};
 
-/// The landmarks of each part that moves as one, the face outline first,
-/// and what kind of feature each other part is.
+/// The landmarks of the jaw line, and of each part that moves as one with
+/// what kind of feature it is.
 const OUTLINE: Range<usize> = 0..5;
 const PARTS: [(Range<usize>, Feature); 6] = [
     (5..8, Feature::Brow),
@@ -26,6 +25,8 @@ const PARTS: [(Range<usize>, Feature); 6] = [
     (23..24, Feature::Nose),
     (24..28, Feature::Mouth),
 ];
+/// Each part's mirror image among [`PARTS`].
+const MIRROR_PART: [usize; 6] = [1, 0, 3, 2, 4, 5];
 /// The longest correction, in eye spans.
 const MOST: f64 = 0.4;
 /// The most a part's correction may stretch, squash or turn it.
@@ -38,40 +39,31 @@ const STIFF: f64 = 0.15;
 /// views show few of them.
 const EYE_STIFF: f64 = 0.02;
 const EYE_BEND: f64 = 0.5;
-/// A landmark this far from its part's motion, in eye spans, counts half.
+/// A place this far from its piece's motion, in eye spans, counts half.
 const NOISE: f64 = 0.08;
-/// A landmark's pull on the skin around it reaches this far, as a share of
-/// the face's half width.
+/// How far the skin's share of a piece reaches, as a share of the face's half
+/// width, beyond which the correction fades.
 const REACH: f64 = 0.6;
-/// Where the landmarks' pull adds to less than this, the correction fades.
-const FADE: f64 = 0.1;
-/// How much a landmark's mirror image in the mirrored view counts against it.
-const MIRROR: f64 = 0.3;
-const SMOOTH: f64 = 1e-3;
-/// How many places between each two of the outline's landmarks carry its
-/// correction.
-const JAW: usize = 3;
+/// How sharply a piece holds the skin right at it, in eye spans.
+const HOLD: f64 = 0.05;
 /// The skull's outline is read at these shares of the way from its top down
 /// to the ears' tops, above which the drawn outline is the skull's own.
 const RIM: [f64; 4] = [0.2, 0.45, 0.7, 0.9];
 /// The ball's outline is read again at these shares of the way from the
 /// ears' tops to their lobes, on the side the head turns from.
 const LOW_RIM: [f64; 3] = [0.25, 0.6, 0.95];
+/// The share of the hair's rest thickness over the skull a turned or nodded
+/// head keeps.
+const HAIR_KEEP: f64 = 0.3;
 /// The longest correction of the skull's outline, in eye spans.
 const RIM_MOST: f64 = 0.5;
 /// How far around a predicted outline the drawn one is looked for, as a share
 /// of the face's half width.
 const RIM_LOOK: f64 = 0.5;
-/// The share of the hair's rest thickness over the skull a turned or nodded
-/// head keeps.
-const HAIR_KEEP: f64 = 0.3;
-/// The least reach of a feature's hold on the skin under it, in eye spans.
-const SIZE: f64 = 0.15;
-
 /// What a correction is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Follow {
-    /// The skin as the face's landmarks move it.
+    /// The skin as the face's pieces move it.
     Skin,
     /// The face: its top on the ball, the rest on the skin.
     Shell,
@@ -86,7 +78,7 @@ pub enum Follow {
     Feature(Feature),
 }
 
-/// A part's correction in one view: `shift + bend (p - centre)`.
+/// A piece's correction in one view: `shift + bend (p - centre)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Motion {
     shift: DVec2,
@@ -102,13 +94,71 @@ impl Default for Motion {
     }
 }
 
-/// A correction spread smoothly from a few sites, in each of the nine views.
-#[derive(Debug, Clone, PartialEq)]
-struct Spread {
-    sites: Vec<DVec2>,
-    reach: f64,
-    /// Each site's weight, indexed by yaw then pitch, each from -1.
-    weights: [[Vec<DVec2>; 3]; 3],
+impl Motion {
+    fn at(&self, offset: DVec2) -> DVec2 {
+        self.shift + self.bend * offset
+    }
+
+    /// The motion seen in a mirror.
+    fn flipped(self) -> Self {
+        let mirror = DMat2::from_diagonal(dvec2(-1.0, 1.0));
+        Self {
+            shift: flip(self.shift),
+            bend: mirror * self.bend * mirror,
+        }
+    }
+
+    fn mean(self, other: Self) -> Self {
+        Self {
+            shift: (self.shift + other.shift) / 2.0,
+            bend: (self.bend + other.bend) * 0.5,
+        }
+    }
+
+    fn plus(self, other: Self) -> Self {
+        Self {
+            shift: self.shift + other.shift,
+            bend: self.bend + other.bend,
+        }
+    }
+}
+
+/// How each piece moves past its fields in one view, where the view shows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Moves {
+    parts: [Option<Motion>; PARTS.len()],
+    jaw: Option<Motion>,
+    ball: Option<Motion>,
+}
+
+impl Moves {
+    fn flipped(&self) -> Self {
+        Self {
+            parts: std::array::from_fn(|part| self.parts[MIRROR_PART[part]].map(Motion::flipped)),
+            jaw: self.jaw.map(Motion::flipped),
+            ball: self.ball.map(Motion::flipped),
+        }
+    }
+
+    /// Each piece this view lacks taken from `other`.
+    fn or(self, other: &Self) -> Self {
+        Self {
+            parts: std::array::from_fn(|part| self.parts[part].or(other.parts[part])),
+            jaw: self.jaw.or(other.jaw),
+            ball: self.ball.or(other.ball),
+        }
+    }
+
+    /// A turned and nodded view's pieces where it shows none, as its turn
+    /// and its nod move them apart.
+    fn joined(turn: &Self, nod: &Self) -> Self {
+        let both = |a: Option<Motion>, b: Option<Motion>| Some(a?.plus(b?));
+        Self {
+            parts: std::array::from_fn(|part| both(turn.parts[part], nod.parts[part])),
+            jaw: both(turn.jaw, nod.jaw),
+            ball: both(turn.ball, nod.ball),
+        }
+    }
 }
 
 /// A place on the skull's rest outline, the way out of the head there, and
@@ -129,9 +179,14 @@ struct Rim {
 /// canvas.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
-    skin: Spread,
-    /// How the ball moves past its fields in each view, about `ball_centre`.
-    ball: [[Motion; 3]; 3],
+    /// Indexed by yaw then pitch, each from -1.
+    moves: [[Moves; 3]; 3],
+    centres: [DVec2; PARTS.len()],
+    /// The landmarks at rest.
+    rest: Vec<DVec2>,
+    /// The jaw line at rest, and its middle.
+    jaw: [DVec2; OUTLINE.end],
+    jaw_centre: DVec2,
     ball_centre: DVec2,
     /// The face's half width.
     half: f64,
@@ -139,15 +194,15 @@ pub struct Track {
     ears: (f64, f64),
     /// The rows between which the face leaves the ball for the skin.
     crown: (f64, f64),
-    hair: Spread,
-    centres: [DVec2; PARTS.len()],
-    /// How far from its centre each part carries the skin with it.
-    sizes: [f64; PARTS.len()],
+    /// The skull's rest outline, and how far out each view pushes the hair
+    /// there so the skull keeps under it.
+    rims: Vec<DVec2>,
+    pushes: [[Vec<DVec2>; 3]; 3],
     span: f64,
-    parts: [[[Motion; PARTS.len()]; 3]; 3],
 }
 
-const fn feature(point: usize) -> Option<Feature> {
+/// The kind of feature a landmark marks; `None` on the jaw line.
+pub(super) const fn feature(point: usize) -> Option<Feature> {
     match point {
         5..=10 => Some(Feature::Brow),
         11..=22 => Some(Feature::Eye),
@@ -155,17 +210,6 @@ const fn feature(point: usize) -> Option<Feature> {
         24..=27 => Some(Feature::Mouth),
         _ => None,
     }
-}
-
-fn partner(point: usize) -> usize {
-    PAIRS
-        .iter()
-        .find_map(|&(a, b)| match point {
-            _ if a == point => Some(b),
-            _ if b == point => Some(a),
-            _ => None,
-        })
-        .unwrap_or(point)
 }
 
 const fn flip(v: DVec2) -> DVec2 {
@@ -218,18 +262,17 @@ fn seen(a: &Anchors, rest: &[DVec2], view: &View, t: &Tuning) -> (Marks, DVec2) 
     (out, mean)
 }
 
-/// The motion that best carries a part's landmarks, given as their place
-/// from its centre, their miss and trust, with outlying ones counting less.
-fn affine(points: &[(DVec2, DVec2, f64)], span: f64, kind: Feature) -> Motion {
-    let (stiff, most) = if kind == Feature::Eye {
-        (EYE_STIFF, EYE_BEND)
-    } else {
-        (STIFF, BEND)
-    };
+/// The motion that best carries a piece's places, given as their offset from
+/// its centre, their miss and trust, with outlying ones counting less; `None`
+/// without any.
+fn affine(points: &[(DVec2, DVec2, f64)], span: f64, (stiff, most): (f64, f64)) -> Option<Motion> {
     let mut weights: Vec<f64> = points.iter().map(|&(.., w)| w).collect();
-    let mut motion = Motion::default();
+    let mut motion = None;
     for _ in 0..3 {
         let total: f64 = weights.iter().sum();
+        if total <= 0.0 {
+            break;
+        }
         let mut normal = DMat3::from_diagonal(DVec3::new(0.0, 1.0, 1.0) * stiff * stiff * total);
         let (mut bx, mut by) = (DVec3::ZERO, DVec3::ZERO);
         for (&(at, wanted, _), &w) in points.iter().zip(&weights) {
@@ -238,27 +281,26 @@ fn affine(points: &[(DVec2, DVec2, f64)], span: f64, kind: Feature) -> Motion {
             bx += row * wanted.x * w;
             by += row * wanted.y * w;
         }
-        if normal.determinant().abs() < 1e-12 {
-            break;
-        }
         let inverse = normal.inverse();
         let (x, y) = (inverse * bx, inverse * by);
-        motion = Motion {
+        let fitted = Motion {
             shift: dvec2(x.x, y.x),
             bend: DMat2::from_cols(dvec2(x.y, y.y), dvec2(x.z, y.z)) / span,
         };
         for (&(at, wanted, trust), w) in points.iter().zip(&mut weights) {
-            let miss = (motion.shift + motion.bend * at - wanted).length() / (NOISE * span);
+            let miss = (fitted.at(at) - wanted).length() / (NOISE * span);
             *w = trust / (1.0 + miss * miss);
         }
+        motion = Some(fitted);
     }
+    let mut motion = motion?;
     let gram = motion.bend.transpose() * motion.bend;
     let half = f64::midpoint(gram.x_axis.x, gram.y_axis.y);
     let widest = (half + (half * half - gram.determinant()).max(0.0).sqrt()).sqrt();
     if widest > most {
         motion.bend *= most / widest;
     }
-    motion
+    Some(motion)
 }
 
 /// The motion that best moves each of a ball's outline places, given as its
@@ -328,142 +370,11 @@ fn centre(points: impl Iterator<Item = DVec2>) -> DVec2 {
     sum / f64::max(count, 1.0)
 }
 
-/// Each feature landmark moved as its part moves in one view; the outline's
-/// as seen, eased toward its neighbours' so no one point pulls the jaw alone.
-fn steadied(seen: &Marks, rest: &[DVec2], span: f64) -> Marks {
-    let mut out = [None; POINTS];
-    for point in OUTLINE {
-        let near = [point.wrapping_sub(1), point + 1]
-            .into_iter()
-            .filter(|n| OUTLINE.contains(n))
-            .filter_map(|n| seen[n]);
-        out[point] = seen[point].map(|own| {
-            let (sum, weight) = near.fold((own.miss * 2.0, 2.0), |(sum, weight), s| {
-                (sum + s.miss, weight + 1.0)
-            });
-            Seen {
-                miss: sum / weight,
-                ..own
-            }
-        });
-    }
-    for (part, kind) in &PARTS {
-        let shown: Vec<(usize, Seen)> = part.clone().filter_map(|p| Some((p, seen[p]?))).collect();
-        if shown.is_empty() {
-            continue;
-        }
-        let middle = centre(shown.iter().map(|&(p, _)| rest[p]));
-        let fitted: Vec<_> = shown
-            .iter()
-            .map(|&(p, s)| (rest[p] - middle, s.miss, s.trust))
-            .collect();
-        let motion = affine(&fitted, span, *kind);
-        let trust = shown.iter().map(|(_, s)| s.trust).sum::<f64>() / part.len() as f64;
-        for point in part.clone() {
-            out[point] = Some(Seen {
-                miss: motion.shift + motion.bend * (rest[point] - middle),
-                trust,
-            });
-        }
-    }
-    out
-}
-
-/// The view seen in a mirror.
-fn flipped(view: &Marks) -> Marks {
-    std::array::from_fn(|point| {
-        view[partner(point)].map(|s| Seen {
-            miss: flip(s.miss),
-            ..s
-        })
-    })
-}
-
-/// A view's landmarks steadied by the mirror view's, so a landmark the view
-/// misses takes its mirror's. An eye keeps the shape its own view draws.
-fn mirrored(own: &Marks, other: &Marks) -> Marks {
-    let mirror = flipped(other);
-    std::array::from_fn(|point| match (own[point], mirror[point]) {
-        (Some(a), Some(_)) if feature(point) == Some(Feature::Eye) => Some(a),
-        (Some(a), Some(b)) => {
-            let b_trust = b.trust * MIRROR;
-            let total = (a.trust + b_trust).max(f64::MIN_POSITIVE);
-            Some(Seen {
-                miss: (a.miss * a.trust + b.miss * b_trust) / total,
-                trust: a.trust,
-            })
-        }
-        (one, other) => one.or(other),
-    })
-}
-
 /// Which of the graph's three columns or rows `v` lies between, and how far
 /// toward each.
 fn between(v: f64) -> [(usize, f64); 2] {
     let v = v.clamp(-1.0, 1.0);
     [(1, 1.0 - v.abs()), (if v < 0.0 { 0 } else { 2 }, v.abs())]
-}
-
-impl Spread {
-    fn pulls(&self, p: DVec2) -> Vec<f64> {
-        let mut pulls: Vec<f64> = self
-            .sites
-            .iter()
-            .map(|site| (-(p - *site).length_squared() / (2.0 * self.reach * self.reach)).exp())
-            .collect();
-        let total: f64 = pulls.iter().sum::<f64>() + FADE;
-        for pull in &mut pulls {
-            *pull /= total;
-        }
-        pulls
-    }
-
-    fn view(&self, pulls: &[f64], column: usize, row: usize) -> DVec2 {
-        let weights = &self.weights[column][row];
-        pulls.iter().zip(weights).map(|(k, w)| *w * *k).sum()
-    }
-
-    /// The spread that takes each of `values` at its site, in each view.
-    fn solve(sites: Vec<DVec2>, reach: f64, values: &[[Vec<DVec2>; 3]; 3]) -> Self {
-        let mut spread = Self {
-            sites,
-            reach,
-            weights: Default::default(),
-        };
-        let count = spread.sites.len();
-        let pulls: Vec<Vec<f64>> = spread
-            .sites
-            .iter()
-            .map(|&site| spread.pulls(site))
-            .collect();
-        let columns: Vec<Vec<f64>> = (0..count)
-            .map(|site| {
-                let mut column: Vec<f64> = pulls.iter().map(|row| row[site]).collect();
-                column.extend(
-                    (0..count).map(|other| if other == site { SMOOTH.sqrt() } else { 0.0 }),
-                );
-                column
-            })
-            .collect();
-        let mut targets = Vec::new();
-        for view in values.iter().flatten() {
-            for axis in [0, 1] {
-                let mut target: Vec<f64> = view.iter().map(|v| v[axis]).collect();
-                target.resize(2 * count, 0.0);
-                targets.push(target);
-            }
-        }
-        let solved = least_squares(&columns, &targets, f64::EPSILON * count as f64);
-        for (weights, pair) in spread.weights.iter_mut().flatten().zip(solved.chunks(2)) {
-            *weights = pair[0]
-                .iter()
-                .zip(&pair[1])
-                .map(|(&x, &y)| dvec2(x, y))
-                .collect();
-        }
-        spread.weights[1][1].fill(DVec2::ZERO);
-        spread
-    }
 }
 
 /// Where the ears begin, below which the drawn outline is not the skull's.
@@ -520,14 +431,6 @@ fn rims(a: &Anchors) -> Vec<Rim> {
     out
 }
 
-/// The same place on the rim's other side.
-fn across(rims: &[Rim], rim: usize) -> usize {
-    let own = &rims[rim];
-    rims.iter()
-        .position(|other| other.at.y == own.at.y && other.side != own.side)
-        .unwrap_or(rim)
-}
-
 /// The rim whose middle view tells how the rest picture's skull is drawn
 /// against the graph's at `rim`: beside the ears the middle view draws the
 /// ear, so the lowest rim above them on its side stands in.
@@ -561,22 +464,39 @@ fn drawn_edge(
 }
 
 impl Track {
-    /// How far each feature under `p` carries the skin there whole, so the
-    /// skin keeps with its features.
-    fn holds(&self, p: DVec2) -> Vec<(usize, f64)> {
-        let mut under: Vec<(usize, f64)> = (0..PARTS.len())
-            .map(|part| {
-                let far = p.distance(self.centres[part]) / self.sizes[part];
-                (part, 1.0 - smoothstep(far - 1.0))
-            })
-            .collect();
-        let total: f64 = under.iter().map(|&(_, w)| w).sum();
-        if total > 1.0 {
-            for (_, w) in &mut under {
-                *w /= total;
-            }
+    /// How much a piece `far` from `p` counts there: all of it at the piece,
+    /// fading to nothing well past [`REACH`].
+    fn weight(&self, far: f64) -> f64 {
+        1.0 / (far * far + (HOLD * self.span).powi(2))
+    }
+
+    /// The skin's correction in one view: each piece's own at `p`, weighted
+    /// by how near `p` lies to it, fading where none is near.
+    fn skin(&self, moves: &Moves, p: DVec2) -> DVec2 {
+        let near = |points: Range<usize>| {
+            let far = points.map(|point| p.distance(self.rest[point]));
+            far.fold(f64::MAX, f64::min)
+        };
+        let jaw = self.jaw.windows(2).map(|line| {
+            let along = (p - line[0]).dot(line[1] - line[0]) / line[0].distance_squared(line[1]);
+            p.distance(line[0].lerp(line[1], along.clamp(0.0, 1.0)))
+        });
+        let pieces = PARTS
+            .iter()
+            .zip(&moves.parts)
+            .zip(self.centres)
+            .map(|(((points, _), motion), centre)| (near(points.clone()), *motion, centre))
+            .chain([(jaw.fold(f64::MAX, f64::min), moves.jaw, self.jaw_centre)]);
+        let mut total = self.weight(REACH * self.half);
+        let mut sum = DVec2::ZERO;
+        // A piece the views do not show counts for nothing, not as still.
+        for (far, motion, centre) in pieces {
+            let Some(motion) = motion else { continue };
+            let w = self.weight(far);
+            sum += w * motion.at(p - centre).clamp_length_max(MOST * self.span);
+            total += w;
         }
-        under
+        sum / total
     }
 
     /// The ball's move as one piece.
@@ -584,16 +504,22 @@ impl Track {
         let mut out = DVec2::ZERO;
         for (column, across) in between(yaw) {
             for (row, down) in between(pitch) {
-                let motion = self.ball[column][row];
-                out += across * down * (motion.shift + motion.bend * (p - self.ball_centre));
+                let motion = self.moves[column][row].ball.unwrap_or_default();
+                out += across * down * motion.at(p - self.ball_centre);
             }
         }
         out
     }
 
-    fn moved(&self, part: usize, p: DVec2, column: usize, row: usize) -> DVec2 {
-        let motion = self.parts[column][row][part];
-        motion.shift + motion.bend * (p - self.centres[part])
+    /// How much of the ball shows at `p`: at its crown, and on the side the
+    /// head turns from above the ears' lobes; elsewhere it keeps behind the
+    /// face's edge, which rides the skin.
+    fn shows(&self, p: DVec2, yaw: f64) -> f64 {
+        let from = -yaw.signum() * (p.x - self.ball_centre.x) / self.half;
+        let (waist, lobe) = self.ears;
+        let above = 1.0 - smoothstep((p.y - waist) / (lobe - waist).max(1.0));
+        fields::on_ball_between(self.crown, p.y)
+            .max(smoothstep(from / 0.3 + 0.5) * (yaw.abs() * 3.0).min(1.0) * above)
     }
 
     /// Each part of `kind`'s share at `p`, the nearest taking nearly all.
@@ -626,72 +552,69 @@ impl Track {
         match follow {
             Follow::Ear => {
                 let skin = self.at(Follow::Skin, p, yaw, pitch);
-                return skin + (self.at(Follow::Ball, p, yaw, pitch) - skin) * fields::EAR_SWING;
+                skin + (self.at(Follow::Ball, p, yaw, pitch) - skin) * fields::EAR_SWING
             }
             Follow::Shell => {
                 let skin = self.at(Follow::Skin, p, yaw, pitch);
                 let on = fields::on_ball_between(self.crown, p.y);
-                return skin + (self.whole(p, yaw, pitch) - skin) * on;
+                skin + (self.whole(p, yaw, pitch) - skin) * on
             }
             Follow::Ball => {
-                let out = self.whole(p, yaw, pitch);
-                // The ball shows behind the face only at its crown and on the
-                // side the head turns from, above the ears' lobes; elsewhere
-                // it keeps behind the face's edge, which rides the skin.
-                let from = -yaw.signum() * (p.x - self.ball_centre.x) / self.half;
-                let (waist, lobe) = self.ears;
-                let above = 1.0 - smoothstep((p.y - waist) / (lobe - waist).max(1.0));
-                let shows = fields::on_ball_between(self.crown, p.y)
-                    .max(smoothstep(from / 0.3 + 0.5) * (yaw.abs() * 3.0).min(1.0) * above);
                 let skin = self.at(Follow::Skin, p, yaw, pitch);
-                return skin + (out - skin) * shows;
+                skin + (self.whole(p, yaw, pitch) - skin) * self.shows(p, yaw)
             }
-            _ => {}
-        }
-        let spread = match follow {
-            Follow::Hair => Some(&self.hair),
-            Follow::Feature(_) => None,
-            _ => Some(&self.skin),
-        };
-        let mut out = DVec2::ZERO;
-        let mut pulls = None;
-        let mut weights = None;
-        for (column, across) in between(yaw) {
-            for (row, down) in between(pitch) {
-                let share = across * down;
-                if share == 0.0 || (column, row) == (1, 1) {
-                    continue;
+            Follow::Hair => {
+                let mut out = DVec2::ZERO;
+                for (column, across) in between(yaw) {
+                    for (row, down) in between(pitch) {
+                        let pushes = &self.pushes[column][row];
+                        let mut total = self.weight(REACH * self.half);
+                        let mut sum = DVec2::ZERO;
+                        for (rim, push) in self.rims.iter().zip(pushes) {
+                            let w = self.weight(p.distance(*rim));
+                            sum += w * *push;
+                            total += w;
+                        }
+                        out += across * down * sum / total;
+                    }
                 }
-                out += share
-                    * match (follow, spread) {
-                        (Follow::Feature(kind), _) => {
-                            let shares = weights.get_or_insert_with(|| self.shares(kind, p));
-                            shares
-                                .iter()
-                                .map(|&(part, w)| w * self.moved(part, p, column, row))
-                                .sum::<DVec2>()
+                out
+            }
+            Follow::Skin | Follow::Feature(_) => {
+                let shares = match follow {
+                    Follow::Feature(kind) => self.shares(kind, p),
+                    _ => Vec::new(),
+                };
+                let mut out = DVec2::ZERO;
+                for (column, across) in between(yaw) {
+                    for (row, down) in between(pitch) {
+                        let share = across * down;
+                        if share == 0.0 || (column, row) == (1, 1) {
+                            continue;
                         }
-                        (_, Some(spread)) => {
-                            let pulls = pulls.get_or_insert_with(|| spread.pulls(p));
-                            let spread_out = spread.view(pulls, column, row);
-                            if follow == Follow::Hair {
-                                spread_out
-                            } else {
-                                let holds = weights.get_or_insert_with(|| self.holds(p));
-                                holds.iter().fold(spread_out, |out, &(part, w)| {
-                                    out + (self.moved(part, p, column, row) - spread_out) * w
-                                })
-                            }
-                        }
-                        (_, None) => DVec2::ZERO,
-                    };
+                        let moves = &self.moves[column][row];
+                        out += share
+                            * match follow {
+                                Follow::Skin => self.skin(moves, p),
+                                _ => shares
+                                    .iter()
+                                    .map(|&(part, w)| {
+                                        let motion = moves.parts[part].unwrap_or_default();
+                                        w * motion
+                                            .at(p - self.centres[part])
+                                            .clamp_length_max(MOST * self.span)
+                                    })
+                                    .sum(),
+                            };
+                    }
+                }
+                out
             }
         }
-        out
     }
 }
 
-/// How the face's parts move in `views` beyond what `t` carries them, from
+/// How the face's pieces move in `views` beyond what `t` carries them, from
 /// `rest`, the head's landmarks on the canvas, and how the skull's outline
 /// moves from where `middle` draws it; `None` without the eyes.
 #[must_use]
@@ -707,200 +630,172 @@ pub fn track(
     if span.is_nan() || span <= 1e-6 || views.is_empty() {
         return None;
     }
-    let index = |v: f64| (v.round().clamp(-1.0, 1.0) + 1.0) as usize;
-    let mut drawn: [[Option<Marks>; 3]; 3] = Default::default();
-    let mut outlines: [[Option<(&Silhouette, DVec2)>; 3]; 3] = Default::default();
-    outlines[1][1] = middle.map(|s| (s, DVec2::ZERO));
+    let centres = PARTS.map(|(part, _)| centre(part.map(|p| rest[p])));
+    let jaw_centre = centre(OUTLINE.map(|p| rest[p]));
+    let rims = rims(a);
+    let ball_centre = dvec2(a.cx, centre(rims.iter().map(|rim| rim.at)).y);
+    // How far past where its field carries it a view draws the ball at each
+    // rim, as the rim's offset, the rest picture's own rim for the middle.
+    // A view's outline is read where `ahead`, the ball's motion so far,
+    // carries each rim.
+    let past = |silhouette: &Silhouette,
+                offset: DVec2,
+                yaw: f64,
+                pitch: f64,
+                ahead: Motion|
+     -> Vec<Option<DVec2>> {
+        rims.iter()
+            .map(|rim| {
+                let turned_from = rim.side == Some(yaw > 0.0) && yaw != 0.0;
+                if rim.low && !turned_from && (yaw, pitch) != (0.0, 0.0) {
+                    return None;
+                }
+                let base = rim.at + fields::ball(a, rim.at, yaw, pitch, t);
+                let placed = base + fields::head_placement(a, base, yaw, pitch, t);
+                let ahead = ahead.at(rim.at - ball_centre);
+                let edge = drawn_edge(a, silhouette, placed + ahead, rim.out, offset)?;
+                Some(rim.out * (edge + rim.out.dot(ahead)))
+            })
+            .collect()
+    };
+    let middle = middle.map(|s| past(s, DVec2::ZERO, 0.0, 0.0, Motion::default()));
+    let mut moves: [[Option<Moves>; 3]; 3] = Default::default();
+    let mut placed = [[false; 3]; 3];
     for view in views {
         let (marks, offset) = seen(a, &rest, view, t);
-        let (column, row) = (index(view.yaw), index(view.pitch));
-        drawn[column][row] = Some(steadied(&marks, &rest, span));
-        outlines[column][row] = view.silhouette.as_ref().map(|s| (s, offset));
-    }
-    let mut steady = drawn;
-    for column in [0, 1, 2] {
-        for row in [0, 1, 2] {
-            steady[column][row] = match (&drawn[column][row], &drawn[2 - column][row]) {
-                (Some(own), Some(other)) => Some(mirrored(own, other)),
-                (None, Some(other)) => Some(flipped(other)),
-                (own, None) => *own,
-            };
-        }
-    }
-    let most = MOST * span;
-    let at = |column: usize, row: usize, point: usize| -> Option<DVec2> {
-        if (column, row) == (1, 1) {
-            return Some(DVec2::ZERO);
-        }
-        Some(
-            steady[column][row].as_ref()?[point]?
-                .miss
-                .clamp_length_max(most),
-        )
-    };
-    let mut values: [[Vec<DVec2>; 3]; 3] = Default::default();
-    for (column, values) in values.iter_mut().enumerate() {
-        for (row, values) in values.iter_mut().enumerate() {
-            *values = (0..POINTS)
-                .map(|point| {
-                    at(column, row, point)
-                        .or_else(|| {
-                            Some(
-                                (at(column, 1, point)? + at(1, row, point)?).clamp_length_max(most),
-                            )
-                        })
-                        .unwrap_or(DVec2::ZERO)
-                })
-                .collect();
-        }
-    }
-    let centres = PARTS.map(|(part, _)| centre(part.map(|p| rest[p])));
-    let sizes = std::array::from_fn(|index| {
-        let (part, _) = &PARTS[index];
-        let reach = part.clone().map(|p| rest[p].distance(centres[index]));
-        reach.fold(SIZE * span, f64::max)
-    });
-    let mut parts = [[[Motion::default(); PARTS.len()]; 3]; 3];
-    for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
-        for (index, (part, kind)) in PARTS.iter().enumerate() {
-            let points: Vec<_> = part
+        let index = |v: f64| (v.round().clamp(-1.0, 1.0) + 1.0) as usize;
+        let parts = std::array::from_fn(|index| {
+            let (part, _) = &PARTS[index];
+            let shown: Vec<_> = part
                 .clone()
-                .map(|p| (rest[p] - centres[index], values[column][row][p], 1.0))
+                .filter_map(|p| Some((p, marks[p]?)))
+                .map(|(p, s)| (rest[p] - centres[index], s.miss, s.trust))
                 .collect();
-            parts[column][row][index] = affine(&points, span, *kind);
-        }
-    }
-    parts[1][1] = [Motion::default(); PARTS.len()];
-    let reach = REACH * a.rx;
-    // The outline's correction runs along the jaw between its landmarks, so
-    // the skin between them cannot bulge or dent the jaw's curve.
-    let mut skin_sites = rest.clone();
-    for pair in OUTLINE.collect::<Vec<_>>().windows(2) {
-        for step in 1..=JAW {
-            let along = step as f64 / (JAW + 1) as f64;
-            skin_sites.push(rest[pair[0]].lerp(rest[pair[1]], along));
-            for view in values.iter_mut().flatten() {
-                let value = view[pair[0]].lerp(view[pair[1]], along);
-                view.push(value);
-            }
-        }
-    }
-    let skin = Spread::solve(skin_sites.clone(), reach, &values);
-    let rims = rims(a);
-    let pose = |column: usize, row: usize| (column as f64 - 1.0, row as f64 - 1.0);
-    let middle = dvec2(a.cx, centre(rims.iter().map(|rim| rim.at)).y);
-    // The drawn outline is read where the ball's motion so far carries each
-    // place, and read again: a place read off the curve's crest where the
-    // view draws the head beside it would read as a drop.
-    let mut ball = [[Motion::default(); 3]; 3];
-    for _ in 0..3 {
-        // How far past where its field carries it each view draws the ball.
-        let mut past: [[Option<Vec<Option<DVec2>>>; 3]; 3] = Default::default();
-        for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
-            let Some((silhouette, offset)) = outlines[column][row] else {
-                continue;
+            let bend = if PARTS[index].1 == Feature::Eye {
+                (EYE_STIFF, EYE_BEND)
+            } else {
+                (STIFF, BEND)
             };
-            let (yaw, pitch) = pose(column, row);
-            past[column][row] = Some(
-                rims.iter()
-                    .map(|rim| {
-                        let turned_from = rim.side == Some(yaw > 0.0) && yaw != 0.0;
-                        if rim.low && !turned_from && (column, row) != (1, 1) {
-                            return None;
-                        }
-                        let base = rim.at + fields::ball(a, rim.at, yaw, pitch, t);
-                        let placed = base + fields::head_placement(a, base, yaw, pitch, t);
-                        let ahead =
-                            ball[column][row].shift + ball[column][row].bend * (rim.at - middle);
-                        let edge = drawn_edge(a, silhouette, placed + ahead, rim.out, offset)?;
-                        Some(rim.out * (edge + rim.out.dot(ahead)))
-                    })
-                    .collect(),
-            );
-        }
+            affine(&shown, span, bend)
+        });
+        let jaw: Vec<_> = OUTLINE
+            .filter_map(|p| Some((rest[p] - jaw_centre, marks[p]?.miss, marks[p]?.trust)))
+            .collect();
+        let jaw = affine(&jaw, span, (STIFF, BEND));
         // The rest picture's skull may be drawn smaller than the graph's, cut
-        // off by its hair; only how the outline moves from the middle view counts.
-        let moved = |column: usize, row: usize, rim: usize| -> Option<DVec2> {
-            let middle = past[1][1].as_ref()?[reference(&rims, rim)]?;
-            let middle = rims[rim].out * middle.dot(rims[reference(&rims, rim)].out);
-            Some((past[column][row].as_ref()?[rim]? - middle).clamp_length_max(RIM_MOST * span))
-        };
-        let measured = |column: usize, row: usize, rim: usize| -> Option<DVec2> {
-            let own = moved(column, row, rim);
-            let mirror = moved(2 - column, row, across(&rims, rim)).map(flip);
-            match (own, mirror) {
-                (Some(own), Some(mirror)) => Some((own + mirror * MIRROR) / (1.0 + MIRROR)),
-                (one, other) => one.or(other),
-            }
-        };
-        let mut fitted = [[Motion::default(); 3]; 3];
-        for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
-            if (column, row) == (1, 1) {
-                continue;
-            }
-            // The ball moves as one piece, so a misread stretch of its outline
-            // cannot dent it.
-            let seen: Vec<_> = (0..rims.len())
-                .filter_map(|rim| {
-                    let past = measured(column, row, rim).or_else(|| {
-                        (!rims[rim].low)
-                            .then(|| Some(measured(column, 1, rim)? + measured(1, row, rim)?))
-                            .flatten()
-                    })?;
-                    Some((
-                        rims[rim].at - middle,
-                        rims[rim].out,
-                        past.dot(rims[rim].out),
-                    ))
-                })
-                .collect();
-            if !seen.is_empty() {
-                fitted[column][row] = across_outline(&seen, span);
-            }
-        }
-        ball = fitted;
+        // off by its hair; only how the outline moves from the middle view
+        // counts.
+        // A drawn outline only tells how far it moved out at each rim, so the
+        // ball's motion is fitted to that alone. It is read again where that
+        // motion carries the rims: a rim read off the curve's crest where the
+        // view draws the head beside it would read as a drop.
+        let ball = view
+            .silhouette
+            .as_ref()
+            .zip(middle.as_ref())
+            .and_then(|(s, middle)| {
+                let mut ball = None;
+                for _ in 0..3 {
+                    let seen: Vec<_> =
+                        past(s, offset, view.yaw, view.pitch, ball.unwrap_or_default())
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(rim, own)| {
+                                let reference = reference(&rims, rim);
+                                let middle =
+                                    rims[rim].out * middle[reference]?.dot(rims[reference].out);
+                                let moved =
+                                    (own.as_ref()? - middle).clamp_length_max(RIM_MOST * span);
+                                Some((
+                                    rims[rim].at - ball_centre,
+                                    rims[rim].out,
+                                    moved.dot(rims[rim].out),
+                                ))
+                            })
+                            .collect();
+                    if seen.is_empty() {
+                        return None;
+                    }
+                    ball = Some(across_outline(&seen, span));
+                }
+                ball
+            });
+        moves[index(view.yaw)][index(view.pitch)] = Some(Moves { parts, jaw, ball });
+        placed[index(view.yaw)][index(view.pitch)] = view.placed;
     }
-    let ball_at = |p: DVec2, column: usize, row: usize| {
-        let motion = ball[column][row];
-        motion.shift + motion.bend * (p - middle)
-    };
-    let rim_sites: Vec<DVec2> = rims.iter().map(|rim| rim.at).collect();
+    let mut mirrored = moves;
+    for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
+        let mirror = moves[2 - column][row].map(|m| m.flipped());
+        mirrored[column][row] = match (moves[column][row], mirror) {
+            // A head's outline is symmetric and one reading of it is noisy,
+            // so the jaw and the ball move as the mean of a view and its
+            // mirror, when both are registered to the rest picture alike.
+            (Some(own), Some(mirror)) if placed[column][row] == placed[2 - column][row] => {
+                let mean = |a: Option<Motion>, b: Option<Motion>| match (a, b) {
+                    (Some(a), Some(b)) => Some(a.mean(b)),
+                    (a, b) => a.or(b),
+                };
+                Some(Moves {
+                    jaw: mean(own.jaw, mirror.jaw),
+                    ball: mean(own.ball, mirror.ball),
+                    ..own.or(&mirror)
+                })
+            }
+            (own, mirror) => own.or(mirror),
+        };
+    }
+    let mut out = [[Moves::default(); 3]; 3];
+    for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
+        if (column, row) == (1, 1) {
+            continue;
+        }
+        let own = mirrored[column][row].unwrap_or_default();
+        out[column][row] = match (mirrored[column][1], mirrored[1][row]) {
+            (Some(turn), Some(nod)) if column != 1 && row != 1 => {
+                own.or(&Moves::joined(&turn, &nod))
+            }
+            _ => own,
+        };
+    }
     // The front and back hair together cover the ball: where neither keeps
     // enough over it, both move out.
     let mut pushes: [[Vec<DVec2>; 3]; 3] = Default::default();
     for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
-        let (yaw, pitch) = pose(column, row);
+        if (column, row) == (1, 1) {
+            pushes[column][row] = vec![DVec2::ZERO; rims.len()];
+            continue;
+        }
+        let (yaw, pitch) = (column as f64 - 1.0, row as f64 - 1.0);
+        let ball = out[column][row].ball.unwrap_or_default();
         pushes[column][row] = rims
             .iter()
             .map(|rim| {
-                if (column, row) == (1, 1) {
-                    return DVec2::ZERO;
-                }
-                let skull = fields::ball(a, rim.at, yaw, pitch, t) + ball_at(rim.at, column, row);
-                let skull = rim.out.dot(skull);
+                let skull = fields::ball(a, rim.at, yaw, pitch, t) + ball.at(rim.at - ball_centre);
                 let hair = [true, false]
                     .map(|front| rim.out.dot(fields::hair(a, rim.at, yaw, pitch, front, t)));
-                let short = skull - hair[0].max(hair[1]) - (1.0 - HAIR_KEEP) * rim.hair;
+                let short =
+                    rim.out.dot(skull) - hair[0].max(hair[1]) - (1.0 - HAIR_KEEP) * rim.hair;
                 rim.out * short.max(0.0)
             })
             .collect();
     }
-    let hair = Spread::solve(rim_sites, reach, &pushes);
+    let jaw_points: [DVec2; OUTLINE.end] = std::array::from_fn(|point| rest[point]);
     Some(Track {
-        skin,
-        ball,
-        ball_centre: middle,
+        moves: out,
+        centres,
+        rest,
+        jaw: jaw_points,
+        jaw_centre,
+        ball_centre,
         half: a.rx,
         ears: {
             let cranium = fields::Cranium::of(a);
             (cranium.waist, cranium.lobe)
         },
         crown: fields::crown_rows(a),
-        hair,
-        centres,
-        sizes,
+        rims: rims.iter().map(|rim| rim.at).collect(),
+        pushes,
         span,
-        parts,
     })
 }
 
@@ -985,24 +880,17 @@ mod tests {
         let track = case.track();
         let eye = centre((11..17).map(|p| case.aligned(p)));
         let other = centre((17..23).map(|p| case.aligned(p)));
-        // An eye keeps its own view's drawing; the mirror view does not
-        // steady it.
-        let kept = by;
         let at = |follow, p, yaw, pitch| track.at(follow, p, yaw, pitch);
         let eyes = Follow::Feature(Feature::Eye);
-        close(at(eyes, eye, 1.0, 0.0), kept, 0.05);
+        close(at(eyes, eye, 1.0, 0.0), by, 0.05);
         close(at(eyes, other, 1.0, 0.0), DVec2::ZERO, 0.05);
         for point in 11..17 {
-            close(at(Follow::Skin, case.aligned(point), 1.0, 0.0), kept, 0.2);
+            close(at(Follow::Skin, case.aligned(point), 1.0, 0.0), by, 0.3);
         }
-        close(at(eyes, eye, 0.5, 0.0), kept / 2.0, 0.05);
+        close(at(eyes, eye, 0.5, 0.0), by / 2.0, 0.05);
         close(at(eyes, eye, 1.0, 1.0), DVec2::ZERO, 1e-9);
-        let mirrored = by - kept;
-        close(
-            at(eyes, other, -1.0, 0.0),
-            dvec2(-mirrored.x, mirrored.y),
-            0.05,
-        );
+        // The mirror view draws its own eyes where the fields put them.
+        close(at(eyes, other, -1.0, 0.0), DVec2::ZERO, 0.05);
     }
 
     #[test]
@@ -1215,8 +1103,130 @@ mod tests {
         let case = Case::new().moved(1.0, 0.0, 1..2, by);
         let track = case.track();
         let alone = track.at(Follow::Skin, case.aligned(1), 1.0, 0.0);
-        assert!(alone.y > 0.2 * by.y && alone.y < 0.8 * by.y, "{alone}");
+        assert!(alone.y > 0.05 * by.y && alone.y < 0.3 * by.y, "{alone}");
         let next = track.at(Follow::Skin, case.aligned(2), 1.0, 0.0);
-        assert!(next.y > 0.1 * by.y, "{next}");
+        assert!(next.y > 0.05 * by.y, "{next}");
+    }
+
+    /// A seeded stream of numbers in -1..1.
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn next(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        }
+    }
+
+    /// The graph's views spoilt in one of five ways, by `seed`.
+    fn spoilt(kind: usize, seed: u64) -> Case {
+        // A graph the fields alone do not match, turned and nodded further.
+        let mut case = Case::new();
+        let drawn = Tuning {
+            turn_degrees: 1.3 * case.t.turn_degrees,
+            nod_degrees: 2.0 * case.t.nod_degrees,
+            ..case.t.clone()
+        };
+        case.views = views(&case.a, &case.rest, &drawn, true);
+        let mut random = Seeded(seed);
+        let span = case.span();
+        let roll = case.a.roll;
+        match kind {
+            0 => {
+                for view in &mut case.views {
+                    for (at, _) in view.points.iter_mut().flatten() {
+                        let by = dvec2(random.next(), random.next()) * 0.05 * span;
+                        *at = roll.to_canvas(roll.to_aligned(*at) + by);
+                    }
+                }
+            }
+            1 => {
+                for view in &mut case.views {
+                    for point in &mut view.points {
+                        if random.next() < -0.6 {
+                            *point = None;
+                        }
+                    }
+                }
+            }
+            2 => {
+                let gone = ((random.next() + 1.0) * 4.0) as usize % case.views.len();
+                case.views.remove(gone);
+            }
+            3 => {
+                let one = ((random.next() + 1.0) * 4.0) as usize % case.views.len();
+                let view = &mut case.views[one];
+                view.placed = false;
+                for (at, _) in view.points.iter_mut().flatten() {
+                    *at += dvec2(9.0, -4.0);
+                }
+            }
+            _ => {
+                let one = ((random.next() + 1.0) * 4.0) as usize % case.views.len();
+                let point = ((random.next() + 1.0) * 14.0) as usize % POINTS;
+                let angle = random.next() * std::f64::consts::PI;
+                let by = dvec2(angle.cos(), angle.sin()) * span;
+                if let Some((at, _)) = &mut case.views[one].points[point] {
+                    *at = roll.to_canvas(roll.to_aligned(*at) + by);
+                }
+            }
+        }
+        case
+    }
+
+    /// How many of fifty spoilt graphs, over a grid of face points at 25
+    /// keys, move the rest, correct past the cap, or squash the face below
+    /// a tenth of its area.
+    fn stress() -> [usize; 3] {
+        let mut failed = [0; 3];
+        let keys = [-1.0, -0.5, 0.0, 0.5, 1.0];
+        for (kind, seed) in (0..5).flat_map(|kind| (1..=10).map(move |seed| (kind, seed))) {
+            let case = spoilt(kind, seed);
+            let track = case.track();
+            let (a, t, span) = (&case.a, &case.t, track.span);
+            let eyes = [11..17, 17..23].map(|eye| centre(eye.map(|q| case.aligned(q))));
+            let mut bad = [false; 3];
+            for (yaw, pitch) in keys.iter().flat_map(|&y| keys.map(|p| (y, p))) {
+                for (i, j) in (0..9).flat_map(|i| (0..9).map(move |j| (i, j))) {
+                    let p = dvec2(
+                        a.cx + (f64::from(i) / 4.0 - 1.0) * 0.85 * a.rx,
+                        a.face.y0 + f64::from(j) / 8.0 * (a.chin_y - a.face.y0),
+                    );
+                    let eye = eyes.iter().any(|eye| p.distance(*eye) < 0.5 * span);
+                    let follow = if eye {
+                        Follow::Feature(Feature::Eye)
+                    } else {
+                        Follow::Shell
+                    };
+                    let moved = |q: DVec2| {
+                        let field = if eye {
+                            fields::feature(a, Feature::Eye, q, yaw, pitch, t)
+                        } else {
+                            fields::crowned(a, q, yaw, pitch, t)
+                        };
+                        q + field + track.at(follow, q, yaw, pitch)
+                    };
+                    let fix = track.at(follow, p, yaw, pitch);
+                    let h = 0.5;
+                    let dx = (moved(p + dvec2(h, 0.0)) - moved(p - dvec2(h, 0.0))) / (2.0 * h);
+                    let dy = (moved(p + dvec2(0.0, h)) - moved(p - dvec2(0.0, h))) / (2.0 * h);
+                    bad[0] |= (yaw, pitch) == (0.0, 0.0) && fix != DVec2::ZERO;
+                    bad[1] |= fix.length() > MOST * span + 1e-9;
+                    bad[2] |= DMat2::from_cols(dx, dy).determinant() < 0.1;
+                }
+            }
+            for (failed, bad) in failed.iter_mut().zip(bad) {
+                *failed += usize::from(bad);
+            }
+        }
+        failed
+    }
+
+    #[test]
+    fn spoilt_graphs_neither_move_the_rest_nor_fold_the_face() {
+        assert_eq!(stress(), [0; 3]);
     }
 }
