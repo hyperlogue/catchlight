@@ -71,8 +71,9 @@ notarize() {
   local dmg=$1 key="$secrets/AuthKey.p8" result="$secrets/notary.json"
   (umask 077 && printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$key")
   local auth=(--key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
-  # The exit status is not trusted alone: the recorded status decides.
-  xcrun notarytool submit "$dmg" "${auth[@]}" --wait --timeout 45m \
+  # The exit status is not trusted alone: the recorded status decides. Apple
+  # took 44 minutes over the team's first submission.
+  xcrun notarytool submit "$dmg" "${auth[@]}" --wait --timeout 2h \
     --output-format json > "$result" || true
   cat "$result"
   local id status
