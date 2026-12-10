@@ -79,7 +79,13 @@ impl Character {
         let mut fit = head_fit::fit(&anchors, &read.rest, &read.views, &start);
         let mut fitted = start;
         fitted.apply(&fit.tuning);
-        self.track = head_track::track(&anchors, &read.rest, &read.views, &fitted);
+        self.track = head_track::track(
+            &anchors,
+            &read.rest,
+            &read.views,
+            read.middle.as_ref(),
+            &fitted,
+        );
         fit.tracked = self
             .track
             .as_ref()

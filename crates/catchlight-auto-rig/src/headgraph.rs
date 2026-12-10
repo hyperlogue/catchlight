@@ -5,10 +5,10 @@ use glam::{DVec2, dvec2};
 
 use crate::error::{Result, RigError};
 use crate::face_landmarks::{Landmarks, POINTS};
-use crate::grid::{Gray, Grid, Rgb8, Window};
-use crate::ops::{par, pil};
+use crate::grid::{Gray, Grid, Mask, Rgb8, Window};
+use crate::ops::{morph, par, pil};
 use crate::rig::frame::Anchors;
-use crate::rig::head_fit::View;
+use crate::rig::head_fit::{Silhouette, View};
 use crate::rig::layers::Rect;
 
 pub const SIZE: (usize, usize) = (2048, 2048);
@@ -39,6 +39,8 @@ pub const PROMPT: &str = "\
     cell used once.";
 
 const SENT: usize = 1024;
+/// A channel this dark or darker is drawn on, not the white page.
+const PAPER: u8 = 236;
 /// A face read with a lower mean score than this is not one.
 const FACE: f64 = 0.6;
 const VIEW: f64 = 0.5;
@@ -103,6 +105,8 @@ pub struct Reading {
     /// The head's landmarks at rest, on the canvas.
     pub rest: [DVec2; POINTS],
     pub views: Vec<View>,
+    /// Where the middle view draws the bald head.
+    pub middle: Option<Silhouette>,
     pub doubts: Vec<String>,
 }
 
@@ -212,26 +216,58 @@ fn slid(graph: &Rgb8, cell: &Rect, middle: &Rect) -> Option<DVec2> {
     (alike >= SAME_BODY).then(|| moved - dvec2(cell.x0 - middle.x0, cell.y0 - middle.y0))
 }
 
+fn features(found: &Landmarks) -> DVec2 {
+    mean(
+        &found[5..POINTS]
+            .iter()
+            .map(|point| point.at)
+            .collect::<Vec<_>>(),
+    )
+}
+
 /// The turn and scale that carry the middle view's features onto the rest
 /// picture's, as a complex factor.
 fn carried(middle: &Landmarks, rest: &Landmarks) -> DVec2 {
-    let features = 5..POINTS;
-    let centre = |found: &Landmarks| {
-        mean(
-            &found[features.clone()]
-                .iter()
-                .map(|point| point.at)
-                .collect::<Vec<_>>(),
-        )
-    };
-    let (from, to) = (centre(middle), centre(rest));
+    let (from, to) = (features(middle), features(rest));
     let (mut cross, mut size) = (DVec2::ZERO, 0.0);
-    for point in features {
+    for point in 5..POINTS {
         let (a, b) = (middle[point].at - from, rest[point].at - to);
         cross += dvec2(a.dot(b), a.perp_dot(b));
         size += a.length_squared();
     }
     cross / size.max(f64::MIN_POSITIVE)
+}
+
+/// The head drawn in `cell` of `graph`, its holes filled, as far as it
+/// reaches from `inside`, in the cell's pixels.
+fn head(graph: &Rgb8, cell: &Rect, inside: DVec2) -> Option<Mask> {
+    let edge = |at: f64, most: usize| (at.round().max(0.0) as usize).min(most);
+    let window = Window {
+        y0: edge(cell.y0, graph.h()),
+        y1: edge(cell.y1, graph.h()),
+        x0: edge(cell.x0, graph.w()),
+        x1: edge(cell.x1, graph.w()),
+    };
+    let drawn = Grid::from_fn(window.h(), window.w(), |y, x| {
+        graph[(window.y0 + y, window.x0 + x)]
+            .into_iter()
+            .min()
+            .is_some_and(|darkest| darkest < PAPER)
+    });
+    let filled = morph::fill_holes(&drawn);
+    let seed = inside - dvec2(window.x0 as f64, window.y0 as f64);
+    let (y, x) = (seed.y.floor(), seed.x.floor());
+    if y < 0.0 || x < 0.0 || y as usize >= filled.h() || x as usize >= filled.w() {
+        return None;
+    }
+    let (y, x) = (y as usize, x as usize);
+    if !filled[(y, x)] {
+        return None;
+    }
+    let seed = Grid::from_fn(filled.h(), filled.w(), |row, column| {
+        (row, column) == (y, x)
+    });
+    Some(morph::propagate(&seed, &filled, &morph::cross()))
 }
 
 /// Reads `graph`, drawn from `frame` by [`PROMPT`]. `locate` finds the
@@ -267,6 +303,18 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
     // One of the two rows is often drawn nodding far less than the other.
     let leans = down[0] < down[1] && down[1] < down[2] && down[2] - down[0] > 0.06;
     let carry = carried(middle, &rest);
+    let (from, to) = (features(middle), features(&rest));
+    let back = dvec2(carry.x, -carry.y) / carry.length_squared().max(f64::MIN_POSITIVE);
+    let turned = |p: DVec2| dvec2(back.x * p.x - back.y * p.y, back.y * p.x + back.x * p.y);
+    let outline = |row: usize, column: usize, seen: &Landmarks, offset: DVec2| {
+        let here = cell(row, column);
+        let eyes = mean(&seen[11..23].iter().map(|p| p.at).collect::<Vec<_>>());
+        head(graph, &here, eyes).map(|mask| {
+            let shift = from + offset - dvec2(here.x0, here.y0) - turned(to);
+            Silhouette::new(mask, back, shift)
+        })
+    };
+    let middle_outline = outline(1, 1, middle, DVec2::ZERO);
     let mut views = Vec::new();
     for (at, seen) in found.iter().enumerate() {
         let (row, column) = (at / 3, at % 3);
@@ -289,11 +337,13 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
             let trust = (seen.score.min(1.0) * middle.score.min(1.0)).sqrt();
             Some((rest.at + moved, trust))
         });
+        let silhouette = outline(row, column, seen, offset);
         views.push(View {
             yaw: column as f64 - 1.0,
             pitch: 1.0 - row as f64,
             points,
             placed: slide.is_some(),
+            silhouette,
         });
     }
     // A drawn nod may slide the features over the skull and leave the nose
@@ -327,6 +377,7 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
     Reading {
         rest: rest.map(|point| point.at),
         views,
+        middle: middle_outline,
         doubts,
     }
 }
@@ -482,5 +533,24 @@ mod tests {
             sent.picture[(shown.y as usize, shown.x as usize)],
             [eye.x as u8, eye.y as u8, 7]
         );
+    }
+
+    #[test]
+    fn a_drawn_head_is_read_whole_from_inside_it() {
+        let page = Grid::from_fn(60, 60, |y, x| {
+            let (dx, dy) = (x as f64 - 30.0, y as f64 - 30.0);
+            let r = dx.hypot(dy);
+            if r < 6.0 || r >= 20.0 {
+                [255; 3]
+            } else {
+                [230, 190, 170]
+            }
+        });
+        let cell = Rect::new(10.0, 0.0, 60.0, 60.0);
+        let head = head(&page, &cell, dvec2(30.0, 45.0)).unwrap();
+        assert_eq!((head.h(), head.w()), (60, 50));
+        assert!(head[(30, 20)] && head[(45, 20)]);
+        assert!(!head[(2, 2)] && !head[(30, 45)]);
+        assert!(super::head(&page, &cell, dvec2(55.0, 5.0)).is_none());
     }
 }

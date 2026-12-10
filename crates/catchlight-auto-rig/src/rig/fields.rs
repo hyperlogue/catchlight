@@ -304,7 +304,7 @@ pub fn skin(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
 fn cheek_bulge(a: &Anchors, p: DVec2, u: f64, pose: &Pose, t: &Tuning) -> f64 {
     let v = (p.y - a.eye_y) / (a.chin_y - a.eye_y).max(1e-6);
     let far = (sign(pose.turn) * u).clamp(0.0, 1.2);
-    t.cheek_bulge * a.rx * pose.turn.sin() * far * far * (-((v - 0.55) / 0.25).powi(2)).exp()
+    t.cheek_bulge * a.rx * pose.turn.sin() * far * far * (-((v - 0.55) / 0.4).powi(2)).exp()
 }
 
 fn chin_bump(a: &Anchors, p: DVec2, u: f64, t: &Tuning) -> f64 {
@@ -323,7 +323,7 @@ fn chin_lift(a: &Anchors, p: DVec2, pose: &Pose, t: &Tuning) -> DVec2 {
     let widen = if pose.pitch >= 0.0 {
         t.jaw_up * pose.pitch * smoothstep((v - 0.6) / 0.4)
     } else {
-        t.jaw_down * pose.pitch * smoothstep((v - 0.5) / 0.5)
+        t.jaw_down * pose.pitch * smoothstep((v - 0.2) / 0.9)
     };
     dvec2(x.clamp(-a.rx, a.rx) * widen * hang, dy)
 }
@@ -495,12 +495,19 @@ pub fn skull(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
     skin(a, p, yaw, pitch, t) * dvec2(t.headback_follow / 100.0, 1.0)
 }
 
+/// The share of the head side's swing the ear the head turns from follows:
+/// it sits nearer the turn's axis than the back of the head, which shows
+/// past it.
+pub const EAR_SWING: f64 = 0.6;
+
+/// The ear the head turns toward tucks behind the face; the other keeps
+/// between the face and the head's side.
 #[must_use]
 pub fn ear(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
     let tuck = if (p.x - a.cx) * yaw > 0.0 {
         t.ear_tuck
     } else {
-        1.0
+        EAR_SWING
     };
     skin(a, p, yaw, pitch, t) + dvec2(skull_side(a, p, yaw, t) * tuck, 0.0)
 }
@@ -724,5 +731,21 @@ mod tests {
         assert_eq!(relief(None), 0.3);
         assert!((relief(Some(0.0)) - 0.2).abs() < 1e-12);
         assert!((relief(Some(1e6)) - 0.4).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_ear_the_head_turns_from_keeps_between_the_face_and_the_head_side() {
+        let a = measure(&portrait()).unwrap();
+        let t = Tuning::default();
+        let ear = |x: f64, yaw: f64| {
+            let p = dvec2(x, a.eye_y);
+            (ear(&a, p, yaw, 0.0, &t) - skin(&a, p, yaw, 0.0, &t)).x
+        };
+        let side = |x: f64, yaw: f64| skull_side(&a, dvec2(x, a.eye_y), yaw, &t);
+        let (left, right) = (a.cx - a.rx, a.cx + a.rx);
+        assert!(side(left, 1.0).abs() > 1e-3);
+        assert!((ear(left, 1.0) - EAR_SWING * side(left, 1.0)).abs() < 1e-9);
+        assert!((ear(right, 1.0) - t.ear_tuck * side(right, 1.0)).abs() < 1e-9);
+        assert!(ear(left, 0.0).abs() < 1e-9);
     }
 }

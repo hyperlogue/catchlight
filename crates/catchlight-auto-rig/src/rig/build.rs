@@ -825,7 +825,7 @@ impl<'a> Builder<'a> {
         for side in self.a.ears.keys() {
             let members = self.take_side(Detail::Skin, &["ears", "earwear"], side);
             let name = format!("Ear {}", side.to_uppercase());
-            let turned = self.tracked(Follow::Skin, fields::ear);
+            let turned = self.tracked(Follow::Ear, fields::ear);
             out.push(Group::new(name, [turned], (3, 3), nodes(members)));
         }
         out
@@ -857,7 +857,7 @@ impl<'a> Builder<'a> {
         for part in &mut members {
             part.deforms.extend(carried.iter().cloned());
         }
-        let turned = self.tracked(Follow::Skin, fields::skin);
+        let turned = self.tracked(Follow::Shell, fields::skin);
         Group::new("Face", [turned], (24, 24), nodes(members))
     }
 
@@ -902,8 +902,9 @@ impl<'a> Builder<'a> {
         if hanging.is_empty() {
             return None;
         }
-        let follow = self
-            .turned(move |a, p, yaw, pitch, tuning| fields::hair(a, p, yaw, pitch, front, tuning));
+        let follow = self.tracked(Follow::Hair, move |a, p, yaw, pitch, tuning| {
+            fields::hair(a, p, yaw, pitch, front, tuning)
+        });
         let (sensor, lift) = self.lift(front);
         let mut children = nodes(members);
         if let Some(strands) = self.strands(name, front, &hanging) {
@@ -1046,7 +1047,7 @@ impl<'a> Builder<'a> {
 
     fn headback(&mut self) -> Option<Group<'a>> {
         let part = self.part(self.stack.get(HEADBACK)?, Detail::Skin);
-        let turned = self.tracked(Follow::Skin, fields::face);
+        let turned = self.tracked(Follow::Shell, fields::face);
         Some(Group::new(
             "Head Side",
             [turned],
@@ -1075,8 +1076,9 @@ impl<'a> Builder<'a> {
         }
         let worn = nodes(self.take(Detail::Hair, &HEAD_TAGS));
         if !worn.is_empty() {
-            let turned = self
-                .turned(|a, p, yaw, pitch, tuning| fields::hair(a, p, yaw, pitch, true, tuning));
+            let turned = self.tracked(Follow::Hair, |a, p, yaw, pitch, tuning| {
+                fields::hair(a, p, yaw, pitch, true, tuning)
+            });
             children.push(Group::new("Head Hair", [turned], (8, 10), worn).into());
         }
         let placed = self.turned(fields::head_placement);

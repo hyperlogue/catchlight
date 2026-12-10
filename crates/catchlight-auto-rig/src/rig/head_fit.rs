@@ -1,12 +1,13 @@
 //! Fits the tuning of the head's turn and nod to landmarks of the head drawn
 //! turned and nodded.
 
-use glam::DVec2;
+use glam::{DVec2, dvec2};
 
 use super::fields::{self, Feature, Override, Tuning};
 use super::frame::Anchors;
 use super::head_track::{Follow, Track};
 use crate::face_landmarks::POINTS;
+use crate::grid::Mask;
 use crate::ops::math::least_squares;
 
 /// Each tuning a fit may move, and the range it stays in.
@@ -31,7 +32,7 @@ const KNOBS: [(&str, f64, f64); 24] = [
     ("mouth_relief", -0.4, 0.3),
     ("chin_lift", 0.0, 30.0),
     ("jaw_up", 0.0, 0.5),
-    ("jaw_down", 0.0, 0.5),
+    ("jaw_down", 0.0, 0.35),
     ("cheek_bulge", 0.0, 0.6),
     ("chin_relief", 0.0, 1.0),
     ("chin_width", 0.2, 1.0),
@@ -59,6 +60,38 @@ pub struct View {
     /// Whether the view is registered to the rest picture. One that is not
     /// tells the head's shape but not its place.
     pub placed: bool,
+    pub silhouette: Option<Silhouette>,
+}
+
+/// Where a view draws the bald head, read through the canvas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Silhouette {
+    head: Mask,
+    /// Carries a canvas point onto `head`: `turn * p + shift`, `turn` as a
+    /// complex factor.
+    turn: DVec2,
+    shift: DVec2,
+}
+
+impl Silhouette {
+    #[must_use]
+    pub const fn new(head: Mask, turn: DVec2, shift: DVec2) -> Self {
+        Self { head, turn, shift }
+    }
+
+    /// Whether the head covers `p` on the canvas.
+    #[must_use]
+    pub fn covers(&self, p: DVec2) -> bool {
+        let at = dvec2(
+            self.turn.x * p.x - self.turn.y * p.y,
+            self.turn.y * p.x + self.turn.x * p.y,
+        ) + self.shift;
+        at.x >= 0.0
+            && at.y >= 0.0
+            && (at.x as usize) < self.head.w()
+            && (at.y as usize) < self.head.h()
+            && self.head[(at.y as usize, at.x as usize)]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,7 +128,7 @@ fn posed(
             fields::feature(a, kind, p, yaw, pitch, t),
             Follow::Feature(kind),
         ),
-        None => (fields::face(a, p, yaw, pitch, t), Follow::Skin),
+        None => (fields::face(a, p, yaw, pitch, t), Follow::Shell),
     };
     let tracked = track.map_or(DVec2::ZERO, |track| {
         track.at(follow, p, yaw, pitch) * t.head_track
@@ -377,6 +410,7 @@ pub(crate) mod tests {
                     pitch,
                     points: [None; POINTS],
                     placed,
+                    silhouette: None,
                 };
                 let slide = if placed {
                     DVec2::ZERO
