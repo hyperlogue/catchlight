@@ -28,10 +28,8 @@ jobs:
       - uses: actions/configure-pages@v6
       - run: nix develop -c cargo xtask build-wasm
       - run: nix develop -c bun install --frozen-lockfile
-      # Pages serves under /<repo>/, which every asset URL has to carry.
+      # The custom domain serves the site from its root, so the default base fits.
       - run: nix develop -c bun run --filter catchlight-demo build
-        env:
-          VITE_BASE: /${{ github.event.repository.name }}/
       - uses: actions/upload-pages-artifact@v5
         with:
           path: apps/site/dist
