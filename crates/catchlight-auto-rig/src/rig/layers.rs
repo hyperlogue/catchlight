@@ -238,6 +238,10 @@ pub const HEADBACK: &str = "headback";
 pub const FACE_LINE: &str = "face-line";
 /// Names the skin drawn over a side's face line as the head turns from it.
 pub const FACE_COVER: &str = "cover";
+/// How far past the face's line its cover reaches, in texels.
+const PAST: usize = 3;
+/// How far a cover's layer grows past the face's, in texels.
+const GROWN: usize = 8;
 pub const FACE_OUT: &str = "face-out";
 pub const FEATURES: [&str; 2] = ["eye", "irides-"];
 pub const BLUSH_DEEP: &str = "blush-deep";
@@ -253,6 +257,19 @@ pub fn rest_blush(tag: &str, image: &Rgba8) -> f64 {
 
 const fn byte(value: f32) -> u8 {
     value.clamp(0.0, 255.0) as u8
+}
+
+/// `layer` with its image grown by `GROWN` texels on every side.
+fn widened(layer: &Layer, grow: impl Fn(&Rgba8) -> Rgba8) -> Layer {
+    let by = GROWN as f64 / layer.texels_per_unit();
+    let [x, y, w, h] = layer.place;
+    let image = grow(&layer.image);
+    Layer {
+        place: [x - by.x, y - by.y, w + 2.0 * by.x, h + 2.0 * by.y],
+        alpha: image.alpha_unit(),
+        image,
+        ..layer.clone()
+    }
 }
 
 fn faded(mut layer: Layer, fade: impl Fn(usize, usize, f32) -> f32) -> Layer {
@@ -289,16 +306,16 @@ pub fn with_side_face(stack: Stack) -> Stack {
     // Where each texel of the face sits on the ball, if it does, and how far
     // its edge leaves the ball's: below the crown, as soon as the face no
     // longer rides the ball whole, and above the ears' lobes, easing out
-    // from their middle down.
+    // just above them: the jaw's line meets the lobe whole.
     let ball = frame::measure(&stack).ok().map(|a| {
         let cranium = Cranium::of(&a);
         let crown = fields::crown_rows(&a);
-        let ease = (cranium.lobe - cranium.waist).max(1.0);
+        let ease = (0.15 * (cranium.lobe - cranium.waist)).max(1.0);
         Grid::from_fn(face.image.h(), face.image.w(), |y, x| {
             let p = a
                 .roll
                 .to_aligned(face.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5)));
-            let above = 1.0 - smoothstep((p.y - cranium.waist) / ease);
+            let above = 1.0 - smoothstep((p.y - (cranium.lobe - ease)) / ease);
             let below = 1.0 - smoothstep((fields::on_ball_between(crown, p.y) - 0.95) / 0.05);
             (cranium.holds(&a, p), above * below)
         })
@@ -338,19 +355,28 @@ pub fn with_side_face(stack: Stack) -> Stack {
     // stays. Covering rather than splitting the line keeps the rest pose
     // drawn exactly as the face was.
     if let Some(ball) = &ball {
-        // Opaque two texels past the line, so no filtered read of its soft
+        // Opaque a few texels past the line, so no filtered read of its soft
         // edge shows through.
         let (h, w) = (face.image.h(), face.image.w());
         let skin = Grid::from_fn(h, w, |y, x| {
             let [r, g, b] = skin_colours[(y, x)].map(byte);
-            let near = (y.saturating_sub(2)..(y + 3).min(h))
-                .flat_map(|y| (x.saturating_sub(2)..(x + 3).min(w)).map(move |x| (y, x)))
+            let near = (y.saturating_sub(PAST)..(y + PAST + 1).min(h))
+                .flat_map(|y| (x.saturating_sub(PAST)..(x + PAST + 1).min(w)).map(move |x| (y, x)))
                 .any(|at| face.image[at][3] > 0);
             [r, g, b, if near { u8::MAX } else { 0 }]
         });
+        // The face's outline can run along its layer's border, where a
+        // filtered read of the cover would take in what lies past it and
+        // leave the line's edge showing: the cover's border is carried out
+        // past it, though only the line's mesh is ever drawn.
+        let grow = |image: &Rgba8| {
+            let far = GROWN - PAST;
+            image.pad_edge(PAST).pad(far, far, far, far, [0; 4])
+        };
         for (side, sign) in sides {
             let name = format!("{FACE_LINE}-{FACE_COVER}-{side}");
-            lines.push(edge(name, sign, skin.clone(), &|y, x| ball[(y, x)].1));
+            let cover = edge(name, sign, skin.clone(), &|y, x| ball[(y, x)].1);
+            lines.push(widened(&cover, grow));
         }
     }
     let mut bare = face.clone();
@@ -940,10 +966,19 @@ mod tests {
         let (back, face) = (&stack.layers[0], &stack.layers[2]);
         assert!(back.alpha.cells().all(|(y, x, &a)| a <= face.alpha[(y, x)]));
         let (line, cover) = (&stack.layers[3], &stack.layers[5]);
+        let past = |y: usize, x: usize| cover.alpha[(y + GROWN, x + GROWN)];
         assert!(
             line.alpha
                 .cells()
-                .any(|(y, x, &a)| a > 0.0 && cover.alpha[(y, x)] >= a)
+                .any(|(y, x, &a)| a > 0.0 && past(y, x) >= a)
+        );
+        // The face runs to its layer's border, and its cover past it.
+        let mut covered = (0..line.alpha.h()).filter(|&y| past(y, 0) > 0.5);
+        assert!(covered.clone().count() > 5);
+        assert!(covered.all(|y| cover.alpha[(y + GROWN, GROWN - PAST)] == past(y, 0)));
+        assert_eq!(
+            cover.place[0],
+            line.place[0] - GROWN as f64 / line.texels_per_unit().x
         );
     }
 

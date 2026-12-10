@@ -19,7 +19,7 @@ use super::layers::{
 };
 use super::mouth::{self, Mouth};
 use super::mouth_art::is_mouth;
-use super::parts::{COVER, Detail, PartMesh, band_mesh, cut_mesh, mesh, split_at_row};
+use super::parts::{COVER, Detail, PartMesh, band_mesh, cut_mesh, mapped_onto, mesh, split_at_row};
 use super::pitch::CONTROL as BODY_PITCH;
 use super::sheet::Blend;
 use super::tree::{Axis, Deform, Fade, Group, Model, Node, Param, Part, Sensor, flatten};
@@ -835,7 +835,7 @@ impl<'a> Builder<'a> {
         }
         let mut lines = self.take_where(Detail::Skin, |layer| layer.tag.starts_with(FACE_LINE));
         // A cover is drawn on its line's own mesh, so it reaches every texel
-        // of the line that is drawn at all.
+        // of the line that is drawn at all and deforms with it exactly.
         let meshes: Vec<(String, PartMesh)> = lines
             .iter()
             .map(|part| (part.layer.tag.clone(), part.mesh.clone()))
@@ -846,7 +846,7 @@ impl<'a> Builder<'a> {
         {
             let line = part.layer.tag.replace(&format!("{FACE_COVER}-"), "");
             if let Some((_, mesh)) = meshes.iter().find(|(tag, _)| *tag == line) {
-                part.mesh = mesh.clone();
+                part.mesh = mapped_onto(mesh, part.layer);
             }
             let sign = if part.layer.tag.ends_with('r') {
                 -1.0

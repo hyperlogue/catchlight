@@ -177,6 +177,20 @@ fn farther_than(points: &mut Vec<DVec2>, others: &[DVec2], distance: f64) {
     points.retain(|&p| tree.nearest(p).0 > distance);
 }
 
+/// `mesh` drawn from `layer`'s image instead, vertex for vertex.
+#[must_use]
+pub fn mapped_onto(mesh: &PartMesh, layer: &Layer) -> PartMesh {
+    let size = layer.size();
+    PartMesh {
+        uvs: mesh
+            .verts
+            .iter()
+            .map(|&v| layer.to_texel(v) / size)
+            .collect(),
+        ..mesh.clone()
+    }
+}
+
 #[must_use]
 pub fn contour_mesh(layer: &Layer, detail: Detail, hub: Option<DVec2>) -> PartMesh {
     let (rows, cols) = layer.alpha.shape();
