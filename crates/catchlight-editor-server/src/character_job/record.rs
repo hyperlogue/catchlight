@@ -258,6 +258,31 @@ impl Record {
         }
     }
 
+    /// The hash of every content file the record names.
+    pub fn contents(&self) -> Vec<&str> {
+        let plain = [
+            &self.drawing,
+            &self.head,
+            &self.mouth_sheet,
+            &self.closed_eyes,
+            &self.head_graph,
+        ];
+        let sets = self.sets.iter().flat_map(|set| {
+            std::iter::once(&set.info).chain(set.layers.iter().map(|layer| &layer.track))
+        });
+        let versions = plain
+            .into_iter()
+            .chain(sets)
+            .flat_map(|track| &track.versions)
+            .map(|version| version.content.as_str());
+        let pictures = self.sets.iter().filter_map(|set| set.picture.as_deref());
+        let responses = self
+            .responses
+            .iter()
+            .flat_map(|response| response.content.iter().map(String::as_str));
+        versions.chain(pictures).chain(responses).collect()
+    }
+
     /// The prompt `unit` is sent with: the person's, or the default.
     pub fn prompt(&self, unit: Unit) -> &str {
         self.prompts

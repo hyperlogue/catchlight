@@ -37,7 +37,9 @@ use crate::jobs::{JobId, JobKind};
 use crate::notices::NoticeLevel;
 use crate::workbench::{Refusal, Workbench};
 use drop::has_extension;
-pub use drop::{DRAWING_EXTENSIONS, Dropped, opens_drawing, opens_layers, opens_model};
+pub use drop::{
+    DRAWING_EXTENSIONS, Dropped, opens_character, opens_drawing, opens_layers, opens_model,
+};
 pub use view::*;
 pub use words::Problem;
 
@@ -1545,6 +1547,10 @@ impl Workbench {
     /// Takes files dropped anywhere on the open panel: they go to the
     /// selected file, or wait until there is one.
     pub fn drop_on_job_panel(&mut self, paths: Vec<PathBuf>) {
+        if let Some(zip) = opens_character(&paths) {
+            let _ = self.import_character_job(zip.to_owned());
+            return;
+        }
         if self.character_jobs.past_open {
             // Among past jobs nothing is selected to give it to: a drawing
             // or layers start or reopen their job on the steps. The refusal
@@ -1936,6 +1942,30 @@ impl Workbench {
                         NoticeLevel::Error,
                         None,
                         format!("The character could not be exported: {error}"),
+                    );
+                }
+            },
+        ))
+    }
+
+    /// Adds the job a zip file from [`Self::export_character_job`] holds,
+    /// as a copy, then opens the panel on it.
+    pub fn import_character_job(&mut self, path: PathBuf) -> Result<JobId, Refusal> {
+        let Some(store) = self.job_store() else {
+            return Err(self.no_store());
+        };
+        Ok(self.spawn_job(
+            JobKind::CharacterJob,
+            "Importing a character",
+            None,
+            move |_| store.import_zip(&path).map_err(|e| e.to_string()),
+            |workbench, imported| match imported {
+                Ok(id) => workbench.open_past_job(&id),
+                Err(error) => {
+                    workbench.notify(
+                        NoticeLevel::Error,
+                        None,
+                        format!("The character could not be imported: {error}"),
                     );
                 }
             },

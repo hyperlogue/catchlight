@@ -1,9 +1,11 @@
-//! Where files dropped on the Editor go: a model file opens, a drawing or
-//! See-through's layers open the character jobs panel on their job, and
-//! anything else is artwork for the active model.
+//! Where files dropped on the Editor go: a model file opens, a character
+//! job's zip file imports, a drawing or See-through's layers open the
+//! character jobs panel on their job, and anything else is artwork for the
+//! active model.
 //!
 //! Which files open a model and which are layers follows the web's
 //! `opensModel` and `opensLayers`, in `packages/editor-core/src/editor.ts`.
+//! The web editor imports no character job.
 
 use std::path::{Path, PathBuf};
 
@@ -15,8 +17,9 @@ use crate::panels::structure::artwork_encoding;
 use crate::workbench::{Refusal, Workbench};
 
 pub const NO_MODEL_FOR_ARTWORK: &str = "Create a model first, then drop your artwork here.";
-pub const NOT_OPENED: &str = "Catchlight opens a .clm model, a drawing (PNG, JPG or WebP), a \
-                              See-through PSD or a folder of layers.";
+pub const NOT_OPENED: &str = "Catchlight opens a .clm model, a character job's .zip file, a \
+                              drawing (PNG, JPG or WebP), a See-through PSD or a folder of \
+                              layers.";
 
 /// The image formats a drawing may be in.
 pub const DRAWING_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
@@ -33,6 +36,15 @@ pub fn opens_model(paths: &[PathBuf]) -> Option<&Path> {
         .iter()
         .find(|p| has_extension(p, "clm"))
         .map(PathBuf::as_path)
+}
+
+/// The character job's zip file, when it was dropped alone.
+#[must_use]
+pub fn opens_character(paths: &[PathBuf]) -> Option<&Path> {
+    match paths {
+        [path] if has_extension(path, "zip") => Some(path),
+        _ => None,
+    }
 }
 
 /// Whether these look like a See-through export rather than loose artwork.
@@ -65,6 +77,8 @@ pub fn opens_drawing(paths: &[PathBuf]) -> Option<&Path> {
 pub enum Dropped {
     /// A model file opens, on this job when one started now.
     Model(Option<JobId>),
+    /// A character job's zip file imports, then the panel opens on it.
+    Character,
     /// The character jobs panel opens on the layers' new job.
     Layers,
     /// With no model open, the panel opens on the drawing's job.
@@ -78,7 +92,8 @@ pub enum Dropped {
 impl Workbench {
     /// Routes files dropped on the window or named at launch: while the
     /// character jobs panel is open, all of them go to it; else a model file
-    /// opens, layers and, with no model open, one drawing open the
+    /// opens, a character job's zip file imports, layers and, with no model
+    /// open, one drawing open the
     /// character jobs panel on their job, and anything else is handed back
     /// as artwork for the active model, or refused with a notice when no
     /// model is open. A mesh draft with unapplied changes
@@ -90,6 +105,10 @@ impl Workbench {
         }
         if let Some(model) = opens_model(&paths) {
             return self.open_file(model).map(Dropped::Model);
+        }
+        if let Some(zip) = opens_character(&paths) {
+            self.import_character_job(zip.to_owned())?;
+            return Ok(Dropped::Character);
         }
         if opens_layers(&paths) {
             self.open_character_jobs_with(paths)?;

@@ -1546,3 +1546,127 @@ fn a_job_exports_its_record_and_content_to_a_zip() {
     );
     assert!(!dir.path().join("none.zip").exists());
 }
+
+#[test]
+fn an_exported_job_imports_as_a_copy_under_a_new_id() {
+    let (dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    jobs.give(&id, DRAWING, &drawing(240), "girl.png").unwrap();
+    jobs.give(&id, DRAWING, &drawing(120), "girl.png").unwrap();
+    jobs.rename(&id, "Mira").unwrap();
+    let to = dir.path().join("mira.zip");
+    jobs.export_zip(&id, &to).unwrap();
+
+    let copy = jobs.import_zip(&to).unwrap();
+    assert_ne!(copy, id);
+    let (kept, imported) = (jobs.open(&id).unwrap(), jobs.open(&copy).unwrap());
+    assert_eq!(imported.name(), "Mira");
+    assert_eq!(imported.files(), kept.files());
+    assert_eq!(imported.layer_sets(), kept.layer_sets());
+    let names = |id: &JobId| {
+        let mut names: Vec<_> = std::fs::read_dir(jobs.dir(id).join(CONTENT))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&copy), names(&id));
+    assert_eq!(
+        jobs.drawing(&copy).unwrap(),
+        Some(drawing(120)),
+        "the current drawing"
+    );
+    assert_eq!(jobs.list().len(), 2);
+
+    // Again: the same zip file makes another copy.
+    let again = jobs.import_zip(&to).unwrap();
+    assert!(again != copy && again != id);
+}
+
+/// A zip file of `entries`, named as given.
+fn zipped(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in entries {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        io::Write::write_all(&mut zip, bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn an_import_refuses_anything_but_one_whole_job() {
+    let (dir, jobs) = store();
+    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+    let record = std::fs::read(jobs.dir(&id).join(RECORD)).unwrap();
+    let picture = drawing(240);
+    let hash = crate::lifecycle::sha256(&picture);
+    let content = format!("j/{CONTENT}/{hash}");
+    let newer = String::from_utf8(record.clone())
+        .unwrap()
+        .replace("\"format\": 2", "\"format\": 99");
+    let wrong = format!("j/{CONTENT}/{}", "0".repeat(64));
+    let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+        (
+            "traversal",
+            zipped(&[
+                ("j/job.json", &record),
+                (&content, &picture),
+                ("j/../../evil", b"x"),
+            ]),
+            "not part of a character job",
+        ),
+        (
+            "stray",
+            zipped(&[
+                ("j/job.json", &record),
+                (&content, &picture),
+                ("j/notes.txt", b"x"),
+            ]),
+            "not part of a character job",
+        ),
+        (
+            "two folders",
+            zipped(&[("j/job.json", &record), ("k/job.json", &record)]),
+            "more than one folder",
+        ),
+        (
+            "mismatch",
+            zipped(&[("j/job.json", &record), (&wrong, &picture)]),
+            "do not match its name",
+        ),
+        (
+            "missing",
+            zipped(&[("j/job.json", &record)]),
+            "lacks content",
+        ),
+        (
+            "newer",
+            zipped(&[("j/job.json", newer.as_bytes()), (&content, &picture)]),
+            "made by a newer Catchlight",
+        ),
+        (
+            "no record",
+            zipped(&[(&content, &picture)]),
+            "holds no job.json",
+        ),
+        ("not a zip", picture.clone(), "is not a zip file"),
+    ];
+    for (case, bytes, words) in cases {
+        let path = dir.path().join(format!("{case}.zip"));
+        std::fs::write(&path, bytes).unwrap();
+        let error = jobs.import_zip(&path).unwrap_err().to_string();
+        assert!(error.contains(words), "{case}: {error}");
+        assert_eq!(jobs.list().len(), 1, "{case}");
+        let left: Vec<_> = std::fs::read_dir(jobs.root())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [std::ffi::OsString::from(id.as_str())], "{case}");
+    }
+
+    // A staging folder left by a crash is never listed as a job.
+    std::fs::create_dir_all(jobs.root().join(".import-0").join(CONTENT)).unwrap();
+    assert_eq!(jobs.list().len(), 1);
+}

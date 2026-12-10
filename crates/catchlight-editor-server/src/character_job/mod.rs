@@ -369,6 +369,27 @@ fn now() -> u64 {
     })
 }
 
+/// A new job's id, which sorts by when it was made, and that time.
+fn mint() -> Result<(JobId, u64), EditorError> {
+    let mut random = [0u8; 4];
+    getrandom::fill(&mut random).map_err(|e| bad(e.to_string()))?;
+    let stamp = now();
+    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    Ok((JobId(format!("{stamp:013x}-{suffix}")), stamp))
+}
+
+/// A record read from `bytes`, refused when another Catchlight's format.
+fn parse_record(bytes: &[u8]) -> Result<Record, Unreadable> {
+    let format = serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|value| value.get("format")?.as_u64());
+    match format {
+        Some(format) if format > u64::from(record::FORMAT) => Err(Unreadable::Newer(format)),
+        Some(format) if format < u64::from(record::FORMAT) => Err(Unreadable::Older(format)),
+        _ => serde_json::from_slice(bytes).map_err(|e| Unreadable::Damaged(e.to_string())),
+    }
+}
+
 fn bad(message: impl Into<String>) -> EditorError {
     EditorError::BadRequest(message.into())
 }
@@ -791,14 +812,7 @@ impl CharacterJobs {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Unreadable::Missing),
             Err(e) => return Err(Unreadable::Io(e)),
         };
-        let format = serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()
-            .and_then(|value| value.get("format")?.as_u64());
-        match format {
-            Some(format) if format > u64::from(record::FORMAT) => Err(Unreadable::Newer(format)),
-            Some(format) if format < u64::from(record::FORMAT) => Err(Unreadable::Older(format)),
-            _ => serde_json::from_slice(&bytes).map_err(|e| Unreadable::Damaged(e.to_string())),
-        }
+        parse_record(&bytes)
     }
 
     fn write_record(&self, id: &JobId, record: &Record) -> Result<(), EditorError> {
@@ -856,11 +870,7 @@ impl CharacterJobs {
         if name.is_empty() {
             return Err(bad("a character job needs a name"));
         }
-        let mut random = [0u8; 4];
-        getrandom::fill(&mut random).map_err(|e| bad(e.to_string()))?;
-        let stamp = now();
-        let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        let id = JobId(format!("{stamp:013x}-{suffix}"));
+        let (id, stamp) = mint()?;
         self.write_record(&id, &Record::new(name.to_owned(), stamp))?;
         Ok(id)
     }
@@ -1041,6 +1051,31 @@ impl CharacterJobs {
             io::Write::write_all(&mut zip, &bytes).map_err(|e| named(&path, e))?;
         }
         Ok(zip.finish().map_err(failed)?.into_inner())
+    }
+
+    /// Adds the job a zip file from [`Self::export_zip`] holds, as a new job
+    /// under a new id, so importing a job already kept makes a copy. The
+    /// zip file is refused unless it holds only that job's record and the
+    /// content it names, each content file's bytes matching its name.
+    pub fn import_zip(&self, from: &Path) -> Result<JobId, EditorError> {
+        let (id, _) = mint()?;
+        std::fs::create_dir_all(&self.root).map_err(|e| named(&self.root, e))?;
+        // A leading dot is no job's id, so the folder is never listed.
+        let staging = self.root.join(format!(".import-{id}"));
+        let unpacked = std::fs::create_dir(&staging)
+            .map_err(|e| named(&staging, e))
+            .and_then(|()| unpack(from, &staging));
+        let moved = unpacked.and_then(|()| {
+            let dir = self.dir(&id);
+            std::fs::rename(&staging, &dir).map_err(|e| named(&dir, e))
+        });
+        match moved {
+            Ok(()) => Ok(id),
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                Err(error)
+            }
+        }
     }
 
     pub fn rename(&self, id: &JobId, name: &str) -> Result<(), EditorError> {
@@ -1491,6 +1526,113 @@ impl CharacterJobs {
                 .collect(),
         }
     }
+}
+
+/// The most a zip file may unpack to.
+const MOST_UNPACKED: u64 = 4 << 30;
+
+/// Writes the job the zip file at `from` holds into `to`, checking it as
+/// [`CharacterJobs::import_zip`] says.
+fn unpack(from: &Path, to: &Path) -> Result<(), EditorError> {
+    let file = File::open(from).map_err(|e| named(from, e))?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|e| bad(format!("{} is not a zip file ({e})", from.display())))?;
+    let content = to.join(CONTENT);
+    std::fs::create_dir(&content).map_err(|e| named(&content, e))?;
+    let mut top: Option<String> = None;
+    let mut record = None;
+    let mut written = std::collections::HashSet::new();
+    let mut left = MOST_UNPACKED;
+    for index in 0..zip.len() {
+        let mut entry = zip
+            .by_index(index)
+            .map_err(|e| bad(format!("the zip file cannot be read ({e})")))?;
+        let raw = entry
+            .name()
+            .map_or_else(|_| "?".to_owned(), std::borrow::Cow::into_owned);
+        let stray = || {
+            bad(format!(
+                "the zip file holds {raw}, which is not part of a character job"
+            ))
+        };
+        let parts: Option<Vec<String>> = entry.enclosed_name().and_then(|path| {
+            path.components()
+                .map(|part| match part {
+                    std::path::Component::Normal(part) => part.to_str().map(str::to_owned),
+                    _ => None,
+                })
+                .collect()
+        });
+        let Some(parts) = parts.filter(|parts| !parts.is_empty()) else {
+            return Err(stray());
+        };
+        if entry.is_symlink() {
+            return Err(stray());
+        }
+        match &top {
+            Some(top) if *top != parts[0] => {
+                return Err(bad("the zip file holds more than one folder"));
+            }
+            Some(_) => {}
+            None => top = Some(parts[0].clone()),
+        }
+        let named_hash = match &parts[1..] {
+            _ if entry.is_dir() => continue,
+            [file] if file == RECORD => None,
+            [folder, hash] if folder == CONTENT && is_hash(hash) => Some(hash.clone()),
+            _ => return Err(stray()),
+        };
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut io::Read::take(&mut entry, left + 1), &mut bytes)
+            .map_err(|e| bad(format!("the zip file's {raw} cannot be read ({e})")))?;
+        left = left
+            .checked_sub(bytes.len() as u64)
+            .ok_or_else(|| bad("the zip file unpacks to more than 4 GiB"))?;
+        match named_hash {
+            None if record.is_some() => {
+                return Err(bad(format!("the zip file holds two {RECORD}")));
+            }
+            None => record = Some(bytes),
+            Some(hash) => {
+                if crate::lifecycle::sha256(&bytes) != hash {
+                    return Err(bad(format!(
+                        "the zip file's {raw} is damaged: its bytes do not match its name"
+                    )));
+                }
+                let path = content.join(&hash);
+                atomic::write(&path, &bytes).map_err(|e| named(&path, e))?;
+                written.insert(hash);
+            }
+        }
+    }
+    let Some(bytes) = record else {
+        return Err(bad(format!(
+            "the zip file holds no {RECORD}, so no character job"
+        )));
+    };
+    let record = parse_record(&bytes).map_err(|why| {
+        let (reason, detail) = why.words();
+        bad(format!(
+            "the character job in the zip file cannot be used. {reason} ({detail})"
+        ))
+    })?;
+    if let Some(hash) = record
+        .contents()
+        .into_iter()
+        .find(|hash| !written.contains(*hash))
+    {
+        return Err(bad(format!(
+            "the zip file lacks content the job's record names ({hash})"
+        )));
+    }
+    let path = to.join(RECORD);
+    let bytes = serde_json::to_vec_pretty(&record).map_err(|e| bad(e.to_string()))?;
+    atomic::write_durably(&path, &bytes).map_err(|e| named(&path, e))
+}
+
+/// A content file's name: a SHA-256 in lowercase hex.
+fn is_hash(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn stem(file_name: &str) -> String {

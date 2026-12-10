@@ -144,6 +144,10 @@ pub struct PastJobsView {
     pub close: &'static str,
     /// [`Workbench::new_character_from_past`].
     pub new: Button,
+    /// Opens a file dialog titled [`Self::import_dialog`] for one zip file,
+    /// which goes to [`Workbench::import_character_job`].
+    pub import: Button,
+    pub import_dialog: &'static str,
     pub error: Option<String>,
     pub no_store: Option<&'static str>,
     pub busy: Option<&'static str>,
@@ -950,6 +954,15 @@ impl JobPanel {
             title: "Past jobs",
             close: "Close",
             new: self.new_button(),
+            import: Button::new(
+                "Import…",
+                if self.store_missing() {
+                    Some("There is nowhere to keep characters.".to_owned())
+                } else {
+                    self.busy().then(|| READING.to_owned())
+                },
+            ),
+            import_dialog: "Import a character from a zip file",
             error: self.error.clone(),
             no_store: self.store_missing().then_some(super::NO_STORE),
             busy: self.busy().then_some(READING),

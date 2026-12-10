@@ -1302,8 +1302,8 @@ fn files_dropped_with_no_dialog_open_go_where_they_belong() {
         panel.notices()[before..],
         [(
             NoticeLevel::Error,
-            "Catchlight opens a .clm model, a drawing (PNG, JPG or WebP), a See-through PSD \
-             or a folder of layers."
+            "Catchlight opens a .clm model, a character job's .zip file, a drawing (PNG, JPG \
+             or WebP), a See-through PSD or a folder of layers."
                 .to_owned()
         )]
     );
@@ -1822,6 +1822,69 @@ fn past_jobs_have_a_dialog_of_their_own_and_only_one_dialog_shows() {
     panel.bench.settle();
     assert_eq!(both(&panel), (true, false));
     assert_eq!(panel.selected(), boy);
+}
+
+#[test]
+fn an_exported_job_imports_as_a_copy_from_the_dialog_or_a_drop() {
+    let mut panel = Panel::new();
+    let girl = panel.drawing_file("girl.png", 240);
+    panel.open_with(vec![girl]);
+    let girl = panel.selected();
+    panel.wb().rename_character_job(&girl, "Mira").unwrap();
+    panel.bench.settle();
+    let zipped = panel.dir.path().join("Mira.zip");
+    panel
+        .wb()
+        .export_character_job(&girl, zipped.clone())
+        .unwrap();
+    panel.bench.settle();
+
+    // Imported from the past jobs, the copy opens on the steps.
+    panel.wb().open_past_jobs();
+    panel.bench.settle();
+    let past = panel.past();
+    assert_eq!(past.import.label, "Import…");
+    assert!(past.import.enabled);
+    panel.wb().import_character_job(zipped.clone()).unwrap();
+    panel.bench.settle();
+    let jobs = panel.bench.workbench.job_panel();
+    assert!(jobs.is_open() && !jobs.is_past_open());
+    let copy = panel.selected();
+    assert_ne!(copy, girl);
+    assert_eq!(panel.view().subtitle.as_deref(), Some("Mira"));
+    assert_eq!(panel.store().list().len(), 2);
+
+    // A zip file dropped on the panel imports, and so does one dropped
+    // with no dialog open.
+    assert_eq!(
+        panel.wb().drop_files(vec![zipped.clone()]).unwrap(),
+        Dropped::Panel
+    );
+    panel.bench.settle();
+    let third = panel.selected();
+    assert!(third != girl && third != copy);
+    panel.wb().close_character_jobs();
+    assert_eq!(panel.wb().drop_files(vec![zipped]), Ok(Dropped::Character));
+    panel.bench.settle();
+    assert!(panel.bench.workbench.job_panel().is_open());
+    assert_ne!(panel.selected(), third);
+    assert_eq!(panel.store().list().len(), 4);
+
+    // A zip file that holds no character job says why.
+    let notes = panel.dir.path().join("notes.zip");
+    std::fs::write(&notes, "hello").unwrap();
+    let before = panel.notices().len();
+    panel.wb().drop_files(vec![notes]).unwrap();
+    panel.bench.settle();
+    let notices = &panel.notices()[before..];
+    assert!(
+        notices
+            .iter()
+            .any(|(level, text)| *level == NoticeLevel::Error
+                && text.starts_with("The character could not be imported: ")),
+        "{notices:?}"
+    );
+    assert_eq!(panel.store().list().len(), 4);
 }
 
 #[test]

@@ -568,6 +568,18 @@ impl Shell {
                     },
                 )),
             )
+            .footer({
+                let dialog = past.import_dialog;
+                job_button("jobs-past-import", &past.import).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        files::pick(&this.bench, Want::File, dialog, cx, |wb, paths| {
+                            if let [path] = paths.as_slice() {
+                                drop(wb.import_character_job(path.clone()));
+                            }
+                        });
+                    },
+                ))
+            })
             .footer(
                 job_button("jobs-past-new", &past.new)
                     .variant(ButtonVariant::Primary)
