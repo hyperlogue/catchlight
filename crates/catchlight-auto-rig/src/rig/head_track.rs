@@ -33,6 +33,11 @@ const BEND: f64 = 0.3;
 /// How far a part's stretch costs as much as its landmarks' misses, in eye
 /// spans: a part only a few landmarks long mostly moves whole.
 const STIFF: f64 = 0.15;
+/// An eye's six landmarks carry its tilt, lean, width and height, so it
+/// takes its whole fitted shape, held only enough to stay solvable when the
+/// views show few of them.
+const EYE_STIFF: f64 = 0.02;
+const EYE_BEND: f64 = 0.5;
 /// A landmark this far from its part's motion, in eye spans, counts half.
 const NOISE: f64 = 0.08;
 /// A landmark's pull on the skin around it reaches this far, as a share of
@@ -215,12 +220,17 @@ fn seen(a: &Anchors, rest: &[DVec2], view: &View, t: &Tuning) -> (Marks, DVec2) 
 
 /// The motion that best carries a part's landmarks, given as their place
 /// from its centre, their miss and trust, with outlying ones counting less.
-fn affine(points: &[(DVec2, DVec2, f64)], span: f64) -> Motion {
+fn affine(points: &[(DVec2, DVec2, f64)], span: f64, kind: Feature) -> Motion {
+    let (stiff, most) = if kind == Feature::Eye {
+        (EYE_STIFF, EYE_BEND)
+    } else {
+        (STIFF, BEND)
+    };
     let mut weights: Vec<f64> = points.iter().map(|&(.., w)| w).collect();
     let mut motion = Motion::default();
     for _ in 0..3 {
         let total: f64 = weights.iter().sum();
-        let mut normal = DMat3::from_diagonal(DVec3::new(0.0, 1.0, 1.0) * STIFF * STIFF * total);
+        let mut normal = DMat3::from_diagonal(DVec3::new(0.0, 1.0, 1.0) * stiff * stiff * total);
         let (mut bx, mut by) = (DVec3::ZERO, DVec3::ZERO);
         for (&(at, wanted, _), &w) in points.iter().zip(&weights) {
             let row = DVec3::new(1.0, at.x / span, at.y / span);
@@ -245,8 +255,8 @@ fn affine(points: &[(DVec2, DVec2, f64)], span: f64) -> Motion {
     let gram = motion.bend.transpose() * motion.bend;
     let half = f64::midpoint(gram.x_axis.x, gram.y_axis.y);
     let widest = (half + (half * half - gram.determinant()).max(0.0).sqrt()).sqrt();
-    if widest > BEND {
-        motion.bend *= BEND / widest;
+    if widest > most {
+        motion.bend *= most / widest;
     }
     motion
 }
@@ -337,7 +347,7 @@ fn steadied(seen: &Marks, rest: &[DVec2], span: f64) -> Marks {
             }
         });
     }
-    for (part, _) in &PARTS {
+    for (part, kind) in &PARTS {
         let shown: Vec<(usize, Seen)> = part.clone().filter_map(|p| Some((p, seen[p]?))).collect();
         if shown.is_empty() {
             continue;
@@ -347,7 +357,7 @@ fn steadied(seen: &Marks, rest: &[DVec2], span: f64) -> Marks {
             .iter()
             .map(|&(p, s)| (rest[p] - middle, s.miss, s.trust))
             .collect();
-        let motion = affine(&fitted, span);
+        let motion = affine(&fitted, span, *kind);
         let trust = shown.iter().map(|(_, s)| s.trust).sum::<f64>() / part.len() as f64;
         for point in part.clone() {
             out[point] = Some(Seen {
@@ -370,10 +380,11 @@ fn flipped(view: &Marks) -> Marks {
 }
 
 /// A view's landmarks steadied by the mirror view's, so a landmark the view
-/// misses takes its mirror's.
+/// misses takes its mirror's. An eye keeps the shape its own view draws.
 fn mirrored(own: &Marks, other: &Marks) -> Marks {
     let mirror = flipped(other);
     std::array::from_fn(|point| match (own[point], mirror[point]) {
+        (Some(a), Some(_)) if feature(point) == Some(Feature::Eye) => Some(a),
         (Some(a), Some(b)) => {
             let b_trust = b.trust * MIRROR;
             let total = (a.trust + b_trust).max(f64::MIN_POSITIVE);
@@ -751,12 +762,12 @@ pub fn track(
     });
     let mut parts = [[[Motion::default(); PARTS.len()]; 3]; 3];
     for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
-        for (index, (part, _)) in PARTS.iter().enumerate() {
+        for (index, (part, kind)) in PARTS.iter().enumerate() {
             let points: Vec<_> = part
                 .clone()
                 .map(|p| (rest[p] - centres[index], values[column][row][p], 1.0))
                 .collect();
-            parts[column][row][index] = affine(&points, span);
+            parts[column][row][index] = affine(&points, span, *kind);
         }
     }
     parts[1][1] = [Motion::default(); PARTS.len()];
@@ -974,9 +985,9 @@ mod tests {
         let track = case.track();
         let eye = centre((11..17).map(|p| case.aligned(p)));
         let other = centre((17..23).map(|p| case.aligned(p)));
-        // The mirror view, which draws its eye where the fields put it,
-        // steadies this one a little.
-        let kept = by / (1.0 + MIRROR);
+        // An eye keeps its own view's drawing; the mirror view does not
+        // steady it.
+        let kept = by;
         let at = |follow, p, yaw, pitch| track.at(follow, p, yaw, pitch);
         let eyes = Follow::Feature(Feature::Eye);
         close(at(eyes, eye, 1.0, 0.0), kept, 0.05);
@@ -992,6 +1003,37 @@ mod tests {
             dvec2(-mirrored.x, mirrored.y),
             0.05,
         );
+    }
+
+    #[test]
+    fn an_eye_drawn_taller_and_tilted_takes_that_shape() {
+        let mut case = Case::new();
+        let roll = case.a.roll;
+        let (sin, cos) = 8f64.to_radians().sin_cos();
+        let shape = DMat2::from_cols(dvec2(cos, sin), dvec2(-sin, cos))
+            * DMat2::from_diagonal(dvec2(1.0, 1.15));
+        let view = case
+            .views
+            .iter_mut()
+            .find(|v| (v.yaw, v.pitch) == (1.0, 0.0))
+            .unwrap();
+        let drawn: Vec<DVec2> = (11..17)
+            .map(|p| roll.to_aligned(view.points[p].unwrap().0))
+            .collect();
+        let middle = centre(drawn.iter().copied());
+        let moved: Vec<DVec2> = drawn
+            .iter()
+            .map(|&p| (shape - DMat2::IDENTITY) * (p - middle))
+            .collect();
+        for (point, by) in (11..17).zip(&moved) {
+            let (at, _) = view.points[point].as_mut().unwrap();
+            *at = roll.to_canvas(roll.to_aligned(*at) + *by);
+        }
+        let track = case.track();
+        for (point, by) in (11..17).zip(moved) {
+            let found = track.at(Follow::Feature(Feature::Eye), case.aligned(point), 1.0, 0.0);
+            close(found, by, 0.15 * by.length() + 0.05);
+        }
     }
 
     #[test]
