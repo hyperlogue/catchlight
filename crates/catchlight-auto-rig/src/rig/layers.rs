@@ -8,7 +8,7 @@ use crate::ops::math::{self, smoothstep};
 use crate::ops::{morph, sample};
 use crate::tags;
 
-use super::fields::Cranium;
+use super::fields::{self, Cranium};
 use super::frame;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -236,8 +236,8 @@ impl Stack {
 
 pub const HEADBACK: &str = "headback";
 pub const FACE_LINE: &str = "face-line";
-/// Names the part of a side's face line along the jaw.
-pub const JAW: &str = "jaw";
+/// Names the skin drawn over a side's face line as the head turns from it.
+pub const FACE_COVER: &str = "cover";
 pub const FACE_OUT: &str = "face-out";
 pub const FEATURES: [&str; 2] = ["eye", "irides-"];
 pub const BLUSH_DEEP: &str = "blush-deep";
@@ -286,57 +286,73 @@ pub fn with_side_face(stack: Stack) -> Stack {
         rank: 0,
         ..Layer::new(HEADBACK, face.place, Rgba8::new(0, 0, [0; 4]))
     });
-    // Where each texel of the face sits on the ball, if it does, and whether
-    // it is above the ears' lobes.
+    // Where each texel of the face sits on the ball, if it does, and how far
+    // its edge leaves the ball's: below the crown, as soon as the face no
+    // longer rides the ball whole, and above the ears' lobes, easing out
+    // from their middle down.
     let ball = frame::measure(&stack).ok().map(|a| {
         let cranium = Cranium::of(&a);
+        let crown = fields::crown_rows(&a);
+        let ease = (cranium.lobe - cranium.waist).max(1.0);
         Grid::from_fn(face.image.h(), face.image.w(), |y, x| {
             let p = a
                 .roll
                 .to_aligned(face.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5)));
-            (cranium.holds(&a, p), p.y <= cranium.lobe)
+            let above = 1.0 - smoothstep((p.y - cranium.waist) / ease);
+            let below = 1.0 - smoothstep((fields::on_ball_between(crown, p.y) - 0.8) / 0.2);
+            (cranium.holds(&a, p), above * below)
         })
     });
-    back.image = side_face(&face.image, &inside, depth, sx);
-    back.alpha = face_alpha.clone();
+    let skin_colours = flat_skin(&face.image, &inside, depth, sx);
+    back.image = side_face(&face.image, &skin_colours, &inside, depth, sx);
+    // The frame keeps the whole face's outline, so the head side meshes as
+    // it did before the cut and its rest pose cannot move.
+    back.alpha = face_alpha;
     if let Some(ball) = &ball {
-        let (image, alpha) = cut_to_ball(
-            &back.image,
-            &face_alpha,
-            &inside,
-            &ball.map(|&(on, _)| on),
-            depth,
-            sx,
-        );
-        back.image = image;
-        back.alpha = alpha;
+        let on = ball.map(|&(on, _)| on);
+        back.image = cut_to_ball(&back.image, &inside, &on, depth, sx);
     }
     let ease = 0.25 * bounds.w();
-    // Each side's edge above the ears' lobes turns away with the head; the
-    // jaw's below them stays.
-    let lines: Vec<Layer> = [("r", -1.0), ("l", 1.0)]
-        .into_iter()
-        .flat_map(|(side, sign)| {
-            [
-                (format!("{FACE_LINE}-{side}"), true),
-                (format!("{FACE_LINE}-{JAW}-{side}"), false),
-            ]
-            .into_iter()
-            .filter(|(_, upper)| *upper || ball.is_some())
-            .map(move |(name, upper)| (name, upper, sign))
+    let edge = |name: String, sign: f64, image: Rgba8, part: &dyn Fn(usize, usize) -> f64| {
+        faded(Layer::new(name, face.place, image), |y, x, alpha| {
+            let column = face.place[0] + (x as f64 + 0.5) / sx;
+            let keep = ((sign * (column - bounds.cx()) + ease) / ease).clamp(0.0, 1.0);
+            let part = part(y, x);
+            (f64::from(alpha) * (lift(y, x) * 10.0).clamp(0.0, 1.0) * keep * part) as f32
         })
-        .map(|(name, upper, sign)| {
-            let line = Layer::new(name, face.place, face.image.clone());
-            faded(line, |y, x, alpha| {
-                let column = face.place[0] + (x as f64 + 0.5) / sx;
-                let keep = ((sign * (column - bounds.cx()) + ease) / ease).clamp(0.0, 1.0);
-                let part = ball
-                    .as_ref()
-                    .map_or(1.0, |ball| f64::from(u8::from(ball[(y, x)].1 == upper)));
-                (f64::from(alpha) * (lift(y, x) * 10.0).clamp(0.0, 1.0) * keep * part) as f32
-            })
+    };
+    let sides = [("r", -1.0), ("l", 1.0)];
+    let mut lines: Vec<Layer> = sides
+        .iter()
+        .map(|&(side, sign)| {
+            edge(
+                format!("{FACE_LINE}-{side}"),
+                sign,
+                face.image.clone(),
+                &|_, _| 1.0,
+            )
         })
         .collect();
+    // The edge above the ears' lobes turns away with the head, so skin is
+    // drawn over both lines there as it turns; the jaw's line below them
+    // stays. Covering rather than splitting the line keeps the rest pose
+    // drawn exactly as the face was.
+    if let Some(ball) = &ball {
+        // Opaque two texels past the line, so no filtered read of its soft
+        // edge shows through.
+        let (h, w) = (face.image.h(), face.image.w());
+        let skin = Grid::from_fn(h, w, |y, x| {
+            let [r, g, b] = skin_colours[(y, x)].map(byte);
+            let near = (y.saturating_sub(2)..(y + 3).min(h))
+                .flat_map(|y| (x.saturating_sub(2)..(x + 3).min(w)).map(move |x| (y, x)))
+                .any(|at| face.image[at][3] > 0);
+            [r, g, b, if near { u8::MAX } else { 0 }]
+        });
+        for (side, sign) in sides {
+            let name = format!("{FACE_LINE}-{FACE_COVER}-{side}");
+            lines.push(edge(name, sign, skin.clone(), &|y, x| ball[(y, x)].1));
+        }
+    }
     let mut bare = face.clone();
     for (y, x, pixel) in face.image.cells() {
         let alpha = f64::from(pixel[3]) * (1.0 - lift(y, x));
@@ -346,6 +362,7 @@ pub fn with_side_face(stack: Stack) -> Stack {
     let cheek_fade = inside.map(|&d| smoothstep(d / reach) as f32);
     let skin: Vec<String> = std::iter::once(bare.name.clone())
         .chain(lines.iter().map(|line| line.name.clone()))
+        .filter(|name| !name.contains(FACE_COVER))
         .chain([HEADBACK.to_owned()])
         .collect();
     let drawn = |layer: Layer| {
@@ -393,16 +410,11 @@ pub fn with_side_face(stack: Stack) -> Stack {
 }
 
 /// The side face cut to `ball`, its new edge drawn with the face's own
-/// outline colour where it leaves the face's edge. The face's edge band,
-/// `band` deep, shows what lies behind it at rest, so it stays whole.
-fn cut_to_ball(
-    side: &Rgba8,
-    face_alpha: &Grid<f32>,
-    inside: &Grid<f64>,
-    ball: &Mask,
-    band: f64,
-    sx: f64,
-) -> (Rgba8, Grid<f32>) {
+/// outline colour where it leaves the face's edge. Wherever the face shows
+/// what lies behind it at rest, in its edge band, `band` deep, or where it
+/// is not opaque, the side stays whole, with the band's own depth again to
+/// spare for a filtered or mipmapped read across its inner edge.
+fn cut_to_ball(side: &Rgba8, inside: &Grid<f64>, ball: &Mask, band: f64, sx: f64) -> Rgba8 {
     let within = Grid::from_fn(ball.h(), ball.w(), |y, x| {
         ball[(y, x)] && inside[(y, x)] > 0.0
     });
@@ -410,39 +422,42 @@ fn cut_to_ball(
     let stroke = inside.map(|&d| !(d > 0.0 && d <= 1.2 * sx));
     let (_, nearest) = sample::nearest(&stroke);
     let mut image = side.clone();
-    let alpha = Grid::from_fn(side.h(), side.w(), |y, x| {
+    let (h, w) = (image.h(), image.w());
+    for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
         let (d, own) = (depth[(y, x)], inside[(y, x)]);
-        if own <= band {
-            return face_alpha[(y, x)];
+        let pixel = &mut image[(y, x)];
+        if own <= 2.0 * band || pixel[3] < u8::MAX {
+            continue;
         }
-        let cover = (d.min(own) - 0.5).clamp(0.0, 1.0) as f32;
         if d + 0.5 < own {
             let line = ((1.2 * sx + sx - d) / sx).clamp(0.0, 1.0);
             let ink = side[nearest[(y, x)]];
-            let pixel = &mut image[(y, x)];
             for (value, ink) in pixel.iter_mut().zip(ink).take(3) {
                 *value = byte((f64::from(*value) * (1.0 - line) + f64::from(ink) * line) as f32);
             }
         }
+        let cover = (d.min(own) - 0.5).clamp(0.0, 1.0) as f32;
         let keep = if d > 0.0 {
             cover.max(f32::from(u8::from(d >= own)))
         } else {
             0.0
         };
-        let pixel = &mut image[(y, x)];
         pixel[3] = byte(f32::from(pixel[3]) * keep);
-        face_alpha[(y, x)].min(keep)
-    });
-    (image, alpha)
+    }
+    image
 }
 
-fn side_face(face: &Rgba8, inside: &Grid<f64>, depth: f64, sx: f64) -> Rgba8 {
+/// The face's skin colours carried out over its edge band.
+fn flat_skin(face: &Rgba8, inside: &Grid<f64>, depth: f64, sx: f64) -> Rgb {
     let (_, nearest) = sample::nearest(&inside.map(|&d| d <= depth));
     let colours: Rgb = nearest.map(|&at| {
         let [r, g, b, _] = face[at];
         [r, g, b].map(f32::from)
     });
-    let skin = cv::gaussian_blur(&colours, 2.0 * sx, Border::Reflect101);
+    cv::gaussian_blur(&colours, 2.0 * sx, Border::Reflect101)
+}
+
+fn side_face(face: &Rgba8, skin: &Rgb, inside: &Grid<f64>, depth: f64, sx: f64) -> Rgba8 {
     Grid::from_fn(face.h(), face.w(), |y, x| {
         let d = inside[(y, x)];
         let line = ((1.2 * sx + sx - d) / sx).clamp(0.0, 1.0);
@@ -761,23 +776,16 @@ mod tests {
                 "ears-l",
                 "face",
                 "face-line-r",
-                "face-line-jaw-r",
                 "face-line-l",
-                "face-line-jaw-l",
+                "face-line-cover-r",
+                "face-line-cover-l",
                 "face-out",
                 "blush-l"
             ]
         );
         assert_eq!(
             stack.layers[8].masks,
-            [
-                "face",
-                "face-line-r",
-                "face-line-jaw-r",
-                "face-line-l",
-                "face-line-jaw-l",
-                "headback"
-            ]
+            ["face", "face-line-r", "face-line-l", "headback"]
         );
         assert_eq!(stack.layers[2].image[(30, 30)][3], 255);
         assert_eq!(stack.layers[2].image[(0, 0)][3], 0);
@@ -786,12 +794,11 @@ mod tests {
         assert!(stack.layers.iter().enumerate().all(|(i, l)| l.rank == i));
         let (back, face) = (&stack.layers[0], &stack.layers[2]);
         assert!(back.alpha.cells().all(|(y, x, &a)| a <= face.alpha[(y, x)]));
-        let (upper, jaw) = (&stack.layers[3], &stack.layers[4]);
+        let (line, cover) = (&stack.layers[3], &stack.layers[5]);
         assert!(
-            upper
-                .alpha
+            line.alpha
                 .cells()
-                .all(|(y, x, &a)| a == 0.0 || jaw.alpha[(y, x)] == 0.0)
+                .any(|(y, x, &a)| a > 0.0 && cover.alpha[(y, x)] >= a)
         );
     }
 

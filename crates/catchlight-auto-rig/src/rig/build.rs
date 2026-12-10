@@ -14,11 +14,12 @@ use super::frame::{self, Anchors, Roll, SIDES};
 use super::gaze_rotation::{self, Gaze, Travel};
 use super::head_track::{Follow, Track};
 use super::layers::{
-    FACE_LINE, FACE_OUT, FEATURES, HEADBACK, JAW, Layer, REST_BLUSH, Rect, SOLID, Stack, rest_blush,
+    FACE_COVER, FACE_LINE, FACE_OUT, FEATURES, HEADBACK, Layer, REST_BLUSH, Rect, SOLID, Stack,
+    rest_blush,
 };
 use super::mouth::{self, Mouth};
 use super::mouth_art::is_mouth;
-use super::parts::{COVER, Detail, band_mesh, cut_mesh, mesh, split_at_row};
+use super::parts::{COVER, Detail, PartMesh, band_mesh, cut_mesh, mesh, split_at_row};
 use super::pitch::CONTROL as BODY_PITCH;
 use super::sheet::Blend;
 use super::tree::{Axis, Deform, Fade, Group, Model, Node, Param, Part, Sensor, flatten};
@@ -838,10 +839,20 @@ impl<'a> Builder<'a> {
             part.fades.push(blush_fade(part.layer));
         }
         let mut lines = self.take_where(Detail::Skin, |layer| layer.tag.starts_with(FACE_LINE));
+        // A cover is drawn on its line's own mesh, so it reaches every texel
+        // of the line that is drawn at all.
+        let meshes: Vec<(String, PartMesh)> = lines
+            .iter()
+            .map(|part| (part.layer.tag.clone(), part.mesh.clone()))
+            .collect();
         for part in lines
             .iter_mut()
-            .filter(|part| !part.layer.tag.contains(JAW))
+            .filter(|part| part.layer.tag.contains(FACE_COVER))
         {
+            let line = part.layer.tag.replace(&format!("{FACE_COVER}-"), "");
+            if let Some((_, mesh)) = meshes.iter().find(|(tag, _)| *tag == line) {
+                part.mesh = mesh.clone();
+            }
             let sign = if part.layer.tag.ends_with('r') {
                 -1.0
             } else {
@@ -849,7 +860,7 @@ impl<'a> Builder<'a> {
             };
             let axis = [Axis::new(&HEAD_YAW, TURN_KEYS)];
             part.fades.push(Fade::new(axis, move |v| {
-                (1.0 + sign * v[0] / 15.0).clamp(0.0, 1.0)
+                (-sign * v[0] / 15.0).clamp(0.0, 1.0)
             }));
         }
         let mut members = self.take(Detail::Skin, &FACE_TAGS);
@@ -1478,6 +1489,35 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn at_rest_no_frame_moves_its_art() {
+        let file = document(&Rig::new(&character(), None).unwrap()).unwrap();
+        let model = Loaded::from_clm_bytes(&file.encode().unwrap()).unwrap();
+        let mut puppet = Puppet::new(&model);
+        puppet.set_motion_responses_enabled(false);
+        puppet.tick(&model, 1.0 / 60.0);
+        let frames = file
+            .doc
+            .nodes
+            .iter()
+            .filter(|node| matches!(node.kind, ClmNodeKind::MeshGroup(_)));
+        let mut seen = 0;
+        for node in frames {
+            let offsets = puppet
+                .combined_deform(puppet.node_idx(&node.id).unwrap())
+                .unwrap();
+            assert!(
+                offsets
+                    .iter()
+                    .all(|&offset| offset == catchlight_core::Vec2::ZERO),
+                "{}",
+                node.name
+            );
+            seen += 1;
+        }
+        assert!(seen > 5);
     }
 
     #[test]

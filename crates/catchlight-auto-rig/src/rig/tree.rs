@@ -38,6 +38,15 @@ impl Param {
     fn position(&self, value: f64) -> f64 {
         (value - self.min) / (self.max - self.min)
     }
+
+    /// Where the runtime reads `value` along this param's keys: it scales in
+    /// f32, and a key written any other way can miss the default by a
+    /// rounding step, so the rest pose would blend in a little of the next
+    /// key's pose.
+    fn read_at(&self, value: f64) -> f32 {
+        let (min, max) = (self.min as f32, self.max as f32);
+        ((value as f32).clamp(min, max) - min) / (max - min)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -562,7 +571,12 @@ pub fn param_id(param: &Param) -> Result<ParamId> {
 }
 
 fn binding(binding: &Binding, ids: &[NodeId]) -> Result<ClmBinding> {
-    let positions = |axis: &Axis| axis.positions().iter().map(|&at| at as f32).collect();
+    let positions = |axis: &Axis| {
+        axis.keys
+            .iter()
+            .map(|&key| axis.param.read_at(key))
+            .collect()
+    };
     Ok(ClmBinding {
         params: binding
             .axes
