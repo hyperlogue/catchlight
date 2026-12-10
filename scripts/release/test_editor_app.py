@@ -10,12 +10,13 @@ from editor_app import TARGETS, asset_name, bundle, package
 
 
 class EditorAppTests(unittest.TestCase):
-    def test_every_target_has_a_versionless_asset(self):
-        names = {asset_name(target) for target in TARGETS}
+    def test_every_archived_target_has_a_versionless_asset(self):
+        names = {asset_name(target) for target in TARGETS if 'apple' not in target}
         self.assertIn('catchlight-editor-x86_64-pc-windows-msvc.zip', names)
-        self.assertIn('catchlight-editor-aarch64-apple-darwin.tar.gz', names)
-        with self.assertRaises(ValueError):
-            asset_name('wasm32-unknown-unknown')
+        self.assertIn('catchlight-editor-aarch64-unknown-linux-gnu.tar.gz', names)
+        for target in ['wasm32-unknown-unknown', 'aarch64-apple-darwin', 'x86_64-apple-darwin']:
+            with self.assertRaises(ValueError):
+                asset_name(target)
 
     def test_archives_hold_both_executables_and_the_notices(self):
         with tempfile.TemporaryDirectory() as temp:

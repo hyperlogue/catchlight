@@ -93,7 +93,10 @@ jobs:
             done
           fi
           python scripts/release/editor_app.py smoke "$bins"
-          python scripts/release/editor_app.py package "$TARGET" "$bins" dist/editor-app
+          # macOS releases only the DMG.
+          if [[ $TARGET != *apple-darwin ]]; then
+            python scripts/release/editor_app.py package "$TARGET" "$bins" dist/editor-app
+          fi
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:

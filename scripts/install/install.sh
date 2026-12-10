@@ -8,7 +8,7 @@
 # CATCHLIGHT_INSTALL_DIR  where the binaries go (default: ~/.local/bin)
 # CATCHLIGHT_DOWNLOAD_URL a mirror holding the release assets (overrides both)
 #
-# The archive is checked against the release's SHA256SUMS before anything is
+# The archive (on macOS, the DMG) is checked against the release's SHA256SUMS before anything is
 # installed. Everything runs from `main` at the last line, so a download cut
 # short runs nothing.
 set -eu
@@ -44,7 +44,11 @@ main() {
     base="https://github.com/$repo/releases/download/$version"
   fi
   dir=${CATCHLIGHT_INSTALL_DIR:-$HOME/.local/bin}
-  asset=catchlight-editor-$target.tar.gz
+  # macOS releases the app only in its DMG; the binaries are copied out of it.
+  case $target in
+    *-apple-darwin) asset=catchlight-editor-$target.dmg ;;
+    *) asset=catchlight-editor-$target.tar.gz ;;
+  esac
 
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT INT TERM
@@ -72,10 +76,20 @@ main() {
     exit 1
   fi
 
-  tar -xzf "$tmp/$asset" -C "$tmp"
+  case $asset in
+    *.dmg)
+      hdiutil attach "$tmp/$asset" -nobrowse -readonly -noautoopen -mountpoint "$tmp/mount" >/dev/null
+      trap 'hdiutil detach "$tmp/mount" >/dev/null 2>&1 || hdiutil detach -force "$tmp/mount" >/dev/null 2>&1; rm -rf "$tmp"' EXIT INT TERM
+      bins="$tmp/mount/Catchlight Editor.app/Contents/MacOS"
+      ;;
+    *)
+      tar -xzf "$tmp/$asset" -C "$tmp"
+      bins="$tmp/catchlight-editor-$target"
+      ;;
+  esac
   mkdir -p "$dir"
   for name in catchlight-editor catchlight-editor-cli; do
-    cp "$tmp/catchlight-editor-$target/$name" "$dir/$name.new"
+    cp "$bins/$name" "$dir/$name.new"
     chmod 755 "$dir/$name.new"
     mv "$dir/$name.new" "$dir/$name"
     echo "installed $("$dir/$name" --version) to $dir"

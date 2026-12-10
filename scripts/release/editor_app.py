@@ -3,7 +3,7 @@
 
     python editor_app.py smoke <bin-dir>
     python editor_app.py smoke <bin-dir> --arch x86_64
-    python editor_app.py package <target> <bin-dir> <out-dir>
+    python editor_app.py package <target> <bin-dir> <out-dir>   (not macOS)
     python editor_app.py bundle <bin-dir> <out-dir>
 
 `<bin-dir>` holds both binaries, as `cargo build --release` leaves them.
@@ -51,6 +51,8 @@ ICON = ROOT / 'crates' / NAME / 'macos' / 'AppIcon.icns'
 def asset_name(target):
     if target not in TARGETS:
         raise ValueError(f'unknown target {target}')
+    if 'apple' in target:
+        raise ValueError(f'{target} ships only as a DMG')
     suffix = '.zip' if 'windows' in target else '.tar.gz'
     return f'{NAME}-{target}{suffix}'
 
