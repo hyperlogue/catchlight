@@ -97,7 +97,7 @@ function HeroDownload({ platform }: { platform: Platform }) {
         <a className="home-button primary large" href={target ? DOWNLOADS[target] : "#download"}>
           Download Catchlight Editor
         </a>
-        <a className="home-button secondary large" href="?demo=editor">Live demo</a>
+        <a className="home-button secondary large" href="#demos">Live demo</a>
       </div>
       <div className="home-platform">
         <label htmlFor="home-platform">Platform</label>
