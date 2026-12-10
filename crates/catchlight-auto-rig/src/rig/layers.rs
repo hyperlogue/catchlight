@@ -619,11 +619,12 @@ pub fn with_neck_under_face(mut stack: Stack) -> Stack {
 const OUTSIDE: f64 = 2.0;
 
 /// A drawn side outline of the neck: the line `x = at + lean·y` its
-/// half-alpha crossing follows, and the pixels across it, from `OUTSIDE`
-/// texels outside to `depth` inside.
+/// half-alpha crossing follows where it starts at `top`, and the pixels
+/// across it, from `OUTSIDE` texels outside to `depth` inside.
 struct Outline {
     at: f64,
     lean: f64,
+    top: f64,
     across: Vec<[f64; 4]>,
 }
 
@@ -656,6 +657,7 @@ fn side_outline(
     reach: (usize, usize),
     inward: f64,
     depth: usize,
+    stretch: usize,
 ) -> Option<Outline> {
     let (from, to) = reach;
     let mut crossings = Vec::new();
@@ -692,17 +694,19 @@ fn side_outline(
     if crossings.len() < 2 {
         return None;
     }
-    let n = crossings.len() as f64;
-    let (my, mx) = crossings
+    let start = &crossings[..stretch.clamp(2, crossings.len())];
+    let n = start.len() as f64;
+    let (my, mx) = start
         .iter()
         .fold((0.0, 0.0), |(sy, sx), (y, x)| (sy + y / n, sx + x / n));
-    let (sxy, syy) = crossings.iter().fold((0.0, 0.0), |(sxy, syy), (y, x)| {
+    let (sxy, syy) = start.iter().fold((0.0, 0.0), |(sxy, syy), (y, x)| {
         (sxy + (y - my) * (x - mx), syy + (y - my).powi(2))
     });
     let lean = if syy > 0.0 { sxy / syy } else { 0.0 };
     Some(Outline {
         at: mx - lean * my,
         lean,
+        top: crossings[0].0,
         across: (0..across[0].len())
             .map(|k| {
                 std::array::from_fn(|c| {
@@ -800,7 +804,6 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
     let middle = first as f64 + (count - 1) as f64 / 2.0;
     let neck_top = math::median(&solid_tops) + 2.0;
     let target_row = (target - neck.place[1]) * texels.y + extra as f64;
-    let rise = (neck_top - target_row).max(1.0);
     let own: Vec<usize> = found
         .iter()
         .map(|column| column.map_or(h, |(top, ..)| top + 2))
@@ -811,8 +814,12 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
         (first + count + inside).min(out.w()),
     );
     let fit = (highest + inside).min(h)..(highest + 4 * inside).min(h);
-    let left = side_outline(&out, fit.clone(), reach, 1.0, 2 * inside)?;
-    let right = side_outline(&out, fit, reach, -1.0, 2 * inside)?;
+    // The grown sides leave along the drawn lines' direction where they
+    // start, not their whole run's, and only begin to narrow above there.
+    let left = side_outline(&out, fit.clone(), reach, 1.0, 2 * inside, inside)?;
+    let right = side_outline(&out, fit, reach, -1.0, 2 * inside, inside)?;
+    let neck_top = neck_top.min(left.top).min(right.top);
+    let rise = (neck_top - target_row).max(1.0);
 
     let start = own[first..first + count].iter().copied().max()?.min(h - 1);
     for row in (target_row.max(0.0) as usize..start).rev() {
@@ -1046,7 +1053,7 @@ mod tests {
     }
 
     #[test]
-    fn the_necks_side_outlines_run_on_up_along_their_lean() {
+    fn the_necks_side_outlines_run_on_up_the_way_they_start() {
         let face = layer(
             "face",
             [0.0, 0.0, 80.0, 60.0],
@@ -1054,7 +1061,8 @@ mod tests {
             [252, 242, 236, 255],
         );
         let (tone, ink) = ([200, 120, 100, 255], [60, 30, 30, 255]);
-        let edge = |y: usize| 12 - y / 5;
+        // Widening by a texel a row at the top, then upright.
+        let edge = |y: usize| 12 - y.min(8);
         let mut image = Rgba8::new(30, 40, tone);
         for y in 0..30 {
             for x in 0..40 {
@@ -1070,7 +1078,7 @@ mod tests {
         let stack = with_neck_under_face(Stack::new(dvec2(80.0, 80.0), vec![neck, face]));
         let neck = &stack.layers[0];
         let grown = neck.image.shape().0 - 30;
-        for above in [2, 4] {
+        for (above, expected) in [(2, 14), (4, 16)] {
             let y = grown - above;
             let darkest = |columns: std::ops::Range<usize>| {
                 columns
@@ -1080,7 +1088,7 @@ mod tests {
             };
             let (left, right) = (darkest(8..20), darkest(20..32));
             assert!(neck.image[(y, left)][0] < 150, "row {y}");
-            assert!(left > 12 && left <= 14, "row {y}: {left}");
+            assert!(left.abs_diff(expected) <= 1, "row {y}: {left}");
             assert_eq!(left + right, 39, "row {y}");
             assert_eq!(neck.image[(y, 20)], tone, "row {y}");
         }
