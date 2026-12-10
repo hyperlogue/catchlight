@@ -11,7 +11,7 @@ use crate::grid::Mask;
 use crate::ops::math::least_squares;
 
 /// Each tuning a fit may move, and the range it stays in.
-const KNOBS: [(&str, f64, f64); 24] = [
+const KNOBS: [(&str, f64, f64); 23] = [
     ("turn_degrees", 10.0, 45.0),
     ("nod_degrees", 2.0, 25.0),
     ("nod_down", 0.2, 1.0),
@@ -35,7 +35,6 @@ const KNOBS: [(&str, f64, f64); 24] = [
     ("jaw_down", 0.0, 0.35),
     ("cheek_bulge", 0.0, 0.6),
     ("chin_relief", 0.0, 1.0),
-    ("chin_width", 0.2, 1.0),
 ];
 /// The tunings that only move the whole head.
 const PLACING: [&str; 3] = ["shift_x", "shift_y", "turn_lift"];

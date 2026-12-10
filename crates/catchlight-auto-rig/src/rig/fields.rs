@@ -88,7 +88,6 @@ tuning! {
     jaw_down: 0.1,
     cheek_bulge: 0.2,
     chin_relief: 0.3,
-    chin_width: 0.45,
     headback_follow: 60.0,
     nod_shear: 1.0,
     head_depth: 1.3,
@@ -280,7 +279,7 @@ fn surface(a: &Anchors, p: DVec2, pose: &Pose, t: &Tuning, shape: &Surface) -> D
     let w = y / radius;
     let rim = (1.0 - u * u).clamp(0.0, 1.0);
     let chin = if shape.chin {
-        t.chin_relief * chin_bump(a, p, u, t)
+        t.chin_relief * chin_bump(a, p)
     } else {
         0.0
     };
@@ -304,12 +303,21 @@ pub fn skin(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
 fn cheek_bulge(a: &Anchors, p: DVec2, u: f64, pose: &Pose, t: &Tuning) -> f64 {
     let v = (p.y - a.eye_y) / (a.chin_y - a.eye_y).max(1e-6);
     let far = (sign(pose.turn) * u).clamp(0.0, 1.2);
-    t.cheek_bulge * a.rx * pose.turn.sin() * far * far * (-((v - 0.55) / 0.4).powi(2)).exp()
+    // Straight across and flat below the cheekbone, so the jaw under it
+    // keeps one curve.
+    t.cheek_bulge * a.rx * pose.turn.sin() * far * smoothstep((v - 0.15) / 0.4)
 }
 
-fn chin_bump(a: &Anchors, p: DVec2, u: f64, t: &Tuning) -> f64 {
-    let v = smoothstep((p.y - a.mouth_y) / (a.chin_y - a.mouth_y).max(1e-6));
-    v * (-(u / t.chin_width).powi(2)).exp()
+/// How far the chin stands out at `p`: fully at its tip, falling straight to
+/// nothing at the jaw's widest. Taking the farther of the two ways out keeps
+/// any straight line of the jaw straight or bulging as the chin moves, never
+/// dented.
+fn chin_bump(a: &Anchors, p: DVec2) -> f64 {
+    let x = p.x - a.cx;
+    let jaw = a.jaw[usize::from(x >= 0.0)];
+    let across = x.abs() / jaw.x.max(1.0);
+    let up = (a.chin_y - p.y) / (a.chin_y - jaw.y).max(1e-6);
+    (1.0 - across.max(up)).clamp(0.0, 1.0)
 }
 
 fn chin_lift(a: &Anchors, p: DVec2, pose: &Pose, t: &Tuning) -> DVec2 {

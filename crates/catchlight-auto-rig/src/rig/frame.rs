@@ -86,6 +86,9 @@ pub struct Anchors {
     pub outline: Outline,
     pub front_outline: Outline,
     pub head_outline: Outline,
+    /// Where the face is widest at or below the mouth, on the left then the
+    /// right: how far out from `cx`, and on which row.
+    pub jaw: [DVec2; 2],
     pub eyes: BTreeMap<&'static str, Eye>,
     pub brows: BTreeMap<&'static str, Rect>,
     pub ears: BTreeMap<&'static str, Rect>,
@@ -303,6 +306,17 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
         (None, None) => shoulder_y + face0.h() * 1.5,
     };
 
+    let head_outline = outline(stack, &roll, cx, &face, |_| false, true);
+    let jaw = [true, false].map(|left| {
+        let rows = head_outline
+            .ys
+            .iter()
+            .filter(|&&y| y > mouth_y && y < face.y1);
+        rows.map(|&y| dvec2(head_outline.half(left, y), y)).fold(
+            dvec2(head_outline.half(left, mouth_y), mouth_y),
+            |best, row| if row.x > best.x { row } else { best },
+        )
+    });
     Ok(Anchors {
         roll,
         face,
@@ -323,7 +337,8 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
             |tag| tag.contains("hair") && !tag.contains("back"),
             false,
         ),
-        head_outline: outline(stack, &roll, cx, &face, |_| false, true),
+        head_outline,
+        jaw,
         eyes,
         brows: sided("eyebrow"),
         ears: sided("ears"),

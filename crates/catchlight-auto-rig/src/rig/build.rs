@@ -872,7 +872,9 @@ impl<'a> Builder<'a> {
             part.deforms.extend(carried.iter().cloned());
         }
         let turned = self.tracked(Follow::Shell, fields::crowned);
-        Group::new("Face", [turned], (24, 24), nodes(members))
+        // Fine enough that the jaw's line bends as smoothly as the field
+        // moving it.
+        Group::new("Face", [turned], (48, 48), nodes(members))
     }
 
     fn on_skin(&self) -> Vec<Deform<'a>> {
