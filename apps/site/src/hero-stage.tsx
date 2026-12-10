@@ -103,7 +103,9 @@ export function HeroStage() {
   const [progress, setProgress] = useState<number>();
   const [player, setPlayer] = useState<Player>();
   const [failed, setFailed] = useState(false);
-  const [shown, setShown] = useState<string>();
+  const [shown, setShown] = useState<string | undefined>("happy");
+  const mood = useRef(shown);
+  mood.current = shown;
   const [speaking, setSpeaking] = useState<string>();
   const [touched, setTouched] = useState(false);
   const [meshed, setMeshed] = useState(false);
@@ -131,6 +133,7 @@ export function HeroStage() {
       made = created;
       created.frame("head", BUST);
       created.setBlinking(true);
+      created.express(mood.current, { fade: 0 });
       // Under the overlay and the labels, which come after the poster.
       host.current!.querySelector("img")!.after(canvas);
       stage.current = canvas;
@@ -160,7 +163,6 @@ export function HeroStage() {
     const idle = setInterval(() => {
       if (idles.length && !player.playing()) player.play(idles[next++ % idles.length]!);
     }, 250);
-    const greeting = setTimeout(() => player.express("happy", { hold: 2 }), 900);
 
     const look = (event: PointerEvent) => {
       const box = canvas.getBoundingClientRect();
@@ -172,16 +174,18 @@ export function HeroStage() {
     document.documentElement.addEventListener("pointerleave", () => player.lookAt(), { signal });
 
     let tester: Promise<HitTester> | undefined;
+    let settling: ReturnType<typeof setTimeout> | undefined;
     canvas.addEventListener("click", event => {
       tester ??= player.hitTester({ detail: 4 });
       void tester.then(hits => {
         const touch = hits.touch(event.offsetX, event.offsetY);
         if (!touch) return;
         setTouched(true);
-        setShown(undefined);
         // Hair lies over the face and is outside the head zone, so any part under the point counts.
         const head = touch.parts.some(part => part.zones.includes("head"));
-        player.express(head ? "happy" : "surprised", { hold: 1.6 });
+        player.express(head ? "happy" : "surprised");
+        clearTimeout(settling);
+        settling = setTimeout(() => player.express(mood.current), 1600);
       }, () => {});
     }, { signal });
 
@@ -198,7 +202,7 @@ export function HeroStage() {
       controller.abort();
       watcher.disconnect();
       clearInterval(idle);
-      clearTimeout(greeting);
+      clearTimeout(settling);
     };
   }, [player]);
 
