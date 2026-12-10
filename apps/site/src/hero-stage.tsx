@@ -152,7 +152,7 @@ export function HeroStage() {
     <div className="home-stage" data-live={player ? "" : undefined}>
       <div className="home-stage-view" ref={host}>
         <img className="home-stage-poster" src={poster} alt={player ? "" : "Lan, a Catchlight character"}
-          width="880" height="1000" />
+          width="924" height="1050" />
         {player && <span className="home-stage-tier">Live · {TIER[player.gpuTier] ?? player.gpuTier}</span>}
         {player && !touched && <span className="home-stage-hint">Move your cursor or tap Lan</span>}
         {loading && (
