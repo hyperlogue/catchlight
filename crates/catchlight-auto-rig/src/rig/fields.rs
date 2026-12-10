@@ -656,7 +656,7 @@ pub fn skull(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
 /// The share of the head side's swing the ear the head turns from follows:
 /// it sits nearer the turn's axis than the back of the head, which shows
 /// past it.
-pub const EAR_SWING: f64 = 0.2;
+pub const EAR_SWING: f64 = 0.4;
 
 /// The ear the head turns toward tucks behind the face; the other keeps
 /// between the face and the head's side.
