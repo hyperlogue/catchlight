@@ -3,8 +3,10 @@ import stageIcon from "../../../assets/app-icons/stage.svg";
 import studioIcon from "../../../assets/app-icons/studio.svg";
 import logo from "../../../assets/logo-transparent.svg";
 import editorIcon from "../../../crates/catchlight-editor/macos/AppIcon.svg";
+import { HeroStage } from "./hero-stage.js";
 
 const REPO = "https://github.com/hyperlogue/catchlight";
+const DISCUSSIONS = `${REPO}/discussions`;
 const RELEASES = `${REPO}/releases/latest`;
 // Release assets carry no version, so these always name the newest build.
 const LATEST = `${RELEASES}/download`;
@@ -108,6 +110,18 @@ function HeroDownload({ platform }: { platform: Platform }) {
   );
 }
 
+function useStars(): number | undefined {
+  const [stars, setStars] = useState<number>();
+  useEffect(() => {
+    let live = true;
+    fetch("https://api.github.com/repos/hyperlogue/catchlight")
+      .then(response => response.json() as Promise<{ stargazers_count?: number }>)
+      .then(({ stargazers_count: count }) => { if (live && count) setStars(count); }, () => {});
+    return () => { live = false; };
+  }, []);
+  return stars;
+}
+
 function Command({ label, command }: { label: string; command: string }) {
   const [copied, setCopied] = useState(false);
   const code = useRef<HTMLElement>(null);
@@ -196,6 +210,7 @@ const DEMOS = [
 export function Home() {
   const platform = usePlatform();
   const { os, arch } = platform;
+  const stars = useStars();
   return (
     <div className="home">
       <header className="home-header home-wrap">
@@ -207,10 +222,12 @@ export function Home() {
             <li><a href="#apps">Apps</a></li>
             <li><a href="#download">Download</a></li>
             <li><a href="#demos">Demos</a></li>
+            <li><a href={DISCUSSIONS}>Community</a></li>
             <li>
-              <a href={REPO}>
+              <a className="home-star" href={REPO}>
                 <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d={GITHUB_MARK} />
-                </svg>GitHub
+                </svg>Star{stars !== undefined && <span>{stars.toLocaleString("en")}</span>}
+                <span className="home-hidden"> on GitHub</span>
               </a>
             </li>
           </ul>
@@ -219,12 +236,14 @@ export function Home() {
 
       <main>
         <section className="home-hero home-wrap" aria-labelledby="home-title">
-          <div>
-            <h1 id="home-title">Bring a character to life.</h1>
-            <p className="home-lede">Catchlight is open-source 2.5D character animation by mesh deformation.</p>
+          <h1 id="home-title">Bring a character to life.</h1>
+          <HeroStage />
+          <div className="home-hero-body">
+            <p className="home-lede">
+              Open-source 2.5D animation. One illustration becomes a character that turns, talks and looks back at you.
+            </p>
             <HeroDownload platform={platform} />
           </div>
-          <img className="home-hero-art" src={editorIcon} alt="" width="320" height="320" />
         </section>
 
         <section className="home-section home-wrap" id="apps" aria-labelledby="apps-title">
@@ -318,6 +337,7 @@ export function Home() {
           </p>
           <ul>
             <li><a href={REPO}>GitHub</a></li>
+            <li><a href={DISCUSSIONS}>Community</a></li>
             <li><a href={RELEASES}>Releases</a></li>
           </ul>
         </div>

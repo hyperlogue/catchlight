@@ -11,11 +11,13 @@ export function showLoading(label: string, detail: string, fraction?: number): v
   }
 }
 
-export async function downloadModel(url: string, name: string, modelSize?: number): Promise<Uint8Array> {
+export async function downloadModel(
+  url: string, name: string, modelSize?: number, show: typeof showLoading = showLoading,
+): Promise<Uint8Array> {
   let total = modelSize !== undefined && Number.isFinite(modelSize) && modelSize > 0 ? modelSize : undefined;
   const describe = (received: number) => {
     const size = `${(received / 1048576).toFixed(1)} MB`;
-    showLoading("Downloading model…", total !== undefined && received <= total
+    show("Downloading model…", total !== undefined && received <= total
       ? `${name} · ${size} / ${(total / 1048576).toFixed(1)} MB · ${Math.floor(received / total * 100)}%`
       : `${name} · ${size} received`, total !== undefined && received <= total ? received / total : undefined);
   };

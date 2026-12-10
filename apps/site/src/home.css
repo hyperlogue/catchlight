@@ -116,12 +116,16 @@ html[data-page="home"] .loading {
 
 .home-hero {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 64px;
-  padding-block: 72px 120px;
+  grid-template: "title stage" auto "body stage" auto / minmax(0, 1fr) auto;
+  column-gap: 64px;
+  padding-block: 56px 112px;
+}
+.home-hero-body {
+  grid-area: body;
 }
 .home-hero h1 {
+  grid-area: title;
+  align-self: end;
   margin: 0;
   font-size: clamp(40px, 4.5vw + 20px, 64px);
   line-height: 1.05;
@@ -167,10 +171,153 @@ html[data-page="home"] .loading {
   color: var(--muted);
   font-size: 17px;
 }
-.home-hero-art {
-  inline-size: clamp(220px, 24vw, 340px);
-  block-size: auto;
-  filter: drop-shadow(0 28px 44px rgb(26 36 48 / 0.16));
+.home-star span:not(.home-hidden) {
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: #1a24300f;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.home-stage {
+  grid-area: stage;
+  align-self: center;
+  inline-size: clamp(320px, 36vw, 460px);
+  border: 1px solid var(--line);
+  border-radius: 28px;
+  background: var(--surface);
+  box-shadow: 0 28px 56px rgb(26 36 48 / 0.1);
+  overflow: hidden;
+}
+.home-stage-view {
+  position: relative;
+  aspect-ratio: 22 / 25;
+  background: radial-gradient(120% 90% at 50% 20%, #eef4fb 0%, #dfe9f5 60%, #d3e0f0 100%);
+}
+.home-stage-poster,
+.home-stage-view canvas {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+}
+.home-stage-view canvas {
+  cursor: pointer;
+  touch-action: pan-y;
+}
+.home-stage[data-live] .home-stage-poster {
+  visibility: hidden;
+}
+.home-stage-tier,
+.home-stage-hint,
+.home-stage-loading {
+  position: absolute;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #ffffffd9;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  pointer-events: none;
+}
+.home-stage-tier {
+  inset-block-start: 14px;
+  inset-inline-start: 14px;
+}
+.home-stage-tier::before {
+  content: "";
+  display: inline-block;
+  inline-size: 8px;
+  block-size: 8px;
+  margin-inline-end: 8px;
+  border-radius: 50%;
+  background: #2fa866;
+}
+.home-stage-hint,
+.home-stage-loading {
+  inset-block-end: 14px;
+  inset-inline-start: 50%;
+  translate: -50% 0;
+  white-space: nowrap;
+}
+.home-stage-wake {
+  position: absolute;
+  inset-block-end: 20px;
+  inset-inline-start: 50%;
+  translate: -50% 0;
+  min-block-size: 48px;
+  padding: 10px 22px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.home-stage-wake small {
+  margin-inline-start: 6px;
+  font-weight: 500;
+  opacity: 0.8;
+}
+.home-stage-controls {
+  display: grid;
+  gap: 12px;
+  padding: 18px 16px 20px;
+  border-top: 1px solid var(--line);
+}
+.home-stage-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.home-stage-label {
+  min-inline-size: 44px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.home-stage-row button {
+  min-block-size: 36px;
+  padding: 4px 10px;
+  border: 1px solid #d5d0c6;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  text-transform: capitalize;
+  cursor: pointer;
+}
+.home-stage-row button:hover:not(:disabled) {
+  border-color: #a9b2bb;
+}
+.home-stage-row button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+.home-stage-row button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.home-stage-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 550;
+}
+.home-stage-more a {
+  text-decoration: none;
 }
 
 .home-button {
@@ -501,14 +648,18 @@ html[data-page="home"] .loading {
   }
 }
 @media (max-width: 800px) {
+  /* The character comes before the pitch on a phone. */
   .home-hero {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 32px;
-    padding-block: 32px 80px;
+    grid-template: "title" "stage" "body" / minmax(0, 1fr);
+    row-gap: 24px;
+    padding-block: 16px 80px;
   }
-  .home-hero-art {
-    order: -1;
-    inline-size: 128px;
+  .home-stage {
+    justify-self: center;
+    inline-size: min(100%, 460px);
+  }
+  .home-lede {
+    margin-top: 8px;
   }
   .home-section {
     padding-block: 64px;
