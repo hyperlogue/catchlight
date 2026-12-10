@@ -1,17 +1,73 @@
 <p align="center">
-  <img src="assets/title.jpg" alt="Catchlight: 2.5D character animation, featuring Lan" width="960">
+  <a href="https://catchlight.hyperlogue.tech/">
+    <img src="assets/title.jpg" alt="Catchlight: 2.5D character animation, featuring Lan" width="960">
+  </a>
+</p>
+
+<p align="center">
+  <strong>English</strong> ·
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="README.ja.md">日本語</a>
 </p>
 
 # Catchlight
 
+[![live demo](https://img.shields.io/badge/live%20demo-meet%20Lan-1c6db5?style=for-the-badge)](https://catchlight.hyperlogue.tech/)
+[![stars](https://img.shields.io/github/stars/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/stargazers)
+[![discussions](https://img.shields.io/github/discussions/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/discussions)
+
 [![crates.io](https://img.shields.io/crates/v/catchlight.svg?color=72bffb)](https://crates.io/crates/catchlight)
 [![npm](https://img.shields.io/npm/v/%40catchlight%2Fplayer.svg?color=72bffb)](https://www.npmjs.com/package/@catchlight/player)
 [![license: MIT / Apache-2.0](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue.svg)](#license)
-[![live demo](https://img.shields.io/badge/live-demo-72bffb)](https://hyperlogue.github.io/catchlight/)
 
-Catchlight is an open-source software stack for 2.5D character animation. It
-simulates 3D movement by deforming 2D layers with triangle meshes, hair physics,
-live lip sync, and auto-rigging, running on WebGPU, WebGL2, and Rust.
+**One drawing in, a living character out.** Catchlight is an open-source
+stack for 2.5D character animation. It splits an illustration into layers,
+rigs them into deforming meshes with hair physics, expressions and lip sync,
+and plays the character on WebGPU, WebGL2 and native Rust.
+
+<p align="center">
+  <a href="https://catchlight.hyperlogue.tech/">
+    <picture>
+      <source type="image/avif" srcset="assets/live.avif">
+      <img src="assets/live.webp" alt="Lan on the Catchlight homepage: she follows the pointer, smiles at a tap, looks surprised, then speaks with lip sync" width="400">
+    </picture>
+  </a>
+  <br>
+  <a href="https://catchlight.hyperlogue.tech/"><strong>Meet Lan live in your browser →</strong></a>
+</p>
+
+## Try it
+
+Nothing to install. Each demo loads Lan, the example character:
+
+| Demo | What it does | Link |
+| --- | --- | --- |
+| **Meet Lan** | She follows your pointer, reacts to a tap, and speaks English, Chinese and Japanese. | [Open the homepage](https://catchlight.hyperlogue.tech/) |
+| **Editor** | Inspect Lan's layers, meshes and parameters, and pose her. | [Open the editor](https://catchlight.hyperlogue.tech/?demo=editor) |
+| **Face tracking** | She follows your head, blinks and shoulders through your camera. | [Try face tracking](https://catchlight.hyperlogue.tech/?demo=face) |
+| **Lip sync** | Drive her mouth from a sample voice, your own file, or your microphone. | [Try lip sync](https://catchlight.hyperlogue.tech/?demo=lipsync) |
+
+Camera frames and audio stay in your browser.
+
+## Highlights
+
+### A character from one drawing
+
+Drop a drawing on the Editor, or choose **File › New Character from
+Drawing…**. Nano Banana 3 splits it into layers and draws the mouth shapes,
+closed eyes and head turns; Catchlight then builds the meshes, head and body
+turns, hair motion, blinks, eye catchlights and 21 lip-sync visemes. You see a
+rough price before anything is paid for, and every layer stays editable
+afterwards. Layered art you already have, such as a
+[See-through](https://github.com/shitagaki-lab/see-through) PSD, opens in the
+same wizard.
+
+The same steps run from a terminal, with your own Gemini key:
+
+```sh
+catchlight-editor split drawing.png -o layers/
+catchlight-editor rig layers/ -o character.clm --gemini
+```
 
 <p align="center">
   <picture>
@@ -20,43 +76,17 @@ live lip sync, and auto-rigging, running on WebGPU, WebGL2, and Rust.
   </picture>
 </p>
 
-## Live demos
+### An editor for the details
 
-You can try Catchlight in your browser without installing anything. Each demo
-loads Lan:
-
-| Demo | What it does | Link |
-| --- | --- | --- |
-| **Editor** | Inspect Lan's layers, meshes, and parameters, and pose the character. | [Open editor](https://hyperlogue.github.io/catchlight/?demo=editor) |
-| **Face tracking** | Follow your head, blinks, and shoulder posture locally through your camera. | [Try face tracking](https://hyperlogue.github.io/catchlight/?demo=face) |
-| **Lip sync** | Drive Lan's mouth from sample voices (English, Japanese, Chinese) or your microphone. | [Try lip sync](https://hyperlogue.github.io/catchlight/?demo=lipsync) |
-
-## Highlights
-
-### Auto-rig from layered art
-
-Start from a character split with
-[See-through](https://github.com/shitagaki-lab/see-through) (a PSD or layer
-folder) and click **Import from layers** in the editor, or run
-`catchlight-editor rig`. Catchlight builds the meshes, head and body turns,
-hair motion, blinks, eye catchlights, and 21 lip-sync visemes for you. Every
-layer stays editable afterwards.
-
-<p align="center">
-  <img src="assets/editor-autorig.png" alt="Import from layers dialog in Catchlight Editor showing a 16-layer folder, rigging options, and mouth and closed-eye settings" width="640">
-</p>
-
-### Visual editor
-
-Run `npx @catchlight/editor` to open the editor locally in your browser. You
-can browse the layer tree, pose parameters and expressions, edit meshes, and
-pin review threads to parts of the model.
+The Catchlight Editor is a desktop app for macOS, Windows and Linux. Browse
+the layer tree, pose parameters and expressions, reshape meshes, record
+keypoints, and pin review threads to parts of the model.
 
 <p align="center">
   <img src="assets/editor-overview.png" alt="Catchlight Editor showing the Structure tree, character canvas with a mesh overlay, Keypoints dock, and Properties panel" width="840">
 </p>
 
-### Audio lip sync
+### Lip sync from any voice
 
 `startLipSync` drives a character's mouth from a microphone, a live call, or an
 `<audio>` or `<video>` element, with no transcript required. A 27 KB neural
@@ -70,55 +100,70 @@ across languages.
   </picture>
 </p>
 
-```ts
-import { Player, startLipSync } from '@catchlight/player';
-import init, * as wasm from '@catchlight/player/wasm';
+### Built for coding agents
 
-await init();
-const player = await Player.create(wasm, canvas, await (await fetch('/character.clm')).arrayBuffer());
-startLipSync(player); // microphone, live call, or <audio>/<video>
-```
-
-## Quick start
-
-With Node.js 18 or newer, run the editor:
-
-```sh
-npx @catchlight/editor                 # start the editor
-npx @catchlight/editor character.clm   # or open a model
-```
-
-It runs on your computer and opens in your browser. Press Ctrl-C to stop it. To
-try it without installing anything, use the
-[browser demo](https://hyperlogue.github.io/catchlight/).
-
-To install the `catchlight-editor` command instead, use one of:
-
-```sh
-npm install -g @catchlight/editor
-cargo install catchlight-editor
-curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh  # macOS and Linux
-irm https://github.com/hyperlogue/catchlight/releases/latest/download/install.ps1 | iex       # Windows
-```
-
-Coding agents can work in the open editor with you. With that command
-installed, an agent can run `catchlight-editor node tree`, for example. Give
-your agent the skill:
+`catchlight-editor-cli` finds the running Editor, so an agent edits the model
+you are looking at. Three skills teach an agent the work: editing a model
+(`edit-catchlight-model`), building one from a single drawing
+(`catchlight-model-from-illustration`), and filming one into a video
+(`film-with-catchlight-model`).
 
 ```sh
 npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 ```
 
-Two more skills let an agent build a model from a single drawing
-(`catchlight-model-from-illustration`) and film a model into a video
-(`film-with-catchlight-model`); add them the same way.
+### Yours to ship
+
+The software is MIT or Apache-2.0. Lan and every bundled image are CC0: use
+her in your product, your stream or your game without asking.
+
+## Quick start
+
+### Put a character on a web page
+
+```sh
+npm install @catchlight/player
+```
+
+```ts
+import { Player, startLipSync } from '@catchlight/player';
+import init, * as wasm from '@catchlight/player/wasm';
+
+await init();
+const file = await fetch('https://catchlight.hyperlogue.tech/models/lan.clm');
+const player = await Player.create(wasm, canvas, await file.arrayBuffer(), {
+  background: 'transparent',
+});
+player.setBlinking(true);
+addEventListener('pointermove', (event) => {
+  const box = canvas.getBoundingClientRect();
+  player.lookAt(event.clientX - box.left, event.clientY - box.top);
+});
+button.onclick = () => startLipSync(player); // the microphone
+```
+
+### Get the Editor
+
+[Download it](https://catchlight.hyperlogue.tech/#download) for macOS, Windows
+or Linux, or install it from a terminal:
+
+```sh
+curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh  # macOS and Linux
+irm https://github.com/hyperlogue/catchlight/releases/latest/download/install.ps1 | iex       # Windows
+npm install -g @catchlight/editor @catchlight/editor-cli                                      # any of them
+```
+
+```sh
+catchlight-editor character.clm
+```
 
 ## What to use
 
 | To do this | Use |
 | --- | --- |
-| Create or edit characters | `npx @catchlight/editor` |
-| Rig a character from See-through layers | "Import from layers" in the editor, or `catchlight-editor rig` |
+| Create or edit characters | The [Catchlight Editor](crates/catchlight-editor/README.md) |
+| Make a character from one drawing | **New Character from Drawing…** in the Editor, or `catchlight-editor split` and `rig` |
+| Let an agent edit the open model | [`catchlight-editor-cli`](crates/catchlight-editor-cli/README.md) |
 | Play characters on a web page | [`@catchlight/player`](packages/player/README.md) |
 | Put the editor in a React app | [`@catchlight/editor-web`](packages/editor-web/README.md) |
 | Build your own web editor without React | [`@catchlight/editor-core`](packages/editor-core/README.md) |
@@ -128,7 +173,8 @@ Two more skills let an agent build a model from a single drawing
 | Inspect, change or render `.clm` files from scripts | [`catchlight-cli`](crates/catchlight-cli/README.md) |
 | Control an editor server from Python | the [Python client](python/README.md) |
 
-### npm packages
+<details>
+<summary><strong>npm packages</strong></summary>
 
 Each library builds on the one before it:
 
@@ -143,14 +189,19 @@ Each library builds on the one before it:
 - **`@catchlight/editor-web`** adds the React editor, its default theme, and the
   hooks and unstyled parts to build your own. Install it with `editor-core`,
   `player`, `react` and `react-dom`.
-- **`@catchlight/editor`** is the ready-to-run editor, not a library. npm also
+- **`@catchlight/editor`** is the desktop Editor, not a library. npm also
   installs the `@catchlight/editor-<os>-<cpu>` package for your platform; don't
   install those yourself.
+- **`@catchlight/editor-cli`** is the command-line client agents and scripts
+  use to edit the model open in the Editor.
 
 `@catchlight/core` is now `editor-core` for editing, or `player` for playback
 only. `@catchlight/react` and `@catchlight/editor-ui` are now `editor-web`.
 
-### Rust crates
+</details>
+
+<details>
+<summary><strong>Rust crates</strong></summary>
 
 Most Rust apps only need `catchlight`:
 
@@ -170,21 +221,19 @@ Bevy; it includes `wgpu`.
 | `catchlight-wgpu`, `catchlight-bevy` | Drawing with wgpu, and the Bevy plugin. |
 | `catchlight-auto-rig` | Turns See-through layers into a rigged model. |
 | `catchlight-cli` | Command-line tool for `.clm` files. It doesn't need the editor. |
-| `catchlight-editor` | The editor app, the same program that `npx @catchlight/editor` runs. |
 | `catchlight-editor-core`, `-protocol`, `-server`, `-cli` | Editing tools, message types, the editor server and its command-line client, for building your own editor tools. |
 
-## Browser demos
+</details>
 
-The landing page offers an editor demo (`?demo=editor`), a face-tracking demo
-(`?demo=face`), and a lip-sync demo (`?demo=lipsync`). All three preload Lan
-from `assets/characters/lan.clm`. Face tracking also follows shoulder posture. It
-starts only after clicking **Start camera**, processes frames locally, and
-downloads MediaPipe assets from Google and jsDelivr. It requires HTTPS (or
-localhost) and camera permission; stopping or leaving the tab releases the
-camera. Tracking poses an ephemeral model without saving changes. Fetch Git LFS
-objects before building. The empty-state starter action reopens the same model.
-`CATCHLIGHT_LOCAL_MODEL` can override it for loopback development only;
-production always bundles the repository model.
+## Community
+
+- **Show what you made.** Post your character in
+  [Show and tell](https://github.com/hyperlogue/catchlight/discussions/categories/show-and-tell);
+  we feature community characters in this README.
+- **Ask and propose.** Questions go to
+  [Q&A](https://github.com/hyperlogue/catchlight/discussions/categories/q-a),
+  ideas to [Ideas](https://github.com/hyperlogue/catchlight/discussions/categories/ideas).
+- **Report a bug** in [Issues](https://github.com/hyperlogue/catchlight/issues).
 
 ## Acknowledgement
 

@@ -3,7 +3,7 @@
 **2.5D character animation through mesh deformation.** Catchlight simulates
 three-dimensional movement by deforming two-dimensional parts.
 
-[Browser demo and editor](https://hyperlogue.github.io/catchlight/) ·
+[Browser demo and editor](https://catchlight.hyperlogue.tech/) ·
 [API documentation](https://docs.rs/catchlight) ·
 [Source](https://github.com/hyperlogue/catchlight)
 
