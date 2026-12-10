@@ -42,7 +42,7 @@ export function HeroStage() {
     let disposed = false;
     let made: Player | undefined;
     const canvas = document.createElement("canvas");
-    canvas.setAttribute("aria-label", "Lan, a Catchlight character, looking at your pointer");
+    canvas.setAttribute("aria-label", "Lan, an interactive Catchlight character who follows your cursor");
     const url = new URL(lan.file, new URL(import.meta.env.BASE_URL, location.href)).href;
     Promise.all([
       import("@catchlight/player"),
@@ -154,33 +154,33 @@ export function HeroStage() {
         <img className="home-stage-poster" src={poster} alt={player ? "" : "Lan, a Catchlight character"}
           width="880" height="1000" />
         {player && <span className="home-stage-tier">Live · {TIER[player.gpuTier] ?? player.gpuTier}</span>}
-        {player && !touched && <span className="home-stage-hint">Move your pointer. Tap her.</span>}
+        {player && !touched && <span className="home-stage-hint">Move your cursor or tap Lan</span>}
         {loading && (
           <span className="home-stage-loading" role="status">
-            Waking Lan{progress === undefined ? "…" : ` · ${Math.floor(progress * 100)}%`}
+            Loading Lan{progress === undefined ? "…" : ` · ${Math.floor(progress * 100)}%`}
           </span>
         )}
         {!awake && (
           <button type="button" className="home-stage-wake" onClick={() => setAwake(true)}>
-            Wake Lan <small>{(lan.size! / 1048576).toFixed(0)} MB</small>
+            Start live demo <small>{(lan.size! / 1048576).toFixed(0)} MB</small>
           </button>
         )}
         {failed && (
           <span className="home-stage-loading" role="alert">
-            Lan needs WebGPU or WebGL2 to move here.
+            Your browser needs WebGPU or WebGL2 to animate Lan.
           </span>
         )}
       </div>
       <div className="home-stage-controls">
         <div className="home-stage-row" role="group" aria-label="Expression">
-          <span className="home-stage-label">Feel</span>
+          <span className="home-stage-label">Mood</span>
           {(player?.expressions() ?? ["happy", "angry", "sad", "relaxed", "surprised"]).map(name => (
             <button type="button" key={name} disabled={!player} aria-pressed={shown === name}
               onClick={() => express(name)}>{name}</button>
           ))}
         </div>
         <div className="home-stage-row" role="group" aria-label="Voice">
-          <span className="home-stage-label">Speak</span>
+          <span className="home-stage-label">Voice</span>
           {VOICES.map(voice => (
             <button type="button" key={voice.id} disabled={!player} aria-pressed={speaking === voice.id}
               onClick={() => speak(voice)}>{voice.label}</button>
@@ -188,8 +188,8 @@ export function HeroStage() {
         </div>
         <audio ref={audio} preload="none" onEnded={() => setSpeaking(undefined)} />
         <p className="home-stage-more">
-          <a href="?demo=face">Drive her with your face <span aria-hidden="true">↗</span></a>
-          <a href="?demo=editor">Open her rig in the editor <span aria-hidden="true">↗</span></a>
+          <a href="?demo=face">Try face tracking <span aria-hidden="true">↗</span></a>
+          <a href="?demo=editor">Inspect in the editor <span aria-hidden="true">↗</span></a>
         </p>
       </div>
     </div>
