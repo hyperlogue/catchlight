@@ -67,50 +67,6 @@ function usePlatform(): Platform {
   return platform;
 }
 
-type Target = keyof typeof DOWNLOADS;
-const TARGETS: { value: Target; label: string; note: string }[] = [
-  { value: "macArm", label: "macOS · Apple silicon", note: `For Apple silicon Macs, ${MACOS}` },
-  { value: "macIntel", label: "macOS · Intel", note: `For Intel Macs, ${MACOS}` },
-  { value: "windows", label: "Windows · x64", note: "For Windows on x64" },
-  { value: "linuxX86", label: "Linux · x86_64", note: "For Linux on x86_64" },
-  { value: "linuxArm", label: "Linux · ARM64", note: "For Linux on ARM64" },
-];
-
-// A Mac whose chip the browser hides gets Apple silicon, which most Macs sold
-// today carry; the platform menu offers Intel.
-function detectedTarget({ os, arch }: Platform): Target | undefined {
-  switch (os) {
-    case "mac": return arch === "x86" ? "macIntel" : "macArm";
-    case "windows": return "windows";
-    case "linux": return arch === "arm" ? "linuxArm" : "linuxX86";
-    default: return undefined;
-  }
-}
-
-function HeroDownload({ platform }: { platform: Platform }) {
-  const [chosen, setChosen] = useState<Target>();
-  const target = chosen ?? detectedTarget(platform);
-  const note = TARGETS.find(({ value }) => value === target)?.note ?? "For macOS, Windows, and Linux";
-  return (
-    <>
-      <div className="home-actions">
-        <a className="home-button primary large" href={target ? DOWNLOADS[target] : "#download"}>
-          Download Catchlight Editor
-        </a>
-        <a className="home-button secondary large" href="#demos">Live demo</a>
-      </div>
-      <div className="home-platform">
-        <label htmlFor="home-platform">Platform</label>
-        <select id="home-platform" value={target ?? ""} onChange={event => setChosen(event.target.value as Target)}>
-          {!target && <option value="" disabled>Choose your platform</option>}
-          {TARGETS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-        </select>
-      </div>
-      <p className="home-note">{note} · <a href="#download">All downloads</a> · <a href={REPO}>Source on GitHub</a></p>
-    </>
-  );
-}
-
 function useStars(): number | undefined {
   const [stars, setStars] = useState<number>();
   useEffect(() => {
@@ -209,8 +165,7 @@ const DEMOS = [
 ];
 
 export function Home() {
-  const platform = usePlatform();
-  const { os, arch } = platform;
+  const { os, arch } = usePlatform();
   const stars = useStars();
   return (
     <div className="home">
@@ -220,8 +175,8 @@ export function Home() {
         </a>
         <nav aria-label="Site">
           <ul>
-            <li><a href="#apps">Apps</a></li>
             <li><a href="#download">Download</a></li>
+            <li><a href="#apps">Apps</a></li>
             <li><a href="#demos">Demos</a></li>
             <li><a href={DISCUSSIONS}>Community</a></li>
             <li>
@@ -243,30 +198,10 @@ export function Home() {
             <p className="home-lede">
               Open-source 2.5D character animation. Turn a single illustration into a character that moves, speaks, and looks back at you.
             </p>
-            <HeroDownload platform={platform} />
           </div>
         </section>
 
         <MakingOf />
-
-        <section className="home-section home-wrap" id="apps" aria-labelledby="apps-title">
-          <h2 id="apps-title">Apps</h2>
-          <p className="home-section-lede">Build your character once, then perform live or render videos.</p>
-          <div className="home-apps">
-            {APPS.map(app => (
-              <article className="home-app" key={app.name} aria-labelledby={`app-${app.name.toLowerCase()}`}>
-                <div className="home-app-top">
-                  <img src={app.icon} alt="" width="112" height="112" />
-                  <span className="home-badge" data-status={app.status}>{app.badge}</span>
-                </div>
-                <h3 id={`app-${app.name.toLowerCase()}`}>{app.name}</h3>
-                <p className="home-tagline">{app.tagline}</p>
-                <p className="home-app-summary">{app.summary}</p>
-                <ul>{app.points.map(point => <li key={point}>{point}</li>)}</ul>
-              </article>
-            ))}
-          </div>
-        </section>
 
         <section className="home-section home-wrap" id="download" aria-labelledby="download-title">
           <h2 id="download-title">Download Catchlight Editor</h2>
@@ -310,6 +245,25 @@ export function Home() {
             <a href={RELEASES}>All releases and release notes</a>
             <a href={`${LATEST}/SHA256SUMS`}>SHA256SUMS</a>
           </p>
+        </section>
+
+        <section className="home-section home-wrap" id="apps" aria-labelledby="apps-title">
+          <h2 id="apps-title">Apps</h2>
+          <p className="home-section-lede">Build your character once, then perform live or render videos.</p>
+          <div className="home-apps">
+            {APPS.map(app => (
+              <article className="home-app" key={app.name} aria-labelledby={`app-${app.name.toLowerCase()}`}>
+                <div className="home-app-top">
+                  <img src={app.icon} alt="" width="112" height="112" />
+                  <span className="home-badge" data-status={app.status}>{app.badge}</span>
+                </div>
+                <h3 id={`app-${app.name.toLowerCase()}`}>{app.name}</h3>
+                <p className="home-tagline">{app.tagline}</p>
+                <p className="home-app-summary">{app.summary}</p>
+                <ul>{app.points.map(point => <li key={point}>{point}</li>)}</ul>
+              </article>
+            ))}
+          </div>
         </section>
 
         <section className="home-section home-wrap" id="demos" aria-labelledby="demos-title">
