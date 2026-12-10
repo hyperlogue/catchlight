@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.11.0] - 2026-12-10
+
+Catchlight 0.11.0 fits an auto-rigged head's turns to the head reference
+part by part, lets a character be exported, imported and re-prompted, and
+ships the macOS Editor as a signed disk image.
+
+### New
+
+- **Head turns follow the head reference part by part.** With a nine-angle
+  head reference, each eye, each brow, the nose, the mouth and the jaw now
+  move to where the reference draws them at every angle, and the jaw stays
+  one smooth curve.
+  - **A round back of the head.** The back of the head turns as its own
+    round piece, so on the side turned away the ear sits inside the outline
+    and the head shows behind it.
+  - **References with turned shoulders.** A head reference that draws the
+    shoulders turning with the head now keeps its turned views.
+- **Edit a character's image prompts.** On the wizard's Generate step, each
+  picture's *Prompt* opens for editing. An edited prompt is kept with the
+  character and sent by every later run until *Reset to default*.
+- **Export and import a character.** A past character exports as one zip
+  file holding its drawings, layers and every paid reply. Bring one in with
+  *Import…* in *File › Past Character Jobs…*, or drop the zip on the native
+  Editor.
+- **A signed macOS app.** The native Editor for macOS now comes as a disk
+  image, one for Apple silicon and one for Intel, signed and notarized, with
+  its own app icon.
+- **Editor downloads on the homepage.** The Catchlight site's homepage is
+  now the landing page, with the Editor's download for each platform.
+
+### Fixed
+
+- **Rest pose exactly on the art.** An auto-rigged model at rest could carry
+  a trace of a neighbouring pose, a few colour levels on scattered pixels.
+  A rig built from the same art now rests on it exactly, so its rest pose
+  differs from 0.10.0's by that trace.
+
 ## [0.10.0] - 2026-12-09
 
 Catchlight 0.10.0 takes one drawing to a rigged model inside the native
@@ -537,6 +574,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.11.0]: https://github.com/hyperlogue/catchlight/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/hyperlogue/catchlight/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/hyperlogue/catchlight/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/hyperlogue/catchlight/compare/v0.7.0...v0.8.0

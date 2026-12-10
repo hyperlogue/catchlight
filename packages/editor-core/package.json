@@ -1,6 +1,6 @@
 {
   "name": "@catchlight/editor-core",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "type": "module",
   "main": "src/index.ts",
   "types": "src/index.ts",
