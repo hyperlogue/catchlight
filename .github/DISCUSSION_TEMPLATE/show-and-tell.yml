@@ -1,0 +1,32 @@
+title: "Character: "
+body:
+  - type: textarea
+    id: show
+    attributes:
+      label: Your character
+      description: A picture, a recording, or a link to where it lives. Post only art you have the right to share.
+    validations:
+      required: true
+  - type: dropdown
+    id: path
+    attributes:
+      label: How it was made
+      options:
+        - New Character from Drawing in the Editor
+        - catchlight-editor split and rig
+        - An agent with the catchlight-model-from-illustration skill
+        - Rigged by hand in the Editor
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: What worked, what you had to fix, and what you would tell the next person.
+  - type: checkboxes
+    id: feature
+    attributes:
+      label: Featuring
+      options:
+        - label: Catchlight may show this character, with credit and a link back, in its README and on its site.

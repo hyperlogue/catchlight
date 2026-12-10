@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Ask a question
+    url: https://github.com/hyperlogue/catchlight/discussions/categories/q-a
+    about: How to rig, play or embed a character. 中文・日本語 welcome.
+  - name: Show a character you made
+    url: https://github.com/hyperlogue/catchlight/discussions/categories/show-and-tell
+    about: Post it in Show and tell; we feature community characters in the README.
+  - name: Try the live demo
+    url: https://catchlight.hyperlogue.tech/
+    about: Meet Lan in your browser.

@@ -1,0 +1,47 @@
+name: A character came out wrong
+description: A drawing or layered art was split or rigged, and the result looks or moves wrong.
+title: "Character: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: A finished character belongs in [Show and tell](https://github.com/hyperlogue/catchlight/discussions/categories/show-and-tell). This form is for one that went wrong.
+  - type: dropdown
+    id: path
+    attributes:
+      label: How it was made
+      options:
+        - New Character from Drawing in the Editor
+        - catchlight-editor split, then rig
+        - catchlight-editor rig on See-through or my own layers
+        - The catchlight-model-from-illustration skill with an agent
+    validations:
+      required: true
+  - type: dropdown
+    id: step
+    attributes:
+      label: Where it went wrong
+      options:
+        - Splitting into layers
+        - Mouth shapes, closed eyes or head reference
+        - Rest pose differs from the drawing
+        - Head or body turns
+        - Hair or clothing motion
+        - Eyes, blinks or mouth
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you saw
+      description: Pictures of the drawing and of the result say the most. Post only art you have the right to share.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and platform
+      placeholder: 0.11.0 on Windows 11
+    validations:
+      required: true
