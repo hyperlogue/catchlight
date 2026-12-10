@@ -299,7 +299,7 @@ pub fn with_side_face(stack: Stack) -> Stack {
                 .roll
                 .to_aligned(face.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5)));
             let above = 1.0 - smoothstep((p.y - cranium.waist) / ease);
-            let below = 1.0 - smoothstep((fields::on_ball_between(crown, p.y) - 0.8) / 0.2);
+            let below = 1.0 - smoothstep((fields::on_ball_between(crown, p.y) - 0.95) / 0.05);
             (cranium.holds(&a, p), above * below)
         })
     });
