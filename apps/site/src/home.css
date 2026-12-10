@@ -258,11 +258,6 @@ html[data-page="home"] .loading {
   white-space: nowrap;
   cursor: pointer;
 }
-.home-stage-wake small {
-  margin-inline-start: 6px;
-  font-weight: 500;
-  opacity: 0.8;
-}
 .home-stage-controls {
   display: grid;
   gap: 12px;

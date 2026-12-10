@@ -161,9 +161,7 @@ export function HeroStage() {
           </span>
         )}
         {!awake && (
-          <button type="button" className="home-stage-wake" onClick={() => setAwake(true)}>
-            Start live demo <small>{(lan.size! / 1048576).toFixed(0)} MB</small>
-          </button>
+          <button type="button" className="home-stage-wake" onClick={() => setAwake(true)}>Start live demo</button>
         )}
         {failed && (
           <span className="home-stage-loading" role="alert">
