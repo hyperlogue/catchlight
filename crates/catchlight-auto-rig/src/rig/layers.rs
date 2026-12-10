@@ -588,6 +588,122 @@ pub fn with_neck_under_face(mut stack: Stack) -> Stack {
     stack
 }
 
+/// How far outside a side outline's half-alpha crossing its soft edge is
+/// carried, in texels.
+const OUTSIDE: f64 = 2.0;
+
+/// A drawn side outline of the neck: the line `x = at + lean·y` its
+/// half-alpha crossing follows, and the pixels across it, from `OUTSIDE`
+/// texels outside to `depth` inside.
+struct Outline {
+    at: f64,
+    lean: f64,
+    across: Vec<[f64; 4]>,
+}
+
+impl Outline {
+    fn at(&self, y: f64) -> f64 {
+        self.at + self.lean * y
+    }
+
+    fn depth(&self) -> f64 {
+        self.across.len() as f64 - 1.0 - OUTSIDE
+    }
+
+    fn across(&self, inward: f64) -> [f64; 4] {
+        let t = (inward + OUTSIDE).clamp(0.0, self.across.len() as f64 - 1.0);
+        let low = (t as usize).min(self.across.len().saturating_sub(2));
+        let f = t - low as f64;
+        let (a, b) = (
+            self.across[low],
+            self.across[(low + 1).min(self.across.len() - 1)],
+        );
+        std::array::from_fn(|c| a[c] * (1.0 - f) + b[c] * f)
+    }
+}
+
+/// The side outline met first going `inward` (+1 from the left, −1 from the
+/// right) across `reach`, over `rows`.
+fn side_outline(
+    image: &Grid<[f32; 4]>,
+    rows: std::ops::Range<usize>,
+    reach: (usize, usize),
+    inward: f64,
+    depth: usize,
+) -> Option<Outline> {
+    let (from, to) = reach;
+    let mut crossings = Vec::new();
+    let mut across = Vec::new();
+    for y in rows {
+        let alpha = |x: isize| {
+            usize::try_from(x)
+                .ok()
+                .filter(|&x| x < image.w())
+                .map_or(0.0, |x| f64::from(image[(y, x)][3]))
+        };
+        let inside = if inward > 0.0 {
+            (from..to).find(|&x| alpha(x as isize) >= 127.5)
+        } else {
+            (from..to).rev().find(|&x| alpha(x as isize) >= 127.5)
+        };
+        // An outline at the reach's end may lie beyond it, unless that end
+        // is the image's own edge.
+        let Some(x) =
+            inside.filter(|&x| (x != from || from == 0) && (x + 1 != to || to == image.w()))
+        else {
+            continue;
+        };
+        let outer = x as isize - inward as isize;
+        let t = (127.5 - alpha(outer)) / (alpha(x as isize) - alpha(outer));
+        let crossing = outer as f64 + 0.5 + inward * t;
+        crossings.push((y as f64 + 0.5, crossing));
+        across.push(
+            (0..=depth + OUTSIDE as usize)
+                .map(|k| sample_row(image, y, crossing + inward * (k as f64 - OUTSIDE)))
+                .collect::<Vec<_>>(),
+        );
+    }
+    if crossings.len() < 2 {
+        return None;
+    }
+    let n = crossings.len() as f64;
+    let (my, mx) = crossings
+        .iter()
+        .fold((0.0, 0.0), |(sy, sx), (y, x)| (sy + y / n, sx + x / n));
+    let (sxy, syy) = crossings.iter().fold((0.0, 0.0), |(sxy, syy), (y, x)| {
+        (sxy + (y - my) * (x - mx), syy + (y - my).powi(2))
+    });
+    let lean = if syy > 0.0 { sxy / syy } else { 0.0 };
+    Some(Outline {
+        at: mx - lean * my,
+        lean,
+        across: (0..across[0].len())
+            .map(|k| {
+                std::array::from_fn(|c| {
+                    math::median(&across.iter().map(|row| row[k][c]).collect::<Vec<_>>())
+                })
+            })
+            .collect(),
+    })
+}
+
+/// The row's pixel at a continuous `x`, where pixel `i` is centred at
+/// `i + 0.5` and nothing lies beyond the image.
+fn sample_row(image: &Grid<[f32; 4]>, y: usize, x: f64) -> [f64; 4] {
+    let t = (x - 0.5).clamp(-1.0, image.w() as f64);
+    let low = t.floor();
+    let f = t - low;
+    let pixel = |i: f64| {
+        if i < 0.0 || i >= image.w() as f64 {
+            [0.0; 4]
+        } else {
+            image[(y, i as usize)].map(f64::from)
+        }
+    };
+    let (a, b) = (pixel(low), pixel(low + 1.0));
+    std::array::from_fn(|c| a[c] * (1.0 - f) + b[c] * f)
+}
+
 fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
     let index = stack.position("neck")?;
     let (neck, face) = (&stack.layers[index], stack.get("face")?);
@@ -659,40 +775,66 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
     let neck_top = math::median(&solid_tops) + 2.0;
     let target_row = (target - neck.place[1]) * texels.y + extra as f64;
     let rise = (neck_top - target_row).max(1.0);
-    let own: Vec<usize> = columns
+    let own: Vec<usize> = found
         .iter()
-        .map(|column| column.map_or(1, |(top, _)| top + 2))
+        .map(|column| column.map_or(h, |(top, ..)| top + 2))
         .collect();
     let colour = |i: usize| columns[i].map_or([0.0; 4], |(_, colour)| colour.map(f64::from));
+    let reach = (
+        first.saturating_sub(inside),
+        (first + count + inside).min(out.w()),
+    );
+    let fit = (highest + inside).min(h)..(highest + 4 * inside).min(h);
+    let left = side_outline(&out, fit.clone(), reach, 1.0, 2 * inside)?;
+    let right = side_outline(&out, fit, reach, -1.0, 2 * inside)?;
 
-    let start = own.iter().copied().max()?.min(h - 1);
+    let start = own[first..first + count].iter().copied().max()?.min(h - 1);
     for row in (target_row.max(0.0) as usize..start).rev() {
         let up = neck_top - row as f64;
-        let width = if up > 0.0 {
-            half * (1.0 - (up / rise).powi(2)).max(0.0).sqrt()
+        let narrowing = if up > 0.0 {
+            (1.0 - (up / rise).powi(2)).max(0.0).sqrt()
         } else {
-            half
+            1.0
         };
-        for (i, &top) in own.iter().enumerate() {
-            let x = first + i;
-            let u = (x as f64 + 0.5 - middle) / width.max(1e-6);
-            let support = out[(row + 1, x)][3];
+        let y = row as f64 + 0.5;
+        let centre = (left.at(y) + right.at(y)) / 2.0;
+        let width = (right.at(y) - left.at(y)) / 2.0 * narrowing;
+        if width <= 0.0 {
+            continue;
+        }
+        let from = (centre - width - OUTSIDE).floor().max(0.0) as usize;
+        let to = ((centre + width + OUTSIDE).ceil() as usize).min(out.w());
+        for x in from..to {
             let point = neck.to_canvas(dvec2(x as f64 + 0.5, row as f64 - extra as f64 + 0.5));
-            if row >= top || u.abs() >= 1.0 || support <= 0.0 || face.sample(point) < 0.95 {
+            let support = (x.saturating_sub(1)..(x + 2).min(out.w()))
+                .any(|beside| out[(row + 1, beside)][3] > 0.0);
+            if row >= own[x] || !support || face.sample(point) < 0.95 {
+                continue;
+            }
+            let u = (x as f64 + 0.5 - centre) / width;
+            let (inward, outline) = if u < 0.0 {
+                (x as f64 + 0.5 - (centre - width), &left)
+            } else {
+                (centre + width - x as f64 - 0.5, &right)
+            };
+            if inward < -OUTSIDE {
                 continue;
             }
             let side = inside.min(count.saturating_sub(1) / 2) as f64;
-            let source =
-                (middle + u * half - 0.5 - first as f64).clamp(side, (count - 1) as f64 - side);
+            let source = (middle + u.clamp(-1.0, 1.0) * half - 0.5 - first as f64)
+                .clamp(side, (count - 1) as f64 - side);
             let low = (source as usize).min(count.saturating_sub(2));
             let f = source - low as f64;
             let (a, b) = (colour(low), colour((low + 1).min(count - 1)));
-            let mut paint: [f64; 4] = std::array::from_fn(|c| a[c] * (1.0 - f) + b[c] * f);
+            let body: [f64; 4] = std::array::from_fn(|c| a[c] * (1.0 - f) + b[c] * f);
+            let ink = outline.across(inward);
+            let k = smoothstep(inward / outline.depth() * 2.0 - 1.0);
+            let mut paint: [f64; 4] = std::array::from_fn(|c| ink[c] * (1.0 - k) + body[c] * k);
             let under = f64::from(out[(row, x)][3]);
             paint[3] = under.max(paint[3]);
             out[(row, x)] = paint.map(|v| v as f32);
-            if row + 1 == top {
-                for edge in top..(top + 2).min(h) {
+            if row + 1 == own[x] {
+                for edge in own[x]..(own[x] + 2).min(h) {
                     let alpha = &mut out[(edge, x)][3];
                     *alpha = alpha.max(paint[3] as f32);
                 }
@@ -825,8 +967,8 @@ mod tests {
         assert_eq!(neck.image.shape(), (49, 20));
         assert_eq!(neck.image[(0, 10)][3], 0);
         assert_eq!(neck.image[(15, 10)][3], 255);
-        assert_eq!(neck.image[(12, 0)][3], 0);
-        assert_eq!(neck.image[(13, 0)][3], 255);
+        assert!(neck.image[(12, 0)][3] < 128);
+        assert!(neck.image[(13, 0)][3] > 0);
     }
 
     #[test]
@@ -856,11 +998,57 @@ mod tests {
                 let pixel = neck.image[(y, x)];
                 if pixel[3] == 255 {
                     grown += 1;
-                    assert_eq!(pixel, tone, "row {y}, column {x}");
+                    for c in 0..3 {
+                        assert!(
+                            (ink[c]..=tone[c]).contains(&pixel[c]),
+                            "row {y}, column {x}: {pixel:?}"
+                        );
+                    }
                 }
             }
         }
         assert!(grown > 100, "{grown}");
+    }
+
+    #[test]
+    fn the_necks_side_outlines_run_on_up_along_their_lean() {
+        let face = layer(
+            "face",
+            [0.0, 0.0, 80.0, 60.0],
+            (60, 80),
+            [252, 242, 236, 255],
+        );
+        let (tone, ink) = ([200, 120, 100, 255], [60, 30, 30, 255]);
+        let edge = |y: usize| 12 - y / 5;
+        let mut image = Rgba8::new(30, 40, tone);
+        for y in 0..30 {
+            for x in 0..40 {
+                let inward = x.min(39 - x);
+                if inward < edge(y) {
+                    image[(y, x)][3] = 0;
+                } else if inward == edge(y) {
+                    image[(y, x)] = ink;
+                }
+            }
+        }
+        let neck = Layer::new("neck", [20.0, 50.0, 40.0, 30.0], image);
+        let stack = with_neck_under_face(Stack::new(dvec2(80.0, 80.0), vec![neck, face]));
+        let neck = &stack.layers[0];
+        let grown = neck.image.shape().0 - 30;
+        for above in [2, 4] {
+            let y = grown - above;
+            let darkest = |columns: std::ops::Range<usize>| {
+                columns
+                    .filter(|&x| neck.image[(y, x)][3] > 64)
+                    .min_by_key(|&x| neck.image[(y, x)][0])
+                    .unwrap()
+            };
+            let (left, right) = (darkest(8..20), darkest(20..32));
+            assert!(neck.image[(y, left)][0] < 150, "row {y}");
+            assert!(left > 12 && left <= 14, "row {y}: {left}");
+            assert_eq!(left + right, 39, "row {y}");
+            assert_eq!(neck.image[(y, 20)], tone, "row {y}");
+        }
     }
 
     #[test]
@@ -883,7 +1071,7 @@ mod tests {
         let grown = neck.image.shape().0 - 30;
         assert!(grown > 10, "{grown}");
         for y in 0..grown + 20 {
-            for x in (0..10).chain(30..40) {
+            for x in (0..9).chain(31..40) {
                 assert_eq!(neck.image[(y, x)][3], 0, "row {y}, column {x}");
             }
         }
