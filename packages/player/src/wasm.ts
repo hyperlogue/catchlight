@@ -67,6 +67,8 @@ export interface WasmPlayer extends WasmOwned {
   ): boolean;
   /** A world point to look at; ahead again with either `undefined`. */
   lookAt(x: number | undefined, y: number | undefined): void;
+  /** How far the head turns after the eyes, against how far it turns by itself. */
+  setHeadTurn(amount: number): void;
   setBlinking(blinking: boolean): void;
   blinking(): boolean;
   play(clip: string): boolean;

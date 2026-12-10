@@ -161,6 +161,11 @@ export class FakePlayer implements WasmPlayer {
     this.looking = x === undefined || y === undefined ? undefined : [x, y];
   }
 
+  headTurn = 1;
+  setHeadTurn(amount: number): void {
+    this.headTurn = amount;
+  }
+
   blinks = false;
   setBlinking(blinking: boolean): void {
     this.blinks = blinking;

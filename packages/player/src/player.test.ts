@@ -271,6 +271,18 @@ describe("a player", () => {
     expect(view.invalidated).toBeGreaterThan(before);
   });
 
+  test("sets how far the head turns after the eyes", async () => {
+    const { player, fake, view } = await open();
+    const before = view.invalidated;
+    player.setHeadTurn(1.5);
+    expect(fake.headTurn).toBe(1.5);
+    expect(view.invalidated).toBeGreaterThan(before);
+
+    player.dispose();
+    player.setHeadTurn(2);
+    expect(fake.headTurn).toBe(1.5);
+  });
+
   test("tells where a zone is drawn on the canvas", async () => {
     const { player, canvas, view } = await open();
     player.setCamera({ center: [0, 4], height: 4 });

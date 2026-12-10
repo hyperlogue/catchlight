@@ -165,6 +165,18 @@ export abstract class Playback {
   }
 
   /**
+   * How far the head turns after the eyes when the model looks at something,
+   * against how far it turns by itself: 1 until set, 1.5 half as far again,
+   * and 0 leaves the looking to the eyes. The head never passes the end of
+   * its range.
+   */
+  setHeadTurn(amount: number): void {
+    if (this.closed) return;
+    this.player.setHeadTurn(amount);
+    this.invalidate();
+  }
+
+  /**
    * Whether the eyes blink by themselves, at uneven intervals. Off until
    * asked for. An eye a live control holds is left to it.
    */

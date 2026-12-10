@@ -377,6 +377,13 @@ impl Playback {
         self.tick(0.0);
     }
 
+    /// How far the head turns after the eyes in a look, against how far it
+    /// turns by itself: 1 until set, and 0 leaves the looking to the eyes.
+    pub fn set_head_turn(&mut self, amount: f32) {
+        self.gaze.set_head_turn(amount);
+        self.tick(0.0);
+    }
+
     /// Whether the eyes blink by themselves, which keeps the puppet moving.
     /// An eye with a live value of its own is left to it.
     pub fn set_blinking(&mut self, blinking: bool) {

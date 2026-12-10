@@ -33,6 +33,40 @@ fn the_eyes_dart_to_a_point_and_the_head_follows_part_of_the_way() {
 }
 
 #[test]
+fn the_head_turns_as_far_after_the_eyes_as_it_is_told() {
+    let turned = |amount: Option<f32>| {
+        let mut gaze = Gaze::default();
+        if let Some(amount) = amount {
+            gaze.set_head_turn(amount);
+        }
+        gaze.look(Some(Vec2::new(1.0, -1.0)));
+        while gaze.step(1.0 / 60.0) {}
+        let there = posed(&gaze);
+        assert_eq!(
+            there.get("eye_left_gaze_x"),
+            Some(1.0),
+            "the eyes turn as far"
+        );
+        (
+            there.get("head_yaw").unwrap(),
+            there.get("head_pitch").unwrap(),
+        )
+    };
+    let (yaw, pitch) = turned(None);
+    assert_eq!(turned(Some(1.0)), (yaw, pitch));
+    assert_eq!(turned(Some(f32::NAN)), (yaw, pitch));
+    let (more_yaw, more_pitch) = turned(Some(1.5));
+    assert!((more_yaw - yaw * 1.5).abs() < 1e-6 && (more_pitch - pitch * 1.5).abs() < 1e-6);
+    assert_eq!(turned(Some(0.0)), (0.0, 0.0));
+    assert_eq!(turned(Some(-2.0)), (0.0, 0.0));
+    assert_eq!(
+        turned(Some(100.0)),
+        (1.0, -1.0),
+        "no further than the head goes"
+    );
+}
+
+#[test]
 fn looking_ahead_again_eases_back_and_then_gives_nothing() {
     let mut gaze = Gaze::default();
     gaze.look(Some(Vec2::new(5.0, f32::NAN)));

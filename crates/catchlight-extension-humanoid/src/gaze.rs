@@ -23,14 +23,37 @@ const EYES: [(&str, &str); 2] = [
 /// Where a character looks, eased so that the eyes dart and the head
 /// follows. Never written to the model: [`Self::pose`] gives a frame's
 /// controls its values.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gaze {
     toward: Option<Vec2>,
     eyes: Vec2,
     head: Vec2,
+    head_turn: f32,
+}
+
+impl Default for Gaze {
+    fn default() -> Self {
+        Self {
+            toward: None,
+            eyes: Vec2::ZERO,
+            head: Vec2::ZERO,
+            head_turn: 1.0,
+        }
+    }
 }
 
 impl Gaze {
+    /// How far the head turns after the eyes, against how far it turns by
+    /// itself: 1 until set, and 0 leaves the looking to the eyes. A NaN is
+    /// taken as 1 and a negative amount as 0.
+    pub const fn set_head_turn(&mut self, amount: f32) {
+        self.head_turn = if amount.is_nan() {
+            1.0
+        } else {
+            amount.max(0.0)
+        };
+    }
+
     /// Looks toward `offset` from straight ahead: x toward the character's
     /// left and y up, each -1..1, where 1 is as far as the eyes turn. `None`
     /// looks ahead again. A NaN is taken as straight ahead.
@@ -85,7 +108,8 @@ impl Gaze {
             give(x, self.eyes.x);
             give(y, self.eyes.y);
         }
-        give("head_yaw", self.head.x * HEAD_YAW);
-        give("head_pitch", self.head.y * HEAD_PITCH);
+        let turn = |share: f32| (share * self.head_turn).clamp(-1.0, 1.0);
+        give("head_yaw", turn(self.head.x * HEAD_YAW));
+        give("head_pitch", turn(self.head.y * HEAD_PITCH));
     }
 }

@@ -375,6 +375,17 @@ impl Player {
         self.scene.borrow_mut().scene.playback_mut().look_at(point);
     }
 
+    /// How far the head turns after the eyes in a look, against how far it
+    /// turns by itself.
+    #[wasm_bindgen(js_name = setHeadTurn)]
+    pub fn set_head_turn(&self, amount: f32) {
+        self.scene
+            .borrow_mut()
+            .scene
+            .playback_mut()
+            .set_head_turn(amount);
+    }
+
     #[wasm_bindgen(js_name = setBlinking)]
     pub fn set_blinking(&self, blinking: bool) {
         self.scene
