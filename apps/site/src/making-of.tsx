@@ -18,28 +18,28 @@ const count = (value: number) => value.toLocaleString("en");
 type Shot = "figure" | "face" | "parts" | "move";
 const STEPS: { shot: Shot; seconds: number; tag: string; title: string; text: string }[] = [
   {
-    shot: "figure", seconds: 5, tag: "1 drawing", title: "One drawing",
-    text: "Start with a single illustration of a character standing on a plain background. No layered file is needed.",
+    shot: "figure", seconds: 5, tag: "1 illustration", title: "Start with one illustration",
+    text: "Begin with a single character illustration on a plain background. No layered PSD required.",
   },
   {
     shot: "figure", seconds: 9, tag: `${counts.layers} layers`, title: "Split into layers",
-    text: `A layer-separation model cuts the drawing into ${counts.layers} layers and paints what each one hides, such as the face under the fringe, so parts can move without opening holes.`,
+    text: `AI separates the artwork into ${counts.layers} layers and fills in hidden areas, like the face under her hair, so nothing leaves gaps when she moves.`,
   },
   {
-    shot: "face", seconds: 9, tag: "9 mouths, closed eyes", title: "Draw the mouth and closed eyes",
-    text: `An image model draws what the illustration never showed: her eyes closed and nine mouth shapes. They give her a blink and ${counts.visemes} visemes for speech.`,
+    shot: "face", seconds: 9, tag: "Closed eyes & 9 mouths", title: "Generate blinks and mouth shapes",
+    text: `An image model generates what wasn’t in the original art: closed eyes and nine mouth shapes. Together, they power natural blinks and ${counts.visemes} lip-sync visemes for speech.`,
   },
   {
-    shot: "parts", seconds: 9, tag: `${counts.parts} parts`, title: "Cut the layers into parts",
-    text: `The rig cuts the ${counts.layers} layers into ${counts.parts} parts. Each eye gets its own white, iris, gloss, lashes and lid, and shadows and blush lift off the skin.`,
+    shot: "parts", seconds: 9, tag: `${counts.parts} parts`, title: "Break into movable parts",
+    text: `Auto-rigging divides those ${counts.layers} layers into ${counts.parts} movable parts. Each eye gets its own iris, highlights, lashes, and eyelids, while shadows and blush sit on separate layers.`,
   },
   {
-    shot: "parts", seconds: 9, tag: `${count(counts.triangles)} triangles`, title: "Mesh every part",
-    text: `Every part gets a triangle mesh: ${count(counts.vertices)} vertices and ${count(counts.triangles)} triangles in all. Moving the vertices bends the paint.`,
+    shot: "parts", seconds: 9, tag: `${count(counts.triangles)} triangles`, title: "Build the meshes",
+    text: `Every part gets a triangle mesh (${count(counts.vertices)} vertices and ${count(counts.triangles)} triangles in total) so the artwork bends and deforms smoothly.`,
   },
   {
-    shot: "move", seconds: 13, tag: `${counts.params} parameters`, title: "Rig the motion",
-    text: `${counts.params} parameters move the meshes. The head turns and nods, the eyes follow, and the hair sways on spring chains that lag behind the head.`,
+    shot: "move", seconds: 13, tag: `${counts.params} parameters`, title: "Rig motion and physics",
+    text: `${counts.params} animation parameters drive the meshes—turning and nodding her head, tracking her eyes, and swaying her hair naturally with spring physics.`,
   },
 ];
 
@@ -165,8 +165,8 @@ export function MakingOf() {
   );
   return (
     <section className="home-section home-wrap home-made" id="how" aria-labelledby="how-title" ref={section}>
-      <h2 id="how-title">From one drawing to a living character</h2>
-      <p className="home-section-lede">Lan began as a single illustration. Here is how the Editor made her move.</p>
+      <h2 id="how-title">From one illustration to a living character</h2>
+      <p className="home-section-lede">Lan started as a single illustration. Here’s how Catchlight Editor turns her into a rigged, animated character.</p>
       <div className="home-made-body">
         <div className="home-made-stage" ref={stage} data-step={step} style={pictures as CSSProperties} aria-hidden="true">
           <div className="home-made-shot" data-shot="figure" data-on={shot === "figure" || undefined}>
@@ -221,7 +221,7 @@ export function MakingOf() {
       </div>
       <p className="home-links">
         <a href="#download">Download the Editor</a>
-        <a href={SKILL}>Or hand the job to your AI agent</a>
+        <a href={SKILL}>Or let your AI agent build one</a>
       </p>
     </section>
   );

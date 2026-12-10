@@ -275,7 +275,7 @@ export function HeroStage() {
         )}
         {player && meshed && (
           <span className="home-stage-hint home-stage-key">
-            <i style={{ background: MESH }} />Meshes<i style={{ background: SPRING }} />Hair springs
+            <i style={{ background: MESH }} />Mesh<i style={{ background: SPRING }} />Hair physics
           </span>
         )}
         {player && !touched && <span className="home-stage-hint">Move your cursor or tap Lan</span>}
