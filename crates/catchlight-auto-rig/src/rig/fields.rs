@@ -303,7 +303,21 @@ pub fn skin(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
 fn cheek_bulge(a: &Anchors, p: DVec2, u: f64, pose: &Pose, t: &Tuning) -> f64 {
     let v = (p.y - a.eye_y) / (a.chin_y - a.eye_y).max(1e-6);
     let far = (sign(pose.turn) * u).clamp(0.0, 1.2);
-    t.cheek_bulge * a.rx * pose.turn.sin() * far * far * (-((v - 0.55) / 0.4).powi(2)).exp()
+    // Eased in from the face's middle and straight out to the cheek, so the
+    // jaw takes no bend from it; round over the cheekbone, and closing below
+    // it as a parabola that stays concave down to the chin.
+    let across = if far < 0.2 {
+        far * far / 0.4
+    } else {
+        far - 0.1
+    };
+    let rise = (v - 0.55) / 0.4;
+    let down = if rise < 0.0 {
+        (-rise * rise).exp()
+    } else {
+        (1.0 - rise * rise / 2.0).max(0.0)
+    };
+    t.cheek_bulge * a.rx * pose.turn.sin() * across * down
 }
 
 /// How far the chin stands out at `p`: fully at its tip, falling straight to
@@ -312,9 +326,8 @@ fn cheek_bulge(a: &Anchors, p: DVec2, u: f64, pose: &Pose, t: &Tuning) -> f64 {
 /// dented.
 fn chin_bump(a: &Anchors, p: DVec2) -> f64 {
     let x = p.x - a.cx;
-    let jaw = a.jaw[usize::from(x >= 0.0)];
-    let across = x.abs() / jaw.x.max(1.0);
-    let up = (a.chin_y - p.y) / (a.chin_y - jaw.y).max(1e-6);
+    let across = x.abs() / a.jaw[usize::from(x >= 0.0)].max(1.0);
+    let up = (a.chin_y - p.y) / (a.chin_y - a.jaw_y).max(1e-6);
     (1.0 - across.max(up)).clamp(0.0, 1.0)
 }
 
@@ -892,6 +905,36 @@ mod tests {
         assert!((ear(left, 1.0) - EAR_SWING * side(left, 1.0)).abs() < 1e-9);
         assert!((ear(right, 1.0) - t.ear_tuck * side(right, 1.0)).abs() < 1e-9);
         assert!(ear(left, 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_chin_bump_is_continuous_across_the_middle_of_a_lopsided_face() {
+        let mut a = measure(&portrait()).unwrap();
+        a.jaw = [0.6 * a.rx, 1.1 * a.rx];
+        let y = 0.5 * (a.jaw_y + a.chin_y);
+        let step = 1e-6 * a.rx;
+        let [left, right] = [-step, step].map(|dx| chin_bump(&a, dvec2(a.cx + dx, y)));
+        assert!(left > 0.0);
+        assert!((left - right).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_chin_bump_never_dents_a_straight_jaw() {
+        let a = measure(&portrait()).unwrap();
+        let tip = dvec2(a.cx, a.chin_y);
+        for (side, sign) in [(0, -1.0), (1, 1.0)] {
+            for reach in [0.4, 0.7, 1.0] {
+                let corner = dvec2(a.cx + sign * reach * a.jaw[side], a.jaw_y);
+                let at = |s: f64| chin_bump(&a, tip.lerp(corner, s));
+                for i in 1..40 {
+                    let (s, h) = (f64::from(i) / 40.0, 1.0 / 40.0);
+                    assert!(
+                        at(s) + 1e-9 >= 0.5 * (at(s - h) + at(s + h)),
+                        "{side} {reach} {s}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -86,9 +86,10 @@ pub struct Anchors {
     pub outline: Outline,
     pub front_outline: Outline,
     pub head_outline: Outline,
-    /// Where the face is widest at or below the mouth, on the left then the
-    /// right: how far out from `cx`, and on which row.
-    pub jaw: [DVec2; 2],
+    /// The row at or below the mouth where the face is widest, and how far
+    /// it reaches from `cx` there on the left then the right.
+    pub jaw_y: f64,
+    pub jaw: [f64; 2],
     pub eyes: BTreeMap<&'static str, Eye>,
     pub brows: BTreeMap<&'static str, Rect>,
     pub ears: BTreeMap<&'static str, Rect>,
@@ -307,16 +308,17 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
     };
 
     let head_outline = outline(stack, &roll, cx, &face, |_| false, true);
-    let jaw = [true, false].map(|left| {
-        let rows = head_outline
-            .ys
-            .iter()
-            .filter(|&&y| y > mouth_y && y < face.y1);
-        rows.map(|&y| dvec2(head_outline.half(left, y), y)).fold(
-            dvec2(head_outline.half(left, mouth_y), mouth_y),
-            |best, row| if row.x > best.x { row } else { best },
-        )
-    });
+    let across = |y: f64| head_outline.half(true, y) + head_outline.half(false, y);
+    let jaw_y = head_outline
+        .ys
+        .iter()
+        .copied()
+        .filter(|&y| y > mouth_y && y < face.y1)
+        .fold(
+            mouth_y,
+            |best, y| if across(y) > across(best) { y } else { best },
+        );
+    let jaw = [true, false].map(|left| head_outline.half(left, jaw_y));
     Ok(Anchors {
         roll,
         face,
@@ -338,6 +340,7 @@ pub fn measure(stack: &Stack) -> Result<Anchors> {
             false,
         ),
         head_outline,
+        jaw_y,
         jaw,
         eyes,
         brows: sided("eyebrow"),
