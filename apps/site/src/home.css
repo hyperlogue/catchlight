@@ -205,6 +205,39 @@ html[data-page="home"] .loading {
   cursor: pointer;
   touch-action: pan-y;
 }
+.home-stage-view .home-stage-overlay {
+  pointer-events: none;
+}
+.home-stage-mesh {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: 10px;
+  min-block-size: 36px;
+  padding: 4px 14px;
+  border: 1px solid #d5d0c6;
+  border-radius: 999px;
+  background: #ffffffd9;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.home-stage-mesh[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+.home-stage-key i {
+  display: inline-block;
+  inline-size: 8px;
+  block-size: 8px;
+  margin-inline: 12px 6px;
+  border-radius: 50%;
+}
+.home-stage-key i:first-child {
+  margin-inline-start: 0;
+}
 .home-stage[data-live] .home-stage-poster {
   visibility: hidden;
 }

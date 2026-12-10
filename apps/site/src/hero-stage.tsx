@@ -19,6 +19,77 @@ const VOICES = [
 
 const TIER: Record<string, string> = { webgpu: "WebGPU", webgl2: "WebGL2" };
 
+const MESH = "#2f95ee";
+const SPRING = "#f2711c";
+/** CSS pixels under which an edge is too short to read as a line; the eyelids' would paint the eyes solid. */
+const FINE = 4;
+/** The frame the mesh is shown in, pulled back so the hair's whole length and its springs show. */
+const PULLED = { zoom: 0.56, rise: 0.19 };
+
+/** The bust's frame, pulled back by `amount` of the way to the mesh's. */
+function framed(amount: number, height: number): FrameOptions {
+  const eased = amount * amount * (3 - 2 * amount);
+  return {
+    ...BUST,
+    zoom: 1 + (PULLED.zoom - 1) * eased,
+    offset: [0, BUST.offset![1] * (1 - eased) - PULLED.rise * height * eased],
+  };
+}
+
+/** Strokes the posed meshes and the motion response chains over the player's picture. */
+function sketch(player: Player, pen: CanvasRenderingContext2D) {
+  const edges = player.meshEdges();
+  // None while the player is mid-frame: the last sketch stays.
+  if (!edges.length) return;
+  const { clientWidth: width, clientHeight: height } = pen.canvas;
+  const scale = devicePixelRatio;
+  if (pen.canvas.width !== Math.round(width * scale) || pen.canvas.height !== Math.round(height * scale)) {
+    pen.canvas.width = Math.round(width * scale);
+    pen.canvas.height = Math.round(height * scale);
+  }
+  pen.setTransform(scale, 0, 0, scale, 0, 0);
+  pen.clearRect(0, 0, width, height);
+  pen.strokeStyle = MESH;
+  pen.lineWidth = 0.6;
+  pen.globalAlpha = 0.5;
+  pen.beginPath();
+  for (let i = 0; i < edges.length; i += 4) {
+    const [x0, y0, x1, y1] = [edges[i]!, edges[i + 1]!, edges[i + 2]!, edges[i + 3]!];
+    if (Math.hypot(x1 - x0, y1 - y0) < FINE) continue;
+    pen.moveTo(x0, y0);
+    pen.lineTo(x1, y1);
+  }
+  pen.stroke();
+
+  // A chain is drawn from the vertex its first link reads, through where each link starts to
+  // move the hair. One that reads no vertex has nowhere to start, and is left out.
+  const responses = player.motionResponses();
+  const byId = new Map(responses.map(response => [response.id, response]));
+  const rooted = new Set<string>();
+  for (const { id, parent, origin } of responses) {
+    // A parent comes before the responses that follow it.
+    if (origin || (parent !== undefined && rooted.has(parent))) rooted.add(id);
+  }
+  pen.globalAlpha = 1;
+  pen.strokeStyle = pen.fillStyle = SPRING;
+  pen.lineWidth = 1.5;
+  pen.beginPath();
+  for (const { id, parent, origin, anchor } of responses) {
+    const from = (parent !== undefined ? byId.get(parent)?.anchor : undefined) ?? origin;
+    if (!rooted.has(id) || !anchor || !from) continue;
+    pen.moveTo(from[0], from[1]);
+    pen.lineTo(anchor[0], anchor[1]);
+  }
+  pen.stroke();
+  for (const { id, anchor, output } of responses) {
+    if (!rooted.has(id) || !anchor) continue;
+    // A link swells with what it gives its param.
+    pen.beginPath();
+    pen.arc(anchor[0], anchor[1], 2.5 + 5 * Math.min(1, Math.abs(output)), 0, Math.PI * 2);
+    pen.fill();
+  }
+}
+
 /** A visitor who asked for less data or less motion starts Lan themselves. */
 function startsUnasked(): boolean {
   const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
@@ -35,7 +106,12 @@ export function HeroStage() {
   const [shown, setShown] = useState<string>();
   const [speaking, setSpeaking] = useState<string>();
   const [touched, setTouched] = useState(false);
+  const [meshed, setMeshed] = useState(false);
   const sync = useRef<Promise<LipSync>>(undefined);
+  const stage = useRef<HTMLCanvasElement>(undefined);
+  const overlay = useRef<HTMLCanvasElement>(null);
+  const resting = useRef(false);
+  const pulled = useRef(0);
 
   useEffect(() => {
     if (!awake) return;
@@ -55,7 +131,9 @@ export function HeroStage() {
       made = created;
       created.frame("head", BUST);
       created.setBlinking(true);
-      host.current!.append(canvas);
+      // Under the overlay and the labels, which come after the poster.
+      host.current!.querySelector("img")!.after(canvas);
+      stage.current = canvas;
       setPlayer(created);
     }).catch(cause => {
       if (disposed) return;
@@ -72,7 +150,7 @@ export function HeroStage() {
 
   useEffect(() => {
     if (!player) return;
-    const canvas = host.current!.querySelector("canvas")!;
+    const canvas = stage.current!;
     const controller = new AbortController();
     const { signal } = controller;
 
@@ -108,7 +186,10 @@ export function HeroStage() {
     }, { signal });
 
     let seen = true;
-    const rest = () => { if (seen && !document.hidden) player.resume(); else player.pause(); };
+    const rest = () => {
+      resting.current = !seen || document.hidden;
+      if (resting.current) player.pause(); else player.resume();
+    };
     const watcher = new IntersectionObserver(([entry]) => { seen = entry!.isIntersecting; rest(); });
     watcher.observe(canvas);
     document.addEventListener("visibilitychange", rest, { signal });
@@ -120,6 +201,39 @@ export function HeroStage() {
       clearTimeout(greeting);
     };
   }, [player]);
+
+  useEffect(() => {
+    const canvas = stage.current;
+    if (!player || !canvas) return;
+    const target = meshed ? 1 : 0;
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let frame = 0;
+    let last: number | undefined;
+    const pull = (now: number) => {
+      const step = calm ? 1 : (now - (last ?? now)) / 500;
+      last = now;
+      pulled.current = Math.max(0, Math.min(1, pulled.current + (target - pulled.current > 0 ? step : -step)));
+      player.frame("head", framed(pulled.current, canvas.clientHeight));
+      if (pulled.current !== target) frame = requestAnimationFrame(pull);
+    };
+    if (pulled.current !== target) frame = requestAnimationFrame(pull);
+    return () => cancelAnimationFrame(frame);
+  }, [player, meshed]);
+
+  useEffect(() => {
+    const pen = overlay.current?.getContext("2d");
+    if (!player || !meshed || !pen) return;
+    // Asked for after the player's own frame, so the sketch is of the pose just drawn.
+    let frame = requestAnimationFrame(function draw() {
+      frame = requestAnimationFrame(draw);
+      if (!resting.current) sketch(player, pen);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      pen.resetTransform();
+      pen.clearRect(0, 0, pen.canvas.width, pen.canvas.height);
+    };
+  }, [player, meshed]);
 
   const express = (name: string) => {
     if (!player) return;
@@ -154,6 +268,16 @@ export function HeroStage() {
         <img className="home-stage-poster" src={poster} alt={player ? "" : "Lan, a Catchlight character"}
           width="924" height="1050" />
         {player && <span className="home-stage-tier">Live · {TIER[player.gpuTier] ?? player.gpuTier}</span>}
+        {player && <canvas className="home-stage-overlay" ref={overlay} aria-hidden="true" />}
+        {player && (
+          <button type="button" className="home-stage-mesh" aria-pressed={meshed}
+            onClick={() => { setMeshed(!meshed); setTouched(true); }}>Mesh</button>
+        )}
+        {player && meshed && (
+          <span className="home-stage-hint home-stage-key">
+            <i style={{ background: MESH }} />Meshes<i style={{ background: SPRING }} />Hair springs
+          </span>
+        )}
         {player && !touched && <span className="home-stage-hint">Move your cursor or tap Lan</span>}
         {loading && (
           <span className="home-stage-loading" role="status">
