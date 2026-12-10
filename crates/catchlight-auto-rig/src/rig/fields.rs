@@ -303,9 +303,7 @@ pub fn skin(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
 fn cheek_bulge(a: &Anchors, p: DVec2, u: f64, pose: &Pose, t: &Tuning) -> f64 {
     let v = (p.y - a.eye_y) / (a.chin_y - a.eye_y).max(1e-6);
     let far = (sign(pose.turn) * u).clamp(0.0, 1.2);
-    // Straight across and flat below the cheekbone, so the jaw under it
-    // keeps one curve.
-    t.cheek_bulge * a.rx * pose.turn.sin() * far * smoothstep((v - 0.15) / 0.4)
+    t.cheek_bulge * a.rx * pose.turn.sin() * far * far * (-((v - 0.55) / 0.4).powi(2)).exp()
 }
 
 /// How far the chin stands out at `p`: fully at its tip, falling straight to
