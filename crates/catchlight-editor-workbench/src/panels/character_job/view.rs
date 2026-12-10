@@ -67,6 +67,14 @@ pub struct SaveButton {
     pub extensions: &'static [&'static str],
 }
 
+/// A button that opens a save dialog; the path chosen goes to
+/// [`Workbench::export_character_job`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportButton {
+    pub label: &'static str,
+    pub file_name: String,
+}
+
 /// A job that cannot be read, among the past jobs: only deleting it is
 /// offered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +121,7 @@ pub struct JobCard {
     /// Renaming takes the new name through
     /// [`Workbench::rename_character_job`].
     pub rename: Option<&'static str>,
+    pub export: Option<ExportButton>,
     /// Asks through [`Workbench::delete_character_job`].
     pub delete: Button,
     /// Drawn quieter: a job that cannot be read.
@@ -893,6 +902,10 @@ impl JobPanel {
                 open,
                 open_mark: open.then_some("Last opened"),
                 rename: Some("Rename"),
+                export: Some(ExportButton {
+                    label: "Export as a zip file",
+                    file_name: words::export_name(&summary.name),
+                }),
                 delete: Button::new("Delete", running.then(|| "Stop its run first.".to_owned())),
                 dim: false,
                 unreadable: None,
@@ -912,6 +925,7 @@ impl JobPanel {
                 open: false,
                 open_mark: None,
                 rename: None,
+                export: None,
                 delete: Button::new("Delete", None),
                 dim: true,
                 unreadable: Some(UnreadableCard {

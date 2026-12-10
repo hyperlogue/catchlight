@@ -2042,6 +2042,7 @@ dependencies = [
  "tungstenite",
  "ureq",
  "wgpu",
+ "zip",
 ]
 
 [[package]]

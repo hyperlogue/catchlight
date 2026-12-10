@@ -1914,6 +1914,34 @@ impl Workbench {
         ))
     }
 
+    /// Writes the job, all it was given and paid for, to a zip file at
+    /// `path`.
+    pub fn export_character_job(
+        &mut self,
+        id: &CharacterJobId,
+        path: PathBuf,
+    ) -> Result<JobId, Refusal> {
+        let Some(store) = self.job_store() else {
+            return Err(self.no_store());
+        };
+        let id = id.clone();
+        Ok(self.spawn_job(
+            JobKind::CharacterJob,
+            "Exporting a character",
+            None,
+            move |_| store.export_zip(&id, &path).map_err(|e| e.to_string()),
+            |workbench, written| {
+                if let Err(error) = written {
+                    workbench.notify(
+                        NoticeLevel::Error,
+                        None,
+                        format!("The character could not be exported: {error}"),
+                    );
+                }
+            },
+        ))
+    }
+
     /// Shows another version of the selected file, or its current one
     /// with `None`.
     pub fn view_job_version(&mut self, version: Option<u32>) {

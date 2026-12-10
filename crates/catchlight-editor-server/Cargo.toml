@@ -44,6 +44,8 @@ percent-encoding = "2.3"
 # The binary removes its `--connection-file` on Ctrl-C, SIGTERM and SIGHUP,
 # and so does a launcher on Windows.
 ctrlc = { workspace = true, features = ["termination"] }
+# Exports a character job as one file.
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]
 # A launcher's exit code names the signal that stopped it.

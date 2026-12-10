@@ -695,6 +695,20 @@ impl Shell {
                     })),
             );
         }
+        if let Some(export) = &card.export {
+            let (job, name) = (card.job.clone(), export.file_name.clone());
+            actions = actions.child(
+                IconButton::new(
+                    id(format!("{}-export", card.id)),
+                    Icon::Download,
+                    export.label,
+                )
+                .compact(true)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.export_job(job.clone(), &name, cx);
+                })),
+            );
+        }
         let deleted = card.job.clone();
         let label = card
             .delete
@@ -1449,6 +1463,22 @@ impl Shell {
             .gap(px(16.0))
             .child(div().flex_1().min_w_0().h_full().child(shown))
             .child(side)
+    }
+
+    fn export_job(&self, job: CharacterJobId, name: &str, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_new_path(&PathBuf::from("."), Some(name));
+        cx.spawn(async move |this, cx| {
+            let chosen = chosen.await;
+            this.update(cx, |this, cx| match chosen {
+                Ok(Ok(Some(path))) => {
+                    this.on_jobs(cx, |wb| drop(wb.export_character_job(&job, path)));
+                }
+                Ok(Err(error)) => this.could_not_ask(&error, cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn save_job_copy(&self, key: String, name: String, cx: &mut Context<Self>) {

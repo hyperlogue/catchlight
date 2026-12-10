@@ -994,6 +994,55 @@ impl CharacterJobs {
         }
     }
 
+    /// Writes the job's record and content to a zip file at `to`, under one
+    /// folder named after the job, holding its lock so no change tears it.
+    /// Thumbnails stay behind, as they are made again on demand.
+    pub fn export_zip(&self, id: &JobId, to: &Path) -> Result<(), EditorError> {
+        let bytes = {
+            let _held = self.hold(id)?;
+            self.zip(id)?
+        };
+        atomic::write(to, &bytes).map_err(|e| named(to, e))
+    }
+
+    fn zip(&self, id: &JobId) -> Result<Vec<u8>, EditorError> {
+        use zip::write::SimpleFileOptions;
+        let failed = |e: zip::result::ZipError| bad(format!("cannot write the zip file: {e}"));
+        let dir = self.dir(id);
+        let mut files = vec![(RECORD.to_owned(), dir.join(RECORD))];
+        let content = dir.join(CONTENT);
+        match std::fs::read_dir(&content) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(|e| named(&content, e))?;
+                    if let Some(name) = entry.file_name().to_str() {
+                        files.push((format!("{CONTENT}/{name}"), entry.path()));
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(named(&content, e)),
+        }
+        files[1..].sort();
+        let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        for (name, path) in files {
+            // Content is mostly PNG, which deflate would not shrink.
+            let method = if name == RECORD {
+                zip::CompressionMethod::Deflated
+            } else {
+                zip::CompressionMethod::Stored
+            };
+            let bytes = std::fs::read(&path).map_err(|e| named(&path, e))?;
+            zip.start_file(
+                format!("{id}/{name}"),
+                SimpleFileOptions::default().compression_method(method),
+            )
+            .map_err(failed)?;
+            io::Write::write_all(&mut zip, &bytes).map_err(|e| named(&path, e))?;
+        }
+        Ok(zip.finish().map_err(failed)?.into_inner())
+    }
+
     pub fn rename(&self, id: &JobId, name: &str) -> Result<(), EditorError> {
         let name = name.trim();
         if name.is_empty() {

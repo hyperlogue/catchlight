@@ -1499,3 +1499,50 @@ fn a_record_written_before_prompts_loads_with_the_defaults() {
         Unit::HeadGraph.default_prompt()
     );
 }
+
+#[test]
+fn a_job_exports_its_record_and_content_to_a_zip() {
+    let (dir, jobs) = store();
+    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+    jobs.give(&id, DRAWING, &drawing(120), "girl.png").unwrap();
+    jobs.thumbnail(&id, DRAWING, None, 30).unwrap();
+    let job = jobs.dir(&id);
+    assert!(job.join(DERIVED).is_dir() && job.join(LOCK).is_file());
+
+    let to = dir.path().join("girl.zip");
+    jobs.export_zip(&id, &to).unwrap();
+    let mut zip = zip::ZipArchive::new(File::open(&to).unwrap()).unwrap();
+    let mut expected = vec![(
+        format!("{id}/{RECORD}"),
+        std::fs::read(job.join(RECORD)).unwrap(),
+    )];
+    for entry in std::fs::read_dir(job.join(CONTENT)).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        expected.push((
+            format!("{id}/{CONTENT}/{name}"),
+            std::fs::read(entry.path()).unwrap(),
+        ));
+    }
+    assert_eq!(expected.len(), 3, "the record and both drawings");
+    let mut names: Vec<String> = zip
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect();
+    names.sort();
+    let mut wanted: Vec<String> = expected.iter().map(|(name, _)| name.clone()).collect();
+    wanted.sort();
+    assert_eq!(names, wanted, "no lock and no thumbnails");
+    for (name, bytes) in expected {
+        let mut read = Vec::new();
+        io::Read::read_to_end(&mut zip.by_name(&name).unwrap(), &mut read).unwrap();
+        assert_eq!(read, bytes, "{name}");
+    }
+
+    let unknown = JobId::parse("0000000000000-00000000").unwrap();
+    assert!(
+        jobs.export_zip(&unknown, &dir.path().join("none.zip"))
+            .is_err()
+    );
+    assert!(!dir.path().join("none.zip").exists());
+}

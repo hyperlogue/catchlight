@@ -1757,6 +1757,23 @@ fn past_jobs_have_a_dialog_of_their_own_and_only_one_dialog_shows() {
     panel.bench.settle();
     assert!(panel.past().cards.iter().any(|c| c.name == "Mira"));
 
+    // A job exports to a zip file named after it.
+    let card = panel
+        .past()
+        .cards
+        .into_iter()
+        .find(|c| c.job == girl)
+        .unwrap();
+    let export = card.export.unwrap();
+    assert_eq!(export.file_name, "Mira.zip");
+    let zipped = panel.dir.path().join(&export.file_name);
+    panel
+        .wb()
+        .export_character_job(&girl, zipped.clone())
+        .unwrap();
+    panel.bench.settle();
+    assert!(std::fs::read(&zipped).unwrap().starts_with(b"PK"));
+
     // Closing it goes back to the editor, not to the steps.
     panel.wb().delete_character_job(&girl).unwrap();
     assert!(panel.past().confirm.is_some());
