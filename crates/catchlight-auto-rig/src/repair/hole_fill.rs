@@ -64,11 +64,51 @@ struct Rim {
     paint: Rgb,
 }
 
+/// A dark strand can meet an equally dark neck outline in the portrait.
+/// Trace the two intact ends of that outline across the missing paint.
+fn outside_neck(neck: &Part, hole: &Hole) -> bool {
+    let Some(bounds) = hole.mask.bounds() else {
+        return false;
+    };
+    let [_, top, _, height] = neck.place;
+    let (above, below) = (
+        (hole.window.y0 + bounds.y0) as f64 - 0.5,
+        (hole.window.y0 + bounds.y1) as f64 + 0.5,
+    );
+    if above < top || below > top + 0.65 * height {
+        return false;
+    }
+    let span = |y| {
+        let row = ((y - top) * neck.texels_per_unit().1) as usize;
+        let pixels = neck.image.row(row);
+        let solid = |p: &[u8; 4]| p[3] >= 128;
+        let left = neck.texel_x(pixels.iter().position(solid)?);
+        let right = neck.texel_x(pixels.iter().rposition(solid)?);
+        Some((left, right))
+    };
+    let (Some((l0, r0)), Some((l1, r1))) = (span(above), span(below)) else {
+        return false;
+    };
+    let width = (r0 - l0).min(r1 - l1);
+    if width < 2.0 || (l1 - l0).abs().max((r1 - r0).abs()) > 0.18 * width {
+        return false;
+    }
+    let mut sides = [0; 2];
+    for (y, x) in hole.mask.points() {
+        let y = (hole.window.y0 + y) as f64 + 0.5;
+        let x = (hole.window.x0 + x) as f64 + 0.5;
+        let t = (y - above) / (below - above);
+        sides[0] += usize::from(x < l0 + (l1 - l0) * t);
+        sides[1] += usize::from(x > r0 + (r1 - r0) * t);
+    }
+    sides[0].max(sides[1]) as f64 >= 0.9 * hole.mask.count() as f64
+}
+
 fn fill(layers: &mut Layers, hole: &Hole, src: &Rgb, covers: &[Cover], hosts: &[usize]) {
     let src = &src.crop(hole.window);
     let band = restholes::ring(&hole.mask, 3);
     let least = (HOST_SHARE * band.count() as f64).max(REPS as f64);
-    let rims: Vec<Rim> = hosts
+    let mut rims: Vec<Rim> = hosts
         .iter()
         .filter_map(|&host| {
             let mask = band.zip(&covers[host].crop(hole.window), |&band, &alpha| {
@@ -84,6 +124,17 @@ fn fill(layers: &mut Layers, hole: &Hole, src: &Rgb, covers: &[Cover], hosts: &[
             })
         })
         .collect();
+    if rims.iter().any(|r| {
+        matches!(
+            layers.parts[r.host].name.as_str(),
+            "back hair" | "side hair" | "front hair" | "hair"
+        )
+    }) {
+        rims.retain(|r| {
+            let part = &layers.parts[r.host];
+            part.name != "neck" || !outside_neck(part, hole)
+        });
+    }
     if rims.is_empty() {
         return;
     }
@@ -467,6 +518,30 @@ fn apply(part: &mut Part, tile: Window, weight: &Gray, colour: &Rgb, known: &Mas
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gap_beyond_an_intact_neck_edge_belongs_to_neighboring_hair() {
+        let image = Grid::from_fn(90, 80, |y, x| {
+            let inside = (18..60).contains(&x) && !((19..29).contains(&y) && x >= 49);
+            [40, 28, 24, if inside { 255 } else { 0 }]
+        });
+        let neck = Part::new("neck", [25.0, 30.0, 80.0, 90.0], image);
+        let missing = |x0, y0| Hole {
+            window: Window {
+                x0,
+                x1: x0 + 12,
+                y0,
+                y1: y0 + 10,
+            },
+            mask: Mask::new(10, 12, true),
+            area: 120.0,
+            centre: (x0 as f64 + 6.0, y0 as f64 + 5.0),
+        };
+        assert!(outside_neck(&neck, &missing(85, 49)));
+        assert!(outside_neck(&neck, &missing(31, 49)));
+        assert!(!outside_neck(&neck, &missing(74, 47)));
+        assert!(!outside_neck(&neck, &missing(85, 98)));
+    }
 
     #[test]
     fn texels_that_get_no_paint_are_unchanged() {
