@@ -13,7 +13,7 @@ fn ramp(value: f32, low: f32, high: f32) -> f32 {
     smoothstep_f32((value - low) / (high - low))
 }
 
-fn head_tile(back: &Part, [x, y, w, h]: Place) -> Option<(Window, Part)> {
+pub(super) fn head_tile(back: &Part, [x, y, w, h]: Place) -> Option<(Window, Part)> {
     let [left, top, _, _] = back.place;
     let (dx, dy) = back.texels_per_unit();
     let col = |x: f64| ((x - left) * dx).round().clamp(0.0, back.image.w() as f64) as usize;
@@ -53,12 +53,12 @@ fn uniform_page(source: &Rgb8, page: Vec3) -> bool {
     count > 0 && 4 * matching >= 3 * count
 }
 
-fn coverage(layers: &Layers, tile: &Part) -> Gray {
+pub(super) fn coverage(layers: &Layers, tile: &Part, skip: impl Fn(&str) -> bool) -> Gray {
     let [x, y, w, h] = tile.place;
     let mut cover = Gray::new(tile.image.h(), tile.image.w(), 0.0);
     for other in &layers.parts {
         let [l, t, ow, oh] = other.place;
-        if other.name == "back hair"
+        if skip(&other.name)
             || other.opacity <= 0.0
             || other.blend != Blend::Normal
             || l >= x + w
@@ -98,7 +98,7 @@ pub fn restore(layers: &mut Layers) {
     let Some(portrait) = layers.sample_source(&tile) else {
         return;
     };
-    let cover = coverage(layers, &tile);
+    let cover = coverage(layers, &tile, |tag| tag == "back hair");
     match_outline(&mut tile, face.place, &portrait, &cover, page);
     layers.parts[index]
         .image

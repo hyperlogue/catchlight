@@ -15,6 +15,7 @@ mod feature_underpaint;
 mod fringe_shadow;
 mod garment_project;
 mod hair_edge_unmatte;
+mod hair_openings;
 mod hair_outline;
 mod hair_under;
 mod hair_underlay;
@@ -102,6 +103,7 @@ impl Default for Options {
 }
 
 pub fn repair(layers: &mut Layers, options: Options) {
+    let openings = hair_openings::Openings::read(layers);
     let blush: &[Repair] = if options.blush {
         &[blush_split::blush_split]
     } else {
@@ -123,6 +125,9 @@ pub fn repair(layers: &mut Layers, options: Options) {
     }
     hair_under::paint_under_front_hair(layers);
     hair_outline::restore(layers);
+    if let Some(openings) = openings {
+        openings.restore(layers);
+    }
 }
 
 #[cfg(test)]
