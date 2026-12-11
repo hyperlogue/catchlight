@@ -15,6 +15,7 @@ mod feature_underpaint;
 mod fringe_shadow;
 mod garment_project;
 mod hair_edge_unmatte;
+mod hair_outline;
 mod hair_under;
 mod hair_underlay;
 mod hole_fill;
@@ -121,6 +122,7 @@ pub fn repair(layers: &mut Layers, options: Options) {
         clothing_shadows::clothing_shadows(layers);
     }
     hair_under::paint_under_front_hair(layers);
+    hair_outline::restore(layers);
 }
 
 #[cfg(test)]
