@@ -1287,7 +1287,7 @@ impl<'a> Builder<'a> {
     fn body(mut self) -> Result<Group<'a>> {
         let head = self.head()?;
         let mut rest = self.take_where(Detail::Body, |_| true);
-        swing_legs(&mut rest);
+        swing_legs(&mut rest, self.stack);
         let neck_roll = self.rig.neck_roll();
         let neck_follow = self.rig.neck_follow();
         let motion = &self.rig.body;
@@ -1424,7 +1424,7 @@ fn split_at_waist(node: &mut Node<'_>, waist: f64) -> bool {
     }
 }
 
-fn swing_legs(rest: &mut [Part<'_>]) {
+fn swing_legs(rest: &mut [Part<'_>], stack: &Stack) {
     let mut boxes: BTreeMap<&str, Option<Rect>> = BTreeMap::new();
     for part in rest.iter() {
         let tag = &*part.layer.tag;
@@ -1442,35 +1442,55 @@ fn swing_legs(rest: &mut [Part<'_>]) {
         return;
     };
     let ankle_x = union(true).map_or_else(|| legs.cx(), |feet| feet.cx());
-    for side in SIDES {
-        let own = |kind: &str| boxes.get(&*format!("{kind}-{side}"));
-        let trouser = own("trouser");
-        let root = trouser.copied().flatten();
-        let root = root.or_else(|| *own("legwear")?).unwrap_or(legs);
-        let swing = move |p: DVec2, v: &[f64]| {
-            let reach = (p.y - root.y0).max(0.0);
-            let free = smoothstep(reach / (0.2 * root.h()).max(1.0));
-            dvec2(v[0] * 0.075 * reach * free, 0.0)
-        };
-        let shared = move |p: DVec2, v: &[f64]| {
+    let roots = SIDES.map(|side| {
+        ["trouser", "legwear"]
+            .into_iter()
+            .find_map(|kind| boxes.get(&*format!("{kind}-{side}")).copied().flatten())
+            .unwrap_or(legs)
+    });
+    let stance = legs::Stance::measure(stack, roots);
+    let controls = SIDES.map(|side| param(format!("leg_{}_swing", long(side)), -1.0, 1.0, 0.0));
+    let trousers = SIDES.map(|side| boxes.contains_key(&*format!("trouser-{side}")));
+    for part in rest {
+        let tag = part.layer.motion_tag();
+        let garment = matches!(tag, "bottomwear" | "bottomwear-shadow");
+        let shared = garment || matches!(tag, "legwear" | "footwear");
+        let sides = [0, 1].map(|i| {
+            let kind = tag.strip_suffix(SIDES[i]).and_then(|t| t.strip_suffix('-'));
+            matches!(kind, Some("trouser" | "legwear" | "footwear"))
+                || (shared && !(garment && trousers[i]))
+        });
+        if !sides.contains(&true) {
+            continue;
+        }
+        let distance = move |p: DVec2, i: usize| {
+            if !sides[i] {
+                return 0.0;
+            }
+            let reach = legs::swing_distance(p.y, roots[i]);
+            if !shared {
+                return reach;
+            }
             let height = ((p.y - legs.y0) / legs.h().max(1.0)).clamp(0.0, 1.0);
             let centre = legs.cx() + (ankle_x - legs.cx()) * height;
             let left = smoothstep(0.5 + (p.x - centre) / (0.14 * legs.w()).max(1.0));
-            let share = if side == "l" { left } else { 1.0 - left };
-            p + swing(p, v) * share
+            reach * if i == 0 { left } else { 1.0 - left }
         };
-        let id = format!("leg_{}_swing", long(side));
-        let axis = [Axis::new(&param(id, -1.0, 1.0, 0.0), ENDS)];
-        for part in rest.iter_mut() {
-            let tag = part.layer.motion_tag();
-            let kind = tag.strip_suffix(side).and_then(|tag| tag.strip_suffix('-'));
-            if matches!(kind, Some("trouser" | "legwear" | "footwear")) {
-                let swung = Deform::each(axis.clone(), move |p, v| p + swing(p, v));
-                part.deforms.push(swung);
-            } else if matches!(tag, "legwear" | "footwear")
-                || (matches!(tag, "bottomwear" | "bottomwear-shadow") && trouser.is_none())
-            {
-                part.deforms.push(Deform::each(axis.clone(), shared));
+        if let Some(stance) = stance {
+            let axes = controls
+                .each_ref()
+                .map(|param| Axis::new(param, stance.keys()));
+            part.deforms.push(Deform::each(axes, move |p, v| {
+                let [l, r] = stance.swing([v[0], v[1]]);
+                let dx = distance(p, 0) * l + distance(p, 1) * r;
+                p + dvec2(dx, 0.0)
+            }));
+        } else {
+            for (i, param) in controls.iter().enumerate().filter(|(i, _)| sides[*i]) {
+                let axis = [Axis::new(param, ENDS)];
+                part.deforms.push(Deform::each(axis, move |p, v| {
+                    p + dvec2(distance(p, i) * v[0], 0.0)
+                }));
             }
         }
     }
