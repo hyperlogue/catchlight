@@ -320,7 +320,9 @@ impl Rig {
         }
         let (a, t) = (&self.anchors, &self.tuning);
         let chin = dvec2(a.cx, a.chin_y);
-        let base = base.min(a.shoulder_y).max(jaw + 1.0);
+        // A raised lapel or shoulder can reach the cheek beside a long open
+        // neckline. Bend down to the measured opening in front of the neck.
+        let base = base.max(jaw + 1.0);
         Deform::new(axes, move |points, v| {
             let (yaw, pitch) = (travel.x * v[0] / 30.0, travel.y * v[1] / 30.0);
             let correction = self.track.as_ref().map_or(DVec2::ZERO, |track| {
@@ -1700,6 +1702,38 @@ mod tests {
         let base = manual.neck_base(jaw, collar);
         let posed = (manual.neck_follow().field)(&at, &[30.0, 0.0]);
         assert_eq!(posed, at.map(|p| fields::neck_follow(p, base, 11.0)));
+    }
+
+    #[test]
+    fn raised_lapels_leave_the_exposed_throat_free_to_bend() {
+        let mut stack = character();
+        stack.layers.retain(|l| l.tag != "topwear");
+        let collar = Rgba8::from_fn(80, 110, |y, x| {
+            [
+                66,
+                60,
+                62,
+                if y >= 41 || !(20..90).contains(&x) {
+                    255
+                } else {
+                    0
+                },
+            ]
+        });
+        stack
+            .layers
+            .push(Layer::new("topwear", [95., 145., 110., 80.], collar));
+        let rig = Rig::new(&stack, None).unwrap();
+        let pivot = rig.chin();
+        let jaw = rig.neck_jaw(pivot.y);
+        let base = rig.neck_base(jaw, rig.neck_join(pivot.y));
+        assert!(rig.anchors.shoulder_y < jaw && base > jaw + 5.0);
+        let rows = [jaw, f64::midpoint(jaw, base), base].map(|y| dvec2(pivot.x, y));
+        let posed = (rig.neck_follow().field)(&rows, &[30.0, 0.0]);
+        let travel = posed[0] - rows[0];
+        assert!(travel.length() > 0.1);
+        assert!((posed[1] - rows[1]).distance(0.5 * travel) < 1e-9);
+        assert_eq!(posed[2], rows[2]);
     }
 
     #[test]
