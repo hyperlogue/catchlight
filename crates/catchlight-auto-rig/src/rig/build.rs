@@ -933,6 +933,11 @@ impl<'a> Builder<'a> {
                     fields::ear(a, p, yaw, pitch, tuning) + correction * tuning.head_track
                 };
                 let frame = fields::ear_frame(a, ear, yaw, tuning, follow);
+                let frame = fields::seat_ear(a, ear, frame, |p| {
+                    let correction =
+                        track.map_or(DVec2::ZERO, |t| t.at(Follow::Shell, p, yaw, pitch));
+                    fields::crowned(a, p, yaw, pitch, tuning) + correction * tuning.head_track
+                });
                 points.iter().map(|&p| frame.transform_point2(p)).collect()
             });
             out.push(Group::new(name, [turned], (3, 3), nodes(members)));
@@ -1553,7 +1558,10 @@ fn masks(model: &mut Model, stack: &Stack) -> Result<()> {
                 }
             }
         }
+        // The painted face itself occludes an ear stacked behind it. A
+        // second, hard stencil there cuts a staircase across the soft joint.
         if matches!(layer.tag.as_str(), "ears-l" | "ears-r")
+            && stack.get("face").is_some_and(|face| layer.rank > face.rank)
             && found.is_empty()
             && let Some(&outside) = index.get(FACE_OUT)
         {
@@ -1841,6 +1849,32 @@ mod tests {
             Loaded::from_clm_bytes(&file.encode().unwrap()).unwrap();
         }
         assert!(Rig::new(&Stack::new(dvec2(64.0, 64.0), Vec::new()), None).is_err());
+    }
+
+    #[test]
+    fn only_the_ear_painted_over_the_cheek_needs_an_outside_stencil() {
+        let mut layers = portrait().layers;
+        layers.insert(0, solid("ears-r", [94.0, 90.0, 10.0, 20.0]));
+        let stack = super::super::layers::with_side_face(Stack::new(portrait().world, layers));
+        let parts = stack
+            .layers
+            .iter()
+            .map(|layer| Part::new(layer, cut_mesh(layer)));
+        let body = Group::new("Body", [], (1, 1), nodes(parts.collect()));
+        let mut model = flatten(&body, &stack).unwrap();
+        masks(&mut model, &stack).unwrap();
+        for (name, stencilled) in [("ears-r", false), ("ears-l", true)] {
+            let node = model.nodes.iter().find(|n| n.name == name).unwrap();
+            let NodeKind::Part(part) = &node.kind else {
+                panic!()
+            };
+            assert_eq!(
+                part.masks
+                    .iter()
+                    .any(|&(i, _)| model.nodes[i].name == FACE_OUT),
+                stencilled,
+            );
+        }
     }
 
     #[test]

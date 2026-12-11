@@ -702,6 +702,43 @@ pub(super) fn ear_frame(
     glam::DAffine2::from_mat2_translation(linear, joint + follow(joint) - linear * joint)
 }
 
+/// Seat the medial edge against the posed cheek. Its two ends also give the
+/// tangent needed when an ear and a sloping cheek move different distances
+/// vertically during a nod.
+pub(super) fn seat_ear(
+    a: &Anchors,
+    ear: &Rect,
+    mut frame: glam::DAffine2,
+    face: impl Fn(DVec2) -> DVec2,
+) -> glam::DAffine2 {
+    let left = ear.cx() < a.cx;
+    let side = if left { -1.0 } else { 1.0 };
+    let root = [0.24, 0.5, 0.76].map(|t| {
+        let y = ear.y0 + t * ear.h();
+        dvec2(a.cx + side * a.head_outline.half(left, y), y)
+    });
+    let contact = root
+        .iter()
+        .filter(|p| (ear.x0..=ear.x1).contains(&p.x))
+        .count();
+    if contact < 2 || side * (ear.cx() - root[1].x) < -0.12 * ear.w() {
+        return frame;
+    }
+    let cheek = root.map(|p| p + face(p));
+    let chord = cheek[2] - cheek[0];
+    if chord.y <= 0.0 {
+        return frame;
+    }
+    let mut drifts = [0, 1, 2].map(|i| {
+        let delta = frame.transform_point2(root[i]) - cheek[i];
+        side * (delta.x - delta.y * chord.x / chord.y)
+    });
+    drifts.sort_by(f64::total_cmp);
+    let insert = f64::midpoint(drifts[1], drifts[2]).clamp(0.0, 0.15 * ear.h());
+    frame.translation.x -= side * insert;
+    frame
+}
+
 #[must_use]
 pub fn head_placement(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
     let pose = Pose::new(yaw, pitch, t);
@@ -963,6 +1000,29 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_near_ear_root_stays_with_its_cheek_while_the_far_ear_can_tuck_under() {
+        let mut a = measure(&portrait()).unwrap();
+        a.head_outline = Outline {
+            ys: vec![a.cy - 30.0, a.cy + 30.0],
+            left: vec![40.0; 2],
+            right: vec![40.0; 2],
+        };
+        for side in [-1.0, 1.0] {
+            let cx = a.cx + side * 45.0;
+            let shape = Rect::new(cx - 8.0, a.cy - 15.0, cx + 8.0, a.cy + 15.0);
+            let face = |_| dvec2(0.0, 1.5);
+            let frame = |dx| glam::DAffine2::from_translation(dvec2(side * dx, 1.5));
+            close(
+                seat_ear(&a, &shape, frame(3.0), face).translation,
+                face(DVec2::ZERO),
+            );
+            assert_eq!(seat_ear(&a, &shape, frame(-3.0), face), frame(-3.0));
+            let detached = Rect::new(cx + 80.0, a.cy, cx + 96.0, a.cy + 30.0);
+            assert_eq!(seat_ear(&a, &detached, frame(3.0), face), frame(3.0));
         }
     }
 

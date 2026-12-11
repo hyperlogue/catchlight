@@ -144,7 +144,12 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
         let t = (y - top) as f64 / height;
         let taper = smoothstep(t.min(1.0 - t) / 0.10);
         let reach = (pad as f64).min(0.48 * (end - outer) as f64) * taper;
-        let alpha = (end as f64 + reach + 0.5 - x as f64).clamp(0.0, 1.0);
+        let edge = (end as f64 + reach + 0.5 - x as f64).clamp(0.0, 1.0);
+        // Let the added skin meet the cheek gradually. The helix and lobe
+        // still need a solid backing where their outlines meet the air.
+        let middle = smoothstep((t.min(1.0 - t) - 0.16) / 0.14);
+        let along = (x - end) as f64 / reach.max(1.0);
+        let alpha = edge * (1.0 - middle * smoothstep(along));
         if alpha == 0.0 {
             return old;
         }
@@ -208,7 +213,9 @@ mod tests {
                 assert_eq!(grown.image[(y, x + origin)], pixel);
             }
             let beyond = if on_right { origin } else { 15 };
-            assert_eq!(grown.image[(18, beyond)], [227, 177, 156, 255]);
+            let [r, g, b, a] = grown.image[(18, beyond)];
+            assert_eq!([r, g, b], [227, 177, 156]);
+            assert!((1..255).contains(&a));
             assert_eq!(
                 grown.to_canvas(dvec2(origin as f64, 0.0)),
                 ear.to_canvas(glam::DVec2::ZERO)
@@ -224,7 +231,7 @@ mod tests {
         }
         let grown = underlap(&ear, &face).unwrap();
         assert_eq!(grown.image[(18, 13)], [36, 15, 20, 255]);
-        assert_eq!(grown.image[(18, 15)], [227, 177, 156, 255]);
+        assert_eq!(grown.image[(18, 15)][..3], [227, 177, 156]);
     }
 
     #[test]
@@ -237,7 +244,8 @@ mod tests {
         }
         let grown = underlap(&ear, &face).unwrap();
         assert_eq!(grown.image[(17, 13)], [174, 103, 78, 255]);
-        assert_eq!(grown.image[(17, 15)], [227, 177, 156, 255]);
+        assert_eq!(grown.image[(17, 15)][..3], [227, 177, 156]);
+        assert!(grown.image[(17, 14)][3] > grown.image[(17, 15)][3]);
     }
 
     #[test]
