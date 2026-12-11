@@ -3,7 +3,8 @@ use glam::dvec2;
 use super::layers::{Layer, SOLID};
 use crate::grid::Rgba8;
 use crate::ops::color::luma;
-use crate::ops::math::{Polynomial, median_rgb, percentile, percentile_f32, smoothstep};
+use crate::ops::filter::{Edge, gaussian_1d};
+use crate::ops::math::{Polynomial, percentile, percentile_f32, smoothstep};
 
 /// Continue a straight medial cut under the cheek. The painted outer rim,
 /// cartilage and lobe stay in their original texels.
@@ -78,41 +79,48 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
         return None;
     }
 
-    // Ink that ends at a cut belongs to the outer rim or the concha. Extending
-    // its last texel sideways would draw a black stripe across the new skin.
-    let radius = (0.10 * height).ceil() as usize;
-    let rows: Vec<_> = spans
+    // A horizontal strip can consist entirely of cartilage. Select skin
+    // across the joint before estimating its gradual change along the ear.
+    let rows: Vec<Vec<[f32; 3]>> = spans
         .iter()
         .enumerate()
         .map(|(y, span)| {
-            let (outer, end) = (*span)?;
-            let reach = (end - outer).div_ceil(3);
-            let colours: Vec<_> = (end - reach..=end)
+            let Some((outer, end)) = *span else {
+                return Vec::new();
+            };
+            let reach = (0.55 * (end - outer) as f64).round() as usize;
+            (end - reach..=end)
                 .filter_map(|x| {
                     let [r, g, b, a] = ear.image[(y, src_x(x))];
-                    (a > 192).then(|| [r, g, b].map(f32::from))
+                    (a > 219).then(|| [r, g, b].map(f32::from))
                 })
-                .collect();
-            (!colours.is_empty()).then(|| median_rgb(&colours))
+                .collect()
         })
         .collect();
-    let donors: Vec<_> = (0..h)
-        .map(|y| {
-            let mut colours: Vec<_> = rows[y.saturating_sub(radius)..=(y + radius).min(h - 1)]
-                .iter()
-                .flatten()
-                .copied()
-                .collect();
-            if colours.is_empty() {
-                return None;
+    let levels: Vec<_> = rows.iter().flatten().copied().map(luma).collect();
+    if levels.is_empty() {
+        return None;
+    }
+    let floor = percentile_f32(&levels, 60.0) - 15.0;
+    let range = (percentile_f32(&levels, 96.0) - floor).max(10.0);
+    let sums: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let mut sum = [0.0; 4];
+            for &rgb in row {
+                let weight = f64::from(((luma(rgb) - floor) / range).clamp(0.0, 1.0));
+                for c in 0..3 {
+                    sum[c] += weight * f64::from(rgb[c]);
+                }
+                sum[3] += weight;
             }
-            let values: Vec<_> = colours.iter().map(|&c| luma(c)).collect();
-            let lit = percentile_f32(&values, 60.0);
-            colours.retain(|&rgb| luma(rgb) >= lit);
-            Some(median_rgb(&colours).map(|v| v.round() as u8))
+            sum
         })
         .collect();
-
+    let bands = [0, 1, 2, 3].map(|c| {
+        let values: Vec<_> = sums.iter().map(|row| row[c]).collect();
+        gaussian_1d(&values, (0.13 * height).max(1.0), Edge::Nearest)
+    });
     let dx = pad as f64 / scale.x;
     let [x, y, width, height_world] = ear.place;
     let place = [if left { x } else { x - dx }, y, width + dx, height_world];
@@ -140,9 +148,10 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
         if alpha == 0.0 {
             return old;
         }
-        let Some(donor) = donors[y] else {
+        let weight = bands[3][y];
+        if weight <= f64::EPSILON {
             return old;
-        };
+        }
         let top = f64::from(old[3]) / 255.0;
         let under = (1.0 - top) * alpha;
         let cover = top + under;
@@ -150,7 +159,7 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
             return old;
         }
         let rgb: [u8; 3] = std::array::from_fn(|c| {
-            ((top * f64::from(old[c]) + under * f64::from(donor[c])) / cover).round() as u8
+            ((top * f64::from(old[c]) + under * bands[c][y] / weight) / cover).round() as u8
         });
         [rgb[0], rgb[1], rgb[2], (cover * 255.0).round() as u8]
     });
@@ -216,6 +225,19 @@ mod tests {
         let grown = underlap(&ear, &face).unwrap();
         assert_eq!(grown.image[(18, 13)], [36, 15, 20, 255]);
         assert_eq!(grown.image[(18, 15)], [227, 177, 156, 255]);
+    }
+
+    #[test]
+    fn a_band_of_cartilage_is_not_carried_sideways_across_the_joint() {
+        let (mut ear, face) = sample(false, false);
+        for y in 13..22 {
+            for x in 8..=13 {
+                ear.image[(y, x)] = [174, 103, 78, 255];
+            }
+        }
+        let grown = underlap(&ear, &face).unwrap();
+        assert_eq!(grown.image[(17, 13)], [174, 103, 78, 255]);
+        assert_eq!(grown.image[(17, 15)], [227, 177, 156, 255]);
     }
 
     #[test]
