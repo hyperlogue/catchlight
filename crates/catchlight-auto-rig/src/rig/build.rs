@@ -42,6 +42,7 @@ const BODY_MOVE_Y: Param = Param::new("body_move_y", 0.0, 1.0, 0.0);
 const FACE_BLUSH: Param = Param::new("blush", 0.0, 1.0, REST_BLUSH);
 
 const TURN_KEYS: [f64; 5] = [-30.0, -15.0, 0.0, 15.0, 30.0];
+const NECK_RESPONSE: f64 = 0.5;
 /// How much more the neck leans after a turn with the head lowered, and
 /// less with it raised, at a full nod.
 const NECK_NOD: f64 = 0.25;
@@ -269,7 +270,10 @@ impl Rig {
         let (jaw, join) = (self.neck_jaw(pivot.y), self.neck_join(pivot.y));
         let degrees = self.tuning.roll_degrees;
         Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
-            fields::neck_lean(p, pivot, jaw, join, v[0] / 30.0 * degrees)
+            p.lerp(
+                fields::neck_lean(p, pivot, jaw, join, v[0] / 30.0 * degrees),
+                NECK_RESPONSE,
+            )
         })
     }
 
@@ -332,7 +336,7 @@ impl Rig {
             });
             let turned = chin + fields::crowned(a, chin, yaw, pitch, t) + t.head_track * correction;
             let placed = turned + fields::head_placement(a, turned, yaw, pitch, t);
-            let delta = (a.roll.to_canvas(placed) - pivot) * dvec2(0.36, 0.12);
+            let delta = (a.roll.to_canvas(placed) - pivot) * dvec2(0.36, 0.12) * NECK_RESPONSE;
             points
                 .iter()
                 .map(|p| *p + smoothstep((base - p.y) / (base - jaw)) * delta)
@@ -967,6 +971,7 @@ impl<'a> Builder<'a> {
         );
         let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
         let light = self.rig.cast;
+        let cast_at = move |pitch| light.at(NECK_RESPONSE * pitch);
         let opening = self.rig.mouth.as_ref().map(|mouth| {
             let jaw = Rc::clone(&jaw);
             let rig = self.rig;
@@ -985,7 +990,7 @@ impl<'a> Builder<'a> {
                 let correction = track.map_or(DVec2::ZERO, |t| t.at(Follow::Shell, p, yaw, pitch));
                 p + fields::crowned(a, p, yaw, pitch, t) + correction * t.head_track
             };
-            jaw.project(points, follow, light.at(pitch).depth)
+            jaw.project(points, follow, cast_at(pitch).depth)
         });
         // In a straight neck column the projection is affine in height.
         // Keep enough columns to carry the tip of a sharply inked jaw.
@@ -997,7 +1002,7 @@ impl<'a> Builder<'a> {
         if light.varies_opacity() {
             part.fades
                 .push(Fade::new([Axis::new(&HEAD_PITCH, TURN_KEYS)], move |v| {
-                    light.at(travel.y * v[0] / 30.0).opacity
+                    cast_at(travel.y * v[0] / 30.0).opacity
                 }));
         }
         Some(Group::new(
@@ -1704,6 +1709,24 @@ mod tests {
         let base = manual.neck_base(jaw, collar);
         let posed = (manual.neck_follow().field)(&at, &[30.0, 0.0]);
         assert_eq!(posed, at.map(|p| fields::neck_follow(p, base, 11.0)));
+    }
+
+    #[test]
+    fn neck_tilt_carries_half_the_head_displacement_at_the_jaw() {
+        let stack = character();
+        let rig = Rig::new(&stack, None).unwrap();
+        let pivot = rig.chin();
+        let jaw = rig.neck_jaw(pivot.y);
+        let collar = rig.neck_join(pivot.y);
+        let points = [dvec2(pivot.x + 8.0, jaw), dvec2(pivot.x + 8.0, collar)];
+        let tilt = rig.neck_roll();
+        for roll in [-30.0, 0.0, 30.0] {
+            let degrees = rig.tuning.roll_degrees * roll / 30.0;
+            let head = fields::head_roll(points[0], pivot, jaw, 1.0, degrees, 0.0);
+            let posed = (tilt.field)(&points, &[roll]);
+            assert!((posed[0] - points[0]).distance((head - points[0]) * 0.5) < 1e-9);
+            assert_eq!(posed[1], points[1]);
+        }
     }
 
     #[test]
