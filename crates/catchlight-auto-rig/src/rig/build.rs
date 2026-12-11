@@ -140,6 +140,8 @@ impl Rig {
             return refused("closed-eye guidance requires both eye apertures");
         }
         let stack = with_eye_art(legs::separate(&stack), &anchors, guides)?;
+        let chin = anchors.roll.to_canvas(dvec2(anchors.cx, anchors.chin_y));
+        let stack = super::collar::with_facing(stack, chin.x);
         let mut tuning = fields::single_image_tuning(&anchors);
         tuning.apply(overrides);
         let shown = stack.layers.iter().filter(|layer| layer.opacity > 0.0);

@@ -1,5 +1,6 @@
 pub mod body;
 pub mod build;
+mod collar;
 pub mod compact;
 mod ear;
 pub mod expr;
