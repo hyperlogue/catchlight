@@ -110,6 +110,7 @@ pub struct Rig {
     figure: Rect,
     hair_unit: f64,
     track: Option<Track>,
+    travel: DVec2,
 }
 
 impl Rig {
@@ -157,6 +158,7 @@ impl Rig {
             tuning,
             figure,
             track: None,
+            travel: DVec2::ONE,
         })
     }
 
@@ -166,6 +168,28 @@ impl Rig {
     pub fn with_track(mut self, track: Option<Track>) -> Self {
         self.track = track;
         self
+    }
+
+    /// Sample the fitted keyforms within the single-image rig's playback
+    /// angles. Calibration still covers the full poses in the guide.
+    pub(crate) fn limit_fitted_travel(&mut self, overrides: &[Override]) {
+        let limit = Tuning::default();
+        let custom = |key| overrides.iter().any(|v| v.key() == key);
+        if !custom("turn_degrees") {
+            self.travel.x =
+                limit.turn_degrees / self.tuning.turn_degrees.abs().max(limit.turn_degrees);
+        }
+        if !custom("nod_degrees") && !custom("nod_down") {
+            let ratio = self.tuning.nod_down;
+            let degrees = self.tuning.nod_degrees.abs();
+            let steep = f64::midpoint(1.0, ratio).abs() * degrees;
+            let bend = (1.0 - ratio).abs() * 0.5 * degrees;
+            if steep + bend > limit.nod_degrees {
+                // The larger of the two nod angles at ±s is steep*s + bend*s².
+                self.travel.y = 2.0 * limit.nod_degrees
+                    / (steep + (steep * steep + 4.0 * bend * limit.nod_degrees).sqrt());
+            }
+        }
     }
 
     #[must_use]
@@ -281,10 +305,11 @@ impl Rig {
         let chin_y = self.chin().y;
         let base = self.neck_base(self.neck_jaw(chin_y), self.neck_join(chin_y));
         let degrees = self.tuning.neck_follow_degrees;
+        let travel = self.travel;
         let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
         Deform::each(axes, move |p, v| {
-            let nod = 1.0 - NECK_NOD * v[1] / 30.0;
-            fields::neck_follow(p, base, v[0] / 30.0 * nod * degrees)
+            let nod = 1.0 - NECK_NOD * travel.y * v[1] / 30.0;
+            fields::neck_follow(p, base, travel.x * v[0] / 30.0 * nod * degrees)
         })
     }
 }
@@ -508,10 +533,10 @@ impl<'a> Builder<'a> {
         &self,
         field: impl Fn(&'a Anchors, DVec2, f64, f64, &'a Tuning) -> DVec2 + 'a,
     ) -> Deform<'a> {
-        let (a, tuning) = (self.a, self.tuning);
+        let (a, tuning, travel) = (self.a, self.tuning, self.rig.travel);
         let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
         self.aligned(axes, move |p, v| {
-            p + field(a, p, v[0] / 30.0, v[1] / 30.0, tuning)
+            p + field(a, p, travel.x * v[0] / 30.0, travel.y * v[1] / 30.0, tuning)
         })
     }
 
@@ -871,8 +896,9 @@ impl<'a> Builder<'a> {
             let name = format!("Ear {}", side.to_uppercase());
             let (a, tuning, track) = (self.a, self.tuning, self.rig.track.as_ref());
             let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
+            let travel = self.rig.travel;
             let turned = Deform::aligned(a.roll, axes, move |points, v| {
-                let (yaw, pitch) = (v[0] / 30.0, v[1] / 30.0);
+                let (yaw, pitch) = (travel.x * v[0] / 30.0, travel.y * v[1] / 30.0);
                 let follow = |p| {
                     let correction =
                         track.map_or(DVec2::ZERO, |t| t.at(Follow::Ear, p, yaw, pitch));
@@ -913,8 +939,9 @@ impl<'a> Builder<'a> {
                 1.0
             };
             let axis = [Axis::new(&HEAD_YAW, TURN_KEYS)];
+            let travel = self.rig.travel.x;
             part.fades.push(Fade::new(axis, move |v| {
-                (-sign * v[0] / 15.0).clamp(0.0, 1.0)
+                (-sign * travel * v[0] / 15.0).clamp(0.0, 1.0)
             }));
         }
         let mut members = self.take(Detail::Skin, &FACE_TAGS);
@@ -1470,6 +1497,26 @@ mod tests {
     use crate::layers::Place;
     use crate::rig::expression_guides::ClosedEye;
     use crate::rig::frame::tests::portrait;
+
+    #[test]
+    fn fitted_playback_uses_the_default_angles_and_respects_explicit_tuning() {
+        let custom = |key, value| Override::of(key, value).unwrap();
+        let fit = [
+            custom("turn_degrees", 40.0),
+            custom("nod_degrees", 25.0),
+            custom("nod_down", 1.6),
+        ];
+        let mut rig = Rig::tuned(&character(), None, &fit).unwrap();
+        rig.limit_fitted_travel(&[]);
+        let scale = rig.travel;
+        assert!((40.0 * scale.x - 21.6).abs() < 1e-8);
+        let angle = |p: f64| 25.0 * (1.3 * p - 0.3 * p * p);
+        assert!((angle(-scale.y) + 4.5).abs() < 1e-8);
+        assert!(angle(scale.y) < 4.5);
+        let mut rig = Rig::tuned(&character(), None, &fit).unwrap();
+        rig.limit_fitted_travel(&[custom("turn_degrees", 40.0)]);
+        assert_eq!(rig.travel, dvec2(1.0, scale.y));
+    }
 
     fn ellipse(name: &str, place: Place, colour: [u8; 3]) -> Layer {
         let (h, w) = (place[3] as usize, place[2] as usize);

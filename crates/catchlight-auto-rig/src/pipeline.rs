@@ -119,8 +119,13 @@ impl Character {
             art.closed_eyes.as_deref(),
         )?;
         let stack = self.prepared();
-        let tuning = [self.head, self.tuning].concat();
-        let rig = Rig::tuned(&stack, Some(&guides), &tuning)?.with_track(self.track);
+        let guided = !self.head.is_empty();
+        let mut tuning = self.head;
+        tuning.extend_from_slice(&self.tuning);
+        let mut rig = Rig::tuned(&stack, Some(&guides), &tuning)?.with_track(self.track);
+        if guided {
+            rig.limit_fitted_travel(&self.tuning);
+        }
         let mut model = Model::from_clm_file(&document(&rig)?)?;
         fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
         if self.options.tune_hair {
