@@ -2,10 +2,11 @@ use std::f64::consts::FRAC_PI_2;
 
 use glam::{DVec2, dvec2};
 
-use super::expr::{self, Hole};
+use super::expr::{self, Hole, Lip};
 use super::expression_guides::{MouthGuide, MouthName, MouthShape};
 use super::frame::{Anchors, Roll};
 use super::layers::{Layer, Rect, SOLID, Stack};
+use super::mouth_contact::Contact;
 use crate::error::{Result, RigError};
 use crate::grid::{Grid, Rgba8};
 use crate::layers::Place;
@@ -18,7 +19,7 @@ pub const TONGUE_FRONT: &str = "mouth-tongue-front";
 pub const DENSITY: f64 = 5.0;
 const OPEN_REACH: f64 = 0.33;
 const FAINT: f32 = 0.02;
-const MOST_TEXELS: f64 = 67_108_864.0;
+pub(super) const MOST_TEXELS: f64 = 67_108_864.0;
 
 pub fn texels(roll: &Roll, bounds: &Rect, density: f64) -> Result<(Place, Grid<DVec2>)> {
     let canvas = roll.box_to_canvas(bounds);
@@ -308,22 +309,63 @@ pub fn prepare(
     let Some((full, measured, scale)) = found else {
         return Ok((stack.clone(), None));
     };
-    let height = full.height();
+    let split = stack.get("mouth-upper").is_some() && stack.get("mouth-lower").is_some();
     let reach = reach(anchors);
-    let mut hole = if open_shape.is_none() {
-        within_reach(full, reach)
-    } else {
-        full
+    let contact = lips
+        .filter(|_| split && open_shape.is_none() && reach > 0.0)
+        .and_then(|lip| {
+            Some((
+                Contact::measure(lip, roll)?,
+                super::mouth_contact::for_split(lip),
+            ))
+        });
+    let (mut hole, height, scale) = match &contact {
+        Some((contact, _)) => {
+            let hole = contact.opening(reach);
+            let height = hole.height();
+            let scale = hole.span() / measured.span();
+            (hole, height, scale)
+        }
+        None => {
+            let height = full.height();
+            let hole = if open_shape.is_none() {
+                within_reach(full, reach)
+            } else {
+                full
+            };
+            (hole, height, scale)
+        }
     };
     hole.reach = Some(reach);
     let sheet = Sheet::new(roll, &hole, &measured, scale, height)?;
 
-    let split = stack.get("mouth-upper").is_some() && stack.get("mouth-lower").is_some();
+    let cavity_tone = contact
+        .as_ref()
+        .map(|(_, source)| super::mouth_contact::cavity_tone(source));
     let paint = |layer: &Layer| {
         if !is_mouth(layer) {
             return layer.clone();
         }
-        let image = sheet.paint(layer);
+        if let Some((contact, source)) = &contact {
+            match layer.tag.as_str() {
+                "mouth-upper" => return contact.half(source, layer, roll, Lip::Upper),
+                "mouth-lower" => return contact.half(source, layer, roll, Lip::Lower),
+                "mouth-teeth" | "mouth-tongue" | "mouth-rim" => {
+                    return Layer {
+                        opacity: 0.0,
+                        ..layer.clone()
+                    };
+                }
+                _ => {}
+            }
+        }
+        let image = match cavity_tone.filter(|_| layer.tag == "mouth-cavity") {
+            Some(tone) => bytes(&sheet.texels.map(|t| {
+                let shade = 0.72 + 0.22 * smoothstep(t.v / 0.7) + 0.06 * (1.0 - t.u * t.u).max(0.0);
+                [tone[0] * shade, tone[1] * shade, tone[2] * shade, t.cavity]
+            })),
+            None => sheet.paint(layer),
+        };
         let hidden = layer.tag == "mouth" && split;
         let mut masks = layer.masks.clone();
         if let Some(cavity) = cavity
@@ -342,7 +384,9 @@ pub fn prepare(
         }
     };
     let mut out: Vec<Layer> = stack.layers.iter().map(paint).collect();
-    if let Some(ring) = stack.get("mouth-upper").or(lips) {
+    if contact.is_none()
+        && let Some(ring) = stack.get("mouth-upper").or(lips)
+    {
         let [r, g, b] = ink(ring);
         let stroke = sheet.texels.map(|t| [r, g, b, t.contact]);
         let stroke = Layer::new(CONTACT, sheet.place, bytes(&stroke));

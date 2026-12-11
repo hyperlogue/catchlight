@@ -25,6 +25,7 @@ pub mod motion_fit;
 pub mod motion_response;
 pub mod mouth;
 pub mod mouth_art;
+mod mouth_contact;
 pub mod mouth_draw;
 pub mod mouth_follow;
 pub mod mouth_ribbon;

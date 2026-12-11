@@ -96,9 +96,13 @@ fn contact(p: DVec2, hole: &Hole, form: f64, opening: f64) -> DVec2 {
 
 #[must_use]
 pub fn closed_lip(p: DVec2, hole: &Hole, opening: f64, lip: Lip) -> DVec2 {
+    posed_lip(p, hole, 0.0, opening, lip)
+}
+
+fn posed_lip(p: DVec2, hole: &Hole, form: f64, opening: f64, lip: Lip) -> DVec2 {
     let x = p.x.clamp(hole.x0, hole.x1);
     let edge = dvec2(x, hole.edge(x, lip));
-    p + pose(edge, hole, 0.0, opening) - dvec2(x, hole.seam_y(x))
+    p + pose(edge, hole, form, opening) - dvec2(x, hole.seam_y(x))
 }
 
 fn shape(p: DVec2, hole: &Hole, width: f64, press: f64) -> DVec2 {
@@ -531,14 +535,16 @@ impl Mouth {
         let layer = part.layer;
         let bounds = part.bounds(&self.roll);
         let xs = columns_within(&bounds, columns);
-        let lip = self.guide.as_ref().and_then(|_| match &*layer.tag {
+        let painted_closed = self.guide.is_some() || hole.seam_curve.is_some();
+        let lip = match &*layer.tag {
             "mouth-upper" => Some(Lip::Upper),
             "mouth-lower" => Some(Lip::Lower),
             _ => None,
-        });
+        }
+        .filter(|_| painted_closed);
         let meets = layer.tag == CONTACT;
         let field = move |p: DVec2, form: f64, opening: f64| match lip {
-            Some(lip) => closed_lip(p, hole, opening, lip),
+            Some(lip) => posed_lip(p, hole, form, opening, lip),
             None if meets => contact(p, hole, form, opening),
             None => pose(p, hole, form, opening),
         };

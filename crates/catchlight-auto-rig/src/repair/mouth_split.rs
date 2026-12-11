@@ -368,7 +368,11 @@ pub fn mouth_split(layers: &mut Layers) {
         }
         layers.mint(name, lip, place, Order::After("mouth"), &[]);
     }
-    layers.parts[index].image = image;
+    // A closed source is the painted rest key. The separated layers above
+    // carry the working cut and gloss used to construct the aperture.
+    if crate::paint::contact::trace(&layers.parts[index].image).is_none() {
+        layers.parts[index].image = image;
+    }
     layers.parts[index].opacity = 0.0;
 }
 

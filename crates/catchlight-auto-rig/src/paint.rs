@@ -1,3 +1,5 @@
+pub(crate) mod contact;
+
 use std::f64::consts::TAU;
 
 use crate::grid::{Grid, Mask, Rgb, Rgb8};
