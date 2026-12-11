@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://catchlight.hyperlogue.tech/">
-    <img src="assets/title.jpg" alt="Catchlight：2.5D キャラクターアニメーション。サンプルキャラクターの Lan" width="960">
+    <img src="assets/title.jpg" alt="Catchlight：2.5D キャラクターアニメーション" width="960">
   </a>
 </p>
 
@@ -12,7 +12,7 @@
 
 # Catchlight
 
-[![ライブデモ](https://img.shields.io/badge/ライブデモ-Lan%20に会う-1c6db5?style=for-the-badge)](https://catchlight.hyperlogue.tech/)
+[![ライブデモ](https://img.shields.io/badge/ライブデモ-試してみる-1c6db5?style=for-the-badge)](https://catchlight.hyperlogue.tech/)
 [![stars](https://img.shields.io/github/stars/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/stargazers)
 [![discussions](https://img.shields.io/github/discussions/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/discussions)
 
@@ -22,21 +22,21 @@
   <a href="https://catchlight.hyperlogue.tech/">
     <picture>
       <source type="image/avif" srcset="assets/live.avif">
-      <img src="assets/live.webp" alt="Catchlight ホームページのサンプルキャラクター Lan：カーソルを目で追い、クリックすると微笑んだり驚いたりし、リップシンクで話します" width="400">
+      <img src="assets/live.webp" alt="Catchlight ホームページのサンプルキャラクターがカーソルを目で追い、クリックすると微笑んだり驚いたりし、リップシンクで話します" width="400">
     </picture>
   </a>
   <br>
-  <a href="https://catchlight.hyperlogue.tech/"><strong>ブラウザで Lan と遊んでみる →</strong></a>
+  <a href="https://catchlight.hyperlogue.tech/"><strong>ブラウザでデモを試す →</strong></a>
 </p>
 
 ## 試してみる
 
-インストールは不要です。どのデモもサンプルキャラクターの Lan を使ってブラウザ上でそのまま動きます。
+インストールは不要です。どのデモもブラウザ上でそのまま動きます。
 
 | デモ | 内容 | リンク |
 | --- | --- | --- |
-| **Lan に会う** | カーソルを目で追い、クリックやタップに反応して、英語・中国語・日本語で話します。 | [ホームページを開く](https://catchlight.hyperlogue.tech/) |
-| **エディター** | Lan のレイヤー・メッシュ・パラメーターを確認したり、自由にポーズを付けたりできます。 | [エディターを開く](https://catchlight.hyperlogue.tech/?demo=editor) |
+| **キャラクターと遊ぶ** | カーソルを目で追い、クリックやタップに反応して、英語・中国語・日本語で話します。 | [ホームページを開く](https://catchlight.hyperlogue.tech/) |
+| **エディター** | モデルのレイヤー・メッシュ・パラメーターを確認したり、自由にポーズを付けたりできます。 | [エディターを開く](https://catchlight.hyperlogue.tech/?demo=editor) |
 | **フェイストラッキング** | Web カメラで頭の動き・まばたき・肩の傾きをリアルタイムに反映します。 | [フェイストラッキングを試す](https://catchlight.hyperlogue.tech/?demo=face) |
 | **リップシンク** | サンプル音声、手元の音声ファイル、マイク入力に合わせて口の動きを同期します。 | [リップシンクを試す](https://catchlight.hyperlogue.tech/?demo=lipsync) |
 
@@ -84,7 +84,7 @@ npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 
 ### 商用利用も安心
 
-ソフトウェアは MIT / Apache-2.0 のデュアルライセンスです。Lan や同梱の画像はすべて CC0 のため、製品・配信・ゲームなどに許可なく自由にご利用いただけます。
+ソフトウェアは MIT / Apache-2.0 のデュアルライセンスです。サンプルモデルや同梱の画像はすべて CC0 のため、製品・配信・ゲームなどに許可なく自由にご利用いただけます。
 
 ## クイックスタート
 
@@ -94,12 +94,14 @@ npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 npm install @catchlight/player
 ```
 
+モデルを `/models/character.clm` に配置するか、以下の URL を変更してください。
+
 ```ts
 import { Player, startLipSync } from '@catchlight/player';
 import init, * as wasm from '@catchlight/player/wasm';
 
 await init();
-const file = await fetch('https://catchlight.hyperlogue.tech/models/lan.clm');
+const file = await fetch('/models/character.clm');
 const player = await Player.create(wasm, canvas, await file.arrayBuffer(), {
   background: 'transparent',
 });

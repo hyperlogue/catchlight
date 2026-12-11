@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://catchlight.hyperlogue.tech/">
-    <img src="assets/title.jpg" alt="Catchlight：2.5D 角色动画，示例角色 Lan" width="960">
+    <img src="assets/title.jpg" alt="Catchlight：2.5D 角色动画" width="960">
   </a>
 </p>
 
@@ -12,7 +12,7 @@
 
 # Catchlight
 
-[![在线演示](https://img.shields.io/badge/在线演示-认识%20Lan-1c6db5?style=for-the-badge)](https://catchlight.hyperlogue.tech/)
+[![在线演示](https://img.shields.io/badge/在线演示-立即体验-1c6db5?style=for-the-badge)](https://catchlight.hyperlogue.tech/)
 [![stars](https://img.shields.io/github/stars/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/stargazers)
 [![discussions](https://img.shields.io/github/discussions/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/discussions)
 
@@ -22,22 +22,22 @@
   <a href="https://catchlight.hyperlogue.tech/">
     <picture>
       <source type="image/avif" srcset="assets/live.avif">
-      <img src="assets/live.webp" alt="Catchlight 首页上的示例角色 Lan：视线跟随光标移动，点击会微笑或惊讶，还能实时对口型说话" width="400">
+      <img src="assets/live.webp" alt="Catchlight 首页上的示例角色的视线跟随光标移动，点击会微笑或惊讶，还能实时对口型说话" width="400">
     </picture>
   </a>
   <br>
-  <a href="https://catchlight.hyperlogue.tech/"><strong>在浏览器里直接体验 Lan →</strong></a>
+  <a href="https://catchlight.hyperlogue.tech/"><strong>在浏览器中体验演示 →</strong></a>
 </p>
 
 ## 在线体验
 
-无需安装，所有演示都在浏览器中直接运行，使用示例角色 Lan：
+无需安装，所有演示都在浏览器中直接运行。
 
 | 演示 | 内容 | 链接 |
 | --- | --- | --- |
-| **认识 Lan** | 视线会跟随你的光标，点击或轻触她会有互动反应，还能用英语、中文和日语说话。 | [打开首页](https://catchlight.hyperlogue.tech/) |
-| **编辑器** | 查看 Lan 的图层、网格与参数，也可以亲手给她摆姿势。 | [打开编辑器](https://catchlight.hyperlogue.tech/?demo=editor) |
-| **面部捕捉** | 通过摄像头实时捕捉你的转头、眨眼和肩部动作，让 Lan 跟着动起来。 | [试试面捕](https://catchlight.hyperlogue.tech/?demo=face) |
+| **角色互动** | 视线会跟随你的光标，点击或轻触她会有互动反应，还能用英语、中文和日语说话。 | [打开首页](https://catchlight.hyperlogue.tech/) |
+| **编辑器** | 查看模型的图层、网格与参数，也可以亲手给她摆姿势。 | [打开编辑器](https://catchlight.hyperlogue.tech/?demo=editor) |
+| **面部捕捉** | 通过摄像头实时捕捉你的转头、眨眼和肩部动作，驱动模型同步运动。 | [试试面捕](https://catchlight.hyperlogue.tech/?demo=face) |
 | **口型同步** | 用示例语音、本地音频文件或麦克风，实时驱动她的口型。 | [试试口型同步](https://catchlight.hyperlogue.tech/?demo=lipsync) |
 
 所有处理都在本地完成，摄像头画面和麦克风音频不会离开你的浏览器。
@@ -84,7 +84,7 @@ npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 
 ### 开源免费，放心商用
 
-软件代码采用 MIT / Apache-2.0 双许可；Lan 模型与仓库中的所有图片均为 CC0 协议，可直接用于你的产品、直播或游戏，无需额外授权。
+软件代码采用 MIT / Apache-2.0 双许可；示例模型与仓库中的所有图片均为 CC0 协议，可直接用于你的产品、直播或游戏，无需额外授权。
 
 ## 快速开始
 
@@ -94,12 +94,14 @@ npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 npm install @catchlight/player
 ```
 
+将模型放在网站的 `/models/character.clm` 路径下，或修改下面的 URL。
+
 ```ts
 import { Player, startLipSync } from '@catchlight/player';
 import init, * as wasm from '@catchlight/player/wasm';
 
 await init();
-const file = await fetch('https://catchlight.hyperlogue.tech/models/lan.clm');
+const file = await fetch('/models/character.clm');
 const player = await Player.create(wasm, canvas, await file.arrayBuffer(), {
   background: 'transparent',
 });

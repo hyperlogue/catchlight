@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://catchlight.hyperlogue.tech/">
-    <img src="assets/title.jpg" alt="Catchlight: 2.5D character animation, featuring Lan" width="960">
+    <img src="assets/title.jpg" alt="Catchlight: 2.5D character animation" width="960">
   </a>
 </p>
 
@@ -12,7 +12,7 @@
 
 # Catchlight
 
-[![live demo](https://img.shields.io/badge/live%20demo-meet%20Lan-1c6db5?style=for-the-badge)](https://catchlight.hyperlogue.tech/)
+[![live demo](https://img.shields.io/badge/live%20demo-try%20it-1c6db5?style=for-the-badge)](https://catchlight.hyperlogue.tech/)
 [![stars](https://img.shields.io/github/stars/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/stargazers)
 [![discussions](https://img.shields.io/github/discussions/hyperlogue/catchlight?style=for-the-badge&color=72bffb)](https://github.com/hyperlogue/catchlight/discussions)
 
@@ -29,21 +29,21 @@ sync, and runs in the browser (WebGPU and WebGL2) or natively in Rust.
   <a href="https://catchlight.hyperlogue.tech/">
     <picture>
       <source type="image/avif" srcset="assets/live.avif">
-      <img src="assets/live.webp" alt="Lan on the Catchlight homepage: she follows the cursor, smiles when clicked, looks surprised, and speaks with real-time lip sync" width="400">
+      <img src="assets/live.webp" alt="An animated character follows the cursor, smiles when clicked, looks surprised, and speaks with real-time lip sync" width="400">
     </picture>
   </a>
   <br>
-  <a href="https://catchlight.hyperlogue.tech/"><strong>Meet Lan in your browser →</strong></a>
+  <a href="https://catchlight.hyperlogue.tech/"><strong>Try the demo in your browser →</strong></a>
 </p>
 
 ## Try it
 
-No installation required—every demo runs in your browser with our sample character, Lan:
+Every demo runs in your browser without installation.
 
 | Demo | What you can do | Link |
 | --- | --- | --- |
-| **Meet Lan** | Move your cursor for her to follow, click or tap to see her react, and hear her speak English, Chinese, and Japanese. | [Open the homepage](https://catchlight.hyperlogue.tech/) |
-| **Editor** | Explore Lan's layers, meshes, and parameters, or pose her yourself. | [Open the editor](https://catchlight.hyperlogue.tech/?demo=editor) |
+| **Interactive character** | Move your cursor to guide the character’s gaze, click or tap for a reaction, and hear the character speak English, Chinese, and Japanese. | [Open the homepage](https://catchlight.hyperlogue.tech/) |
+| **Editor** | Explore layers, meshes, and parameters, or pose the model yourself. | [Open the editor](https://catchlight.hyperlogue.tech/?demo=editor) |
 | **Face tracking** | Mirror your head movements, blinks, and shoulder tilt using your webcam. | [Try face tracking](https://catchlight.hyperlogue.tech/?demo=face) |
 | **Lip sync** | Sync her mouth to a sample voice, your own audio file, or your microphone. | [Try lip sync](https://catchlight.hyperlogue.tech/?demo=lipsync) |
 
@@ -114,7 +114,7 @@ npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 
 ### Open source and ready to ship
 
-The code is dual-licensed under MIT and Apache-2.0. Lan and all bundled artwork
+The code is dual-licensed under MIT and Apache-2.0. The sample model and all bundled artwork
 are CC0, so you can use them freely in your product, stream, or game—no
 permission needed.
 
@@ -126,12 +126,14 @@ permission needed.
 npm install @catchlight/player
 ```
 
+Serve your model at `/models/character.clm` or update the URL below.
+
 ```ts
 import { Player, startLipSync } from '@catchlight/player';
 import init, * as wasm from '@catchlight/player/wasm';
 
 await init();
-const file = await fetch('https://catchlight.hyperlogue.tech/models/lan.clm');
+const file = await fetch('/models/character.clm');
 const player = await Player.create(wasm, canvas, await file.arrayBuffer(), {
   background: 'transparent',
 });
