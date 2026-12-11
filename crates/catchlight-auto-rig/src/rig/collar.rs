@@ -12,7 +12,12 @@ const FACING: &str = "collar-back";
 
 pub(super) fn with_facing(mut stack: Stack, centre_x: f64) -> Stack {
     if let Some(neck) = stack.position("neck")
-        && stack.get(FACING).is_none()
+        && !stack.layers.iter().any(|l| {
+            matches!(
+                l.tag.as_str(),
+                FACING | "collar back" | "back collar" | "collar lining"
+            )
+        })
         && let Some(shirt) = stack.get("topwear")
         && let Some(back) = facing(&stack.layers[neck], shirt, centre_x)
     {
@@ -144,6 +149,20 @@ mod tests {
         assert_eq!(lining.sample(dvec2(28.5, 20.5)), 0.);
         assert_eq!(lining.sample(dvec2(40.5, 35.5)), 0.);
         assert_eq!(with_facing(rig.clone(), 40.), rig);
+        let artist = Layer::new(
+            crate::tags::norm("Collar_Back"),
+            place,
+            Rgba8::new(60, 80, [12, 84, 77, 255]),
+        );
+        let drawn = Stack::new(
+            original.world,
+            vec![
+                artist,
+                original.layers[0].clone(),
+                original.layers[1].clone(),
+            ],
+        );
+        assert_eq!(with_facing(drawn.clone(), 40.), drawn);
         let flat = Layer::new(
             "topwear",
             place,
