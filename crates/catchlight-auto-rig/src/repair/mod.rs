@@ -1,5 +1,6 @@
 mod back_hair_deghost;
 mod blush_split;
+mod cheek_outline;
 mod cheek_paint;
 mod clothing_shadows;
 mod collar_cut;
@@ -109,6 +110,7 @@ pub fn repair(layers: &mut Layers, options: Options) {
     }
     ears::restore_ears(layers);
     cheek_paint::cheek_paint(layers);
+    cheek_outline::cheek_outline(layers);
     if options.hair_shadow {
         fringe_shadow::fringe_shadow(layers);
     }
