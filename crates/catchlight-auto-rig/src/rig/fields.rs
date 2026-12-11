@@ -614,10 +614,11 @@ pub fn ball(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
             x * (full - 1.0) * yaw.abs() * smoothstep((near - 0.35) / 0.5),
             0.0,
         );
-    // A quarter ellipse from the waist to the lobes, so the swell closes
-    // behind the ear in a round edge instead of a step below it.
+    // The side and the front share one stroke below the lobe. Match the
+    // tangent there too, so a cage cell spanning the joint cannot pull a
+    // second copy of the jaw line out from behind the face.
     let down = ((p.y - cranium.waist) / (cranium.lobe - cranium.waist).max(1.0)).clamp(0.0, 1.0);
-    let above = (1.0 - down * down).sqrt();
+    let above = 1.0 - smoothstep(down);
     hidden + (swollen - hidden) * above
 }
 
@@ -1104,6 +1105,14 @@ mod tests {
         assert!((ball(&a, right, 1.0, 0.0, &t) - skin(&a, right, 1.0, 0.0, &t)).length() < 1e-12);
         assert!(swell(right, -1.0) >= 0.0);
         assert!(swell(left, 0.0).abs() < 1e-12);
+        let miss = |distance: f64| {
+            let y = ball_at.lobe - distance * (ball_at.lobe - ball_at.waist);
+            let p = dvec2(a.cx - a.head_outline.half(true, y), y);
+            ball(&a, p, 1.0, 0.0, &t).distance(skin(&a, p, 1.0, 0.0, &t))
+        };
+        // Halving the distance to a tangent join closes more than half
+        // the remaining gap between the two outlines.
+        assert!(miss(0.04) < 0.5 * miss(0.08));
         let top = dvec2(a.cx - 0.5 * a.rx, ball_at.equator - 1.0);
         assert!(swell(top, 1.0).abs() < 1e-12);
         let jaw = dvec2(
