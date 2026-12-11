@@ -76,13 +76,13 @@ export function LipSyncDemo({ player, canvas }: { player: Player; canvas: HTMLCa
 
   return <main className="face-demo lipsync-demo">
     <div className="face-stage">
-      <PlayerCanvas player={player} canvas={canvas} camera={MOUTH_CAMERA} label="Lan speaking" />
+      <PlayerCanvas player={player} canvas={canvas} camera={MOUTH_CAMERA} label="The character speaking" />
       <TierBadge tier={tier} />
       <Meters sync={sync} />
     </div>
     <aside className="face-controls">
-      <p className="eyebrow">LIP SYNC</p><h1>Any voice.<br />Lan’s mouth.</h1>
-      <p>Play a voice and Lan speaks it. The mouth is read from the sound alone, so any language works.</p>
+      <p className="eyebrow">LIP SYNC</p><h1>Any voice.<br />Her mouth.</h1>
+      <p>Play a voice and the character speaks it. The mouth is read from the sound alone, so any language works.</p>
 
       <h2>Voice</h2>
       <div className="choices" role="group" aria-label="Sample voice">
@@ -102,7 +102,7 @@ export function LipSyncDemo({ player, canvas }: { player: Player; canvas: HTMLCa
       </div>
       <audio ref={audio} src={src} controls preload="auto" hidden={!fromAudio}
         aria-label={file ? file.name : "Sample voice"} onPlay={() => setListening("audio")} />
-      {listening === "microphone" && <p role="status">Listening to your microphone. Speak to Lan.</p>}
+      {listening === "microphone" && <p role="status">Listening to your microphone. Say something.</p>}
       {error && <p role="alert" className="camera-error">{error}</p>}
 
       <h2>Reader</h2>

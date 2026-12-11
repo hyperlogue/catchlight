@@ -166,7 +166,7 @@ export function MakingOf() {
   return (
     <section className="home-section home-wrap home-made" id="how" aria-labelledby="how-title" ref={section}>
       <h2 id="how-title">From one illustration to a living character</h2>
-      <p className="home-section-lede">Lan started as a single illustration. Here’s how Catchlight Editor turns her into a rigged, animated character.</p>
+      <p className="home-section-lede">She started as a single illustration. Here’s how Catchlight Editor turns her into a rigged, animated character.</p>
       <div className="home-made-body">
         <div className="home-made-stage" ref={stage} data-step={step} style={pictures as CSSProperties} aria-hidden="true">
           <div className="home-made-shot" data-shot="figure" data-on={shot === "figure" || undefined}>

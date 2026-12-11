@@ -152,15 +152,15 @@ const APPS = [
 const DEMOS = [
   {
     href: "?demo=editor", number: "01 / CREATE", title: "Editor demo", action: "Open the editor",
-    text: "Explore Lan’s layers and rig, pose her, and try out animations right in your browser.",
+    text: "Explore the character’s layers and rig, pose her, and try out animations right in your browser.",
   },
   {
     href: "?demo=face", number: "02 / PERFORM", title: "Face tracking", action: "Try face tracking",
-    text: "Turn your head, blink, and speak—Lan mirrors your expressions in real time through your webcam.",
+    text: "Turn your head, blink, and speak—the character mirrors your expressions in real time through your webcam.",
   },
   {
     href: "?demo=lipsync", number: "03 / SPEAK", title: "Lip sync", action: "Try lip sync",
-    text: "Play a sample voice in any language, or speak into your microphone, to see Lan’s mouth sync in real time.",
+    text: "Play a sample voice in any language, or speak into your microphone, to see her mouth sync in real time.",
   },
 ];
 
@@ -268,7 +268,7 @@ export function Home() {
 
         <section className="home-section home-wrap" id="demos" aria-labelledby="demos-title">
           <h2 id="demos-title">Demos</h2>
-          <p className="home-section-lede">Try Catchlight with Lan, right in your browser.</p>
+          <p className="home-section-lede">Try Catchlight right in your browser.</p>
           <div className="home-demos">
             {DEMOS.map(demo => (
               <a className="home-demo" href={demo.href} key={demo.href}>

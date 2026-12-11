@@ -221,14 +221,14 @@ export function FaceDemo({ player, canvas }: { player: Player; canvas: HTMLCanva
 
   return <main className="face-demo">
     <div className="face-stage">
-      <PlayerCanvas player={player} canvas={canvas} camera={FACE_CAMERA} label="Lan following your face" />
+      <PlayerCanvas player={player} canvas={canvas} camera={FACE_CAMERA} label="The character following your face" />
       <TierBadge tier={tier} />
       {nerdy && <StatsForNerds player={player} stats={stats} video={video.current} canvas={canvas}
         tier={tier} mirrored={mirrored} active={active} onClose={() => setNerdy(false)} />}
     </div>
     <aside className="face-controls">
-      <p className="eyebrow">LIVE PERFORMANCE</p><h1>Your expressions.<br />Lan’s animation.</h1>
-      <p>Turn your head, blink, raise your brows, open your mouth, and lean or turn your shoulders to bring Lan to life.</p>
+      <p className="eyebrow">LIVE PERFORMANCE</p><h1>Your expressions.<br />Her animation.</h1>
+      <p>Turn your head, blink, raise your brows, open your mouth, and lean or turn your shoulders to bring the character to life.</p>
       <video ref={video} muted playsInline className={mirrored ? "mirrored" : undefined}
         aria-label={mirrored ? "Mirrored camera preview" : "Camera preview"} />
       <p role="status">{status}</p>

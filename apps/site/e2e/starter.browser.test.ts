@@ -6,7 +6,7 @@ import siteConfig from "../vite.config.js";
 
 const executablePath = process.env.CHROMIUM ?? Bun.which("chromium");
 
-test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empty state", async () => {
+test.skipIf(!executablePath)("the demo preloads its sample and reopens it from the empty state", async () => {
   const previous = process.env.CATCHLIGHT_LOCAL_MODEL;
   let config;
   try {
@@ -29,7 +29,9 @@ test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empt
     args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
   });
   try {
-    const page = await browser.newPage();
+    // The homepage's live character starts unasked only where motion is welcome; here it would
+    // fetch a model of its own.
+    const page = await browser.newPage({ reducedMotion: "reduce" });
     page.setDefaultTimeout(60000);
     const models: string[] = [], errors: string[] = [];
     const wasmFiles = () => page.evaluate(() => [...new Set(performance.getEntriesByType("resource")
@@ -44,7 +46,7 @@ test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empt
     await page.getByRole("link", { name: /Open the editor/ }).click();
     const current = page.locator("[data-catchlight-session][data-current]");
     await current.waitFor();
-    expect(await current.textContent()).toContain("Lan");
+    expect(await current.textContent()).toContain("Sample");
     expect(await wasmFiles()).toEqual(["catchlight_bg.wasm"]);
     expect(models).toHaveLength(1);
     await current.locator("[data-catchlight-session-close]").click();
@@ -52,12 +54,12 @@ test.skipIf(!executablePath)("the demo preloads Lan and reopens it from the empt
     expect(await page.getByRole("button", { name: "Open a model", exact: true }).isVisible()).toBe(true);
     await page.getByRole("button", { name: "Open starter model" }).click();
     await current.waitFor();
-    expect(await current.textContent()).toContain("Lan");
+    expect(await current.textContent()).toContain("Sample");
     expect(models).toHaveLength(2);
     expect(models[1]).toBe(models[0]);
     expect(errors).toEqual([]);
     await page.getByRole("link", { name: "← Catchlight" }).click();
-    await page.getByRole("link", { name: /Try face tracking/ }).click();
+    await page.locator('a.home-demo[href="?demo=face"]').click();
     await page.getByRole("button", { name: "Start camera" }).waitFor();
     expect(await wasmFiles()).toEqual(["player_bg.wasm"]);
     expect(await page.locator("video").evaluate(video => (video as HTMLVideoElement).srcObject)).toBeNull();

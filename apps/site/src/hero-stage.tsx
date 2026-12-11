@@ -122,7 +122,7 @@ export function HeroStage() {
     let disposed = false;
     let made: Player | undefined;
     const canvas = document.createElement("canvas");
-    canvas.setAttribute("aria-label", "Lan, an interactive Catchlight character who follows your cursor");
+    canvas.setAttribute("aria-label", "An interactive Catchlight character who follows your cursor");
     const url = new URL(lan.file, new URL(import.meta.env.BASE_URL, location.href)).href;
     Promise.all([
       import("@catchlight/player"),
@@ -272,7 +272,7 @@ export function HeroStage() {
   return (
     <div className="home-stage" data-live={player ? "" : undefined}>
       <div className="home-stage-view" ref={host}>
-        <img className="home-stage-poster" src={poster} alt={player ? "" : "Lan, a Catchlight character"}
+        <img className="home-stage-poster" src={poster} alt={player ? "" : "A Catchlight character"}
           width="924" height="1050" />
         {player && <span className="home-stage-tier">Live · {TIER[player.gpuTier] ?? player.gpuTier}</span>}
         {player && <canvas className="home-stage-overlay" ref={overlay} aria-hidden="true" />}
@@ -285,10 +285,10 @@ export function HeroStage() {
             <i style={{ background: MESH }} />Mesh<i style={{ background: SPRING }} />Hair physics
           </span>
         )}
-        {player && !touched && <span className="home-stage-hint">Move your cursor or tap Lan</span>}
+        {player && !touched && <span className="home-stage-hint">Move your cursor or tap her</span>}
         {loading && (
           <span className="home-stage-loading" role="status">
-            Loading Lan{progress === undefined ? "…" : ` · ${Math.floor(progress * 100)}%`}
+            Loading{progress === undefined ? "…" : ` · ${Math.floor(progress * 100)}%`}
           </span>
         )}
         {!awake && (
@@ -296,7 +296,7 @@ export function HeroStage() {
         )}
         {failed && (
           <span className="home-stage-loading" role="alert">
-            Your browser needs WebGPU or WebGL2 to animate Lan.
+            Your browser needs WebGPU or WebGL2 to animate the character.
           </span>
         )}
       </div>
