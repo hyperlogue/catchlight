@@ -46,6 +46,10 @@ impl Jaw {
         Some(Self { xs, ys, chin })
     }
 
+    pub(super) fn height(&self, x: f64) -> f64 {
+        interp(x, &self.xs, &self.ys)
+    }
+
     pub(super) fn project(
         &self,
         points: &[DVec2],
@@ -82,10 +86,7 @@ impl Jaw {
             .iter()
             .map(|p| {
                 let x = p.x + drift;
-                dvec2(
-                    x,
-                    bottom(x) + (p.y - interp(p.x, &self.xs, &self.ys)) * stretch,
-                )
+                dvec2(x, bottom(x) + (p.y - self.height(p.x)) * stretch)
             })
             .collect()
     }

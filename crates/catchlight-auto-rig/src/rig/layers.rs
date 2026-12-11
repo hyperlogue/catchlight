@@ -608,6 +608,12 @@ fn joined_chest(stack: &Stack) -> Option<(usize, Rgba8)> {
 
 #[must_use]
 pub fn with_neck_under_face(mut stack: Stack) -> Stack {
+    if let Some(index) = stack.position("neck")
+        && let Some(face) = stack.get("face")
+        && let Some(neck) = super::neck::fill_cut(&stack.layers[index], face)
+    {
+        stack.layers[index] = neck;
+    }
     if let Some((index, neck)) = grown_neck(&stack) {
         stack.layers[index] = neck;
     }

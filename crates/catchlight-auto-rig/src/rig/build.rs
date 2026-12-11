@@ -111,6 +111,7 @@ pub struct Rig {
     hair_unit: f64,
     track: Option<Track>,
     travel: DVec2,
+    neck_lean_override: bool,
     pub(crate) cast: crate::headgraph::shadow::Cast,
 }
 
@@ -160,6 +161,7 @@ impl Rig {
             figure,
             track: None,
             travel: DVec2::ONE,
+            neck_lean_override: overrides.iter().any(|v| v.key() == "neck_follow_degrees"),
             cast: crate::headgraph::shadow::Cast::default(),
         })
     }
@@ -202,10 +204,10 @@ impl Rig {
         }
     }
 
-    fn jaw(&self, p: DVec2) -> f64 {
+    fn jaw_drop(&self, p: DVec2, distance: f64) -> f64 {
         let a = &self.anchors;
         let down = smoothstep((p.y - a.mouth_y) / (a.chin_y - a.mouth_y).max(1e-6));
-        down * (-((p.x - a.cx) / (0.9 * a.rx)).powi(2)).exp()
+        distance * down * (-((p.x - a.cx) / (0.9 * a.rx)).powi(2)).exp()
     }
 
     fn cheek_lift(&self, p: DVec2, sign: f64) -> DVec2 {
@@ -303,15 +305,34 @@ impl Rig {
         join_y
     }
 
-    fn neck_follow<'a>(&self) -> Deform<'a> {
-        let chin_y = self.chin().y;
-        let base = self.neck_base(self.neck_jaw(chin_y), self.neck_join(chin_y));
+    fn neck_follow(&self) -> Deform<'_> {
+        let pivot = self.chin();
+        let jaw = self.neck_jaw(pivot.y);
+        let base = self.neck_base(jaw, self.neck_join(pivot.y));
         let degrees = self.tuning.neck_follow_degrees;
         let travel = self.travel;
         let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
-        Deform::each(axes, move |p, v| {
-            let nod = 1.0 - NECK_NOD * travel.y * v[1] / 30.0;
-            fields::neck_follow(p, base, travel.x * v[0] / 30.0 * nod * degrees)
+        if self.neck_lean_override {
+            return Deform::each(axes, move |p, v| {
+                let nod = 1.0 - NECK_NOD * travel.y * v[1] / 30.0;
+                fields::neck_follow(p, base, travel.x * v[0] / 30.0 * nod * degrees)
+            });
+        }
+        let (a, t) = (&self.anchors, &self.tuning);
+        let chin = dvec2(a.cx, a.chin_y);
+        let base = base.min(a.shoulder_y).max(jaw + 1.0);
+        Deform::new(axes, move |points, v| {
+            let (yaw, pitch) = (travel.x * v[0] / 30.0, travel.y * v[1] / 30.0);
+            let correction = self.track.as_ref().map_or(DVec2::ZERO, |track| {
+                track.at(Follow::Shell, chin, yaw, pitch)
+            });
+            let turned = chin + fields::crowned(a, chin, yaw, pitch, t) + t.head_track * correction;
+            let placed = turned + fields::head_placement(a, turned, yaw, pitch, t);
+            let delta = (a.roll.to_canvas(placed) - pivot) * dvec2(0.36, 0.12);
+            points
+                .iter()
+                .map(|p| *p + smoothstep((base - p.y) / (base - jaw)) * delta)
+                .collect()
         })
     }
 }
@@ -928,6 +949,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         let jaw = super::jaw_shadow::Jaw::measure(self.stack.get("face")?, self.a)?;
+        let jaw = Rc::new(jaw);
         let (a, t, track, travel) = (
             self.a,
             self.tuning,
@@ -936,6 +958,15 @@ impl<'a> Builder<'a> {
         );
         let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
         let light = self.rig.cast;
+        let opening = self.rig.mouth.as_ref().map(|mouth| {
+            let jaw = Rc::clone(&jaw);
+            let rig = self.rig;
+            let distance = JAW_DROP * mouth.hole.height();
+            self.aligned([Axis::new(&mouth::OPEN, UNIT)], move |p, v| {
+                let caster = dvec2(p.x, jaw.height(p.x));
+                dvec2(p.x, p.y + v[0] * rig.jaw_drop(caster, distance))
+            })
+        });
         let moved = Deform::aligned(a.roll, axes, move |points, v| {
             let (yaw, pitch) = (travel.x * v[0] / 30.0, travel.y * v[1] / 30.0);
             if yaw == 0.0 && pitch == 0.0 {
@@ -953,6 +984,7 @@ impl<'a> Builder<'a> {
         let (verts, uvs, tris) = super::parts::lattice(&Rect::new(x, y, x + w, y + h), 40, 6, &[]);
         self.claimed.insert(&layer.name);
         let mut part = Part::new(layer, PartMesh { verts, uvs, tris });
+        part.deforms.extend(opening);
         if light.varies_opacity() {
             part.fades
                 .push(Fade::new([Axis::new(&HEAD_PITCH, TURN_KEYS)], move |v| {
@@ -1019,7 +1051,7 @@ impl<'a> Builder<'a> {
         if let Some(mouth) = &rig.mouth {
             let drop = JAW_DROP * mouth.hole.height();
             out.push(self.aligned([Axis::new(&mouth::OPEN, UNIT)], move |p, v| {
-                dvec2(p.x, p.y + v[0] * drop * rig.jaw(p))
+                dvec2(p.x, p.y + v[0] * rig.jaw_drop(p, drop))
             }));
             let axes = [
                 Axis::new(&mouth::FORM, ENDS),
@@ -1613,6 +1645,67 @@ mod tests {
             solid("legwear", [110.0, 320.0, 80.0, 70.0]),
         ]);
         Stack::new(portrait().world, layers)
+    }
+
+    #[test]
+    fn the_neck_turn_carries_whole_rows_and_holds_the_collar() {
+        let stack = character();
+        let rig = Rig::new(&stack, None).unwrap();
+        let pivot = rig.chin();
+        let jaw = rig.neck_jaw(pivot.y);
+        let collar = rig.neck_join(pivot.y);
+        let at = [
+            dvec2(pivot.x - 8.0, jaw),
+            dvec2(pivot.x + 8.0, jaw),
+            dvec2(pivot.x, collar),
+        ];
+        let follow = rig.neck_follow();
+        assert_eq!((follow.field)(&at, &[0.0, 0.0]), at);
+        for yaw in [-30.0, 30.0] {
+            let posed = (follow.field)(&at, &[yaw, 15.0]);
+            assert!((posed[0].x - at[0].x).abs() > 0.1);
+            assert!((posed[1] - posed[0]).distance(at[1] - at[0]) < 1e-9);
+            assert_eq!(posed[2], at[2]);
+        }
+        let tune = Override::of("neck_follow_degrees", 11.0).unwrap();
+        let manual = Rig::tuned(&stack, None, &[tune]).unwrap();
+        let base = manual.neck_base(jaw, collar);
+        let posed = (manual.neck_follow().field)(&at, &[30.0, 0.0]);
+        assert_eq!(posed, at.map(|p| fields::neck_follow(p, base, 11.0)));
+    }
+
+    #[test]
+    fn the_neck_cast_follows_the_speaking_jaw_at_each_column() {
+        let mut stack = character();
+        let mut shadow = solid("face-shadow", [132.0, 145.0, 36.0, 28.0]);
+        shadow.blend = crate::layers::Blend::Multiply;
+        shadow.masks.push("neck".to_owned());
+        stack.layers.push(shadow);
+        let stack = Stack::new(stack.world, stack.layers);
+        let rig = Rig::new(&stack, None).unwrap();
+        let mut builder = Builder {
+            rig: &rig,
+            a: &rig.anchors,
+            tuning: &rig.tuning,
+            stack: &rig.stack,
+            claimed: BTreeSet::new(),
+        };
+        let cast = builder.jaw_shadow().unwrap();
+        let Node::Part(part) = &cast.children[0] else {
+            unreachable!()
+        };
+        let speech = &part.deforms[0];
+        let at = [
+            dvec2(150.0, 152.0),
+            dvec2(150.0, 171.0),
+            dvec2(172.0, 152.0),
+        ];
+        assert_eq!((speech.field)(&at, &[0.0]), at);
+        let open = (speech.field)(&at, &[1.0]);
+        let drop = open[0].y - at[0].y;
+        assert!(drop > 0.5);
+        assert!((open[1].y - at[1].y - drop).abs() < 1e-9);
+        assert!(open[2].y - at[2].y < drop);
     }
 
     fn lash_height(model: &Loaded, puppet: &mut Puppet, open: f32) -> f32 {
