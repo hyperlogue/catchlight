@@ -28,6 +28,8 @@ const SILENT: f32 = 1e-8;
 /// Share of the power in one place above which the shape is read from that
 /// place alone: hiss above 3 kHz, or a pure tone.
 const PURE: f32 = 0.98;
+/// The mean square of the Hann window.
+const HANN_POWER: f32 = 0.375;
 
 /// How lip sync reads the mouth's shape, open, wide, round or a fricative's,
 /// from a moment of voice.
@@ -75,8 +77,8 @@ impl Reader {
 mod smoothing {
     /// From a closed mouth, so a vowel onset lands within its own syllable.
     pub(super) const ATTACK: f32 = 0.025;
-    /// Toward a closed mouth, so a phrase eases shut.
-    pub(super) const RELEASE: f32 = 0.1;
+    /// Toward a closed mouth, so it shuts in the gap between two words.
+    pub(super) const RELEASE: f32 = 0.03;
     /// From shape to shape while speaking, so hop-to-hop doubt and short
     /// consonants do not make the mouth buzz.
     pub(super) const BLEND: f32 = 0.04;
@@ -275,8 +277,11 @@ impl LipSync {
         let around_peak: f32 = power[peak - 1..(peak + 2).min(power.len())].iter().sum();
 
         // Over the whole band: a fricative's own shape keeps the mouth
-        // nearly shut, however loud its hiss. Silence leaves the mouth shut.
-        let heard_energy = if energy < SILENT { 0.0 } else { energy };
+        // nearly shut, however loud its hiss. Weighted by the window, which
+        // is the spectrum's power by Parseval, so a dip between two syllables
+        // is not averaged with them. Silence leaves the mouth shut.
+        let weighted = total / (HANN_POWER * (size * size / 2) as f32);
+        let heard_energy = if energy < SILENT { 0.0 } else { weighted };
         self.level = self.loudness.hear(heard_energy, self.hop_seconds);
 
         let heard = Heard {
@@ -295,8 +300,7 @@ impl LipSync {
         } else {
             likely
         };
-        // Concave, so a soft syllable still shows and most of speech sits
-        // near full.
+        // Concave, so a soft syllable still shows.
         let open = 1.0 - (1.0 - self.level) * (1.0 - self.level);
         self.step(shape.map(|w| w * open));
     }
@@ -357,8 +361,9 @@ const FLOOR_RISE_DB_PER_SECOND: f32 = 4.0;
 const LOUD_SINK_DB_PER_SECOND: f32 = 4.0;
 /// Above the floor before the mouth starts to open.
 const GATE_DB: f32 = 6.0;
-/// Below the loud mark, ordinary voiced speech, which opens the mouth fully.
-const FULL_BELOW_LOUD_DB: f32 = 6.0;
+/// Below the loud mark, where the mouth opens fully: a stressed syllable
+/// reaches it and the others open less.
+const FULL_BELOW_LOUD_DB: f32 = 3.0;
 /// The loud mark never sits closer to the floor than this.
 const RANGE_DB: f32 = 24.0;
 const QUIETEST_DB: f32 = -100.0;

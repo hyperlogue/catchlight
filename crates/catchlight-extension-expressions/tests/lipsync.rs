@@ -209,6 +209,24 @@ fn silence_closes_the_mouth_and_a_steady_offset_is_not_speech() {
 }
 
 #[test]
+fn the_mouth_shuts_in_the_gap_between_two_words() {
+    for (reader, rate) in every_reader_and_rate() {
+        let mut sync = LipSync::with_reader(rate, reader);
+        sync.push(&chord(rate, 0.1, 0.0, 0.4));
+        let open = weights(&sync).iter().sum::<f32>();
+        sync.push(&vec![0.0; rate as usize / 10]);
+        let shut = weights(&sync).iter().sum::<f32>();
+        assert!(shut < 0.25 * open, "{reader:?} {rate} Hz: {shut} of {open}");
+        sync.push(&chord(rate, 0.1, 0.0, 0.2));
+        let again = weights(&sync).iter().sum::<f32>();
+        assert!(
+            again > 0.9 * open,
+            "{reader:?} {rate} Hz: {again} of {open}"
+        );
+    }
+}
+
+#[test]
 fn the_result_does_not_depend_on_how_the_samples_are_pushed() {
     for (reader, rate) in every_reader_and_rate() {
         let mut voice = chord(rate, 0.1, 0.0, 0.4);
