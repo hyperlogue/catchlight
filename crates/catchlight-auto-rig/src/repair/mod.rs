@@ -27,6 +27,7 @@ mod mouth_split;
 mod mouth_underpaint;
 mod neck_join_clean;
 mod neck_join_contour;
+mod neck_shadow_fill;
 mod neck_shadow_split;
 mod neckline_repair;
 mod nose_cut;

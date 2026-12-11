@@ -344,6 +344,9 @@ pub fn neck_shadow_split(layers: &mut Layers) {
         let [r, g, b] = pixel.map(encode);
         [r, g, b, 255]
     });
+    if layers.source.is_some() {
+        super::neck_shadow_fill::complete(&mut shadow.image, &shown, img, &jaw, pad_x, pad_y);
+    }
     layers.parts[neck_index].image = out;
     layers.parts.push(shadow);
 }
