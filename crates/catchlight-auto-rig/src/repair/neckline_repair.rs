@@ -1,9 +1,115 @@
-use crate::grid::{Grid, Rgb8};
-use crate::layers::Layers;
-use crate::ops::color::delta_e;
-use crate::ops::filter::{Edge, median, per_channel};
-use crate::ops::math::median_rgb;
+use crate::grid::{Grid, Mask, Rgb, Rgb8};
+use crate::layers::{Layers, Part};
+use crate::ops::color::{delta_e, luma};
+use crate::ops::filter::{Edge, gaussian_1d, median, median_1d, per_channel};
+use crate::ops::math::{interp, median_rgb, smoothstep};
 use crate::ops::sample::distance;
+
+/// Recover the continuous front edge of a collar from columns where its
+/// own pigment can be distinguished from the neck in the portrait.
+fn trace_collar(
+    shirt: &Part,
+    src: &Rgb,
+    visible: &Mask,
+    cloth: &Mask,
+    span: f64,
+) -> Vec<Option<f64>> {
+    let mut result = vec![None; cloth.w()];
+    let Some(box_) = visible.bounds() else {
+        return result;
+    };
+    let reach = (0.035 * span).round().max(2.0) as usize;
+    let mut samples = Vec::new();
+    for x in box_.x0..box_.x1 {
+        let cut = (box_.y0.max(1)..box_.y1).find(|&y| {
+            cloth[(y, x)] && !cloth[(y - 1, x)] && visible[(y, x)] && visible[(y - 1, x)]
+        });
+        let Some(cut) = cut else {
+            continue;
+        };
+        let above: Vec<_> = (cut.saturating_sub(2 * reach)..cut.saturating_sub(reach))
+            .filter(|&y| visible[(y, x)])
+            .map(|y| src[(y, x)])
+            .collect();
+        if above.len() < 2 {
+            continue;
+        }
+        let skin = median_rgb(&above);
+        let coverage = |y: usize| {
+            let p = shirt.image[(y, x)];
+            let cloth = [p[0], p[1], p[2]].map(f32::from);
+            let delta: [f32; 3] = std::array::from_fn(|i| cloth[i] - skin[i]);
+            let norm = delta.iter().map(|v| v * v).sum::<f32>();
+            if norm < 3.0 * 24.0 * 24.0 {
+                return None;
+            }
+            let drawn = src[(y, x)];
+            let alpha = (0..3).map(|i| (drawn[i] - skin[i]) * delta[i]).sum::<f32>() / norm;
+            let alpha = alpha.clamp(0.0, 1.0);
+            let error = (0..3)
+                .map(|i| (drawn[i] - skin[i] - alpha * delta[i]).abs())
+                .sum::<f32>()
+                / 3.0;
+            (error < 14.0).then_some((f64::from(alpha), luma(delta)))
+        };
+        let mut crossing = None;
+        let lo = cut.saturating_sub(reach).max(1);
+        for y in lo..(cut + reach + 1).min(box_.y1) {
+            if let (Some((a, _)), Some((b, contrast))) = (coverage(y - 1), coverage(y))
+                && a < 0.5
+                && b >= 0.5
+                && b - a > 0.06
+            {
+                let at = y as f64 - 0.5 + (0.5 - a) / (b - a);
+                let off = (at - cut as f64).abs();
+                if crossing.is_none_or(|(best, _, _)| off < best) {
+                    crossing = Some((off, at, contrast));
+                }
+            }
+        }
+        if let Some((_, at, contrast)) = crossing {
+            samples.push((x as f64, at, contrast));
+        }
+    }
+    if (samples.len() as f64) < (0.30 * span).max(7.0) {
+        return result;
+    }
+    // Where a dark jaw cast touches a dark collar, the crossing into
+    // lighter cloth is the far side of the stroke. Continue the near edge
+    // from its two visible flanks if both have the same contrast.
+    let direction = |side: &[(f64, f64, f32)]| {
+        let dark = side.iter().filter(|s| s.2 < 0.0).count();
+        if dark * 3 > side.len() * 2 {
+            -1.0
+        } else if dark * 3 < side.len() {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    let flank = samples.len() / 3;
+    let sign = direction(&samples[..flank]);
+    if sign != 0.0 && sign == direction(&samples[samples.len() - flank..]) {
+        samples.retain(|&(_, _, contrast)| contrast * sign >= 0.0);
+    }
+    let (xs, ys): (Vec<_>, Vec<_>) = samples.into_iter().map(|(x, y, _)| (x, y)).unzip();
+    let first = xs[0] as usize;
+    let last = xs[xs.len() - 1] as usize;
+    let line: Vec<_> = (first..=last).map(|x| interp(x as f64, &xs, &ys)).collect();
+    let line = gaussian_1d(
+        &median_1d(&line, 3, Edge::Nearest),
+        (0.012 * span).max(0.65),
+        Edge::Nearest,
+    );
+    for (i, y) in line.into_iter().enumerate() {
+        let x = first + i;
+        let right = xs.partition_point(|&v| v < x as f64);
+        if xs[right] == x as f64 || xs[right] - xs[right - 1] < 0.22 * span {
+            result[x] = Some(y);
+        }
+    }
+    result
+}
 
 pub fn neckline_repair(layers: &mut Layers) {
     let (Some(index), Some(neck)) = (layers.position("topwear"), layers.get("neck")) else {
@@ -44,12 +150,23 @@ pub fn neckline_repair(layers: &mut Layers) {
     // inside the neckline, grey cloth and a black chin shadow can have
     // identical chromaticity. That shadow must stay on the moving neck.
     let fringe = (1.5 * shirt.texels_per_unit().0).max(1.0);
+    let collar = trace_collar(shirt, &src, &visible, &cloth, radius / 0.15);
     let image = &mut layers.parts[index].image;
     for y in 0..h {
-        for x in 0..w {
+        for (x, &edge) in collar.iter().enumerate() {
             let at = (y, x);
             if !visible[at] || inside[at] >= radius || outside[at] >= radius {
                 continue;
+            }
+            if let Some(edge) = edge {
+                let depth = y as f64 + 0.5 - edge;
+                let along = smoothstep((0.50 * radius - depth.abs()) / (0.22 * radius));
+                if along > 0.0 {
+                    let original = f64::from(image[at][3]);
+                    let coverage = (depth + 0.5).clamp(0.0, 1.0);
+                    image[at][3] = (original + along * (255.0 * coverage - original)).round() as u8;
+                    continue;
+                }
             }
             let weight = (radius - inside[at].max(outside[at])).clamp(0.0, 1.0);
             let along: f32 = (0..3)
@@ -83,8 +200,48 @@ pub fn neckline_repair(layers: &mut Layers) {
 
 #[cfg(test)]
 mod tests {
-    use crate::grid::{Rgb8, Rgba8};
+    use crate::grid::{Mask, Rgb8, Rgba8};
+    use crate::layers::Part;
     use crate::repair::drawn::layers;
+
+    #[test]
+    fn both_sides_of_a_collar_recover_its_edge_beneath_the_chin_shadow() {
+        for (skin, ink, fabric) in [
+            ([235, 185, 160], [14, 14, 14], [116, 110, 125]),
+            ([70, 59, 55], [235, 235, 235], [115, 120, 126]),
+        ] {
+            let hidden = |x| (53..67).contains(&x);
+            let image = Rgba8::from_fn(42, 120, |y, x| {
+                let [r, g, b] = if y < 24 { ink } else { fabric };
+                [
+                    r,
+                    g,
+                    b,
+                    if y >= if hidden(x) { 24 } else { 20 } {
+                        255
+                    } else {
+                        0
+                    },
+                ]
+            });
+            let shirt = Part::new("topwear", [0., 0., 120., 42.], image);
+            let src = Rgb8::from_fn(42, 120, |y, x| match y {
+                0..20 if !hidden(x) => skin,
+                0..24 => ink,
+                _ => fabric,
+            })
+            .to_rgb();
+            let cloth = shirt.image.map(|p| p[3] > 128);
+            let edge = super::trace_collar(&shirt, &src, &Mask::new(42, 120, true), &cloth, 120.0);
+            assert!(edge[60].is_some_and(|y| (y - 20.0).abs() < 0.1));
+            let hidden_neck = Mask::new(42, 120, false);
+            assert!(
+                super::trace_collar(&shirt, &src, &hidden_neck, &cloth, 120.0)
+                    .iter()
+                    .all(Option::is_none)
+            );
+        }
+    }
 
     #[test]
     fn the_cast_under_the_chin_does_not_become_part_of_the_shirt() {
