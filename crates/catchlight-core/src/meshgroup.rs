@@ -35,15 +35,14 @@ pub struct MgTriangleBins {
     bounds_min: Vec2,
     /// At least one unit a side.
     extent: Vec2,
-    /// Well-conditioned triangles, in every bin their padded bounds touch, in
-    /// index order.
+    /// Triangles in every bin their padded bounds touch, in index order.
     candidates: Vec<Vec<u32>>,
-    /// Nearly collinear triangles cannot be culled by bounds: the f32
-    /// containment test can accept points beyond them.
-    unculled: Vec<u32>,
+    /// A triangle spanning many bins is stored once, in the full scan order.
+    spanning: Vec<u32>,
 }
 
 const TRIANGLE_BIN_SIDE: usize = 32;
+const CONTAINMENT_EPSILON: f32 = 1e-5;
 
 impl MgTriangleBins {
     pub(crate) fn build(mesh: &Mesh) -> Option<Self> {
@@ -68,20 +67,25 @@ impl MgTriangleBins {
 
         let tri_count = triangle_count(&mesh.indices);
         let mut candidates = vec![Vec::new(); TRIANGLE_BIN_SIDE * TRIANGLE_BIN_SIDE];
-        let mut unculled = Vec::new();
+        let mut spanning = Vec::new();
         let mut candidate_count = 0usize;
         for tri in 0..tri_count {
             let Some((a, b, c)) = triangle_vertices_raw(&mesh.vertices, &mesh.indices, tri) else {
                 continue;
             };
             let (a, b, c) = (a - mesh.origin, b - mesh.origin, c - mesh.origin);
-            let Some(padding) = triangle_padding(a, b, c) else {
-                unculled.push(tri);
+            let (lower, upper) = (a.min(b).min(c), a.max(b).max(c));
+            // Two weights may lie just below zero at an accepted edge.
+            let padding = (upper - lower) * (2.0 * CONTAINMENT_EPSILON)
+                + lower.abs().max(upper.abs()) * (4.0 * f32::EPSILON);
+            let lo = Self::bin(lower - padding, bounds_min, extent);
+            let hi = Self::bin(upper + padding, bounds_min, extent);
+            let count = (hi.0 - lo.0 + 1) * (hi.1 - lo.1 + 1);
+            if count > 2 * TRIANGLE_BIN_SIDE {
+                spanning.push(tri);
                 continue;
-            };
-            let lo = Self::bin(a.min(b).min(c) - padding, bounds_min, extent);
-            let hi = Self::bin(a.max(b).max(c) + padding, bounds_min, extent);
-            candidate_count += (hi.0 - lo.0 + 1) * (hi.1 - lo.1 + 1);
+            }
+            candidate_count += count;
             // Bound the allocation on highly overlapping input; the caller keeps the
             // exact scan.
             if candidate_count > 1_048_576 {
@@ -97,7 +101,7 @@ impl MgTriangleBins {
             bounds_min,
             extent,
             candidates,
-            unculled,
+            spanning,
         })
     }
 
@@ -112,7 +116,7 @@ impl MgTriangleBins {
     fn find(&self, vertices: &[Vec2], indices: &MeshIndices, p: Vec2, hint: u32) -> Option<u32> {
         let contains = |tri| {
             triangle_vertices_raw(vertices, indices, tri)
-                .is_some_and(|(a, b, c)| inside(barycentric(p, a, b, c)))
+                .is_some_and(|(a, b, c)| contains_point(p, a, b, c))
         };
         if contains(hint) {
             return Some(hint);
@@ -122,8 +126,7 @@ impl MgTriangleBins {
             .iter()
             .copied()
             .find(|&tri| tri != hint && contains(tri));
-        // Preserve the full scan's first-match order.
-        self.unculled
+        self.spanning
             .iter()
             .copied()
             .take_while(|&tri| nearby.is_none_or(|found| tri < found))
@@ -132,52 +135,50 @@ impl MgTriangleBins {
     }
 }
 
-/// The containment determinant cancels catastrophically on thin triangles,
-/// which a fixed epsilon does not cover; those keep the unculled predicate.
-fn triangle_padding(a: Vec2, b: Vec2, c: Vec2) -> Option<Vec2> {
-    let v0 = b - a;
-    let v1 = c - a;
-    let d00 = v0.dot(v0);
-    let d01 = v0.dot(v1);
-    let d11 = v1.dot(v1);
-    let product = d00 * d11;
-    let cross = d01 * d01;
-    let determinant = product - cross;
-    let scale = product + cross;
-    if !scale.is_finite() || determinant <= scale * 1e-3 || determinant < 1e-20 {
-        return None;
-    }
-    let extent = a.max(b).max(c) - a.min(b).min(c);
-    let magnitude = a.abs().max(b.abs()).max(c.abs());
-    Some(
-        extent * (1e-4 + 128.0 * f32::EPSILON * scale / determinant)
-            + magnitude * (16.0 * f32::EPSILON)
-            + Vec2::splat(1e-4),
-    )
-}
-
 pub fn barycentric(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> [f32; 3] {
-    let v0 = b - a;
-    let v1 = c - a;
-    let v2 = p - a;
-    let d00 = v0.dot(v0);
-    let d01 = v0.dot(v1);
-    let d11 = v1.dot(v1);
-    let d20 = v2.dot(v0);
-    let d21 = v2.dot(v1);
-    let denom = d00 * d11 - d01 * d01;
-    if denom.abs() < 1e-20 {
-        return [f32::NAN, f32::NAN, f32::NAN];
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (xx, xy, yy) = (ab.dot(ab), ab.dot(ac), ac.dot(ac));
+    let product = xx * yy;
+    let det = product - xy * xy;
+    // Keep existing keyform interpolation on regular triangles. At small
+    // angles the dot products lose the difference between the two edges.
+    if det > 0.01 * product && det > 1e-20 {
+        let (xp, yp) = (ap.dot(ab), ap.dot(ac));
+        let v = (yy * xp - xy * yp) / det;
+        let w = (xx * yp - xy * xp) / det;
+        return [1.0 - v - w, v, w];
     }
-    let v = (d11 * d20 - d01 * d21) / denom;
-    let w = (d00 * d21 - d01 * d20) / denom;
-    let u = 1.0 - v - w;
-    [u, v, w]
+    signed_weights(p, a, b, c)
 }
 
+fn triangle_areas(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> [f64; 3] {
+    let a = a.as_dvec2();
+    let (ab, ac, ap) = (b.as_dvec2() - a, c.as_dvec2() - a, p.as_dvec2() - a);
+    [ab.perp_dot(ac), ap.perp_dot(ac), ab.perp_dot(ap)]
+}
+
+fn contains_point(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let [area, v, w] = triangle_areas(p, a, b, c);
+    let edge = area.abs() * f64::from(CONTAINMENT_EPSILON);
+    if area >= 1e-10 {
+        v >= -edge && w >= -edge && v + w <= area + edge
+    } else {
+        area <= -1e-10 && v <= edge && w <= edge && v + w >= area - edge
+    }
+}
+
+fn signed_weights(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> [f32; 3] {
+    let [area, v, w] = triangle_areas(p, a, b, c);
+    if area.abs() < 1e-10 {
+        return [f32::NAN; 3];
+    }
+    let (v, w) = (v / area, w / area);
+    [(1.0 - v - w) as f32, v as f32, w as f32]
+}
+
+#[cfg(test)]
 fn inside(w: [f32; 3]) -> bool {
-    const EPS: f32 = 1e-5;
-    w[0] >= -EPS && w[1] >= -EPS && w[2] >= -EPS
+    w.iter().all(|&v| v >= -CONTAINMENT_EPSILON)
 }
 
 fn triangle_vertices_raw(
@@ -208,11 +209,10 @@ fn find_triangle_strict_hint(
     if tri_count == 0 {
         return None;
     }
-    if let Some((a, b, c)) = triangle_vertices_raw(vertices, indices, hint) {
-        let w = barycentric(p, a, b, c);
-        if !w[0].is_nan() && inside(w) {
-            return Some(hint);
-        }
+    if let Some((a, b, c)) = triangle_vertices_raw(vertices, indices, hint)
+        && contains_point(p, a, b, c)
+    {
+        return Some(hint);
     }
     for tri in 0..tri_count {
         if tri == hint {
@@ -221,11 +221,7 @@ fn find_triangle_strict_hint(
         let Some((a, b, c)) = triangle_vertices_raw(vertices, indices, tri) else {
             continue;
         };
-        let w = barycentric(p, a, b, c);
-        if w[0].is_nan() {
-            continue;
-        }
-        if inside(w) {
+        if contains_point(p, a, b, c) {
             return Some(tri);
         }
     }
@@ -1092,7 +1088,7 @@ mod tests {
         let mesh = Mesh::new(vertices, vec![], MeshIndices::U16(indices), Vec2::ZERO);
         let bins = MgTriangleBins::build(&mesh).expect("bins");
         let listed: usize =
-            bins.candidates.iter().map(Vec::len).sum::<usize>() + bins.unculled.len();
+            bins.candidates.iter().map(Vec::len).sum::<usize>() + bins.spanning.len();
         assert!(
             listed <= 2000 * TRIANGLE_BIN_SIDE * 2,
             "{listed} entries for 2000 slivers"
@@ -1140,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn spatial_candidates_preserve_ill_conditioned_containment() {
+    fn a_distant_thin_triangle_cannot_claim_a_point_in_the_next_triangle() {
         let mesh = Mesh::new(
             vec![
                 Vec2::ZERO,
@@ -1161,7 +1157,7 @@ mod tests {
         let bins = MgTriangleBins::build(&mesh).unwrap();
         let p = Vec2::new(37.332767, 23.065533);
         let scan = find_triangle_strict_hint(&mesh.vertices, &mesh.indices, p, 0);
-        assert_eq!(scan, Some(1));
+        assert_eq!(scan, Some(2));
         assert_eq!(bins.find(&mesh.vertices, &mesh.indices, p, 0), scan);
         assert_eq!(bins.find(&mesh.vertices, &mesh.indices, p, 2), Some(2));
     }
@@ -1344,6 +1340,22 @@ mod tests {
             let a = warped[1] - warped[0];
             let b = warped[2] - warped[0];
             assert!(a.perp_dot(b) > 0., "a thin child triangle must not flip");
+        }
+    }
+
+    #[test]
+    fn a_child_near_the_short_edge_of_a_thin_triangle_follows_its_parent() {
+        for bins in [false, true] {
+            let p = Vec2::new(0.281, 19.998);
+            let (warped, shifted) = fractional_fixture(
+                vec![Vec2::ZERO, Vec2::new(0.25, 20.0), Vec2::new(0.5, 20.0)],
+                vec![0, 1, 2],
+                vec![Vec2::X; 3],
+                &[p],
+                bins,
+            );
+            assert!((warped[0] - (p + Vec2::X)).length() < 1e-5);
+            assert!((shifted[0] - (p + Vec2::X)).length() < 1e-5);
         }
     }
 
