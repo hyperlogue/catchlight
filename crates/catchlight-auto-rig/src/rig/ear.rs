@@ -3,7 +3,7 @@ use glam::dvec2;
 use super::layers::{Layer, SOLID};
 use crate::grid::Rgba8;
 use crate::ops::color::luma;
-use crate::ops::math::{Polynomial, percentile, smoothstep};
+use crate::ops::math::{Polynomial, median_rgb, percentile, percentile_f32, smoothstep};
 
 /// Continue a straight medial cut under the cheek. The painted outer rim,
 /// cartilage and lobe stay in their original texels.
@@ -76,6 +76,41 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
         return None;
     }
 
+    // Ink that ends at a cut belongs to the outer rim or the concha. Extending
+    // its last texel sideways would draw a black stripe across the new skin.
+    let radius = (0.10 * height).ceil() as usize;
+    let rows: Vec<_> = spans
+        .iter()
+        .enumerate()
+        .map(|(y, span)| {
+            let (outer, end) = (*span)?;
+            let reach = (end - outer).div_ceil(3);
+            let colours: Vec<_> = (end - reach..=end)
+                .filter_map(|x| {
+                    let [r, g, b, a] = ear.image[(y, src_x(x))];
+                    (a > 192).then(|| [r, g, b].map(f32::from))
+                })
+                .collect();
+            (!colours.is_empty()).then(|| median_rgb(&colours))
+        })
+        .collect();
+    let donors: Vec<_> = (0..h)
+        .map(|y| {
+            let mut colours: Vec<_> = rows[y.saturating_sub(radius)..=(y + radius).min(h - 1)]
+                .iter()
+                .flatten()
+                .copied()
+                .collect();
+            if colours.is_empty() {
+                return None;
+            }
+            let values: Vec<_> = colours.iter().map(|&c| luma(c)).collect();
+            let lit = percentile_f32(&values, 60.0);
+            colours.retain(|&rgb| luma(rgb) >= lit);
+            Some(median_rgb(&colours).map(|v| v.round() as u8))
+        })
+        .collect();
+
     let dx = pad as f64 / scale.x;
     let [x, y, width, height_world] = ear.place;
     let place = [if left { x } else { x - dx }, y, width + dx, height_world];
@@ -103,9 +138,11 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
         if alpha == 0.0 {
             return old;
         }
-        let donor = ear.image[(y, src_x(end.saturating_sub(1).max(outer)))];
+        let Some(donor) = donors[y] else {
+            return old;
+        };
         let top = f64::from(old[3]) / 255.0;
-        let under = (1.0 - top) * alpha * f64::from(donor[3]) / 255.0;
+        let under = (1.0 - top) * alpha;
         let cover = top + under;
         if cover == 0.0 {
             return old;
@@ -166,6 +203,17 @@ mod tests {
                 ear.to_canvas(glam::DVec2::ZERO)
             );
         }
+    }
+
+    #[test]
+    fn an_ink_stroke_ending_at_the_cut_is_not_repeated_in_the_underpaint() {
+        let (mut ear, face) = sample(false, false);
+        for x in 10..=13 {
+            ear.image[(18, x)] = [36, 15, 20, 255];
+        }
+        let grown = underlap(&ear, &face).unwrap();
+        assert_eq!(grown.image[(18, 13)], [36, 15, 20, 255]);
+        assert_eq!(grown.image[(18, 15)], [227, 177, 156, 255]);
     }
 
     #[test]
