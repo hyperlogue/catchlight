@@ -14,7 +14,7 @@ use crate::rig::fits::{fit_hair, fit_mouth};
 use crate::rig::frame::{self, Anchors};
 use crate::rig::head_fit::{self, HeadFit};
 use crate::rig::head_track::{self, Track};
-use crate::rig::layers::{Stack, with_chest_shadow_join, with_neck_under_face, with_side_face};
+use crate::rig::layers::{Stack, with_chest_shadow_join, with_head_guide, with_neck_under_face};
 use crate::see_through::SeeThrough;
 
 #[derive(Debug, Clone, Default)]
@@ -31,6 +31,8 @@ pub struct Character {
     options: Options,
     head: Vec<Override>,
     track: Option<Track>,
+    middle: Option<headgraph::Front>,
+    cast: headgraph::shadow::Cast,
     tuning: Vec<Override>,
 }
 
@@ -48,6 +50,8 @@ impl Character {
             options,
             head: Vec::new(),
             track: None,
+            middle: None,
+            cast: headgraph::shadow::Cast::default(),
             tuning: Vec::new(),
         })
     }
@@ -64,8 +68,7 @@ impl Character {
     /// [`Drawing::HeadGraph`] asks for.
     pub fn fit_head(&mut self, graph: &[u8], landmarker: &FaceLandmarker) -> Result<HeadFit> {
         let graph = decode(graph, "head graph", small_enough, on_white)?;
-        let anchors = frame::measure(&self.prepared())?;
-        let sent = headgraph::frame(&self.picture, &anchors)?;
+        let sent = headgraph::frame(&self.picture, &self.anchors)?;
         let read = headgraph::read(&graph, &sent, |picture, region| {
             landmarker.locate(picture, region)
         });
@@ -75,6 +78,10 @@ impl Character {
                 "unreadable head graph: {doubts}"
             )));
         }
+        let middle = read
+            .middle
+            .map(|outline| headgraph::Front::new(outline, &graph));
+        let anchors = frame::measure(&self.prepared(middle.as_ref()))?;
         let start = fields::single_image_tuning(&anchors);
         let mut fit = head_fit::fit(&anchors, &read.rest, &read.views, &start);
         let mut fitted = start;
@@ -83,19 +90,21 @@ impl Character {
             &anchors,
             &read.rest,
             &read.views,
-            read.middle.as_ref(),
+            middle.as_ref().map(|front| &front.silhouette),
             &fitted,
         );
         fit.tracked = self
             .track
             .as_ref()
             .map(|track| head_fit::tracked_miss(&anchors, &read.rest, &read.views, &fitted, track));
+        self.middle = middle;
+        self.cast = read.cast;
         self.head.clone_from(&fit.tuning);
         Ok(fit)
     }
 
-    fn prepared(&self) -> Stack {
-        let stack = with_side_face(self.stack.clone());
+    fn prepared(&self, middle: Option<&headgraph::Front>) -> Stack {
+        let stack = with_head_guide(self.stack.clone(), middle);
         with_neck_under_face(with_chest_shadow_join(stack))
     }
 
@@ -118,11 +127,12 @@ impl Character {
             art.mouth_sheet.as_deref(),
             art.closed_eyes.as_deref(),
         )?;
-        let stack = self.prepared();
+        let stack = self.prepared(self.middle.as_ref());
         let guided = !self.head.is_empty();
         let mut tuning = self.head;
         tuning.extend_from_slice(&self.tuning);
         let mut rig = Rig::tuned(&stack, Some(&guides), &tuning)?.with_track(self.track);
+        rig.cast = self.cast;
         if guided {
             rig.limit_fitted_travel(&self.tuning);
         }

@@ -1,6 +1,8 @@
 //! The head graph: the character's bare head drawn in nine views, turned and
 //! nodded, which the head's turn and nod are fitted to.
 
+pub mod shadow;
+
 use glam::{DVec2, dvec2};
 
 use crate::error::{Result, RigError};
@@ -40,18 +42,53 @@ impl Silhouette {
         Self { head, turn, shift }
     }
 
+    fn at(&self, p: DVec2) -> DVec2 {
+        dvec2(
+            self.turn.x * p.x - self.turn.y * p.y,
+            self.turn.y * p.x + self.turn.x * p.y,
+        ) + self.shift
+    }
+
     /// Whether the head covers `p` on the canvas.
     #[must_use]
     pub fn covers(&self, p: DVec2) -> bool {
-        let at = dvec2(
-            self.turn.x * p.x - self.turn.y * p.y,
-            self.turn.y * p.x + self.turn.x * p.y,
-        ) + self.shift;
+        let at = self.at(p);
         at.x >= 0.0
             && at.y >= 0.0
             && (at.x as usize) < self.head.w()
             && (at.y as usize) < self.head.h()
             && self.head[(at.y as usize, at.x as usize)]
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Front {
+    pub silhouette: Silhouette,
+    picture: Rgb8,
+}
+
+impl Front {
+    pub(crate) fn new(silhouette: Silhouette, graph: &Rgb8) -> Self {
+        let x = (graph.w() as f64 / 3.0).round() as usize;
+        let y = (graph.h() as f64 / 3.0).round() as usize;
+        let picture = graph.crop(Window {
+            x0: x,
+            y0: y,
+            x1: x + silhouette.head.w(),
+            y1: y + silhouette.head.h(),
+        });
+        Self {
+            silhouette,
+            picture,
+        }
+    }
+
+    pub(crate) fn colour(&self, canvas: DVec2) -> Option<[f32; 3]> {
+        let p = self.silhouette.at(canvas) - 0.5;
+        self.silhouette.covers(canvas).then(|| {
+            crate::ops::sample::at_rgb(&self.picture, p.y, p.x, crate::ops::filter::Edge::Nearest)
+                .map(|v| v as f32)
+        })
     }
 }
 
@@ -151,6 +188,7 @@ pub struct Reading {
     pub views: Vec<View>,
     /// Where the middle view draws the bald head.
     pub middle: Option<Silhouette>,
+    pub cast: shadow::Cast,
     pub doubts: Vec<String>,
 }
 
@@ -359,6 +397,8 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
         })
     };
     let middle_outline = outline(1, 1, middle, DVec2::ZERO);
+    let mut casts = [None; 9];
+    casts[4] = shadow::measure(graph, &cell(1, 1), middle, middle, DVec2::ZERO);
     let mut views = Vec::new();
     for (at, seen) in found.iter().enumerate() {
         let (row, column) = (at / 3, at % 3);
@@ -368,6 +408,9 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
         let (here, home) = (cell(row, column), cell(1, 1));
         let slide = slid(graph, &here, &home);
         let offset = dvec2(here.x0 - home.x0, here.y0 - home.y0) + slide.unwrap_or(DVec2::ZERO);
+        if slide.is_some() {
+            casts[at] = shadow::measure(graph, &here, middle, seen, offset);
+        }
         let points = std::array::from_fn(|point| {
             let (seen, middle, rest) = (seen[point], middle[point], rest[point]);
             if seen.score.min(middle.score).min(rest.score) < POINT {
@@ -422,6 +465,7 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
         rest: rest.map(|point| point.at),
         views,
         middle: middle_outline,
+        cast: shadow::Cast::fit(&casts),
         doubts,
     }
 }

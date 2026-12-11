@@ -236,12 +236,8 @@ impl Stack {
 
 pub const HEADBACK: &str = "headback";
 pub const FACE_LINE: &str = "face-line";
-/// Names the skin drawn over a side's face line as the head turns from it.
+/// The moving portion of the cheek line, under its existing model part name.
 pub const FACE_COVER: &str = "cover";
-/// How far past the face's line its cover reaches, in texels.
-const PAST: usize = 3;
-/// How far a cover's layer grows past the face's, in texels.
-const GROWN: usize = 8;
 pub const FACE_OUT: &str = "face-out";
 pub const FEATURES: [&str; 2] = ["eye", "irides-"];
 pub const BLUSH_DEEP: &str = "blush-deep";
@@ -259,19 +255,6 @@ const fn byte(value: f32) -> u8 {
     value.clamp(0.0, 255.0) as u8
 }
 
-/// `layer` with its image grown by `GROWN` texels on every side.
-fn widened(layer: &Layer, grow: impl Fn(&Rgba8) -> Rgba8) -> Layer {
-    let by = GROWN as f64 / layer.texels_per_unit();
-    let [x, y, w, h] = layer.place;
-    let image = grow(&layer.image);
-    Layer {
-        place: [x - by.x, y - by.y, w + 2.0 * by.x, h + 2.0 * by.y],
-        alpha: image.alpha_unit(),
-        image,
-        ..layer.clone()
-    }
-}
-
 fn faded(mut layer: Layer, fade: impl Fn(usize, usize, f32) -> f32) -> Layer {
     for y in 0..layer.image.h() {
         for x in 0..layer.image.w() {
@@ -285,13 +268,26 @@ fn faded(mut layer: Layer, fade: impl Fn(usize, usize, f32) -> f32) -> Layer {
 }
 
 #[must_use]
-pub fn with_side_face(mut stack: Stack) -> Stack {
+pub fn with_side_face(stack: Stack) -> Stack {
+    with_head_guide(stack, None)
+}
+
+pub(crate) fn with_head_guide(mut stack: Stack, guide: Option<&crate::headgraph::Front>) -> Stack {
     let found = stack
         .position("face")
         .and_then(|at| Some((at, stack.layers[at].bbox(SOLID)?)));
-    let Some((face_at, bounds)) = found else {
+    let Some((face_at, mut bounds)) = found else {
         return stack;
     };
+    let mut anchors = frame::measure(&stack).ok();
+    if let Some(face) = anchors
+        .as_ref()
+        .and_then(|a| super::scalp::paint(&stack, a, guide))
+    {
+        bounds = face.bbox(SOLID).unwrap_or(bounds);
+        stack.layers[face_at] = face;
+        anchors = frame::measure(&stack).ok();
+    }
     let face = &stack.layers[face_at];
     let sx = face.texels_per_unit().x;
     let face_alpha = face.image.alpha_unit();
@@ -307,9 +303,9 @@ pub fn with_side_face(mut stack: Stack) -> Stack {
     // its edge leaves the ball's: below the crown, as soon as the face no
     // longer rides the ball whole, and above the ears' lobes, easing out
     // just above them: the jaw's line meets the lobe whole.
-    let ball = frame::measure(&stack).ok().map(|a| {
-        let cranium = Cranium::of(&a);
-        let crown = fields::crown_rows(&a);
+    let ball = anchors.as_ref().map(|a| {
+        let cranium = Cranium::of(a);
+        let crown = fields::crown_rows(a);
         let ease = (0.15 * (cranium.lobe - cranium.waist)).max(1.0);
         Grid::from_fn(face.image.h(), face.image.w(), |y, x| {
             let p = a
@@ -317,67 +313,57 @@ pub fn with_side_face(mut stack: Stack) -> Stack {
                 .to_aligned(face.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5)));
             let above = 1.0 - smoothstep((p.y - (cranium.lobe - ease)) / ease);
             let below = 1.0 - smoothstep((fields::on_ball_between(crown, p.y) - 0.95) / 0.05);
-            (cranium.holds(&a, p), above * below)
+            (cranium.holds(a, p), above * below)
         })
     });
     let skin_colours = flat_skin(&face.image, &inside, depth, sx);
     back.image = side_face(&face.image, &skin_colours, &inside, depth, sx);
     // The frame keeps the whole face's outline, so the head side meshes as
     // it did before the cut and its rest pose cannot move.
+    back.place = face.place;
     back.alpha = face_alpha;
     if let Some(ball) = &ball {
         let on = ball.map(|&(on, _)| on);
         back.image = cut_to_ball(&back.image, &inside, &on, depth, sx);
     }
     let ease = 0.25 * bounds.w();
-    let edge = |name: String, sign: f64, image: Rgba8, part: &dyn Fn(usize, usize) -> f64| {
-        faded(Layer::new(name, face.place, image), |y, x, alpha| {
-            let column = face.place[0] + (x as f64 + 0.5) / sx;
-            let keep = ((sign * (column - bounds.cx()) + ease) / ease).clamp(0.0, 1.0);
-            let part = part(y, x);
-            (f64::from(alpha) * (lift(y, x) * 10.0).clamp(0.0, 1.0) * keep * part) as f32
-        })
-    };
     let sides = [("r", -1.0), ("l", 1.0)];
-    let mut lines: Vec<Layer> = sides
+    let mut lines: Vec<_> = sides
         .iter()
         .map(|&(side, sign)| {
-            edge(
+            let layer = Layer::new(
                 format!("{FACE_LINE}-{side}"),
-                sign,
+                face.place,
                 face.image.clone(),
-                &|_, _| 1.0,
-            )
+            );
+            faded(layer, |y, x, alpha| {
+                let column = face.place[0] + (x as f64 + 0.5) / sx;
+                let keep = ((sign * (column - bounds.cx()) + ease) / ease).clamp(0.0, 1.0);
+                (f64::from(alpha) * (lift(y, x) * 10.0).clamp(0.0, 1.0) * keep) as f32
+            })
         })
         .collect();
-    // The edge above the ears' lobes turns away with the head, so skin is
-    // drawn over both lines there as it turns; the jaw's line below them
-    // stays. Covering rather than splitting the line keeps the rest pose
-    // drawn exactly as the face was.
     if let Some(ball) = &ball {
-        // Opaque a few texels past the line, so no filtered read of its soft
-        // edge shows through.
-        let (h, w) = (face.image.h(), face.image.w());
-        let skin = Grid::from_fn(h, w, |y, x| {
-            let [r, g, b] = skin_colours[(y, x)].map(byte);
-            let near = (y.saturating_sub(PAST)..(y + PAST + 1).min(h))
-                .flat_map(|y| (x.saturating_sub(PAST)..(x + PAST + 1).min(w)).map(move |x| (y, x)))
-                .any(|at| face.image[at][3] > 0);
-            [r, g, b, if near { u8::MAX } else { 0 }]
-        });
-        // The face's outline can run along its layer's border, where a
-        // filtered read of the cover would take in what lies past it and
-        // leave the line's edge showing: the cover's border is carried out
-        // past it, though only the line's mesh is ever drawn.
-        let grow = |image: &Rgba8| {
-            let far = GROWN - PAST;
-            image.pad_edge(PAST).pad(far, far, far, far, [0; 4])
-        };
-        for (side, sign) in sides {
-            let name = format!("{FACE_LINE}-{FACE_COVER}-{side}");
-            let cover = edge(name, sign, skin.clone(), &|y, x| ball[(y, x)].1);
-            lines.push(widened(&cover, grow));
+        let mut moving = Vec::new();
+        for ((side, _), line) in sides.iter().zip(&mut lines) {
+            let mut released = line.clone();
+            released.name = format!("{FACE_LINE}-{FACE_COVER}-{side}");
+            released.tag.clone_from(&released.name);
+            // Shared mesh coverage keeps the two pieces registered. Solve
+            // A = held + (1 - held) * moving so neutral reconstructs the ink.
+            for (y, x, &alpha) in line.alpha.cells() {
+                let held = alpha * (1.0 - ball[(y, x)].1 as f32);
+                line.image[(y, x)][3] = byte(held * 255.0);
+                let loose = if held < 1.0 {
+                    (alpha - held) / (1.0 - held)
+                } else {
+                    0.0
+                };
+                released.image[(y, x)][3] = byte(loose * 255.0);
+            }
+            moving.push(released);
         }
+        lines.extend(moving);
     }
     let mut bare = face.clone();
     for (y, x, pixel) in face.image.cells() {
@@ -494,8 +480,15 @@ fn side_face(face: &Rgba8, skin: &Rgb, inside: &Grid<f64>, depth: f64, sx: f64) 
     Grid::from_fn(face.h(), face.w(), |y, x| {
         let d = inside[(y, x)];
         let line = ((1.2 * sx + sx - d) / sx).clamp(0.0, 1.0);
-        let flat = ((depth - d) / sx).clamp(0.0, 1.0) * (1.0 - line);
         let mut pixel = face[(y, x)];
+        let [r, g, b, _] = pixel;
+        let base = crate::ops::color::luma(skin[(y, x)]).max(1.0);
+        let contrast = 1.0 - crate::ops::color::luma([r, g, b].map(f32::from)) / base;
+        // The same ink outlines the turning cranium. A fixed-width trim
+        // breaks a broad painted stroke into a thin dotted edge.
+        let rim = 1.0 - smoothstep((d - 0.32 * depth) / (0.30 * depth));
+        let pigment = smoothstep(f64::from(contrast - 0.12) / 0.24) * rim;
+        let flat = ((depth - d) / sx).clamp(0.0, 1.0) * (1.0 - line.max(pigment));
         for (value, &skin) in pixel.iter_mut().zip(&skin[(y, x)]) {
             *value = byte((f64::from(*value) * (1.0 - flat) + f64::from(skin) * flat) as f32);
         }
@@ -979,21 +972,15 @@ mod tests {
         assert!(stack.layers.iter().enumerate().all(|(i, l)| l.rank == i));
         let (back, face) = (&stack.layers[0], &stack.layers[2]);
         assert!(back.alpha.cells().all(|(y, x, &a)| a <= face.alpha[(y, x)]));
-        let (line, cover) = (&stack.layers[3], &stack.layers[5]);
-        let past = |y: usize, x: usize| cover.alpha[(y + GROWN, x + GROWN)];
-        assert!(
-            line.alpha
-                .cells()
-                .any(|(y, x, &a)| a > 0.0 && past(y, x) >= a)
-        );
-        // The face runs to its layer's border, and its cover past it.
-        let mut covered = (0..line.alpha.h()).filter(|&y| past(y, 0) > 0.5);
-        assert!(covered.clone().count() > 5);
-        assert!(covered.all(|y| cover.alpha[(y + GROWN, GROWN - PAST)] == past(y, 0)));
-        assert_eq!(
-            cover.place[0],
-            line.place[0] - GROWN as f64 / line.texels_per_unit().x
-        );
+        let (line, moving) = (&stack.layers[3], &stack.layers[5]);
+        assert_eq!(line.alpha, moving.alpha);
+        assert_eq!(line.place, moving.place);
+        assert!(moving.image.data().iter().any(|p| p[3] > 0));
+        for (y, x, &total) in line.alpha.cells() {
+            let held = f32::from(line.image[(y, x)][3]) / 255.0;
+            let released = f32::from(moving.image[(y, x)][3]) / 255.0;
+            assert!((held + (1.0 - held) * released - total).abs() < 2.0 / 255.0);
+        }
     }
 
     #[test]

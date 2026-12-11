@@ -60,7 +60,9 @@ pub(super) fn underlap(ear: &Layer, face: &Layer) -> Option<Layer> {
         .iter()
         .filter(|&&y| {
             let y = y as usize;
-            let (outer, end) = spans[y].unwrap();
+            let Some((outer, end)) = spans[y] else {
+                return false;
+            };
             let level = |x| {
                 let [r, g, b, _] = ear.image[(y, src_x(x))];
                 luma([r, g, b].map(f32::from))

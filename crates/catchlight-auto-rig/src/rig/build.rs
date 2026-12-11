@@ -111,6 +111,7 @@ pub struct Rig {
     hair_unit: f64,
     track: Option<Track>,
     travel: DVec2,
+    pub(crate) cast: crate::headgraph::shadow::Cast,
 }
 
 impl Rig {
@@ -159,6 +160,7 @@ impl Rig {
             figure,
             track: None,
             travel: DVec2::ONE,
+            cast: crate::headgraph::shadow::Cast::default(),
         })
     }
 
@@ -912,6 +914,54 @@ impl<'a> Builder<'a> {
         out
     }
 
+    fn jaw_shadow(&mut self) -> Option<Group<'a>> {
+        let layer = self.stack.get("face-shadow")?;
+        if layer.blend != crate::layers::Blend::Multiply
+            || !layer.masks.iter().any(|name| name == "neck")
+            || self.stack.get("neck").is_none()
+        {
+            return None;
+        }
+        let jaw = super::jaw_shadow::Jaw::measure(self.stack.get("face")?, self.a)?;
+        let (a, t, track, travel) = (
+            self.a,
+            self.tuning,
+            self.rig.track.as_ref(),
+            self.rig.travel,
+        );
+        let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
+        let light = self.rig.cast;
+        let moved = Deform::aligned(a.roll, axes, move |points, v| {
+            let (yaw, pitch) = (travel.x * v[0] / 30.0, travel.y * v[1] / 30.0);
+            if yaw == 0.0 && pitch == 0.0 {
+                return points.to_vec();
+            }
+            let follow = |p| {
+                let correction = track.map_or(DVec2::ZERO, |t| t.at(Follow::Shell, p, yaw, pitch));
+                p + fields::crowned(a, p, yaw, pitch, t) + correction * t.head_track
+            };
+            jaw.project(points, follow, light.at(pitch).depth)
+        });
+        // In a straight neck column the projection is affine in height.
+        // Keep enough columns to carry the tip of a sharply inked jaw.
+        let [x, y, w, h] = layer.place;
+        let (verts, uvs, tris) = super::parts::lattice(&Rect::new(x, y, x + w, y + h), 40, 6, &[]);
+        self.claimed.insert(&layer.name);
+        let mut part = Part::new(layer, PartMesh { verts, uvs, tris });
+        if light.varies_opacity() {
+            part.fades
+                .push(Fade::new([Axis::new(&HEAD_PITCH, TURN_KEYS)], move |v| {
+                    light.at(travel.y * v[0] / 30.0).opacity
+                }));
+        }
+        Some(Group::new(
+            "Jaw Shadow",
+            [moved],
+            (40, 6),
+            vec![part.into()],
+        ))
+    }
+
     fn face(&mut self) -> Group<'a> {
         let blushes = ["blush-l", "blush-r", "blush-deep-l", "blush-deep-r"];
         let mut blush = self.take(Detail::Skin, &blushes);
@@ -919,8 +969,8 @@ impl<'a> Builder<'a> {
             part.fades.push(blush_fade(part.layer));
         }
         let mut lines = self.take_where(Detail::Skin, |layer| layer.tag.starts_with(FACE_LINE));
-        // A cover is drawn on its line's own mesh, so it reaches every texel
-        // of the line that is drawn at all and deforms with it exactly.
+        // Both portions of a cheek line must sample the same posed triangles
+        // or a fractional turn can show two diverging ink strokes.
         let meshes: Vec<(String, PartMesh)> = lines
             .iter()
             .map(|part| (part.layer.tag.clone(), part.mesh.clone()))
@@ -941,7 +991,7 @@ impl<'a> Builder<'a> {
             let axis = [Axis::new(&HEAD_YAW, TURN_KEYS)];
             let travel = self.rig.travel.x;
             part.fades.push(Fade::new(axis, move |v| {
-                (-sign * travel * v[0] / 15.0).clamp(0.0, 1.0)
+                1.0 - (-sign * travel * v[0] / 15.0).clamp(0.0, 1.0)
             }));
         }
         let mut members = self.take(Detail::Skin, &FACE_TAGS);
@@ -1157,6 +1207,7 @@ impl<'a> Builder<'a> {
         let mut children: Vec<Node<'a>> = Vec::new();
         children.extend(self.headback().map(Node::from));
         children.extend(self.hair(false).map(Node::from));
+        children.extend(self.jaw_shadow().map(Node::from));
         let mut face = self.face();
         let features = self.features(&mut face.children)?;
         children.push(face.into());
@@ -1444,6 +1495,12 @@ fn masks(model: &mut Model, stack: &Stack) -> Result<()> {
                     return Err(RigError::Rig(message));
                 }
             }
+        }
+        if matches!(layer.tag.as_str(), "ears-l" | "ears-r")
+            && found.is_empty()
+            && let Some(&outside) = index.get(FACE_OUT)
+        {
+            found.push((outside, MaskMode::Mask));
         }
         if let Some(&outside) = index.get(FACE_OUT)
             && FEATURES

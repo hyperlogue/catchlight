@@ -40,7 +40,7 @@ impl Roll {
         Rect::of(&rect.corners().map(|p| self.to_canvas(p)))
     }
 
-    fn solid_points(&self, layer: &Layer) -> Vec<DVec2> {
+    pub(super) fn solid_points(&self, layer: &Layer) -> Vec<DVec2> {
         let mut points = layer.solid_points(SOLID);
         for p in &mut points {
             *p = self.to_aligned(*p);
