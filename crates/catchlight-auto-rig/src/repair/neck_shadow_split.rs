@@ -4,7 +4,7 @@ use crate::ops::color::{linear, luma, srgb};
 use crate::ops::filter::{Edge, gaussian_1d, gaussian_axes, per_channel};
 use crate::ops::label::label;
 use crate::ops::math::{gradient, interp, median, median_f32, median_rgb, percentile_f32};
-use crate::ops::morph::{cross, erode, open, square};
+use crate::ops::morph::{cross, erode, fill_holes, open, square};
 use crate::ops::sample::{inset, nearest, nearest_scaled};
 
 const CHIN_SHADOW_CONTRAST: f64 = 12.0;
@@ -204,6 +204,13 @@ fn spread_sheet(sheet: &mut Grid<[f64; 3]>, known: &Mask, jaw: &[i64], frame: [u
     }
 }
 
+fn neck_interior(img: &Rgba8, margin: f64) -> Mask {
+    // Near-opaque pinholes in otherwise solid skin are valid shadow samples.
+    // Only the edge of the painted neck needs an inset.
+    let solid = fill_holes(&img.map(|p| p[3] > 250)).zip(img, |&inside, p| inside && p[3] >= 240);
+    inset(&solid).map(|&depth| depth > margin)
+}
+
 pub fn neck_shadow_split(layers: &mut Layers) {
     let (Some(neck_index), Some(_), None) = (
         layers.position("neck"),
@@ -216,7 +223,7 @@ pub fn neck_shadow_split(layers: &mut Layers) {
     let img = &neck.image;
     let (h, w) = img.shape();
     let margin = share(0.04, w).max(2) as f64;
-    let interior = inset(&img.map(|pixel| pixel[3] > 250)).map(|&depth| depth > margin);
+    let interior = neck_interior(img, margin);
     if interior.count() < 20 {
         return;
     }
@@ -339,4 +346,29 @@ pub fn neck_shadow_split(layers: &mut Layers) {
     });
     layers.parts[neck_index].image = out;
     layers.parts.push(shadow);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearly_opaque_skin_inside_a_cast_does_not_make_a_false_neck_edge() {
+        let mut image = Rgba8::from_fn(25, 25, |y, x| {
+            let alpha = if (2..23).contains(&x) && (2..23).contains(&y) {
+                255
+            } else {
+                0
+            };
+            [180, 135, 110, alpha]
+        });
+        image[(12, 12)][3] = 249;
+        image[(6, 12)][3] = 0;
+        let seen = neck_interior(&image, 2.0);
+        assert!(seen[(12, 12)]);
+        assert!(seen[(13, 12)]);
+        assert!(!seen[(6, 12)]);
+        assert!(!seen[(7, 12)]);
+        assert!(!seen[(2, 12)]);
+    }
 }
