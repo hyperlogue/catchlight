@@ -189,6 +189,13 @@ pub struct MeshBuffer {
     pub(super) local_bounds: Option<Aabb2>,
 }
 
+impl DenseMap<MeshBuffer> {
+    pub(super) fn drawable(&self, mesh_id: u32) -> Option<&MeshBuffer> {
+        self.get(mesh_id as usize)
+            .filter(|mesh| mesh.num_indices > 0)
+    }
+}
+
 impl WgpuRenderer {
     /// Drops every mesh, as a rebuild that keeps none does.
     #[doc(hidden)]

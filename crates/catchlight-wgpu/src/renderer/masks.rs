@@ -156,7 +156,7 @@ impl WgpuRenderer {
             let stride = INSTANCE_STRIDE;
             for (i, part) in source.parts.iter().enumerate() {
                 let (Some(mesh), Some(texture)) = (
-                    self.mesh_buffers.get(part.mesh_id as usize),
+                    self.mesh_buffers.drawable(part.mesh_id),
                     self.textures.get(part.texture_id as usize),
                 ) else {
                     if !self.mesh_buffers.contains(part.mesh_id as usize) {
@@ -287,7 +287,7 @@ impl WgpuRenderer {
                     let off = base_offset + part_index as u64 * stride;
                     part_index += 1;
                     let (Some(mask_mesh), Some(mask_texture)) = (
-                        self.mesh_buffers.get(*mesh_id as usize),
+                        self.mesh_buffers.drawable(*mesh_id),
                         self.textures.get(*texture_id as usize),
                     ) else {
                         continue;
@@ -421,7 +421,7 @@ impl WgpuRenderer {
                     let off = base_offset + part_index as u64 * stride;
                     part_index += 1;
                     let (Some(mask_mesh), Some(mask_texture)) = (
-                        self.mesh_buffers.get(*mesh_id as usize),
+                        self.mesh_buffers.drawable(*mesh_id),
                         self.textures.get(*texture_id as usize),
                     ) else {
                         continue;

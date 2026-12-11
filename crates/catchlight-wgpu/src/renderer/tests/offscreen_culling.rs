@@ -164,3 +164,48 @@ fn composite_masks_are_prepared_only_for_visible_receivers() {
     assert_eq!(&pixels[(32 * 64 + 32) * 4..][..4], &[255; 4]);
     assert_eq!(&pixels[..4], &[0; 4]);
 }
+
+#[test]
+fn resident_mesh_without_triangles_draws_no_pixels_as_a_part_or_mask() {
+    use catchlight_core::{MeshIndices, Vec2};
+
+    let mut ctx = context();
+    let empty = Mesh::new(
+        vec![Vec2::new(-0.5, -0.5), Vec2::new(0.5, 0.5)],
+        Vec::new(),
+        MeshIndices::U16(Vec::new()),
+        Vec2::ZERO,
+    );
+    ctx.renderer.upload_mesh(1, &empty).unwrap();
+    let mut plain = part(0.0, BlendMode::Normal);
+    let mut clipped = plain.clone();
+    let mut empty_clipped = plain.clone();
+    if let DrawableInfo::Part { mesh_id, .. } = &mut plain {
+        *mesh_id = 1;
+    }
+    for (receiver, source, dst) in [(&mut clipped, 1, 0), (&mut empty_clipped, 0, 1)] {
+        if let DrawableInfo::Part {
+            mesh_id,
+            mask_sources,
+            ..
+        } = receiver
+        {
+            *mesh_id = dst;
+            mask_sources.push(MaskSourceData::Part {
+                mesh_id: source,
+                texture_id: 0,
+                transform: glam::Mat4::IDENTITY,
+                mode: MaskMode::Mask,
+                mask_threshold: 0.5,
+            });
+        }
+    }
+    let list = RenderList {
+        root_drawables: vec![plain, clipped, empty_clipped],
+        ..Default::default()
+    };
+    let stats = ctx.render(&list, Some(wgpu::Color::TRANSPARENT));
+    assert_eq!(stats.skipped_missing_mesh, 0);
+    assert_eq!(stats.skipped_missing_mask_mesh, 0);
+    assert!(ctx.read_rgba().unwrap().iter().all(|&v| v == 0));
+}

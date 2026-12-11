@@ -96,15 +96,15 @@ impl WgpuRenderer {
         let mut valid = std::mem::take(&mut self.draw_filter_scratch);
         valid.clear();
         for (i, d) in draws.iter().enumerate() {
-            let has_mesh = self.mesh_buffers.contains(d.draw.draw.mesh_id as usize);
+            let mesh = self.mesh_buffers.get(d.draw.draw.mesh_id as usize);
             let has_tex = self.textures.contains(d.draw.draw.albedo as usize);
-            if !has_mesh {
+            if mesh.is_none() {
                 self.current_stats.skipped_missing_mesh += 1;
             }
             if !has_tex {
                 self.current_stats.skipped_missing_texture += 1;
             }
-            if has_mesh && has_tex {
+            if has_tex && mesh.is_some_and(|m| m.num_indices > 0) {
                 valid.push(i);
             }
         }
@@ -268,7 +268,8 @@ impl WgpuRenderer {
         filtered.clear();
         for (i, p) in drawables.iter().enumerate() {
             let d = &p.draw;
-            let has_mesh = self.mesh_buffers.contains(d.mesh_id as usize);
+            let mesh = self.mesh_buffers.get(d.mesh_id as usize);
+            let has_mesh = mesh.is_some();
             let has_tex = self.textures.contains(d.albedo as usize);
             if !(has_mesh && has_tex) {
                 tracing::trace!(
@@ -286,7 +287,9 @@ impl WgpuRenderer {
                 }
                 continue;
             }
-            filtered.push(i);
+            if mesh.is_some_and(|m| m.num_indices > 0) {
+                filtered.push(i);
+            }
         }
         self.current_stats.drawn_parts += filtered.len() as u32;
         if filtered.is_empty() {
