@@ -30,6 +30,7 @@ mod neck_join_contour;
 mod neck_shadow_split;
 mod neckline_repair;
 mod nose_cut;
+mod nose_matte;
 mod sclera_clean;
 pub mod shadows;
 mod silhouette_refine;
@@ -61,6 +62,7 @@ const AFTER_BLUSH: &[Repair] = &[
     mouth_underpaint::mouth_underpaint,
     face_rebuild::face_rebuild,
     skin_tone::skin_tone,
+    nose_matte::refine,
     mouth_split::mouth_split,
     mouth_shadow::mouth_shadow,
     legwear_deshadow::legwear_deshadow,
