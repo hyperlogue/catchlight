@@ -1,6 +1,7 @@
 pub mod body;
 pub mod build;
 pub mod compact;
+mod ear;
 pub mod expr;
 pub mod expression_art;
 pub mod expression_guides;

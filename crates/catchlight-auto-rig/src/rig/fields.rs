@@ -669,6 +669,39 @@ pub fn ear(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
     skin(a, p, yaw, pitch, t) + dvec2(skull_side(a, p, yaw, t) * tuck, 0.0)
 }
 
+/// Carry the helix, concha and lobe as one plane attached to the cheek.
+/// Applying the skin field to each ear vertex pinches the cartilage where
+/// the depth of the face changes rapidly near its silhouette.
+pub(super) fn ear_frame(
+    a: &Anchors,
+    ear: &Rect,
+    yaw: f64,
+    tuning: &Tuning,
+    follow: impl Fn(DVec2) -> DVec2,
+) -> glam::DAffine2 {
+    let left = ear.cx() < a.cx;
+    let sign = if left { -1.0 } else { 1.0 };
+    let root = |y| {
+        dvec2(
+            (a.cx + sign * a.head_outline.half(left, y)).clamp(ear.x0, ear.x1),
+            y,
+        )
+    };
+    let joint = dvec2(ear.cx() - sign * 0.12 * ear.w(), ear.cy());
+    let upper = root(ear.cy() - 0.35 * ear.h());
+    let lower = root(ear.cy() + 0.35 * ear.h());
+    let chord = lower - upper;
+    let posed = chord + (follow(lower) - follow(upper));
+    let tilt = chord
+        .perp_dot(posed)
+        .atan2(chord.dot(posed))
+        .clamp(-0.30, 0.30);
+    let turn = tuning.turn_degrees.to_radians() * yaw;
+    let width = (turn.cos() - sign * 0.30 * turn.sin()).clamp(0.45, 1.25);
+    let linear = glam::DMat2::from_angle(tilt) * glam::DMat2::from_diagonal(dvec2(width, 1.0));
+    glam::DAffine2::from_mat2_translation(linear, joint + follow(joint) - linear * joint)
+}
+
 #[must_use]
 pub fn head_placement(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
     let pose = Pose::new(yaw, pitch, t);
@@ -904,6 +937,33 @@ mod tests {
         assert_eq!(relief(None), 0.3);
         assert!((relief(Some(0.0)) - 0.2).abs() < 1e-12);
         assert!((relief(Some(1e6)) - 0.4).abs() < 1e-12);
+    }
+
+    #[test]
+    fn an_ear_follows_its_joint_without_pinching_the_lobe() {
+        let a = measure(&portrait()).unwrap();
+        let t = Tuning::default();
+        for left in [false, true] {
+            let sign = if left { -1.0 } else { 1.0 };
+            let x = a.cx + sign * a.rx;
+            let shape = Rect::new(x - 8.0, a.eye_y - 8.0, x + 8.0, a.eye_y + 14.0);
+            let joint = dvec2(shape.cx() - sign * 0.12 * shape.w(), shape.cy());
+            for yaw in [-1.0, 0.0, 1.0] {
+                let follow = |p| ear(&a, p, yaw, yaw, &t);
+                let frame = ear_frame(&a, &shape, yaw, &t, follow);
+                close(frame.transform_point2(joint), joint + follow(joint));
+                let vertical = frame.transform_vector2(DVec2::Y);
+                let across = frame.transform_vector2(DVec2::X);
+                assert!((vertical.length() - 1.0).abs() < 1e-9);
+                assert!(across.perp_dot(vertical) > 0.5);
+                if yaw == 0.0 {
+                    close(
+                        frame.transform_point2(shape.corners()[0]),
+                        shape.corners()[0],
+                    );
+                }
+            }
+        }
     }
 
     #[test]

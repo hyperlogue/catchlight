@@ -866,10 +866,21 @@ impl<'a> Builder<'a> {
 
     fn ears(&mut self) -> Vec<Group<'a>> {
         let mut out = Vec::new();
-        for side in self.a.ears.keys() {
+        for (side, ear) in &self.a.ears {
             let members = self.take_side(Detail::Skin, &["ears", "earwear"], side);
             let name = format!("Ear {}", side.to_uppercase());
-            let turned = self.tracked(Follow::Ear, fields::ear);
+            let (a, tuning, track) = (self.a, self.tuning, self.rig.track.as_ref());
+            let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
+            let turned = Deform::aligned(a.roll, axes, move |points, v| {
+                let (yaw, pitch) = (v[0] / 30.0, v[1] / 30.0);
+                let follow = |p| {
+                    let correction =
+                        track.map_or(DVec2::ZERO, |t| t.at(Follow::Ear, p, yaw, pitch));
+                    fields::ear(a, p, yaw, pitch, tuning) + correction * tuning.head_track
+                };
+                let frame = fields::ear_frame(a, ear, yaw, tuning, follow);
+                points.iter().map(|&p| frame.transform_point2(p)).collect()
+            });
             out.push(Group::new(name, [turned], (3, 3), nodes(members)));
         }
         out

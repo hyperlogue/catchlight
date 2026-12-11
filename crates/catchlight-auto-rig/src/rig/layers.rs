@@ -285,7 +285,7 @@ fn faded(mut layer: Layer, fade: impl Fn(usize, usize, f32) -> f32) -> Layer {
 }
 
 #[must_use]
-pub fn with_side_face(stack: Stack) -> Stack {
+pub fn with_side_face(mut stack: Stack) -> Stack {
     let found = stack
         .position("face")
         .and_then(|at| Some((at, stack.layers[at].bbox(SOLID)?)));
@@ -419,6 +419,13 @@ pub fn with_side_face(stack: Stack) -> Stack {
     };
 
     let ring = outside_face(face, &bounds);
+    for tag in ["ears-l", "ears-r"] {
+        if let Some(at) = stack.position(tag)
+            && let Some(ear) = super::ear::underlap(&stack.layers[at], &stack.layers[face_at])
+        {
+            stack.layers[at] = ear;
+        }
+    }
     let mut back = Some(back);
     let mut out = Vec::with_capacity(stack.layers.len() + 4);
     for (at, layer) in stack.layers.into_iter().enumerate() {
