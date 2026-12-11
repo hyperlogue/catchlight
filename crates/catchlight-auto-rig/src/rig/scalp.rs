@@ -9,7 +9,7 @@ use crate::headgraph::{Front, Silhouette};
 use crate::layers::Blend;
 use crate::ops::color::luma;
 use crate::ops::filter::{Edge, gaussian_1d};
-use crate::ops::math::{interp, linspace, median_rgb, smoothstep};
+use crate::ops::math::{interp, linspace, median, median_rgb, smoothstep};
 use crate::ops::sample;
 
 /// The ear is a separate drawing. Bridge from the crown to the jaw across the
@@ -29,11 +29,18 @@ impl Dome {
         let angles = linspace(-0.5 * PI, 0.5 * PI, 97);
         let steps = linspace(0.0, 2.4 * a.rx, 220);
         let reach = |ray: DVec2, inside: &dyn Fn(DVec2) -> bool| {
-            steps
-                .iter()
-                .rev()
-                .find(|&&r| inside(a.roll.to_canvas(centre + ray * r)))
-                .copied()
+            let covered = |r| inside(a.roll.to_canvas(centre + ray * r));
+            let mut low = steps.iter().copied().rfind(|&r| covered(r))?;
+            let mut high = low + steps[1];
+            for _ in 0..6 {
+                let mid = f64::midpoint(low, high);
+                if covered(mid) {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            Some(f64::midpoint(low, high))
         };
         let tall = (1.16 * a.rx).min(centre.y - a.crown_y);
         let mut extra: f64 = 0.0;
@@ -78,9 +85,24 @@ impl Dome {
                     + (end - start) * smoothstep(t)
                     + t * (1.0 - t) * ((1.0 - t) * m0 - t * m1);
             }
-            Some(gaussian_1d(&radii, 1.15, Edge::Nearest))
+            Some(radii)
         };
-        let radii = [trace(false)?, trace(true)?];
+        let right = trace(false)?;
+        let left = trace(true)?;
+        // One continuous arc gives both sides the same position and
+        // tangent at the top, including when the painted head is tilted.
+        let arc: Vec<_> = left
+            .iter()
+            .rev()
+            .chain(right.iter().skip(1))
+            .copied()
+            .collect();
+        let arc = gaussian_1d(&arc, 1.15, Edge::Nearest);
+        let top = angles.len() - 1;
+        let radii = [
+            arc[top..].to_vec(),
+            arc[..=top].iter().rev().copied().collect(),
+        ];
         (extra > 0.035 * a.rx).then_some(Self {
             centre,
             angles,
@@ -88,10 +110,57 @@ impl Dome {
         })
     }
 
+    fn radius(&self, ray: DVec2) -> f64 {
+        let angle = ray.y.atan2(ray.x.abs());
+        interp(angle, &self.angles, &self.radii[usize::from(ray.x < 0.0)])
+    }
+
     fn depth(&self, point: DVec2) -> f64 {
-        let p = point - self.centre;
-        let angle = p.y.atan2(p.x.abs());
-        interp(angle, &self.angles, &self.radii[usize::from(p.x < 0.0)]) - p.length()
+        let ray = point - self.centre;
+        self.radius(ray) - ray.length()
+    }
+
+    /// Integrate the edge's loss of light across each ray. This measures
+    /// a soft pencil stroke and a solid ink stroke at their drawn weights.
+    fn guide_stroke(&self, a: &Anchors, guide: &Front, skin: [f32; 3]) -> Option<(f64, [f32; 3])> {
+        let mut widths = Vec::new();
+        let mut inks = Vec::new();
+        let step = 0.002 * a.rx;
+        for angle in linspace(-1.04, 1.04, 33) {
+            let ray = dvec2(angle.sin(), -angle.cos());
+            let radius = self.radius(ray);
+            let sample =
+                |inset| guide.colour(a.roll.to_canvas(self.centre + ray * (radius - inset)));
+            let inside: Vec<_> = (39..=55)
+                .filter_map(|i| sample(f64::from(i) * step))
+                .collect();
+            if inside.len() < 12 {
+                continue;
+            }
+            let tone = median_rgb(&inside);
+            let band: Vec<_> = (-12..=30)
+                .filter_map(|i| sample(f64::from(i) * step))
+                .collect();
+            let Some(&dark) = band.iter().min_by(|a, b| luma(**a).total_cmp(&luma(**b))) else {
+                continue;
+            };
+            let contrast = luma(tone) - luma(dark);
+            if contrast < 20.0 {
+                continue;
+            }
+            let weight: f64 = band
+                .iter()
+                .map(|&rgb| f64::from(((luma(tone) - luma(rgb)) / contrast).clamp(0.0, 1.0)))
+                .sum();
+            let width = weight * step;
+            if (0.002 * a.rx..0.052 * a.rx).contains(&width) {
+                widths.push(width);
+                inks.push(std::array::from_fn(|i| {
+                    (skin[i] * dark[i] / tone[i].max(1.0)).clamp(0.0, 255.0)
+                }));
+            }
+        }
+        (widths.len() >= 20).then(|| (median(&widths), median_rgb(&inks)))
     }
 }
 
@@ -180,6 +249,7 @@ pub(super) fn paint(stack: &Stack, a: &Anchors, guide: Option<&Front>) -> Option
     } else {
         texel
     };
+    let guided = guide.and_then(|g| dome.guide_stroke(a, g, tone));
     // Keep the source texel centres. Padding by one texel retains the
     // antialiased rim even after undoing the drawing's rest roll.
     let (mut low, mut high) = (DVec2::ZERO, face.size());
@@ -224,8 +294,14 @@ pub(super) fn paint(stack: &Stack, a: &Anchors, guide: Option<&Front>) -> Option
         }
         let old_depth = original.map_or(0.0, |i| inside[i] / scale.x);
         let repair = smoothstep((0.083 * a.rx - old_depth) / (0.06 * a.rx));
-        let rim = ((width - d) / texel + 0.5).clamp(0.0, 1.0) as f32;
         let high = smoothstep((dome.centre.y - p.y) / (0.36 * a.rx));
+        let (width, ink) = guided.map_or((width, ink), |(w, colour)| {
+            (
+                width + high * (w - width),
+                std::array::from_fn(|i| ink[i] + high as f32 * (colour[i] - ink[i])),
+            )
+        });
+        let rim = ((width - d) / texel + 0.5).clamp(0.0, 1.0) as f32;
         let lit = guide
             .zip(guide_tone)
             .and_then(|(g, base)| {
@@ -291,6 +367,50 @@ mod tests {
             Rgba8::new(75, 130, [30, 28, 24, 255]),
         ));
         Stack::new(stack.world, stack.layers)
+    }
+
+    #[test]
+    fn the_registered_stroke_distinguishes_ink_weights_and_an_unlined_crown() {
+        let a = measure(&cut()).unwrap();
+        let radius = a.rx;
+        let dome = Dome {
+            centre: dvec2(a.cx, a.eye_y),
+            angles: vec![-PI / 2.0, PI / 2.0],
+            radii: [vec![radius; 2], vec![radius; 2]],
+        };
+        let offset = dvec2(80.0, 80.0);
+        let scale = 65.0 / radius;
+        let depth =
+            |x: usize, y: usize| 65.0 - (dvec2(x as f64 + 0.5, y as f64 + 0.5) - offset).length();
+        let mask = Mask::from_fn(160, 160, |y, x| depth(x, y) >= 0.0);
+        let guide = |width: f64| {
+            let ink = [42_u8, 30, 26];
+            let skin = [234_u8, 199, 171];
+            let graph = Rgb8::from_fn(480, 480, |y, x| {
+                let d = depth(x % 160, y % 160);
+                let coverage = (width - d + 0.5).clamp(0.0, 1.0);
+                if d < 0.0 {
+                    [255; 3]
+                } else {
+                    std::array::from_fn(|i| {
+                        (f64::from(skin[i]) * (1.0 - coverage) + f64::from(ink[i]) * coverage)
+                            .round() as u8
+                    })
+                }
+            });
+            let centre = a.roll.to_canvas(dome.centre);
+            Front::new(
+                Silhouette::new(mask.clone(), dvec2(scale, 0.0), offset - centre * scale),
+                &graph,
+            )
+        };
+        let stroke = |width| dome.guide_stroke(&a, &guide(width), [234.0, 199.0, 171.0]);
+        let (pencil, _) = stroke(1.0).unwrap();
+        let (pen, ink) = stroke(2.9).unwrap();
+        assert!(pen > 1.6 * pencil);
+        assert!((pen * scale - 2.9).abs() < 0.6);
+        assert!(ink[0] < 64.0 && ink[2] < 46.0);
+        assert!(stroke(-1.0).is_none());
     }
 
     #[test]
