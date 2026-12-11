@@ -301,6 +301,57 @@ pub fn mesh(layer: &Layer, detail: Detail, hub: Option<DVec2>) -> PartMesh {
     }
 }
 
+/// Follow the length of an ink stroke with a row through the middle. A
+/// triangle spanning the arch can be almost flat at rest and turn inside
+/// out even though the surrounding deformer has a positive Jacobian.
+pub(super) fn brow_mesh(layer: &Layer) -> Option<PartMesh> {
+    let points = layer.solid_points(COVER);
+    if points.len() < 3 {
+        return None;
+    }
+    let bounds = Rect::of(&points);
+    let texel = layer.texels_per_unit().recip();
+    if bounds.w() < (1.4 * bounds.h()).max(5.0 * texel.x) {
+        return None;
+    }
+    let cells = ((bounds.w() / (2.0 * texel.x)).round() as usize).clamp(4, 14);
+    let [x, y, w, h] = layer.place;
+    let xs = linspace(
+        (bounds.x0 - texel.x).max(x),
+        (bounds.x1 + texel.x).min(x + w),
+        cells + 1,
+    );
+    let step = xs[1] - xs[0];
+    let mut bands = vec![(f64::INFINITY, f64::NEG_INFINITY); cells];
+    for p in points {
+        let i = (((p.x - xs[0]) / step) as usize).min(cells - 1);
+        bands[i].0 = bands[i].0.min(p.y - texel.y);
+        bands[i].1 = bands[i].1.max(p.y + texel.y);
+    }
+    let mut top = Vec::with_capacity(xs.len());
+    let mut bottom = Vec::with_capacity(xs.len());
+    for i in 0..=cells {
+        let a = bands[i.saturating_sub(1)];
+        let b = bands[i.min(cells - 1)];
+        let (lo, hi) = (a.0.min(b.0), a.1.max(b.1));
+        if lo >= hi {
+            return None;
+        }
+        top.push(lo.max(y));
+        bottom.push(hi.min(y + h));
+    }
+    let middle = top
+        .iter()
+        .zip(&bottom)
+        .map(|(&a, &b)| a.midpoint(b))
+        .collect();
+    let canvas = Roll {
+        angle: 0.0,
+        pivot: DVec2::ZERO,
+    };
+    Some(row_mesh(layer, &canvas, &xs, &[top, middle, bottom]))
+}
+
 #[must_use]
 pub fn cut_mesh(layer: &Layer) -> PartMesh {
     let [x, y, w, h] = layer.place;
@@ -598,6 +649,38 @@ mod tests {
         let grid = cut_mesh(&disc);
         assert!(covers(&disc, &grid));
         assert!(area(&grid) < 1100.0);
+    }
+
+    #[test]
+    fn a_curved_brow_keeps_its_tips_and_its_stroke_through_a_bend() {
+        let image = Rgba8::from_fn(18, 62, |y, x| {
+            let centre = 2.0 + 0.014 * (x as f64 - 30.0).powi(2);
+            [
+                40,
+                25,
+                20,
+                if (y as f64 - centre).abs() <= 2.0 {
+                    255
+                } else {
+                    0
+                },
+            ]
+        });
+        let layer = Layer::new("eyebrow-l", [7.0, 9.0, 31.0, 9.0], image);
+        let mesh = brow_mesh(&layer).unwrap();
+        assert!(covers(&layer, &mesh));
+        assert!(
+            mesh.uvs
+                .iter()
+                .all(|uv| uv.min_element() >= 0.0 && uv.max_element() <= 1.0)
+        );
+        for tri in &mesh.tris {
+            let [a, b, c] = tri.map(|i| {
+                let p = mesh.verts[i];
+                p + dvec2(0.0, 0.04 * (p.x - 20.0).powi(2))
+            });
+            assert!((b - a).perp_dot(c - a) > 0.0);
+        }
     }
 
     #[test]

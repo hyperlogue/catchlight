@@ -499,6 +499,11 @@ impl<'a> Builder<'a> {
         if layer.tag == "hair-shadow" {
             return Part::new(layer, cut_mesh(layer));
         }
+        if matches!(layer.tag.as_str(), "eyebrow-l" | "eyebrow-r")
+            && let Some(mesh) = super::parts::brow_mesh(layer)
+        {
+            return Part::new(layer, mesh);
+        }
         let head = FACE_TAGS.contains(&&*layer.tag) || layer.tag == HEADBACK;
         let hub = head.then(|| self.a.roll.to_canvas(dvec2(self.a.cx, self.a.eye_y)));
         Part::new(layer, mesh(layer, detail, hub))
