@@ -120,6 +120,22 @@ export async function copyProject(from: ProjectStore, to: ProjectStore): Promise
   return to.commit(0, records.map((put) => ({ put })));
 }
 
+/** A store opened to read refuses every change with this. */
+export class ReadOnlyError extends Error {
+  constructor() {
+    super("the project is open for reading only");
+    this.name = "ReadOnlyError";
+  }
+}
+
+/** One handle writes a Project at a time; opening it to write while another does is refused with this. */
+export class LockedError extends Error {
+  constructor() {
+    super("the project is open for writing elsewhere");
+    this.name = "LockedError";
+  }
+}
+
 /** The name a blob of these bytes goes by. */
 export async function blobHash(bytes: Uint8Array): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", exact(bytes)));
@@ -281,18 +297,85 @@ function pastPrefix(prefix: string): string | undefined {
   return prefix.slice(0, end - 1) + String.fromCharCode(prefix.charCodeAt(end - 1) + 1);
 }
 
+/** The part of the Web Locks API a store holds its writer's lock with. */
+export interface LockRequests {
+  request(
+    name: string,
+    options: { ifAvailable?: boolean; steal?: boolean },
+    held: (lock: unknown) => Promise<void>,
+  ): Promise<void>;
+}
+
+export interface IndexedDbOpenOptions {
+  factory?: IDBFactory;
+  /**
+   * `write`, the default, is refused with [`LockedError`] while another
+   * tab or worker writes the Project. `read` opens it alongside a writer
+   * and refuses every change. `steal` takes the writing over: the handle
+   * that had it reads from then on. No tab is ever locked out for good,
+   * since the browser lets go of a lock with the page that held it.
+   */
+  mode?: "write" | "read" | "steal";
+  /** `navigator.locks` by default. `null`, or a browser without it, writes unlocked. */
+  locks?: LockRequests | null;
+}
+
 /** A Project in an IndexedDB database of its own. */
 export class IndexedDbProjectStore implements ProjectStore {
   readonly name: string;
   #db: IDBDatabase;
+  #readOnly: boolean;
+  #release: (() => void) | undefined;
 
-  private constructor(name: string, db: IDBDatabase) {
+  private constructor(name: string, db: IDBDatabase, readOnly: boolean) {
     this.name = name;
     this.#db = db;
+    this.#readOnly = readOnly;
   }
 
   /** Opens the Project kept under `name`, making an empty one if there is none. */
-  static async open(name: string, factory: IDBFactory = indexedDB): Promise<IndexedDbProjectStore> {
+  static async open(name: string, options: IndexedDbOpenOptions = {}): Promise<IndexedDbProjectStore> {
+    const mode = options.mode ?? "write";
+    const factory = options.factory ?? indexedDB;
+    const store = new IndexedDbProjectStore(name, await IndexedDbProjectStore.#database(name, factory), mode === "read");
+    const locks = options.locks === undefined ? globalThis.navigator?.locks : options.locks;
+    if (mode !== "read" && locks) {
+      try {
+        await store.#lock(locks, mode === "steal");
+      } catch (error) {
+        store.#db.close();
+        throw error;
+      }
+    }
+    return store;
+  }
+
+  /** Resolves once the lock is held, and holds it until `close` or until it is stolen. */
+  #lock(locks: LockRequests, steal: boolean): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const request = locks.request(`catchlight-project:${this.name}`, steal ? { steal } : { ifAvailable: true }, (lock) => {
+        if (lock === null) {
+          reject(new LockedError());
+          return Promise.resolve();
+        }
+        resolve();
+        return new Promise<void>((release) => (this.#release = release));
+      });
+      // Rejected when the lock is stolen, or cannot be asked for at all.
+      request.catch((error: unknown) => {
+        this.#readOnly = true;
+        this.#release = undefined;
+        reject(error instanceof Error ? error : new Error(String(error)));
+      });
+    });
+  }
+
+  /** Whether this handle only reads: opened so, or its lock was taken over. */
+  get readOnly(): boolean {
+    return this.#readOnly;
+  }
+
+  static async #database(name: string, factory: IDBFactory): Promise<IDBDatabase> {
     const opening = factory.open(name, 1);
     opening.onupgradeneeded = () => {
       const db = opening.result;
@@ -304,10 +387,12 @@ export class IndexedDbProjectStore implements ProjectStore {
       // Keyed `[hash, index]`.
       db.createObjectStore(CHUNKS);
     };
-    return new IndexedDbProjectStore(name, await settled(opening));
+    return settled(opening);
   }
 
   close(): void {
+    this.#release?.();
+    this.#release = undefined;
     this.#db.close();
   }
 
@@ -368,6 +453,7 @@ export class IndexedDbProjectStore implements ProjectStore {
   }
 
   async commit(expected: number, changes: readonly Change[]): Promise<number> {
+    if (this.#readOnly) throw new ReadOnlyError();
     const transaction = this.#db.transaction([META, RECORDS], "readwrite");
     const done = finished(transaction);
     const meta = transaction.objectStore(META);
@@ -399,6 +485,7 @@ export class IndexedDbProjectStore implements ProjectStore {
   }
 
   async putBlob(hash: string, bytes: Uint8Array): Promise<void> {
+    if (this.#readOnly) throw new ReadOnlyError();
     // Hashed before the transaction opens: one left idle across an await
     // on anything but its own requests commits itself.
     if ((await blobHash(bytes)) !== hash) throw new HashMismatchError(hash);
@@ -449,6 +536,7 @@ export class IndexedDbProjectStore implements ProjectStore {
   }
 
   async deleteBlobs(hashes: readonly string[]): Promise<void> {
+    if (this.#readOnly) throw new ReadOnlyError();
     if (hashes.length === 0) return;
     const transaction = this.#db.transaction([BLOBS, CHUNKS], "readwrite");
     const done = finished(transaction);

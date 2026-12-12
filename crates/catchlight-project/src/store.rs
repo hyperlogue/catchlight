@@ -221,6 +221,11 @@ pub enum StoreError {
     MissingBlob(BlobHash),
     #[error("these bytes do not hash to {0}")]
     HashMismatch(BlobHash),
+    #[error("the project is open for reading only")]
+    ReadOnly,
+    /// `holder` describes who, in its own words; empty when unknown.
+    #[error("the project is open for writing elsewhere{}", if .holder.is_empty() { String::new() } else { format!(": {}", .holder) })]
+    Locked { holder: String },
     #[error(transparent)]
     Backend(Box<dyn std::error::Error + Send + Sync>),
 }

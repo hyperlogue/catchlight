@@ -4,14 +4,16 @@ import { describe, expect, test } from "bun:test";
 
 import cases from "../../../crates/catchlight-project/src/conformance/cases.json";
 import { runConformance } from "./project-conformance.js";
-import type { Change, ProjectStore } from "./project-store.js";
+import type { Change, LockRequests, ProjectStore } from "./project-store.js";
 import {
   blobHash,
   compareKeys,
   ConflictError,
   copyProject,
   IndexedDbProjectStore,
+  LockedError,
   MemoryProjectStore,
+  ReadOnlyError,
 } from "./project-store.js";
 
 const text = (value: string) => new TextEncoder().encode(value);
@@ -65,15 +67,69 @@ describe("IndexedDbProjectStore", () => {
     expect((await store.getBlob(await blobHash(blob))).length).toBe(10);
   });
 
-  test("two handles on one database see each other and conflict", async () => {
-    const first = await IndexedDbProjectStore.open("shared");
-    const second = await IndexedDbProjectStore.open("shared");
+  test("two handles writing unlocked see each other and conflict", async () => {
+    const first = await IndexedDbProjectStore.open("shared", { locks: null });
+    const second = await IndexedDbProjectStore.open("shared", { locks: null });
     const put = (value: string): Change => ({ put: { collection: "a", key: "k", value: text(value) } });
     await first.commit(0, [put("first")]);
     await expect(second.commit(0, [put("second")])).rejects.toBeInstanceOf(ConflictError);
     expect((await second.read([{ collection: "a" }])).records[0]?.value).toEqual(text("first"));
   });
+
+  test("one handle writes and the rest read", async () => {
+    const locks = fakeLocks();
+    const put = (value: string): Change => ({ put: { collection: "a", key: "k", value: text(value) } });
+    const writer = await IndexedDbProjectStore.open("locked", { locks });
+    await writer.commit(0, [put("v")]);
+    await expect(IndexedDbProjectStore.open("locked", { locks })).rejects.toBeInstanceOf(LockedError);
+
+    const reader = await IndexedDbProjectStore.open("locked", { locks, mode: "read" });
+    expect(reader.readOnly).toBe(true);
+    expect((await reader.read([{ collection: "a" }])).records[0]?.value).toEqual(text("v"));
+    await expect(reader.commit(1, [])).rejects.toBeInstanceOf(ReadOnlyError);
+    await expect(reader.putBlob(await blobHash(text("x")), text("x"))).rejects.toBeInstanceOf(ReadOnlyError);
+    await expect(reader.deleteBlobs(["00"])).rejects.toBeInstanceOf(ReadOnlyError);
+
+    writer.close();
+    const next = await IndexedDbProjectStore.open("locked", { locks });
+    expect(await next.commit(1, [put("w")])).toBe(2);
+    // Another Project's lock is its own.
+    (await IndexedDbProjectStore.open("locked-other", { locks })).close();
+  });
+
+  test("a lock can be taken over, and the handle that had it reads from then on", async () => {
+    const locks = fakeLocks();
+    const first = await IndexedDbProjectStore.open("stolen", { locks });
+    await first.commit(0, []);
+    const second = await IndexedDbProjectStore.open("stolen", { locks, mode: "steal" });
+    expect(await second.commit(1, [])).toBe(2);
+    expect(first.readOnly).toBe(true);
+    await expect(first.commit(2, [])).rejects.toBeInstanceOf(ReadOnlyError);
+    expect((await first.read([])).revision).toBe(2);
+  });
 });
+
+/** What a store uses of `navigator.locks`, for one page. */
+function fakeLocks(): LockRequests {
+  const holders = new Map<string, (stolen: Error) => void>();
+  return {
+    request(name, options, held) {
+      if (holders.has(name) && !options.steal) {
+        if (options.ifAvailable) return held(null);
+        return Promise.reject(new Error("a fake lock does not queue"));
+      }
+      holders.get(name)?.(new DOMException("the lock was stolen", "AbortError"));
+      return new Promise<void>((resolve, reject) => {
+        const mine = (stolen: Error) => reject(stolen);
+        holders.set(name, mine);
+        void held({ name }).then(() => {
+          if (holders.get(name) === mine) holders.delete(name);
+          resolve();
+        });
+      });
+    },
+  };
+}
 
 test("a copy holds what its source held, and is not made over a project", async () => {
   const from = new MemoryProjectStore();

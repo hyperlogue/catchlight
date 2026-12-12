@@ -126,6 +126,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The HTTP door, connection file and cli transport differ per OS.
       - run: cargo test --locked -p catchlight-editor-cli
+      # So does the lock that keeps a .clp to one writer.
+      - run: cargo test --locked -p catchlight-project-sqlite --test clp
       # Previews need a GPU adapter, which these runners do not promise.
       - run: cargo test --locked -p catchlight-editor-server --bin catchlight-editor-server --test http_ws -- --skip payload
       - run: cargo test --locked -p catchlight-editor-server --lib connection

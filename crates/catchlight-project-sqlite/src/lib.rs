@@ -5,9 +5,15 @@
 //! main file alone can lose them. Closing the last handle folds the log in
 //! and removes both.
 //!
+//! One handle writes a file at a time, the others read: see [`ClpFile::open`].
+//!
 //! A `.clp` can also be held in memory, from its bytes and back to them:
 //! how a browser, which has no file to open, reads and writes one.
 
+#[cfg(any(unix, windows))]
+mod lock;
+
+#[cfg(any(unix, windows))]
 use std::fs::File;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -48,22 +54,106 @@ pub struct ClpFile {
     /// `None` for one held in memory.
     path: Option<PathBuf>,
     connection: Mutex<Connection>,
+    read_only: bool,
+    /// After `connection`, so the file is closed before it is let go.
+    #[cfg(any(unix, windows))]
+    _lock: Option<lock::WriterLock>,
+    /// After `connection` too: see [`Tidy`].
+    #[cfg(any(unix, windows))]
+    _tidy: Option<Tidy>,
+}
+
+/// A reader cannot fold the log into the file, so the last handle to close
+/// being a reader would leave `-wal` and `-shm` beside a file nobody has
+/// open. Once its own connection is closed, a reader opens the file as a
+/// writer would and closes it again, unless a writer is there to do it.
+#[cfg(any(unix, windows))]
+#[derive(Debug)]
+struct Tidy(PathBuf);
+
+#[cfg(any(unix, windows))]
+impl Drop for Tidy {
+    fn drop(&mut self) {
+        let left = ["-wal", "-shm"].iter().any(|suffix| {
+            let mut name = self.0.as_os_str().to_owned();
+            name.push(suffix);
+            Path::new(&name).exists()
+        });
+        if !left {
+            return;
+        }
+        if let Ok(lock::Taken::Held(_lock)) = lock::take(&self.0)
+            && let Ok(connection) = connect(&self.0)
+        {
+            // Reading is what opens the log, and closing then folds it in.
+            let _ = revision(&connection);
+        }
+    }
 }
 
 impl ClpFile {
-    /// A new, empty Project at `path`, where there must be no file yet.
+    /// A new, empty Project at `path`, where there must be no file yet,
+    /// open for writing.
+    #[cfg(any(unix, windows))]
     pub fn create(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref();
         // SQLite takes an empty file for a new database.
         File::create_new(path).map_err(StoreError::backend)?;
-        Ok(Self::over(Some(path), set_up(connect(path)?)?))
+        let lock = writer_lock(path)?;
+        let mut file = Self::over(Some(path), set_up(connect(path)?)?);
+        file._lock = Some(lock);
+        Ok(file)
     }
 
+    /// Opens the file to write it, which one handle at a time may do:
+    /// refused with [`StoreError::Locked`] while another has it, whatever
+    /// process that is in. The file can still be read then, with
+    /// [`open_read_only`](Self::open_read_only).
+    ///
+    /// A writer that ended without closing holds nothing: the operating
+    /// system let go of its lock with it.
+    #[cfg(any(unix, windows))]
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref();
+        there(path)?;
+        let lock = writer_lock(path)?;
+        let mut file = Self::open_unlocked(path)?;
+        file._lock = Some(lock);
+        Ok(file)
+    }
+
+    /// Opens the file to write it without asking whether another handle
+    /// does: for when a lock is held by something that will never let go.
+    /// If another writer is in fact at work, the two find out by
+    /// [`StoreError::Conflict`], and neither overwrites the other.
+    pub fn open_unlocked(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let path = path.as_ref();
+        there(path)?;
         let connection = connect(path)?;
         recognise(&connection, &path.display().to_string())?;
         Ok(Self::over(Some(path), connection))
+    }
+
+    /// Opens the file to read it, alongside whoever writes it. Every
+    /// change is refused with [`StoreError::ReadOnly`].
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let path = path.as_ref();
+        there(path)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let connection = Connection::open_with_flags(path, flags).map_err(StoreError::backend)?;
+        recognise(&connection, &path.display().to_string())?;
+        let mut file = Self::over(Some(path), connection);
+        file.read_only = true;
+        #[cfg(any(unix, windows))]
+        {
+            file._tidy = Some(Tidy(path.to_path_buf()));
+        }
+        Ok(file)
+    }
+
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// A new, empty Project held in memory.
@@ -103,6 +193,11 @@ impl ClpFile {
         Self {
             path: path.map(Path::to_path_buf),
             connection: Mutex::new(connection),
+            read_only: false,
+            #[cfg(any(unix, windows))]
+            _lock: None,
+            #[cfg(any(unix, windows))]
+            _tidy: None,
         }
     }
 
@@ -124,6 +219,7 @@ impl ClpFile {
     /// Gives back to the file system the room deleted records and blobs
     /// left. Rewrites the whole file: not for every save.
     pub fn compact(&self) -> Result<(), StoreError> {
+        self.writable()?;
         self.connection()
             .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
             .map_err(StoreError::backend)
@@ -135,11 +231,39 @@ impl ClpFile {
         self.path.as_deref()
     }
 
+    const fn writable(&self) -> Result<(), StoreError> {
+        if self.read_only {
+            Err(StoreError::ReadOnly)
+        } else {
+            Ok(())
+        }
+    }
+
     fn connection(&self) -> MutexGuard<'_, Connection> {
         // A panic mid-transaction rolled it back when the transaction dropped.
         self.connection
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Refuses a path with no file, before anything is made beside it.
+fn there(path: &Path) -> Result<(), StoreError> {
+    if path.is_file() {
+        Ok(())
+    } else {
+        Err(StoreError::backend(format!(
+            "{} is not a file",
+            path.display()
+        )))
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn writer_lock(path: &Path) -> Result<lock::WriterLock, StoreError> {
+    match lock::take(path).map_err(StoreError::backend)? {
+        lock::Taken::Held(lock) => Ok(lock),
+        lock::Taken::Elsewhere(holder) => Err(StoreError::Locked { holder }),
     }
 }
 
@@ -285,6 +409,7 @@ impl ProjectStore for ClpFile {
     }
 
     fn commit(&self, expected: Revision, changes: &[Change]) -> Result<Revision, StoreError> {
+        self.writable()?;
         let mut connection = self.connection();
         let writing = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -331,6 +456,7 @@ impl ProjectStore for ClpFile {
     }
 
     fn put_blob(&self, hash: BlobHash, bytes: &[u8]) -> Result<(), StoreError> {
+        self.writable()?;
         if BlobHash::of(bytes) != hash {
             return Err(StoreError::HashMismatch(hash));
         }
@@ -376,6 +502,7 @@ impl ProjectStore for ClpFile {
     }
 
     fn delete_blobs(&self, hashes: &[BlobHash]) -> Result<(), StoreError> {
+        self.writable()?;
         let mut connection = self.connection();
         let deleting = connection.transaction().map_err(StoreError::backend)?;
         for hash in hashes {

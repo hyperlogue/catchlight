@@ -6,7 +6,7 @@ const executablePath = process.env.CHROMIUM ?? Bun.which("chromium");
 
 /** Runs in the page: every conformance case against the browser's own IndexedDB. */
 const ENTRY = `
-import { IndexedDbProjectStore, runConformance } from "@catchlight/editor-core";
+import { IndexedDbProjectStore, LockedError, ReadOnlyError, runConformance } from "@catchlight/editor-core";
 import cases from "${fileURLToPath(new URL("../../../crates/catchlight-project/src/conformance/cases.json", import.meta.url))}";
 
 let made = 0;
@@ -17,9 +17,34 @@ globalThis.conformance = () => runConformance({
     return IndexedDbProjectStore.open(store.name);
   },
 }, cases);
+
+// With the browser's own locks: what one page's handles do to each other.
+globalThis.locking = async () => {
+  const said = [];
+  const refused = async (what, error, doing) => {
+    try {
+      await doing();
+      said.push(what + ": not refused");
+    } catch (thrown) {
+      if (!(thrown instanceof error)) said.push(what + ": " + thrown);
+    }
+  };
+  const writer = await IndexedDbProjectStore.open("locking");
+  await writer.commit(0, []);
+  await refused("a second writer", LockedError, () => IndexedDbProjectStore.open("locking"));
+  const reader = await IndexedDbProjectStore.open("locking", { mode: "read" });
+  await refused("a reader's commit", ReadOnlyError, () => reader.commit(1, []));
+  const thief = await IndexedDbProjectStore.open("locking", { mode: "steal" });
+  await thief.commit(1, []);
+  await refused("the robbed writer's commit", ReadOnlyError, () => writer.commit(2, []));
+  thief.close();
+  const next = await IndexedDbProjectStore.open("locking");
+  if ((await next.read([])).revision !== 2) said.push("the revision is not 2");
+  return said;
+};
 `;
 
-test.skipIf(!executablePath)("IndexedDbProjectStore conforms in a real browser", async () => {
+test.skipIf(!executablePath)("IndexedDbProjectStore conforms and locks in a real browser", async () => {
   const entry = fileURLToPath(new URL("./project-store.entry.gen.ts", import.meta.url));
   await Bun.write(entry, ENTRY);
   let script: string;
@@ -53,6 +78,8 @@ test.skipIf(!executablePath)("IndexedDbProjectStore conforms in a real browser",
     await page.waitForFunction(() => "conformance" in globalThis);
     const failures = await page.evaluate(() => (globalThis as unknown as { conformance(): Promise<string[]> }).conformance());
     expect(failures).toEqual([]);
+    const locking = await page.evaluate(() => (globalThis as unknown as { locking(): Promise<string[]> }).locking());
+    expect(locking).toEqual([]);
     expect(errors).toEqual([]);
   } finally {
     await browser.close();

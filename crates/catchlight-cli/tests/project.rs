@@ -171,3 +171,22 @@ fn a_project_of_several_models_exports_the_one_asked_for() {
     assert_eq!(std::fs::read(&seam).unwrap(), std::fs::read(&out).unwrap());
     assert_eq!(by("nobody"), 2);
 }
+
+#[test]
+fn a_project_open_for_writing_can_be_read_but_not_cleaned() {
+    let dir = tmp("project-locked");
+    let clp = dir.join("p.clp");
+    project("create", &[&fixture("welded_seam"), &clp]);
+    let editor = ClpFile::open(&clp).unwrap();
+
+    let (code, stdout, _) = project("check", &[&clp]);
+    assert_eq!(code, 0, "{stdout}");
+    let out = dir.join("out.clm");
+    assert_eq!(project("export", &[&clp, &out]).0, 0);
+    let (code, _, stderr) = project("gc", &[&clp]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("open for writing elsewhere"), "{stderr}");
+
+    drop(editor);
+    assert_eq!(project("gc", &[&clp]).0, 0);
+}

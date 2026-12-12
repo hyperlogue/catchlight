@@ -216,7 +216,7 @@ enum ProjectCmd {
         project: PathBuf,
     },
     /// Delete the blobs nothing in the Project names any more, and shrink
-    /// the file. Not while the Project is open in an editor.
+    /// the file. Refused while the Project is open in an editor.
     Gc {
         /// The .clp to clean.
         project: PathBuf,

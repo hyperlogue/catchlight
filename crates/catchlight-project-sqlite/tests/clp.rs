@@ -1,3 +1,5 @@
+#![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -133,27 +135,6 @@ fn open_refuses_a_container_layout_it_does_not_know() {
 }
 
 #[test]
-fn two_handles_on_one_file_see_each_other_and_conflict() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("p.clp");
-    let first = ClpFile::create(&path).unwrap();
-    let second = ClpFile::open(&path).unwrap();
-    first.commit(Revision(0), &[put("k", "first")]).unwrap();
-    let refused = second
-        .commit(Revision(0), &[put("k", "second")])
-        .unwrap_err();
-    assert!(matches!(
-        refused,
-        StoreError::Conflict {
-            actual: Revision(1),
-            ..
-        }
-    ));
-    let read = second.read(&[Query::all("a")]).unwrap();
-    assert_eq!(read.records[0].value, b"first");
-}
-
-#[test]
 fn compacting_gives_back_what_deleted_blobs_took() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("p.clp");
@@ -233,4 +214,184 @@ fn bytes_that_are_not_a_clp_are_refused() {
     let bytes = other.serialize(rusqlite::MAIN_DB).unwrap().to_vec();
     let refused = ClpFile::from_bytes(&bytes).unwrap_err();
     assert!(refused.to_string().contains("not a .clp file"), "{refused}");
+}
+
+#[test]
+fn one_handle_writes_and_the_rest_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.clp");
+    let writer = ClpFile::create(&path).unwrap();
+    writer.commit(Revision(0), &[put("k", "v")]).unwrap();
+    assert!(sidecar(&path, "-lock").exists());
+
+    let refused = ClpFile::open(&path).unwrap_err();
+    let StoreError::Locked { holder } = &refused else {
+        panic!("{refused}");
+    };
+    if cfg!(unix) {
+        assert!(
+            holder.contains(&format!("process {}", std::process::id())),
+            "{holder}"
+        );
+    }
+
+    let reader = ClpFile::open_read_only(&path).unwrap();
+    assert!(reader.is_read_only());
+    assert_eq!(
+        reader.read(&[Query::all("a")]).unwrap().records[0].value,
+        b"v"
+    );
+    assert!(matches!(
+        reader.commit(Revision(1), &[]),
+        Err(StoreError::ReadOnly)
+    ));
+    assert!(matches!(
+        reader.put_blob(BlobHash::of(b"x"), b"x"),
+        Err(StoreError::ReadOnly)
+    ));
+    assert!(matches!(
+        reader.delete_blobs(&[]),
+        Err(StoreError::ReadOnly)
+    ));
+    assert!(matches!(reader.compact(), Err(StoreError::ReadOnly)));
+
+    // What the writer commits next, the reader sees.
+    writer.commit(Revision(1), &[put("k", "w")]).unwrap();
+    assert_eq!(
+        reader.read(&[Query::all("a")]).unwrap().records[0].value,
+        b"w"
+    );
+
+    drop(writer);
+    assert!(!sidecar(&path, "-lock").exists());
+    let next = ClpFile::open(&path).unwrap();
+    assert_eq!(next.commit(Revision(2), &[]).unwrap(), Revision(3));
+    assert_eq!(reader.read(&[]).unwrap().revision, Revision(3));
+}
+
+#[test]
+fn a_lock_file_nobody_holds_is_no_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.clp");
+    drop(ClpFile::create(&path).unwrap());
+    // What a writer that was killed leaves on a system that keeps the file.
+    std::fs::write(sidecar(&path, "-lock"), "someone, process 1\n").unwrap();
+    let writer = ClpFile::open(&path).unwrap();
+    writer.commit(Revision(0), &[put("k", "v")]).unwrap();
+}
+
+#[test]
+fn opening_unlocked_gets_past_a_lock_and_two_writers_conflict_rather_than_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.clp");
+    let held = ClpFile::create(&path).unwrap();
+    let forced = ClpFile::open_unlocked(&path).unwrap();
+    forced.commit(Revision(0), &[put("k", "forced")]).unwrap();
+    assert!(matches!(
+        held.commit(Revision(0), &[put("k", "held")]),
+        Err(StoreError::Conflict {
+            actual: Revision(1),
+            ..
+        })
+    ));
+    drop(forced);
+    // The lock is still the first handle's.
+    assert!(matches!(
+        ClpFile::open(&path),
+        Err(StoreError::Locked { .. })
+    ));
+}
+
+#[test]
+fn a_lock_passes_between_threads_that_all_want_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.clp");
+    drop(ClpFile::create(&path).unwrap());
+    let commits: usize = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = 0;
+                    for _ in 0..200 {
+                        match ClpFile::open(&path) {
+                            Ok(file) => {
+                                let at = file.read(&[]).unwrap().revision;
+                                // No other writer: nothing can be in the way.
+                                file.commit(at, &[]).unwrap();
+                                mine += 1;
+                            }
+                            Err(StoreError::Locked { .. }) => std::thread::yield_now(),
+                            Err(e) => panic!("{e}"),
+                        }
+                    }
+                    mine
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .sum()
+    });
+    assert!(commits > 0);
+    let file = ClpFile::open(&path).unwrap();
+    assert_eq!(file.read(&[]).unwrap().revision, Revision(commits as u64));
+}
+
+#[test]
+fn opening_a_missing_file_makes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing.clp");
+    assert!(ClpFile::open(&path).is_err());
+    assert!(ClpFile::open_read_only(&path).is_err());
+    assert!(ClpFile::open_unlocked(&path).is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_reader_leaves_one_file_whether_it_closes_before_or_after_the_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.clp");
+    let writer = ClpFile::create(&path).unwrap();
+    writer.commit(Revision(0), &[put("k", "v")]).unwrap();
+    drop(writer);
+
+    let alone = ClpFile::open_read_only(&path).unwrap();
+    assert_eq!(alone.read(&[]).unwrap().revision, Revision(1));
+    drop(alone);
+    assert_eq!(names(dir.path()), ["p.clp"]);
+
+    let writer = ClpFile::open(&path).unwrap();
+    let reader = ClpFile::open_read_only(&path).unwrap();
+    writer.commit(Revision(1), &[put("k", "w")]).unwrap();
+    assert_eq!(reader.read(&[]).unwrap().revision, Revision(2));
+    drop(writer);
+    // The reader still has the log open, and reads what it holds.
+    assert_eq!(
+        reader.read(&[Query::all("a")]).unwrap().records[0].value,
+        b"w"
+    );
+    drop(reader);
+    assert_eq!(names(dir.path()), ["p.clp"]);
+
+    let writer = ClpFile::open(&path).unwrap();
+    let reader = ClpFile::open_read_only(&path).unwrap();
+    assert_eq!(reader.read(&[]).unwrap().revision, Revision(2));
+    drop(reader);
+    writer.commit(Revision(2), &[]).unwrap();
+    drop(writer);
+    assert_eq!(names(dir.path()), ["p.clp"]);
+    assert_eq!(
+        ClpFile::open(&path).unwrap().read(&[]).unwrap().revision,
+        Revision(3)
+    );
 }

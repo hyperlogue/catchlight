@@ -16,8 +16,9 @@ fn failed(path: &Path) -> impl Fn(catchlight_project::ProjectError) -> Error + '
     }
 }
 
-fn open(path: &Path) -> Result<ClpFile, Error> {
-    ClpFile::open(path).map_err(|e| failed(path)(e.into()))
+/// To read: a Project open in an editor can still be exported and checked.
+fn read(path: &Path) -> Result<ClpFile, Error> {
+    ClpFile::open_read_only(path).map_err(|e| failed(path)(e.into()))
 }
 
 /// Makes `out`, which must not exist, a Project holding the models at
@@ -47,7 +48,7 @@ pub fn create(models: &[PathBuf], out: &Path) -> Result<Checked, Error> {
 /// nothing of the Project but that model. `model` is its Id or its name,
 /// and may be left out when the Project holds one model.
 pub fn export(project: &Path, model: Option<&str>, out: &Path) -> Result<(), Error> {
-    let (_, contents) = Project::open(&open(project)?).map_err(failed(project))?;
+    let (_, contents) = Project::open(&read(project)?).map_err(failed(project))?;
     let wanted: Vec<_> = contents
         .models
         .iter()
@@ -115,7 +116,7 @@ impl fmt::Display for Report {
 
 /// Reads everything: every blob is hashed and the model is loaded.
 pub fn check(project: &Path) -> Result<Report, Error> {
-    let opened = open(project)?;
+    let opened = read(project)?;
     Ok(Report {
         file: opened.integrity().map_err(|e| failed(project)(e.into()))?,
         checked: catchlight_project::check(&opened).map_err(failed(project))?,
@@ -149,7 +150,7 @@ pub fn gc(project: &Path) -> Result<Collected, Error> {
             .map_err(|e| Error::io(project, e))
     };
     let file_before = size()?;
-    let opened = open(project)?;
+    let opened = ClpFile::open(project).map_err(|e| failed(project)(e.into()))?;
     let unnamed = catchlight_project::collect_garbage(&opened).map_err(failed(project))?;
     opened.compact().map_err(|e| failed(project)(e.into()))?;
     drop(opened);

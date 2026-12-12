@@ -62,13 +62,17 @@ export {
   copyProject,
   HashMismatchError,
   IndexedDbProjectStore,
+  LockedError,
   MemoryProjectStore,
   MissingBlobError,
+  ReadOnlyError,
 } from "./project-store.js";
 export type {
   BlobStat,
   ByteRange,
   Change,
+  IndexedDbOpenOptions,
+  LockRequests,
   ProjectRecord,
   ProjectStore,
   Query,
