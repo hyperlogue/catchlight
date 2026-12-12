@@ -244,11 +244,10 @@ not be delivered: that agent stops showing as listening until it runs
 `listen` again. `review worker stop` stops the worker and keeps the
 registrations for the next `listen` or `review worker start`.
 
-Threads and versions (section 7) of a session kept in a project are kept for
-you on this machine and are there when it is next opened; those of a session
-never given a project last only as long as it does. Moving or renaming the model file leaves
-them behind. `catchlight-editor gc --dry-run` lists what is kept for models
-that no longer exist; without `--dry-run` it removes it.
+Threads and versions (section 7) of a session kept in a project are saved in
+the project file with its model, so they travel with the file and are there
+wherever it is next opened; those of a session never given a project last
+only as long as it does, and go into the project it is first saved to.
 
 A comment can carry images: a screenshot, or one the user drew on to point at
 the problem. Such a comment lists `image <id> (…)` and may have no text at

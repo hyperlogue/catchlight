@@ -1,4 +1,4 @@
-"""Saved versions: numbered snapshots kept beside the model, over both doors."""
+"""Saved versions: numbered snapshots kept with the model in its project, over both doors."""
 
 from __future__ import annotations
 

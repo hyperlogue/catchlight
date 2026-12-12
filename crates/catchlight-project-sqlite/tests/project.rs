@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use catchlight_core::Model;
-use catchlight_project::{Contents, Project, ProjectStore, Query, Revision};
+use catchlight_project::{Contents, File, Project, ProjectStore, Query, Revision};
 use catchlight_project_sqlite::ClpFile;
 
 fn model(path: &str) -> Model {
@@ -48,6 +48,29 @@ fn a_project_saved_to_a_clp_file_reopens_with_its_edits() {
     assert_eq!(project.revision(), Revision(2));
     assert!(model.authored_eq(&reopened).unwrap());
     assert!(project.plan(&one(&reopened)).unwrap().is_none());
+}
+
+#[test]
+fn a_models_files_reopen_from_a_clp_file_the_large_ones_when_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.clp");
+    let small = b"{}".to_vec();
+    let large: Vec<u8> = (0..100_000u32).map(|i| (i * 7) as u8).collect();
+    let mut contents = one(&model("tests/models/two_param_grid.clm"));
+    let id = contents.models.keys().next().unwrap().clone();
+    let files = &mut contents.models.get_mut(&id).unwrap().files;
+    files.put("review.json", small.clone()).unwrap();
+    files.put("versions/chunks/big", large.clone()).unwrap();
+    Project::create(&ClpFile::create(&path).unwrap(), &contents).unwrap();
+
+    let file = ClpFile::open(&path).unwrap();
+    let (mut project, opened) = Project::open(&file).unwrap();
+    let files = &opened.models[&id].files;
+    assert_eq!(files.get("review.json"), Some(&File::Held(small.into())));
+    let big = files.get("versions/chunks/big").unwrap();
+    assert!(matches!(big, File::Stored { len: 100_000, .. }), "{big:?}");
+    assert_eq!(*big.bytes(&file).unwrap(), *large);
+    assert!(project.plan(&opened).unwrap().is_none());
 }
 
 #[test]

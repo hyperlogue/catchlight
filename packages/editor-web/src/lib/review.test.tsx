@@ -247,11 +247,6 @@ describe("the review panel", () => {
     await settle();
     expect(note()?.textContent).toBe("Save the model to keep these comments.");
 
-    wasm.reviewKept = "session";
-    await run(() => session.refreshReview());
-    await settle();
-    expect(note()?.textContent).toBe("Comments last until this editor closes.");
-
     wasm.reviewKept = "unreadable";
     await run(() => session.refreshReview());
     await settle();

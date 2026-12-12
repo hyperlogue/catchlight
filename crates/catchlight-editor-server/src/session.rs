@@ -10,8 +10,9 @@ use catchlight_editor_protocol::*;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::PreviewError;
 use crate::editor::lock;
+use crate::kept::KeptFiles;
 use crate::project::{Placed, Standing};
-use crate::{Editor, EditorError, KeptStore, review, versions};
+use crate::{Editor, EditorError, review, versions};
 use catchlight_project::ModelId;
 
 #[cfg(test)]
@@ -40,8 +41,8 @@ pub struct Session {
     pub(crate) placed: Option<(Arc<Placed>, ModelId)>,
     /// Why the session takes no edits, when it is not for `viewing`.
     pub(crate) read_only: Option<ReadOnly>,
-    /// What its review and versions are kept under.
-    pub(crate) kept: Option<String>,
+    /// What its review and versions are kept in.
+    pub(crate) files: KeptFiles,
     pub(crate) rev: u64,
     pub(crate) history: ModelHistory,
     /// Set while holding this handle before removing it from the registry.
@@ -70,8 +71,8 @@ impl Session {
             model,
             hex: session_hex(id),
             title,
-            kept: file.clone(),
             file,
+            files: KeptFiles::default(),
             placed: None,
             read_only: None,
             rev: 0,
@@ -101,20 +102,47 @@ impl Session {
         }
     }
 
-    /// Hands the model as it now is to the Project it is kept in.
-    pub(crate) fn hand_to_project(&self) {
+    /// Hands the model and its files as they now are to the Project it is
+    /// kept in.
+    pub(crate) fn hand_to_project(&mut self) {
+        self.files.take_changed();
         if let Some((placed, id)) = &self.placed {
-            placed.changed(id, &self.title, &self.model);
+            placed.changed(id, &self.title, &self.model, self.files.files());
+        }
+    }
+
+    /// Hands the model to its Project if its files changed: a review or
+    /// version change moves no revision.
+    pub(crate) fn hand_files_to_project(&mut self) {
+        if self.files.take_changed() {
+            self.hand_to_project();
+        }
+    }
+
+    /// How long its review and versions last, unless what was kept of them
+    /// is `unreadable`.
+    pub(crate) const fn kept(&self, unreadable: bool) -> Kept {
+        if unreadable {
+            Kept::Unreadable
+        } else if self.placed.is_some() {
+            Kept::Stored
+        } else {
+            Kept::Unsaved
         }
     }
 
     /// For a thread that followed an edit, which cannot fail on the review's
-    /// account. A write that is refused is retried by the next one, and a
-    /// reopened review finds its targets through the renames it kept.
-    pub(crate) fn keep_review(&mut self, store: &dyn KeptStore) {
-        let _ = self
-            .review_keeping
-            .write(store, self.kept.as_deref(), &self.review);
+    /// account: a reopened review finds its targets through the renames it
+    /// kept.
+    pub(crate) fn keep_review(&mut self) {
+        let Self {
+            review_keeping,
+            files,
+            review,
+            ..
+        } = self;
+        let _ = review_keeping.write(files, review);
+        self.hand_files_to_project();
     }
 
     pub(crate) const fn ensure_open(&self, id: SessionId) -> Result<(), EditorError> {
@@ -433,7 +461,7 @@ impl Editor {
             }
             let reviewed =
                 session.review.take_touched() || missing != session.review.missing(&session.model);
-            session.keep_review(&*self.kept_store);
+            session.keep_review();
             (result, moved, reviewed)
         };
         if let Some(rev) = moved {
@@ -470,7 +498,7 @@ impl Editor {
             }
             let Session { review, model, .. } = &mut *session;
             let reviewed = review.follow_model(model) || missing != review.missing(model);
-            session.keep_review(&*self.kept_store);
+            session.keep_review();
             (
                 Captured::at(ResponseBody::Empty, session.rev),
                 changed,

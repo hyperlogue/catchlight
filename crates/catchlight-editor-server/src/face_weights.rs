@@ -9,7 +9,7 @@ use catchlight_auto_rig::face_landmarks::FaceLandmarker;
 use sha2::{Digest as _, Sha256};
 
 use crate::atomic;
-use crate::kept_store::user_kept_dir;
+use crate::state_dir::user_state_dir;
 
 /// Names a local copy of the weights, which is then neither fetched nor kept.
 pub const LOCAL_FACE_WEIGHTS: &str = "CATCHLIGHT_HRNETV2";
@@ -84,7 +84,11 @@ fn weights(
 }
 
 fn kept_path() -> Option<PathBuf> {
-    Some(user_kept_dir()?.with_file_name("models").join(FILE))
+    Some(
+        user_state_dir(|name| std::env::var_os(name))?
+            .join("models")
+            .join(FILE),
+    )
 }
 
 /// The face landmarker a head graph is read with. Its weights come from

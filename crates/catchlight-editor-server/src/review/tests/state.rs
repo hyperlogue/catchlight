@@ -404,7 +404,7 @@ fn a_silent_agent_stops_listening_and_a_stale_claim_lapses() {
     assert_eq!(state.pending(&who("codex").id), 0, "held for claude");
     state.threads[0].claim.as_mut().unwrap().since = Stamp(long_ago);
     assert_eq!(
-        state.wire(&model, Kept::Session, None).threads[0].holder,
+        state.wire(&model, Kept::Unsaved, None).threads[0].holder,
         None
     );
     assert_eq!(

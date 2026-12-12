@@ -35,22 +35,22 @@ impl Editor {
     ) -> Result<Captured<ResponseBody>, EditorError> {
         self.reviewed(id, |s| {
             let rev = s.rev;
-            // The change is kept before it is published: a store that
-            // refuses leaves the review as every client last read it.
+            // The change is kept before it is published: one that cannot
+            // be kept leaves the review as every client last read it.
             let mut next = s.review.clone();
             let attended = next.attendance();
             let (body, changed) = f(&mut next, &s.model, rev)?;
             next.generation += 1;
             let out = (body, changed || next.attendance() != attended);
-            s.review_keeping
-                .write(&*self.kept_store, s.kept.as_deref(), &next)?;
+            s.review_keeping.write(&mut s.files, &next)?;
             s.review = next;
+            s.hand_files_to_project();
             Ok(out)
         })
     }
 
-    /// For what changes only who attends and what they hold, which no store
-    /// keeps: `f` changes the review in place, and must refuse before it
+    /// For what changes only who attends and what they hold, which is not
+    /// kept: `f` changes the review in place, and must refuse before it
     /// changes anything.
     fn attend_session(
         &self,
@@ -109,14 +109,9 @@ impl Editor {
                         .images
                         .get(&image)
                         .ok_or(EditorError::NoImage(image))?;
-                    let bytes = match (&stored.bytes, s.kept.as_deref()) {
-                        (Some(bytes), _) => bytes.to_vec(),
-                        (None, Some(key)) => kept_image(
-                            &*self.kept_store,
-                            key,
-                            &image_name(image, stored.media_type),
-                        )?,
-                        (None, None) => return Err(EditorError::NoImage(image)),
+                    let bytes = match &stored.bytes {
+                        Some(bytes) => bytes.to_vec(),
+                        None => kept_image(&s.files, &image_name(image, stored.media_type))?,
                     };
                     Ok((info, stored.media_type, bytes))
                 })?;
@@ -131,10 +126,8 @@ impl Editor {
                 })
             }
             Command::ReviewGet { session } => self.with_session_captured(session, |s| {
-                let kept = s.review_keeping.kept(&*self.kept_store, s.kept.as_deref());
-                let problem = (kept == Kept::Unreadable)
-                    .then(|| s.review_keeping.unreadable.clone())
-                    .flatten();
+                let problem = s.review_keeping.unreadable().map(str::to_owned);
+                let kept = s.kept(problem.is_some());
                 Ok(ResponseBody::Review {
                     review: s.review.wire(&s.model, kept, problem),
                 })

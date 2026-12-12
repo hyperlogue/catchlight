@@ -8,8 +8,8 @@ use catchlight_core::formats::clm::{TextureAlpha, TextureEncoding};
 use catchlight_core::id::TexId;
 use catchlight_core::{Model, ModelNodeKind, ModelTexture, NodeId};
 use catchlight_project::{
-    Change, Contents, MemoryStore, ModelId, Project, ProjectError, ProjectStore, Query, Record,
-    Revision, StoreError,
+    BlobHash, Change, Contents, File, Files, MemoryStore, ModelId, Opening, Project, ProjectError,
+    ProjectStore, Query, Record, Revision, StoreError,
 };
 
 fn models() -> PathBuf {
@@ -282,7 +282,7 @@ fn garbage_is_the_blobs_no_record_names() {
     let part = a_part(&model);
     let id = TexId::new("passing").unwrap();
     let texture = png(77);
-    let hash = catchlight_project::BlobHash::of(&texture.data);
+    let hash = BlobHash::of(&texture.data);
     model
         .add_texture_with_id(id.clone(), &part, texture)
         .unwrap();
@@ -416,4 +416,278 @@ fn an_unchanged_model_is_not_encoded_again() {
     // A model that cannot be written would fail a plan that encoded it.
     assert!(project.plan(&contents).unwrap().is_none());
     assert!(project.plan(&one(&model)).unwrap().is_none());
+}
+
+/// Bytes no smaller file shares, `len` long.
+fn bytes(len: usize, seed: u8) -> Vec<u8> {
+    (0..len)
+        .map(|i| (i as u8).wrapping_mul(31) ^ seed)
+        .collect()
+}
+
+fn with_files(model: &Model, files: &[(&str, Vec<u8>)]) -> (Contents, ModelId) {
+    let mut contents = one(model);
+    let id = contents.models.keys().next().unwrap().clone();
+    let held = &mut contents.models.get_mut(&id).unwrap().files;
+    for (name, bytes) in files {
+        held.put(*name, bytes.as_slice()).unwrap();
+    }
+    (contents, id)
+}
+
+fn files_of(contents: &Contents, id: &ModelId) -> Files {
+    contents.models[id].files.clone()
+}
+
+fn read(file: &File, store: &dyn ProjectStore) -> Vec<u8> {
+    file.bytes(store).unwrap().to_vec()
+}
+
+#[test]
+fn files_go_with_their_model_small_ones_inline_and_large_ones_as_blobs() {
+    let model = model("welded_seam.clm");
+    let small = bytes(100, 1);
+    let large = bytes(64 * 1024, 2);
+    let (contents, id) = with_files(
+        &model,
+        &[
+            ("review.json", small.clone()),
+            ("versions/chunks/ab", large.clone()),
+        ],
+    );
+    let store = MemoryStore::new();
+    let before = {
+        let plain = MemoryStore::new();
+        Project::create(&plain, &one(&model)).unwrap();
+        plain.list_blobs().unwrap().len()
+    };
+    Project::create(&store, &contents).unwrap();
+    assert_eq!(
+        store.list_blobs().unwrap().len(),
+        before + 1,
+        "one blob, the large file"
+    );
+    let keys: Vec<String> = store
+        .read(&[Query::all("model.file")])
+        .unwrap()
+        .records
+        .into_iter()
+        .map(|record| record.key)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            format!("{id}/review.json"),
+            format!("{id}/versions/chunks/ab")
+        ]
+    );
+
+    // Opening needs no file's blob: the large one stays in the store.
+    let opening = Opening::new(store.read(&Opening::queries()).unwrap()).unwrap();
+    assert_eq!(opening.file_blobs(), [BlobHash::of(&large)]);
+    assert!(!opening.blobs().contains(&BlobHash::of(&large)));
+    let (mut project, opened) = Project::open(&store).unwrap();
+    let files = files_of(&opened, &id);
+    assert_eq!(
+        files.names().collect::<Vec<_>>(),
+        ["review.json", "versions/chunks/ab"]
+    );
+    assert_eq!(files.get("review.json"), Some(&File::Held(small.into())));
+    assert_eq!(
+        files.get("versions/chunks/ab"),
+        Some(&File::Stored {
+            hash: BlobHash::of(&large),
+            len: large.len() as u64
+        })
+    );
+    assert_eq!(
+        read(files.get("versions/chunks/ab").unwrap(), &store),
+        large
+    );
+    assert!(project.plan(&opened).unwrap().is_none());
+
+    // Given its blob, a file opens held.
+    let opening = Opening::new(store.read(&Opening::queries()).unwrap()).unwrap();
+    let mut blobs = std::collections::HashMap::new();
+    for hash in opening.blobs().iter().chain(opening.file_blobs()) {
+        blobs.insert(*hash, store.get_blob(*hash, None).unwrap());
+    }
+    let (_, eager) = opening.finish(&blobs).unwrap();
+    assert_eq!(
+        files_of(&eager, &id).get("versions/chunks/ab"),
+        Some(&File::Held(large.into()))
+    );
+}
+
+#[test]
+fn a_change_to_files_alone_writes_only_their_records() {
+    let model = model("welded_seam.clm");
+    let (mut contents, id) = with_files(&model, &[("review.json", bytes(10, 1))]);
+    let store = MemoryStore::new();
+    let mut project = Project::create(&store, &contents).unwrap();
+
+    let files = &mut contents.models.get_mut(&id).unwrap().files;
+    files.put("review.json", bytes(12, 3)).unwrap();
+    files.put("1.png", bytes(20 * 1024, 4)).unwrap();
+    let plan = project.plan(&contents).unwrap().unwrap();
+    assert_eq!(plan.blobs.len(), 1);
+    let mut put: Vec<(String, String)> = plan
+        .changes
+        .iter()
+        .map(|change| match change {
+            Change::Put(record) => (record.collection.clone(), record.key.clone()),
+            Change::Delete { .. } => panic!("{change:?}"),
+        })
+        .collect();
+    put.sort();
+    assert_eq!(
+        put,
+        [
+            ("model.file".to_string(), format!("{id}/1.png")),
+            ("model.file".to_string(), format!("{id}/review.json")),
+        ]
+    );
+    project.save(&store, &contents).unwrap();
+
+    contents.models.get_mut(&id).unwrap().files.remove("1.png");
+    let plan = project.plan(&contents).unwrap().unwrap();
+    assert_eq!(
+        plan.changes,
+        [Change::Delete {
+            collection: "model.file".to_string(),
+            key: format!("{id}/1.png"),
+        }]
+    );
+    project.save(&store, &contents).unwrap();
+    assert!(project.plan(&contents).unwrap().is_none());
+
+    let (_, opened) = Project::open(&store).unwrap();
+    let files = files_of(&opened, &id);
+    assert_eq!(files.names().collect::<Vec<_>>(), ["review.json"]);
+    assert_eq!(
+        read(files.get("review.json").unwrap(), &store),
+        bytes(12, 3)
+    );
+}
+
+#[test]
+fn each_model_keeps_its_own_files() {
+    let store = MemoryStore::new();
+    let mut contents = Contents::default();
+    let seam = contents.add("seam", model("welded_seam.clm"));
+    let grid = contents.add("grid", model("two_param_grid.clm"));
+    for (id, seed) in [(&seam, 1), (&grid, 2)] {
+        let files = &mut contents.models.get_mut(id).unwrap().files;
+        files.put("review.json", bytes(10, seed)).unwrap();
+        files.put("big", bytes(40 * 1024, seed)).unwrap();
+    }
+    let mut project = Project::create(&store, &contents).unwrap();
+
+    contents
+        .models
+        .get_mut(&grid)
+        .unwrap()
+        .files
+        .remove("review.json");
+    project.save(&store, &contents).unwrap();
+    let (_, opened) = Project::open(&store).unwrap();
+    let (seam_files, grid_files) = (files_of(&opened, &seam), files_of(&opened, &grid));
+    assert_eq!(
+        seam_files.names().collect::<Vec<_>>(),
+        ["big", "review.json"]
+    );
+    assert_eq!(grid_files.names().collect::<Vec<_>>(), ["big"]);
+    assert_eq!(
+        read(seam_files.get("big").unwrap(), &store),
+        bytes(40 * 1024, 1)
+    );
+    assert_eq!(
+        read(grid_files.get("big").unwrap(), &store),
+        bytes(40 * 1024, 2)
+    );
+
+    // A model that leaves takes its files with it.
+    contents.models.remove(&grid);
+    project.save(&store, &contents).unwrap();
+    let left = store.read(&[Query::all("model.file")]).unwrap().records;
+    assert!(
+        left.iter()
+            .all(|record| record.key.starts_with(&format!("{seam}/")))
+    );
+    assert_eq!(left.len(), 2);
+}
+
+#[test]
+fn a_file_blob_is_garbage_only_once_no_file_names_it() {
+    let model = model("welded_seam.clm");
+    let large = bytes(64 * 1024, 9);
+    let (mut contents, id) = with_files(&model, &[("versions/chunks/x", large.clone())]);
+    let store = MemoryStore::new();
+    let mut project = Project::create(&store, &contents).unwrap();
+    let hash = BlobHash::of(&large);
+
+    let checked = catchlight_project::check(&store).unwrap();
+    assert!(checked.problems.is_empty(), "{:?}", checked.problems);
+    assert!(checked.unnamed.is_empty());
+    assert!(
+        catchlight_project::collect_garbage(&store)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store.stat_blobs(&[hash]).unwrap(),
+        [Some(large.len() as u64)]
+    );
+
+    contents
+        .models
+        .get_mut(&id)
+        .unwrap()
+        .files
+        .remove("versions/chunks/x");
+    project.save(&store, &contents).unwrap();
+    let collected = catchlight_project::collect_garbage(&store).unwrap();
+    assert_eq!(
+        collected.iter().map(|blob| blob.hash).collect::<Vec<_>>(),
+        [hash]
+    );
+    assert_eq!(store.stat_blobs(&[hash]).unwrap(), [None]);
+}
+
+#[test]
+fn a_copy_carries_the_files() {
+    let model = model("welded_seam.clm");
+    let large = bytes(64 * 1024, 5);
+    let (contents, id) = with_files(&model, &[("a", bytes(3, 1)), ("b/c", large.clone())]);
+    let from = MemoryStore::new();
+    Project::create(&from, &contents).unwrap();
+    let to = MemoryStore::new();
+    catchlight_project::copy(&from, &to).unwrap();
+    drop(from);
+    let (_, opened) = Project::open(&to).unwrap();
+    let files = files_of(&opened, &id);
+    assert_eq!(read(files.get("a").unwrap(), &to), bytes(3, 1));
+    assert_eq!(read(files.get("b/c").unwrap(), &to), large);
+}
+
+#[test]
+fn a_file_name_is_parts_separated_by_slashes() {
+    let mut files = Files::default();
+    for good in ["review.json", "versions/chunks/ab12", "1.png"] {
+        files.put(good, b"x".as_slice()).unwrap();
+    }
+    for bad in ["", "/a", "a/", "a//b", "./a", "a/../b"] {
+        assert!(
+            matches!(
+                files.put(bad, b"x".as_slice()),
+                Err(ProjectError::BadFileName(_))
+            ),
+            "{bad:?}"
+        );
+    }
+    let stamp = files.stamp();
+    assert!(files.remove("missing").is_none());
+    assert_eq!(files.stamp(), stamp, "removing nothing changes nothing");
+    assert!(files.remove("1.png").is_some());
+    assert_ne!(files.stamp(), stamp);
 }

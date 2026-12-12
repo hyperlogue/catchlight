@@ -29,7 +29,7 @@ use catchlight_editor_protocol::{ErrorCode, ImageService};
 use catchlight_editor_server::character_job::{
     CharacterJobs, FileState, Hired, ImageServices, MOUTH_SHEET,
 };
-use catchlight_editor_server::{Editor, EditorError, ImageModel, NoKeptStore, Unit};
+use catchlight_editor_server::{Editor, EditorError, ImageModel, Unit};
 use catchlight_editor_workbench::panels::character_job::{
     CharacterJobId, Content, Dropped, FileRow, FooterAction, GenerateView, JobCard, JobPanelView,
     JobStep, KeyState, LayersView, PastJobsView, PreviewBody, RowState, RunView, ServicePick,
@@ -341,7 +341,6 @@ impl Panel {
         let dir = tempfile::tempdir().unwrap();
         let storage = Arc::new(catchlight_editor_server::GrantedStorage::new(dir.path()).unwrap());
         let host = Editor::with_storage(storage.clone())
-            .with_kept_store(Arc::new(NoKeptStore))
             .with_image_model(Some(ImageModel::in_dir(dir.path().join("settings"))));
         let mut bench = Bench::over(Arc::new(host), storage);
         let services = Arc::new(Services::default());

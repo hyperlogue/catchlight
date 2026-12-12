@@ -22,77 +22,22 @@ mod native {
 
     use catchlight_editor_protocol::{Command, Reply, Request, ResponseBody};
     use catchlight_editor_server::connection::ConnectionFile;
-    use catchlight_editor_server::{
-        Editor, FileStorage, HttpOptions, ImageModel, KeptStore, SidecarKeptStore, UserKeptStore,
-        bind_http, user_kept_dir,
-    };
+    use catchlight_editor_server::{Editor, FileStorage, HttpOptions, ImageModel, bind_http};
 
     const USAGE: &str = "usage: catchlight-editor-server [--socket <path>] [--root <dir>] \
-                         [--keep <user|beside|dir>] [--http <addr> [--allow-remote]] \
+                         [--http <addr> [--allow-remote]] \
                          [--allow-origin <origin>]... [--connection-file <path>] \
                          [<project.clp | model.clm>]
 
-  A .clp project opens to be edited and is saved as it is; a .clm model opens
+  A .clp project opens to be edited and is saved as it is, with the review
+  threads and saved versions of each of its models; a .clm model opens
   read-only, to be forked.
 
   --root     the only directory the editor reads and writes models in; a
              relative path resolves under it (default: the model's directory,
              else this one)
   --allow-remote  let --http listen on an address other machines reach; the
-                  token is then never served, so hand it to the client yourself
-
-  --keep     where each model's review threads and saved versions are kept:
-             `user` (default) in the per-user data directory, `beside` next to
-             each model, or a directory; CATCHLIGHT_KEEP sets it when the flag
-             is absent";
-
-    /// Where reviews and versions are kept, from `--keep` or `CATCHLIGHT_KEEP`.
-    #[derive(Debug, PartialEq)]
-    enum Keep {
-        User,
-        Beside,
-        In(PathBuf),
-    }
-
-    impl Keep {
-        fn parse(value: &str) -> Self {
-            match value {
-                "user" => Self::User,
-                "beside" => Self::Beside,
-                dir => Self::In(PathBuf::from(dir)),
-            }
-        }
-
-        /// The flag wins over the environment.
-        fn chosen(flag: Option<Self>) -> Self {
-            flag.or_else(|| {
-                let value = std::env::var_os("CATCHLIGHT_KEEP").filter(|v| !v.is_empty())?;
-                Some(match value.to_str() {
-                    Some(value) => Self::parse(value),
-                    None => Self::In(PathBuf::from(value)),
-                })
-            })
-            .unwrap_or(Self::User)
-        }
-
-        fn store(self, root: &Path) -> Arc<dyn KeptStore> {
-            let dir = match self {
-                Self::Beside => return Arc::new(SidecarKeptStore::new(root)),
-                Self::In(dir) => dir,
-                Self::User => match user_kept_dir() {
-                    Some(dir) => dir,
-                    None => {
-                        eprintln!(
-                            "catchlight-editor-server: no per-user data directory; keeping \
-                             reviews and versions beside each model"
-                        );
-                        return Arc::new(SidecarKeptStore::new(root));
-                    }
-                },
-            };
-            Arc::new(UserKeptStore::new(root, dir))
-        }
-    }
+                  token is then never served, so hand it to the client yourself";
 
     #[derive(Debug)]
     struct Args {
@@ -100,8 +45,6 @@ mod native {
         socket: Option<PathBuf>,
         /// `None` means the model's directory, else the current one.
         root: Option<PathBuf>,
-        /// `None` means `CATCHLIGHT_KEEP`, else the per-user directory.
-        keep: Option<Keep>,
         http: Option<SocketAddr>,
         allow_remote: bool,
         allowed_origins: Vec<String>,
@@ -129,11 +72,8 @@ mod native {
             }
         };
         let root = store.root().to_path_buf();
-        let kept = Keep::chosen(args.keep).store(&root);
         let editor = Arc::new(
-            Editor::with_storage(Arc::new(store))
-                .with_kept_store(kept)
-                .with_image_model(ImageModel::for_user()),
+            Editor::with_storage(Arc::new(store)).with_image_model(ImageModel::for_user()),
         );
 
         if let Some(path) = model {
@@ -258,7 +198,6 @@ mod native {
         let mut parsed = Args {
             socket: None,
             root: None,
-            keep: None,
             http: None,
             allow_remote: false,
             allowed_origins: Vec::new(),
@@ -275,12 +214,6 @@ mod native {
                 "--root" => {
                     let value = args.next().ok_or("--root needs a directory")?;
                     parsed.root = Some(PathBuf::from(value));
-                }
-                "--keep" => {
-                    let value = args
-                        .next()
-                        .ok_or("--keep needs user, beside or a directory")?;
-                    parsed.keep = Some(Keep::parse(&value));
                 }
                 "--http" => {
                     let value = args.next().ok_or("--http needs an address")?;
@@ -364,20 +297,6 @@ mod native {
                 Some(here.join("sub").join("akari.clm").display().to_string())
             );
             assert_eq!(rooted(None, None).unwrap(), (here, None));
-        }
-
-        #[test]
-        fn kept_files_live_per_user_beside_the_model_or_in_a_named_directory() {
-            let keep = |list: &[&str]| parse_args(list).unwrap().keep;
-            assert_eq!(keep(&[]), None);
-            assert_eq!(keep(&["--keep", "user"]), Some(Keep::User));
-            assert_eq!(keep(&["--keep", "beside"]), Some(Keep::Beside));
-            assert_eq!(
-                keep(&["--keep", "/srv/kept"]),
-                Some(Keep::In(PathBuf::from("/srv/kept")))
-            );
-            assert!(parse_args(&["--keep"]).is_err());
-            assert_eq!(Keep::chosen(Some(Keep::Beside)), Keep::Beside);
         }
 
         #[test]

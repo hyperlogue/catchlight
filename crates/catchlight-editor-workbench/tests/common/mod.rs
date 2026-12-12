@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use catchlight_editor_protocol::{
     Command, NodeId, NodeKindArg, ParamId, Reply, Request, ResponseBody, SessionId,
 };
-use catchlight_editor_server::{Editor, GrantedStorage, NoKeptStore, Storage};
+use catchlight_editor_server::{Editor, GrantedStorage, Storage};
 use catchlight_editor_workbench::{Clock, Grants, Waker, Workbench};
 
 /// How long a helper waits before calling a job hung. Only a guard against
@@ -251,13 +251,13 @@ impl Grants for MemoryStorage {
 
 pub fn gated() -> (Arc<Editor>, Arc<MemoryStorage>) {
     let storage = Arc::new(MemoryStorage::default());
-    let host = Editor::with_storage(storage.clone()).with_kept_store(Arc::new(NoKeptStore));
+    let host = Editor::with_storage(storage.clone());
     (Arc::new(host), storage)
 }
 
 pub fn granted(root: &Path) -> (Arc<Editor>, Arc<GrantedStorage>) {
     let storage = Arc::new(GrantedStorage::new(root).unwrap());
-    let host = Editor::with_storage(storage.clone()).with_kept_store(Arc::new(NoKeptStore));
+    let host = Editor::with_storage(storage.clone());
     (Arc::new(host), storage)
 }
 
@@ -265,6 +265,6 @@ pub fn granted(root: &Path) -> (Arc<Editor>, Arc<GrantedStorage>) {
 /// is granted.
 pub fn unrooted() -> (Arc<Editor>, Arc<GrantedStorage>) {
     let storage = Arc::new(GrantedStorage::unrooted());
-    let host = Editor::with_storage(storage.clone()).with_kept_store(Arc::new(NoKeptStore));
+    let host = Editor::with_storage(storage.clone());
     (Arc::new(host), storage)
 }

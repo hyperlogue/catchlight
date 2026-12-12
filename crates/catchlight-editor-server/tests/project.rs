@@ -582,3 +582,313 @@ fn a_host_that_owns_the_store_is_handed_what_to_write() {
     ok(close(&reader, writing, false));
     assert!(reader.open_projects().is_empty());
 }
+
+/// Larger than a file kept inline in a project, so it is kept as a blob.
+fn picture(seed: u8) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend((0..40_000u32).map(|i| (i as u8).wrapping_mul(seed)));
+    png
+}
+
+/// A thread on the model whose one comment says `body` and shows `image`;
+/// returns the image's Id.
+fn comment_with(editor: &Editor, session: SessionId, body: &str, image: Vec<u8>) -> u64 {
+    let attachments: catchlight_editor_server::Attachments =
+        std::iter::once(("image".to_owned(), image)).collect();
+    let (reply, _) = editor.handle_with(
+        Request {
+            id: 1,
+            command: Command::ReviewImageAdd { session },
+        },
+        attachments,
+    );
+    let ResponseBody::ReviewImage { image } = ok(reply) else {
+        panic!("no image");
+    };
+    ok(send(
+        editor,
+        Command::ReviewThreadAdd {
+            session,
+            target: ReviewTarget::Model,
+            author: ReviewAuthor::Agent {
+                id: "claude:1".into(),
+                name: "claude".into(),
+            },
+            body: body.into(),
+            pose: Vec::new(),
+            images: vec![image.image],
+            key: None,
+            version: None,
+        },
+    ));
+    image.image
+}
+
+fn review(editor: &Editor, session: SessionId) -> Review {
+    match ok(send(editor, Command::ReviewGet { session })) {
+        ResponseBody::Review { review } => review,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn image_bytes(editor: &Editor, session: SessionId, image: u64) -> Vec<u8> {
+    let (reply, payload) = editor.handle_with(
+        Request {
+            id: 1,
+            command: Command::ReviewImageGet { session, image },
+        },
+        catchlight_editor_server::Attachments::none(),
+    );
+    ok(reply);
+    payload.unwrap().bytes
+}
+
+fn save_version(editor: &Editor, session: SessionId, label: &str) -> VersionInfo {
+    match ok(send(
+        editor,
+        Command::VersionSave {
+            session,
+            label: Some(label.into()),
+            summary: None,
+            author: ReviewAuthor::Agent {
+                id: "claude:1".into(),
+                name: "claude".into(),
+            },
+            key: None,
+        },
+    )) {
+        ResponseBody::Version { version } => version,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn versions(editor: &Editor, session: SessionId) -> (Vec<VersionInfo>, Kept) {
+    match ok(send(editor, Command::VersionList { session })) {
+        ResponseBody::Versions { versions, kept, .. } => (versions, kept),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn version_bytes(editor: &Editor, session: SessionId, version: u64) -> Vec<u8> {
+    let (reply, payload) = editor.handle_with(
+        Request {
+            id: 1,
+            command: Command::VersionGet { session, version },
+        },
+        catchlight_editor_server::Attachments::none(),
+    );
+    ok(reply);
+    payload.unwrap().bytes
+}
+
+/// Every session of the project at `key`, by title.
+fn opened_by_title(editor: &Editor, key: &str) -> HashMap<String, SessionId> {
+    open(editor, key, false);
+    listed(editor)
+        .into_iter()
+        .filter(|info| info.file.as_deref() == Some(key))
+        .map(|info| (info.title, info.session))
+        .collect()
+}
+
+/// What each model of a project kept, as a fresh editor reads it back.
+struct KeptBack {
+    body: String,
+    image: Vec<u8>,
+    version: VersionInfo,
+    version_bytes: Vec<u8>,
+}
+
+fn kept_of(editor: &Editor, session: SessionId) -> KeptBack {
+    let review = review(editor, session);
+    assert_eq!(review.kept, Kept::Stored);
+    let [thread] = review.threads.as_slice() else {
+        panic!("{:?}", review.threads);
+    };
+    let comment = &thread.comments[0];
+    let (versions, kept) = versions(editor, session);
+    assert_eq!(kept, Kept::Stored);
+    let [version] = versions.as_slice() else {
+        panic!("{versions:?}");
+    };
+    KeptBack {
+        body: comment.body.clone(),
+        image: image_bytes(editor, session, comment.images[0].image),
+        version: version.clone(),
+        version_bytes: version_bytes(editor, session, version.version),
+    }
+}
+
+#[test]
+fn each_model_keeps_its_own_review_and_versions_in_the_project_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.clp");
+    {
+        let file = ClpFile::create(&path).unwrap();
+        let mut contents = Contents::default();
+        contents.add("first", Model::new());
+        contents.add("second", Model::new());
+        Project::create(&file, &contents).unwrap();
+    }
+    let mut saved = HashMap::new();
+    {
+        let ed = editor(dir.path());
+        let sessions = opened_by_title(&ed, "p.clp");
+        for (seed, title) in [(3, "first"), (5, "second")] {
+            let session = sessions[title];
+            ok(add_group(&ed, session, title));
+            comment_with(&ed, session, &format!("on {title}"), picture(seed));
+            let version = save_version(&ed, session, title);
+            let bytes = version_bytes(&ed, session, version.version);
+            saved.insert(title, (picture(seed), version, bytes));
+        }
+        for session in sessions.values() {
+            ok(close(&ed, *session, false));
+        }
+    }
+
+    let check = || {
+        let ed = editor(dir.path());
+        let sessions = opened_by_title(&ed, "p.clp");
+        for (title, (image, version, bytes)) in &saved {
+            let kept = kept_of(&ed, sessions[*title]);
+            assert_eq!(kept.body, format!("on {title}"));
+            assert_eq!(&kept.image, image, "{title}");
+            assert_eq!(&kept.version, version, "{title}");
+            assert_eq!(&kept.version_bytes, bytes, "{title}");
+        }
+        for session in sessions.values() {
+            ok(close(&ed, *session, false));
+        }
+    };
+    check();
+
+    // What review and versions keep is named, so it is no garbage.
+    let file = ClpFile::open(&path).unwrap();
+    assert_eq!(catchlight_project::check(&file).unwrap().unnamed, []);
+    assert_eq!(catchlight_project::collect_garbage(&file).unwrap(), []);
+    drop(file);
+    check();
+}
+
+#[test]
+fn a_session_kept_nowhere_takes_its_review_and_versions_into_its_first_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let ed = editor(dir.path());
+    let s = new_session(&ed, "t");
+    ok(add_group(&ed, s, "a"));
+    comment_with(&ed, s, "look", picture(7));
+    let version = save_version(&ed, s, "one");
+    let bytes = version_bytes(&ed, s, 1);
+    assert_eq!(review(&ed, s).kept, Kept::Unsaved);
+    assert_eq!(versions(&ed, s), (vec![version.clone()], Kept::Unsaved));
+
+    ok(save(&ed, s, Some("t.clp")));
+    assert_eq!(review(&ed, s).kept, Kept::Stored);
+    // Save As carries them too.
+    ok(save(&ed, s, Some("u.clp")));
+    let exported = dir.path().join("t.clm");
+    ok(send(
+        &ed,
+        Command::ExportClm {
+            session: s,
+            path: "t.clm".into(),
+        },
+    ));
+    let model = ed.with_model(s, |m| m.to_clm_bytes().unwrap()).unwrap();
+    ok(close(&ed, s, false));
+
+    // A .clm is the model alone.
+    assert_eq!(std::fs::read(&exported).unwrap(), model);
+    for key in ["t.clp", "u.clp"] {
+        let ed = editor(dir.path());
+        let opened = open(&ed, key, false);
+        let kept = kept_of(&ed, opened);
+        assert_eq!(
+            (kept.body.as_str(), kept.image, kept.version),
+            ("look", picture(7), version.clone()),
+            "{key}"
+        );
+        assert_eq!(kept.version_bytes, bytes, "{key}");
+    }
+}
+
+#[test]
+fn a_host_that_owns_the_store_keeps_the_review_and_versions_in_it() {
+    let store = MemoryStore::default();
+    let ed = Editor::new().with_pumped_projects();
+    let s = new_session(&ed, "t");
+    ok(add_group(&ed, s, "a"));
+    ok(save(&ed, s, Some("lib/t.clp")));
+    assert!(pump(&ed, "lib/t.clp", &store));
+    comment_with(&ed, s, "look", picture(9));
+    assert!(info(&ed, s).dirty, "a comment is saved as an edit is");
+    let version = save_version(&ed, s, "one");
+    let bytes = version_bytes(&ed, s, 1);
+    assert!(pump(&ed, "lib/t.clp", &store));
+    assert!(!info(&ed, s).dirty);
+
+    let other = Editor::new().with_pumped_projects();
+    let opened = open_pumped(&other, "lib/t.clp", &store, None);
+    let kept = kept_of(&other, opened);
+    assert_eq!(
+        (kept.body.as_str(), kept.image, kept.version),
+        ("look", picture(9), version)
+    );
+    assert_eq!(kept.version_bytes, bytes);
+}
+
+#[test]
+fn a_session_that_only_reads_its_project_reads_its_kept_files_and_saves_them_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let ed = editor(dir.path());
+        let s = new_session(&ed, "t");
+        comment_with(&ed, s, "look", picture(11));
+        ok(add_group(&ed, s, "a"));
+        save_version(&ed, s, "one");
+        ok(save(&ed, s, Some("t.clp")));
+        ok(close(&ed, s, false));
+    }
+    let (holder, held) = {
+        let ed = editor(dir.path());
+        let s = open(&ed, "t.clp", false);
+        (ed, s)
+    };
+    let ed = editor(dir.path());
+    let reading = open(&ed, "t.clp", false);
+    assert!(matches!(
+        info(&ed, reading).read_only,
+        Some(ReadOnly::OpenElsewhere { .. })
+    ));
+    let kept = kept_of_unsaved(&ed, reading);
+    assert_eq!(kept.image, picture(11));
+
+    ok(save(&ed, reading, Some("u.clp")));
+    ok(close(&ed, reading, false));
+    let file = ClpFile::open(dir.path().join("u.clp")).unwrap();
+    let checked = catchlight_project::check(&file).unwrap();
+    assert!(checked.problems.is_empty(), "{:?}", checked.problems);
+    drop(file);
+    let again = editor(dir.path());
+    let reopened = open(&again, "u.clp", false);
+    let saved = kept_of(&again, reopened);
+    assert_eq!(saved.image, picture(11));
+    assert_eq!(saved.version_bytes, kept.version_bytes);
+    ok(close(&holder, held, false));
+}
+
+/// [`kept_of`] for a session that keeps them nowhere it can write.
+fn kept_of_unsaved(editor: &Editor, session: SessionId) -> KeptBack {
+    assert_eq!(review(editor, session).kept, Kept::Unsaved);
+    assert_eq!(versions(editor, session).1, Kept::Unsaved);
+    let review = review(editor, session);
+    let comment = &review.threads[0].comments[0];
+    let version = versions(editor, session).0.remove(0);
+    KeptBack {
+        body: comment.body.clone(),
+        image: image_bytes(editor, session, comment.images[0].image),
+        version_bytes: version_bytes(editor, session, version.version),
+        version,
+    }
+}

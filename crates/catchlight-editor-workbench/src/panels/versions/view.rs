@@ -150,7 +150,6 @@ fn date(ms: u64) -> String {
 
 const fn kept_text(kept: Kept) -> Option<&'static str> {
     match kept {
-        Kept::Session => Some("Versions last until this editor closes."),
         Kept::Unsaved => Some("Save the model to keep its versions."),
         Kept::Unreadable => Some(
             "Versions kept with this model could not be read and were left untouched. New ones \

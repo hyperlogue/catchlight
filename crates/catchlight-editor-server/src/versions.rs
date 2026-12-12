@@ -1,14 +1,15 @@
 //! A session's saved versions: snapshots of its model's `.clm` bytes,
-//! numbered per model and kept beside it as its review is. Saving one moves
-//! no revision and writes no model file.
+//! numbered per model and kept with it as its review is. Saving one moves
+//! no revision and changes no model.
 //!
-//! A store holds `versions/<n>.json` per version, never rewritten, and the
-//! bytes cut into content-defined chunks under `versions/chunks/<sha256>`:
+//! The model's files hold `versions/<n>.json` per version, never
+//! rewritten, and the bytes cut into content-defined chunks under
+//! `versions/chunks/<sha256>`:
 //! consecutive versions mostly share their textures, and a cut that depends
 //! only on nearby bytes finds the same chunks around an edit. A version is
 //! its chunks concatenated, checked against the hash it was saved with.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 
@@ -17,8 +18,7 @@ use catchlight_editor_protocol::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::editor::lock;
-use crate::kept_store::KeptStore;
+use crate::kept::KeptFiles;
 use crate::lifecycle::sha256;
 use crate::session::Captured;
 use crate::{Editor, EditorError, Payload};
@@ -109,7 +109,7 @@ struct Keyed {
     digest: String,
 }
 
-/// One version as a store keeps it.
+/// One version as the model's files keep it.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 struct Record {
     format: u32,
@@ -121,18 +121,15 @@ struct Record {
     keyed: Option<Keyed>,
 }
 
-/// A session's versions and what its store is known to hold of them.
+/// A session's versions.
 #[derive(Debug, Default)]
 pub struct Versions {
     records: Vec<Record>,
-    /// Chunks not yet in the store under the session's key: every chunk is
-    /// here, in `stored`, or both.
-    held: HashMap<String, Arc<[u8]>>,
-    stored: HashSet<String>,
-    /// How many of `records`, oldest first, the store holds.
-    written: usize,
     /// Every distinct chunk's length, for the byte limit.
     sizes: HashMap<String, u32>,
+    /// Chunks of versions saved while those in the files cannot be read,
+    /// which are not written there.
+    held: HashMap<String, Arc<[u8]>>,
     /// Set when the kept versions could not be read. Nothing is written
     /// while it stands, so files a person may still want are never replaced.
     unreadable: Option<String>,
@@ -190,7 +187,7 @@ pub struct Draft {
     pub key: Option<String>,
 }
 
-/// What a record read from a store must hold before its chunk names reach a
+/// What a record read from the files must hold before its chunk names reach a
 /// path or its length reaches an allocation: names that are sha256 digests,
 /// lengths a save could have cut, and a length that is their sum.
 fn check_record(record: &Record) -> Result<(), String> {
@@ -217,8 +214,7 @@ fn check_record(record: &Record) -> Result<(), String> {
     Ok(())
 }
 
-/// A version prepared under the session lock, kept only once its
-/// [`Unwritten`] has been written.
+/// A version prepared, not yet among the session's versions.
 pub struct NewVersion {
     record: Record,
     /// Chunks none of the session's versions holds yet.
@@ -231,62 +227,24 @@ pub enum Prepared {
     Repeat(VersionInfo),
 }
 
-/// Files a store lacks under one model key, in the order they must land.
-pub struct Unwritten {
-    key: String,
-    chunks: Vec<(String, Arc<[u8]>)>,
-    /// Names and documents, oldest first.
-    records: Vec<(String, Vec<u8>)>,
-}
-
-/// Each chunk before any record, so a record is written after every chunk it
-/// names.
-fn write(store: &dyn KeptStore, unwritten: &Unwritten) -> io::Result<()> {
-    let key = unwritten.key.as_str();
-    for (hash, bytes) in &unwritten.chunks {
-        store.write(key, &chunk_name(hash), bytes)?;
-    }
-    for (name, document) in &unwritten.records {
-        // Two sessions on one model must not both number a version n.
-        if let Some(there) = store.read(key, name)?
-            && there != *document
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!(
-                    "{} was saved meanwhile by another session on this model; reopen it",
-                    store.place(key, name)
-                ),
-            ));
-        }
-        store.write(key, name, document)?;
-    }
-    Ok(())
-}
-
 impl Versions {
-    /// The versions `key` was left with. Versions that cannot be read never
-    /// block opening their model.
-    pub(crate) fn open(store: &dyn KeptStore, key: &str) -> Self {
-        if !store.keeps() {
-            return Self::default();
-        }
+    /// The versions `files` hold. Versions that cannot be read never block
+    /// opening their model.
+    pub(crate) fn open(files: &KeptFiles) -> Self {
         let mut versions = Self::default();
         for n in 1.. {
             let name = record_name(n);
-            let read = store.read(key, &name).and_then(|found| {
+            let read = files.read(&name).and_then(|found| {
                 found
                     .map(|bytes| {
                         let record: Record = serde_json::from_slice(&bytes)
-                            .map_err(|e| bad(format!("{}: {e}", store.place(key, &name))))?;
+                            .map_err(|e| bad(format!("{name}: {e}")))?;
                         if record.format != RECORD_FORMAT || record.info.version != n {
                             return Err(bad(format!(
-                                "{}: not version {n} in format {RECORD_FORMAT}",
-                                store.place(key, &name)
+                                "{name}: not version {n} in format {RECORD_FORMAT}"
                             )));
                         }
-                        check_record(&record)
-                            .map_err(|why| bad(format!("{}: {why}", store.place(key, &name))))?;
+                        check_record(&record).map_err(|why| bad(format!("{name}: {why}")))?;
                         Ok(record)
                     })
                     .transpose()
@@ -294,7 +252,6 @@ impl Versions {
             match read {
                 Ok(Some(record)) => {
                     for (hash, len) in &record.chunks {
-                        versions.stored.insert(hash.clone());
                         versions.sizes.insert(hash.clone(), *len);
                     }
                     versions.records.push(record);
@@ -308,30 +265,18 @@ impl Versions {
                 }
             }
         }
-        versions.written = versions.records.len();
         versions
     }
 
-    pub(crate) fn kept(&self, store: &dyn KeptStore, key: Option<&str>) -> Kept {
-        if !store.keeps() {
-            Kept::Session
-        } else if key.is_none() {
-            Kept::Unsaved
-        } else if self.unreadable.is_some() {
-            Kept::Unreadable
-        } else {
-            Kept::Stored
-        }
+    pub(crate) fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
     }
 
-    pub(crate) fn list(&self, store: &dyn KeptStore, key: Option<&str>) -> ResponseBody {
-        let kept = self.kept(store, key);
+    pub(crate) fn list(&self, kept: Kept) -> ResponseBody {
         ResponseBody::Versions {
             versions: self.records.iter().map(|r| r.info.clone()).collect(),
             kept,
-            kept_problem: (kept == Kept::Unreadable)
-                .then(|| self.unreadable.clone())
-                .flatten(),
+            kept_problem: self.unreadable.clone(),
         }
     }
 
@@ -428,133 +373,30 @@ impl Versions {
         }))
     }
 
-    /// What the store lacks under `key` of these versions and of `adding`,
-    /// to be written with the session unlocked and then
-    /// [`commit`](Self::commit)ted. `None` when nothing is to be written.
-    pub(crate) fn unwritten(
-        &self,
-        store: &dyn KeptStore,
-        key: Option<&str>,
-        adding: Option<&NewVersion>,
-    ) -> io::Result<Option<Unwritten>> {
-        let Some(key) = key else { return Ok(None) };
-        if !store.keeps() || self.unreadable.is_some() {
-            return Ok(None);
-        }
-        let records: Vec<&Record> = self.records[self.written..]
-            .iter()
-            .chain(adding.map(|a| &a.record))
-            .collect();
-        if records.is_empty() {
-            return Ok(None);
-        }
-        let mut unwritten = Unwritten {
-            key: key.to_owned(),
-            chunks: Vec::new(),
-            records: Vec::with_capacity(records.len()),
-        };
-        let mut queued = HashSet::new();
-        for record in records {
-            for (hash, _) in &record.chunks {
-                if self.stored.contains(hash) || !queued.insert(hash.clone()) {
-                    continue;
-                }
-                let bytes = self
-                    .held
-                    .get(hash)
-                    .or_else(|| adding.and_then(|a| a.fresh.get(hash)))
-                    .ok_or_else(|| {
-                        bad(format!(
-                            "a piece of version {} is lost",
-                            record.info.version
-                        ))
-                    })?;
-                unwritten.chunks.push((hash.clone(), bytes.clone()));
+    /// Takes in `adding`, its chunks before the record that names them.
+    pub(crate) fn add(&mut self, files: &mut KeptFiles, adding: NewVersion) -> io::Result<()> {
+        let NewVersion { record, fresh } = adding;
+        if self.unreadable.is_none() {
+            for (hash, piece) in &fresh {
+                files.write(&chunk_name(hash), Arc::clone(piece))?;
             }
-            let document = serde_json::to_vec(record).map_err(bad)?;
-            unwritten
-                .records
-                .push((record_name(record.info.version), document));
+            let document = serde_json::to_vec(&record).map_err(bad)?;
+            files.write(&record_name(record.info.version), document.as_slice())?;
         }
-        Ok(Some(unwritten))
-    }
-
-    /// Takes in `adding` and what [`write()`] stored. A failed write commits
-    /// nothing: its chunks are named by their content and its records are
-    /// checked against what is there, so the next write repeats it safely.
-    pub(crate) fn commit(&mut self, adding: Option<NewVersion>, written: Option<Unwritten>) {
-        if let Some(NewVersion { record, fresh }) = adding {
-            for (hash, piece) in fresh {
-                self.sizes.insert(hash.clone(), piece.len() as u32);
+        for (hash, piece) in fresh {
+            self.sizes.insert(hash.clone(), piece.len() as u32);
+            if self.unreadable.is_some() {
                 self.held.insert(hash, piece);
             }
-            self.records.push(record);
         }
-        if let Some(written) = written {
-            self.stored
-                .extend(written.chunks.into_iter().map(|(hash, _)| hash));
-            self.written = self.records.len();
-            let stored = &self.stored;
-            self.held.retain(|hash, _| !stored.contains(hash));
-        }
-    }
-
-    /// Writes what the store does not hold yet under `key`.
-    pub(crate) fn persist(&mut self, store: &dyn KeptStore, key: Option<&str>) -> io::Result<()> {
-        if let Some(unwritten) = self.unwritten(store, key, None)? {
-            write(store, &unwritten)?;
-            self.commit(None, Some(unwritten));
-        }
+        self.records.push(record);
         Ok(())
-    }
-
-    /// The session's model now lives at `to`: read what only the store
-    /// under `from` holds, then write every version under the new key,
-    /// replacing whatever versions were kept for it.
-    pub(crate) fn rekey(
-        &mut self,
-        store: &dyn KeptStore,
-        from: Option<&str>,
-        to: &str,
-    ) -> io::Result<()> {
-        if !store.keeps() {
-            return Ok(());
-        }
-        if let Some(from) = from.filter(|_| self.unreadable.is_none()) {
-            for record in &self.records {
-                for (hash, _) in &record.chunks {
-                    if self.held.contains_key(hash) {
-                        continue;
-                    }
-                    let bytes = store.read(from, &chunk_name(hash))?.ok_or_else(|| {
-                        bad(format!(
-                            "{} is missing",
-                            store.place(from, &chunk_name(hash))
-                        ))
-                    })?;
-                    self.held.insert(hash.clone(), Arc::from(bytes));
-                }
-            }
-        }
-        self.stored.clear();
-        self.written = 0;
-        self.unreadable = None;
-        let mut stale = self.records.len() as u64 + 1;
-        while store.read(to, &record_name(stale))?.is_some() {
-            store.delete(to, &record_name(stale))?;
-            stale += 1;
-        }
-        for n in 1..=self.records.len() as u64 {
-            store.delete(to, &record_name(n))?;
-        }
-        self.persist(store, Some(to))
     }
 
     /// A version's `.clm`, exactly as it was saved.
     pub(crate) fn bytes(
         &self,
-        store: &dyn KeptStore,
-        key: Option<&str>,
+        files: &KeptFiles,
         version: u64,
     ) -> Result<(VersionInfo, Vec<u8>), EditorError> {
         let record = self.record(version)?;
@@ -565,16 +407,9 @@ impl Versions {
                 continue;
             }
             let name = chunk_name(hash);
-            let read = match key {
-                Some(key) => store.read(key, &name)?,
-                None => None,
-            };
-            let piece = read.ok_or_else(|| {
-                bad(format!(
-                    "version {version} is missing a piece: {}",
-                    key.map_or_else(|| name.clone(), |key| store.place(key, &name))
-                ))
-            })?;
+            let piece = files
+                .read(&name)?
+                .ok_or_else(|| bad(format!("version {version} is missing a piece: {name}")))?;
             bytes.extend_from_slice(&piece);
         }
         if sha256(&bytes) != record.info.sha256 {
@@ -591,9 +426,7 @@ impl Editor {
         version: u64,
     ) -> Result<Captured<(VersionInfo, Vec<u8>, String)>, EditorError> {
         self.with_session_captured(session, |s| {
-            let (info, bytes) = s
-                .versions
-                .bytes(&*self.kept_store, s.kept.as_deref(), version)?;
+            let (info, bytes) = s.versions.bytes(&s.files, version)?;
             Ok((info, bytes, s.title.clone()))
         })
     }
@@ -618,50 +451,33 @@ impl Editor {
                     author,
                     key,
                 };
-                let queue = self.save_queue(session)?;
-                let _saving = lock(&queue);
                 let captured = self.with_session_captured(session, |s| {
                     s.writable()?;
                     let bytes = s.model.to_clm_bytes()?;
-                    match s
-                        .versions
-                        .prepare(self.version_limits, draft, &bytes, s.rev, time)?
-                    {
-                        Prepared::Repeat(info) => Ok(Err(info)),
+                    let prepared =
+                        s.versions
+                            .prepare(self.version_limits, draft, &bytes, s.rev, time)?;
+                    match prepared {
+                        Prepared::Repeat(info) => Ok((info, false)),
                         Prepared::New(adding) => {
-                            let unwritten = s.versions.unwritten(
-                                &*self.kept_store,
-                                s.kept.as_deref(),
-                                Some(&adding),
-                            )?;
-                            Ok(Ok((adding, unwritten)))
+                            let info = adding.record.info.clone();
+                            s.versions.add(&mut s.files, adding)?;
+                            s.hand_files_to_project();
+                            Ok((info, true))
                         }
                     }
                 })?;
-                let version = match captured.value {
-                    Err(repeated) => repeated,
-                    Ok((adding, unwritten)) => {
-                        if let Some(unwritten) = &unwritten {
-                            write(&*self.kept_store, unwritten)?;
-                        }
-                        let version = adding.record.info.clone();
-                        // A session closed meanwhile has no versions left to
-                        // record this in; the store holds it all the same.
-                        let _ = self.with_session(session, |s| {
-                            s.versions.commit(Some(adding), unwritten);
-                            Ok(())
-                        });
-                        self.notify(Event::VersionsChanged { session });
-                        version
-                    }
-                };
+                let (version, added) = captured.value;
+                if added {
+                    self.notify(Event::VersionsChanged { session });
+                }
                 Ok(Captured {
                     value: ResponseBody::Version { version },
                     rev: captured.rev,
                 })
             }
             Command::VersionList { session } => self.with_session_captured(session, |s| {
-                Ok(s.versions.list(&*self.kept_store, s.kept.as_deref()))
+                Ok(s.versions.list(s.kept(s.versions.unreadable().is_some())))
             }),
             Command::VersionGet { session, version } => {
                 let captured = self.versions_of(session, version)?;
@@ -715,11 +531,13 @@ impl Editor {
 #[cfg(test)]
 mod tests {
 
-    use std::path::{Path, PathBuf};
+    use std::collections::HashSet;
+    use std::path::Path;
     use std::sync::Mutex;
 
     use super::*;
-    use crate::{Attachments, FileStorage, GrantedStorage, SidecarKeptStore, UserKeptStore};
+    use crate::kept::on_disk;
+    use crate::{Attachments, FileStorage};
 
     struct Fixture {
         editor: Editor,
@@ -923,37 +741,6 @@ mod tests {
         png
     }
 
-    fn temp(label: &str) -> PathBuf {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("cl-{label}-{}-{nth}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    fn files_under(dir: &Path) -> Vec<String> {
-        let mut found = Vec::new();
-        let mut stack = vec![dir.to_path_buf()];
-        while let Some(at) = stack.pop() {
-            for entry in std::fs::read_dir(&at).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else {
-                    found.push(
-                        path.strip_prefix(dir)
-                            .unwrap()
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
-                }
-            }
-        }
-        found.sort();
-        found
-    }
-
     #[test]
     fn a_version_is_numbered_kept_as_it_was_and_moves_nothing() {
         let mut f = Fixture::new(Editor::with_storage(Arc::new(crate::NoStorage)));
@@ -982,7 +769,7 @@ mod tests {
         assert_ne!(f.bytes(2), at_first);
         let (listed, kept) = f.list();
         assert_eq!(listed, [first, second]);
-        assert_eq!(kept, Kept::Session);
+        assert_eq!(kept, Kept::Unsaved);
         assert_eq!(f.version_events(), 2);
 
         assert_eq!(
@@ -1344,14 +1131,44 @@ mod tests {
         }
     }
 
+    fn editor(dir: &Path) -> Editor {
+        Editor::with_storage(Arc::new(FileStorage::new(dir).unwrap()))
+    }
+
+    fn opened(dir: &Path, key: &str) -> Fixture {
+        Fixture::on(
+            editor(dir),
+            Command::SessionOpen {
+                path: key.into(),
+                unlocked: false,
+            },
+        )
+    }
+
+    impl Fixture {
+        /// Closes the session, which saves it, and lets go of its project.
+        fn close(mut self) {
+            let session = self.session;
+            self.ok(Command::SessionClose {
+                session,
+                force: false,
+            });
+        }
+    }
+
+    /// The files of the first model of the closed project at `path`.
+    fn names(path: &Path) -> Vec<String> {
+        on_disk::names(path)
+            .into_iter()
+            .map(|key| key.split_once('/').unwrap().1.to_owned())
+            .collect()
+    }
+
     #[test]
-    fn an_unsaved_models_versions_are_written_out_when_it_is_first_saved() {
-        let dir = temp("versions-unsaved");
-        let editor = || {
-            Editor::with_storage(Arc::new(FileStorage::new(&dir).unwrap()))
-                .with_kept_store(Arc::new(SidecarKeptStore::new(&dir)))
-        };
-        let mut f = Fixture::new(editor());
+    fn an_unsaved_models_versions_go_into_the_project_it_is_first_saved_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut f = Fixture::new(editor(dir));
         f.saved(Some("draft"));
         assert_eq!(f.list().1, Kept::Unsaved);
         let draft = f.bytes(1);
@@ -1363,8 +1180,7 @@ mod tests {
         });
         assert_eq!(f.version_events(), events + 1, "how long they last changed");
         assert_eq!(f.list().1, Kept::Stored);
-        let kept = dir.join("m.clp.kept");
-        let files = files_under(&kept);
+        let files = names(&dir.join("m.clp"));
         assert!(files.contains(&"versions/1.json".to_owned()), "{files:?}");
         assert!(files.iter().any(|f| f.starts_with("versions/chunks/")));
 
@@ -1373,192 +1189,78 @@ mod tests {
             session,
             path: Some("n.clp".into()),
         });
-        assert_eq!(files_under(&dir.join("n.clp.kept")), files);
+        let listed = f.list();
+        f.close();
+        assert_eq!(names(&dir.join("n.clp")), files);
 
-        let mut g = Fixture::on(
-            editor(),
-            Command::SessionOpen {
-                path: "n.clp".into(),
-                unlocked: true,
-            },
-        );
-        assert_eq!(g.list(), f.list());
+        let mut g = opened(dir, "n.clp");
+        assert_eq!(g.list(), listed);
         assert_eq!(g.bytes(1), draft);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Both stores: what one editor saved, another reads back byte for byte,
-    /// and the number after it is never handed out again.
+    /// What one editor saved, another reads back byte for byte from the
+    /// project, and the number after it is never handed out again.
     #[test]
-    fn versions_outlive_the_editor_in_either_store() {
-        for beside in [false, true] {
-            let dir = temp("versions-kept");
-            let models = dir.join("models");
-            std::fs::create_dir_all(&models).unwrap();
-            let kept_dir = if beside {
-                models.clone()
-            } else {
-                dir.join("kept")
-            };
-            let store: Arc<dyn KeptStore> = if beside {
-                Arc::new(SidecarKeptStore::new(&models))
-            } else {
-                Arc::new(UserKeptStore::new(&models, &kept_dir))
-            };
-            let editor = || {
-                Editor::with_storage(Arc::new(FileStorage::new(&models).unwrap()))
-                    .with_kept_store(store.clone())
-            };
-            let mut f = Fixture::new(editor());
-            let session = f.session;
-            f.textured(noise_png(7));
-            f.ok(Command::Save {
-                session,
-                path: Some("m.clp".into()),
-            });
-            let v1 = f.saved(Some("baseline"));
-            f.group("tweak");
-            let v2 = f.saved(None);
-            let (b1, b2) = (f.bytes(1), f.bytes(2));
-            assert!(b1.len() > 200_000, "{} bytes", b1.len());
+    fn versions_outlive_the_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let path = dir.join("m.clp");
+        let mut f = Fixture::new(editor(dir));
+        let session = f.session;
+        f.textured(noise_png(7));
+        f.ok(Command::Save {
+            session,
+            path: Some("m.clp".into()),
+        });
+        let v1 = f.saved(Some("baseline"));
+        f.group("tweak");
+        let v2 = f.saved(None);
+        let (b1, b2) = (f.bytes(1), f.bytes(2));
+        assert!(b1.len() > 200_000, "{} bytes", b1.len());
+        f.close();
 
-            // The texture is kept once for both versions.
-            let chunks: u64 = files_under(&kept_dir)
+        // The texture is kept once for both versions.
+        let chunks = on_disk::bytes_under(&path, "versions/chunks/");
+        assert!(
+            names(&path)
                 .iter()
-                .filter(|f| f.contains("versions/chunks/"))
-                .map(|f| std::fs::metadata(kept_dir.join(f)).unwrap().len())
-                .sum();
-            assert!(
-                chunks < b1.len() as u64 + b2.len() as u64 / 2,
-                "{chunks} bytes kept for {} + {}",
-                b1.len(),
-                b2.len()
-            );
+                .any(|f| f.starts_with("versions/chunks/"))
+        );
+        // Every chunk is named, so none is garbage.
+        let store = catchlight_project_sqlite::ClpFile::open(&path).unwrap();
+        assert_eq!(catchlight_project::collect_garbage(&store).unwrap(), []);
+        drop(store);
+        assert!(
+            chunks < b1.len() as u64 + b2.len() as u64 / 2,
+            "{chunks} bytes kept for {} + {}",
+            b1.len(),
+            b2.len()
+        );
 
-            let mut g = Fixture::on(
-                editor(),
-                Command::SessionOpen {
-                    path: "m.clp".into(),
-                    unlocked: true,
-                },
-            );
-            assert_eq!(g.list(), (vec![v1, v2], Kept::Stored));
-            assert_eq!(g.bytes(1), b1);
-            assert_eq!(g.bytes(2), b2);
-            assert_eq!(g.saved(None).version, 3);
-            let mut h = Fixture::on(
-                editor(),
-                Command::SessionOpen {
-                    path: "m.clp".into(),
-                    unlocked: true,
-                },
-            );
-            assert_eq!(h.list().0.len(), 3);
-
-            // A second session on the model must not number a version 4 too.
-            g.saved(None);
-            assert!(!h.save(None, None).is_ok_reply());
-            std::fs::remove_dir_all(&dir).ok();
-        }
-    }
-
-    /// The app grants the folder of a file picked through a system dialog;
-    /// its versions are kept by where that file is, whatever key reached it.
-    #[test]
-    fn versions_of_a_file_reached_through_a_grant_are_kept_by_where_it_is() {
-        for beside in [false, true] {
-            let dir = temp("versions-granted");
-            let models = dir.join("models");
-            let picked = dir.join("picked");
-            std::fs::create_dir_all(&models).unwrap();
-            std::fs::create_dir_all(&picked).unwrap();
-            let kept_dir = dir.join("kept");
-            let store: Arc<dyn KeptStore> = if beside {
-                Arc::new(SidecarKeptStore::new(&models))
-            } else {
-                Arc::new(UserKeptStore::new(&models, &kept_dir))
-            };
-            let storage = Arc::new(GrantedStorage::new(&models).unwrap());
-            let editor = || Editor::with_storage(storage.clone()).with_kept_store(store.clone());
-            let key = picked.join("m.clp").display().to_string();
-
-            let mut f = Fixture::new(editor());
-            let session = f.session;
-            let refused = f.send(Command::Save {
-                session,
-                path: Some(key.clone()),
-            });
-            assert!(matches!(refused, Reply::Err { .. }), "{refused:?}");
-            storage.grant(&picked).unwrap();
-            f.ok(Command::Save {
-                session,
-                path: Some(key.clone()),
-            });
-            let v1 = f.saved(Some("baseline"));
-
-            let canonical = std::fs::canonicalize(picked.join("m.clp")).unwrap();
-            if beside {
-                assert!(picked.join("m.clp.kept/versions/1.json").exists());
-                assert!(files_under(&models).is_empty());
-            } else {
-                let kept = files_under(&kept_dir);
-                assert!(
-                    kept.iter().any(|f| f.ends_with("versions/1.json")),
-                    "{kept:?}"
-                );
-                let record = kept.iter().find(|f| f.ends_with("/model")).unwrap();
-                assert_eq!(
-                    std::fs::read_to_string(kept_dir.join(record)).unwrap(),
-                    canonical.to_str().unwrap()
-                );
-            }
-
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&picked, dir.join("alias")).unwrap();
-            let alias = dir.join("alias/m.clp").display().to_string();
-            let reopened = if cfg!(unix) {
-                vec![key, alias]
-            } else {
-                vec![key]
-            };
-            for path in reopened {
-                let mut g = Fixture::on(
-                    editor(),
-                    Command::SessionOpen {
-                        path,
-                        unlocked: true,
-                    },
-                );
-                assert_eq!(g.list(), (vec![v1.clone()], Kept::Stored));
-            }
-            std::fs::remove_dir_all(&dir).ok();
-        }
+        let mut g = opened(dir, "m.clp");
+        assert_eq!(g.list(), (vec![v1, v2], Kept::Stored));
+        assert_eq!(g.bytes(1), b1, "read from the project when asked for");
+        assert_eq!(g.bytes(2), b2);
+        assert_eq!(g.saved(None).version, 3);
+        g.close();
+        assert_eq!(opened(dir, "m.clp").list().0.len(), 3);
     }
 
     #[test]
     fn versions_that_cannot_be_read_are_left_alone() {
-        let dir = temp("versions-unreadable");
-        let store = Arc::new(SidecarKeptStore::new(&dir));
-        let editor = || {
-            Editor::with_storage(Arc::new(FileStorage::new(&dir).unwrap()))
-                .with_kept_store(store.clone())
-        };
-        let mut f = Fixture::new(editor());
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let path = dir.join("m.clp");
+        let mut f = Fixture::new(editor(dir));
         let session = f.session;
         f.ok(Command::Save {
             session,
             path: Some("m.clp".into()),
         });
         f.saved(None);
-        let record = dir.join("m.clp.kept/versions/1.json");
-        std::fs::write(&record, b"torn").unwrap();
-        let mut g = Fixture::on(
-            editor(),
-            Command::SessionOpen {
-                path: "m.clp".into(),
-                unlocked: true,
-            },
-        );
+        f.close();
+        on_disk::replace(&path, "versions/1.json", b"torn");
+        let mut g = opened(dir, "m.clp");
         let session = g.session;
         match g.ok(Command::VersionList { session }) {
             ResponseBody::Versions {
@@ -1572,29 +1274,27 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        g.saved(None);
-        assert_eq!(std::fs::read(&record).unwrap(), b"torn");
-        std::fs::remove_dir_all(&dir).ok();
+        let saved = g.saved(None);
+        assert_eq!(g.bytes(saved.version).len() as u64, saved.byte_length);
+        g.close();
+        assert_eq!(on_disk::read(&path, "versions/1.json"), b"torn");
     }
 
     #[test]
     fn a_record_that_names_chunks_it_cannot_have_is_unreadable() {
-        let dir = temp("versions-forged");
-        let store = Arc::new(SidecarKeptStore::new(&dir));
-        let editor = || {
-            Editor::with_storage(Arc::new(FileStorage::new(&dir).unwrap()))
-                .with_kept_store(store.clone())
-        };
-        let mut f = Fixture::new(editor());
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let path = dir.join("m.clp");
+        let mut f = Fixture::new(editor(dir));
         let session = f.session;
         f.ok(Command::Save {
             session,
             path: Some("m.clp".into()),
         });
         f.saved(None);
-        let record = dir.join("m.clp.kept/versions/1.json");
+        f.close();
         let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+            serde_json::from_slice(&on_disk::read(&path, "versions/1.json")).unwrap();
         let hash = saved["chunks"][0][0].as_str().unwrap().to_owned();
         let len = saved["chunks"][0][1].as_u64().unwrap();
         let forgeries = [
@@ -1606,50 +1306,17 @@ mod tests {
         for (field, value) in forgeries {
             let mut forged = saved.clone();
             forged[field] = value;
-            std::fs::write(&record, serde_json::to_vec(&forged).unwrap()).unwrap();
-            let mut g = Fixture::on(
-                editor(),
-                Command::SessionOpen {
-                    path: "m.clp".into(),
-                    unlocked: true,
-                },
+            on_disk::replace(
+                &path,
+                "versions/1.json",
+                &serde_json::to_vec(&forged).unwrap(),
             );
+            let mut g = opened(dir, "m.clp");
             let (versions, kept) = g.list();
             assert!(versions.is_empty(), "{forged}");
             assert_eq!(kept, Kept::Unreadable, "{forged}");
+            g.close();
         }
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn the_user_store_prunes_versions_with_the_rest() {
-        use std::time::Duration;
-        let dir = temp("versions-gc");
-        let models = dir.join("models");
-        std::fs::create_dir_all(&models).unwrap();
-        let store = UserKeptStore::new(&models, dir.join("kept"));
-        let mut f = Fixture::new(
-            Editor::with_storage(Arc::new(FileStorage::new(&models).unwrap()))
-                .with_kept_store(Arc::new(store.clone())),
-        );
-        let session = f.session;
-        f.ok(Command::Save {
-            session,
-            path: Some("m.clp".into()),
-        });
-        f.saved(None);
-        assert_eq!(store.unused(Duration::ZERO).unwrap(), []);
-        std::fs::remove_file(models.join("m.clp")).unwrap();
-        let unused = store.unused(Duration::ZERO).unwrap();
-        assert_eq!(unused.len(), 1);
-        let on_disk: u64 = files_under(&unused[0].dir)
-            .iter()
-            .map(|f| std::fs::metadata(unused[0].dir.join(f)).unwrap().len())
-            .sum();
-        assert_eq!(unused[0].bytes, on_disk, "nested chunks are counted");
-        assert_eq!(store.prune(Duration::ZERO).unwrap(), unused);
-        assert!(!unused[0].dir.exists());
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

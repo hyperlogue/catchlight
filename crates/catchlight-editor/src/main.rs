@@ -3,7 +3,6 @@
 //! catchlight-editor --check <model.clm>
 //! catchlight-editor rig <source> -o <model.clm> [options]
 //! catchlight-editor config [set-key | remove-key | set-model <model>]
-//! catchlight-editor gc [--dry-run] [--unused-days <n>] [--keep <user|dir>]
 //! ```
 //!
 //! `--check` opens the model, presents one viewport frame of it and exits:
@@ -26,7 +25,6 @@ usage:
   catchlight-editor split <drawing> -o <folder> [options]
   catchlight-editor rig <source> -o <model.clm> [options]
   catchlight-editor config [set-key | remove-key | set-model <model>]
-  catchlight-editor gc [--dry-run] [--unused-days <n>] [--keep <user|dir>]
 
 With no subcommand it opens the Editor's window, with the project to edit,
 the model to look at, or a drawing or See-through layers to make a
@@ -45,18 +43,14 @@ rig builds a rigged model from See-through's layers; see
 config saves the OpenAI or Gemini API key and model that draw a rig's mouth
 shapes, closed eyes and head graph; see `catchlight-editor config --help`.
 
-gc removes the threads and versions kept for models that no longer exist; see
-`catchlight-editor gc --help`.
-
-split, rig, config and gc open no window. Agents drive a running Editor with
+split, rig and config open no window. Agents drive a running Editor with
 `catchlight-editor-cli`; run `catchlight-editor-cli guide` first.";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let rest = args.get(1..).unwrap_or_default();
-    let finish = |done: anyhow::Result<bool>| match done {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+    let finish = |done: anyhow::Result<()>| match done {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{NAME}: {error:#}");
             ExitCode::FAILURE
@@ -71,10 +65,9 @@ fn main() -> ExitCode {
             println!("{NAME} {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Some("split") => finish(headless::split::command(rest).map(|()| true)),
-        Some("rig") => finish(headless::rig::command(rest).map(|()| true)),
-        Some("config") => finish(headless::config::command(rest).map(|()| true)),
-        Some("gc") => finish(headless::gc::command(rest)),
+        Some("split") => finish(headless::split::command(rest)),
+        Some("rig") => finish(headless::rig::command(rest)),
+        Some("config") => finish(headless::config::command(rest)),
         Some("--check") => catchlight_editor::run(catchlight_editor::Options {
             files: rest.iter().map(PathBuf::from).collect(),
             check: true,

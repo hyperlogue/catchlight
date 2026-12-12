@@ -1,5 +1,5 @@
 /**
- * A session's saved versions: numbered snapshots of its model kept beside it.
+ * A session's saved versions: numbered snapshots of its model kept with it.
  * Not revisions — a revision counts edits and ends with the session. Looking
  * at a version opens it as a read-only session of its own, so the stage shows
  * it through the same replica path as any model while the live one stays put.
@@ -186,8 +186,6 @@ export function relativeTime(ms: number, now = Date.now()): string {
 
 function keptNote(kept: Kept): string | undefined {
   switch (kept) {
-    case "session":
-      return "Versions last until this editor closes.";
     case "unsaved":
       return "Save the model to keep its versions.";
     case "unreadable":

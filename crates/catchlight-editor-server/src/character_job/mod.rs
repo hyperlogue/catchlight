@@ -733,12 +733,11 @@ pub struct CharacterJobs {
     composed: Mutex<Recent<Composed, Vec<u8>>>,
 }
 
-/// This user's jobs directory: `jobs` beside the directory
-/// [`user_kept_dir`](crate::user_kept_dir) names, under
+/// This user's jobs directory: `jobs` in the per-user state directory,
 /// `CATCHLIGHT_STATE_DIR` when it is set.
 #[must_use]
 pub fn user_jobs_dir() -> Option<PathBuf> {
-    Some(crate::kept_store::user_state_dir(|name| std::env::var_os(name))?.join("jobs"))
+    Some(crate::state_dir::user_state_dir(|name| std::env::var_os(name))?.join("jobs"))
 }
 
 fn named(path: &Path, e: io::Error) -> EditorError {

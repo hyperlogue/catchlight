@@ -162,20 +162,19 @@ pub struct Review {
     pub kept_problem: Option<String>,
 }
 
-/// How long what the editor keeps beside a model, its review or its
-/// versions, outlives the session. Says nothing about where it is kept: that
-/// is the editor's choice.
+/// How long what the editor keeps with a model, its review or its
+/// versions, outlives the session. Both are kept in the model's project.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Kept {
-    /// Kept with the model: it is there when the model is next opened.
+    /// Kept in the project with the model: it is there when the project is
+    /// next opened.
     Stored,
-    /// The model has no file yet; it is kept once the model is saved.
-    Unsaved,
-    /// This editor keeps nothing: it lasts until the session closes.
+    /// The session is in no project it can write; it is kept once the
+    /// session is saved to one, and until then lasts until it closes.
     #[default]
-    Session,
+    Unsaved,
     /// What was kept earlier could not be read. It is left as it was and
     /// what is written now lasts until the session closes.
     Unreadable,

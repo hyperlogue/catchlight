@@ -1426,14 +1426,12 @@ export type ReviewImage = {
 };
 
 /**
- * How long what the editor keeps beside a model, its review or its
- * versions, outlives the session. Says nothing about where it is kept: that
- * is the editor's choice.
+ * How long what the editor keeps with a model, its review or its
+ * versions, outlives the session. Both are kept in the model's project.
  */
 export type Kept =
   | "stored"
   | "unsaved"
-  | "session"
   | "unreadable";
 
 /**

@@ -7,7 +7,7 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-use catchlight_project::{BlobHash, ProjectStore};
+use catchlight_project::{BlobHash, Project, ProjectStore};
 use catchlight_project_sqlite::ClpFile;
 
 use common::{bin, fixture, tmp};
@@ -43,6 +43,20 @@ fn a_model_goes_into_a_project_and_comes_out_the_same_bytes() {
     let (code, stdout, stderr) = project("create", &[&model, &clp]);
     assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
     assert!(stdout.contains("records"), "{stdout}");
+
+    // Files kept with the model are named, and are no part of it.
+    {
+        let file = ClpFile::open(&clp).unwrap();
+        let (mut held, mut contents) = Project::open(&file).unwrap();
+        let files = &mut contents.models.values_mut().next().unwrap().files;
+        files.put("review.json", b"{}".as_slice()).unwrap();
+        files.put("versions/chunks/a", vec![7u8; 100_000]).unwrap();
+        held.save(&file, &contents).unwrap();
+    }
+    let (code, stdout, _) = project("check", &[&clp]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("0 blobs nothing names"), "{stdout}");
+
     let (code, _, stderr) = project("export", &[&clp, &out]);
     assert_eq!((code, stderr.as_str()), (0, ""));
     assert_eq!(std::fs::read(&model).unwrap(), std::fs::read(&out).unwrap());

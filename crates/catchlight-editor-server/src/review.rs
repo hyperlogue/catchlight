@@ -1,7 +1,6 @@
-//! A session's review threads. Kept beside the model, never in it: no
-//! revision, no history entry, nothing in the model file. A session with a
-//! file writes each change through to the editor's
-//! [`KeptStore`](crate::KeptStore).
+//! A session's review threads. Kept with the model, never in it: no
+//! revision, no history entry, nothing in the model file. Each change is
+//! written through to the session's files, which its Project saves.
 
 mod commands;
 mod document;

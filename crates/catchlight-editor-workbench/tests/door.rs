@@ -14,7 +14,7 @@ use catchlight_editor_protocol::{
 };
 use catchlight_editor_server::connection::{ConnectionFile, read_connection};
 use catchlight_editor_server::launch::post;
-use catchlight_editor_server::{Editor, FileStorage, HttpOptions, NoKeptStore, bind_http};
+use catchlight_editor_server::{Editor, FileStorage, HttpOptions, bind_http};
 use catchlight_editor_workbench::panels::review::AgentPhase;
 use catchlight_editor_workbench::{Door, DoorOptions, hand_over_to};
 
@@ -279,8 +279,7 @@ fn a_native_launch_beside_serve_opens_its_model_there() {
     model_file(&outside);
     let storage = FileStorage::new(dir.path()).unwrap();
     let root = storage.root().to_path_buf();
-    let host =
-        Arc::new(Editor::with_storage(Arc::new(storage)).with_kept_store(Arc::new(NoKeptStore)));
+    let host = Arc::new(Editor::with_storage(Arc::new(storage)));
     let server = bind_http(
         host.clone(),
         "127.0.0.1:0".parse().unwrap(),

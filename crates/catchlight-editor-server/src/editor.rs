@@ -31,11 +31,11 @@ use crate::ops::{automesh, default_name, emptied_reply, image_dims, make_kind};
 use crate::preview::PreviewRenderer;
 use crate::session::{Captured, Session, SessionStatus};
 use crate::{
-    EditorError, KeptStore, NoKeptStore, Storage, edit, extension_value_info, limits, official,
-    query, replica_query, versions,
+    EditorError, Storage, edit, extension_value_info, limits, official, query, replica_query,
+    versions,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{FileStorage, PreviewError, SidecarKeptStore};
+use crate::{FileStorage, PreviewError};
 
 /// What a [`Command::Preview`] frames when it names no camera: this many world
 /// units tall, centred on the origin.
@@ -157,7 +157,6 @@ pub struct Editor {
     pub(crate) projects: crate::project::Projects,
     /// Whether the host saves Projects itself; see [`Self::with_pumped_projects`].
     pub(crate) pumped: bool,
-    pub(crate) kept_store: Arc<dyn KeptStore>,
     /// Milliseconds since the Unix epoch, for a version's time.
     pub(crate) clock: fn() -> u64,
     /// Told to clients with the session list; see [`mint_instance`].
@@ -221,24 +220,15 @@ fn mint_instance() -> String {
 }
 
 impl Editor {
-    /// Filesystem rooted at the cwd natively, with reviews and versions in
-    /// sidecars there; [`NoStorage`](crate::NoStorage) on wasm, where the
-    /// host must use [`Editor::with_storage`].
+    /// Filesystem rooted at the cwd natively; [`NoStorage`](crate::NoStorage)
+    /// on wasm, where the host must use [`Editor::with_storage`].
     #[must_use]
     pub fn new() -> Self {
         #[cfg(not(target_arch = "wasm32"))]
-        let editor = Self::with_storage(Arc::new(FileStorage::default()))
-            .with_kept_store(Arc::new(SidecarKeptStore::default()));
+        let editor = Self::with_storage(Arc::new(FileStorage::default()));
         #[cfg(target_arch = "wasm32")]
         let editor = Self::with_storage(Arc::new(NoStorage));
         editor
-    }
-
-    /// Where reviews and versions are kept between runs; without this,
-    /// nowhere. Model keys are the ones `storage` is given.
-    pub fn with_kept_store(mut self, store: Arc<dyn KeptStore>) -> Self {
-        self.kept_store = store;
-        self
     }
 
     /// Leaves saving Projects to the host, which owns their stores: it
@@ -278,7 +268,6 @@ impl Editor {
             storage,
             projects: crate::project::Projects::default(),
             pumped: cfg!(target_arch = "wasm32"),
-            kept_store: Arc::new(NoKeptStore),
             clock: system_clock,
             instance: mint_instance(),
             version_limits: versions::VersionLimits::default(),

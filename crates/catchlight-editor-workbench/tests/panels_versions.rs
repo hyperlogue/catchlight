@@ -146,7 +146,7 @@ fn an_empty_list_offers_to_save_the_first() {
     assert_eq!(shown.save.label_max, LABEL_MAX);
     assert_eq!(
         shown.kept.unwrap().text,
-        "Versions last until this editor closes."
+        "Save the model to keep its versions."
     );
     assert!(shown.banner.is_none());
 }

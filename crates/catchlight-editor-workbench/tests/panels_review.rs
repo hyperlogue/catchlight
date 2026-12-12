@@ -214,7 +214,7 @@ fn a_thread_goes_from_written_to_resolved() {
     assert_eq!((send.label.as_str(), send.enabled), ("Send · 1", true));
     assert_eq!(
         shown.kept.unwrap().text,
-        "Comments last until this editor closes."
+        "Save the model to keep these comments."
     );
 
     // The pose it was written at comes back.

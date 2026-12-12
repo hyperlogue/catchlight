@@ -17,7 +17,7 @@ mod face_weights;
 mod http;
 #[cfg(not(target_arch = "wasm32"))]
 mod image_model;
-mod kept_store;
+mod kept;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod launch;
 mod lifecycle;
@@ -31,6 +31,8 @@ mod query;
 mod review;
 mod see_through;
 mod session;
+#[cfg(not(target_arch = "wasm32"))]
+mod state_dir;
 mod storage;
 #[cfg(unix)]
 mod transport;
@@ -47,9 +49,6 @@ pub use face_weights::{LOCAL_FACE_WEIGHTS, face_landmarker};
 pub use http::{HttpOptions, HttpServer, OnLaunch, bind_http, serve_http};
 #[cfg(not(target_arch = "wasm32"))]
 pub use image_model::{ImageModel, ImageModelChange, ImageServiceStatus};
-pub use kept_store::{KeptStore, NoKeptStore};
-#[cfg(not(target_arch = "wasm32"))]
-pub use kept_store::{SidecarKeptStore, UnusedKept, UserKeptStore, user_kept_dir};
 #[cfg(not(target_arch = "wasm32"))]
 pub use preview::PreviewError;
 pub use project::ProjectPlan;

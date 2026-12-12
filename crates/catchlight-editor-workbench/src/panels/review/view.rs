@@ -517,7 +517,6 @@ fn kept_note(review: &Review) -> Option<KeptNote> {
         Kept::Stored => return None,
         _ if review.threads.is_empty() => return None,
         Kept::Unsaved => "Save the model to keep these comments.",
-        Kept::Session => "Comments last until this editor closes.",
     };
     Some(KeptNote {
         kept: review.kept,

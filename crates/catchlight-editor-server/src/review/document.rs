@@ -1,14 +1,13 @@
-//! The kept review document, and what the store holds of it.
+//! The kept review document, and what the session's files hold of it.
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::Arc;
 
 use catchlight_core::Model;
 use catchlight_editor_protocol::*;
 use serde::{Deserialize, Serialize};
 
-use crate::kept_store::KeptStore;
+use crate::kept::KeptFiles;
 
 use super::images::{Image, image_name, media_type_named};
 use super::state::{Keyed, ReviewState, Thread};
@@ -16,13 +15,14 @@ use super::state::{Keyed, ReviewState, Thread};
 const DOCUMENT_VERSION: u32 = 2;
 pub(super) const DOCUMENT: &str = "review.json";
 
-pub(super) fn kept_image(store: &dyn KeptStore, key: &str, name: &str) -> io::Result<Vec<u8>> {
-    store.read(key, name)?.ok_or_else(|| {
+pub(super) fn kept_image(files: &KeptFiles, name: &str) -> io::Result<Vec<u8>> {
+    let bytes = files.read(name)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            format!("{} is missing", store.place(key, name)),
+            format!("review image {name} is missing"),
         )
-    })
+    })?;
+    Ok(bytes.to_vec())
 }
 
 /// The part of a review that outlives the session. Agents, claims and held
@@ -145,7 +145,7 @@ impl ReviewState {
         })
     }
 
-    /// Every image a comment holds, by the name a store keeps it under.
+    /// Every image a comment holds, by the name of the file it is kept in.
     fn claimed(&self) -> BTreeMap<u64, String> {
         self.images
             .iter()
@@ -155,7 +155,7 @@ impl ReviewState {
     }
 }
 
-/// What the store is known to hold for one session's review.
+/// What the session's files are known to hold of its review.
 #[derive(Debug, Default)]
 pub struct ReviewKeeping {
     /// The document as last read or written; `None` forces the next write.
@@ -169,16 +169,13 @@ pub struct ReviewKeeping {
 }
 
 impl ReviewKeeping {
-    /// The review `key` was left with, and what is known of the store. A
-    /// review that cannot be read never blocks opening its model.
-    pub(crate) fn open(store: &dyn KeptStore, key: &str, model: &Model) -> (ReviewState, Self) {
-        if !store.keeps() {
-            return Default::default();
-        }
-        let read = store.read(key, DOCUMENT).and_then(|found| match found {
+    /// The review `files` hold. A review that cannot be read never blocks
+    /// opening its model.
+    pub(crate) fn open(files: &KeptFiles, model: &Model) -> (ReviewState, Self) {
+        let read = files.read(DOCUMENT).and_then(|found| match found {
             Some(bytes) => ReviewState::from_document(&bytes)
-                .map(|state| Some((state, bytes)))
-                .map_err(|e| bad_document(format!("{}: {e}", store.place(key, DOCUMENT)))),
+                .map(|state| Some((state, bytes.to_vec())))
+                .map_err(|e| bad_document(format!("{DOCUMENT}: {e}"))),
             None => Ok(None),
         });
         match read {
@@ -209,29 +206,13 @@ impl ReviewKeeping {
         }
     }
 
-    pub(crate) fn kept(&self, store: &dyn KeptStore, key: Option<&str>) -> Kept {
-        if !store.keeps() {
-            Kept::Session
-        } else if key.is_none() {
-            Kept::Unsaved
-        } else if self.unreadable.is_some() {
-            Kept::Unreadable
-        } else {
-            Kept::Stored
-        }
+    pub(crate) fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
     }
 
-    /// Brings the store to `next`, writing only when what it keeps differs.
-    /// On an error the store still reads as it did: images are put before the
-    /// document that names them and dropped only after one that does not.
-    pub(crate) fn write(
-        &mut self,
-        store: &dyn KeptStore,
-        key: Option<&str>,
-        next: &ReviewState,
-    ) -> io::Result<()> {
-        let Some(key) = key else { return Ok(()) };
-        if !store.keeps() || self.unreadable.is_some() || self.generation == Some(next.generation) {
+    /// Brings `files` to `next`, writing only when what they hold differs.
+    pub(crate) fn write(&mut self, files: &mut KeptFiles, next: &ReviewState) -> io::Result<()> {
+        if self.unreadable.is_some() || self.generation == Some(next.generation) {
             return Ok(());
         }
         if self.written.is_none() && next.blank() {
@@ -252,44 +233,17 @@ impl ReviewKeeping {
                 .get(id)
                 .and_then(|image| image.bytes.as_ref())
                 .ok_or_else(|| bad_document(format!("review image {id} has no bytes to keep")))?;
-            store.write(key, name, bytes)?;
+            files.write(name, bytes.as_slice())?;
         }
-        store.write(key, DOCUMENT, &document)?;
+        files.write(DOCUMENT, document.as_slice())?;
         for (id, name) in &self.stored {
             if !claimed.contains_key(id) {
-                // An orphan file is harmless and the document no longer
-                // names it; the comment's deletion already took effect.
-                let _ = store.delete(key, name);
+                files.delete(name);
             }
         }
         self.stored = claimed;
         self.written = Some(document);
         self.generation = Some(next.generation);
         Ok(())
-    }
-
-    /// The session's model now lives at `to`: read what only the store under
-    /// `from` holds, then write the whole review under the new key.
-    pub(crate) fn rekey(
-        &mut self,
-        store: &dyn KeptStore,
-        from: Option<&str>,
-        to: &str,
-        review: &mut ReviewState,
-    ) -> io::Result<()> {
-        if !store.keeps() {
-            return Ok(());
-        }
-        if let Some(from) = from {
-            let held = review.held.clone();
-            for (id, image) in &mut review.images {
-                if image.bytes.is_none() && !held.contains(id) {
-                    let bytes = kept_image(store, from, &image_name(*id, image.media_type))?;
-                    image.bytes = Some(Arc::new(bytes));
-                }
-            }
-        }
-        *self = Self::default();
-        self.write(store, Some(to), review)
     }
 }

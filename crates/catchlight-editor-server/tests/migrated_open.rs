@@ -205,7 +205,6 @@ fn the_server_binary_warns_on_stderr_when_it_opens_a_format_5_model() {
         .arg("format5_spines.clm")
         .current_dir(&dir)
         .env("XDG_RUNTIME_DIR", &dir)
-        .env("CATCHLIGHT_KEEP", dir.join("kept"))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()

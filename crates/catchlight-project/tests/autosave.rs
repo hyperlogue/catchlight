@@ -215,3 +215,23 @@ fn models_come_and_go_while_saving() {
     let (_, contents) = Project::open(&*store).unwrap();
     assert_eq!(contents.models.keys().collect::<Vec<_>>(), [&second]);
 }
+
+#[test]
+fn a_model_handed_over_alone_keeps_the_files_handed_over_with_it() {
+    let store = Arc::new(MemoryStore::new());
+    let model = model();
+    let (autosave, _) = started(store.clone(), &model, NEVER);
+    let mut held = Contents::of("model", edited(&model, 1))
+        .models
+        .remove(&m1())
+        .unwrap();
+    held.files.put("review.json", b"{}".as_slice()).unwrap();
+    autosave.changed_with_files(m1(), held);
+    autosave.changed(m1(), "model", edited(&model, 2));
+    autosave.flush().unwrap();
+
+    let (_, contents) = Project::open(&*store).unwrap();
+    let saved = &contents.models[&m1()];
+    assert!(saved.model.authored_eq(&edited(&model, 2)).unwrap());
+    assert_eq!(saved.files.names().collect::<Vec<_>>(), ["review.json"]);
+}

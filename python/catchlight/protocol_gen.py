@@ -3886,17 +3886,16 @@ class ReviewImage:
 
 
 class Kept(StrEnum):
-    """How long what the editor keeps beside a model, its review or its
-    versions, outlives the session. Says nothing about where it is kept: that
-    is the editor's choice.
+    """How long what the editor keeps with a model, its review or its
+    versions, outlives the session. Both are kept in the model's project.
     """
 
-    # Kept with the model: it is there when the model is next opened.
+    # Kept in the project with the model: it is there when the project is
+    # next opened.
     STORED = "stored"
-    # The model has no file yet; it is kept once the model is saved.
+    # The session is in no project it can write; it is kept once the
+    # session is saved to one, and until then lasts until it closes.
     UNSAVED = "unsaved"
-    # This editor keeps nothing: it lasts until the session closes.
-    SESSION = "session"
     # What was kept earlier could not be read. It is left as it was and
     # what is written now lasts until the session closes.
     UNREADABLE = "unreadable"

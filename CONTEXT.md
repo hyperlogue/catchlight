@@ -568,7 +568,7 @@ edit count)
 **Version**:
 A numbered snapshot of a model's bytes, saved on purpose by the person or an
 agent with an optional label and summary. Numbered 1, 2, 3… per model and
-never reused or changed; kept beside the model like its review, so it
+never reused or changed; kept with the model like its review, so it
 outlives the session, and not carried into a fork. Saving one is not an
 edit: it moves no revision and does not save the file. **Restoring** one is
 an edit that replaces the model, undone like any other; **viewing** one opens
@@ -642,16 +642,17 @@ client. Published, never saved, never undone.
 
 **Review**:
 A session's threads, and the agents attending to them. Shared like presence
-and kept beside the model: never an edit, never undone, never in the model
+and kept with the model: never an edit, never undone, never in the model
 file, and not carried into a fork.
 _Avoid_: chat, annotations
 
 **Kept**:
-What the editor host keeps beside a saved model between runs, its review and
-its versions, so they are there when the model is next opened. Where is the
-editor host's choice, made once for both, and no client depends on it; a
-client is told only how long they last.
-_Avoid_: sidecar (that's one place they may be kept), cache
+What the editor host keeps with a model between runs, its review and its
+versions: files of the model in its Project, saved with it and carried
+wherever the Project goes, never in a model file. A session in no Project
+holds them until it is first saved to one; a client is told only how long
+they last.
+_Avoid_: sidecar, cache
 
 **Thread**:
 One conversation in a review about one target, open or resolved. It keeps the

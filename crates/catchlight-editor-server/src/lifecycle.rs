@@ -16,6 +16,7 @@ use catchlight_editor_core::{Manifest, ModelManifestExt as _, TextureData};
 use catchlight_editor_protocol::*;
 
 use crate::editor::lock;
+use crate::kept::KeptFiles;
 use crate::ops::{clm_file_from_json, encoding_from_path, fragment_under};
 use crate::project::OpenedProject;
 use crate::see_through::rig_see_through;
@@ -183,11 +184,7 @@ impl Editor {
         }
         let model = Model::from_clm_bytes(&self.storage.read(&path)?)?;
         let title = key_stem(&path);
-        let review = review::ReviewKeeping::open(&*self.kept_store, &path, &model);
-        let versions = versions::Versions::open(&*self.kept_store, &path);
         self.publish_session_with(model, Some(title), Some(path), None, |session| {
-            (session.review, session.review_keeping) = review;
-            session.versions = versions;
             session.read_only = Some(ReadOnly::Model);
         })
     }
@@ -241,25 +238,21 @@ impl Editor {
     ) -> Result<SessionId, EditorError> {
         let OpenedProject {
             placed,
+            store,
             contents,
             elsewhere,
         } = opened;
         let read_only = elsewhere.map(|holder| ReadOnly::OpenElsewhere { holder });
         let mut first = None;
-        for (index, (id, held)) in contents.models.into_iter().enumerate() {
+        for (id, held) in contents.models {
             let title = if validate_title(&held.name).is_ok() {
                 held.name
             } else {
                 key_stem(key)
             };
-            // Kept under the file's key, which only one model can have
-            // until reviews and versions are the Project's own.
-            let kept = (index == 0).then(|| {
-                (
-                    review::ReviewKeeping::open(&*self.kept_store, key, &held.model),
-                    versions::Versions::open(&*self.kept_store, key),
-                )
-            });
+            let files = KeptFiles::new(held.files, store.clone());
+            let (review, review_keeping) = review::ReviewKeeping::open(&files, &held.model);
+            let versions = versions::Versions::open(&files);
             let placed = placed.clone().map(|placed| (placed, id));
             let read_only = read_only.clone();
             let published = self.publish_session_with(
@@ -268,12 +261,10 @@ impl Editor {
                 Some(key.to_string()),
                 None,
                 |session| {
-                    session.kept = None;
-                    if let Some((review, versions)) = kept {
-                        (session.review, session.review_keeping) = review;
-                        session.versions = versions;
-                        session.kept = Some(key.to_string());
-                    }
+                    session.files = files;
+                    session.review = review;
+                    session.review_keeping = review_keeping;
+                    session.versions = versions;
                     session.placed = placed;
                     session.read_only = read_only;
                 },
@@ -493,6 +484,8 @@ impl Editor {
             let mut state = self.enter(session, &handle)?;
             state.closed = true;
             lock(&self.sessions).remove(&session);
+            // Its store closes with the Project, not with this handle.
+            state.files.read_from(None);
             state.placed.take()
         };
         // A version open for viewing goes with the session it is of.
@@ -532,12 +525,18 @@ impl Editor {
                  clm_export writes a .clm"
             )));
         }
-        let (held, title, model, rev) = self.with_session(session, |s| {
+        let (held, title, model, files, rev) = self.with_session(session, |s| {
             if let Some(viewing) = s.viewing {
                 return Err(EditorError::ReadOnly(viewing));
             }
             let held = s.placed.as_ref().map(|(placed, _)| placed.clone());
-            Ok((held, s.title.clone(), s.model.clone(), s.rev))
+            // A Project of its own is made only for a session in none,
+            // which may have read its files from one it could not write.
+            let files = match held {
+                Some(_) => s.files.files().clone(),
+                None => s.files.held()?,
+            };
+            Ok((held, s.title.clone(), s.model.clone(), files, s.rev))
         })?;
         if let Some(held) = &held
             && held.key == key
@@ -566,8 +565,12 @@ impl Editor {
                     .collect()
             }
             None => {
-                let contents = catchlight_project::Contents::of(title, model);
-                let id = contents.models.keys().next().cloned();
+                let mut contents = catchlight_project::Contents::default();
+                let id = contents.add(title, model);
+                if let Some(held) = contents.models.get_mut(&id) {
+                    held.files = files;
+                }
+                let id = Some(id);
                 let placed = if self.pumped {
                     self.create_project_pumped(&key, contents)
                 } else {
@@ -576,7 +579,6 @@ impl Editor {
                 vec![(session, placed, id)]
             }
         };
-        let mut problems = Vec::new();
         // Outside each session's lock: the old Project closes when the
         // last of these goes.
         let mut replaced = Vec::new();
@@ -587,37 +589,20 @@ impl Editor {
                 let id = id
                     .or_else(|| s.placed.as_ref().map(|(_, id)| id.clone()))
                     .ok_or(EditorError::NoSavePath)?;
-                let from = s.kept.take();
-                let kept = from.is_some() || s.placed.is_none();
+                s.files.read_from(placed.store());
                 replaced.push(s.placed.replace((placed, id)));
                 s.file = Some(key.clone());
                 s.read_only = None;
-                // An edit that landed while the file was made is not in it.
+                // An edit, review or version that landed while the file
+                // was made is not in it.
                 s.hand_to_project();
-                if !kept {
-                    return Ok(None);
-                }
-                s.kept = Some(key.clone());
-                let Session {
-                    review,
-                    review_keeping,
-                    versions,
-                    ..
-                } = &mut *s;
-                // The model is saved whatever becomes of its review and
-                // versions: their failure is reported against a save
-                // that has fully taken effect.
-                let review = review_keeping.rekey(&*self.kept_store, from.as_deref(), &key, review);
-                let versions = versions.rekey(&*self.kept_store, from.as_deref(), &key);
-                Ok(Some((s.rev, review, versions)))
+                Ok(s.rev)
             });
             // Closed while the file was made; the file holds it all the same.
-            let Ok(Some((now, review, versions))) = recorded else {
+            let Ok(now) = recorded else {
                 continue;
             };
             told.push((moving, now));
-            problems.extend(review.err().map(|e| (e, "review")));
-            problems.extend(versions.err().map(|e| (e, "versions")));
         }
         drop(replaced);
         // What the sessions handed over as they moved.
@@ -625,20 +610,12 @@ impl Editor {
         for (moved, now) in told {
             // A save moves no revision but flips `dirty`.
             self.notify_model_changed(moved, now);
-            // What the review and versions say of how long they are kept
-            // changed.
+            // How long the review and versions last changed.
             self.notify(Event::ReviewChanged { session: moved });
             self.notify(Event::VersionsChanged { session: moved });
         }
         self.notify_sessions();
         settled?;
-        if let Some((e, what)) = problems.into_iter().next() {
-            return Err(std::io::Error::new(
-                e.kind(),
-                format!("saved the project to {key}, but not its {what}: {e}"),
-            )
-            .into());
-        }
         Ok(Captured::at(ResponseBody::Saved { path: key }, rev))
     }
 

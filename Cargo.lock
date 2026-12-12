@@ -2225,6 +2225,7 @@ dependencies = [
  "ciborium",
  "image",
  "serde",
+ "serde_bytes",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",

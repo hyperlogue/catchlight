@@ -1,6 +1,6 @@
-//! Where a session's model is kept: a Project, saved as the model is
-//! edited. A session never given a place has none, and lasts as long as
-//! the editor.
+//! Where a session's model is kept: a Project, saved as the model, its
+//! review or its versions change. A session never given a place has none,
+//! and lasts as long as the editor.
 //!
 //! With files, a Project is a `.clp` and a thread saves it. Without, as in
 //! a browser tab, whoever hosts the editor owns the store and pumps the
@@ -15,9 +15,10 @@ use catchlight_core::Model;
 #[cfg(not(target_arch = "wasm32"))]
 use catchlight_editor_protocol::Event;
 #[cfg(not(target_arch = "wasm32"))]
-use catchlight_project::{Autosave, ProjectError, ProjectStore, SaveState, Timing};
+use catchlight_project::{Autosave, ProjectError, SaveState, Timing};
 use catchlight_project::{
-    BlobHash, Change, Contents, ModelId, Opening, Project, Revision, SavePlan, Snapshot,
+    BlobHash, Change, Contents, Files, ModelId, Opening, Project, ProjectModel, ProjectStore,
+    Revision, SavePlan, Snapshot,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,7 +48,7 @@ enum Saver {
         autosave: Autosave,
         store: Arc<dyn ProjectStore>,
     },
-    Pumped(Mutex<Pumped>),
+    Pumped(Box<Mutex<Pumped>>),
 }
 
 struct Pumped {
@@ -122,12 +123,12 @@ impl Placed {
         Arc::new(Self {
             key,
             standing: Arc::new(Mutex::new(standing)),
-            saver: Saver::Pumped(Mutex::new(Pumped {
+            saver: Saver::Pumped(Box::new(Mutex::new(Pumped {
                 project,
                 contents,
                 taken: None,
                 changed,
-            })),
+            }))),
         })
     }
 
@@ -158,8 +159,23 @@ impl Placed {
         lock(&self.standing).clone()
     }
 
-    /// `model` is what an edit left the model `id` as.
-    pub(crate) fn changed(&self, id: &ModelId, name: &str, model: &Model) {
+    /// Where it is kept, for a Project saved by a thread.
+    pub(crate) fn store(&self) -> Option<Arc<dyn ProjectStore>> {
+        match &self.saver {
+            #[cfg(not(target_arch = "wasm32"))]
+            Saver::Thread { store, .. } => Some(store.clone()),
+            Saver::Pumped(_) => None,
+        }
+    }
+
+    /// `model` and `files` are what an edit left the model `id` and its
+    /// files as.
+    pub(crate) fn changed(&self, id: &ModelId, name: &str, model: &Model, files: &Files) {
+        let held = ProjectModel {
+            name: name.to_string(),
+            model: model.clone(),
+            files: files.clone(),
+        };
         match &self.saver {
             #[cfg(not(target_arch = "wasm32"))]
             Saver::Thread { autosave, .. } => {
@@ -171,14 +187,10 @@ impl Placed {
                         *standing = Standing::Unsaved;
                     }
                 }
-                autosave.changed(id.clone(), name, model.clone());
+                autosave.changed_with_files(id.clone(), held);
             }
             Saver::Pumped(pumped) => {
                 let mut pumped = lock(pumped);
-                let held = catchlight_project::ProjectModel {
-                    name: name.to_string(),
-                    model: model.clone(),
-                };
                 pumped.contents.models.insert(id.clone(), held);
                 pumped.changed = true;
                 let mut standing = lock(&self.standing);
@@ -235,6 +247,9 @@ impl Projects {
 pub struct OpenedProject {
     /// `None` when it is open only to read.
     pub(crate) placed: Option<Arc<Placed>>,
+    /// What files not read on opening are read from; `None` when they all
+    /// were.
+    pub(crate) store: Option<Arc<dyn ProjectStore>>,
     pub(crate) contents: Contents,
     /// Who else has it open to write, when that is why it only reads.
     pub(crate) elsewhere: Option<String>,
@@ -375,10 +390,11 @@ impl Editor {
             Err(e) => return Err(ProjectError::from(e).into()),
         };
         let (project, contents) = Project::open(&store)?;
+        let store: Arc<dyn ProjectStore> = Arc::new(store);
         let placed = elsewhere.is_none().then(|| {
             let placed = Placed::threaded(
                 key.to_string(),
-                Arc::new(store),
+                store.clone(),
                 project,
                 contents.clone(),
                 self.observers.clone(),
@@ -388,6 +404,7 @@ impl Editor {
         });
         Ok(OpenedProject {
             placed,
+            store: Some(store),
             contents,
             elsewhere,
         })
@@ -395,7 +412,7 @@ impl Editor {
 
     /// Opens the Project its host read from the store under `key`:
     /// `snapshot` answers [`Editor::project_queries`], and `blobs` holds
-    /// every blob [`Editor::project_blobs`] names in it. `elsewhere` is set
+    /// every blob [`Editor::project_blobs`] names in it, its files' too. `elsewhere` is set
     /// when the host could open the store only to read. Sessions that only
     /// read the Project are closed and opened again once the host can
     /// write it.
@@ -419,6 +436,7 @@ impl Editor {
             key,
             OpenedProject {
                 placed,
+                store: None,
                 contents,
                 elsewhere,
             },
@@ -438,9 +456,15 @@ impl Editor {
     }
 
     /// The blobs a host must read as well to open the Project that
-    /// `snapshot`, the answer to [`Self::project_queries`], is of.
+    /// `snapshot`, the answer to [`Self::project_queries`], is of: its
+    /// models' and their files'.
     pub fn project_blobs(snapshot: &Snapshot) -> Result<Vec<BlobHash>, EditorError> {
-        Ok(Opening::new(snapshot.clone())?.blobs().to_vec())
+        let opening = Opening::new(snapshot.clone())?;
+        let mut blobs = opening.blobs().to_vec();
+        blobs.extend_from_slice(opening.file_blobs());
+        blobs.sort();
+        blobs.dedup();
+        Ok(blobs)
     }
 
     /// What the Project under `key` must have written to be saved, or

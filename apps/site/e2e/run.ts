@@ -67,7 +67,6 @@ const env = {
   ...process.env,
   XDG_RUNTIME_DIR: runtime,
   XDG_CACHE_HOME: join(runtime, "cache"),
-  CATCHLIGHT_KEEP: join(runtime, "kept"),
 };
 
 const modelBytes = readFileSync(OPEN_MODEL);

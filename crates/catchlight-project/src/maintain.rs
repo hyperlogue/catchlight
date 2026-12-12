@@ -56,7 +56,7 @@ pub fn check(store: &dyn ProjectStore) -> Result<Checked, ProjectError> {
             return Ok(checked);
         }
     };
-    let named: BTreeSet<BlobHash> = opening.blobs().iter().copied().collect();
+    let named: BTreeSet<BlobHash> = opening.named().copied().collect();
     checked.unnamed = held
         .iter()
         .filter(|blob| !named.contains(&blob.hash))
@@ -93,7 +93,7 @@ pub fn collect_garbage(store: &dyn ProjectStore) -> Result<Vec<BlobStat>, Projec
             found: opening.format(),
         });
     }
-    let named: BTreeSet<&BlobHash> = opening.blobs().iter().collect();
+    let named: BTreeSet<&BlobHash> = opening.named().collect();
     let unnamed: Vec<BlobStat> = store
         .list_blobs()?
         .into_iter()

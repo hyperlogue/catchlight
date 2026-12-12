@@ -7,6 +7,9 @@
 //! record of its own. Texture, extension and unrecognised-section bytes are
 //! blobs. Values are CBOR of the `.clm` structure's own types.
 //!
+//! A model's files are one record each: their bytes when small, else the
+//! blob holding them, which opening the Project does not need to read.
+//!
 //! Nothing here assumes models are all a Project holds: another kind of
 //! thing takes collections of its own and names models by their Id.
 
@@ -22,6 +25,7 @@ use catchlight_core::id::{ExtensionKey, NodeId, ParamId, TexId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::files::{File, Files};
 use crate::project::ProjectError;
 use crate::store::{BlobHash, Query};
 
@@ -42,6 +46,9 @@ const PARAMS: &str = "model.param";
 const BINDINGS: &str = "model.binding";
 const TEXTURES: &str = "model.texture";
 const EXTENSIONS: &str = "model.extension";
+const FILES: &str = "model.file";
+/// A file larger than this is kept as a blob.
+const INLINE_FILE_BYTES: usize = 16 * 1024;
 
 /// Collection, then key.
 pub type RecordKey = (String, String);
@@ -51,7 +58,7 @@ pub type Blobs = BTreeMap<BlobHash, Arc<[u8]>>;
 /// Everything read when a Project is opened.
 pub fn queries() -> Vec<Query> {
     [
-        META, MODELS, MODEL, NODES, PARAMS, BINDINGS, TEXTURES, EXTENSIONS,
+        META, MODELS, MODEL, NODES, PARAMS, BINDINGS, TEXTURES, EXTENSIONS, FILES,
     ]
     .into_iter()
     .map(Query::all)
@@ -137,6 +144,14 @@ struct SectionRecord {
     blob: BlobHash,
 }
 
+/// A CBOR byte string, or a map naming a blob.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum FileRecord {
+    Inline(serde_bytes::ByteBuf),
+    Blob { hash: BlobHash, len: u64 },
+}
+
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, ProjectError> {
     let mut bytes = Vec::new();
     ciborium::into_writer(value, &mut bytes).map_err(|e| ProjectError::Encode(e.to_string()))?;
@@ -182,14 +197,20 @@ fn binding_key(binding: &ClmBinding) -> String {
     serde_json::Value::from(parts).to_string()
 }
 
-/// The hash of each texture last saved, so its bytes are hashed once: a
-/// texture's bytes never change under its Id, and holding them here keeps
-/// their address from being reused by other bytes.
-#[derive(Debug, Default)]
-pub struct TextureHashes(HashMap<TexId, (Arc<[u8]>, BlobHash)>);
+/// The hash of each texture or large file last saved, so its bytes are
+/// hashed once: holding the bytes here keeps their address from being
+/// reused by other bytes while the hash is remembered for it.
+#[derive(Debug)]
+pub struct Hashes<K>(HashMap<K, (Arc<[u8]>, BlobHash)>);
 
-impl TextureHashes {
-    fn of(&mut self, id: &TexId, data: &Arc<[u8]>) -> BlobHash {
+impl<K> Default for Hashes<K> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<K: std::hash::Hash + Eq + Clone> Hashes<K> {
+    fn of(&mut self, id: &K, data: &Arc<[u8]>) -> BlobHash {
         match self.0.get(id) {
             Some((held, hash)) if Arc::ptr_eq(held, data) => *hash,
             _ => {
@@ -200,6 +221,9 @@ impl TextureHashes {
         }
     }
 }
+
+pub type TextureHashes = Hashes<TexId>;
+pub type FileHashes = Hashes<String>;
 
 /// The record every Project has, whatever it holds.
 pub fn meta() -> Result<(RecordKey, Vec<u8>), ProjectError> {
@@ -219,7 +243,7 @@ pub fn model_ids(records: &Records) -> Result<Vec<ModelId>, ProjectError> {
 pub fn is_of_model(key: &RecordKey, id: &ModelId) -> bool {
     match key.0.as_str() {
         MODELS => key.1 == id.as_str(),
-        MODEL | NODES | PARAMS | BINDINGS | TEXTURES | EXTENSIONS => key
+        MODEL | NODES | PARAMS | BINDINGS | TEXTURES | EXTENSIONS | FILES => key
             .1
             .strip_prefix(id.as_str())
             .is_some_and(|rest| rest.starts_with('/')),
@@ -227,7 +251,46 @@ pub fn is_of_model(key: &RecordKey, id: &ModelId) -> bool {
     }
 }
 
-/// The records the model `id` is kept as, and every blob they name.
+/// Whether `key` is a record of one of the files of the model `id`.
+pub fn is_file_of_model(key: &RecordKey, id: &ModelId) -> bool {
+    key.0 == FILES && is_of_model(key, id)
+}
+
+/// The records the files of the model `id` are kept as, and the blobs
+/// they name that are held here.
+pub fn of_files(
+    id: &ModelId,
+    files: &Files,
+    hashes: &mut FileHashes,
+) -> Result<(Records, Blobs), ProjectError> {
+    let mut records = Records::new();
+    let mut blobs = Blobs::new();
+    hashes.0.retain(|name, _| files.get(name).is_some());
+    for (name, file) in files.iter() {
+        let record = match file {
+            File::Held(bytes) if bytes.len() <= INLINE_FILE_BYTES => {
+                FileRecord::Inline(serde_bytes::ByteBuf::from(bytes.to_vec()))
+            }
+            File::Held(bytes) => {
+                let hash = hashes.of(&name.to_string(), bytes);
+                blobs.insert(hash, Arc::clone(bytes));
+                FileRecord::Blob {
+                    hash,
+                    len: bytes.len() as u64,
+                }
+            }
+            File::Stored { hash, len } => FileRecord::Blob {
+                hash: *hash,
+                len: *len,
+            },
+        };
+        records.insert(at(FILES, id.key(name)), encode(&record)?);
+    }
+    Ok((records, blobs))
+}
+
+/// The records the model `id` is kept as, and every blob they name. Its
+/// files are not among them.
 pub fn of_model(
     id: &ModelId,
     name: &str,
@@ -322,8 +385,17 @@ pub fn format(records: &Records) -> Result<Option<u32>, ProjectError> {
         .transpose()
 }
 
-/// Every blob `records` name, which [`to_model`] needs the bytes of.
+/// Every blob `records` name.
 pub fn blobs_named(records: &Records) -> Result<Vec<BlobHash>, ProjectError> {
+    let mut named = model_blobs(records)?;
+    named.extend(file_blobs(records)?);
+    named.sort();
+    named.dedup();
+    Ok(named)
+}
+
+/// The blobs [`to_models`] needs the bytes of.
+pub fn model_blobs(records: &Records) -> Result<Vec<BlobHash>, ProjectError> {
     let mut named = Vec::new();
     for (key, bytes) in records {
         match key.0.as_str() {
@@ -342,11 +414,51 @@ pub fn blobs_named(records: &Records) -> Result<Vec<BlobHash>, ProjectError> {
     Ok(named)
 }
 
-/// Every model `records` hold, with its name.
+/// The blobs files are kept in.
+pub fn file_blobs(records: &Records) -> Result<Vec<BlobHash>, ProjectError> {
+    let mut named = Vec::new();
+    for (key, bytes) in records.range(at(FILES, "")..) {
+        if key.0 != FILES {
+            break;
+        }
+        if let FileRecord::Blob { hash, .. } = decode(key, bytes)? {
+            named.push(hash);
+        }
+    }
+    named.sort();
+    named.dedup();
+    Ok(named)
+}
+
+/// The files of the model `id`: held when inline or among `blobs`.
+pub fn to_files(
+    id: &ModelId,
+    records: &Records,
+    blobs: &HashMap<BlobHash, Vec<u8>>,
+) -> Result<Files, ProjectError> {
+    let prefix = id.key("");
+    let mut files = BTreeMap::new();
+    for (key, bytes) in records.range(at(FILES, prefix.clone())..) {
+        let Some(name) = key.1.strip_prefix(&prefix).filter(|_| key.0 == FILES) else {
+            break;
+        };
+        let file = match decode(key, bytes)? {
+            FileRecord::Inline(bytes) => File::Held(bytes.into_vec().into()),
+            FileRecord::Blob { hash, len } => match blobs.get(&hash) {
+                Some(bytes) => File::Held(bytes.as_slice().into()),
+                None => File::Stored { hash, len },
+            },
+        };
+        files.insert(name.to_string(), file);
+    }
+    Ok(Files::from_map(files))
+}
+
+/// Every model `records` hold, with its name and files.
 pub fn to_models(
     records: &Records,
     blobs: &HashMap<BlobHash, Vec<u8>>,
-) -> Result<Vec<(ModelId, String, Model)>, ProjectError> {
+) -> Result<Vec<(ModelId, String, Model, Files)>, ProjectError> {
     let mut models = Vec::new();
     for (key, bytes) in records.range(at(MODELS, "")..) {
         if key.0 != MODELS {
@@ -355,7 +467,8 @@ pub fn to_models(
         let id = ModelId::new(key.1.clone())?;
         let entry: ModelEntry = decode(key, bytes)?;
         let model = to_model(&id, records, blobs)?;
-        models.push((id, entry.name, model));
+        let files = to_files(&id, records, blobs)?;
+        models.push((id, entry.name, model, files));
     }
     Ok(models)
 }

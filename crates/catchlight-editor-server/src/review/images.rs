@@ -30,7 +30,7 @@ pub(super) fn media_type_named(name: &str) -> Option<&'static str> {
         .find(|known| *known == name)
 }
 
-/// What a [`KeptStore`](crate::KeptStore) knows an image by.
+/// The name of the file an image is kept in.
 pub(super) fn image_name(id: u64, media_type: &str) -> String {
     let ext = match media_type {
         "image/jpeg" => "jpg",

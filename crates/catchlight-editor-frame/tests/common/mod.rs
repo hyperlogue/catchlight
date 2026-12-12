@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use catchlight_editor_frame::{FrameRenderer, Target};
 use catchlight_editor_protocol::SessionId;
-use catchlight_editor_server::{Editor, GrantedStorage, NoKeptStore};
+use catchlight_editor_server::{Editor, GrantedStorage};
 use catchlight_editor_workbench::{Primitive, Scene, SceneHandle, SystemClock, Workbench};
 use catchlight_wgpu::GpuContext;
 
@@ -48,7 +48,7 @@ pub struct Bench {
 impl Bench {
     pub fn new() -> Self {
         let storage = Arc::new(GrantedStorage::unrooted());
-        let host = Editor::with_storage(storage.clone()).with_kept_store(Arc::new(NoKeptStore));
+        let host = Editor::with_storage(storage.clone());
         let workbench = Workbench::new(
             Arc::new(host),
             storage,

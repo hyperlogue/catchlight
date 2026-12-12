@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use catchlight_core::{LoadError, Model, ModelError};
 
-use crate::records::{self, FORMAT, ModelId, Records, TextureHashes};
+use crate::files::Files;
+use crate::records::{self, FORMAT, FileHashes, ModelId, Records, TextureHashes};
 use crate::store::{BlobHash, Change, ProjectStore, Query, Record, Revision, Snapshot, StoreError};
 
 #[derive(Debug, thiserror::Error)]
@@ -26,6 +27,8 @@ pub enum ProjectError {
     MissingRecord { collection: String, key: String },
     #[error("{0:?} cannot name a model: use letters, digits, - and _")]
     BadModelId(String),
+    #[error("{0:?} cannot name a file: use /-separated parts, none empty, . or ..")]
+    BadFileName(String),
     #[error("the thread that saves this project has stopped")]
     SavingStopped,
     #[error("there is no project here")]
@@ -38,11 +41,13 @@ pub enum ProjectError {
     OlderFormat { found: u32 },
 }
 
-/// A model in a Project, and the name the Project gives it.
+/// A model in a Project, the name the Project gives it, and the files
+/// kept with it.
 #[derive(Debug, Clone)]
 pub struct ProjectModel {
     pub name: String,
     pub model: Model,
+    pub files: Files,
 }
 
 /// What a Project holds: its models, each under an Id that stays its own
@@ -59,8 +64,12 @@ impl Contents {
             .map(|nth| ModelId::unchecked(format!("m{nth}")))
             .find(|id| !self.models.contains_key(id))
             .unwrap_or_else(|| ModelId::unchecked("m0".to_string()));
-        let name = name.into();
-        self.models.insert(id.clone(), ProjectModel { name, model });
+        let held = ProjectModel {
+            name: name.into(),
+            model,
+            files: Files::default(),
+        };
+        self.models.insert(id.clone(), held);
         id
     }
 
@@ -74,12 +83,14 @@ impl Contents {
 }
 
 /// A model as it was last found to be what the store holds, so it is not
-/// encoded again until it changes: a model's generation is never reissued.
+/// encoded again until it changes: a model's generation and its files'
+/// stamp are never reissued.
 #[derive(Debug)]
 struct Unchanged {
     identity: u64,
     generation: u64,
     name: String,
+    files: u64,
 }
 
 impl Unchanged {
@@ -88,13 +99,18 @@ impl Unchanged {
             identity: held.model.identity(),
             generation: held.model.generation(),
             name: held.name.clone(),
+            files: held.files.stamp(),
         }
     }
 
-    fn is(&self, held: &ProjectModel) -> bool {
+    fn model_is(&self, held: &ProjectModel) -> bool {
         self.identity == held.model.identity()
             && self.generation == held.model.generation()
             && self.name == held.name
+    }
+
+    const fn files_are(&self, held: &ProjectModel) -> bool {
+        self.files == held.files.stamp()
     }
 }
 
@@ -109,6 +125,7 @@ pub struct Project {
     committed: Records,
     unchanged: HashMap<ModelId, Unchanged>,
     textures: HashMap<ModelId, TextureHashes>,
+    files: HashMap<ModelId, FileHashes>,
 }
 
 /// What one save writes. Its blobs go first, the changes after in one
@@ -154,6 +171,7 @@ pub struct Opening {
     revision: Revision,
     records: Records,
     blobs: Vec<BlobHash>,
+    file_blobs: Vec<BlobHash>,
 }
 
 impl Opening {
@@ -178,7 +196,8 @@ impl Opening {
         Ok(Self {
             format,
             revision: snapshot.revision,
-            blobs: records::blobs_named(&records)?,
+            blobs: records::model_blobs(&records)?,
+            file_blobs: records::file_blobs(&records)?,
             records,
         })
     }
@@ -195,13 +214,28 @@ impl Opening {
         &self.blobs
     }
 
+    /// The blobs the models' files are kept in, which
+    /// [`finish`](Self::finish) does not need: a file whose blob it is
+    /// not given is left [`Stored`](crate::File::Stored).
+    #[must_use]
+    pub fn file_blobs(&self) -> &[BlobHash] {
+        &self.file_blobs
+    }
+
+    /// Every blob the Project names.
+    pub(crate) fn named(&self) -> impl Iterator<Item = &BlobHash> {
+        self.blobs.iter().chain(&self.file_blobs)
+    }
+
     pub fn finish(
         self,
         blobs: &HashMap<BlobHash, Vec<u8>>,
     ) -> Result<(Project, Contents), ProjectError> {
         let mut contents = Contents::default();
-        for (id, name, model) in records::to_models(&self.records, blobs)? {
-            contents.models.insert(id, ProjectModel { name, model });
+        for (id, name, model, files) in records::to_models(&self.records, blobs)? {
+            contents
+                .models
+                .insert(id, ProjectModel { name, model, files });
         }
         let project = Project {
             revision: self.revision,
@@ -263,11 +297,26 @@ impl Project {
             changes.push(put((&meta_key, &meta)));
         }
         for (id, held) in &contents.models {
-            if self.unchanged.get(id).is_some_and(|same| same.is(held)) {
+            let same = self.unchanged.get(id);
+            let model_same = same.is_some_and(|same| same.model_is(held));
+            let files_same = same.is_some_and(|same| same.files_are(held));
+            if model_same && files_same {
                 continue;
             }
-            let hashes = self.textures.entry(id.clone()).or_default();
-            let (after, named) = records::of_model(id, &held.name, &held.model, hashes)?;
+            let mut after = Records::new();
+            let mut named = records::Blobs::new();
+            if !model_same {
+                let hashes = self.textures.entry(id.clone()).or_default();
+                let (records, blobs) = records::of_model(id, &held.name, &held.model, hashes)?;
+                after.extend(records);
+                named.extend(blobs);
+            }
+            if !files_same {
+                let hashes = self.files.entry(id.clone()).or_default();
+                let (records, blobs) = records::of_files(id, &held.files, hashes)?;
+                after.extend(records);
+                named.extend(blobs);
+            }
             let before = changes.len();
             changes.extend(
                 after
@@ -276,7 +325,9 @@ impl Project {
                     .map(put),
             );
             for key in self.committed.keys() {
-                if records::is_of_model(key, id) && !after.contains_key(key) {
+                let file = records::is_file_of_model(key, id);
+                let compared = if file { !files_same } else { !model_same };
+                if compared && records::is_of_model(key, id) && !after.contains_key(key) {
                     changes.push(Change::Delete {
                         collection: key.0.clone(),
                         key: key.1.clone(),
@@ -335,6 +386,7 @@ impl Project {
         let held = records::model_ids(&self.committed).unwrap_or_default();
         self.unchanged.retain(|id, _| held.contains(id));
         self.textures.retain(|id, _| held.contains(id));
+        self.files.retain(|id, _| held.contains(id));
         self.revision = revision;
     }
 

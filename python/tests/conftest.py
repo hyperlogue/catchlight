@@ -2,26 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from catchlight import Client, LaunchedServer, launch
-
-
-@pytest.fixture(autouse=True, scope="session")
-def _kept_apart(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    """Spawned servers would otherwise keep reviews and versions in the real
-    per-user directory."""
-    before = os.environ.get("CATCHLIGHT_KEEP")
-    os.environ["CATCHLIGHT_KEEP"] = str(tmp_path_factory.mktemp("kept"))
-    yield
-    if before is None:
-        del os.environ["CATCHLIGHT_KEEP"]
-    else:
-        os.environ["CATCHLIGHT_KEEP"] = before
 
 
 @pytest.fixture

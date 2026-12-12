@@ -189,13 +189,7 @@ fn describe(action: &VersionCmd, body: &ResponseBody, rev: Option<u64>) -> Strin
                 Kept::Unsaved => {
                     let _ = writeln!(
                         out,
-                        "(the model has no file yet: these versions are kept once it is saved)"
-                    );
-                }
-                Kept::Session => {
-                    let _ = writeln!(
-                        out,
-                        "(this editor keeps no versions: they last until the session closes)"
+                        "(the session is in no project it can write: these versions are kept once it is saved to one)"
                     );
                 }
                 Kept::Unreadable => {

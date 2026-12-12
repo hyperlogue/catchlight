@@ -36,12 +36,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use catchlight_editor_server::NoKeptStore;
 use catchlight_editor_server::connection::{Connection, default_connection_path};
 use catchlight_editor_server::launch::{Found, find};
-use catchlight_editor_workbench::{
-    Door, DoorOptions, hand_over_to, native_host, native_host_keeping,
-};
+use catchlight_editor_workbench::{Door, DoorOptions, hand_over_to, native_host};
 use catchlight_ui::gpui::{Pixels, Size, px, size};
 
 use crate::bench::{Bench, Unshown};
@@ -180,7 +177,7 @@ impl Started {
     }
 
     /// The check's editor: its record in a directory of its own, on any
-    /// free port, and nothing kept.
+    /// free port.
     fn for_check(files: &[PathBuf]) -> Result<(Self, PathBuf), String> {
         let [model] = files else {
             return Err("--check takes one model".to_owned());
@@ -188,8 +185,7 @@ impl Started {
         let scratch = std::env::temp_dir().join(format!("{NAME}-check-{}", std::process::id()));
         std::fs::create_dir_all(&scratch)
             .map_err(|e| format!("creating {}: {e}", scratch.display()))?;
-        let (host, grants) =
-            native_host_keeping(None, Some(Arc::new(NoKeptStore))).map_err(|e| e.to_string())?;
+        let (host, grants) = native_host(None).map_err(|e| e.to_string())?;
         let unshown = Unshown::new(host.clone(), grants);
         let door = Door::open(
             host,
