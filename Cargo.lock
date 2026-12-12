@@ -2214,6 +2214,9 @@ dependencies = [
 name = "catchlight-project"
 version = "0.12.0"
 dependencies = [
+ "catchlight-core",
+ "ciborium",
+ "image",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2224,6 +2227,7 @@ dependencies = [
 name = "catchlight-project-sqlite"
 version = "0.12.0"
 dependencies = [
+ "catchlight-core",
  "catchlight-project",
  "rusqlite",
  "tempfile",

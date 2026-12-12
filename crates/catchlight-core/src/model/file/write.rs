@@ -147,7 +147,8 @@ impl Model {
         })
     }
 
-    fn extension_blobs(&self) -> Vec<ClmExtensionBlob> {
+    /// The byte payloads behind the markers in the structure's extensions.
+    pub fn extension_blobs(&self) -> Vec<ClmExtensionBlob> {
         self.extensions
             .iter()
             .filter_map(|(key, value)| {

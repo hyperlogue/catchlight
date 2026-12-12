@@ -1,0 +1,234 @@
+#![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
+//! `tests/models/*.clm` are Git LFS objects.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use catchlight_core::formats::clm::{TextureAlpha, TextureEncoding};
+use catchlight_core::id::TexId;
+use catchlight_core::{Model, ModelNodeKind, ModelTexture, NodeId};
+use catchlight_project::{
+    Change, MemoryStore, Project, ProjectError, ProjectStore, Query, Record, Revision, StoreError,
+};
+
+fn models() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/models")
+}
+
+fn model(name: &str) -> Model {
+    Model::from_clm_bytes(&std::fs::read(models().join(name)).unwrap()).unwrap()
+}
+
+fn a_part(model: &Model) -> NodeId {
+    model
+        .nodes_in_order()
+        .into_iter()
+        .find(|id| matches!(model.node(id).unwrap().kind, ModelNodeKind::Part(_)))
+        .unwrap()
+}
+
+fn png(shade: u8) -> ModelTexture {
+    let mut data = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([shade, shade, shade, 255]))
+        .write_to(&mut data, image::ImageFormat::Png)
+        .unwrap();
+    ModelTexture {
+        encoding: TextureEncoding::Png,
+        alpha: TextureAlpha::Straight,
+        data: Arc::from(data.into_inner()),
+    }
+}
+
+#[test]
+fn every_model_comes_back_as_it_went_in() {
+    let mut seen = 0;
+    for entry in std::fs::read_dir(models()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "clm") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let before = Model::from_clm_bytes(&bytes).unwrap();
+        let store = MemoryStore::new();
+        Project::create(&store, &before).unwrap();
+        let (_, after) = Project::open(&store).unwrap();
+        assert!(before.authored_eq(&after).unwrap(), "{}", path.display());
+        assert_eq!(
+            before.to_clm_bytes().unwrap(),
+            after.to_clm_bytes().unwrap(),
+            "{}",
+            path.display()
+        );
+        seen += 1;
+    }
+    assert!(seen > 5, "only {seen} models under {}", models().display());
+}
+
+#[test]
+fn saving_an_unchanged_model_writes_nothing() {
+    let model = model("welded_seam.clm");
+    let store = MemoryStore::new();
+    let mut project = Project::create(&store, &model).unwrap();
+    assert_eq!(project.revision(), Revision(1));
+
+    let again = project.save(&store, &model).unwrap();
+    assert_eq!(
+        (again.revision, again.records, again.blobs),
+        (Revision(1), 0, 0)
+    );
+
+    let (mut reopened, same) = Project::open(&store).unwrap();
+    assert!(reopened.plan(&same).unwrap().is_none());
+}
+
+#[test]
+fn an_edit_writes_only_the_records_it_touched() {
+    let mut model = model("two_param_grid.clm");
+    let store = MemoryStore::new();
+    let mut project = Project::create(&store, &model).unwrap();
+
+    let param = model.param_ids()[0].clone();
+    let (min, max) = {
+        let p = model.param(&param).unwrap();
+        (p.min, p.max)
+    };
+    model
+        .set_param_default(&param, (min + max) / 2.0 + (max - min) / 8.0)
+        .unwrap();
+    let plan = project.plan(&model).unwrap().unwrap();
+    assert_eq!(plan.blobs.len(), 0);
+    let [
+        Change::Put(Record {
+            collection, key, ..
+        }),
+    ] = plan.changes.as_slice()
+    else {
+        panic!("{:?}", plan.changes);
+    };
+    assert_eq!(
+        (collection.as_str(), key.as_str()),
+        ("model.param", param.as_str())
+    );
+
+    let saved = project.save(&store, &model).unwrap();
+    assert_eq!((saved.revision, saved.records), (Revision(2), 1));
+    assert!(saved.record_bytes < 200, "{saved:?}");
+    let (_, reopened) = Project::open(&store).unwrap();
+    assert!(model.authored_eq(&reopened).unwrap());
+}
+
+#[test]
+fn a_new_texture_is_one_new_blob_and_equal_bytes_are_kept_once() {
+    let mut model = model("welded_seam.clm");
+    let store = MemoryStore::new();
+    let mut project = Project::create(&store, &model).unwrap();
+    let before = store.list_blobs().unwrap().len();
+
+    let part = a_part(&model);
+    model
+        .add_texture_with_id(TexId::new("new-one").unwrap(), &part, png(10))
+        .unwrap();
+    let saved = project.save(&store, &model).unwrap();
+    assert_eq!(saved.blobs, 1);
+    let (_, reopened) = Project::open(&store).unwrap();
+    assert!(model.authored_eq(&reopened).unwrap());
+
+    // The same picture under another Id, held in another allocation.
+    model
+        .add_texture_with_id(TexId::new("new-two").unwrap(), &part, png(10))
+        .unwrap();
+    let saved = project.save(&store, &model).unwrap();
+    assert_eq!(saved.blobs, 0);
+    assert!(store.list_blobs().unwrap().len() <= before + 1);
+    let (_, reopened) = Project::open(&store).unwrap();
+    assert!(model.authored_eq(&reopened).unwrap());
+}
+
+#[test]
+fn deleting_a_node_deletes_its_records() {
+    let mut model = model("welded_seam.clm");
+    let store = MemoryStore::new();
+    let mut project = Project::create(&store, &model).unwrap();
+
+    let part = a_part(&model);
+    model.delete_node(&part).unwrap();
+    let plan = project.plan(&model).unwrap().unwrap();
+    let gone = Change::Delete {
+        collection: "model.node".to_string(),
+        key: part.as_str().to_string(),
+    };
+    assert!(plan.changes.contains(&gone), "{:?}", plan.changes);
+    project.save(&store, &model).unwrap();
+
+    let nodes = store.read(&[Query::all("model.node")]).unwrap().records;
+    assert!(nodes.iter().all(|record| record.key != part.as_str()));
+    let (_, reopened) = Project::open(&store).unwrap();
+    assert!(model.authored_eq(&reopened).unwrap());
+}
+
+#[test]
+fn create_wants_an_empty_store_and_open_a_project() {
+    let model = model("welded_seam.clm");
+    let store = MemoryStore::new();
+    assert!(matches!(
+        Project::open(&store),
+        Err(ProjectError::NoProject)
+    ));
+
+    Project::create(&store, &model).unwrap();
+    assert!(matches!(
+        Project::create(&store, &model),
+        Err(ProjectError::AlreadyAProject)
+    ));
+}
+
+#[test]
+fn a_project_in_a_newer_format_is_refused() {
+    let store = MemoryStore::new();
+    Project::create(&store, &model("welded_seam.clm")).unwrap();
+    let mut newer = Vec::new();
+    // CBOR `{"format": 2}`.
+    newer.extend_from_slice(&[0xa1, 0x66]);
+    newer.extend_from_slice(b"format");
+    newer.push(0x02);
+    let put = Change::Put(Record {
+        collection: "meta".to_string(),
+        key: "format".to_string(),
+        value: newer,
+    });
+    store.commit(Revision(1), &[put]).unwrap();
+    assert!(matches!(
+        Project::open(&store),
+        Err(ProjectError::NewerFormat { found: 2 })
+    ));
+}
+
+#[test]
+fn a_project_missing_a_blob_does_not_open() {
+    let store = MemoryStore::new();
+    Project::create(&store, &model("welded_seam.clm")).unwrap();
+    let blobs = store.list_blobs().unwrap();
+    store.delete_blobs(&[blobs[0].hash]).unwrap();
+    let Err(ProjectError::Store(StoreError::MissingBlob(hash))) = Project::open(&store) else {
+        panic!("opened without a blob");
+    };
+    assert_eq!(hash, blobs[0].hash);
+}
+
+#[test]
+fn a_save_against_a_store_someone_else_moved_is_a_conflict() {
+    let mut model = model("two_param_grid.clm");
+    let store = MemoryStore::new();
+    let mut project = Project::create(&store, &model).unwrap();
+    store.commit(Revision(1), &[]).unwrap();
+
+    let param = model.param_ids()[0].clone();
+    let max = model.param(&param).unwrap().max;
+    model.set_param_default(&param, max).unwrap();
+    assert!(matches!(
+        project.save(&store, &model),
+        Err(ProjectError::Store(StoreError::Conflict { .. }))
+    ));
+    // Nothing was taken as saved: the change is still to write.
+    assert!(project.plan(&model).unwrap().is_some());
+}

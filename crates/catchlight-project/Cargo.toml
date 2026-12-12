@@ -12,10 +12,15 @@ description = "The catchlight authoring Project and the storage interface behind
 publish = false
 
 [dependencies]
+catchlight-core.workspace = true
+ciborium.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+image.workspace = true
 
 [lints]
 workspace = true
