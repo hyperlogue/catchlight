@@ -4,6 +4,9 @@
 //! `-shm`, and holds commits the main file does not have yet: copying the
 //! main file alone can lose them. Closing the last handle folds the log in
 //! and removes both.
+//!
+//! A `.clp` can also be held in memory, from its bytes and back to them:
+//! how a browser, which has no file to open, reads and writes one.
 
 use std::fs::File;
 use std::ops::Range;
@@ -42,7 +45,8 @@ const SCHEMA: &str = "
 
 #[derive(Debug)]
 pub struct ClpFile {
-    path: PathBuf,
+    /// `None` for one held in memory.
+    path: Option<PathBuf>,
     connection: Mutex<Connection>,
 }
 
@@ -52,46 +56,52 @@ impl ClpFile {
         let path = path.as_ref();
         // SQLite takes an empty file for a new database.
         File::create_new(path).map_err(StoreError::backend)?;
-        let mut connection = connect(path)?;
-        let setup = connection.transaction().map_err(StoreError::backend)?;
-        setup.execute_batch(SCHEMA).map_err(StoreError::backend)?;
-        setup
-            .pragma_update(None, "application_id", APPLICATION_ID)
-            .map_err(StoreError::backend)?;
-        setup
-            .pragma_update(None, "user_version", CONTAINER)
-            .map_err(StoreError::backend)?;
-        setup.commit().map_err(StoreError::backend)?;
-        Ok(Self::over(path, connection))
+        Ok(Self::over(Some(path), set_up(connect(path)?)?))
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref();
         let connection = connect(path)?;
-        let pragma = |name: &str| {
-            connection
-                .pragma_query_value(None, name, |row| row.get::<_, i64>(0))
-                .map_err(StoreError::backend)
-        };
-        if pragma("application_id")? != APPLICATION_ID {
-            return Err(StoreError::backend(format!(
-                "{} is not a .clp file",
-                path.display()
-            )));
-        }
-        let container = pragma("user_version")?;
-        if container != CONTAINER {
-            return Err(StoreError::backend(format!(
-                "{} has container layout {container}; this catchlight reads {CONTAINER}",
-                path.display()
-            )));
-        }
-        Ok(Self::over(path, connection))
+        recognise(&connection, &path.display().to_string())?;
+        Ok(Self::over(Some(path), connection))
     }
 
-    fn over(path: &Path, connection: Connection) -> Self {
+    /// A new, empty Project held in memory.
+    pub fn in_memory() -> Result<Self, StoreError> {
+        let connection = Connection::open_in_memory().map_err(StoreError::backend)?;
+        Ok(Self::over(None, set_up(connection)?))
+    }
+
+    /// The Project in a `.clp` file's bytes, held in memory. The file must
+    /// have been closed: its bytes alone lack what its log still held.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, StoreError> {
+        let mut bytes = bytes.to_vec();
+        // The header's two journal fields: a file written with a log says
+        // so there, and a database in memory cannot have one.
+        if let Some(journal) = bytes.get_mut(18..20) {
+            journal.fill(1);
+        }
+        let mut connection = Connection::open_in_memory().map_err(StoreError::backend)?;
+        connection
+            .deserialize_read_exact(rusqlite::MAIN_DB, bytes.as_slice(), bytes.len(), false)
+            .map_err(StoreError::backend)?;
+        recognise(&connection, "this")?;
+        Ok(Self::over(None, connection))
+    }
+
+    /// The `.clp` file this Project is, as [`from_bytes`](Self::from_bytes)
+    /// and [`open`](Self::open) read it.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, StoreError> {
+        let mut connection = self.connection();
+        let bytes = connection
+            .serialize(rusqlite::MAIN_DB)
+            .map_err(StoreError::backend)?;
+        Ok(bytes.to_vec())
+    }
+
+    fn over(path: Option<&Path>, connection: Connection) -> Self {
         Self {
-            path: path.to_path_buf(),
+            path: path.map(Path::to_path_buf),
             connection: Mutex::new(connection),
         }
     }
@@ -119,9 +129,10 @@ impl ClpFile {
             .map_err(StoreError::backend)
     }
 
+    /// `None` for a Project held in memory.
     #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     fn connection(&self) -> MutexGuard<'_, Connection> {
@@ -130,6 +141,38 @@ impl ClpFile {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn set_up(mut connection: Connection) -> Result<Connection, StoreError> {
+    let setup = connection.transaction().map_err(StoreError::backend)?;
+    setup.execute_batch(SCHEMA).map_err(StoreError::backend)?;
+    setup
+        .pragma_update(None, "application_id", APPLICATION_ID)
+        .map_err(StoreError::backend)?;
+    setup
+        .pragma_update(None, "user_version", CONTAINER)
+        .map_err(StoreError::backend)?;
+    setup.commit().map_err(StoreError::backend)?;
+    Ok(connection)
+}
+
+/// Refuses a database that is not a `.clp` this catchlight reads.
+fn recognise(connection: &Connection, name: &str) -> Result<(), StoreError> {
+    let pragma = |pragma: &str| {
+        connection
+            .pragma_query_value(None, pragma, |row| row.get::<_, i64>(0))
+            .map_err(StoreError::backend)
+    };
+    if pragma("application_id")? != APPLICATION_ID {
+        return Err(StoreError::backend(format!("{name} is not a .clp file")));
+    }
+    let container = pragma("user_version")?;
+    if container != CONTAINER {
+        return Err(StoreError::backend(format!(
+            "{name} has container layout {container}; this catchlight reads {CONTAINER}"
+        )));
+    }
+    Ok(())
 }
 
 fn connect(path: &Path) -> Result<Connection, StoreError> {
