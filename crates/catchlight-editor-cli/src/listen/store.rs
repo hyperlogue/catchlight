@@ -222,12 +222,13 @@ impl Store {
             "{}.tmp",
             nonce.iter().map(|b| format!("{b:02x}")).collect::<String>()
         ));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .with_context(|| format!("writing {}", path.display()))?;
         let written = (|| -> std::io::Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
             file.write_all(&serde_json::to_vec(reg)?)?;
             file.sync_all()?;
             std::fs::rename(&tmp, &path)

@@ -32,20 +32,23 @@ pub fn write_with_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     ));
     let temp = path.with_file_name(temp);
 
+    write_beside(path, &temp, bytes, mode)
+}
+
+fn write_beside(path: &Path, temp: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
     #[cfg(not(unix))]
     let _ = mode;
-    let written = options.open(&temp).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()
-    });
-    match written.and_then(|()| std::fs::rename(&temp, path)) {
+    let mut file = options.open(temp)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    match written.and_then(|()| std::fs::rename(temp, path)) {
         Ok(()) => Ok(()),
         Err(err) => {
-            let _ = std::fs::remove_file(&temp);
+            let _ = std::fs::remove_file(temp);
             Err(err)
         }
     }
@@ -54,6 +57,17 @@ pub fn write_with_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn a_name_collision_leaves_the_other_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join("busy.tmp");
+        let target = dir.path().join("review.json");
+        std::fs::write(&temp, b"owned").unwrap();
+        let error = super::write_beside(&target, &temp, b"new", 0o600).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(temp).unwrap(), b"owned");
+    }
 
     #[test]
     fn concurrent_writers_of_one_file_each_land_whole() {
