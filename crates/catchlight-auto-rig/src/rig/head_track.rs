@@ -487,12 +487,21 @@ impl Track {
             .zip(self.centres)
             .map(|(((points, _), motion), centre)| (near(points.clone()), *motion, centre))
             .chain([(jaw.fold(f64::MAX, f64::min), moves.jaw, self.jaw_centre)]);
-        let mut total = self.weight(REACH * self.half);
+        let mut radius = HOLD * self.span;
+        // Without a skull outline, a large vertical correction needs room
+        // to fade between the jaw and the features above it during a nod.
+        if moves.ball.is_none() {
+            for part in moves.parts.iter().chain([&moves.jaw]).flatten() {
+                radius = radius.max(part.shift.y.abs());
+            }
+        }
+        let weight = |far: f64| 1.0 / (far * far + radius * radius);
+        let mut total = weight(REACH * self.half);
         let mut sum = DVec2::ZERO;
         // A piece the views do not show counts for nothing, not as still.
         for (far, motion, centre) in pieces {
             let Some(motion) = motion else { continue };
-            let w = self.weight(far);
+            let w = weight(far);
             sum += w * motion.at(p - centre).clamp_length_max(MOST * self.span);
             total += w;
         }
@@ -504,8 +513,16 @@ impl Track {
         let mut out = DVec2::ZERO;
         for (column, across) in between(yaw) {
             for (row, down) in between(pitch) {
-                let motion = self.moves[column][row].ball.unwrap_or_default();
-                out += across * down * motion.at(p - self.ball_centre);
+                let share = across * down;
+                if share == 0.0 || (column, row) == (1, 1) {
+                    continue;
+                }
+                let moves = &self.moves[column][row];
+                out += share
+                    * moves.ball.map_or_else(
+                        || self.skin(moves, p),
+                        |motion| motion.at(p - self.ball_centre),
+                    );
             }
         }
         out

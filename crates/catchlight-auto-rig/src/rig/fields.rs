@@ -53,7 +53,7 @@ macro_rules! tuning {
 
 tuning! {
     turn_degrees: 21.6,
-    nod_degrees: 4.5,
+    nod_degrees: 9.0,
     nod_down: 1.0,
     shift_x: 17.0,
     shift_y: 0.0,

@@ -82,7 +82,12 @@ impl Character {
             .middle
             .map(|outline| headgraph::Front::new(outline, &graph));
         let anchors = frame::measure(&self.prepared(middle.as_ref()))?;
-        let start = fields::single_image_tuning(&anchors);
+        // Keep the guide fit independent of the playback nod limit. Its
+        // starting angles also serve as priors for the landmark solver.
+        let start = fields::Tuning {
+            nod_degrees: 4.5,
+            ..fields::single_image_tuning(&anchors)
+        };
         let mut fit = head_fit::fit(&anchors, &read.rest, &read.views, &start);
         let mut fitted = start;
         fitted.apply(&fit.tuning);
@@ -100,6 +105,11 @@ impl Character {
         self.middle = middle;
         self.cast = read.cast;
         self.head.clone_from(&fit.tuning);
+        // The solver only returns knobs that moved away from its priors.
+        if !self.head.iter().any(|knob| knob.key() == "nod_degrees") {
+            self.head
+                .push(Override::new("nod_degrees", fitted.nod_degrees));
+        }
         Ok(fit)
     }
 

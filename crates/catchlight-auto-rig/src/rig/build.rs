@@ -1642,11 +1642,14 @@ mod tests {
         let scale = rig.travel;
         assert!((40.0 * scale.x - 21.6).abs() < 1e-8);
         let angle = |p: f64| 25.0 * (1.3 * p - 0.3 * p * p);
-        assert!((angle(-scale.y) + 4.5).abs() < 1e-8);
-        assert!(angle(scale.y) < 4.5);
+        assert!((angle(-scale.y) + 9.0).abs() < 1e-8);
+        assert!(angle(scale.y) < 9.0);
         let mut rig = Rig::tuned(&character(), None, &fit).unwrap();
         rig.limit_fitted_travel(&[custom("turn_degrees", 40.0)]);
         assert_eq!(rig.travel, dvec2(1.0, scale.y));
+        let mut rig = Rig::tuned(&character(), None, &fit).unwrap();
+        rig.limit_fitted_travel(&[custom("nod_degrees", 25.0)]);
+        assert_eq!(rig.travel, dvec2(scale.x, 1.0));
     }
 
     fn ellipse(name: &str, place: Place, colour: [u8; 3]) -> Layer {
