@@ -62,6 +62,29 @@ fn an_extracted_subtree_is_an_addon_and_not_a_complete_model() {
     );
 }
 
+#[test]
+fn extracting_and_merging_cannot_replace_their_source_with_a_different_kind_of_model() {
+    let dir = tmp("addons-output");
+    let original = dir.join("original.clm");
+    let bytes = read(&common::fixture("composite_masks"));
+    std::fs::write(&original, &bytes).unwrap();
+    assert!(matches!(
+        fragment::extract(&original, &["node-9".into()], &original),
+        Err(Error::OutputIsInput { .. })
+    ));
+    assert_eq!(read(&original), bytes);
+
+    let addon = dir.join("addon.clm");
+    fragment::extract(&original, &["node-9".into()], &addon).unwrap();
+    let before = read(&addon);
+    let base = base_without(&["node-9"], &dir, "base");
+    assert!(matches!(
+        fragment::merge(&base, &addon, &addon),
+        Err(Error::OutputIsInput { .. })
+    ));
+    assert_eq!(read(&addon), before);
+}
+
 /// Install appends, and these roots were already last.
 #[test]
 fn installing_an_extract_back_restores_the_model() {

@@ -69,6 +69,17 @@ fn a_model_goes_into_a_project_and_comes_out_the_same_bytes() {
 }
 
 #[test]
+fn export_cannot_replace_the_project_with_its_model() {
+    let dir = tmp("project-output");
+    let clp = dir.join("p.clp");
+    assert_eq!(project("create", &[&fixture("welded_seam"), &clp]).0, 0);
+    let before = std::fs::read(&clp).unwrap();
+    let (code, _, stderr) = project("export", &[&clp, &dir.join("./p.clp")]);
+    assert_ne!(code, 0, "{stderr}");
+    assert_eq!(std::fs::read(&clp).unwrap(), before);
+}
+
+#[test]
 fn create_refuses_a_path_that_is_taken_and_leaves_it() {
     let dir = tmp("project-2");
     let clp = dir.join("p.clp");

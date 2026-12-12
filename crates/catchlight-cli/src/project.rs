@@ -48,6 +48,7 @@ pub fn create(models: &[PathBuf], out: &Path) -> Result<Checked, Error> {
 /// nothing of the Project but that model. `model` is its Id or its name,
 /// and may be left out when the Project holds one model.
 pub fn export(project: &Path, model: Option<&str>, out: &Path) -> Result<(), Error> {
+    file::check_output_path(project, out)?;
     let (_, contents) = Project::open(&read(project)?).map_err(failed(project))?;
     let wanted: Vec<_> = contents
         .models

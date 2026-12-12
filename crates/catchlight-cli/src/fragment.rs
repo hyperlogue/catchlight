@@ -59,6 +59,7 @@ impl std::fmt::Display for Merged {
 }
 
 pub fn extract(path: &Path, ids: &[String], out: &Path) -> Result<Extracted, Error> {
+    file::check_output_path(path, out)?;
     let clm = file::read(path)?;
     let roots = resolve_roots(&clm.doc, path, ids)?;
     let (model, _) = file::load(&clm, path)?;
@@ -97,6 +98,7 @@ fn resolve_roots(doc: &ClmStructure, path: &Path, ids: &[String]) -> Result<Vec<
 }
 
 pub fn merge(base: &Path, addon: &Path, out: &Path) -> Result<Merged, Error> {
+    file::check_output_path(addon, out)?;
     let base_clm = file::read(base)?;
     let (mut model, _) = file::load(&base_clm, base)?;
     let addon_clm = file::read(addon)?;
