@@ -16,7 +16,8 @@
     "@catchlight/player": "workspace:*"
   },
   "devDependencies": {
-    "@catchlight/player": "workspace:*"
+    "@catchlight/player": "workspace:*",
+    "fake-indexeddb": "^6.2.9"
   },
   "description": "Web-platform editor sessions, storage and rendering glue for Catchlight, with its playback",
   "license": "MIT OR Apache-2.0",

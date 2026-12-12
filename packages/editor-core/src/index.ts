@@ -54,6 +54,27 @@ export type {
 } from "./connected.js";
 export { MemoryStorage, NotFoundError, OpfsStorage } from "./storage.js";
 export type { Storage } from "./storage.js";
+export {
+  blobHash,
+  clampRange,
+  compareKeys,
+  ConflictError,
+  HashMismatchError,
+  IndexedDbProjectStore,
+  MemoryProjectStore,
+  MissingBlobError,
+} from "./project-store.js";
+export type {
+  BlobStat,
+  ByteRange,
+  Change,
+  ProjectRecord,
+  ProjectStore,
+  Query,
+  Snapshot,
+} from "./project-store.js";
+export { runConformance } from "./project-conformance.js";
+export type { ConformanceHarness } from "./project-conformance.js";
 export type {
   ArtRequest,
   ArtRequests,
