@@ -92,3 +92,5 @@ export type {
   WasmModule,
   WasmReplica,
 } from "./wasm.js";
+export { IndexedDbProjectLibrary, isProjectKey, MemoryProjectLibrary } from "./project-library.js";
+export type { HeldProjectStore, ProjectLibrary } from "./project-library.js";

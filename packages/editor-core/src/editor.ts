@@ -95,9 +95,17 @@ export class Editor {
     return this.#adopt(await this.#backend.send({ cmd: "version_open", session: source.id, version }));
   }
 
-  /** Opens a file in the *editor's* store; page-held bytes go to [`openFile`]. */
-  async openSession(key: string): Promise<Session> {
-    return this.#adopt(await this.#backend.send({ cmd: "session_open", path: key }));
+  /**
+   * Opens what the *editor's* store holds at `key`; page-held bytes go to
+   * [`openFile`]. A `.clp` Project opens to be edited and is saved as it
+   * is; one that another program or tab writes opens read-only, unless
+   * `unlocked` takes the writing over. A `.clm` model opens read-only:
+   * fork it to edit.
+   */
+  async openSession(key: string, options: { unlocked?: boolean } = {}): Promise<Session> {
+    return this.#adopt(await this.#backend.send({
+      cmd: "session_open", path: key, ...(options.unlocked ? { unlocked: true } : {}),
+    }));
   }
 
   async forkSession(source: Session, name?: string): Promise<Session> {
@@ -212,10 +220,26 @@ export class Editor {
     ));
   }
 
-  /** Returns the key the save landed under. */
+  /**
+   * With a `.clp` key, keeps the session in a new Project there, saved from
+   * then on as it is edited. Without one, resolves once the session's
+   * Project holds every edit, and rejects if it has none or the save
+   * failed. Returns the Project's key.
+   */
   async saveSession(session: Session, key?: string): Promise<string> {
     const body = await session.send({ cmd: "session_save", path: key ?? null });
     return expectResult(body, "saved").path;
+  }
+
+  /** Writes the session's model as a `.clm` at `key`, and returns the key. */
+  async exportClm(session: Session, key: string): Promise<string> {
+    const reply = await this.#backend.send({ cmd: "clm_export", session: session.id, path: key });
+    return expectResult(reply.body, "saved").path;
+  }
+
+  /** Resolves once every Project this tab saves itself is saved, or has failed to. */
+  async flush(): Promise<void> {
+    await this.#backend.flush?.();
   }
 
   /**
@@ -226,9 +250,15 @@ export class Editor {
     return this.#backend.readFile(key);
   }
 
-  /** By id, because the list names sessions this tab may never have attached. */
-  async closeSession(id: SessionId): Promise<void> {
-    await this.#backend.send({ cmd: "session_close", session: id });
+  /**
+   * By id, because the list names sessions this tab may never have attached.
+   * A session kept in a Project is saved first and stays open if that
+   * fails, unless `force`.
+   */
+  async closeSession(id: SessionId, options: { force?: boolean } = {}): Promise<void> {
+    await this.#backend.send({
+      cmd: "session_close", session: id, ...(options.force ? { force: true } : {}),
+    });
     const held = this.#sessions.get(id);
     if (!held) return;
     this.#sessions.delete(id);

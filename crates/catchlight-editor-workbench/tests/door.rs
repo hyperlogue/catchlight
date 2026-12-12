@@ -65,9 +65,7 @@ fn a_clients_edit_shows_in_the_workbench() {
     model_file(&file);
     let (host, grants) = unrooted();
     let mut bench = Bench::over(host, grants);
-    bench.workbench.open_file(&file).unwrap();
-    bench.settle();
-    let session = bench.workbench.active().unwrap();
+    let session = common::open_copy(&mut bench, &file);
     let parent = root(&bench.workbench, session);
     let (_door, record) = door(&bench, dir.path());
 
@@ -95,7 +93,13 @@ fn a_session_a_client_opens_in_a_granted_folder_becomes_a_tab() {
     let (_door, record) = door(&bench, dir.path());
 
     let path = second.to_str().unwrap().to_owned();
-    body(client(&record, Command::SessionOpen { path }));
+    body(client(
+        &record,
+        Command::SessionOpen {
+            path,
+            unlocked: false,
+        },
+    ));
     assert!(bench.workbench.pump());
     let titles: Vec<&str> = bench
         .workbench
@@ -117,7 +121,13 @@ fn a_model_outside_every_granted_folder_is_refused_saying_how_to_open_it() {
     let (_door, record) = door(&bench, dir.path());
 
     let path = outside.to_str().unwrap().to_owned();
-    let Reply::Err { code, message, .. } = client(&record, Command::SessionOpen { path }) else {
+    let Reply::Err { code, message, .. } = client(
+        &record,
+        Command::SessionOpen {
+            path,
+            unlocked: false,
+        },
+    ) else {
         panic!("a model outside the granted folders was opened");
     };
     assert_eq!(code, ErrorCode::Io, "{message}");
@@ -138,9 +148,7 @@ fn an_agent_joining_through_the_door_shows_in_review() {
     model_file(&file);
     let (host, grants) = unrooted();
     let mut bench = Bench::over(host, grants);
-    bench.workbench.open_file(&file).unwrap();
-    bench.settle();
-    let session = bench.workbench.active().unwrap();
+    let session = common::open_copy(&mut bench, &file);
     assert_eq!(
         bench.workbench.review_status(session).phase,
         AgentPhase::Absent

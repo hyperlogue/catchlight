@@ -18,7 +18,7 @@ Catchlight Editor, or start it yourself as a background process; it opens a
 window on their screen and runs until they close it:
 
 ```sh
-catchlight-editor /absolute/path/model.clm      # or with no model
+catchlight-editor /absolute/path/character.clp  # or a .clm to look at, or nothing
 ```
 
 Running it again while one is up opens the model in that window instead of
@@ -58,12 +58,27 @@ catchlight-editor rig portrait-layers -o portrait.clm
 
 ```sh
 catchlight-editor-cli session list              # what is open, yours and theirs
-catchlight-editor-cli session open /absolute/path/model.clm
+catchlight-editor-cli session open /absolute/path/character.clp
 catchlight-editor-cli session use <id>          # target for later commands
 ```
 
 `session open` takes a path the editor process can read; pass it absolute.
 `--session <id>` overrides the remembered session for one command.
+
+What is edited is a project, a `.clp` file: it holds the model and saves
+itself as the model is edited, so there is nothing to remember to save. A
+`.clm` is what a project exports for a player to load, and opens read-only.
+To edit one, fork it and give the fork a project:
+
+```sh
+catchlight-editor-cli session open /absolute/path/model.clm   # read-only
+catchlight-editor-cli session fork                            # an editable copy, kept nowhere yet
+catchlight-editor-cli save /absolute/path/model.clp           # kept there from now on
+```
+
+One program writes a project at a time. `session list` marks a session
+`read-only` when another has its project open to write; close it there, or
+if that program is gone for good, `session open <path> --unlocked`.
 
 ## 3. Read before writing
 
@@ -140,9 +155,14 @@ Never retry a refused edit blindly.
 - `undo` / `redo` step through history, the user's edits included.
 - `presence get` shows the pose and selection the user's Editor last published:
   how to tell which part they mean by "this one".
-- `save` writes the model back to its file. Save only when the user asks, or
-  confirm first: it overwrites their file. `export <path>` writes a snapshot
-  without touching it.
+- Edits to a session kept in a project are saved within a second. `save`
+  with no path waits for that and reports a save that failed; `session
+  list` shows `*` while edits are unsaved and `not saved: <why>` after a
+  failure. `save <path.clp>` keeps a session that has no project in a new
+  one, and moves one that has to a copy there; it replaces a file already
+  at that path, so confirm with the user first.
+- `export <path.clm>` writes the model for a player. Do it when the user
+  asks for a `.clm`; the project is where the work is kept.
 
 ## 6. Review threads
 
@@ -224,9 +244,9 @@ not be delivered: that agent stops showing as listening until it runs
 `listen` again. `review worker stop` stops the worker and keeps the
 registrations for the next `listen` or `review worker start`.
 
-Threads and versions (section 7) of a saved model are kept for you on this
-machine and are there when it is next opened; those of a model never saved
-last only as long as its session. Moving or renaming the model file leaves
+Threads and versions (section 7) of a session kept in a project are kept for
+you on this machine and are there when it is next opened; those of a session
+never given a project last only as long as it does. Moving or renaming the model file leaves
 them behind. `catchlight-editor gc --dry-run` lists what is kept for models
 that no longer exist; without `--dry-run` it removes it.
 

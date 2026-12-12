@@ -16,6 +16,7 @@ use catchlight_editor_protocol::{ErrorCode, Reply, Request, RequestId};
 use catchlight_editor_server::{Attachments, Editor, Storage};
 
 pub mod authoring;
+mod project;
 mod replica;
 pub use catchlight_editor_view::{EditorView, TextureImage};
 #[cfg(target_arch = "wasm32")]
@@ -75,7 +76,7 @@ fn attachments_of(entries: &js_sys::Array) -> Result<Attachments, JsValue> {
     Ok(taken)
 }
 
-/// Where a `save` or `export_manifest` leaves its bytes until TypeScript
+/// Where a `clm_export` or `export_manifest` leaves its bytes until TypeScript
 /// drains them. Outward only: reading a key is a plain `NotFound`.
 #[derive(Debug, Default)]
 struct WrittenBytes(Mutex<HashMap<String, Vec<u8>>>);
@@ -132,7 +133,7 @@ impl CatchlightEditor {
     fn new_inner() -> Self {
         let written = Arc::new(WrittenBytes::default());
         let events: Arc<Mutex<Vec<String>>> = Arc::default();
-        let editor = Editor::with_storage(written.clone());
+        let editor = Editor::with_storage(written.clone()).with_pumped_projects();
         // A version's time; the server cannot read the clock on wasm32.
         #[cfg(target_arch = "wasm32")]
         let editor = editor.with_clock(|| js_sys::Date::now() as u64);
@@ -336,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn a_save_leaves_bytes_the_tab_can_take_and_import_again() {
+    fn an_export_leaves_bytes_the_tab_can_take_and_import_again() {
         let editor = CatchlightEditor::new();
         let session = call(&editor, json!({"id": 1, "cmd": "session_create"}))["body"]["session"]
             .as_u64()
@@ -344,12 +345,14 @@ mod tests {
 
         let saved = call(
             &editor,
-            json!({"id": 2, "cmd": "session_save", "session": session, "path": "akari.clm"}),
+            json!({"id": 2, "cmd": "clm_export", "session": session, "path": "akari.clm"}),
         );
         assert_eq!(saved["body"]["path"], "akari.clm");
         assert_eq!(editor.written_keys(), vec!["akari.clm".to_string()]);
 
-        let bytes = editor.take_bytes("akari.clm").expect("save wrote bytes");
+        let bytes = editor
+            .take_bytes("akari.clm")
+            .expect("the export wrote bytes");
         assert!(!bytes.is_empty());
         assert!(editor.written_keys().is_empty());
 
@@ -361,6 +364,60 @@ mod tests {
         );
         let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
         assert_eq!(reply["reply"], "ok", "reply was {reply}");
+    }
+
+    #[test]
+    fn a_saved_session_is_planned_for_the_tab_to_write_and_opens_from_what_it_wrote() {
+        use catchlight_project::{MemoryStore, ProjectStore as _, Revision};
+
+        let store = MemoryStore::default();
+        let editor = CatchlightEditor::new();
+        let session = call(
+            &editor,
+            json!({"id": 1, "cmd": "session_create", "name": "akari"}),
+        )["body"]["session"]
+            .as_u64()
+            .unwrap();
+        assert!(editor.project_plan_of("akari.clp").unwrap().is_none());
+        let saved = call(
+            &editor,
+            json!({"id": 2, "cmd": "session_save", "session": session, "path": "akari.clp"}),
+        );
+        assert_eq!(saved["body"]["path"], "akari.clp");
+        assert!(
+            editor.written_keys().is_empty(),
+            "a project is not bytes to drain"
+        );
+        assert_eq!(editor.project_keys(), ["akari.clp"]);
+
+        let plan = editor.project_plan_of("akari.clp").unwrap().unwrap();
+        for (hash, bytes) in &plan.blobs {
+            store.put_blob(*hash, bytes).unwrap();
+        }
+        let revision = store
+            .commit(Revision(plan.expected), &plan.changes)
+            .unwrap();
+        editor.project_saved("akari.clp", revision.0 as f64);
+        assert!(editor.project_plan_of("akari.clp").unwrap().is_none());
+        assert!(
+            editor
+                .drain_events()
+                .iter()
+                .any(|event| event.contains("sessions_changed"))
+        );
+
+        let queries: serde_json::Value =
+            serde_json::from_str(&CatchlightEditor::project_queries_json()).unwrap();
+        assert!(queries.as_array().is_some_and(|all| !all.is_empty()));
+        let snapshot = store.read(&Editor::project_queries()).unwrap();
+        let other = CatchlightEditor::new();
+        let opened = other
+            .open_project_from("akari.clp", snapshot, &HashMap::new(), None)
+            .unwrap();
+        let listed = call(&other, json!({"id": 1, "cmd": "session_list"}));
+        assert_eq!(listed["body"]["sessions"][0]["session"], opened);
+        assert_eq!(listed["body"]["sessions"][0]["title"], "akari");
+        assert_eq!(listed["body"]["sessions"][0]["file"], "akari.clp");
     }
 
     #[test]

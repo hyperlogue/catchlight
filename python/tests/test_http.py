@@ -56,9 +56,9 @@ def test_the_bytes_the_door_hands_out_are_the_bytes_a_save_writes(
     session = over_http.new()
     part = over_http.add_part(session, name="Body")
     over_http.add_texture(session, part, write_png(tmp_path / "body.png"))
-    fetched = Path(over_http.save_to(session, tmp_path / "fetched.clm"))
+    fetched = Path(over_http.export_to(session, tmp_path / "fetched.clm"))
 
-    written = Path(served.client().save(session, str(tmp_path / "written.clm")))
+    written = Path(served.client().export(session, str(tmp_path / "written.clm")))
     assert fetched.read_bytes() == written.read_bytes()
 
 

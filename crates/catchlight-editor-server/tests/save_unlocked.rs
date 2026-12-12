@@ -4,8 +4,8 @@
     reason = "a test aborts on a broken fixture"
 )]
 
-//! A save writes its bytes with the session unlocked, so edits go on while
-//! the disk is slow, and what it records still names what is on disk.
+//! A version is written with the session unlocked, so edits go on while the
+//! disk is slow, and what it records still names what is on disk.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 use catchlight_editor_protocol::{
     Command, Event, Kept, NodeId, NodeKindArg, Reply, Request, ResponseBody, ReviewAuthor,
-    SessionId, StatusInfo, VersionInfo,
+    SessionId, VersionInfo,
 };
-use catchlight_editor_server::{Attachments, Editor, KeptStore, Storage};
+use catchlight_editor_server::{Attachments, Editor, FileStorage, KeptStore};
 
 /// Holds each write it is told to hold until the test releases it, and fails
 /// the ones it is told to fail.
@@ -63,10 +63,6 @@ impl Gate {
         state.failing.insert(at);
     }
 
-    fn entered(&self) -> usize {
-        self.state.lock().unwrap().entered
-    }
-
     fn wait_entered(&self, count: usize) {
         let state = self.state.lock().unwrap();
         let (state, _) = self
@@ -79,44 +75,6 @@ impl Gate {
     fn release(&self) {
         self.state.lock().unwrap().released += 1;
         self.changed.notify_all();
-    }
-
-    /// Every held write goes through, and later ones are not held.
-    fn open(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.holding = false;
-        state.released = usize::MAX;
-        self.changed.notify_all();
-    }
-}
-
-#[derive(Debug, Default)]
-struct GatedStorage {
-    files: Mutex<HashMap<String, Vec<u8>>>,
-    gate: Gate,
-}
-
-impl GatedStorage {
-    fn get(&self, key: &str) -> Option<Vec<u8>> {
-        self.files.lock().unwrap().get(key).cloned()
-    }
-}
-
-impl Storage for GatedStorage {
-    fn read(&self, key: &str) -> io::Result<Vec<u8>> {
-        self.get(key)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, key.to_owned()))
-    }
-
-    fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
-        if self.gate.pass() {
-            return Err(io::Error::other(format!("refused {key}")));
-        }
-        self.files
-            .lock()
-            .unwrap()
-            .insert(key.to_owned(), bytes.to_vec());
-        Ok(())
     }
 }
 
@@ -175,7 +133,8 @@ impl KeptStore for GatedKept {
 
 struct Fixture {
     editor: Arc<Editor>,
-    storage: Arc<GatedStorage>,
+    /// Where the session's project file is.
+    _dir: tempfile::TempDir,
     kept: Arc<GatedKept>,
     session: SessionId,
     events: Arc<Mutex<Vec<Event>>>,
@@ -183,9 +142,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let storage = Arc::new(GatedStorage::default());
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(FileStorage::new(dir.path()).unwrap());
         let kept = Arc::new(GatedKept::default());
-        let editor = Arc::new(Editor::with_storage(storage.clone()).with_kept_store(kept.clone()));
+        let editor = Arc::new(Editor::with_storage(storage).with_kept_store(kept.clone()));
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
         editor
@@ -202,7 +162,7 @@ impl Fixture {
         };
         Self {
             editor,
-            storage,
+            _dir: dir,
             kept,
             session,
             events,
@@ -220,21 +180,6 @@ impl Fixture {
             Reply::Ok { rev: Some(rev), .. } => rev,
             other => panic!("{other:?}"),
         }
-    }
-
-    fn status(&self) -> StatusInfo {
-        match ok(&self.editor.handle(req(Command::Status {
-            session: self.session,
-        }))) {
-            ResponseBody::Status { status } => status.clone(),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn file(&self) -> Option<String> {
-        self.editor
-            .with_model_status(self.session, |_, status| status.file.clone())
-            .unwrap()
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -330,133 +275,10 @@ fn within<R: Send + 'static>(what: &str, f: impl FnOnce() -> R + Send + 'static)
 }
 
 #[test]
-fn an_edit_proceeds_while_the_model_is_written_and_leaves_it_dirty() {
-    let f = Fixture::new();
-    let saved = f.edit();
-    let on_disk = f.bytes();
-    f.storage.gate.hold();
-    let save = f.save("m.clm");
-    f.storage.gate.wait_entered(1);
-
-    let editor = f.editor.clone();
-    let session = f.session;
-    let edited = within("an edit", move || {
-        editor.handle(req(Command::NodeAdd {
-            session,
-            parent: NodeId::new("root").unwrap(),
-            kind: NodeKindArg::Group,
-            name: None,
-            node: None,
-        }))
-    });
-    assert!(
-        matches!(edited, Reply::Ok { rev: Some(2), .. }),
-        "{edited:?}"
-    );
-    assert!(f.status().dirty);
-    assert_eq!(f.file(), None, "nothing is recorded before the bytes land");
-
-    f.storage.gate.release();
-    assert_eq!(saved_at(&save.join().unwrap()), saved);
-    assert_eq!(f.storage.get("m.clm").unwrap(), on_disk);
-    let status = f.status();
-    assert_eq!((status.rev, status.dirty), (2, true));
-    assert_eq!(f.file().as_deref(), Some("m.clm"));
-
-    f.storage.gate.open();
-    assert_eq!(saved_at(&f.save("m.clm").join().unwrap()), 2);
-    assert!(!f.status().dirty);
-    assert_eq!(f.storage.get("m.clm").unwrap(), f.bytes());
-}
-
-#[test]
-fn saves_of_one_session_write_in_turn() {
-    let f = Fixture::new();
-    f.edit();
-    f.storage.gate.hold();
-    let first = f.save("m.clm");
-    f.storage.gate.wait_entered(1);
-    let second_rev = f.edit();
-    let newer = f.bytes();
-    let second = f.save("m.clm");
-
-    thread::sleep(Duration::from_millis(200));
-    assert_eq!(
-        f.storage.gate.entered(),
-        1,
-        "the second save reached the disk before the first had landed"
-    );
-    f.storage.gate.release();
-    assert_eq!(saved_at(&first.join().unwrap()), 1);
-    f.storage.gate.wait_entered(2);
-    f.storage.gate.release();
-    assert_eq!(saved_at(&second.join().unwrap()), second_rev);
-
-    assert_eq!(f.storage.get("m.clm").unwrap(), newer);
-    assert!(!f.status().dirty);
-}
-
-#[test]
-fn a_failed_write_records_nothing_and_moves_nothing() {
-    let f = Fixture::new();
-    f.edit();
-    assert_eq!(saved_at(&f.save("a.clm").join().unwrap()), 1);
-    ok(&f.save_version().join().unwrap());
-    let kept = f.kept.names("a.clm");
-    assert!(kept.iter().any(|n| n == "versions/1.json"), "{kept:?}");
-    f.edit();
-    f.take_events();
-
-    f.storage.gate.fail(0);
-    let refused = f.save("b.clm").join().unwrap();
-    assert!(matches!(refused, Reply::Err { .. }), "{refused:?}");
-    assert!(f.take_events().is_empty());
-    let status = f.status();
-    assert_eq!((status.rev, status.dirty), (2, true));
-    assert_eq!(f.file().as_deref(), Some("a.clm"));
-    assert_eq!(f.storage.get("b.clm"), None);
-    assert!(f.kept.names("b.clm").is_empty(), "versions moved to b.clm");
-    assert_eq!(f.kept.names("a.clm"), kept);
-
-    assert_eq!(saved_at(&f.save("b.clm").join().unwrap()), 2);
-    assert!(!f.status().dirty);
-    assert_eq!(f.file().as_deref(), Some("b.clm"));
-    assert_eq!(f.kept.names("b.clm"), kept, "versions follow the model");
-    let events = f.take_events();
-    assert!(
-        matches!(
-            events.as_slice(),
-            [
-                Event::ModelChanged { rev: 2, .. },
-                Event::ReviewChanged { .. },
-                Event::VersionsChanged { .. },
-            ]
-        ),
-        "{events:?}"
-    );
-}
-
-#[test]
-fn a_session_closed_during_its_write_is_saved_all_the_same() {
-    let f = Fixture::new();
-    f.edit();
-    let on_disk = f.bytes();
-    f.storage.gate.hold();
-    let save = f.save("m.clm");
-    f.storage.gate.wait_entered(1);
-    ok(&f
-        .editor
-        .handle(req(Command::SessionClose { session: f.session })));
-    f.storage.gate.release();
-    assert_eq!(saved_at(&save.join().unwrap()), 1);
-    assert_eq!(f.storage.get("m.clm").unwrap(), on_disk);
-}
-
-#[test]
 fn an_edit_proceeds_while_a_version_is_written() {
     let f = Fixture::new();
     f.edit();
-    saved_at(&f.save("m.clm").join().unwrap());
+    saved_at(&f.save("m.clp").join().unwrap());
     let at = f.edit();
     let snapshot = f.bytes();
     f.kept.gate.hold();
@@ -508,7 +330,7 @@ fn an_edit_proceeds_while_a_version_is_written() {
 fn a_version_the_store_refuses_is_not_kept() {
     let f = Fixture::new();
     f.edit();
-    saved_at(&f.save("m.clm").join().unwrap());
+    saved_at(&f.save("m.clp").join().unwrap());
     f.take_events();
     f.kept.gate.fail(0);
     let refused = f.save_version().join().unwrap();
@@ -521,5 +343,5 @@ fn a_version_the_store_refuses_is_not_kept() {
         other => panic!("{other:?}"),
     };
     assert_eq!(version, 1);
-    assert!(f.kept.names("m.clm").iter().any(|n| n == "versions/1.json"));
+    assert!(f.kept.names("m.clp").iter().any(|n| n == "versions/1.json"));
 }

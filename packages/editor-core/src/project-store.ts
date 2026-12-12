@@ -317,7 +317,7 @@ export interface IndexedDbOpenOptions {
    */
   mode?: "write" | "read" | "steal";
   /** `navigator.locks` by default. `null`, or a browser without it, writes unlocked. */
-  locks?: LockRequests | null;
+  locks?: LockRequests | null | undefined;
 }
 
 /** A Project in an IndexedDB database of its own. */
@@ -348,6 +348,15 @@ export class IndexedDbProjectStore implements ProjectStore {
       }
     }
     return store;
+  }
+
+  /** Removes the database under `name`, once every handle on it is closed. */
+  static destroy(name: string, factory: IDBFactory = indexedDB): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const request = factory.deleteDatabase(name);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error ?? new Error(`could not delete ${name}`));
+    });
   }
 
   /** Resolves once the lock is held, and holds it until `close` or until it is stolen. */

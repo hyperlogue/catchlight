@@ -531,10 +531,11 @@ export async function authoring(
     const downloaded = inTab ? page.waitForEvent("download") : undefined;
     await page.locator("[data-catchlight-save]").click();
     const savedFile = downloaded ? await (await downloaded).path() : undefined;
+    // The model is written out; the session itself is kept nowhere.
     await page.waitForFunction(() =>
-      document
-        .querySelector("[data-catchlight-save-state]")
-        ?.textContent?.includes("All changes saved"),
+      /^(Downloaded|Saved) /.test(
+        document.querySelector("[data-catchlight-notice]")?.textContent ?? "",
+      ),
     );
     await selected("face");
     const rev = (await read()).revision;

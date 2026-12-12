@@ -46,7 +46,7 @@ assert Path(_find_binary(None)).parent == Path(catchlight.__file__).parent / "bi
 with catchlight.launch() as server:
     assert server.healthy()
     session = server.client().new("Installed wheel")
-    saved = Path(server.client().save_to(session, "wheel.clm"))
+    saved = Path(server.client().export_to(session, "wheel.clm"))
     assert saved.is_file()
 assert not server.directory.exists()
 """], cwd=root, env=env, check=True)

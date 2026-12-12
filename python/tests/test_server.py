@@ -97,7 +97,7 @@ def test_an_exited_server_drains_pending_stderr_before_reporting(
 
 def test_a_launch_opens_the_model_it_is_given(tmp_path: Path, client: Client) -> None:
     session = client.new()
-    saved = client.save_to(session, tmp_path / "opened.clm")
+    saved = client.export_to(session, tmp_path / "opened.clm")
     with launch(root=tmp_path, model=saved) as reopened:
         body = reopened.client().send(SessionList())
         assert isinstance(body, ResponseBodySessions)

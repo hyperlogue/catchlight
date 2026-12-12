@@ -99,7 +99,7 @@ def test_a_model_authored_here_is_read_back_by_the_editors_own_reader(
     assert texture
 
     client.send(MeshAuto(session=session, node=part))
-    saved = client.save_to(session, tmp_path / "round-trip.clm")
+    saved = client.export_to(session, tmp_path / "round-trip.clm")
     assert Path(saved).is_file()
 
     reopened = client.open(saved)
@@ -107,6 +107,35 @@ def test_a_model_authored_here_is_read_back_by_the_editors_own_reader(
     body = client.send(NodeTree(session=reopened))
     assert isinstance(body, ResponseBodyTree)
     assert _names(body.root) == ["Body"]
+
+
+def test_a_session_kept_in_a_project_is_saved_as_it_is_edited(
+    client: Client, tmp_path: Path
+) -> None:
+    session = client.new("Kept")
+    client.add_part(session, name="Body")
+    project = client.save(session, str(tmp_path / "kept.clp"))
+    client.add_part(session, name="Head")
+    assert client.save(session) == project
+    client.close_session(session)
+
+    reopened = client.open(project)
+    body = client.send(NodeTree(session=reopened))
+    assert isinstance(body, ResponseBodyTree)
+    assert _names(body.root) == ["Body", "Head"]
+    # Saved without being asked: closing is what waits for it.
+    client.add_part(reopened, name="Tail")
+    client.close_session(reopened)
+
+    model = client.export_to(client.open(project), tmp_path / "kept.clm")
+    shown = client.open(model)
+    body = client.send(NodeTree(session=shown))
+    assert isinstance(body, ResponseBodyTree)
+    assert _names(body.root) == ["Body", "Head", "Tail"]
+    with pytest.raises(ProtocolError) as refused:
+        client.add_part(shown, name="Wing")
+    assert refused.value.code is ErrorCode.READ_ONLY
+    assert client.add_part(client.fork(shown), name="Wing")
 
 
 def _names(node: TreeNode) -> list[str]:

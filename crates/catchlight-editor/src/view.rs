@@ -298,7 +298,7 @@ impl Shell {
             } else {
                 TOKENS.ok
             }))
-            .child(Label::hint(save_state.text));
+            .child(Label::hint(save_state.text.clone()));
         row()
             .flex_none()
             .h(px(44.0))
@@ -323,6 +323,12 @@ impl Shell {
             .child(div().flex_1())
             .children(seen.job_chip.as_ref().map(|chip| Self::job_chip(chip, cx)))
             .child(status)
+            .children(
+                toolbar
+                    .edit_copy
+                    .as_ref()
+                    .map(|control| self.button("edit-copy", control, cx)),
+            )
             .child(
                 self.button("save", &toolbar.save, cx)
                     .variant(ButtonVariant::Primary),

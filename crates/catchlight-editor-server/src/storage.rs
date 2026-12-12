@@ -16,6 +16,17 @@ pub trait Storage: Send + Sync + std::fmt::Debug {
 
     /// Must be atomic (see the module docs).
     fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()>;
+
+    /// The file a key names, for what must be a file of its own rather
+    /// than bytes read and written whole: a `.clp` Project. A store that
+    /// is not files has none.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn path(&self, key: &str) -> io::Result<PathBuf> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("this store keeps no files; {key:?} cannot be a project file"),
+        ))
+    }
 }
 
 #[must_use]
@@ -150,6 +161,10 @@ impl Storage for FileStorage {
     fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
         crate::atomic::write(&self.resolve(key)?, bytes)
     }
+
+    fn path(&self, key: &str) -> io::Result<PathBuf> {
+        self.resolve(key)
+    }
 }
 
 /// Files under an optional root and under directories granted while the
@@ -271,6 +286,10 @@ impl Storage for GrantedStorage {
 
     fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
         crate::atomic::write(&self.resolve(key)?, bytes)
+    }
+
+    fn path(&self, key: &str) -> io::Result<PathBuf> {
+        self.resolve(key)
     }
 }
 

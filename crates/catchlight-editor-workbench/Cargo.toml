@@ -26,6 +26,8 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+catchlight-project.workspace = true
+catchlight-project-sqlite.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -63,9 +63,7 @@ fn clips() -> (Bench, SessionId, tempfile::TempDir) {
     std::fs::write(&file, model.to_clm_bytes().unwrap()).unwrap();
     let (host, storage) = granted(dir.path());
     let mut bench = Bench::over(host, storage);
-    bench.workbench.open_file(&file).unwrap();
-    bench.settle();
-    let session = bench.workbench.active().unwrap();
+    let session = common::open_copy(&mut bench, &file);
     (bench, session, dir)
 }
 

@@ -12,7 +12,8 @@ pub struct JobId(u64);
 pub enum JobKind {
     /// Opening a model file into a new tab.
     Open,
-    /// Saving the model to its file.
+    /// Keeping the model in a new Project, or waiting for its Project to
+    /// hold every edit.
     Save,
     SaveVersion,
     /// Opening a saved version to show it.
@@ -27,6 +28,8 @@ pub enum JobKind {
     MeshGeneration,
     /// Writing the preview PNG.
     Export,
+    /// Writing the model as a `.clm`.
+    ExportModel,
     /// Reading images for review comments.
     ReviewImages,
     /// Sending the review's new comments to the agent.

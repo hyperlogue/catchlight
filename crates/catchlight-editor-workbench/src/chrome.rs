@@ -5,7 +5,7 @@
 //! The React editor's assembled window is the record of what each shows and
 //! when (packages/editor-web/src/editor/CatchlightEditor.tsx).
 
-use catchlight_editor_protocol::{ErrorCode, SessionId};
+use catchlight_editor_protocol::{ErrorCode, ReadOnly, SessionId};
 use catchlight_editor_server::character_job::DRAWING;
 
 use crate::modes::record::ModeButton;
@@ -95,8 +95,15 @@ pub enum WindowAction {
     /// Opens the past character jobs' dialog.
     PastJobs,
     ImportArtwork,
+    /// Makes sure the edits are saved, or asks where to keep a model kept
+    /// nowhere.
     Save,
+    /// Keeps the model in a new `.clp` Project the window asks for.
     SaveAs,
+    /// Writes the model as a `.clm` the window asks for.
+    ExportModel,
+    /// [`Workbench::edit_copy`] of a `.clm` model shown read-only.
+    EditCopy,
     ExportPreview,
     Undo,
     Redo,
@@ -360,8 +367,9 @@ pub struct ModelOpen {
     pub extensions: &'static [&'static str],
 }
 
-/// The system dialog that asks where to save a model: beside its file, or
-/// in the current directory for one never saved.
+/// The system dialog that asks where to keep a model as a Project, or
+/// where to export it: beside its file, or in the current directory for one
+/// never saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelSave {
     pub directory: std::path::PathBuf,
@@ -385,7 +393,8 @@ pub struct Menus {
 pub struct ModelTab {
     pub session: SessionId,
     pub title: String,
-    /// Shows the unsaved mark.
+    /// Shows the unsaved mark: edits kept nowhere, or that its Project
+    /// will not take. Not for the moment before a Project saves them.
     pub dirty: bool,
     pub current: bool,
     /// The close button's label, as in "Close lan".
@@ -395,7 +404,7 @@ pub struct ModelTab {
 /// The line beside the save button.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveState {
-    pub text: &'static str,
+    pub text: String,
     /// Shows the unsaved mark.
     pub dirty: bool,
 }
@@ -415,6 +424,8 @@ pub struct Toolbar {
     pub review: Option<ReviewStatus>,
     pub save_state: SaveState,
     pub save: Control,
+    /// Only for a `.clm` model shown read-only.
+    pub edit_copy: Option<Control>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -538,23 +549,18 @@ const fn button(choice: Choice, label: &'static str, emphasis: Emphasis) -> Answ
     }
 }
 
-/// A storage key's last segment, or the title with the model extension
-/// (packages/editor-web/src/lib/file-save.tsx:99).
-fn file_name(file: Option<&str>, title: &str) -> String {
-    file.and_then(|key| key.rsplit('/').next())
+/// The name a save or export dialog suggests: the file's or else the
+/// title's stem, with `extension`.
+fn file_name(file: Option<&str>, title: &str, extension: &str) -> String {
+    let named = file
+        .and_then(|key| key.rsplit('/').next())
         .filter(|name| !name.is_empty())
-        .map_or_else(
-            || {
-                if title.is_empty() {
-                    "untitled.clm".to_owned()
-                } else if title.ends_with(".clm") {
-                    title.to_owned()
-                } else {
-                    format!("{title}.clm")
-                }
-            },
-            str::to_owned,
-        )
+        .unwrap_or(title);
+    let stem = std::path::Path::new(named)
+        .file_stem()
+        .map_or(named, |stem| stem.to_str().unwrap_or(named));
+    let stem = if stem.is_empty() { "untitled" } else { stem };
+    format!("{stem}.{extension}")
 }
 
 impl Workbench {
@@ -602,29 +608,54 @@ impl Workbench {
     /// The line beside the save button for a session, or none open.
     #[must_use]
     pub fn save_state(&self, session: Option<SessionId>) -> SaveState {
-        let Some(session) = session else {
-            return SaveState {
-                text: "No model open",
-                dirty: false,
-            };
+        let state = |text: &str, dirty| SaveState {
+            text: text.to_owned(),
+            dirty,
+        };
+        let Some(tab) = session.and_then(|s| self.tab(s).ok()) else {
+            return state("No model open", false);
         };
         let draft = self
-            .replica(session)
+            .replica(tab.session)
             .and_then(Replica::mesh)
             .is_some_and(crate::MeshMode::dirty);
-        let dirty = self.tab(session).is_ok_and(|tab| tab.dirty);
-        SaveState {
-            text: if self.viewing(session).is_some() {
-                VIEWING_STATE
-            } else if draft {
-                "Mesh draft · not applied"
-            } else if dirty {
-                "Unsaved changes"
-            } else {
-                "All changes saved"
-            },
-            dirty: draft || dirty,
+        if self.viewing(tab.session).is_some() {
+            return state(VIEWING_STATE, false);
         }
+        match &tab.read_only {
+            Some(ReadOnly::Model) => return state("Read-only · .clm model", false),
+            Some(ReadOnly::OpenElsewhere { .. }) => {
+                return state("Read-only · open elsewhere", false);
+            }
+            None => {}
+        }
+        if draft {
+            return state("Mesh draft · not applied", true);
+        }
+        if let Some(problem) = &tab.save_problem {
+            return state(&format!("Not saved: {problem}"), true);
+        }
+        match (tab.in_project(), tab.dirty) {
+            (true, true) => state("Saving…", false),
+            (true, false) => state("All changes saved", false),
+            (false, true) => state("Not saved yet", true),
+            (false, false) => state("No changes", false),
+        }
+    }
+
+    /// Save is offered: a live model that takes edits.
+    pub(crate) fn can_save(&self, session: Option<SessionId>) -> bool {
+        self.live(session)
+            && session
+                .and_then(|s| self.tab(s).ok())
+                .is_some_and(|tab| tab.read_only.is_none())
+    }
+
+    /// A `.clm` model shown read-only, which [`Self::edit_copy`] copies.
+    fn copies_to_edit(&self, session: Option<SessionId>) -> bool {
+        session
+            .and_then(|s| self.tab(s).ok())
+            .is_some_and(|tab| tab.read_only == Some(ReadOnly::Model))
     }
 
     fn undo_control(&self, active: Option<SessionId>) -> (Control, Control) {
@@ -647,7 +678,7 @@ impl Workbench {
                 .map(|tab| ModelTab {
                     session: tab.session,
                     title: tab.title.clone(),
-                    dirty: tab.dirty,
+                    dirty: tab.unsaved(),
                     current: active == Some(tab.session),
                     close_label: format!("Close {}", tab.title),
                 })
@@ -661,7 +692,11 @@ impl Workbench {
                 .map(|view| view.trigger),
             review: active.map(|s| self.review_status(s)),
             save_state: self.save_state(active),
-            save: Control::new(WindowAction::Save, "Save model", "save").enabled(self.live(active)),
+            save: Control::new(WindowAction::Save, "Save model", "save")
+                .enabled(self.can_save(active)),
+            edit_copy: self
+                .copies_to_edit(active)
+                .then(|| Control::new(WindowAction::EditCopy, "Edit a copy", "duplicate")),
         }
     }
 
@@ -669,29 +704,42 @@ impl Workbench {
     pub const fn model_open(&self) -> ModelOpen {
         ModelOpen {
             dialog: "Open model",
-            extensions: &["clm"],
+            extensions: &["clp", "clm"],
         }
     }
 
-    /// Where Save as and the save-a-copy prompt start; `None` for a session
-    /// with no tab.
+    /// Where Save as and the where-to-keep-it prompt start; `None` for a
+    /// session with no tab. A copy made to edit starts beside the model it
+    /// was copied from.
     #[must_use]
     pub fn model_save(&self, session: SessionId) -> Option<ModelSave> {
+        self.dialog_at(session, &["clp"])
+    }
+
+    /// Where Export model starts; `None` for a session with no tab.
+    #[must_use]
+    pub fn model_export(&self, session: SessionId) -> Option<ModelSave> {
+        self.dialog_at(session, &["clm"])
+    }
+
+    fn dialog_at(
+        &self,
+        session: SessionId,
+        extensions: &'static [&'static str],
+    ) -> Option<ModelSave> {
         let tab = self.tab(session).ok()?;
-        let file = tab.file.as_deref().map(std::path::Path::new);
+        let file = tab.file.as_deref().or_else(|| self.copied_from(session));
         Some(ModelSave {
             directory: file
+                .map(std::path::Path::new)
                 .and_then(std::path::Path::parent)
                 .filter(|dir| !dir.as_os_str().is_empty())
                 .map_or_else(
                     || std::path::PathBuf::from("."),
                     std::path::Path::to_path_buf,
                 ),
-            file_name: file.and_then(std::path::Path::file_name).map_or_else(
-                || file_name(None, &tab.title),
-                |name| name.to_string_lossy().into_owned(),
-            ),
-            extensions: &["clm"],
+            file_name: file_name(file, &tab.title, extensions[0]),
+            extensions,
         })
     }
 
@@ -749,8 +797,12 @@ impl Workbench {
                         .enabled(self.can_import_artwork(active)),
                 ],
                 vec![
-                    Control::new(WindowAction::Save, "Save", "save").enabled(self.live(active)),
+                    Control::new(WindowAction::Save, "Save", "save").enabled(self.can_save(active)),
                     Control::new(WindowAction::SaveAs, "Save as…", "save").enabled(open),
+                    Control::new(WindowAction::ExportModel, "Export model…", "download")
+                        .enabled(open),
+                    Control::new(WindowAction::EditCopy, "Edit a copy", "duplicate")
+                        .enabled(self.copies_to_edit(active)),
                     Control::new(WindowAction::SaveVersion, "Save version…", "history")
                         .enabled(workspace.as_ref().is_some_and(|w| w.save_version)),
                     export,
@@ -909,7 +961,8 @@ impl Workbench {
                     Control::new(WindowAction::NewModel, "Start an empty model", "plus"),
                     Control::new(WindowAction::ImportLayers, "Import layers…", "composite"),
                 ],
-                footnote: "A .clm file or a See-through PSD dropped anywhere opens too.",
+                footnote: "A .clp project, a .clm model or a See-through PSD dropped anywhere \
+                           opens too.",
             }),
         }
     }
@@ -944,19 +997,59 @@ impl Workbench {
                 help: Vec::new(),
             },
             PromptKind::SaveLocation { session, title } => PromptWording {
-                title: "Save a copy",
-                text: "Your .clm file contains the complete model and its artwork.".to_owned(),
+                title: "Save the model",
+                text: "A .clp project keeps the model and its artwork, and saves itself as \
+                       you edit."
+                    .to_owned(),
                 warning: None,
                 answers: vec![
                     button(Choice::SaveDialog, "Save model", Primary),
                     button(answer(Answer::Cancel), "Cancel", Plain),
                 ],
                 dismiss: Answer::Cancel,
-                file_name: Some(file_name(
-                    self.tab(*session).ok().and_then(|tab| tab.file.as_deref()),
-                    title,
-                )),
-                extensions: &["clm"],
+                file_name: Some(
+                    self.model_save(*session)
+                        .map_or_else(|| file_name(None, title, "clp"), |save| save.file_name),
+                ),
+                extensions: &["clp"],
+                help: Vec::new(),
+            },
+            PromptKind::SaveFailed { title, problem, .. } => PromptWording {
+                title: "Your last changes are not saved",
+                text: format!("“{title}” could not be saved: {problem}"),
+                warning: None,
+                answers: vec![
+                    button(answer(Answer::KeepEditing), "Keep editing", Plain),
+                    button(
+                        answer(Answer::Discard),
+                        if self.quitting {
+                            "Quit without saving"
+                        } else {
+                            "Close without saving"
+                        },
+                        Danger,
+                    ),
+                ],
+                dismiss: Answer::KeepEditing,
+                file_name: None,
+                extensions: &[],
+                help: Vec::new(),
+            },
+            PromptKind::OpenElsewhere { title, holder, .. } => PromptWording {
+                title: "Open it here anyway?",
+                text: format!(
+                    "“{title}” is open in {}. Open it here anyway? If both keep editing, one of \
+                     them will fail to save.",
+                    crate::workbench::holder_name(holder)
+                ),
+                warning: None,
+                answers: vec![
+                    button(answer(Answer::Keep), "Keep read-only", Plain),
+                    button(answer(Answer::TakeOver), "Open here anyway", Danger),
+                ],
+                dismiss: Answer::Keep,
+                file_name: None,
+                extensions: &[],
                 help: Vec::new(),
             },
             PromptKind::MeshDraft { session, .. } => {
@@ -1073,6 +1166,7 @@ impl Workbench {
         match action {
             WindowAction::OpenModel
             | WindowAction::SaveAs
+            | WindowAction::ExportModel
             | WindowAction::ImportArtwork
             | WindowAction::SaveVersion => Ok(Ran::Window),
             WindowAction::NewModel => self.new_tab().map(|()| Ran::Done),
@@ -1089,6 +1183,7 @@ impl Workbench {
                 Ok(Ran::Done)
             }
             WindowAction::Save => self.save(session?).map(|_| Ran::Done),
+            WindowAction::EditCopy => self.edit_copy(session?).map(|_| Ran::Done),
             WindowAction::ExportPreview => self.export_preview(session?).map(|()| Ran::Done),
             WindowAction::CloseTab => self.close(session?).map(|()| Ran::Done),
             WindowAction::Undo => self.undo(session?).map(|()| Ran::Done),

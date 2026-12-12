@@ -25,6 +25,25 @@ pub enum PromptKind {
     /// A save has no file to go to: [`Answer::Location`], from the system's
     /// save dialog, or [`Answer::Cancel`].
     SaveLocation { session: SessionId, title: String },
+    /// A session kept in a Project is closing, or the Editor quitting, and
+    /// its Project would not take its last edits: [`Answer::KeepEditing`],
+    /// or [`Answer::Discard`] them and close or quit.
+    SaveFailed {
+        session: SessionId,
+        title: String,
+        /// Why, as the save said.
+        problem: String,
+    },
+    /// A Project opened read-only because another program has it open to
+    /// write: [`Answer::TakeOver`] to edit it here too, or [`Answer::Keep`]
+    /// it read-only.
+    OpenElsewhere {
+        session: SessionId,
+        title: String,
+        /// The other program in its own words; empty when it cannot be
+        /// told.
+        holder: String,
+    },
     /// `action` would leave a mesh draft with unapplied changes:
     /// [`Answer::KeepEditing`], [`Answer::Discard`] the draft and go on, or
     /// [`Answer::Apply`] it and go on. Apply is not an answer while the
@@ -48,6 +67,8 @@ impl PromptKind {
         match self {
             Self::UnsavedChanges { session, .. }
             | Self::SaveLocation { session, .. }
+            | Self::SaveFailed { session, .. }
+            | Self::OpenElsewhere { session, .. }
             | Self::MeshDraft { session, .. }
             | Self::Panel { session, .. } => *session,
         }
@@ -66,9 +87,13 @@ impl PromptKind {
                 Self::SaveLocation { .. },
                 Answer::Location(_) | Answer::Cancel
             ) | (
-                Self::MeshDraft { .. },
-                Answer::KeepEditing | Answer::Discard | Answer::Apply
-            )
+                Self::SaveFailed { .. },
+                Answer::KeepEditing | Answer::Discard
+            ) | (Self::OpenElsewhere { .. }, Answer::TakeOver | Answer::Keep)
+                | (
+                    Self::MeshDraft { .. },
+                    Answer::KeepEditing | Answer::Discard | Answer::Apply
+                )
         )
     }
 }
@@ -83,6 +108,8 @@ pub enum Answer {
     Apply,
     Keep,
     Replace,
+    /// Write a Project another program also has open to write.
+    TakeOver,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

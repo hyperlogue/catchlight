@@ -579,7 +579,7 @@ impl Storage for MemoryStore {
 }
 
 #[test]
-fn store_open_and_fork_share_initialization_but_only_open_keeps_a_save_path() {
+fn a_model_opened_from_a_store_is_read_only_and_its_fork_has_no_save_path() {
     let store = Arc::new(MemoryStore::default());
     store
         .write(
@@ -592,6 +592,7 @@ fn store_open_and_fork_share_initialization_but_only_open_keeps_a_save_path() {
         &editor,
         Command::SessionOpen {
             path: "models/character.clm".into(),
+            unlocked: false,
         },
     ));
     assert_eq!(rev, 0);
@@ -609,7 +610,10 @@ fn store_open_and_fork_share_initialization_but_only_open_keeps_a_save_path() {
                 path: None
             }
         ),
-        Reply::Ok { .. }
+        Reply::Err {
+            code: ErrorCode::ReadOnly,
+            ..
+        }
     ));
     let fork = match ok(send(
         &editor,

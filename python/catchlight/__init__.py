@@ -5,7 +5,7 @@ no second hand-kept roster to drift.
 
     with catchlight.launch() as server:
         built = catchlight.build_from_layers(server.client(), "layers.json")
-        built.save_to("doll.clm")
+        built.export_to("doll.clm")
 """
 
 from .builder import Builder, BuilderError, build_from_layers

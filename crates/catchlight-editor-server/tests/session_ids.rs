@@ -100,7 +100,14 @@ fn two_sessions_draw_different_ids_for_the_same_edits() {
     }
     // A closed session's Id is never reissued, so a session opened later
     // does not inherit a closed one's draw either.
-    body(&ed, 30, Command::SessionClose { session: first });
+    body(
+        &ed,
+        30,
+        Command::SessionClose {
+            session: first,
+            force: false,
+        },
+    );
     let third = new_session(&ed, 31);
     assert_ne!(third, first);
     for (a, b) in drawn(&ed, 40, third).iter().zip(&one) {

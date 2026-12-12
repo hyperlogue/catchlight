@@ -398,7 +398,7 @@ describe("the assembled editor", () => {
     await settle();
     expect(view.querySelectorAll("[data-catchlight-session]")).toHaveLength(1);
     expect(text(view, "[data-catchlight-status]")).toContain("untitled");
-    expect(text(view, "[data-catchlight-save-state]")).toBe("All changes saved");
+    expect(text(view, "[data-catchlight-save-state]")).toBe("No changes");
     await run(() =>
       Array.from(view.querySelectorAll<HTMLButtonElement>("button"))
         .find((b) => b.textContent === "Save as…")
@@ -413,7 +413,7 @@ describe("the assembled editor", () => {
     await settle();
     await settle();
 
-    expect(wasm.requests.find((request) => request.cmd === "session_save")).toMatchObject({
+    expect(wasm.requests.find((request) => request.cmd === "clm_export")).toMatchObject({
       path: "copy.clm",
     });
     expect(download.names).toEqual(["copy.clm"]);

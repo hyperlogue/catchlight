@@ -165,7 +165,8 @@ pub enum ErrorCode {
     /// it, and nothing outside the format may author one.
     ReservedExtension,
     NoVersion,
-    /// The session shows a saved version and takes no edits.
+    /// The session takes no edits: it shows a saved version or a `.clm`
+    /// file, or its Project is open to write elsewhere.
     ReadOnly,
     /// A control name outside the humanoid standard; the command takes
     /// `nonstandard` to keep it anyway.
@@ -495,6 +496,18 @@ pub enum Event {
     VersionsChanged { session: SessionId },
 }
 
+/// Why a session takes no edits.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "why", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ReadOnly {
+    /// It shows a `.clm` file, which the editor reads and never changes.
+    Model,
+    /// Another program has its Project open to write. `holder` is that
+    /// program in its own words, empty when it cannot be told.
+    OpenElsewhere { holder: String },
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionInfo {
@@ -508,6 +521,13 @@ pub struct SessionInfo {
     /// Set on a read-only session showing a saved version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewing: Option<VersionViewing>,
+    /// Why the session takes no edits, when it is not for `viewing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<ReadOnly>,
+    /// Why the session's last save to its Project failed. It is tried
+    /// again, and `dirty` stays set until one gets through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_problem: Option<String>,
     /// What reading an older file changed to open it, as the open reply
     /// said, so a client attaching later can tell the user too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

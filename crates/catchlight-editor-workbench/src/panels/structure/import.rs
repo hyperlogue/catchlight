@@ -16,7 +16,7 @@ use crate::workbench::{Refusal, Workbench};
 
 /// Said when a file is not artwork (`importArtwork`).
 pub const ARTWORK_ONLY: &str =
-    "Choose PNG or TGA artwork. Open a .clm file to load a complete model.";
+    "Choose PNG or TGA artwork. Open a .clp project or a .clm model to load a complete one.";
 
 /// The mesh an imported part starts with: a 2 × 2 grid over its art.
 const IMPORT_GRID: u32 = 2;

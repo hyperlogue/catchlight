@@ -124,14 +124,16 @@ pub enum Cmd {
     History,
     /// Navigate to a retained creation or activation revision.
     Goto { revision: u64 },
-    /// Export a guarded CLM snapshot without changing save state.
+    /// Write the model as a `.clm`, the file a player loads. The session
+    /// stays where it is kept.
     Export { out: String },
     /// Session lifecycle.
     Session {
         #[command(subcommand)]
         action: SessionCmd,
     },
-    /// Save the session to a `.clm` (defaults to its existing file).
+    /// Keep the session in a `.clp` project at PATH, saved from then on as
+    /// it is edited. With no path, wait until every edit is in its project.
     Save { path: Option<String> },
     /// Export the editable JSON manifest + textures next to `path`.
     ExportManifest { path: String },

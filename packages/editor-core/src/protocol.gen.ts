@@ -47,6 +47,7 @@ export type Command =
   | {
     "cmd": "session_open",
     path: string,
+    unlocked?: boolean,
   }
   | {
     "cmd": "session_fork",
@@ -65,11 +66,17 @@ export type Command =
   | {
     "cmd": "session_close",
     session: SessionId,
+    force?: boolean,
   }
   | {
     "cmd": "session_save",
     session: SessionId,
     path: string | null,
+  }
+  | {
+    "cmd": "clm_export",
+    session: SessionId,
+    path: string,
   }
   | {
     "cmd": "manifest_export",
@@ -1468,6 +1475,18 @@ export type VersionViewing = {
   version: number,
 };
 
+/**
+ * Why a session takes no edits.
+ */
+export type ReadOnly =
+  | {
+    "why": "model"
+  }
+  | {
+    "why": "open_elsewhere",
+    holder: string,
+  };
+
 export type ReviewThread = {
   thread: ThreadId,
   target: ReviewTarget,
@@ -2216,6 +2235,15 @@ export type SessionInfo = {
    */
   viewing?: VersionViewing | null,
   /**
+   * Why the session takes no edits, when it is not for `viewing`.
+   */
+  read_only?: ReadOnly | null,
+  /**
+   * Why the session's last save to its Project failed. It is tried
+   * again, and `dirty` stays set until one gets through.
+   */
+  save_problem?: string | null,
+  /**
    * What reading an older file changed to open it, as the open reply
    * said, so a client attaching later can tell the user too.
    */
@@ -2563,6 +2591,7 @@ export type ServerQueryCommandTag =
   | "image_model_set"
   | "model_export"
   | "session_list"
+  | "clm_export"
   | "manifest_export"
   | "session_get"
   | "edit_validate"

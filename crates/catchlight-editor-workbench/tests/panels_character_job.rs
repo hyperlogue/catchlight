@@ -1302,8 +1302,8 @@ fn files_dropped_with_no_dialog_open_go_where_they_belong() {
         panel.notices()[before..],
         [(
             NoticeLevel::Error,
-            "Catchlight opens a .clm model, a character job's .zip file, a drawing (PNG, JPG \
-             or WebP), a See-through PSD or a folder of layers."
+            "Catchlight opens a .clp project, a .clm model, a character job's .zip file, a \
+             drawing (PNG, JPG or WebP), a See-through PSD or a folder of layers."
                 .to_owned()
         )]
     );

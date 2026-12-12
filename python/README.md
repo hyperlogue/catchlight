@@ -19,7 +19,7 @@ with catchlight.launch() as server:
     face = built.part("Face", "face.png")
     tilt = built.param("Tilt", min=-1.0, max=1.0)
     built.bind(tilt, face, "ty", [(-1.0, -10.0), (0.0, 0.0), (1.0, 10.0)])
-    built.save_to("doll.clm")
+    built.export_to("doll.clm")
 ```
 
 Every protocol command is available as a generated dataclass through

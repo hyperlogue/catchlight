@@ -79,23 +79,35 @@ impl KeptStore for MemoryStore {
     }
 }
 
-/// Model bytes in memory, so a test's sessions have keys without files.
-#[derive(Debug, Default)]
-struct MemoryModels(Mutex<BTreeMap<String, Vec<u8>>>);
+/// A directory of its own for a test's projects.
+#[derive(Debug)]
+struct MemoryModels(tempfile::TempDir, crate::FileStorage);
+
+impl Default for MemoryModels {
+    fn default() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::FileStorage::new(dir.path()).unwrap();
+        Self(dir, files)
+    }
+}
+
+impl MemoryModels {
+    fn holds(&self, key: &str) -> bool {
+        self.0.path().join(key).exists()
+    }
+}
 
 impl crate::Storage for MemoryModels {
     fn read(&self, key: &str) -> io::Result<Vec<u8>> {
-        self.0
-            .lock()
-            .unwrap()
-            .get(key)
-            .cloned()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, key.to_owned()))
+        self.1.read(key)
     }
 
     fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
-        self.0.lock().unwrap().insert(key.into(), bytes.to_vec());
-        Ok(())
+        self.1.write(key, bytes)
+    }
+
+    fn path(&self, key: &str) -> io::Result<std::path::PathBuf> {
+        self.1.path(key)
     }
 }
 
@@ -140,7 +152,11 @@ impl Fixture {
         let editor = Editor::with_storage(models.clone()).with_kept_store(store.clone());
         let session = match editor.handle(Request {
             id: 1,
-            command: Command::SessionOpen { path: key.into() },
+            // The editor that saved it may still have it open.
+            command: Command::SessionOpen {
+                path: key.into(),
+                unlocked: true,
+            },
         }) {
             Reply::Ok {
                 body: ResponseBody::Session { session, .. },
@@ -177,7 +193,7 @@ fn a_kept_review_is_there_when_another_editor_opens_the_model() {
     let mut f = Fixture::keeping(&models, &store);
     let session = f.session;
     assert_eq!(f.review().kept, Kept::Unsaved);
-    assert!(matches!(f.save("m.clm"), Reply::Ok { .. }));
+    assert!(matches!(f.save("m.clp"), Reply::Ok { .. }));
     assert_eq!(f.review().kept, Kept::Stored);
 
     let first = f.thread_with_image(PNG);
@@ -194,7 +210,7 @@ fn a_kept_review_is_there_when_another_editor_opens_the_model() {
     });
     let before = f.review();
 
-    let mut g = Fixture::reopened(&models, &store, "m.clm");
+    let mut g = Fixture::reopened(&models, &store, "m.clp");
     let after = g.review();
     assert_eq!(after.kept, Kept::Stored);
     assert_eq!(
@@ -237,7 +253,7 @@ fn a_store_that_refuses_leaves_the_review_as_it_was() {
     let (models, store) = Default::default();
     let mut f = Fixture::keeping(&models, &store);
     let session = f.session;
-    f.save("m.clm");
+    f.save("m.clp");
     let thread = f.thread_with_image(PNG);
     let held = f.image(PNG).image;
     let before = f.review();
@@ -271,7 +287,7 @@ fn a_store_that_refuses_leaves_the_review_as_it_was() {
         "the refused comment's image is still held"
     );
     assert_eq!(
-        Fixture::reopened(&models, &store, "m.clm")
+        Fixture::reopened(&models, &store, "m.clp")
             .review()
             .threads
             .len(),
@@ -284,7 +300,7 @@ fn only_a_change_to_what_is_kept_is_written() {
     let (models, store) = Default::default();
     let mut f = Fixture::keeping(&models, &store);
     let session = f.session;
-    f.save("m.clm");
+    f.save("m.clp");
     f.ok(Command::ReviewPoll {
         session,
         agent: who("claude"),
@@ -303,14 +319,14 @@ fn only_a_change_to_what_is_kept_is_written() {
         session,
         agent: who("claude"),
     });
-    f.save("m.clm");
+    f.save("m.clp");
     assert_eq!(
         store.saves(),
         1,
         "presence, a held image and a re-save keep nothing new"
     );
     assert!(
-        store.image_names("m.clm").is_empty(),
+        store.image_names("m.clp").is_empty(),
         "a held image is not kept"
     );
 
@@ -323,16 +339,16 @@ fn deleting_a_comment_drops_its_kept_images() {
     let (models, store) = Default::default();
     let mut f = Fixture::keeping(&models, &store);
     let session = f.session;
-    f.save("m.clm");
+    f.save("m.clp");
     let thread = f.thread_with_image(PNG);
     f.thread_with_image(PNG);
-    assert_eq!(store.image_names("m.clm"), ["1.png", "2.png"]);
+    assert_eq!(store.image_names("m.clp"), ["1.png", "2.png"]);
 
     f.ok(Command::ReviewThreadDelete {
         session,
         thread: thread.thread,
     });
-    assert_eq!(store.image_names("m.clm"), ["2.png"]);
+    assert_eq!(store.image_names("m.clp"), ["2.png"]);
 }
 
 #[test]
@@ -347,22 +363,22 @@ fn a_review_follows_its_model_to_a_new_key() {
     );
     let events = f.review_events();
 
-    assert!(matches!(f.save("a.clm"), Reply::Ok { .. }));
+    assert!(matches!(f.save("a.clp"), Reply::Ok { .. }));
     assert_eq!(f.review_events(), events + 1, "how long it is kept changed");
-    assert_eq!(store.image_names("a.clm"), ["1.png"]);
+    assert_eq!(store.image_names("a.clp"), ["1.png"]);
 
     // Reopened, the image is only in the store: saving elsewhere must
     // still carry it.
-    let mut g = Fixture::reopened(&models, &store, "a.clm");
-    assert!(matches!(g.save("b.clm"), Reply::Ok { .. }));
-    let mut h = Fixture::reopened(&models, &store, "b.clm");
+    let mut g = Fixture::reopened(&models, &store, "a.clp");
+    assert!(matches!(g.save("b.clp"), Reply::Ok { .. }));
+    let mut h = Fixture::reopened(&models, &store, "b.clp");
     assert_eq!(h.review().threads[0].comments, thread.comments);
     assert_eq!(
         h.bytes(thread.comments[0].images[0].image).unwrap().bytes,
         PNG
     );
     assert_eq!(
-        Fixture::reopened(&models, &store, "a.clm")
+        Fixture::reopened(&models, &store, "a.clp")
             .review()
             .threads
             .len(),
@@ -379,22 +395,22 @@ fn a_save_whose_review_is_refused_still_saved_the_model() {
     store
         .refuse
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    match f.save("m.clm") {
+    match f.save("m.clp") {
         Reply::Err {
             code: ErrorCode::Io,
             message,
             ..
-        } => assert!(message.contains("saved the model to m.clm"), "{message}"),
+        } => assert!(message.contains("saved the project to m.clp"), "{message}"),
         other => panic!("{other:?}"),
     }
-    assert!(models.0.lock().unwrap().contains_key("m.clm"));
+    assert!(models.holds("m.clp"));
 
     store
         .refuse
         .store(false, std::sync::atomic::Ordering::Relaxed);
     f.open(ReviewTarget::Model, human());
     assert_eq!(
-        Fixture::reopened(&models, &store, "m.clm")
+        Fixture::reopened(&models, &store, "m.clp")
             .review()
             .threads
             .len(),
@@ -406,29 +422,29 @@ fn a_save_whose_review_is_refused_still_saved_the_model() {
 #[test]
 fn a_review_that_cannot_be_read_is_left_alone() {
     let (models, store): (Arc<MemoryModels>, Arc<MemoryStore>) = Default::default();
-    Fixture::keeping(&models, &store).save("m.clm");
+    Fixture::keeping(&models, &store).save("m.clp");
     for bad in [&b"{ not json"[..], br#"{"version": 99, "threads": []}"#] {
         store
             .documents
             .lock()
             .unwrap()
-            .insert("m.clm".into(), bad.to_vec());
-        let mut f = Fixture::reopened(&models, &store, "m.clm");
+            .insert("m.clp".into(), bad.to_vec());
+        let mut f = Fixture::reopened(&models, &store, "m.clp");
         let review = f.review();
         assert_eq!(review.kept, Kept::Unreadable);
         assert!(review.kept_problem.is_some());
         assert!(review.threads.is_empty());
 
         f.open(ReviewTarget::Model, human());
-        f.save("m.clm");
+        f.save("m.clp");
         assert_eq!(
             f.review().threads.len(),
             1,
             "comments still work, in memory"
         );
-        assert_eq!(store.documents.lock().unwrap()["m.clm"], bad);
+        assert_eq!(store.documents.lock().unwrap()["m.clp"], bad);
 
-        assert!(matches!(f.save("copy.clm"), Reply::Ok { .. }));
+        assert!(matches!(f.save("copy.clp"), Reply::Ok { .. }));
         assert_eq!(f.review().kept, Kept::Stored, "a new key has no bad file");
     }
 }
@@ -439,7 +455,7 @@ fn a_kept_thread_finds_a_target_renamed_after_the_last_save() {
     let mut f = Fixture::keeping(&models, &store);
     let session = f.session;
     let node = f.group("arm");
-    f.save("m.clm");
+    f.save("m.clp");
     f.open(ReviewTarget::Node { node: node.clone() }, human());
     let renamed = NodeId::new("limb").unwrap();
     f.ok(Command::RenameId {
@@ -451,7 +467,7 @@ fn a_kept_thread_finds_a_target_renamed_after_the_last_save() {
     });
 
     // The file still calls it `arm`; the kept thread says `limb`.
-    let mut g = Fixture::reopened(&models, &store, "m.clm");
+    let mut g = Fixture::reopened(&models, &store, "m.clp");
     let thread = &g.review().threads[0];
     assert_eq!(thread.target, ReviewTarget::Node { node });
     assert!(!thread.target_missing);
@@ -476,7 +492,7 @@ fn an_editor_without_a_review_store_says_reviews_last_for_the_session() {
     };
     let mut f = Fixture::on(editor, session);
     f.thread_with_image(PNG);
-    assert!(matches!(f.save("m.clm"), Reply::Ok { .. }));
+    assert!(matches!(f.save("m.clp"), Reply::Ok { .. }));
     assert_eq!(f.review().kept, Kept::Session);
 }
 
@@ -507,10 +523,10 @@ fn the_sidecar_is_a_directory_beside_the_model() {
         other => panic!("{other:?}"),
     };
     let mut f = Fixture::on(first, session);
-    f.save("models/m.clm");
+    f.save("models/m.clp");
     let thread = f.thread_with_image(PNG);
 
-    let sidecar = dir.join("models/m.clm.kept");
+    let sidecar = dir.join("models/m.clp.kept");
     let mut names: Vec<String> = std::fs::read_dir(&sidecar)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -523,7 +539,8 @@ fn the_sidecar_is_a_directory_beside_the_model() {
     let session = match second.handle(Request {
         id: 1,
         command: Command::SessionOpen {
-            path: "models/m.clm".into(),
+            path: "models/m.clp".into(),
+            unlocked: true,
         },
     }) {
         Reply::Ok {
@@ -546,7 +563,8 @@ fn the_sidecar_is_a_directory_beside_the_model() {
     let session = match third.handle(Request {
         id: 1,
         command: Command::SessionOpen {
-            path: "models/m.clm".into(),
+            path: "models/m.clp".into(),
+            unlocked: true,
         },
     }) {
         Reply::Ok {
@@ -584,7 +602,10 @@ fn the_user_store_keeps_one_directory_per_model_and_prunes_deleted_ones() {
     let open = |editor: Editor, path: &str| {
         let session = match editor.handle(Request {
             id: 1,
-            command: Command::SessionOpen { path: path.into() },
+            command: Command::SessionOpen {
+                path: path.into(),
+                unlocked: false,
+            },
         }) {
             Reply::Ok {
                 body: ResponseBody::Session { session, .. },
@@ -618,17 +639,22 @@ fn the_user_store_keeps_one_directory_per_model_and_prunes_deleted_ones() {
         other => panic!("{other:?}"),
     };
     let mut f = Fixture::on(first, session);
-    f.save("m.clm");
+    f.save("m.clp");
     let thread = f.thread_with_image(PNG);
 
-    assert_eq!(listing(&models), ["m.clm"], "nothing beside the model");
+    // But for what an open project keeps beside itself.
+    let beside: Vec<String> = listing(&models)
+        .into_iter()
+        .filter(|name| !name.starts_with("m.clp-"))
+        .collect();
+    assert_eq!(beside, ["m.clp"], "nothing of the review beside the model");
     let ids = listing(&reviews);
     assert_eq!(ids.len(), 1);
     assert_eq!(ids[0].len(), 32);
     let kept = reviews.join(&ids[0]);
     assert_eq!(listing(&kept), ["1.png", "model", "review.json"]);
     assert_eq!(std::fs::read(kept.join("1.png")).unwrap(), PNG);
-    let m = std::fs::canonicalize(models.join("m.clm")).unwrap();
+    let m = std::fs::canonicalize(models.join("m.clp")).unwrap();
     assert_eq!(
         std::fs::read_to_string(kept.join("model")).unwrap(),
         m.to_str().unwrap()
@@ -636,7 +662,7 @@ fn the_user_store_keeps_one_directory_per_model_and_prunes_deleted_ones() {
     assert!(f.review().kept_problem.is_none());
 
     // A relative key and the absolute path reach the same review.
-    for path in ["m.clm", m.to_str().unwrap()] {
+    for path in ["m.clp", m.to_str().unwrap()] {
         let mut g = open(editor(), path);
         assert_eq!(g.review().threads[0].comments, thread.comments);
         assert_eq!(g.bytes(1).unwrap().bytes, PNG);
@@ -644,7 +670,7 @@ fn the_user_store_keeps_one_directory_per_model_and_prunes_deleted_ones() {
     assert_eq!(listing(&reviews), ids);
 
     // Another model gets its own directory.
-    f.save("n.clm");
+    f.save("n.clp");
     let both = listing(&reviews);
     assert_eq!(both.len(), 2);
     let n = reviews.join(both.iter().find(|id| **id != ids[0]).unwrap());
@@ -653,12 +679,12 @@ fn the_user_store_keeps_one_directory_per_model_and_prunes_deleted_ones() {
     // Neither a recently used review nor one whose model is still there
     // is pruned, nor a directory that does not say whose it is.
     std::fs::create_dir_all(reviews.join("unknown")).unwrap();
-    std::fs::remove_file(models.join("n.clm")).unwrap();
+    std::fs::remove_file(models.join("n.clp")).unwrap();
     assert_eq!(store.unused(Duration::from_secs(3600)).unwrap(), []);
     let unused = store.unused(Duration::ZERO).unwrap();
     assert_eq!(unused.len(), 1);
     assert_eq!(unused[0].dir, n);
-    assert_eq!(unused[0].model, m.with_file_name("n.clm"));
+    assert_eq!(unused[0].model, m.with_file_name("n.clp"));
     assert_eq!(
         unused[0].bytes,
         ["1.png", "model", "review.json"]
@@ -669,10 +695,10 @@ fn the_user_store_keeps_one_directory_per_model_and_prunes_deleted_ones() {
     assert!(n.exists(), "listing removes nothing");
 
     // A model that comes back between listing and removal keeps its review.
-    std::fs::write(models.join("n.clm"), b"").unwrap();
+    std::fs::write(models.join("n.clp"), b"").unwrap();
     assert!(store.remove(&unused[0]).is_err());
     assert!(n.exists());
-    std::fs::remove_file(models.join("n.clm")).unwrap();
+    std::fs::remove_file(models.join("n.clp")).unwrap();
 
     assert_eq!(store.prune(Duration::ZERO).unwrap(), unused);
     assert!(!n.exists());

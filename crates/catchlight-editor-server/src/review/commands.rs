@@ -43,7 +43,7 @@ impl Editor {
             next.generation += 1;
             let out = (body, changed || next.attendance() != attended);
             s.review_keeping
-                .write(&*self.kept_store, s.file.as_deref(), &next)?;
+                .write(&*self.kept_store, s.kept.as_deref(), &next)?;
             s.review = next;
             Ok(out)
         })
@@ -109,7 +109,7 @@ impl Editor {
                         .images
                         .get(&image)
                         .ok_or(EditorError::NoImage(image))?;
-                    let bytes = match (&stored.bytes, s.file.as_deref()) {
+                    let bytes = match (&stored.bytes, s.kept.as_deref()) {
                         (Some(bytes), _) => bytes.to_vec(),
                         (None, Some(key)) => kept_image(
                             &*self.kept_store,
@@ -131,7 +131,7 @@ impl Editor {
                 })
             }
             Command::ReviewGet { session } => self.with_session_captured(session, |s| {
-                let kept = s.review_keeping.kept(&*self.kept_store, s.file.as_deref());
+                let kept = s.review_keeping.kept(&*self.kept_store, s.kept.as_deref());
                 let problem = (kept == Kept::Unreadable)
                     .then(|| s.review_keeping.unreadable.clone())
                     .flatten();

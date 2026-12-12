@@ -20,7 +20,7 @@
  */
 
 import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -75,10 +75,12 @@ const modelHash = createHash("sha256").update(modelBytes).digest("hex");
 if (modelBytes.subarray(0, 40).toString("latin1").startsWith("version https://git-lfs")) {
   fail("Lan is a Git LFS pointer; run `git lfs pull --include=assets/characters/lan.clm`.");
 }
-const serverModel = join(runtime, "models", "Lan.clm");
-await copyFile(OPEN_MODEL, serverModel);
-
-await must("cargo", ["build", "-p", "catchlight-editor-server", "-p", "catchlight-editor-cli"]);
+await must("cargo", [
+  "build", "-p", "catchlight-editor-server", "-p", "catchlight-editor-cli", "-p", "catchlight-cli",
+]);
+// A project, which the server opens to be edited: a `.clm` it would only show.
+const serverModel = join(runtime, "models", "Lan.clp");
+await must(at("target", "debug", "catchlight-cli"), ["project", "create", OPEN_MODEL, "--out", serverModel]);
 
 if (
   process.env.E2E_BUILD === "1" ||

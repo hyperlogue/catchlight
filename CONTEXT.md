@@ -20,6 +20,22 @@ _Avoid_: rig, document
 A model as stored on disk, in `.clm`, the only format catchlight loads.
 _Avoid_: document
 
+**Project**:
+What an author works in: one or more models and whatever is kept with their
+authoring. It is saved as it is edited, and one program writes it at a time
+while others may read it. A model file is exported from a Project; a player
+never reads one.
+_Avoid_: document, workspace
+
+**Project store**:
+Where a Project's bytes are kept: small records and content-named blobs
+behind one interface, which gives them no meaning. A project file is one, a
+browser's own storage another, and a host may supply its own.
+
+**Project file**:
+A Project in one file on disk, in `.clp`: the store the native Editor uses,
+and how a Project moves between machines and stores.
+
 **Generation**:
 A model's edit count: every change to the model moves it, and a generation
 is never reused, not even after an undo. What is derived from a model —

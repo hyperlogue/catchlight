@@ -75,7 +75,7 @@ def test_a_built_model_reopens_as_what_was_built(client: Client, tmp_path: Path)
     built.bind(tilt, front, ScalarTarget.TY, [(-1.0, -0.2), (0.0, 0.0), (1.0, 0.2)])
     assert built.check() == []
 
-    saved = built.save_to(tmp_path / "doll.clm")
+    saved = built.export_to(tmp_path / "doll.clm")
     reopened = client.open(saved)
 
     (group,) = _tree(client, reopened).children
@@ -228,7 +228,7 @@ def test_a_placement_becomes_a_model_the_editor_reads_back(
     built = build_from_layers(client, where, name="From layers")
     assert built.problems == []
 
-    reopened = client.open(built.save_to(tmp_path / "from-layers.clm"))
+    reopened = client.open(built.export_to(tmp_path / "from-layers.clm"))
     root = _tree(client, reopened)
     assert [(c.name, c.kind, c.z_order) for c in root.children] == [
         ("Head", "group", 1.0),
@@ -246,7 +246,7 @@ def test_a_placement_can_be_built_from_the_object_as_well_as_the_file(
     assert [c.name for c in _tree(client, built.session).children] == ["Head", "Body"]
 
         # Comparable only because the fixture's store is this test's directory.
-    assert (tmp_path / built.save("from-layers.clm")).is_file()
+    assert (tmp_path / built.export("from-layers.clm")).is_file()
 
 
 def test_a_placement_whose_image_is_missing_fails_naming_the_layer(

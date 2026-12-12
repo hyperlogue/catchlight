@@ -63,7 +63,7 @@ def test_the_saved_model_opens_without_warnings(
 ) -> None:
     with pytest.warns(MigrationWarning):
         session = client.open(legacy)
-    saved = client.save_to(session, tmp_path / "migrated.clm")
+    saved = client.export_to(session, tmp_path / "migrated.clm")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         client.open(saved)

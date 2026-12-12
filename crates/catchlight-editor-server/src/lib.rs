@@ -26,6 +26,7 @@ mod official;
 mod ops;
 #[cfg(not(target_arch = "wasm32"))]
 mod preview;
+mod project;
 mod query;
 mod review;
 mod see_through;
@@ -51,6 +52,7 @@ pub use kept_store::{KeptStore, NoKeptStore};
 pub use kept_store::{SidecarKeptStore, UnusedKept, UserKeptStore, user_kept_dir};
 #[cfg(not(target_arch = "wasm32"))]
 pub use preview::PreviewError;
+pub use project::ProjectPlan;
 pub use query::{extension_value_info, model_query, replica_query, replica_reply};
 pub use review::MAX_COMMENT_IMAGES;
 pub use see_through::{ArtRequests, NamedBytes, SplitStep, expression_art_requests};

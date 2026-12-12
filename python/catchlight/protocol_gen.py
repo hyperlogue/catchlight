@@ -336,7 +336,18 @@ class ImageModelSet:
 
 @dataclass(frozen=True, kw_only=True)
 class SessionOpen:
-    """Open the `.clm` the server's store holds at `path`."""
+    """Open what the server's store holds at `path`.
+
+    A `.clp` Project opens to be edited, one session per model it holds,
+    and the reply names the first; a Project some session here already
+    has open answers with that session. While another program has the
+    Project open to write, its sessions are read-only, unless `unlocked`
+    takes the writing over: for a lock nothing will let go of, since two
+    programs that both write end with one of them refused.
+
+    A `.clm` model opens to be looked at: its session takes no edits.
+    Fork it to edit.
+    """
 
     TAG_FIELD: ClassVar[str] = "cmd"
     TAG: ClassVar[str] = "session_open"
@@ -344,6 +355,7 @@ class SessionOpen:
     KIND: ClassVar[CommandKind] = CommandKind.EDIT
 
     path: str
+    unlocked: bool = False
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -395,12 +407,17 @@ class SessionList:
 
 @dataclass(frozen=True, kw_only=True)
 class SessionClose:
+    """Close the session. One kept in a Project is saved first, and stays
+    open if that fails, unless `force` closes it whatever is lost.
+    """
+
     TAG_FIELD: ClassVar[str] = "cmd"
     TAG: ClassVar[str] = "session_close"
     CMD: ClassVar[str] = TAG
     KIND: ClassVar[CommandKind] = CommandKind.EDIT
 
     session: SessionId
+    force: bool = False
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -409,6 +426,12 @@ class SessionClose:
 
 @dataclass(frozen=True, kw_only=True)
 class Save:
+    """With a `path`, keep the session in a new `.clp` Project there, from
+    then on saved as it is edited; a file already there is replaced.
+    Without one, wait until every edit so far is in the session's
+    Project, which a session never given a path does not have.
+    """
+
     TAG_FIELD: ClassVar[str] = "cmd"
     TAG: ClassVar[str] = "session_save"
     CMD: ClassVar[str] = TAG
@@ -416,6 +439,25 @@ class Save:
 
     session: SessionId
     path: str | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExportClm:
+    """Write the session's model as a `.clm` at `path`: the model alone,
+    with nothing else its Project holds.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "clm_export"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    path: str
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -2128,6 +2170,7 @@ Command = (
     | SessionList
     | SessionClose
     | Save
+    | ExportClm
     | ExportManifest
     | Status
     | Check
@@ -2231,6 +2274,7 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "session_list": SessionList,
     "session_close": SessionClose,
     "session_save": Save,
+    "clm_export": ExportClm,
     "manifest_export": ExportManifest,
     "session_get": Status,
     "model_check": Check,
@@ -2347,6 +2391,7 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "session_list": CommandKind.SERVER_QUERY,
     "session_close": CommandKind.EDIT,
     "session_save": CommandKind.EDIT,
+    "clm_export": CommandKind.SERVER_QUERY,
     "manifest_export": CommandKind.SERVER_QUERY,
     "session_get": CommandKind.SERVER_QUERY,
     "model_check": CommandKind.REPLICA_QUERY,
@@ -2655,6 +2700,7 @@ ServerQueryCommand = (
     | ImageModelSet
     | ModelExport
     | SessionList
+    | ExportClm
     | ExportManifest
     | Status
     | EditValidate
@@ -3887,6 +3933,55 @@ class VersionViewing:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ReadOnlyModel:
+    """It shows a `.clm` file, which the editor reads and never changes."""
+
+    TAG_FIELD: ClassVar[str] = "why"
+    TAG: ClassVar[str] = "model"
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReadOnlyOpenElsewhere:
+    """Another program has its Project open to write. `holder` is that
+    program in its own words, empty when it cannot be told.
+    """
+
+    TAG_FIELD: ClassVar[str] = "why"
+    TAG: ClassVar[str] = "open_elsewhere"
+
+    holder: str
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+# Why a session takes no edits.
+ReadOnly = (
+    ReadOnlyModel
+    | ReadOnlyOpenElsewhere
+)
+
+READ_ONLY_VARIANTS: dict[str, type[ReadOnly]] = {
+    "model": ReadOnlyModel,
+    "open_elsewhere": ReadOnlyOpenElsewhere,
+}
+
+
+def parse_read_only(message: Mapping[str, Any]) -> ReadOnly:
+    """One JSON object as the ReadOnly it is, by its "why" tag."""
+    tag = message.get("why")
+    found = READ_ONLY_VARIANTS.get(tag) if isinstance(tag, str) else None
+    if found is None:
+        raise ValueError(f"no ReadOnly carries the why {tag!r}")
+    return _decode_class(found, message)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ReviewThread:
     thread: ThreadId
     target: ReviewTarget
@@ -4459,7 +4554,8 @@ class ErrorCode(StrEnum):
     # it, and nothing outside the format may author one.
     RESERVED_EXTENSION = "reserved_extension"
     NO_VERSION = "no_version"
-    # The session shows a saved version and takes no edits.
+    # The session takes no edits: it shows a saved version or a `.clm`
+    # file, or its Project is open to write elsewhere.
     READ_ONLY = "read_only"
     # A control name outside the humanoid standard; the command takes
     # `nonstandard` to keep it anyway.
@@ -5452,6 +5548,11 @@ class SessionInfo:
     node_count: int
     # Set on a read-only session showing a saved version.
     viewing: VersionViewing | None = None
+    # Why the session takes no edits, when it is not for `viewing`.
+    read_only: ReadOnly | None = None
+    # Why the session's last save to its Project failed. It is tried
+    # again, and `dirty` stays set until one gets through.
+    save_problem: str | None = None
     # What reading an older file changed to open it, as the open reply
     # said, so a client attaching later can tell the user too.
     warnings: list[str] = field(default_factory=list)
@@ -5716,6 +5817,7 @@ __all__ = [
     "SessionList",
     "SessionClose",
     "Save",
+    "ExportClm",
     "ExportManifest",
     "Status",
     "Check",
@@ -5917,6 +6019,11 @@ __all__ = [
     "Kept",
     "VersionInfo",
     "VersionViewing",
+    "ReadOnlyModel",
+    "ReadOnlyOpenElsewhere",
+    "ReadOnly",
+    "READ_ONLY_VARIANTS",
+    "parse_read_only",
     "ReviewThread",
     "ReviewAgent",
     "ReviewIdentity",

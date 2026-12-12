@@ -320,8 +320,11 @@ class Builder:
     def save(self, key: str | None = None) -> str:
         return self.client.save(self.session, key)
 
-    def save_to(self, path: str | os.PathLike[str]) -> str:
-        return self.client.save_to(self.session, path)
+    def export(self, key: str) -> str:
+        return self.client.export(self.session, key)
+
+    def export_to(self, path: str | os.PathLike[str]) -> str:
+        return self.client.export_to(self.session, path)
 
 
 def build_from_layers(

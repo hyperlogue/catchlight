@@ -19,6 +19,8 @@ catchlight-editor-core.workspace = true
 catchlight-editor-view.workspace = true
 catchlight-editor-server.workspace = true
 catchlight-editor-protocol.workspace = true
+# The page saves this editor's Projects: these are the types it is handed.
+catchlight-project.workspace = true
 catchlight-auto-rig.workspace = true
 catchlight-player.workspace = true
 # Registered where a replica is built, so the tab checks them as the editor does.

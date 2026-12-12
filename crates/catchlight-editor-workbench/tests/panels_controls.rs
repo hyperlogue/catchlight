@@ -32,9 +32,7 @@ fn lan() -> (Bench, SessionId, tempfile::TempDir) {
     .unwrap();
     let (host, storage) = granted(dir.path());
     let mut bench = Bench::over(host, storage);
-    bench.workbench.open_file(&file).unwrap();
-    bench.settle();
-    let session = bench.workbench.active().unwrap();
+    let session = common::open_copy(&mut bench, &file);
     (bench, session, dir)
 }
 
@@ -441,9 +439,7 @@ fn an_unreadable_humanoid_is_kept_and_said_so() {
     std::fs::write(&file, clm.encode().unwrap()).unwrap();
     let (host, storage) = granted(dir.path());
     let mut bench = Bench::over(host, storage);
-    bench.workbench.open_file(&file).unwrap();
-    bench.settle();
-    let session = bench.workbench.active().unwrap();
+    let session = common::open_copy(&mut bench, &file);
     let ControlsView::Unread(unread) = bench.workbench.replica(session).unwrap().controls() else {
         panic!("a future humanoid reads as unread");
     };

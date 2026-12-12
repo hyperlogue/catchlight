@@ -320,7 +320,10 @@ impl Workbench {
 
     fn close_viewer(&mut self, viewer: SessionId) {
         // The host closes it with its live session anyway.
-        if let Err(refusal) = self.send_quiet(Command::SessionClose { session: viewer }) {
+        if let Err(refusal) = self.send_quiet(Command::SessionClose {
+            session: viewer,
+            force: false,
+        }) {
             tracing::debug!(%refusal, "a version's session would not close");
         }
     }

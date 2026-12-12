@@ -68,7 +68,10 @@ fn tabs_follow_sessions_another_client_opens_and_closes() {
     bench.workbench.switch_to(theirs).unwrap();
     assert!(bench.workbench.replica(theirs).is_some());
 
-    body(bench.agent(Command::SessionClose { session: theirs }));
+    body(bench.agent(Command::SessionClose {
+        session: theirs,
+        force: false,
+    }));
     bench.workbench.pump();
     assert_eq!(bench.workbench.tabs().len(), 1);
     assert!(bench.workbench.replica(theirs).is_none());
@@ -114,7 +117,10 @@ fn tabs_follow_sessions_another_client_opens_and_closes() {
     // A dirty tab closed elsewhere drops the question about it.
     bench.workbench.close(mine).unwrap();
     assert_eq!(bench.workbench.prompts().count(), 1);
-    body(bench.agent(Command::SessionClose { session: mine }));
+    body(bench.agent(Command::SessionClose {
+        session: mine,
+        force: false,
+    }));
     bench.workbench.pump();
     assert!(bench.workbench.tabs().is_empty());
     assert_eq!(bench.workbench.prompts().count(), 0);

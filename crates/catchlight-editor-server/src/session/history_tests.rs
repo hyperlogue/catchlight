@@ -442,7 +442,13 @@ fn close_waits_for_session_work_without_blocking_the_registry() {
     let closing_editor = editor.clone();
     let closing = thread::spawn(move || {
         closing_ready.wait();
-        command(&closing_editor, Command::SessionClose { session })
+        command(
+            &closing_editor,
+            Command::SessionClose {
+                session,
+                force: false,
+            },
+        )
     });
     ready.wait();
     let independent_editor = editor.clone();

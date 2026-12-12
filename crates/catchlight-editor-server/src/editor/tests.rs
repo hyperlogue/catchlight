@@ -113,7 +113,13 @@ fn an_observer_hears_every_change_until_its_subscription_drops() {
     }
     lock(&seen).clear();
 
-    body(ed.handle(req(3, Command::SessionClose { session: s })));
+    body(ed.handle(req(
+        3,
+        Command::SessionClose {
+            session: s,
+            force: false,
+        },
+    )));
     assert!(matches!(lock(&seen).as_slice(), [Event::SessionsChanged]));
     lock(&seen).clear();
 
@@ -181,7 +187,13 @@ fn a_reply_carries_the_revision_it_reflects() {
         Reply::Ok { rev: Some(1), .. }
     ));
     assert!(matches!(
-        ed.handle(req(5, Command::SessionClose { session: s })),
+        ed.handle(req(
+            5,
+            Command::SessionClose {
+                session: s,
+                force: false
+            }
+        )),
         Reply::Ok { rev: None, .. }
     ));
 }
@@ -283,82 +295,6 @@ fn independent_sessions_do_not_share_a_command_lock() {
     query.join().unwrap();
 
     assert!(!result.unwrap().unwrap());
-}
-
-#[test]
-fn session_node_save_reopen_lifecycle() {
-    let ed = Editor::with_storage(Arc::new(FileStorage::new(std::env::temp_dir()).unwrap()))
-        .with_kept_store(Arc::new(SidecarKeptStore::default()));
-    let s = session_of(body(ed.handle(req(
-        1,
-        Command::SessionNew {
-            name: Some("t".into()),
-            source: None,
-        },
-    ))));
-
-    let root = match body(ed.handle(req(2, Command::NodeTree { session: s }))) {
-        ResponseBody::Tree { root } => root.id,
-        other => panic!("{other:?}"),
-    };
-    let node = match body(ed.handle(req(
-        3,
-        Command::NodeAdd {
-            session: s,
-            parent: root,
-            kind: NodeKindArg::Group,
-            name: Some("A".into()),
-            node: None,
-        },
-    ))) {
-        ResponseBody::Node { node, .. } => node,
-        other => panic!("{other:?}"),
-    };
-
-    ed.handle(req(
-        4,
-        Command::NodeSet {
-            session: s,
-            node,
-            patch: NodePatch {
-                translate: Some([1.0, 2.0, 3.0]),
-                ..Default::default()
-            },
-        },
-    ));
-
-    let status = match body(ed.handle(req(5, Command::Status { session: s }))) {
-        ResponseBody::Status { status } => status,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(status.node_count, 2);
-    assert!(status.dirty);
-
-    let tmp = std::env::temp_dir().join(format!("catchlight-srv-{}.clm", std::process::id()));
-    assert!(matches!(
-        body(ed.handle(req(
-            6,
-            Command::Save {
-                session: s,
-                path: Some(tmp.display().to_string()),
-            },
-        ))),
-        ResponseBody::Saved { .. }
-    ));
-
-    let s2 = session_of(body(ed.handle(req(
-        7,
-        Command::SessionOpen {
-            path: tmp.display().to_string(),
-        },
-    ))));
-    let st2 = match body(ed.handle(req(8, Command::Status { session: s2 }))) {
-        ResponseBody::Status { status } => status,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(st2.node_count, 2);
-    assert!(!st2.dirty, "freshly opened session is clean");
-    let _ = std::fs::remove_file(&tmp);
 }
 
 fn one_pixel_png(rgba: [u8; 4]) -> Vec<u8> {
@@ -828,6 +764,8 @@ fn the_model_and_its_status_are_read_together() {
             undo_steps: wire.undo_steps as usize,
             redo_steps: 1,
             viewing: None,
+            read_only_why: None,
+            save_problem: None,
         }
     );
     assert!(!status.read_only());

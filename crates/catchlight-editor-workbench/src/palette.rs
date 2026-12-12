@@ -119,7 +119,7 @@ impl Workbench {
             command(
                 WindowAction::OpenModel,
                 "Open model…",
-                "Load a .clm file",
+                "Open a .clp project or a .clm model",
                 "group",
                 true,
             ),
@@ -133,9 +133,9 @@ impl Workbench {
             command(
                 WindowAction::Save,
                 "Save model",
-                "Download a .clm file",
+                "Keep every edit in a .clp project",
                 "save",
-                self.live(active),
+                self.can_save(active),
             ),
             command(
                 WindowAction::NewFromDrawing,

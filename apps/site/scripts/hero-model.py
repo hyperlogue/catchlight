@@ -192,7 +192,7 @@ def main():
 
         for warning in client.extension_warnings(session):
             print('warning:', warning)
-        client.save_to(session, OUT)
+        client.export_to(session, OUT)
 
     for node, before, after, was, now in sorted(report, key=lambda row: (-row[2], row[0])):
         print(f'{node:26s} {before:6.2f} -> {after:5.2f} texels per unit   {was[0]}x{was[1]} -> {now[0]}x{now[1]}')

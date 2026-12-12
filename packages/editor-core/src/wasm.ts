@@ -28,9 +28,39 @@ export interface WasmEditor extends WasmOwned {
   ): { reply: string; payload?: Uint8Array };
   /** Events since the last drain; Rust never calls back into JS. */
   drainEvents(): string[];
-  /** Outward only: what a save or export wrote, until a backend drains it. */
+  /** Outward only: what an export wrote, until a backend drains it. */
   takeBytes(key: string): Uint8Array | undefined;
   writtenKeys(): string[];
+  /** JSON of the `Query[]` to read from a store to open its Project. */
+  projectQueries(): string;
+  /** The hashes of the blobs to read as well, given what the queries answered. */
+  projectBlobs(revision: number, records: StoredRecord[]): string[];
+  /**
+   * Opens the Project read from the store under `key` and returns its first
+   * session. `elsewhere` set says the store could only be opened to read.
+   */
+  openProject(
+    key: string,
+    revision: number,
+    records: StoredRecord[],
+    blobs: Array<[hash: string, bytes: Uint8Array]>,
+    elsewhere?: string,
+  ): number;
+  /** What the Project under `key` needs written, if anything, and no plan is out. */
+  projectPlan(key: string): ProjectPlan | undefined;
+  projectSaved(key: string, revision: number): void;
+  projectFailed(key: string, why: string): void;
+  /** The keys of the Projects some session is kept in. */
+  projectKeys(): string[];
+}
+
+export type StoredRecord = [collection: string, key: string, value: Uint8Array];
+
+/** The blobs go first, then the changes in one commit at `expected`; no bytes deletes. */
+export interface ProjectPlan {
+  expected: number;
+  blobs: Array<[hash: string, bytes: Uint8Array]>;
+  changes: Array<[collection: string, key: string, value: Uint8Array | null]>;
 }
 
 /** Only `id` is read here; the hints are for whoever decodes the bytes. */

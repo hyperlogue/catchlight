@@ -129,9 +129,9 @@ fn handed_model<'a>(
     match files {
         [] => Ok(None),
         [model]
-            if model
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("clm")) =>
+            if model.extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("clp") || e.eq_ignore_ascii_case("clm")
+            }) =>
         {
             Ok(Some(model))
         }

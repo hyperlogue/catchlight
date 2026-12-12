@@ -52,7 +52,7 @@ pub type Observer = Box<dyn Fn(&Event) + Send + Sync>;
 
 type SharedObserver = Arc<dyn Fn(&Event) + Send + Sync>;
 
-type Observers = Mutex<Vec<(u64, SharedObserver)>>;
+pub type Observers = Mutex<Vec<(u64, SharedObserver)>>;
 
 /// Its observer hears events until this is dropped.
 #[must_use = "dropping a subscription unsubscribes its observer"]
@@ -153,6 +153,10 @@ pub struct Editor {
     pub(crate) observers: Arc<Observers>,
     pub(crate) next_observer: AtomicU64,
     pub(crate) storage: Arc<dyn Storage>,
+    /// The Projects open here, by key.
+    pub(crate) projects: crate::project::Projects,
+    /// Whether the host saves Projects itself; see [`Self::with_pumped_projects`].
+    pub(crate) pumped: bool,
     pub(crate) kept_store: Arc<dyn KeptStore>,
     /// Milliseconds since the Unix epoch, for a version's time.
     pub(crate) clock: fn() -> u64,
@@ -237,6 +241,16 @@ impl Editor {
         self
     }
 
+    /// Leaves saving Projects to the host, which owns their stores: it
+    /// opens one with [`Self::open_project_pumped`] and writes what
+    /// [`Self::project_plan`] gives it. Always so on wasm, where there are
+    /// no files and no threads.
+    #[must_use]
+    pub const fn with_pumped_projects(mut self) -> Self {
+        self.pumped = true;
+        self
+    }
+
     /// Milliseconds since the Unix epoch; a wasm host must supply one for
     /// versions to carry their time.
     pub fn with_clock(mut self, clock: fn() -> u64) -> Self {
@@ -262,6 +276,8 @@ impl Editor {
             observers: Arc::default(),
             next_observer: AtomicU64::new(1),
             storage,
+            projects: crate::project::Projects::default(),
+            pumped: cfg!(target_arch = "wasm32"),
             kept_store: Arc::new(NoKeptStore),
             clock: system_clock,
             instance: mint_instance(),
@@ -466,7 +482,7 @@ impl Editor {
             Command::ExpressionArtDraw { .. }
             | Command::ImageModelGet { .. }
             | Command::ImageModelSet { .. } => Err(EditorError::NativeOnly),
-            Command::SessionOpen { path } => self.open_session(path),
+            Command::SessionOpen { path, unlocked } => self.open_session(path, unlocked),
             Command::SessionFork {
                 session,
                 if_rev,
@@ -474,8 +490,9 @@ impl Editor {
             } => self.fork_session(session, if_rev, name),
             Command::ModelExport { session, if_rev } => self.export_model(session, if_rev, payload),
             Command::SessionList => self.list_sessions(),
-            Command::SessionClose { session } => self.close_session(session),
+            Command::SessionClose { session, force } => self.close_session(session, force),
             Command::Save { session, path } => self.save(session, path),
+            Command::ExportClm { session, path } => self.export_clm(session, path),
             Command::ExportManifest { session, path } => self.export_manifest(session, path),
             Command::Status { session } => self.with_session_captured(session, |s| {
                 let status = s.status();

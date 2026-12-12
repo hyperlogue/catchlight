@@ -1,10 +1,11 @@
 /**
- * Save, then download the bytes when this tab can read them back. A backend
- * that keeps no readable copy skips the download, and the outcome says so.
+ * Write the model as a `.clm`, then download the bytes when this tab can
+ * read them back. A backend that keeps no readable copy skips the download,
+ * and the outcome says so. Where the session is kept does not change.
  */
 
-import type { Session } from "@catchlight/editor-core";
-import { fileKey } from "@catchlight/editor-core";
+import type { Session, SessionInfo } from "@catchlight/editor-core";
+import { fileKey, isProjectKey } from "@catchlight/editor-core";
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { ComponentProps, FormEvent, ReactNode } from "react";
 
@@ -16,16 +17,15 @@ export interface SaveOutcome {
 }
 
 export interface FileSaver {
-  /** Without `name`, saves where the model was opened from. */
-  save(name?: string): Promise<SaveOutcome>;
+  save(name: string): Promise<SaveOutcome>;
 }
 
 export function useFileSave(session: Session | undefined): FileSaver {
   const editor = useEditor();
   const save = useCallback(
-    async (name?: string): Promise<SaveOutcome> => {
+    async (name: string): Promise<SaveOutcome> => {
       if (!session) throw new Error("Open a model before saving.");
-      const key = await editor.saveSession(session, name === undefined ? undefined : saveKey(name));
+      const key = await editor.exportClm(session, saveKey(name));
       const bytes = await editor.readFile(key);
       if (bytes) downloadBytes(bytes, downloadName(key));
       return { key, downloaded: bytes !== undefined };
@@ -92,12 +92,31 @@ export function FileSaveRoot({
 export const FileSave = { Root: FileSaveRoot };
 
 export function saveKey(name: string): string {
-  const key = fileKey(name);
+  const key = fileKey(name).replace(/\.clp$/i, "");
   return /\.clm$/i.test(key) ? key : `${key}.clm`;
 }
 
 export function downloadName(key: string): string {
   return key.split("/").pop() || "untitled.clm";
+}
+
+/** What a session's line beside the save button says, and whether it wants attention. */
+export function saveState(info: Pick<SessionInfo, "file" | "dirty" | "read_only" | "save_problem">): {
+  text: string;
+  attention: boolean;
+} {
+  if (info.read_only?.why === "model") return { text: "Read-only · .clm model", attention: false };
+  if (info.read_only) return { text: "Read-only · open elsewhere", attention: false };
+  if (info.save_problem) return { text: `Not saved: ${info.save_problem}`, attention: true };
+  if (keptInProject(info)) {
+    return { text: info.dirty ? "Saving…" : "All changes saved", attention: false };
+  }
+  return info.dirty ? { text: "Not saved yet", attention: true } : { text: "No changes", attention: false };
+}
+
+/** Whether the session's edits are saved for it as they are made. */
+export function keptInProject(info: Pick<SessionInfo, "file" | "read_only">): boolean {
+  return !info.read_only && !!info.file && isProjectKey(info.file);
 }
 
 // An attached `download` anchor starts a save without a permission prompt;

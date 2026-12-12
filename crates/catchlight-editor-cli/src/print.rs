@@ -69,14 +69,28 @@ pub fn print_body(body: &ResponseBody) {
                         v.version, v.session.0
                     )
                 });
+                let read_only = match &s.read_only {
+                    None => String::new(),
+                    Some(ReadOnly::Model) => "  read-only: a .clm file; fork to edit".to_string(),
+                    Some(ReadOnly::OpenElsewhere { holder }) if holder.is_empty() => {
+                        "  read-only: open to write elsewhere".to_string()
+                    }
+                    Some(ReadOnly::OpenElsewhere { holder }) => {
+                        format!("  read-only: open to write in {holder}")
+                    }
+                };
+                let file = s.file.as_ref().map_or(String::new(), |f| format!("  {f}"));
                 println!(
-                    "session {}  {}{}  nodes={} rev={}{viewing}",
+                    "session {}  {}{}  nodes={} rev={}{file}{viewing}{read_only}",
                     s.session.0,
                     s.title,
                     if s.dirty { " *" } else { "" },
                     s.node_count,
                     s.rev
                 );
+                if let Some(problem) = &s.save_problem {
+                    println!("  not saved: {problem}");
+                }
             }
         }
         ResponseBody::Node { node, dropped } => {

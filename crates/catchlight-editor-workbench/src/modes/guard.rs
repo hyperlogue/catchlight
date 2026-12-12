@@ -28,6 +28,8 @@ pub enum Guarded {
     Open(PathBuf),
     Save(SessionId),
     SaveAs(SessionId, PathBuf),
+    /// Writing the model as a `.clm` there.
+    ExportModel(SessionId, PathBuf),
     /// Exporting the active session; the UI runs it, taking it back from
     /// [`Workbench::take_resumed`] when a prompt let it through.
     Export,
@@ -49,6 +51,7 @@ impl Guarded {
             | Self::Close(session)
             | Self::Save(session)
             | Self::SaveAs(session, _)
+            | Self::ExportModel(session, _)
             | Self::Restore { session, .. }
             | Self::Quit(session) => Some(*session),
             Self::SwitchTab(_) | Self::NewSession | Self::Open(_) | Self::Export => active,
@@ -68,7 +71,9 @@ impl Workbench {
     }
 
     /// Closes the tab, asking first about a mesh draft with unapplied
-    /// changes in it, and then about unsaved changes.
+    /// changes in it, and then about the changes of a session kept nowhere.
+    /// A session kept in a Project is saved as it closes; if that fails it
+    /// stays open and asks whether to close it anyway.
     pub fn close(&mut self, session: SessionId) -> Result<(), Refusal> {
         self.tab(session)?;
         if self.guard(Guarded::Close(session))? {
@@ -86,8 +91,11 @@ impl Workbench {
         Ok(())
     }
 
-    /// Opens a model file the person handed over, granting its folder, on a
-    /// job; a file already open in a tab is shown instead. A mesh draft with
+    /// Opens a `.clp` Project to edit, or a `.clm` model read-only, that the
+    /// person handed over, granting its folder, on a job; a file already
+    /// open in a tab is shown instead. A Project another program has open
+    /// to write opens read-only, saying so and asking whether to take it
+    /// over. A mesh draft with
     /// unapplied changes in the active tab asks first. The job, when one
     /// starts now.
     pub fn open_file(&mut self, path: &Path) -> Result<Option<JobId>, Refusal> {
@@ -97,9 +105,11 @@ impl Workbench {
         Ok(None)
     }
 
-    /// Saves to the session's own file on a job, or asks where to save it
-    /// first if it has none. A mesh draft with unapplied changes in it asks
-    /// before either. The job, when one starts now.
+    /// Makes sure the session's edits are saved: one kept in a Project
+    /// waits on a job for its saves to land, and one kept nowhere asks where
+    /// to keep it first. A read-only session is refused, saying why. A mesh
+    /// draft with unapplied changes in it asks before either. The job, when
+    /// one starts now.
     pub fn save(&mut self, session: SessionId) -> Result<Option<JobId>, Refusal> {
         self.tab(session)?;
         self.not_viewing(session)?;
@@ -109,13 +119,32 @@ impl Workbench {
         Ok(None)
     }
 
-    /// Saves to `path`, granting its folder, on a job; the session saves
-    /// there from now on. A mesh draft with unapplied changes asks first.
-    /// The job, when one starts now.
+    /// Keeps the session in a new `.clp` Project at `path`, granting its
+    /// folder, on a job; it is saved there as it is edited from then on.
+    /// `.clp` is added to a path with no extension, and any other is
+    /// refused. A mesh draft with unapplied changes asks first. The job,
+    /// when one starts now.
     pub fn save_as(&mut self, session: SessionId, path: &Path) -> Result<Option<JobId>, Refusal> {
         self.tab(session)?;
         if self.guard(Guarded::SaveAs(session, path.to_path_buf()))? {
             return self.save_as_now(session, path).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Writes the session's model as a `.clm` at `path`, granting its
+    /// folder, on a job; `.clm` is added to a path with no extension, and
+    /// any other is refused. Where the session is kept does not change. A
+    /// mesh draft with unapplied changes asks first. The job, when one
+    /// starts now.
+    pub fn export_clm(
+        &mut self,
+        session: SessionId,
+        path: &Path,
+    ) -> Result<Option<JobId>, Refusal> {
+        self.tab(session)?;
+        if self.guard(Guarded::ExportModel(session, path.to_path_buf()))? {
+            return self.export_clm_now(session, path).map(Some);
         }
         Ok(None)
     }
@@ -206,12 +235,13 @@ impl Workbench {
             Guarded::SaveAs(session, path) => {
                 self.save_as_now(session, &path).ok();
             }
+            Guarded::ExportModel(session, path) => {
+                self.export_clm_now(session, &path).ok();
+            }
             Guarded::Restore { session, version } => {
                 self.restore_now(session, version).ok();
             }
-            Guarded::Quit(session) => {
-                self.ask_unsaved(session, Then::Quit).ok();
-            }
+            Guarded::Quit(session) => self.quit_tab(session),
             Guarded::Export => self.resumed = Some(action),
         }
     }

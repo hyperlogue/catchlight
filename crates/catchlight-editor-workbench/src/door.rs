@@ -119,7 +119,10 @@ fn open_there(running: &Connection, model: &Path) -> Result<(Reached, SessionId)
     }
     let request = serde_json::to_string(&Request {
         id: 0,
-        command: Command::SessionOpen { path },
+        command: Command::SessionOpen {
+            path,
+            unlocked: false,
+        },
     })
     .map_err(|e| e.to_string())?;
     let reply = post(running, "/request", &request)

@@ -1030,10 +1030,8 @@ fn recording_on_lan_writes_one_keypoint() {
     .unwrap();
     let (host, storage) = granted(dir.path());
     let mut bench = Bench::over(host, storage);
-    bench.workbench.open_file(&file).unwrap();
-    bench.settle();
+    let session = common::open_copy(&mut bench, &file);
     let wb = &mut bench.workbench;
-    let session = wb.active().unwrap();
     let replica = wb.replica(session).unwrap();
     let model = replica.model();
     let part = model

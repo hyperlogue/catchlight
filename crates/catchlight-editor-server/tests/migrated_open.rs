@@ -113,6 +113,7 @@ fn the_committed_format_5_model_opens_by_path_without_its_spines() {
         id: 1,
         command: Command::SessionOpen {
             path: "format5_spines.clm".into(),
+            unlocked: false,
         },
     });
     let Reply::Ok {
@@ -154,6 +155,7 @@ fn the_session_list_repeats_what_opening_each_session_changed() {
     for command in [
         Command::SessionOpen {
             path: "format5_spines.clm".into(),
+            unlocked: false,
         },
         Command::SessionNew {
             name: None,

@@ -7,10 +7,12 @@ use crate::{JobKind, MeshMode, Workbench};
 
 impl Workbench {
     /// The person asked to quit. Asks about each tab's mesh draft with
-    /// unapplied changes, then about its unsaved changes, as closing the tab
-    /// would; [`Self::may_quit`] tells when the quit may go ahead. Keeping
-    /// editing, cancelling a save's location, or a save or apply that fails
-    /// calls the quit off and withdraws what else it asked. Discarding on
+    /// unapplied changes, then about the changes of a tab kept nowhere, as
+    /// closing the tab would, and waits for each Project to hold its edits,
+    /// asking about one that will not; [`Self::may_quit`] tells when the
+    /// quit may go ahead. Keeping editing, cancelling a save's location, or
+    /// a save to a new place or an apply that fails calls the quit off and
+    /// withdraws what else it asked. Discarding on
     /// the quit's own questions closes no tab and drops no draft, so a quit
     /// called off leaves them as they were.
     pub fn quit(&mut self) {
@@ -34,7 +36,7 @@ impl Workbench {
                     Then::Nothing,
                 );
             } else {
-                self.ask_unsaved(session, Then::Quit).ok();
+                self.quit_tab(session);
             }
         }
     }
@@ -44,9 +46,12 @@ impl Workbench {
     #[must_use]
     pub fn may_quit(&self) -> bool {
         self.quitting
-            && !self
-                .prompts()
-                .any(|prompt| !matches!(prompt.kind, PromptKind::Panel { .. }))
+            && !self.prompts().any(|prompt| {
+                !matches!(
+                    prompt.kind,
+                    PromptKind::Panel { .. } | PromptKind::OpenElsewhere { .. }
+                )
+            })
             && !self.jobs().iter().any(|job| job.kind == JobKind::Save)
     }
 

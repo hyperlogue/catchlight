@@ -284,6 +284,7 @@ fn open_session(socket: &mut Socket, id: u64, key: &str) -> SessionId {
             id,
             command: Command::SessionOpen {
                 path: key.to_string(),
+                unlocked: false,
             },
         },
     );
@@ -315,8 +316,7 @@ fn store_file(server: &Server, key: &str, bytes: &[u8]) {
 }
 
 fn clm_bytes() -> Vec<u8> {
-    let store = Arc::new(Mem::default());
-    let editor = Editor::with_storage(store.clone());
+    let editor = Editor::with_storage(Arc::new(Mem::default()));
     let session = match editor.handle(Request {
         id: 1,
         command: Command::SessionNew {
@@ -330,14 +330,7 @@ fn clm_bytes() -> Vec<u8> {
         } => session,
         other => panic!("expected Session, got {other:?}"),
     };
-    editor.handle(Request {
-        id: 2,
-        command: Command::Save {
-            session,
-            path: Some("scratch.clm".into()),
-        },
-    });
-    store.read("scratch.clm").unwrap()
+    editor.save_bytes(session).unwrap()
 }
 
 #[test]
@@ -734,7 +727,7 @@ fn the_structure_endpoint_pairs_its_bytes_with_the_revision_they_are() {
 }
 
 #[test]
-fn a_session_opened_from_the_store_saves_back_to_it() {
+fn a_model_opened_from_the_store_is_read_only_and_exports_back_to_it() {
     let server = start();
     store_file(&server, "model.clm", &clm_bytes());
 
@@ -744,22 +737,29 @@ fn a_session_opened_from_the_store_saves_back_to_it() {
     let info = session_info(&mut socket, 2, session);
     assert_eq!(info.file.as_deref(), Some("model.clm"));
     assert_eq!(info.title, "model");
+    assert_eq!(
+        info.read_only,
+        Some(catchlight_editor_protocol::ReadOnly::Model)
+    );
 
     send(
         &mut socket,
         Request {
             id: 3,
-            command: Command::Save {
+            command: Command::ExportClm {
                 session,
-                path: None,
+                path: "out/model.clm".into(),
             },
         },
     );
     match body_of(reply_to(&mut socket, 3)) {
-        ResponseBody::Saved { path } => assert_eq!(path, "model.clm"),
+        ResponseBody::Saved { path } => assert_eq!(path, "out/model.clm"),
         other => panic!("expected Saved, got {other:?}"),
     }
-    let written = server.store.read("model.clm").expect("a save landed");
+    let written = server
+        .store
+        .read("out/model.clm")
+        .expect("an export landed");
     catchlight_core::Model::from_clm_bytes(&written).expect("the saved bytes load as a model");
 }
 
@@ -767,7 +767,7 @@ fn a_session_opened_from_the_store_saves_back_to_it() {
 /// has no file — so a bare save refuses rather than writing into the server's
 /// working directory.
 #[test]
-fn a_session_imported_from_bytes_has_nowhere_to_save_until_it_is_told() {
+fn a_session_imported_from_bytes_has_nowhere_to_save_and_exports_where_it_is_told() {
     let server = start();
     let mut socket = connect(server.addr, TOKEN, None).unwrap();
 
@@ -806,9 +806,9 @@ fn a_session_imported_from_bytes_has_nowhere_to_save_until_it_is_told() {
         &mut socket,
         Request {
             id: 5,
-            command: Command::Save {
+            command: Command::ExportClm {
                 session,
-                path: Some("saved/model.clm".into()),
+                path: "saved/model.clm".into(),
             },
         },
     );
@@ -816,11 +816,15 @@ fn a_session_imported_from_bytes_has_nowhere_to_save_until_it_is_told() {
         ResponseBody::Saved { path } => assert_eq!(path, "saved/model.clm"),
         other => panic!("expected Saved, got {other:?}"),
     }
-    let written = server.store.read("saved/model.clm").expect("a save landed");
-    catchlight_core::Model::from_clm_bytes(&written).expect("the saved bytes load as a model");
+    let written = server
+        .store
+        .read("saved/model.clm")
+        .expect("an export landed");
+    catchlight_core::Model::from_clm_bytes(&written).expect("the exported bytes load as a model");
     assert_eq!(
-        session_info(&mut socket, 6, session).file.as_deref(),
-        Some("saved/model.clm")
+        session_info(&mut socket, 6, session).file,
+        None,
+        "an export is not where the session is kept"
     );
 }
 

@@ -127,6 +127,8 @@ export {
   FileSave,
   FileSaveRoot,
   saveKey,
+  keptInProject,
+  saveState,
   useFileSave,
 } from "./file-save.js";
 export type { FileSaver, FileSaveRootProps, SaveOutcome } from "./file-save.js";

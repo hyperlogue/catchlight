@@ -30,7 +30,10 @@ mod native {
     const USAGE: &str = "usage: catchlight-editor-server [--socket <path>] [--root <dir>] \
                          [--keep <user|beside|dir>] [--http <addr> [--allow-remote]] \
                          [--allow-origin <origin>]... [--connection-file <path>] \
-                         [<model.clm>]
+                         [<project.clp | model.clm>]
+
+  A .clp project opens to be edited and is saved as it is; a .clm model opens
+  read-only, to be forked.
 
   --root     the only directory the editor reads and writes models in; a
              relative path resolves under it (default: the model's directory,
@@ -137,7 +140,10 @@ mod native {
             // Through `handle` so the session shows up in `session_list`.
             let reply = editor.handle(Request {
                 id: 0,
-                command: Command::SessionOpen { path: path.clone() },
+                command: Command::SessionOpen {
+                    path: path.clone(),
+                    unlocked: false,
+                },
             });
             match reply {
                 Reply::Err { message, .. } => {

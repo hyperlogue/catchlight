@@ -1,0 +1,87 @@
+import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import { InTabBackend } from "./in-tab.js";
+import { MemoryProjectLibrary } from "./project-library.js";
+import { MemoryStorage } from "./storage.js";
+import type { WasmEditor } from "./wasm.js";
+
+// `cargo xtask build-wasm` writes these; a bundler joins them, here by hand.
+const glue = fileURLToPath(new URL("../../wasm/catchlight_bg.js", import.meta.url));
+const wasm = fileURLToPath(new URL("../../wasm/catchlight_bg.wasm", import.meta.url));
+const built = existsSync(glue) && existsSync(wasm);
+
+let loaded: Promise<{ CatchlightEditor: new () => WasmEditor }> | undefined;
+
+/** Once: the glue is one module, and keeps hold of the instance it was given. */
+function load(): Promise<{ CatchlightEditor: new () => WasmEditor }> {
+  return (loaded ??= (async () => {
+    const bg = await import(glue);
+    const { instance } = await WebAssembly.instantiate(await Bun.file(wasm).arrayBuffer(), {
+      "./catchlight_bg.js": bg,
+    });
+    bg.__wbg_set_wasm(instance.exports);
+    (instance.exports.__wbindgen_start as () => void)();
+    return bg;
+  })());
+}
+
+test.skipIf(!built)(
+  "the real editor's project is saved by the tab as it is edited, and opens again in another",
+  async () => {
+    const { CatchlightEditor } = await load();
+    const library = new MemoryProjectLibrary();
+    const tab = () =>
+      new InTabBackend(new CatchlightEditor(), new MemoryStorage(), {
+        projects: library,
+        saveAfter: { quietMs: 0, longestMs: 0 },
+      });
+    const session = async (backend: InTabBackend) => {
+      const { body } = await backend.send({ cmd: "session_list" });
+      if (body.result !== "sessions") throw new Error("not a session list");
+      return body.sessions[0]!;
+    };
+    const add = (backend: InTabBackend, id: number, name: string) =>
+      backend.send({ cmd: "node_add", session: id, parent: "root", kind: "group", name, node: null });
+    const exported = async (backend: InTabBackend, id: number, rev: number) =>
+      (await backend.sendWith({ cmd: "model_export", session: id, if_rev: rev }, [])).payload!;
+
+    const first = tab();
+    const created = await first.send({ cmd: "session_create", name: "akari" });
+    if (created.body.result !== "session") throw new Error("not a session");
+    const id = created.body.session;
+    await add(first, id, "a");
+    expect((await session(first)).dirty).toBe(true);
+    await first.send({ cmd: "session_save", session: id, path: "akari.clp" });
+    expect(await session(first)).toMatchObject({ file: "akari.clp", dirty: false });
+    const store = library.stores.get("akari.clp")!;
+    expect((await store.read([])).revision).toBe(1);
+
+    await add(first, id, "b");
+    expect((await session(first)).dirty).toBe(true);
+    await first.flush();
+    expect((await session(first)).dirty).toBe(false);
+    expect((await store.read([])).revision).toBe(2);
+    const kept = await exported(first, id, (await session(first)).rev);
+
+    // Another tab reads it while this one writes it.
+    const second = tab();
+    const opened = await second.send({ cmd: "session_open", path: "akari.clp" });
+    if (opened.body.result !== "session") throw new Error("not a session");
+    const reading = await session(second);
+    expect(reading).toMatchObject({ title: "akari", read_only: { why: "open_elsewhere" } });
+    expect(await exported(second, opened.body.session, reading.rev)).toEqual(kept);
+    await expect(add(second, opened.body.session, "c")).rejects.toMatchObject({ code: "read_only" });
+
+    // And writes it once this one has closed it.
+    await first.send({ cmd: "session_close", session: id });
+    const again = await second.send({ cmd: "session_open", path: "akari.clp", unlocked: true });
+    if (again.body.result !== "session") throw new Error("not a session");
+    expect((await session(second)).read_only).toBeUndefined();
+    await add(second, again.body.session, "c");
+    await second.flush();
+    expect((await store.read([])).revision).toBe(3);
+    for (const backend of [first, second]) backend.close();
+  },
+);

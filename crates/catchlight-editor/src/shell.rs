@@ -692,6 +692,28 @@ impl Shell {
         });
     }
 
+    pub(crate) fn export_model(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.active(cx) else {
+            return;
+        };
+        let Some(export) = self.bench.read(cx).workbench().model_export(session) else {
+            return;
+        };
+        let chosen = cx.prompt_for_new_path(&export.directory, Some(&export.file_name));
+        cx.spawn(async move |this, cx| {
+            let chosen = chosen.await;
+            this.update(cx, |this, cx| match chosen {
+                Ok(Ok(Some(path))) => {
+                    this.act(cx, |workbench| workbench.export_clm(session, &path).ok());
+                }
+                Ok(Err(error)) => this.could_not_ask(&error, cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Opens the system's save dialog where the workbench says, suggesting
     /// `name` or else the workbench's name, and hands `then` the path
     /// chosen, or `None`.

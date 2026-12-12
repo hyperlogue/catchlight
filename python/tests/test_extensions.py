@@ -80,7 +80,7 @@ def test_an_extension_survives_a_save_and_an_open(
     session = either.new()
     either.extension_set(session, "acme.camera", {"rig": "v2"})
     either.extension_set(session, "acme.thumb", b"a thumbnail")
-    saved = either.save_to(session, tmp_path / "rig.clm")
+    saved = either.export_to(session, tmp_path / "rig.clm")
 
     reopened = served.client().open(saved)
     reader = served.client()

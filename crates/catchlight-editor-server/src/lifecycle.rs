@@ -17,6 +17,7 @@ use catchlight_editor_protocol::*;
 
 use crate::editor::lock;
 use crate::ops::{clm_file_from_json, encoding_from_path, fragment_under};
+use crate::project::OpenedProject;
 use crate::see_through::rig_see_through;
 use crate::session::{Captured, Session};
 use crate::{
@@ -166,7 +167,20 @@ impl Editor {
         }
     }
 
-    pub(super) fn open_session(&self, path: String) -> Result<Captured<ResponseBody>, EditorError> {
+    pub(super) fn open_session(
+        &self,
+        path: String,
+        unlocked: bool,
+    ) -> Result<Captured<ResponseBody>, EditorError> {
+        if is_project(&path) {
+            let session = self.open_project(&path, unlocked)?;
+            return self.with_session_captured(session, |s| {
+                Ok(ResponseBody::Session {
+                    session,
+                    warnings: warnings_of(&s.model),
+                })
+            });
+        }
         let model = Model::from_clm_bytes(&self.storage.read(&path)?)?;
         let title = key_stem(&path);
         let review = review::ReviewKeeping::open(&*self.kept_store, &path, &model);
@@ -174,7 +188,106 @@ impl Editor {
         self.publish_session_with(model, Some(title), Some(path), None, |session| {
             (session.review, session.review_keeping) = review;
             session.versions = versions;
+            session.read_only = Some(ReadOnly::Model);
         })
+    }
+
+    /// The first session of the Project at `key`, opening it if no session
+    /// here has it. Sessions that only read it because another program
+    /// writes it are closed and opened again when `unlocked` takes over.
+    fn open_project(&self, key: &str, unlocked: bool) -> Result<SessionId, EditorError> {
+        if let Some(session) = self.session_of_project(key, unlocked)? {
+            return Ok(session);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.pumped {
+            let opened = self.open_project_file(key, unlocked)?;
+            return self.publish_project(key, opened);
+        }
+        Err(EditorError::BadRequest(format!(
+            "this editor's host opens its projects, and was not asked for {key}"
+        )))
+    }
+
+    /// The first session of the Project at `key` that is open already.
+    /// When its sessions only read it because another program writes it,
+    /// and `taking_over` says this one now can, they are closed instead.
+    pub(crate) fn session_of_project(
+        &self,
+        key: &str,
+        taking_over: bool,
+    ) -> Result<Option<SessionId>, EditorError> {
+        let open = self.sessions_of_file(key);
+        let Some(&first) = open.first() else {
+            return Ok(None);
+        };
+        let reading = self.with_session(first, |s| {
+            Ok(matches!(s.read_only, Some(ReadOnly::OpenElsewhere { .. })))
+        })?;
+        if !(taking_over && reading) {
+            return Ok(Some(first));
+        }
+        for session in open {
+            self.close_session(session, true)?;
+        }
+        Ok(None)
+    }
+
+    /// One session per model of a Project just opened; returns the first.
+    pub(crate) fn publish_project(
+        &self,
+        key: &str,
+        opened: OpenedProject,
+    ) -> Result<SessionId, EditorError> {
+        let OpenedProject {
+            placed,
+            contents,
+            elsewhere,
+        } = opened;
+        let read_only = elsewhere.map(|holder| ReadOnly::OpenElsewhere { holder });
+        let mut first = None;
+        for (index, (id, held)) in contents.models.into_iter().enumerate() {
+            let title = if validate_title(&held.name).is_ok() {
+                held.name
+            } else {
+                key_stem(key)
+            };
+            // Kept under the file's key, which only one model can have
+            // until reviews and versions are the Project's own.
+            let kept = (index == 0).then(|| {
+                (
+                    review::ReviewKeeping::open(&*self.kept_store, key, &held.model),
+                    versions::Versions::open(&*self.kept_store, key),
+                )
+            });
+            let placed = placed.clone().map(|placed| (placed, id));
+            let read_only = read_only.clone();
+            let published = self.publish_session_with(
+                held.model,
+                Some(title),
+                Some(key.to_string()),
+                None,
+                |session| {
+                    session.kept = None;
+                    if let Some((review, versions)) = kept {
+                        (session.review, session.review_keeping) = review;
+                        session.versions = versions;
+                        session.kept = Some(key.to_string());
+                    }
+                    session.placed = placed;
+                    session.read_only = read_only;
+                },
+            )?;
+            if let (None, ResponseBody::Session { session, .. }) = (first, published.value) {
+                first = Some(session);
+            }
+        }
+        first.ok_or_else(|| EditorError::BadRequest(format!("{key} holds no model")))
+    }
+
+    /// The sessions kept in, or showing, what `key` holds.
+    pub(crate) fn sessions_of_file(&self, key: &str) -> Vec<SessionId> {
+        self.sessions_where(|s| s.viewing.is_none() && s.file.as_deref() == Some(key))
     }
 
     /// The open session viewing exactly this version, if any.
@@ -268,11 +381,7 @@ impl Editor {
         register_official_extensions()?;
         let session = self.alloc_id();
         let title = name.unwrap_or_else(|| format!("untitled-{}", session.0));
-        let warnings = model
-            .migration_warnings()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
+        let warnings = warnings_of(&model);
         let mut opened = Session::new(session, model, title, file);
         kept(&mut opened);
         self.insert_session(session, opened)?;
@@ -349,12 +458,9 @@ impl Editor {
                 rev: s.rev,
                 node_count: s.model.node_count() as u32,
                 viewing: s.viewing,
-                warnings: s
-                    .model
-                    .migration_warnings()
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect(),
+                read_only: s.read_only.clone(),
+                save_problem: s.status().save_problem,
+                warnings: warnings_of(&s.model),
             });
         }
         sessions.sort_by_key(|s| s.session.0);
@@ -367,16 +473,28 @@ impl Editor {
     pub(super) fn close_session(
         &self,
         session: SessionId,
+        force: bool,
     ) -> Result<Captured<ResponseBody>, EditorError> {
         // Never hold the registry lock while waiting for this handle.
         // Queued operations may already own an Arc; the closed marker
         // makes those handles fail after this publication wins the lock.
         let handle = self.session(session)?;
+        let placed = self.enter(session, &handle)?.placed.clone();
+        if let Some((placed, _)) = &placed
+            && !force
         {
+            // An edit landing after this is saved as the Project closes,
+            // or by the sessions it stays open for.
+            placed.flush()?;
+        }
+        // Let go of outside the session's lock: the last session of a
+        // Project closes it, which waits for its saving thread.
+        let _closing = {
             let mut state = self.enter(session, &handle)?;
             state.closed = true;
             lock(&self.sessions).remove(&session);
-        }
+            state.placed.take()
+        };
         // A version open for viewing goes with the session it is of.
         for view in self.views_of(session) {
             // A view closed meanwhile is already gone.
@@ -398,69 +516,148 @@ impl Editor {
     ) -> Result<Captured<ResponseBody>, EditorError> {
         let queue = self.save_queue(session)?;
         let _saving = lock(&queue);
-        let (key, rev, bytes) = self.with_session(session, |s| {
-            s.writable()?;
-            let key = match path {
-                Some(p) => p,
-                None => s.file.clone().ok_or(EditorError::NoSavePath)?,
-            };
-            Ok((key, s.rev, s.model.to_clm_bytes()?))
-        })?;
-        // Save publication includes its persistent write; failure leaves
-        // session metadata untouched.
-        self.storage.write(&key, &bytes)?;
-        drop(bytes);
-        let recorded = self.with_session(session, |s| {
-            let from = s.file.replace(key.clone());
-            // Not `s.rev`: an edit that landed during the write is not on
-            // disk, so it leaves the session dirty.
-            s.saved_rev = rev;
-            // The model is saved whatever becomes of its review: the
-            // review is written second and its failure is reported
-            // against a save that has fully taken effect.
-            let moved = from.as_deref() != Some(key.as_str());
-            let Session {
-                review,
-                review_keeping,
-                ..
-            } = &mut *s;
-            let kept = if moved {
-                review_keeping.rekey(&*self.kept_store, from.as_deref(), &key, review)
-            } else {
-                review_keeping.write(&*self.kept_store, Some(&key), review)
-            };
-            let versions = if moved {
-                s.versions.rekey(&*self.kept_store, from.as_deref(), &key)
-            } else {
-                s.versions.persist(&*self.kept_store, Some(&key))
-            };
-            Ok((s.rev, moved, kept, versions))
-        });
-        let Ok((now, moved, review, versions)) = recorded else {
-            // Closed during the write; its bytes landed all the same.
-            return Ok(Captured::at(ResponseBody::Saved { path: key }, rev));
+        let Some(key) = path else {
+            let (placed, rev) = self.with_session(session, |s| {
+                s.writable()?;
+                let (placed, _) = s.placed.clone().ok_or(EditorError::NoSavePath)?;
+                Ok((placed, s.rev))
+            })?;
+            placed.flush()?;
+            let path = placed.key.clone();
+            return Ok(Captured::at(ResponseBody::Saved { path }, rev));
         };
-        // A save moves no revision but flips `dirty`.
-        self.notify_model_changed(session, now);
-        if moved {
-            // What the review and versions say of how long they are
-            // kept changed.
-            self.notify(Event::ReviewChanged { session });
-            self.notify(Event::VersionsChanged { session });
+        if !is_project(&key) {
+            return Err(EditorError::BadRequest(format!(
+                "a session is saved as a .clp project, which {key:?} is not named as; \
+                 clm_export writes a .clm"
+            )));
         }
-        review.map_err(|e| {
-            std::io::Error::new(
-                e.kind(),
-                format!("saved the model to {key}, but not its review: {e}"),
-            )
+        let (held, title, model, rev) = self.with_session(session, |s| {
+            if let Some(viewing) = s.viewing {
+                return Err(EditorError::ReadOnly(viewing));
+            }
+            let held = s.placed.as_ref().map(|(placed, _)| placed.clone());
+            Ok((held, s.title.clone(), s.model.clone(), s.rev))
         })?;
-        versions.map_err(|e| {
-            std::io::Error::new(
+        if let Some(held) = &held
+            && held.key == key
+        {
+            held.flush()?;
+            return Ok(Captured::at(ResponseBody::Saved { path: key }, rev));
+        }
+        if !self.sessions_of_file(&key).is_empty() {
+            return Err(EditorError::BadRequest(format!(
+                "{key} is open in this editor; close it before saving over it"
+            )));
+        }
+        let moved = match held {
+            // The whole Project goes to the new place, and with it every
+            // session it holds.
+            Some(held) => {
+                let placed = self.copy_project_file(&held, &key)?;
+                let moved = self.sessions_where(|s| {
+                    s.placed
+                        .as_ref()
+                        .is_some_and(|(of, _)| Arc::ptr_eq(of, &held))
+                });
+                moved
+                    .into_iter()
+                    .map(|session| (session, placed.clone(), None))
+                    .collect()
+            }
+            None => {
+                let contents = catchlight_project::Contents::of(title, model);
+                let id = contents.models.keys().next().cloned();
+                let placed = if self.pumped {
+                    self.create_project_pumped(&key, contents)
+                } else {
+                    self.create_project_file(&key, contents)?
+                };
+                vec![(session, placed, id)]
+            }
+        };
+        let mut problems = Vec::new();
+        // Outside each session's lock: the old Project closes when the
+        // last of these goes.
+        let mut replaced = Vec::new();
+        let mut told = Vec::new();
+        let placed = moved.first().map(|(_, placed, _)| placed.clone());
+        for (moving, placed, id) in moved {
+            let recorded = self.with_session(moving, |s| {
+                let id = id
+                    .or_else(|| s.placed.as_ref().map(|(_, id)| id.clone()))
+                    .ok_or(EditorError::NoSavePath)?;
+                let from = s.kept.take();
+                let kept = from.is_some() || s.placed.is_none();
+                replaced.push(s.placed.replace((placed, id)));
+                s.file = Some(key.clone());
+                s.read_only = None;
+                // An edit that landed while the file was made is not in it.
+                s.hand_to_project();
+                if !kept {
+                    return Ok(None);
+                }
+                s.kept = Some(key.clone());
+                let Session {
+                    review,
+                    review_keeping,
+                    versions,
+                    ..
+                } = &mut *s;
+                // The model is saved whatever becomes of its review and
+                // versions: their failure is reported against a save
+                // that has fully taken effect.
+                let review = review_keeping.rekey(&*self.kept_store, from.as_deref(), &key, review);
+                let versions = versions.rekey(&*self.kept_store, from.as_deref(), &key);
+                Ok(Some((s.rev, review, versions)))
+            });
+            // Closed while the file was made; the file holds it all the same.
+            let Ok(Some((now, review, versions))) = recorded else {
+                continue;
+            };
+            told.push((moving, now));
+            problems.extend(review.err().map(|e| (e, "review")));
+            problems.extend(versions.err().map(|e| (e, "versions")));
+        }
+        drop(replaced);
+        // What the sessions handed over as they moved.
+        let settled = placed.map_or(Ok(()), |placed| placed.settle());
+        for (moved, now) in told {
+            // A save moves no revision but flips `dirty`.
+            self.notify_model_changed(moved, now);
+            // What the review and versions say of how long they are kept
+            // changed.
+            self.notify(Event::ReviewChanged { session: moved });
+            self.notify(Event::VersionsChanged { session: moved });
+        }
+        self.notify_sessions();
+        settled?;
+        if let Some((e, what)) = problems.into_iter().next() {
+            return Err(std::io::Error::new(
                 e.kind(),
-                format!("saved the model to {key}, but not its versions: {e}"),
+                format!("saved the project to {key}, but not its {what}: {e}"),
             )
-        })?;
+            .into());
+        }
         Ok(Captured::at(ResponseBody::Saved { path: key }, rev))
+    }
+
+    pub(super) fn export_clm(
+        &self,
+        session: SessionId,
+        path: String,
+    ) -> Result<Captured<ResponseBody>, EditorError> {
+        if is_project(&path) {
+            return Err(EditorError::BadRequest(format!(
+                "{path:?} names a project, which session_save writes"
+            )));
+        }
+        let captured = self.with_session_captured(session, |s| Ok(s.model.to_clm_bytes()?))?;
+        self.storage.write(&path, &captured.value)?;
+        Ok(Captured {
+            value: ResponseBody::Saved { path },
+            rev: captured.rev,
+        })
     }
 
     pub(super) fn export_manifest(
@@ -495,6 +692,19 @@ impl Editor {
         }
         Ok(Captured::at(ResponseBody::Saved { path }, rev))
     }
+}
+
+/// Whether a storage key names a `.clp` Project rather than a `.clm` model.
+pub fn is_project(key: &str) -> bool {
+    key.len() >= 4 && key.as_bytes()[key.len() - 4..].eq_ignore_ascii_case(b".clp")
+}
+
+fn warnings_of(model: &Model) -> Vec<String> {
+    model
+        .migration_warnings()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
 }
 
 fn validate_title(title: &str) -> Result<(), EditorError> {

@@ -37,6 +37,7 @@ impl Shell {
             WindowAction::OpenModel => self.open_model(cx),
             WindowAction::ImportArtwork => self.import_artwork(cx),
             WindowAction::SaveAs => self.save_as(cx),
+            WindowAction::ExportModel => self.export_model(cx),
             WindowAction::SaveVersion => {
                 self.versions
                     .update(cx, |versions, cx| versions.ask_save(window, cx));

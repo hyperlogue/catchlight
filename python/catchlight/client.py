@@ -127,6 +127,7 @@ from .protocol_gen import (
     ReviewThreadSet,
     ThreadId,
     ThreadStatus,
+    ExportClm,
     Save,
     SessionClose,
     SessionId,
@@ -283,27 +284,40 @@ class Client:
         """`name` is a title only; nothing addresses it."""
         return _session(self.send(SessionNew(name=name)))
 
-    def open(self, path: str | os.PathLike[str]) -> SessionId:
-        """Over HTTP `path` is a key under the server's own root instead."""
-        return _session(self.send(SessionOpen(path=_absolute(path))))
+    def open(self, path: str | os.PathLike[str], *, unlocked: bool = False) -> SessionId:
+        """A `.clp` project opens to be edited, and a `.clm` model to be
+        read: fork that to edit it. A project another program writes opens
+        read-only unless `unlocked` takes the writing over.
 
-    def close_session(self, session: SessionId) -> None:
-        """Unsaved edits are lost."""
-        self.send(SessionClose(session=session))
+        Over HTTP `path` is a key under the server's own root instead."""
+        return _session(self.send(SessionOpen(path=_absolute(path), unlocked=unlocked)))
+
+    def close_session(self, session: SessionId, *, force: bool = False) -> None:
+        """A session kept in a project is saved first, and stays open if
+        that fails unless `force`. The edits of one kept nowhere are lost."""
+        self.send(SessionClose(session=session, force=force))
 
     # -- output
 
     def save(self, session: SessionId, key: str | None = None) -> str:
+        """Keeps the session in a `.clp` project at `key`, which saves it
+        from then on as it is edited. With no key, waits until its project
+        holds every edit."""
         return _saved(self.send(Save(session=session, path=key)))
 
-    def save_to(self, session: SessionId, path: str | os.PathLike[str]) -> str:
-        """Over HTTP the model is fetched and written locally."""
+    def export(self, session: SessionId, key: str) -> str:
+        """Writes the model as a `.clm` at `key` in the server's store."""
+        return _saved(self.send(ExportClm(session=session, path=key)))
+
+    def export_to(self, session: SessionId, path: str | os.PathLike[str]) -> str:
+        """Writes the model as a `.clm` at `path`. Over HTTP the model is
+        fetched and written locally."""
         target = _absolute(path)
         transport = self._transport
         if isinstance(transport, ByteTransport):
             Path(target).write_bytes(self.export_model(session))
             return target
-        return _saved(self.send(Save(session=session, path=target)))
+        return self.export(session, target)
 
     # -- content
 

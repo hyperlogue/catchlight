@@ -13,6 +13,7 @@ import {
   structureBytes,
 } from "./fakes.js";
 import { InTabBackend } from "./in-tab.js";
+import { MemoryProjectLibrary } from "./project-library.js";
 import { MemoryStorage, NotFoundError } from "./storage.js";
 
 function tick(): Promise<void> {
@@ -63,13 +64,13 @@ describe("in-tab", () => {
     expect(editor.requests).toHaveLength(before);
   });
 
-  test("saving drains what the editor wrote into the store", async () => {
+  test("a model export drains what the editor wrote into the store", async () => {
     const editor = new FakeEditor();
     const storage = new MemoryStorage();
     const backend = new InTabBackend(editor, storage);
     await backend.send({ cmd: "session_create", name: null });
 
-    const reply = await backend.send({ cmd: "session_save", session: 1, path: "out/akari.clm" });
+    const reply = await backend.send({ cmd: "clm_export", session: 1, path: "out/akari.clm" });
 
     expect(reply.body).toEqual({ result: "saved", path: "out/akari.clm" });
     expect(await storage.list()).toEqual(["out/akari.clm"]);
@@ -89,7 +90,7 @@ describe("in-tab", () => {
     expect(editor.writtenKeys()).toEqual([]);
   });
 
-  test("a save that staged no bytes is an error, not a silent no-op", async () => {
+  test("an export that staged no bytes is an error, not a silent no-op", async () => {
     const editor = new FakeEditor();
     const backend = new InTabBackend(editor, new MemoryStorage());
     await backend.send({ cmd: "session_create", name: null });
@@ -98,9 +99,106 @@ describe("in-tab", () => {
       return JSON.stringify({ reply: "ok", id, rev: 1, body: { result: "saved", path: "ghost.clm" } });
     }) as FakeEditor["handle"];
 
-    await expect(backend.send({ cmd: "session_save", session: 1, path: null })).rejects.toMatchObject({
+    await expect(backend.send({ cmd: "clm_export", session: 1, path: "ghost.clm" })).rejects.toMatchObject({
       code: "bad_reply",
     });
+  });
+
+  const kept = (library = new MemoryProjectLibrary()) => {
+    const editor = new FakeEditor();
+    const backend = new InTabBackend(editor, new MemoryStorage(), {
+      projects: library,
+      saveAfter: { quietMs: 0, longestMs: 0 },
+    });
+    return { editor, backend, library };
+  };
+  const listed = async (backend: InTabBackend) => {
+    const { body } = await backend.send({ cmd: "session_list" });
+    if (body.result !== "sessions") throw new Error("not a session list");
+    return body.sessions;
+  };
+  const revision = async (library: MemoryProjectLibrary, key: string) =>
+    (await library.stores.get(key)!.read([])).revision;
+  const edit = (backend: InTabBackend) =>
+    backend.send({ cmd: "node_add", session: 1, parent: "root", kind: "group", name: null, node: null });
+
+  test("a session given a project key is saved there, then again as it is edited", async () => {
+    const { backend, library } = kept();
+    await backend.send({ cmd: "session_create", name: null });
+    await expect(backend.send({ cmd: "session_save", session: 1, path: null })).rejects.toMatchObject({
+      code: "no_save_path",
+    });
+
+    const reply = await backend.send({ cmd: "session_save", session: 1, path: "akari.clp" });
+    expect(reply.body).toEqual({ result: "saved", path: "akari.clp" });
+    expect(await library.list()).toEqual(["akari.clp"]);
+    expect(await revision(library, "akari.clp")).toBe(1);
+    expect((await listed(backend))[0]).toMatchObject({ file: "akari.clp", dirty: false });
+
+    await edit(backend);
+    expect((await listed(backend))[0]?.dirty).toBe(true);
+    // Nobody asks: the edit is saved in its own time.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await backend.flush();
+    expect(await revision(library, "akari.clp")).toBe(2);
+    expect((await listed(backend))[0]?.dirty).toBe(false);
+
+    // Asking saves first, so the editor finds nothing left to wait for.
+    await edit(backend);
+    await backend.send({ cmd: "session_save", session: 1, path: null });
+    expect(await revision(library, "akari.clp")).toBe(3);
+    backend.close();
+  });
+
+  test("a save the store refuses is told and tried again", async () => {
+    const { backend, library } = kept();
+    const events: string[] = [];
+    backend.onEvent((event) => events.push(event.event));
+    await backend.send({ cmd: "session_create", name: null });
+    await backend.send({ cmd: "session_save", session: 1, path: "akari.clp" });
+    const store = library.stores.get("akari.clp")!;
+    const commit = store.commit.bind(store);
+    store.commit = () => Promise.reject(new Error("the disk is full"));
+
+    await edit(backend);
+    events.length = 0;
+    await backend.flush();
+    expect((await listed(backend))[0]).toMatchObject({ dirty: true, save_problem: "the disk is full" });
+    expect(events).toContain("sessions_changed");
+    await expect(backend.send({ cmd: "session_save", session: 1, path: null })).rejects.toMatchObject({ code: "io" });
+
+    store.commit = commit;
+    await backend.flush();
+    expect((await listed(backend))[0]?.dirty).toBe(false);
+    expect((await listed(backend))[0]?.save_problem).toBeUndefined();
+    backend.close();
+  });
+
+  test("a project opens from the library, to read while another tab writes it", async () => {
+    const { backend, library } = kept();
+    await backend.send({ cmd: "session_create", name: null });
+    await backend.send({ cmd: "session_save", session: 1, path: "akari.clp" });
+
+    const other = kept(library).backend;
+    const reading = await other.send({ cmd: "session_open", path: "akari.clp" });
+    expect(reading.body).toMatchObject({ result: "session" });
+    expect((await listed(other))[0]?.read_only).toEqual({ why: "open_elsewhere", holder: "another tab" });
+
+    // Closed by the tab that wrote it, it opens to be written.
+    await backend.send({ cmd: "session_close", session: 1 });
+    const third = kept(library).backend;
+    await third.send({ cmd: "session_open", path: "akari.clp" });
+    expect((await listed(third))[0]?.read_only).toBeUndefined();
+    await edit(third);
+    await third.flush();
+    expect(await revision(library, "akari.clp")).toBe(2);
+    for (const each of [backend, other, third]) each.close();
+  });
+
+  test("a key nothing is kept under does not open, and nothing is left under it", async () => {
+    const { backend, library } = kept();
+    await expect(backend.send({ cmd: "session_open", path: "nothing.clp" })).rejects.toMatchObject({ code: "io" });
+    expect(await library.list()).toEqual([]);
   });
 
   test("a refusal rejects as a ProtocolError carrying its code", async () => {

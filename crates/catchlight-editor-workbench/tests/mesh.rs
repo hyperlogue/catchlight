@@ -1036,7 +1036,7 @@ fn no_entry_point_drops_a_draft_with_unapplied_changes() {
     let first = canvas.session;
     let second = canvas.wb().new_session().unwrap();
     canvas.wb().switch_to(first).unwrap();
-    let actions: [(&str, &Action<'_>); 6] = [
+    let actions: [(&str, &Action<'_>); 7] = [
         ("switch", &|wb| wb.switch_to(second).unwrap()),
         ("close", &|wb| wb.close(first).unwrap()),
         ("new", &|wb| wb.new_tab().unwrap()),
@@ -1049,7 +1049,13 @@ fn no_entry_point_drops_a_draft_with_unapplied_changes() {
         ("save", &|wb| assert_eq!(wb.save(first).unwrap(), None)),
         ("save as", &|wb| {
             assert_eq!(
-                wb.save_as(first, Path::new("/models/copy.clm")).unwrap(),
+                wb.save_as(first, Path::new("/models/copy.clp")).unwrap(),
+                None
+            );
+        }),
+        ("export model", &|wb| {
+            assert_eq!(
+                wb.export_clm(first, Path::new("/models/copy.clm")).unwrap(),
                 None
             );
         }),
@@ -1125,11 +1131,26 @@ fn the_guard_runs_each_action_once_it_is_let_through() {
     dirty(&mut canvas);
     canvas
         .wb()
-        .save_as(first, Path::new("/models/copy.clm"))
+        .save_as(first, Path::new("/models/copy.clp"))
         .unwrap();
     let (id, _) = canvas.the_prompt();
     canvas.wb().answer(id, Answer::Discard).unwrap();
     assert!(canvas.bench.workbench.jobs()[0].label.starts_with("Saving"));
+    canvas.bench.settle();
+
+    // Exporting the model starts its job.
+    dirty(&mut canvas);
+    canvas
+        .wb()
+        .export_clm(first, Path::new("/models/copy.clm"))
+        .unwrap();
+    let (id, _) = canvas.the_prompt();
+    canvas.wb().answer(id, Answer::Discard).unwrap();
+    assert!(
+        canvas.bench.workbench.jobs()[0]
+            .label
+            .starts_with("Exporting")
+    );
     canvas.bench.settle();
 
     // Export comes back to the UI.
@@ -1395,15 +1416,8 @@ fn characters() -> &'static Path {
 fn lans_largest_part_is_traced_and_applied_as_one_edit() {
     let (host, storage) = granted(characters());
     let mut bench = Bench::over(host, storage);
-    bench
-        .workbench
-        .open_file(&characters().join("lan.clm"))
-        .unwrap();
-    bench.settle();
-    let session = bench
-        .workbench
-        .active()
-        .expect("lan opened; it needs its Git LFS object");
+    // Lan needs its Git LFS object.
+    let session = common::open_copy(&mut bench, &characters().join("lan.clm"));
     let replica = bench.workbench.replica_mut(session).unwrap();
     replica.set_viewport(SIZE);
     let model = replica.model();

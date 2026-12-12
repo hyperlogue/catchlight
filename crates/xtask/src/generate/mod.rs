@@ -153,6 +153,7 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::Kept,
         proto::VersionInfo,
         proto::VersionViewing,
+        proto::ReadOnly,
         proto::ReviewThread,
         proto::ReviewAgent,
         proto::ReviewIdentity,

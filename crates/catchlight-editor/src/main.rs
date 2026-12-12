@@ -21,19 +21,19 @@ const USAGE: &str = "\
 catchlight-editor: the Catchlight Editor, which local agents drive with catchlight-editor-cli
 
 usage:
-  catchlight-editor [<model.clm> | <layers>...]
-  catchlight-editor --check <model.clm>
+  catchlight-editor [<project.clp> | <model.clm> | <layers>...]
+  catchlight-editor --check <project.clp | model.clm>
   catchlight-editor split <drawing> -o <folder> [options]
   catchlight-editor rig <source> -o <model.clm> [options]
   catchlight-editor config [set-key | remove-key | set-model <model>]
   catchlight-editor gc [--dry-run] [--unused-days <n>] [--keep <user|dir>]
 
-With no subcommand it opens the Editor's window, with the model, or a
-drawing or See-through layers to make a character from, if given, and
-records where agents reach it.
+With no subcommand it opens the Editor's window, with the project to edit,
+the model to look at, or a drawing or See-through layers to make a
+character from, if given, and records where agents reach it.
 With an Editor already running, it opens the model there instead.
 
-  --check <model.clm>  open the model, present one frame of it and exit:
+  --check <file>       open the model, present one frame of it and exit:
                        zero if it did, non-zero with the reason
 
 split takes a character drawing apart into See-through's layers with a

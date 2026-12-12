@@ -1,6 +1,5 @@
 #![expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     clippy::panic,
     reason = "a test aborts on a broken fixture"
 )]
@@ -22,10 +21,6 @@ impl MemStorage {
         let s = Self::default();
         s.0.lock().unwrap().insert(key.to_string(), bytes);
         Arc::new(s)
-    }
-
-    fn get(&self, key: &str) -> Option<Vec<u8>> {
-        self.0.lock().unwrap().get(key).cloned()
     }
 }
 
@@ -49,17 +44,8 @@ impl Storage for MemStorage {
 }
 
 fn clm_bytes() -> Vec<u8> {
-    let store = Arc::new(MemStorage::default());
-    let editor = Editor::with_storage(store.clone());
-    let session = new_session(&editor);
-    ok(&editor.handle(req(
-        2,
-        Command::Save {
-            session,
-            path: Some("scratch.clm".into()),
-        },
-    )));
-    store.get("scratch.clm").expect("save wrote the key")
+    let editor = Editor::with_storage(Arc::new(MemStorage::default()));
+    editor.save_bytes(new_session(&editor)).unwrap()
 }
 
 const fn req(id: u64, command: Command) -> Request {
@@ -95,6 +81,7 @@ fn a_session_opens_from_a_store_with_no_filesystem() {
         1,
         Command::SessionOpen {
             path: "project/akari.clm".into(),
+            unlocked: false,
         },
     ))) {
         ResponseBody::Session { session, .. } => *session,
@@ -114,6 +101,7 @@ fn a_missing_key_is_an_error_against_the_request_that_asked_for_it() {
         7,
         Command::SessionOpen {
             path: "nope.clm".into(),
+            unlocked: false,
         },
     )) {
         Reply::Err { id, message, .. } => {
@@ -131,6 +119,7 @@ fn no_storage_is_a_named_error_rather_than_a_panic() {
         1,
         Command::SessionOpen {
             path: "anything.clm".into(),
+            unlocked: false,
         },
     )) {
         Reply::Err { code, message, .. } => {

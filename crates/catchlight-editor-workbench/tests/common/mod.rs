@@ -124,6 +124,48 @@ impl Bench {
     }
 }
 
+/// Opens a `.clm` model, which shows read-only, and takes "Edit a copy":
+/// the copy, shown in its place and kept nowhere.
+pub fn open_copy(bench: &mut Bench, path: &Path) -> SessionId {
+    bench.workbench.open_file(path).unwrap();
+    bench.settle();
+    let shown = bench.workbench.active().unwrap();
+    bench.workbench.edit_copy(shown).unwrap()
+}
+
+/// Pumps until `done`, as a Project's save lands in its own time.
+pub fn until(bench: &mut Bench, what: &str, done: impl Fn(&Workbench) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let seen = bench.wakes.count();
+        bench.workbench.pump();
+        if done(&bench.workbench) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        bench.wakes.wait_past(seen, Duration::from_millis(50));
+    }
+}
+
+/// The groups under each model's root in the Project at `path`, as the
+/// file holds them.
+pub fn groups_in(path: &Path) -> Vec<Vec<String>> {
+    let file = catchlight_project_sqlite::ClpFile::open_read_only(path).unwrap();
+    let (_, contents) = catchlight_project::Project::open(&file).unwrap();
+    contents
+        .models
+        .values()
+        .map(|held| {
+            let model = &held.model;
+            let root = model.node(model.root().unwrap()).unwrap();
+            root.children()
+                .iter()
+                .map(|id| model.node(id).unwrap().properties.name.to_string())
+                .collect()
+        })
+        .collect()
+}
+
 /// An empty model file at `path`.
 pub fn model_file(path: &Path) {
     std::fs::write(path, catchlight_core::Model::new().to_clm_bytes().unwrap()).unwrap();
@@ -174,57 +216,25 @@ pub fn add_param(workbench: &mut Workbench, session: SessionId) -> ParamId {
     }
 }
 
-/// Files in memory whose writes wait until the test lets them through.
+/// Files in memory, with no file a `.clp` Project could be kept in.
 #[derive(Debug, Default)]
-pub struct GatedStorage {
+pub struct MemoryStorage {
     files: Mutex<HashMap<String, Vec<u8>>>,
-    gate: Mutex<Gate>,
-    changed: Condvar,
 }
 
-#[derive(Debug, Default)]
-struct Gate {
-    held: bool,
-    waiting: usize,
-}
-
-impl GatedStorage {
-    pub fn hold(&self) {
-        self.gate.lock().unwrap().held = true;
-    }
-
-    pub fn release(&self) {
-        self.gate.lock().unwrap().held = false;
-        self.changed.notify_all();
-    }
-
-    pub fn wait_for_writer(&self) {
-        let gate = self.gate.lock().unwrap();
-        let (gate, _) = self
-            .changed
-            .wait_timeout_while(gate, HUNG, |g| g.waiting == 0)
-            .unwrap();
-        assert!(gate.waiting > 0, "no write reached the gate");
-    }
-
+impl MemoryStorage {
     pub fn file(&self, key: &str) -> Option<Vec<u8>> {
         self.files.lock().unwrap().get(key).cloned()
     }
 }
 
-impl Storage for GatedStorage {
+impl Storage for MemoryStorage {
     fn read(&self, key: &str) -> io::Result<Vec<u8>> {
         self.file(key)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, key.to_owned()))
     }
 
     fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
-        let mut gate = self.gate.lock().unwrap();
-        gate.waiting += 1;
-        self.changed.notify_all();
-        let mut gate = self.changed.wait_while(gate, |g| g.held).unwrap();
-        gate.waiting -= 1;
-        drop(gate);
         self.files
             .lock()
             .unwrap()
@@ -233,14 +243,14 @@ impl Storage for GatedStorage {
     }
 }
 
-impl Grants for GatedStorage {
+impl Grants for MemoryStorage {
     fn grant(&self, dir: &Path) -> io::Result<PathBuf> {
         Ok(dir.to_path_buf())
     }
 }
 
-pub fn gated() -> (Arc<Editor>, Arc<GatedStorage>) {
-    let storage = Arc::new(GatedStorage::default());
+pub fn gated() -> (Arc<Editor>, Arc<MemoryStorage>) {
+    let storage = Arc::new(MemoryStorage::default());
     let host = Editor::with_storage(storage.clone()).with_kept_store(Arc::new(NoKeptStore));
     (Arc::new(host), storage)
 }

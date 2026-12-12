@@ -232,21 +232,24 @@ describe("opening models", () => {
     expect(wasm.writtenKeys()).toEqual([]);
   });
 
-  test("saving reports the key and leaves the bytes in the store", async () => {
+  test("saving keeps the session in a project, and exporting leaves a model in the store", async () => {
     const { editor, storage } = await inTab();
     const session = await editor.newSession();
 
-    expect(await editor.saveSession(session, "out/akari.clm")).toBe("out/akari.clm");
-    expect(await storage.list()).toEqual(["out/akari.clm"]);
+    expect(await editor.saveSession(session, "out/akari.clp")).toBe("out/akari.clp");
+    expect(await editor.saveSession(session)).toBe("out/akari.clp");
+    expect(await storage.list()).toEqual([]);
 
-    expect(await editor.saveSession(session)).toBe("out/akari.clm");
+    expect(await editor.exportClm(session, "out/akari.clm")).toBe("out/akari.clm");
+    expect(await storage.list()).toEqual(["out/akari.clm"]);
+    expect((await editor.listSessions())[0]?.file).toBe("out/akari.clp");
   });
 
-  test("a saved model reads back as the bytes the editor wrote", async () => {
+  test("an exported model reads back as the bytes the editor wrote", async () => {
     const { editor, wasm } = await inTab();
     const session = await editor.newSession("akari");
 
-    const key = await editor.saveSession(session, "akari.clm");
+    const key = await editor.exportClm(session, "akari.clm");
     const bytes = await editor.readFile(key);
 
     // The store's copy, not a re-serialization here.

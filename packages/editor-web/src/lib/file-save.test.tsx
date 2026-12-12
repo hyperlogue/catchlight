@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { Editor } from "@catchlight/editor-core";
 import { fakeWasm, readStructure, ScriptedBackend } from "@catchlight/editor-core/fakes";
 
-import { EditorProvider, FileSave, saveKey, useFileSave } from "./index.js";
+import { EditorProvider, FileSave, keptInProject, saveKey, saveState, useFileSave } from "./index.js";
 import type { FileSaver, SaveOutcome } from "./index.js";
 import { fire, harness, mount, settle } from "./test/harness.js";
 
@@ -29,7 +29,7 @@ describe("saving as", () => {
     await settle();
     await settle();
 
-    expect(wasm.requests.find((request) => request.cmd === "session_save")).toMatchObject({
+    expect(wasm.requests.find((request) => request.cmd === "clm_export")).toMatchObject({
       path: "copy.clm",
     });
     expect(outcomes).toEqual([{ key: "copy.clm", downloaded: true }]);
@@ -46,7 +46,7 @@ describe("saving as", () => {
   test("a save this tab cannot read back is reported, not downloaded", async () => {
     const backend = new ScriptedBackend();
     backend.replies.set("session_create", { body: { result: "session", session: 1 }, rev: 1 });
-    backend.replies.set("session_save", { body: { result: "saved", path: "out/akari.clm" }, rev: 1 });
+    backend.replies.set("clm_export", { body: { result: "saved", path: "out/akari.clm" }, rev: 1 });
     const editor = await Editor.create(fakeWasm().module, backend);
     const session = await editor.newSession();
     const download = stubDownload();
@@ -67,6 +67,29 @@ describe("saving as", () => {
 
     await view.unmount();
     download.restore();
+  });
+
+  test("the line beside the save button says how the session is kept", () => {
+    const of = (info: Partial<Parameters<typeof saveState>[0]>) =>
+      saveState({ file: null, dirty: false, ...info });
+    expect(of({})).toEqual({ text: "No changes", attention: false });
+    expect(of({ dirty: true })).toEqual({ text: "Not saved yet", attention: true });
+    expect(of({ file: "a.clp" })).toEqual({ text: "All changes saved", attention: false });
+    expect(of({ file: "a.clp", dirty: true })).toEqual({ text: "Saving…", attention: false });
+    expect(of({ file: "a.clp", dirty: true, save_problem: "the disk is full" })).toEqual({
+      text: "Not saved: the disk is full",
+      attention: true,
+    });
+    expect(of({ file: "a.clm", read_only: { why: "model" } }).text).toBe("Read-only · .clm model");
+    expect(of({ file: "a.clp", read_only: { why: "open_elsewhere", holder: "" } }).text).toBe(
+      "Read-only · open elsewhere",
+    );
+    expect(keptInProject({ file: "a.clm" })).toBe(false);
+    expect(keptInProject({ file: "a.CLP" })).toBe(true);
+  });
+
+  test("a project's name exports as a model's", () => {
+    expect(saveKey("akari.clp")).toBe("akari.clm");
   });
 
   test("the key is the name flattened, sanitized, and ending in .clm", () => {

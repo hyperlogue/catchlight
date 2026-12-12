@@ -41,6 +41,8 @@ import type { FetchInit, HttpResponse, SocketLike } from "./connected.js";
 import { FakeGpu, FakeHitTester, FakePlayer, FakeViewport } from "@catchlight/player/fakes";
 import type { WasmGpu, WasmPlayer } from "@catchlight/player";
 import type {
+  ProjectPlan,
+  StoredRecord,
   ArtRequests,
   Needs,
   WasmEditor,
@@ -171,6 +173,17 @@ export function readStructure(bytes: Uint8Array): FakeDoc {
 export class FakeEditor implements WasmEditor {
   docs = new Map<number, FakeDoc>();
   written = new Map<string, Uint8Array>();
+  /** The Projects sessions are kept in, by key, and how each stands with its store. */
+  placed = new Map<string, {
+    session: number;
+    /** The session revision its store holds, and the one a plan now out would bring it to. */
+    saved: number | undefined;
+    out: number | undefined;
+    revision: number;
+    problem?: string | undefined;
+  }>();
+  /** Sessions that only read a Project, and who writes it. */
+  elsewhere = new Map<number, string>();
   requests: Request[] = [];
   attached: Array<Record<string, Uint8Array>> = [];
   /** Commands to refuse instead of running, keyed by `cmd`. */
@@ -287,8 +300,10 @@ export class FakeEditor implements WasmEditor {
             session,
             title: doc.title,
             file: doc.file,
-            dirty: false,
+            dirty: !!doc.file && this.#unsaved(doc.file),
             rev: doc.rev,
+            ...(this.elsewhere.has(session) ? { read_only: { why: "open_elsewhere" as const, holder: this.elsewhere.get(session)! } } : {}),
+            ...(doc.file && this.placed.get(doc.file)?.problem ? { save_problem: this.placed.get(doc.file)!.problem! } : {}),
             node_count: 1 + doc.root.children.length,
             ...(this.viewing.has(session) ? { viewing: this.viewing.get(session)! } : {}),
             ...(this.openWarnings.has(session) ? { warnings: this.openWarnings.get(session)! } : {}),
@@ -586,10 +601,27 @@ export class FakeEditor implements WasmEditor {
       case "session_save": {
         const doc = this.docs.get(request.session);
         if (!doc) return this.#noSession(id, request.session);
-        const key = request.path ?? doc.file ?? "untitled.clm";
-        this.written.set(key, structureBytes(doc));
-        doc.file = key;
+        const key = request.path ?? doc.file;
+        if (!key || !this.placed.has(key) && !request.path) {
+          return this.#err(id, "no_save_path", "session has no file; pass a path to save");
+        }
+        if (!key.toLowerCase().endsWith(".clp")) {
+          return this.#err(id, "bad_request", `a session is saved as a .clp project, which ${key} is not`);
+        }
+        if (request.path) {
+          doc.file = key;
+          this.placed.set(key, { session: request.session, saved: undefined, out: undefined, revision: 0 });
+          this.#emit({ event: "sessions_changed" });
+        } else if (this.#unsaved(key)) {
+          return this.#err(id, "io", "the project has edits that are not saved yet");
+        }
         return this.#ok(id, { result: "saved", path: key }, doc.rev);
+      }
+      case "clm_export": {
+        const doc = this.docs.get(request.session);
+        if (!doc) return this.#noSession(id, request.session);
+        this.written.set(request.path, structureBytes(doc));
+        return this.#ok(id, { result: "saved", path: request.path }, doc.rev);
       }
       case "manifest_export": {
         const doc = this.docs.get(request.session);
@@ -755,6 +787,63 @@ export class FakeEditor implements WasmEditor {
 
   writtenKeys(): string[] {
     return [...this.written.keys()].sort();
+  }
+
+  projectQueries(): string {
+    return JSON.stringify([{ collection: "fake" }]);
+  }
+
+  projectBlobs(): string[] {
+    return [];
+  }
+
+  /** The fake keeps a Project as one record: its session's structure. */
+  openProject(key: string, revision: number, records: StoredRecord[], _blobs: unknown, elsewhere?: string): number {
+    if (records.length === 0) throw `project: ${key} is not a project`;
+    for (const [session, doc] of this.docs) if (doc.file === key) return session;
+    const session = this.#nextSession++;
+    const doc = emptyDoc(key.replace(/^.*\//, "").replace(/\.clp$/i, ""));
+    doc.file = key;
+    this.docs.set(session, doc);
+    if (elsewhere === undefined) this.placed.set(key, { session, saved: doc.rev, out: undefined, revision });
+    else this.elsewhere.set(session, elsewhere);
+    this.#emit({ event: "sessions_changed" });
+    return session;
+  }
+
+  projectPlan(key: string): ProjectPlan | undefined {
+    const placed = this.placed.get(key);
+    const doc = placed && this.docs.get(placed.session);
+    if (!placed || !doc || placed.out !== undefined || placed.saved === doc.rev) return undefined;
+    placed.out = doc.rev;
+    return { expected: placed.revision, blobs: [], changes: [["fake", "structure", structureBytes(doc)]] };
+  }
+
+  projectSaved(key: string, revision: number): void {
+    const placed = this.placed.get(key);
+    if (!placed) return;
+    placed.saved = placed.out;
+    placed.out = undefined;
+    placed.revision = revision;
+    placed.problem = undefined;
+    this.#emit({ event: "sessions_changed" });
+  }
+
+  projectFailed(key: string, why: string): void {
+    const placed = this.placed.get(key);
+    if (!placed) return;
+    placed.out = undefined;
+    placed.problem = why;
+    this.#emit({ event: "sessions_changed" });
+  }
+
+  #unsaved(key: string): boolean {
+    const placed = this.placed.get(key);
+    return !!placed && placed.saved !== this.docs.get(placed.session)?.rev;
+  }
+
+  projectKeys(): string[] {
+    return [...this.placed].filter(([, placed]) => this.docs.has(placed.session)).map(([key]) => key).sort();
   }
 
   free(): void {

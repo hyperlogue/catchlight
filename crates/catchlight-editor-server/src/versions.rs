@@ -593,7 +593,7 @@ impl Editor {
         self.with_session_captured(session, |s| {
             let (info, bytes) = s
                 .versions
-                .bytes(&*self.kept_store, s.file.as_deref(), version)?;
+                .bytes(&*self.kept_store, s.kept.as_deref(), version)?;
             Ok((info, bytes, s.title.clone()))
         })
     }
@@ -631,7 +631,7 @@ impl Editor {
                         Prepared::New(adding) => {
                             let unwritten = s.versions.unwritten(
                                 &*self.kept_store,
-                                s.file.as_deref(),
+                                s.kept.as_deref(),
                                 Some(&adding),
                             )?;
                             Ok(Ok((adding, unwritten)))
@@ -661,7 +661,7 @@ impl Editor {
                 })
             }
             Command::VersionList { session } => self.with_session_captured(session, |s| {
-                Ok(s.versions.list(&*self.kept_store, s.file.as_deref()))
+                Ok(s.versions.list(&*self.kept_store, s.kept.as_deref()))
             }),
             Command::VersionGet { session, version } => {
                 let captured = self.versions_of(session, version)?;
@@ -1146,7 +1146,7 @@ mod tests {
             },
             Command::Save {
                 session: opened,
-                path: Some("x.clm".into()),
+                path: Some("x.clp".into()),
             },
             Command::VersionSave {
                 session: opened,
@@ -1189,7 +1189,10 @@ mod tests {
             "looking around is no edit"
         );
 
-        f.ok(Command::SessionClose { session: live });
+        f.ok(Command::SessionClose {
+            session: live,
+            force: false,
+        });
         assert_eq!(
             f.refused(Command::NodeTree { session: opened }).0,
             ErrorCode::NoSession,
@@ -1205,7 +1208,10 @@ mod tests {
         let live = f.session;
         f.saved(None);
         let bytes = f.bytes(1);
-        f.ok(Command::SessionClose { session: live });
+        f.ok(Command::SessionClose {
+            session: live,
+            force: false,
+        });
 
         let viewing = VersionViewing {
             session: live,
@@ -1353,11 +1359,11 @@ mod tests {
         let session = f.session;
         f.ok(Command::Save {
             session,
-            path: Some("m.clm".into()),
+            path: Some("m.clp".into()),
         });
         assert_eq!(f.version_events(), events + 1, "how long they last changed");
         assert_eq!(f.list().1, Kept::Stored);
-        let kept = dir.join("m.clm.kept");
+        let kept = dir.join("m.clp.kept");
         let files = files_under(&kept);
         assert!(files.contains(&"versions/1.json".to_owned()), "{files:?}");
         assert!(files.iter().any(|f| f.starts_with("versions/chunks/")));
@@ -1365,14 +1371,15 @@ mod tests {
         // Saved under another name, the versions go with it.
         f.ok(Command::Save {
             session,
-            path: Some("n.clm".into()),
+            path: Some("n.clp".into()),
         });
-        assert_eq!(files_under(&dir.join("n.clm.kept")), files);
+        assert_eq!(files_under(&dir.join("n.clp.kept")), files);
 
         let mut g = Fixture::on(
             editor(),
             Command::SessionOpen {
-                path: "n.clm".into(),
+                path: "n.clp".into(),
+                unlocked: true,
             },
         );
         assert_eq!(g.list(), f.list());
@@ -1407,7 +1414,7 @@ mod tests {
             f.textured(noise_png(7));
             f.ok(Command::Save {
                 session,
-                path: Some("m.clm".into()),
+                path: Some("m.clp".into()),
             });
             let v1 = f.saved(Some("baseline"));
             f.group("tweak");
@@ -1431,7 +1438,8 @@ mod tests {
             let mut g = Fixture::on(
                 editor(),
                 Command::SessionOpen {
-                    path: "m.clm".into(),
+                    path: "m.clp".into(),
+                    unlocked: true,
                 },
             );
             assert_eq!(g.list(), (vec![v1, v2], Kept::Stored));
@@ -1441,7 +1449,8 @@ mod tests {
             let mut h = Fixture::on(
                 editor(),
                 Command::SessionOpen {
-                    path: "m.clm".into(),
+                    path: "m.clp".into(),
+                    unlocked: true,
                 },
             );
             assert_eq!(h.list().0.len(), 3);
@@ -1471,7 +1480,7 @@ mod tests {
             };
             let storage = Arc::new(GrantedStorage::new(&models).unwrap());
             let editor = || Editor::with_storage(storage.clone()).with_kept_store(store.clone());
-            let key = picked.join("m.clm").display().to_string();
+            let key = picked.join("m.clp").display().to_string();
 
             let mut f = Fixture::new(editor());
             let session = f.session;
@@ -1487,9 +1496,9 @@ mod tests {
             });
             let v1 = f.saved(Some("baseline"));
 
-            let canonical = std::fs::canonicalize(picked.join("m.clm")).unwrap();
+            let canonical = std::fs::canonicalize(picked.join("m.clp")).unwrap();
             if beside {
-                assert!(picked.join("m.clm.kept/versions/1.json").exists());
+                assert!(picked.join("m.clp.kept/versions/1.json").exists());
                 assert!(files_under(&models).is_empty());
             } else {
                 let kept = files_under(&kept_dir);
@@ -1506,14 +1515,20 @@ mod tests {
 
             #[cfg(unix)]
             std::os::unix::fs::symlink(&picked, dir.join("alias")).unwrap();
-            let alias = dir.join("alias/m.clm").display().to_string();
+            let alias = dir.join("alias/m.clp").display().to_string();
             let reopened = if cfg!(unix) {
                 vec![key, alias]
             } else {
                 vec![key]
             };
             for path in reopened {
-                let mut g = Fixture::on(editor(), Command::SessionOpen { path });
+                let mut g = Fixture::on(
+                    editor(),
+                    Command::SessionOpen {
+                        path,
+                        unlocked: true,
+                    },
+                );
                 assert_eq!(g.list(), (vec![v1.clone()], Kept::Stored));
             }
             std::fs::remove_dir_all(&dir).ok();
@@ -1532,15 +1547,16 @@ mod tests {
         let session = f.session;
         f.ok(Command::Save {
             session,
-            path: Some("m.clm".into()),
+            path: Some("m.clp".into()),
         });
         f.saved(None);
-        let record = dir.join("m.clm.kept/versions/1.json");
+        let record = dir.join("m.clp.kept/versions/1.json");
         std::fs::write(&record, b"torn").unwrap();
         let mut g = Fixture::on(
             editor(),
             Command::SessionOpen {
-                path: "m.clm".into(),
+                path: "m.clp".into(),
+                unlocked: true,
             },
         );
         let session = g.session;
@@ -1573,10 +1589,10 @@ mod tests {
         let session = f.session;
         f.ok(Command::Save {
             session,
-            path: Some("m.clm".into()),
+            path: Some("m.clp".into()),
         });
         f.saved(None);
-        let record = dir.join("m.clm.kept/versions/1.json");
+        let record = dir.join("m.clp.kept/versions/1.json");
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
         let hash = saved["chunks"][0][0].as_str().unwrap().to_owned();
@@ -1594,7 +1610,8 @@ mod tests {
             let mut g = Fixture::on(
                 editor(),
                 Command::SessionOpen {
-                    path: "m.clm".into(),
+                    path: "m.clp".into(),
+                    unlocked: true,
                 },
             );
             let (versions, kept) = g.list();
@@ -1618,11 +1635,11 @@ mod tests {
         let session = f.session;
         f.ok(Command::Save {
             session,
-            path: Some("m.clm".into()),
+            path: Some("m.clp".into()),
         });
         f.saved(None);
         assert_eq!(store.unused(Duration::ZERO).unwrap(), []);
-        std::fs::remove_file(models.join("m.clm")).unwrap();
+        std::fs::remove_file(models.join("m.clp")).unwrap();
         let unused = store.unused(Duration::ZERO).unwrap();
         assert_eq!(unused.len(), 1);
         let on_disk: u64 = files_under(&unused[0].dir)

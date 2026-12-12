@@ -61,7 +61,7 @@ def test_a_model_imports_into_a_fresh_session(
 ) -> None:
     authored = either.new()
     either.add_part(authored, name="Body")
-    source = Path(served.client().save(authored, str(tmp_path / "authored.clm")))
+    source = Path(served.client().export(authored, str(tmp_path / "authored.clm")))
 
     into = either.from_file(source)
     body = either.send(NodeTree(session=into))

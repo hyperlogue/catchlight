@@ -96,7 +96,7 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
         "creating a character needs no model"
     );
     assert_eq!(file[0][3].action, WindowAction::PastJobs);
-    assert!(!file[0][5].enabled && !file[1][3].enabled);
+    assert!(!file[0][5].enabled && !file[1][5].enabled);
     let import = wb.artwork_import();
     assert_eq!(
         (
@@ -152,6 +152,8 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
             (WindowAction::ImportArtwork, false),
             (WindowAction::Save, false),
             (WindowAction::SaveAs, false),
+            (WindowAction::ExportModel, false),
+            (WindowAction::EditCopy, false),
             (WindowAction::SaveVersion, false),
             (WindowAction::ExportPreview, false),
             (WindowAction::CloseTab, false),
@@ -165,7 +167,7 @@ fn an_open_model_shows_its_tab_save_state_selection_and_tools() {
     let mut bench = Bench::over(host, storage);
     let wb = &mut bench.workbench;
     let session = wb.new_session().unwrap();
-    assert_eq!(wb.save_state(Some(session)).text, "All changes saved");
+    assert_eq!(wb.save_state(Some(session)).text, "No changes");
     let top = root(wb, session);
     let body = node(wb, add_group(session, top, "Body"));
 
@@ -174,7 +176,7 @@ fn an_open_model_shows_its_tab_save_state_selection_and_tools() {
     let tab = &toolbar.tabs[0];
     assert!(tab.current && tab.dirty);
     assert_eq!(tab.close_label, format!("Close {}", tab.title));
-    assert_eq!(toolbar.save_state.text, "Unsaved changes");
+    assert_eq!(toolbar.save_state.text, "Not saved yet");
     assert!(toolbar.save_state.dirty && toolbar.undo.enabled && !toolbar.redo.enabled);
     assert_eq!(toolbar.redo.shortcut.unwrap().text(true), "⇧ ⌘ Z");
     assert_eq!(toolbar.redo.shortcut.unwrap().text(false), "Shift Ctrl Z");
@@ -229,24 +231,20 @@ fn tga() -> Vec<u8> {
 
 #[test]
 fn a_save_leaves_history_and_the_modes_offered_as_the_web_does() {
-    let (host, storage) = gated();
-    let mut bench = Bench::over(host, storage.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let (host, storage) = granted(dir.path());
+    let mut bench = Bench::over(host, storage);
     let wb = &mut bench.workbench;
     let session = wb.new_session().unwrap();
     let top = root(wb, session);
     wb.send(add_group(session, top, "Head")).unwrap();
 
-    storage.hold();
-    let path = std::env::temp_dir().join("held-chrome").join("slow.clm");
-    wb.save_as(session, &path).unwrap();
-    storage.wait_for_writer();
+    wb.save_as(session, &dir.path().join("kept.clp")).unwrap();
     assert_eq!(wb.jobs()[0].kind, JobKind::Save);
     assert!(!wb.busy(session) && wb.can_undo(session) && wb.toolbar().undo.enabled);
     let replica = wb.replica(session).unwrap();
     assert!(replica.mode_buttons()[2].enabled);
     wb.undo(session).unwrap();
-
-    storage.release();
     bench.settle();
 }
 
@@ -334,9 +332,10 @@ fn closing_and_saving_prompts_have_their_wording() {
     wb.save(session).unwrap();
     let prompt = wb.prompts().next().unwrap().clone();
     let wording = wb.prompt_wording(&prompt);
-    assert_eq!(wording.title, "Save a copy");
+    assert_eq!(wording.title, "Save the model");
     assert_eq!(wording.answers[0].choice, Choice::SaveDialog);
-    assert_eq!(wording.file_name, Some(format!("{title}.clm")));
+    assert_eq!(wording.file_name, Some(format!("{title}.clp")));
+    assert_eq!(wording.extensions, ["clp"]);
     wb.answer(prompt.id, Answer::Cancel).unwrap();
 
     let top = root(wb, session);
@@ -382,7 +381,7 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     assert_eq!(toolbar.review.unwrap().label, "Review");
     let file = wb.menus().file;
     assert_eq!(file[0][5].action, WindowAction::ImportArtwork);
-    assert!(file[0][5].enabled && file[1][3].enabled);
+    assert!(file[0][5].enabled && file[1][5].enabled);
     assert!(wb.artwork_import().control.enabled);
     wb.save_version(session, "").unwrap();
     bench.settle();
@@ -411,9 +410,9 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
         !menus.file[0][5].enabled && !wb.artwork_import().control.enabled,
         "artwork goes into the live model"
     );
-    assert!(menus.file[1][3].enabled, "the preview shows the version");
-    let [save, save_as, version, _] = &menus.file[1][..] else {
-        panic!("four save entries");
+    assert!(menus.file[1][5].enabled, "the preview shows the version");
+    let [save, save_as, _, _, version, _] = &menus.file[1][..] else {
+        panic!("six save entries");
     };
     assert!(!save.enabled && save_as.enabled && !version.enabled);
     assert!(
@@ -460,10 +459,22 @@ fn the_menu_bar_carries_file_edit_and_view_whole() {
     let (session, panel) = with_part(&mut bench);
     let wb = &mut bench.workbench;
     let menus = wb.menus();
-    let [save, save_as, version, export] = &menus.file[1][..] else {
-        panic!("four save entries");
+    let [save, save_as, export_model, edit_copy, version, export] = &menus.file[1][..] else {
+        panic!("six save entries");
     };
     assert!(save.enabled && save_as.enabled && version.enabled && export.enabled);
+    assert!(export_model.enabled && !edit_copy.enabled);
+    assert_eq!(
+        labels(&menus.file[1]),
+        [
+            "Save",
+            "Save as…",
+            "Export model…",
+            "Edit a copy",
+            "Save version…",
+            "Export preview…"
+        ]
+    );
     assert_eq!(save_as.shortcut.unwrap().text(true), "⇧ ⌘ S");
     assert_eq!(version.shortcut.unwrap().text(true), "⌥ ⌘ S");
     assert_eq!(version.shortcut.unwrap().text(false), "Alt Ctrl S");
@@ -531,20 +542,31 @@ fn the_model_dialogs_carry_their_wording_and_start() {
     let mut bench = Bench::over(host, storage);
     let wb = &mut bench.workbench;
     let open = wb.model_open();
-    assert_eq!((open.dialog, open.extensions), ("Open model", &["clm"][..]));
+    assert_eq!(
+        (open.dialog, open.extensions),
+        ("Open model", &["clp", "clm"][..])
+    );
 
     let session = wb.new_session().unwrap();
     let save = wb.model_save(session).unwrap();
     assert_eq!(save.directory, std::path::Path::new("."));
-    assert_eq!(save.file_name, format!("{}.clm", wb.tabs()[0].title));
-    assert_eq!(save.extensions, &["clm"]);
+    assert_eq!(save.file_name, format!("{}.clp", wb.tabs()[0].title));
+    assert_eq!(save.extensions, &["clp"]);
+    let export = wb.model_export(session).unwrap();
+    assert_eq!(export.file_name, format!("{}.clm", wb.tabs()[0].title));
+    assert_eq!(export.extensions, &["clm"]);
 
-    let file = dir.path().join("Lan.clm");
+    let file = dir.path().join("Lan.clp");
     wb.save_as(session, &file).unwrap();
     bench.settle();
     let save = bench.workbench.model_save(session).unwrap();
     assert_eq!(
         (save.directory.as_path(), save.file_name.as_str()),
+        (dir.path(), "Lan.clp")
+    );
+    let export = bench.workbench.model_export(session).unwrap();
+    assert_eq!(
+        (export.directory.as_path(), export.file_name.as_str()),
         (dir.path(), "Lan.clm")
     );
 }

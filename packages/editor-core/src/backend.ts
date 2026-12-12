@@ -73,6 +73,9 @@ export interface Backend {
    */
   readFile(key: string): Promise<Uint8Array | undefined>;
 
+  /** Saves the Projects this backend saves itself; one whose editor saves them has none. */
+  flush?(): Promise<void>;
+
   /** Resolves with the revision held afterwards, which may be newer than asked. */
   feed(replica: WasmReplica, session: number, rev: number): Promise<number>;
 

@@ -155,11 +155,23 @@ pub enum Command {
         #[serde(default)]
         remove_key: bool,
     },
-    /// Open the `.clm` the server's store holds at `path`.
+    /// Open what the server's store holds at `path`.
+    ///
+    /// A `.clp` Project opens to be edited, one session per model it holds,
+    /// and the reply names the first; a Project some session here already
+    /// has open answers with that session. While another program has the
+    /// Project open to write, its sessions are read-only, unless `unlocked`
+    /// takes the writing over: for a lock nothing will let go of, since two
+    /// programs that both write end with one of them refused.
+    ///
+    /// A `.clm` model opens to be looked at: its session takes no edits.
+    /// Fork it to edit.
     #[serde(rename = "session_open")]
     #[command(Edit)]
     SessionOpen {
         path: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unlocked: bool,
     },
     #[serde(rename = "session_fork")]
     #[command(Edit)]
@@ -178,17 +190,33 @@ pub enum Command {
     #[serde(rename = "session_list")]
     #[command(ServerQuery)]
     SessionList,
+    /// Close the session. One kept in a Project is saved first, and stays
+    /// open if that fails, unless `force` closes it whatever is lost.
     #[serde(rename = "session_close")]
     #[command(Edit)]
     SessionClose {
         session: SessionId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
     },
+    /// With a `path`, keep the session in a new `.clp` Project there, from
+    /// then on saved as it is edited; a file already there is replaced.
+    /// Without one, wait until every edit so far is in the session's
+    /// Project, which a session never given a path does not have.
     #[serde(rename = "session_save")]
     #[command(Edit)]
     Save {
         session: SessionId,
         #[serde(default)]
         path: Option<String>,
+    },
+    /// Write the session's model as a `.clm` at `path`: the model alone,
+    /// with nothing else its Project holds.
+    #[serde(rename = "clm_export")]
+    #[command(ServerQuery)]
+    ExportClm {
+        session: SessionId,
+        path: String,
     },
     #[serde(rename = "manifest_export")]
     #[command(ServerQuery)]
@@ -1090,7 +1118,8 @@ impl Command {
             | Self::ExpressionArtDraw { .. }
             | Self::ImageModelGet { .. }
             | Self::ImageModelSet { .. } => None,
-            Self::SessionClose { session }
+            Self::SessionClose { session, .. }
+            | Self::ExportClm { session, .. }
             | Self::EditApply { session, .. }
             | Self::EditValidate { session, .. }
             | Self::BindingCellsGet { session, .. }
@@ -1275,7 +1304,8 @@ mod tests {
         assert_eq!(Command::SessionList.session(), None);
         assert_eq!(
             Command::SessionOpen {
-                path: "m.clm".into()
+                path: "m.clm".into(),
+                unlocked: false,
             }
             .session(),
             None

@@ -1126,9 +1126,7 @@ fn open_lan() -> (Bench, SessionId, tempfile::TempDir) {
     std::fs::write(&path, bytes).unwrap();
     let (host, storage) = common::granted(dir.path());
     let mut bench = Bench::over(host, storage);
-    bench.workbench.open_file(&path).unwrap();
-    bench.settle();
-    let session = bench.workbench.active().unwrap();
+    let session = common::open_copy(&mut bench, &path);
     (bench, session, dir)
 }
 

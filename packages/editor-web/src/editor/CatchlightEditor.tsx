@@ -40,6 +40,8 @@ import {
   SessionList,
   WeldsPanel,
   downloadName,
+  keptInProject,
+  saveState,
   kindIcons,
   kindLabels,
   useEditor,
@@ -177,11 +179,16 @@ function Shell({
   const create = useCallback(() => {
     void editor.newSession().then(opened, failed);
   }, [editor, opened, failed]);
+  const unsavedClose = useRef(new Set<number>());
   const close = useCallback(
     (info: SessionInfo) => {
       setConfirmClose(undefined);
+      // Asked about above: closing it loses what its Project would not take.
+      if (info.save_problem) unsavedClose.current.add(info.session);
       if (session?.id !== info.session) {
-        void editor.closeSession(info.session).catch(failed);
+        void editor
+          .closeSession(info.session, { force: unsavedClose.current.has(info.session) })
+          .catch(failed);
         return;
       }
       const next = sessions.find(
@@ -208,7 +215,8 @@ function Shell({
       void editor.listSessions().then((listed) => {
         const current = listed.find((s) => s.session === info.session);
         if (!current) return;
-        if (current.dirty) setConfirmClose(current);
+        // What is kept in a Project is saved as it closes, unless saving fails.
+        if (current.save_problem || (current.dirty && !keptInProject(current))) setConfirmClose(current);
         else latestClose.current(current);
       }, failed);
     },
@@ -217,7 +225,7 @@ function Shell({
   useEffect(() => {
     if (closing === undefined) return;
     setClosing(undefined);
-    void editor.closeSession(closing).catch(failed);
+    void editor.closeSession(closing, { force: unsavedClose.current.has(closing) }).catch(failed);
   }, [closing, editor, failed]);
   useEffect(() => {
     if (session) return;
@@ -254,9 +262,15 @@ function Shell({
         e.returnValue = "";
       }
     };
+    // Whatever this tab saves itself is written before it goes.
+    const leaving = () => void editor.flush();
     window.addEventListener("beforeunload", before);
-    return () => window.removeEventListener("beforeunload", before);
-  }, [sessions]);
+    window.addEventListener("pagehide", leaving);
+    return () => {
+      window.removeEventListener("beforeunload", before);
+      window.removeEventListener("pagehide", leaving);
+    };
+  }, [sessions, editor]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(undefined), 4500);
@@ -353,7 +367,11 @@ function CloseDialog({
   }, [editor, info, onError]);
   return (
     <Modal title="Save your changes?" onClose={onCancel}>
-      <p>“{info.title}” has changes that haven’t been saved.</p>
+      <p>
+        {info.save_problem
+          ? `“${info.title}” could not be saved: ${info.save_problem}`
+          : `“${info.title}” has changes that haven’t been saved.`}
+      </p>
       {session && (
         <FileSave.Root
           session={session}
@@ -575,11 +593,12 @@ function Workspace({
     if (viewing) return;
     const run = () => {
       if (session)
-        void save(info?.file ? undefined : info?.title).then(saved, onError);
+        if (info && keptInProject(info)) void editor.saveSession(session).catch(onError);
+        else void save(downloadName(info?.file ?? info?.title ?? "untitled")).then(saved, onError);
     };
     if (editing.mesh?.dirty) editing.guard(run);
     else run();
-  }, [session, info, save, saved, onError, editing, viewing]);
+  }, [editor, session, info, save, saved, onError, editing, viewing]);
   useEffect(() => {
     setSearch("");
   }, [session]);
@@ -995,15 +1014,19 @@ function Workspace({
         </button>
         <ReviewStatus onOpen={showReview} />
         <span data-catchlight-save-state="">
-          <i data-dirty={info?.dirty || editing.mesh?.dirty ? "" : undefined} />
+          <i
+            data-dirty={
+              editing.mesh?.dirty || (!viewing && info && saveState(info).attention) ? "" : undefined
+            }
+          />
           {viewing
             ? "Viewing a saved version"
             : session
             ? editing.mesh?.dirty
               ? "Mesh draft · not applied"
-              : info?.dirty
-                ? "Unsaved changes"
-                : "All changes saved"
+              : info
+                ? saveState(info).text
+                : "No changes"
             : "No model open"}
         </span>
         <button

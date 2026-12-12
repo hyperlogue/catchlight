@@ -10,7 +10,9 @@ use catchlight_editor_protocol::*;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::PreviewError;
 use crate::editor::lock;
+use crate::project::{Placed, Standing};
 use crate::{Editor, EditorError, KeptStore, review, versions};
+use catchlight_project::ModelId;
 
 #[cfg(test)]
 mod history_tests;
@@ -30,10 +32,17 @@ pub struct Session {
     pub(crate) model: Model,
     pub(crate) hex: SeededHex,
     pub(crate) title: String,
-    /// Opaque storage key this session was opened from or last saved to.
+    /// Opaque storage key of the Project this session is kept in, or of
+    /// the `.clm` it shows.
     pub(crate) file: Option<String>,
+    /// The Project the model is kept in, saved as it is edited, and the
+    /// model's id there.
+    pub(crate) placed: Option<(Arc<Placed>, ModelId)>,
+    /// Why the session takes no edits, when it is not for `viewing`.
+    pub(crate) read_only: Option<ReadOnly>,
+    /// What its review and versions are kept under.
+    pub(crate) kept: Option<String>,
     pub(crate) rev: u64,
-    pub(crate) saved_rev: u64,
     pub(crate) history: ModelHistory,
     /// Set while holding this handle before removing it from the registry.
     pub(crate) closed: bool,
@@ -61,9 +70,11 @@ impl Session {
             model,
             hex: session_hex(id),
             title,
+            kept: file.clone(),
             file,
+            placed: None,
+            read_only: None,
             rev: 0,
-            saved_rev: 0,
             history,
             closed: false,
             puppet: None,
@@ -77,10 +88,23 @@ impl Session {
         }
     }
 
-    pub(crate) const fn writable(&self) -> Result<(), EditorError> {
-        match self.viewing {
-            Some(viewing) => Err(EditorError::ReadOnly(viewing)),
+    pub(crate) fn writable(&self) -> Result<(), EditorError> {
+        if let Some(viewing) = self.viewing {
+            return Err(EditorError::ReadOnly(viewing));
+        }
+        match &self.read_only {
+            Some(ReadOnly::Model) => Err(EditorError::ReadOnlyModel),
+            Some(ReadOnly::OpenElsewhere { holder }) => Err(EditorError::OpenElsewhere {
+                holder: holder.clone(),
+            }),
             None => Ok(()),
+        }
+    }
+
+    /// Hands the model as it now is to the Project it is kept in.
+    pub(crate) fn hand_to_project(&self) {
+        if let Some((placed, id)) = &self.placed {
+            placed.changed(id, &self.title, &self.model);
         }
     }
 
@@ -90,7 +114,7 @@ impl Session {
     pub(crate) fn keep_review(&mut self, store: &dyn KeptStore) {
         let _ = self
             .review_keeping
-            .write(store, self.file.as_deref(), &self.review);
+            .write(store, self.kept.as_deref(), &self.review);
     }
 
     pub(crate) const fn ensure_open(&self, id: SessionId) -> Result<(), EditorError> {
@@ -177,8 +201,20 @@ impl Session {
         Ok(model.duplicate_subtree(node, hex)?)
     }
 
-    pub(crate) const fn dirty(&self) -> bool {
-        self.rev != self.saved_rev
+    /// Whether it holds edits no Project has: any at all, for a session
+    /// kept in none.
+    pub(crate) fn dirty(&self) -> bool {
+        match &self.placed {
+            Some((placed, _)) => placed.standing() != Standing::Saved,
+            None => self.rev != 0,
+        }
+    }
+
+    fn save_problem(&self) -> Option<String> {
+        match self.placed.as_ref()?.0.standing() {
+            Standing::Failed(why) => Some(why),
+            Standing::Saved | Standing::Unsaved => None,
+        }
     }
 
     pub(crate) fn status(&self) -> SessionStatus {
@@ -191,6 +227,8 @@ impl Session {
             undo_steps,
             redo_steps,
             viewing: self.viewing,
+            read_only_why: self.read_only.clone(),
+            save_problem: self.save_problem(),
         }
     }
 
@@ -240,12 +278,16 @@ pub struct SessionStatus {
     pub redo_steps: usize,
     /// Set on a read-only session showing a saved version.
     pub viewing: Option<VersionViewing>,
+    /// Why the session takes no edits, when it is not for `viewing`.
+    pub read_only_why: Option<ReadOnly>,
+    /// Why the last save to its Project failed; it is tried again.
+    pub save_problem: Option<String>,
 }
 
 impl SessionStatus {
     #[must_use]
     pub const fn read_only(&self) -> bool {
-        self.viewing.is_some()
+        self.viewing.is_some() || self.read_only_why.is_some()
     }
 }
 
@@ -386,6 +428,9 @@ impl Editor {
                 }
             };
             let moved = (session.rev != before).then_some(session.rev);
+            if moved.is_some() {
+                session.hand_to_project();
+            }
             let reviewed =
                 session.review.take_touched() || missing != session.review.missing(&session.model);
             session.keep_review(&*self.kept_store);
@@ -421,6 +466,7 @@ impl Editor {
                 if let Some(puppet) = session.puppet.take() {
                     session.pending_preview_pose = Some(puppet.pose());
                 }
+                session.hand_to_project();
             }
             let Session { review, model, .. } = &mut *session;
             let reviewed = review.follow_model(model) || missing != review.missing(model);

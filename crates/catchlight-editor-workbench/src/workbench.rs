@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, Event, NodeId, Reply, Request, ResponseBody, SessionId, SessionInfo,
+    Command, ErrorCode, Event, NodeId, ReadOnly, Reply, Request, ResponseBody, SessionId,
+    SessionInfo,
 };
 use catchlight_editor_server::{Editor, EditorError, OnLaunch, Subscription};
 
@@ -70,11 +71,41 @@ pub struct Done {
 pub struct Tab {
     pub session: SessionId,
     pub title: String,
-    /// The storage key it saves to: an absolute path.
+    /// The storage key it was opened from or is kept in: an absolute path.
     pub file: Option<String>,
+    /// For a session kept in a Project, set only until its edits are saved,
+    /// which happens on its own within about a second; for one kept nowhere,
+    /// set once it has any edit.
     pub dirty: bool,
+    /// Why it takes no edits, when it is not a version on show.
+    pub read_only: Option<ReadOnly>,
+    /// Why its Project's last save failed; saves are tried again.
+    pub save_problem: Option<String>,
     /// What reading an older file changed to open it.
     pub warnings: Vec<String>,
+}
+
+impl Tab {
+    /// Kept in a `.clp` Project, which saves it as it is edited.
+    #[must_use]
+    pub fn in_project(&self) -> bool {
+        self.file.as_deref().is_some_and(is_project)
+    }
+
+    /// Edits that are nowhere but in this editor: a session kept nowhere
+    /// that has some, or one whose Project will not take them.
+    #[must_use]
+    pub fn unsaved(&self) -> bool {
+        self.read_only.is_none()
+            && (self.save_problem.is_some() || (self.dirty && !self.in_project()))
+    }
+}
+
+/// Whether a storage key or path names a `.clp` Project.
+fn is_project(key: &str) -> bool {
+    Path::new(key)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("clp"))
 }
 
 impl From<SessionInfo> for Tab {
@@ -84,6 +115,8 @@ impl From<SessionInfo> for Tab {
             title: info.title,
             file: info.file,
             dirty: info.dirty,
+            read_only: info.read_only,
+            save_problem: info.save_problem,
             warnings: info.warnings,
         }
     }
@@ -118,6 +151,9 @@ pub struct Workbench {
     notices: Notices,
     /// Sessions whose migration warnings have been shown.
     warned: HashSet<SessionId>,
+    /// The `.clm` file each copy made to edit was copied from, which
+    /// saving it starts beside.
+    copied_from: HashMap<SessionId, String>,
     /// A guarded action the UI runs itself, let through by an answer.
     pub(crate) resumed: Option<Guarded>,
     /// The person at this Editor, as review comments and versions sign them.
@@ -184,6 +220,7 @@ impl Workbench {
             grid: false,
             notices: Notices::default(),
             warned: HashSet::new(),
+            copied_from: HashMap::new(),
             resumed: None,
             reviewer: None,
             character_jobs: crate::panels::character_job::JobPanel::default(),
@@ -311,10 +348,14 @@ impl Workbench {
     }
 
     fn apply(&mut self, heard: &mut Heard) {
+        let mut models = std::mem::take(&mut heard.models);
         if std::mem::take(&mut heard.sessions) {
             self.refresh_tabs();
+            // A Project's save flips `dirty` and `save_problem` with no
+            // model change: the session list is all that tells of it.
+            models.extend(self.replicas.keys().copied());
         }
-        for session in std::mem::take(&mut heard.models) {
+        for session in models {
             let Some(replica) = self.replicas.get_mut(&session) else {
                 continue;
             };
@@ -489,6 +530,7 @@ impl Workbench {
         let open: HashSet<SessionId> = self.tabs.iter().map(|tab| tab.session).collect();
         self.replicas.retain(|session, _| open.contains(session));
         self.warned.retain(|session| open.contains(session));
+        self.copied_from.retain(|session, _| open.contains(session));
         self.prompts
             .retain_sessions(|session| open.contains(&session));
         if self.active.is_some_and(|active| !open.contains(&active)) {
@@ -504,9 +546,11 @@ impl Workbench {
         }
     }
 
-    /// Opens a model file the person handed over, granting its folder, on a
-    /// job. A file already open in a tab is shown instead; then no job runs.
-    /// Unguarded; the UI calls [`Self::open_file`].
+    /// Opens a `.clp` Project or a `.clm` model the person handed over,
+    /// granting its folder, on a job. A file already open in a tab is shown
+    /// instead; then no job runs, and a Project another program writes asks
+    /// again whether to take it over. Unguarded; the UI calls
+    /// [`Self::open_file`].
     pub(crate) fn open_now(&mut self, path: &Path) -> Result<Option<JobId>, Refusal> {
         let key = self.grant(None, path)?;
         if let Some(tab) = self
@@ -516,23 +560,46 @@ impl Workbench {
         {
             let session = tab.session;
             self.show(session)?;
+            self.offer_take_over(session, false);
             return Ok(None);
         }
+        Ok(Some(self.start_open(key, false)))
+    }
+
+    /// Opens the Project at `path` to edit here although another program
+    /// has it open to write, on a job; tabs here that only read it close.
+    /// If both programs go on editing, one of them is refused a save.
+    pub fn open_unlocked(&mut self, path: &Path) -> Result<JobId, Refusal> {
+        let key = self.grant(None, path)?;
+        if !is_project(&key) {
+            let refusal = Refusal::new(
+                ErrorCode::BadRequest,
+                format!("{} is not a .clp project", display_name(&key)),
+            );
+            self.notify(NoticeLevel::Error, None, refusal.message.clone());
+            return Err(refusal);
+        }
+        Ok(self.start_open(key, true))
+    }
+
+    fn start_open(&mut self, key: String, unlocked: bool) -> JobId {
         let label = format!("Opening {}", display_name(&key));
         let id = self.next_request();
-        let job = self.spawn_job(
+        self.spawn_job(
             JobKind::Open,
             label,
             None,
             move |host| {
                 host.handle(Request {
                     id,
-                    command: Command::SessionOpen { path: key },
+                    command: Command::SessionOpen {
+                        path: key,
+                        unlocked,
+                    },
                 })
             },
             Self::opened,
-        );
-        Ok(Some(job))
+        )
     }
 
     fn opened(&mut self, reply: Reply) {
@@ -540,12 +607,13 @@ impl Workbench {
             Reply::Ok {
                 body: ResponseBody::Session { session, .. },
                 ..
-            } => {
-                if let Err(refusal) = self.show(session) {
+            } => match self.show(session) {
+                Ok(()) => self.offer_take_over(session, true),
+                Err(refusal) => {
                     self.notices
                         .post(NoticeLevel::Error, Some(session), refusal.message);
                 }
-            }
+            },
             Reply::Err { message, .. } => {
                 self.notices.post(NoticeLevel::Error, None, message);
             }
@@ -553,16 +621,85 @@ impl Workbench {
         }
     }
 
-    /// Saves to the session's own file on a job, or asks where to save it
-    /// first if it has none; then no job runs yet.
-    /// Unguarded; the UI calls [`Self::save`].
+    /// For a Project another program has open to write: says so, when
+    /// `tell`, and asks whether to take it over.
+    fn offer_take_over(&mut self, session: SessionId, tell: bool) {
+        let Ok(tab) = self.tab(session) else {
+            return;
+        };
+        let Some(ReadOnly::OpenElsewhere { holder }) = &tab.read_only else {
+            return;
+        };
+        let (title, holder) = (tab.title.clone(), holder.clone());
+        if tell {
+            self.notices.post(
+                NoticeLevel::Warning,
+                Some(session),
+                format!(
+                    "“{title}” is open in {}, so it is read-only here.",
+                    holder_name(&holder)
+                ),
+            );
+        }
+        self.prompts.ask(
+            PromptKind::OpenElsewhere {
+                session,
+                title,
+                holder,
+            },
+            Then::Nothing,
+        );
+        self.changes.bump();
+    }
+
+    /// Shows an editable copy of a `.clm` model's read-only tab in its
+    /// place, and closes that tab. The copy is kept nowhere until it is
+    /// saved.
+    pub fn edit_copy(&mut self, session: SessionId) -> Result<SessionId, Refusal> {
+        let tab = self.tab(session)?;
+        if tab.read_only != Some(ReadOnly::Model) {
+            return Err(Refusal::new(
+                ErrorCode::BadRequest,
+                format!("“{}” is not a .clm model shown read-only", tab.title),
+            ));
+        }
+        let origin = tab.file.clone();
+        // A model shown read-only never moves from its first revision.
+        let if_rev = self.replica(session).map_or(0, Replica::rev);
+        let done = self.send(Command::SessionFork {
+            session,
+            if_rev,
+            name: None,
+        })?;
+        let ResponseBody::SessionFork { session: copy, .. } = done.body else {
+            return Err(Refusal::new(
+                ErrorCode::BadRequest,
+                "the host did not answer with a session",
+            ));
+        };
+        if let Some(origin) = origin {
+            self.copied_from.insert(copy, origin);
+        }
+        self.show(copy)?;
+        self.send(Command::SessionClose {
+            session,
+            force: false,
+        })?;
+        Ok(copy)
+    }
+
+    /// Makes sure the session's edits are saved: a session kept in a Project
+    /// waits on a job for its saves to land, one kept nowhere asks where to
+    /// keep it first, and then no job runs yet. A read-only session is
+    /// refused. Unguarded; the UI calls [`Self::save`].
     pub(crate) fn save_now(&mut self, session: SessionId) -> Result<Option<JobId>, Refusal> {
         self.save_then(session, Then::Nothing)
     }
 
-    /// Saves to `path`, granting its folder, on a job. The session saves
-    /// there from now on.
-    /// Unguarded; the UI calls [`Self::save_as`].
+    /// Keeps the session in a new `.clp` Project at `path`, granting its
+    /// folder, on a job; `.clp` is added to a path with no extension, and
+    /// any other extension is refused. From then on it is saved as it is
+    /// edited. Unguarded; the UI calls [`Self::save_as`].
     pub(crate) fn save_as_now(
         &mut self,
         session: SessionId,
@@ -573,7 +710,12 @@ impl Workbench {
 
     fn save_then(&mut self, session: SessionId, then: Then) -> Result<Option<JobId>, Refusal> {
         let tab = self.tab(session)?;
-        if tab.file.is_none() {
+        if let Some(why) = &tab.read_only {
+            let refusal = Refusal::new(ErrorCode::ReadOnly, read_only_text(&tab.title, why));
+            self.notify(NoticeLevel::Warning, Some(session), refusal.message.clone());
+            return Err(refusal);
+        }
+        if !tab.in_project() {
             let title = tab.title.clone();
             self.prompts
                 .ask(PromptKind::SaveLocation { session, title }, then);
@@ -585,13 +727,47 @@ impl Workbench {
 
     fn save_to(&mut self, session: SessionId, path: &Path, then: Then) -> Result<JobId, Refusal> {
         self.tab(session)?;
-        let key = self.grant(Some(session), path)?;
+        let path = self.named(Some(session), path, "clp", |name| {
+            format!(
+                "Save as keeps the model in a .clp project, and “{name}” is not one. \
+                 Export Model writes a .clm."
+            )
+        })?;
+        let key = self.grant(Some(session), &path)?;
         Ok(self.start_save(session, Some(key), then))
     }
 
+    /// `path`, with `extension` added if it has none; another extension is
+    /// refused with `wrong`'s words.
+    fn named(
+        &mut self,
+        session: Option<SessionId>,
+        path: &Path,
+        extension: &str,
+        wrong: impl FnOnce(&str) -> String,
+    ) -> Result<std::path::PathBuf, Refusal> {
+        match path.extension() {
+            None => Ok(path.with_extension(extension)),
+            Some(given) if given.eq_ignore_ascii_case(extension) => Ok(path.to_path_buf()),
+            Some(_) => {
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                let refusal = Refusal::new(ErrorCode::BadRequest, wrong(&name));
+                self.notify(NoticeLevel::Error, session, refusal.message.clone());
+                Err(refusal)
+            }
+        }
+    }
+
+    /// With a `key`, the session moves to a new Project there; without one,
+    /// this waits for its Project to hold every edit, which it would do in
+    /// a moment anyway, so only a failure is told.
     fn start_save(&mut self, session: SessionId, key: Option<String>, then: Then) -> JobId {
         let title = self.title_of(session);
         let id = self.next_request();
+        let moved = key.is_some();
         self.spawn_job(
             JobKind::Save,
             format!("Saving {title}"),
@@ -602,28 +778,43 @@ impl Workbench {
                     command: Command::Save { session, path: key },
                 })
             },
-            move |workbench, reply| workbench.saved(session, &title, reply, then),
+            move |workbench, reply| workbench.saved(session, &title, moved, reply, then),
         )
     }
 
-    fn saved(&mut self, session: SessionId, title: &str, reply: Reply, then: Then) {
+    fn saved(&mut self, session: SessionId, title: &str, moved: bool, reply: Reply, then: Then) {
         match reply {
             Reply::Ok {
                 body: ResponseBody::Saved { path },
                 ..
             } => {
-                self.notices.post(
-                    NoticeLevel::Info,
-                    Some(session),
-                    format!("Saved {}", display_name(&path)),
-                );
+                if moved {
+                    self.notices.post(
+                        NoticeLevel::Info,
+                        Some(session),
+                        format!("Saved {}", display_name(&path)),
+                    );
+                }
                 if then == Then::Close {
-                    // An edit that landed while the bytes were written is
-                    // not in the file.
                     self.close(session).ok();
                 }
             }
             Reply::Err { message, .. } => {
+                let kept = !moved && self.tab(session).is_ok_and(Tab::in_project);
+                if kept && then != Then::Nothing {
+                    // Closing or quitting goes ahead only if the person says
+                    // to lose what would not save.
+                    self.prompts.ask(
+                        PromptKind::SaveFailed {
+                            session,
+                            title: title.to_owned(),
+                            problem: message,
+                        },
+                        then,
+                    );
+                    self.changes.bump();
+                    return;
+                }
                 self.notices.post(
                     NoticeLevel::Error,
                     Some(session),
@@ -635,32 +826,121 @@ impl Workbench {
         }
     }
 
-    /// Closes the tab's session, first asking what to do with unsaved
-    /// changes, if it has any, but not about a mesh draft; the UI calls the
-    /// guarded [`Self::close`].
+    /// Writes the session's model as a `.clm` at `path`, granting its
+    /// folder, on a job; `.clm` is added to a path with no extension, and
+    /// any other extension is refused. Where the session is kept does not
+    /// change. Unguarded; the UI calls [`Self::export_clm`].
+    pub(crate) fn export_clm_now(
+        &mut self,
+        session: SessionId,
+        path: &Path,
+    ) -> Result<JobId, Refusal> {
+        let title = self.tab(session)?.title.clone();
+        let path = self.named(Some(session), path, "clm", |name| {
+            format!(
+                "Export Model writes a .clm model, and “{name}” is not one. \
+                 Save as keeps a .clp project."
+            )
+        })?;
+        let key = self.grant(Some(session), &path)?;
+        let id = self.next_request();
+        Ok(self.spawn_job(
+            JobKind::ExportModel,
+            format!("Exporting {title}"),
+            Some(session),
+            move |host| {
+                host.handle(Request {
+                    id,
+                    command: Command::ExportClm { session, path: key },
+                })
+            },
+            move |workbench, reply| match reply {
+                Reply::Ok {
+                    body: ResponseBody::Saved { path },
+                    ..
+                } => {
+                    workbench.notify(
+                        NoticeLevel::Info,
+                        Some(session),
+                        format!("Exported {}", display_name(&path)),
+                    );
+                }
+                Reply::Err { message, .. } => {
+                    workbench.notify(
+                        NoticeLevel::Error,
+                        Some(session),
+                        format!("Could not export {title}: {message}"),
+                    );
+                }
+                other => tracing::error!(?other, "an export answered with something else"),
+            },
+        ))
+    }
+
+    /// Closes the tab's session, first asking what to do with the changes
+    /// of one kept nowhere, if it has any, but not about a mesh draft; the
+    /// UI calls the guarded [`Self::close`].
     pub(crate) fn close_now(&mut self, session: SessionId) -> Result<(), Refusal> {
         if self.ask_unsaved(session, Then::Close)? {
             return Ok(());
         }
-        self.send(Command::SessionClose { session }).map(drop)
+        let tab = self.tab(session)?;
+        let kept = tab.in_project() && tab.read_only.is_none();
+        let title = tab.title.clone();
+        match self.send_quiet(Command::SessionClose {
+            session,
+            force: false,
+        }) {
+            Ok(_) => Ok(()),
+            // Its Project would not take its last edits.
+            Err(refusal) if kept && refusal.code != ErrorCode::NoSession => {
+                self.prompts.ask(
+                    PromptKind::SaveFailed {
+                        session,
+                        title,
+                        problem: refusal.message,
+                    },
+                    Then::Close,
+                );
+                self.changes.bump();
+                Ok(())
+            }
+            Err(refusal) => {
+                self.notify(NoticeLevel::Error, Some(session), refusal.message.clone());
+                Err(refusal)
+            }
+        }
     }
 
-    /// Asks what to do with the session's unsaved changes, if it has any,
-    /// and carries on with `then` once they are saved or discarded. Whether
-    /// it asked.
+    /// Asks what to do with the changes of a session kept nowhere, if it
+    /// has any, and carries on with `then` once they are saved or
+    /// discarded. Whether it asked. A session kept in a Project is saved as
+    /// it goes, and a read-only one has nothing to lose.
     pub(crate) fn ask_unsaved(&mut self, session: SessionId, then: Then) -> Result<bool, Refusal> {
         let tab = self.tab(session)?;
-        let dirty = self
-            .replicas
-            .get(&session)
-            .map_or(tab.dirty, Replica::dirty);
-        if dirty {
+        let ask = tab.read_only.is_none() && !tab.in_project() && tab.dirty;
+        if ask {
             let title = tab.title.clone();
             self.prompts
                 .ask(PromptKind::UnsavedChanges { session, title }, then);
             self.changes.bump();
         }
-        Ok(dirty)
+        Ok(ask)
+    }
+
+    /// What a quit does for one tab: a session kept in a Project with edits
+    /// not yet in it waits for them on a job, and asks to quit anyway if
+    /// they will not go; one kept nowhere asks about its changes.
+    pub(crate) fn quit_tab(&mut self, session: SessionId) {
+        let Ok(tab) = self.tab(session) else {
+            return;
+        };
+        if tab.in_project() && tab.read_only.is_none() && (tab.dirty || tab.save_problem.is_some())
+        {
+            self.start_save(session, None, Then::Quit);
+            return;
+        }
+        self.ask_unsaved(session, Then::Quit).ok();
     }
 
     /// Asks the host to undo the session's last edit, at the revision the
@@ -850,6 +1130,16 @@ impl Workbench {
         {
             self.call_off_quit();
         }
+        if matches!(asked.kind, PromptKind::OpenElsewhere { .. }) {
+            if answer == Answer::TakeOver
+                && let Some(file) = self.tab(session).ok().and_then(|tab| tab.file.clone())
+            {
+                self.open_unlocked(Path::new(&file)).ok();
+            }
+            return Ok(());
+        }
+        // Closing what would not save loses its last edits.
+        let force = matches!(asked.kind, PromptKind::SaveFailed { .. });
         if let PromptKind::MeshDraft { action, .. } = asked.kind {
             self.answer_guard(session, action, &answer);
             return Ok(());
@@ -867,7 +1157,7 @@ impl Workbench {
             }
             Answer::Discard if then == Then::Quit => {}
             Answer::Discard => {
-                self.send(Command::SessionClose { session }).ok();
+                self.send(Command::SessionClose { session, force }).ok();
             }
             Answer::Location(path) => {
                 if self.save_to(session, &path, then).is_err() {
@@ -878,7 +1168,8 @@ impl Workbench {
             | Answer::Cancel
             | Answer::Apply
             | Answer::Keep
-            | Answer::Replace => {}
+            | Answer::Replace
+            | Answer::TakeOver => {}
         }
         Ok(())
     }
@@ -927,6 +1218,11 @@ impl Workbench {
             .ok_or_else(|| Refusal::no_replica(session))
     }
 
+    /// The `.clm` file a copy made to edit was copied from.
+    pub(crate) fn copied_from(&self, session: SessionId) -> Option<&str> {
+        self.copied_from.get(&session).map(String::as_str)
+    }
+
     fn title_of(&self, session: SessionId) -> String {
         self.tab(session).map_or_else(
             |_| format!("session {}", session.0),
@@ -953,6 +1249,28 @@ impl Workbench {
         let id = self.next_request;
         self.next_request += 1;
         id
+    }
+}
+
+/// What a holder of a Project's lock calls itself, for a person.
+pub const fn holder_name(holder: &str) -> &str {
+    if holder.is_empty() {
+        "another program"
+    } else {
+        holder
+    }
+}
+
+/// Why a read-only session takes no edits, for a person.
+fn read_only_text(title: &str, why: &ReadOnly) -> String {
+    match why {
+        ReadOnly::Model => format!(
+            "“{title}” is a .clm model, which opens read-only. Choose Edit a copy to change it."
+        ),
+        ReadOnly::OpenElsewhere { holder } => format!(
+            "“{title}” is open in {}, so it is read-only here.",
+            holder_name(holder)
+        ),
     }
 }
 

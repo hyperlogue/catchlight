@@ -90,6 +90,15 @@ pub enum EditorError {
     NoVersion(u64),
     #[error("this session shows version {} of session {} and takes no edits; restore the version in that session, or fork this one to edit it", .0.version, .0.session.0)]
     ReadOnly(VersionViewing),
+    #[error("this session shows a .clm file, which the editor does not change; fork it to edit")]
+    ReadOnlyModel,
+    #[error("this session's project is open to write elsewhere{}; close it there, or open it unlocked", if .holder.is_empty() { String::new() } else { format!(" ({})", .holder) })]
+    OpenElsewhere { holder: String },
+    #[error("project: {0}")]
+    Project(#[from] catchlight_project::ProjectError),
+    /// Of a Project its host saves; the reason is its last failure, if any.
+    #[error("the project has edits that are not saved yet{}", if .0.is_empty() { String::new() } else { format!(": {}", .0) })]
+    Unsaved(String),
     #[error("{0}")]
     Humanoid(catchlight_extension_humanoid::authoring::AuthoringError),
     #[error("{0}")]
@@ -175,7 +184,10 @@ impl EditorError {
             Self::Claimed { .. } => ErrorCode::ThreadClaimed,
             Self::KeyConflict(_) => ErrorCode::KeyConflict,
             Self::NoVersion(_) => ErrorCode::NoVersion,
-            Self::ReadOnly(_) => ErrorCode::ReadOnly,
+            Self::ReadOnly(_) | Self::ReadOnlyModel | Self::OpenElsewhere { .. } => {
+                ErrorCode::ReadOnly
+            }
+            Self::Project(_) | Self::Unsaved(_) => ErrorCode::Io,
             Self::Humanoid(e) => official::humanoid_code(e),
             Self::Expressions(e) => official::expressions_code(e),
             Self::ExtensionUnread { .. } => ErrorCode::ExtensionUnread,

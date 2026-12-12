@@ -17,9 +17,9 @@ use crate::panels::structure::artwork_encoding;
 use crate::workbench::{Refusal, Workbench};
 
 pub const NO_MODEL_FOR_ARTWORK: &str = "Create a model first, then drop your artwork here.";
-pub const NOT_OPENED: &str = "Catchlight opens a .clm model, a character job's .zip file, a \
-                              drawing (PNG, JPG or WebP), a See-through PSD or a folder of \
-                              layers.";
+pub const NOT_OPENED: &str = "Catchlight opens a .clp project, a .clm model, a character job's \
+                              .zip file, a drawing (PNG, JPG or WebP), a See-through PSD or a \
+                              folder of layers.";
 
 /// The image formats a drawing may be in.
 pub const DRAWING_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
@@ -34,7 +34,7 @@ pub fn has_extension(path: &Path, extension: &str) -> bool {
 pub fn opens_model(paths: &[PathBuf]) -> Option<&Path> {
     paths
         .iter()
-        .find(|p| has_extension(p, "clm"))
+        .find(|p| has_extension(p, "clp") || has_extension(p, "clm"))
         .map(PathBuf::as_path)
 }
 
