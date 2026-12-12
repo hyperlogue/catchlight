@@ -231,6 +231,16 @@ impl Projects {
     pub(crate) fn get(&self, key: &str) -> Option<Arc<Placed>> {
         lock(&self.0).get(key).and_then(Weak::upgrade)
     }
+
+    fn keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = lock(&self.0)
+            .iter()
+            .filter(|(_, held)| held.strong_count() > 0)
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.sort();
+        keys
+    }
 }
 
 /// A Project as it was opened.
@@ -431,6 +441,12 @@ impl Editor {
                 elsewhere,
             },
         )
+    }
+
+    /// The keys of the Projects some session here is kept in, sorted.
+    #[must_use]
+    pub fn open_projects(&self) -> Vec<String> {
+        self.projects.keys()
     }
 
     /// What a host reads from a store to open the Project in it.

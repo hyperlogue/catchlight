@@ -61,6 +61,12 @@ impl CatchlightEditor {
     pub fn project_failed(&self, key: &str, why: String) {
         self.editor.project_failed(key, why);
     }
+
+    /// The keys of the Projects some session is kept in.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(js_name = projectKeys))]
+    pub fn project_keys(&self) -> Vec<String> {
+        self.editor.open_projects()
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

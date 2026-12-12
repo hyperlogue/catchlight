@@ -370,6 +370,7 @@ mod tests {
             json!({"id": 2, "cmd": "session_save", "session": session, "path": "akari.clp"}),
         );
         assert_eq!(saved["body"]["path"], "akari.clp");
+        assert_eq!(editor.project_keys(), ["akari.clp"]);
         assert!(
             editor.written_keys().is_empty(),
             "a project is not bytes to drain"
