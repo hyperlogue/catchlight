@@ -60,7 +60,15 @@ in
     # PipeWire for handing frames to streaming software.
     buildInputs = editorLibs ++ lib.optionals stdenv.hostPlatform.isLinux [pkgs.pipewire];
 
-    env = lib.optionalAttrs stdenv.hostPlatform.isLinux {
+    env =
+      {
+        # SQLite is C, built for the browser by `catchlight-project-wasm`.
+        # The wrapped compiler adds the host's headers and hardening flags,
+        # neither of which that target takes.
+        CC_wasm32_unknown_unknown = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+        AR_wasm32_unknown_unknown = "${pkgs.llvmPackages.bintools-unwrapped}/bin/llvm-ar";
+      }
+      // lib.optionalAttrs stdenv.hostPlatform.isLinux {
       # Host builds carry a run path to the libraries they `dlopen`, so
       # nothing else in the shell inherits them through LD_LIBRARY_PATH.
       # A RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS overrides this.

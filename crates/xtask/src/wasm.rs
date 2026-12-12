@@ -12,6 +12,8 @@ use anyhow::{Context, Result, bail};
 const OUT_DIR: &str = "packages/wasm";
 const EDITOR: &str = "catchlight-editor-wasm";
 const PLAYER: &str = "catchlight-player-wasm";
+/// Loaded only to read or write a `.clp`, so SQLite stays out of the others.
+const CLP: &str = "catchlight-project-wasm";
 const TARGET: &str = "wasm32-unknown-unknown";
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -32,7 +34,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let out = root.join(OUT_DIR);
     std::fs::create_dir_all(&out)?;
     // Build separately so editor-only dependency features stay out of the player.
-    for (crate_name, name) in [(EDITOR, "catchlight"), (PLAYER, "player")] {
+    for (crate_name, name) in [(EDITOR, "catchlight"), (PLAYER, "player"), (CLP, "clp")] {
         build_module(&cargo, &root, &target_dir, profile, crate_name, name)?;
     }
     std::fs::write(out.join("package.json"), PACKAGE_JSON)?;
@@ -187,6 +189,7 @@ const PACKAGE_JSON: &str = r#"{
   "sideEffects": [
     "./catchlight.js",
     "./player.js",
+    "./clp.js",
     "./snippets/*"
   ]
 }

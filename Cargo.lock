@@ -2236,6 +2236,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "catchlight-project-wasm"
+version = "0.12.0"
+dependencies = [
+ "catchlight-project",
+ "catchlight-project-sqlite",
+ "console_error_panic_hook",
+ "js-sys",
+ "sqlite-wasm-rs",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "catchlight-stage"
 version = "0.12.0"
 dependencies = [
@@ -9273,7 +9285,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
 dependencies = [
  "cc",
+ "js-sys",
  "rsqlite-vfs",
+ "wasm-bindgen",
 ]
 
 [[package]]

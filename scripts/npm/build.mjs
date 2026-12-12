@@ -63,6 +63,19 @@ for (const name of ['player', 'editor-core', 'editor-web']) {
       default: './dist/wasm/catchlight.js',
     };
     pkg.exports['./wasm/catchlight_bg.wasm'] = './dist/wasm/catchlight_bg.wasm';
+    if (name === 'editor-core') {
+      // Its own module, loaded only to read or write a .clp file.
+      execFileSync('wasm-bindgen', [
+        '--target', 'web', '--remove-name-section', '--out-dir', wasmDir, '--out-name', 'clp',
+        resolve(targetDir, target, profile, 'catchlight_project_wasm.wasm'),
+      ], { stdio: 'inherit' });
+      pkg.exports['./clp'] = {
+        types: './dist/wasm/clp.d.ts',
+        import: './dist/wasm/clp.js',
+        default: './dist/wasm/clp.js',
+      };
+      pkg.exports['./clp/clp_bg.wasm'] = './dist/wasm/clp_bg.wasm';
+    }
     // Keep any wasm-bindgen snippets whose top-level initialization matters.
     pkg.sideEffects = ['dist/wasm/**/*.js'];
   }

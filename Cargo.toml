@@ -11,6 +11,7 @@ members = [
     "crates/catchlight-cli",
     "crates/catchlight-project",
     "crates/catchlight-project-sqlite",
+    "crates/catchlight-project-wasm",
     "crates/catchlight-editor-core",
     "crates/catchlight-editor-protocol",
     "crates/catchlight-editor-server",

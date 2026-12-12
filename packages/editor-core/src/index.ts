@@ -74,6 +74,8 @@ export type {
   Query,
   Snapshot,
 } from "./project-store.js";
+export { ClpProjectStore } from "./clp.js";
+export type { ClpModule, WasmClp } from "./clp.js";
 export { runConformance } from "./project-conformance.js";
 export type { ConformanceHarness } from "./project-conformance.js";
 export type {
