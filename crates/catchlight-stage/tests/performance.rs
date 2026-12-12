@@ -48,6 +48,16 @@ fn a_live_control_moves_the_drawn_puppet() {
 }
 
 #[test]
+fn the_initial_shot_uses_the_actual_render_size() {
+    let gpu = gpu();
+    let mut performance = Performance::new(lan(), &gpu.device, &gpu.queue, 0, 144).unwrap();
+    assert_eq!(performance.size(), (1, 144));
+    let initial = performance.framing();
+    performance.frame(&Shot::default());
+    assert_eq!(initial.height, performance.framing().height);
+}
+
+#[test]
 fn a_head_shot_fills_a_resized_frame_with_lans_face() {
     let gpu = gpu();
     let mut performance = Performance::new(lan(), &gpu.device, &gpu.queue, 256, 144).unwrap();

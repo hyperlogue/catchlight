@@ -59,7 +59,7 @@ impl Performance {
         let subjects = Subjects::at_rest(&model)?;
         let shot = Shot::default();
         let followed = rest_centre(&subjects, &shot);
-        let framing = shot.framing(&subjects, width as f32 / height.max(1) as f32);
+        let framing = shot.framing(&subjects, context.width() as f32 / context.height() as f32);
         let player = model
             .extension::<Animations>()
             .map_or_default(AnimationPlayer::from_animations);

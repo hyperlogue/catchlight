@@ -96,7 +96,9 @@ pub struct Frame<'a> {
 
 impl<'a> Frame<'a> {
     pub const fn new(width: u32, height: u32, rgb: &'a [u8]) -> Result<Self, TrackingError> {
-        let expected = width as usize * height as usize * 3;
+        let expected = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(3);
         if rgb.len() != expected || expected == 0 {
             return Err(TrackingError::FrameSize {
                 width,
@@ -365,5 +367,18 @@ fn next_roi(landmarks: &[Vec3]) -> Roi {
         center: (min + max) / 2.0,
         size: Vec2::splat(size.x.max(size.y) * 1.5),
         rotation: eyes.y.atan2(eyes.x),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_too_large_to_address_is_a_size_error() {
+        assert!(matches!(
+            Frame::new(u32::MAX, u32::MAX, &[]),
+            Err(TrackingError::FrameSize { .. })
+        ));
     }
 }
