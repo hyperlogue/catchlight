@@ -274,6 +274,16 @@ impl ProjectStore for ClpFile {
         Ok(Snapshot { revision, records })
     }
 
+    fn collections(&self) -> Result<Vec<String>, StoreError> {
+        let connection = self.connection();
+        let mut all = connection
+            .prepare_cached("SELECT DISTINCT collection FROM records ORDER BY collection")
+            .map_err(StoreError::backend)?;
+        all.query_map([], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(StoreError::backend)
+    }
+
     fn commit(&self, expected: Revision, changes: &[Change]) -> Result<Revision, StoreError> {
         let mut connection = self.connection();
         let writing = connection

@@ -116,6 +116,9 @@ impl ProjectStore for Flaky {
     fn read(&self, queries: &[Query]) -> Result<Snapshot, StoreError> {
         self.inner.read(queries)
     }
+    fn collections(&self) -> Result<Vec<String>, StoreError> {
+        self.inner.collections()
+    }
     fn commit(&self, expected: Revision, changes: &[Change]) -> Result<Revision, StoreError> {
         let left = self.failing.load(Ordering::Relaxed);
         if left > 0 {

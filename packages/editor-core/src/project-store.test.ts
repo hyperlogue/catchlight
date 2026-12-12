@@ -9,6 +9,7 @@ import {
   blobHash,
   compareKeys,
   ConflictError,
+  copyProject,
   IndexedDbProjectStore,
   MemoryProjectStore,
 } from "./project-store.js";
@@ -72,6 +73,24 @@ describe("IndexedDbProjectStore", () => {
     await expect(second.commit(0, [put("second")])).rejects.toBeInstanceOf(ConflictError);
     expect((await second.read([{ collection: "a" }])).records[0]?.value).toEqual(text("first"));
   });
+});
+
+test("a copy holds what its source held, and is not made over a project", async () => {
+  const from = new MemoryProjectStore();
+  await from.commit(0, [
+    { put: { collection: "a", key: "k", value: text("v") } },
+    { put: { collection: "b", key: "k", value: text("w") } },
+  ]);
+  await from.commit(1, [{ delete: { collection: "b", key: "k" } }]);
+  const blob = text("blob");
+  await from.putBlob(await blobHash(blob), blob);
+
+  const to = await IndexedDbProjectStore.open("copied");
+  expect(await copyProject(from, to)).toBe(1);
+  expect(await to.collections()).toEqual(["a"]);
+  expect((await to.read([{ collection: "a" }])).records[0]?.value).toEqual(text("v"));
+  expect(await to.getBlob(await blobHash(blob))).toEqual(blob);
+  await expect(copyProject(from, to)).rejects.toBeInstanceOf(ConflictError);
 });
 
 test("a runner fails a store that keeps deleted records", async () => {

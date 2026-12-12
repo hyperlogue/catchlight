@@ -85,6 +85,13 @@ impl ProjectStore for MemoryStore {
         })
     }
 
+    fn collections(&self) -> Result<Vec<String>, StoreError> {
+        let state = self.state();
+        let mut collections: Vec<String> = state.records.keys().map(|(c, _)| c.clone()).collect();
+        collections.dedup();
+        Ok(collections)
+    }
+
     fn commit(&self, expected: Revision, changes: &[Change]) -> Result<Revision, StoreError> {
         let mut state = self.state();
         if state.revision != expected {

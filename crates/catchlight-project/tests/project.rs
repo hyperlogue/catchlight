@@ -289,3 +289,26 @@ fn garbage_is_the_blobs_no_record_names() {
     let (_, reopened) = Project::open(&store).unwrap();
     assert!(model.authored_eq(&reopened).unwrap());
 }
+
+#[test]
+fn a_copy_is_the_same_project_in_another_store() {
+    let mut edited = model("welded_seam.clm");
+    let from = MemoryStore::new();
+    let mut project = Project::create(&from, &edited).unwrap();
+    let param = edited.param_ids()[0].clone();
+    let max = edited.param(&param).unwrap().max;
+    edited.set_param_default(&param, max).unwrap();
+    project.save(&from, &edited).unwrap();
+
+    let to = MemoryStore::new();
+    assert_eq!(catchlight_project::copy(&from, &to).unwrap(), Revision(1));
+    let (_, copied) = Project::open(&to).unwrap();
+    assert!(edited.authored_eq(&copied).unwrap());
+    assert_eq!(from.list_blobs().unwrap(), to.list_blobs().unwrap());
+
+    // Not over a Project that is already there.
+    assert!(matches!(
+        catchlight_project::copy(&from, &to),
+        Err(StoreError::Conflict { .. })
+    ));
+}

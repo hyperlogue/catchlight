@@ -4,6 +4,7 @@
     "steps": [
       {"op": "read", "queries": [], "revision": 0, "records": []},
       {"op": "read", "queries": [{"collection": "a"}], "revision": 0, "records": []},
+      {"op": "collections", "collections": []},
       {"op": "list_blobs", "blobs": []}
     ]
   },
@@ -55,6 +56,17 @@
     "steps": [
       {"op": "commit", "expected": 0, "changes": [{"put": ["a", "1", "a1"]}, {"put": ["ab", "1", "ab1"]}, {"put": ["b", "1", "b1"]}], "revision": 1},
       {"op": "read", "queries": [{"collection": "b"}, {"collection": "a"}, {"collection": "none"}, {"collection": "b"}], "revision": 1, "records": [["b", "1", "b1"], ["a", "1", "a1"], ["b", "1", "b1"]]}
+    ]
+  },
+  {
+    "name": "the collections are those that hold a record, sorted as keys are",
+    "steps": [
+      {"op": "commit", "expected": 0, "changes": [{"put": ["b", "1", "x"]}, {"put": ["\ud83d\ude00", "1", "x"]}, {"put": ["a", "2", "x"]}, {"put": ["a", "1", "x"]}, {"put": ["\ue000", "1", "x"]}, {"put": ["ab", "1", "x"]}], "revision": 1},
+      {"op": "collections", "collections": ["a", "ab", "b", "\ue000", "\ud83d\ude00"]},
+      {"op": "commit", "expected": 1, "changes": [{"delete": ["a", "1"]}, {"delete": ["b", "1"]}], "revision": 2},
+      {"op": "collections", "collections": ["a", "ab", "\ue000", "\ud83d\ude00"]},
+      {"op": "reopen"},
+      {"op": "collections", "collections": ["a", "ab", "\ue000", "\ud83d\ude00"]}
     ]
   },
   {

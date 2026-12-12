@@ -16,6 +16,9 @@ pub trait ProjectStore: Send + Sync + fmt::Debug {
     /// record two queries select is returned twice.
     fn read(&self, queries: &[Query]) -> Result<Snapshot, StoreError>;
 
+    /// The collections that hold a record, sorted as keys are.
+    fn collections(&self) -> Result<Vec<String>, StoreError>;
+
     /// Applies `changes` in order, all of them or none, and moves the
     /// revision on by one. Refused with [`StoreError::Conflict`] unless the
     /// store is at `expected`. Deleting a missing record is not an error.
@@ -39,6 +42,22 @@ pub trait ProjectStore: Send + Sync + fmt::Debug {
     /// Deleting a missing blob is not an error. A store never deletes a
     /// blob on its own: which ones no record names is the caller's to know.
     fn delete_blobs(&self, hashes: &[BlobHash]) -> Result<(), StoreError>;
+}
+
+/// Copies all that `from` holds into `to`, which must be at revision zero:
+/// every blob, then every record in one commit. Blobs `to` holds already
+/// are not sent again.
+pub fn copy(from: &dyn ProjectStore, to: &dyn ProjectStore) -> Result<Revision, StoreError> {
+    let queries: Vec<Query> = from.collections()?.into_iter().map(Query::all).collect();
+    let records = from.read(&queries)?.records;
+    let blobs: Vec<BlobHash> = from.list_blobs()?.iter().map(|blob| blob.hash).collect();
+    for (hash, held) in blobs.iter().zip(to.stat_blobs(&blobs)?) {
+        if held.is_none() {
+            to.put_blob(*hash, &from.get_blob(*hash, None)?)?;
+        }
+    }
+    let changes: Vec<Change> = records.into_iter().map(Change::Put).collect();
+    to.commit(Revision(0), &changes)
 }
 
 /// Counts a store's commits from zero, the empty store.

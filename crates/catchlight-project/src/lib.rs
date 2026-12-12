@@ -21,5 +21,5 @@ pub use project::{Opening, Project, ProjectError, SavePlan, Saved};
 pub use records::FORMAT;
 pub use store::{
     BadBlobHash, BlobHash, BlobStat, Change, ProjectStore, Query, Record, Revision, Select,
-    Snapshot, StoreError, clamp_range,
+    Snapshot, StoreError, clamp_range, copy,
 };

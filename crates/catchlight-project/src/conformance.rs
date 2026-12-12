@@ -68,6 +68,9 @@ enum Step {
         revision: u64,
         records: Vec<(String, String, Bytes)>,
     },
+    Collections {
+        collections: Vec<String>,
+    },
     /// Succeeds at `revision`, or is refused with the store at `conflict`.
     Commit {
         expected: u64,
@@ -206,6 +209,10 @@ impl Step {
                     })
                     .collect::<Result<Vec<_>, String>>()?;
                 same("what was read", &got, &want)
+            }
+            Self::Collections { collections } => {
+                let got = store.collections().map_err(refused)?;
+                same("the collections", &got, collections)
             }
             Self::Commit {
                 expected,
@@ -353,6 +360,9 @@ mod tests {
     impl ProjectStore for KeepsDeleted {
         fn read(&self, queries: &[Query]) -> Result<crate::Snapshot, StoreError> {
             self.0.read(queries)
+        }
+        fn collections(&self) -> Result<Vec<String>, StoreError> {
+            self.0.collections()
         }
         fn commit(&self, expected: Revision, changes: &[Change]) -> Result<Revision, StoreError> {
             let kept: Vec<Change> = changes

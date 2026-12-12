@@ -21,6 +21,7 @@ type ChangeSpec = { put: [string, string, Bytes] } | { delete: [string, string] 
 
 type Step =
   | { op: "read"; queries: Query[]; revision: number; records: [string, string, Bytes][] }
+  | { op: "collections"; collections: string[] }
   | { op: "commit"; expected: number; changes: ChangeSpec[]; revision?: number; conflict?: number }
   | { op: "put_blob"; bytes: Bytes; claim?: Bytes }
   | { op: "stat_blobs"; blobs: Bytes[]; lens: (number | null)[] }
@@ -90,6 +91,9 @@ async function run(step: Exclude<Step, { op: "reopen" }>, store: ProjectStore): 
       same("what was read", await Promise.all(got.records.map(shownRecord)), await Promise.all(want));
       return;
     }
+    case "collections":
+      same("the collections", await store.collections(), step.collections);
+      return;
     case "commit": {
       const changes = step.changes.map((change): Change => {
         if ("delete" in change) {

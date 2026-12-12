@@ -59,6 +59,7 @@ export {
   clampRange,
   compareKeys,
   ConflictError,
+  copyProject,
   HashMismatchError,
   IndexedDbProjectStore,
   MemoryProjectStore,

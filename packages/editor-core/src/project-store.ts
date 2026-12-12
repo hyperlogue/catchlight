@@ -11,6 +11,8 @@ export interface ProjectStore {
    * two queries select is returned twice.
    */
   read(queries: readonly Query[]): Promise<Snapshot>;
+  /** The collections that hold a record, sorted as keys are. */
+  collections(): Promise<string[]>;
   /**
    * Applies `changes` in order, all of them or none, and moves the revision
    * on by one. Rejects with [`ConflictError`] unless the store is at
@@ -102,6 +104,22 @@ export class HashMismatchError extends Error {
   }
 }
 
+/**
+ * Copies all that `from` holds into `to`, which must be at revision zero:
+ * every blob, then every record in one commit. Blobs `to` holds already
+ * are not sent again.
+ */
+export async function copyProject(from: ProjectStore, to: ProjectStore): Promise<number> {
+  const queries = (await from.collections()).map((collection) => ({ collection }));
+  const { records } = await from.read(queries);
+  const hashes = (await from.listBlobs()).map((blob) => blob.hash);
+  const held = await to.statBlobs(hashes);
+  for (const [at, hash] of hashes.entries()) {
+    if (held[at] === null) await to.putBlob(hash, await from.getBlob(hash));
+  }
+  return to.commit(0, records.map((put) => ({ put })));
+}
+
 /** The name a blob of these bytes goes by. */
 export async function blobHash(bytes: Uint8Array): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", exact(bytes)));
@@ -178,6 +196,11 @@ export class MemoryProjectStore implements ProjectStore {
       });
     });
     return Promise.resolve({ revision: this.#revision, records });
+  }
+
+  collections(): Promise<string[]> {
+    const held = [...this.#records].filter(([, records]) => records.size > 0);
+    return Promise.resolve(held.map(([collection]) => collection).sort(compareKeys));
   }
 
   commit(expected: number, changes: readonly Change[]): Promise<number> {
@@ -324,6 +347,24 @@ export class IndexedDbProjectStore implements ProjectStore {
     });
     const records = (await Promise.all(answers)).flat();
     return { revision: (await revision) ?? 0, records };
+  }
+
+  async collections(): Promise<string[]> {
+    const stored = this.#db.transaction(RECORDS, "readonly").objectStore(RECORDS);
+    const collections: string[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const walking = stored.openKeyCursor();
+      walking.onerror = () => reject(walking.error ?? new Error("the database request failed"));
+      walking.onsuccess = () => {
+        const cursor = walking.result;
+        const key = cursor?.key;
+        if (!cursor || !Array.isArray(key) || typeof key[0] !== "string") return resolve();
+        collections.push(key[0]);
+        // An array sorts after every string: on to the next collection.
+        cursor.continue([key[0], []]);
+      };
+    });
+    return collections.sort(compareKeys);
   }
 
   async commit(expected: number, changes: readonly Change[]): Promise<number> {
