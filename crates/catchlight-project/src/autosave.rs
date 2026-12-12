@@ -176,6 +176,10 @@ impl Worker {
                     if !matches!(self.state, Some(SaveState::Failed(_))) {
                         self.set(SaveState::Unsaved);
                     }
+                    // Even a zero receive timeout takes the next queued edit first.
+                    if Instant::now() >= due {
+                        let _ = self.save();
+                    }
                 }
                 Ok(Message::Flush(reply)) => {
                     let _ = reply.send(self.save());

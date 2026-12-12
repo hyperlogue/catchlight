@@ -105,6 +105,29 @@ fn a_pause_saves_without_being_asked() {
 }
 
 #[test]
+fn a_busy_queue_cannot_postpone_a_due_save() {
+    let store = Arc::new(MemoryStore::new());
+    let model = model();
+    let contents = Contents::of("model", model.clone());
+    let project = Project::create(&*store, &contents).unwrap();
+    let timing = Timing {
+        longest: Duration::ZERO,
+        ..NEVER
+    };
+    // Hold the first report until another edit is already in the queue.
+    let (ready, queued) = mpsc::channel::<()>();
+    let autosave = Autosave::start(store, project, contents, timing, move |state| {
+        if *state == SaveState::Unsaved {
+            let _ = queued.recv_timeout(WAIT);
+        }
+    });
+    autosave.changed(m1(), held("model", edited(&model, 1)));
+    autosave.changed(m1(), held("model", edited(&model, 2)));
+    drop(ready);
+    assert_eq!(autosave.close().unwrap(), Revision(3));
+}
+
+#[test]
 fn closing_and_dropping_save_what_is_left() {
     let model = model();
 
