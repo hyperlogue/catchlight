@@ -191,8 +191,6 @@ export interface WasmRecording extends WasmOwned {
 
 export interface WasmModule extends PlayerModule {
   CatchlightEditor: new () => WasmEditor;
-  /** A pure function of the JSON; needs no session. */
-  manifestRequirements(json: string): string[];
   /** Alternates each attachment name with the file it takes. */
   seeThroughAttachments(names: string[]): string[];
   Replica: new () => WasmReplica;

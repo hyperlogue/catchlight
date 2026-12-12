@@ -10,12 +10,6 @@ export async function draftClose(page: Page, step: Step, shots: string, tag: str
     await page.setViewportSize({ width: 1440, height: 960 });
     await openModel(page);
     await selectNode(page, "face");
-    await page.locator("[data-catchlight-save]").click();
-    await page.waitForFunction(() =>
-      /^(Downloaded|Saved) /.test(
-        document.querySelector("[data-catchlight-notice]")?.textContent ?? "",
-      ),
-    );
 
     const read = () => page.evaluate(async () => {
       const { editor } = (

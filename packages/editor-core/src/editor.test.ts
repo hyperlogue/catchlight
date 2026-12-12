@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import { Editor, fileKey, opensLayers, opensModel } from "./editor.js";
+import { Editor, opensLayers, opensModel } from "./editor.js";
+import { fileKey } from "./file-key.js";
 import { FakeEditor, fakeWasm, readStructure, ScriptedBackend } from "./fakes.js";
 import { InTabBackend } from "./in-tab.js";
+import { MemoryProjectLibrary } from "./project-library.js";
 import { MemoryStorage } from "./storage.js";
 
 async function inTab(): Promise<{
@@ -14,8 +16,16 @@ async function inTab(): Promise<{
   const module = fakeWasm();
   const wasm = new module.module.CatchlightEditor() as FakeEditor;
   const storage = new MemoryStorage();
-  const editor = await Editor.create(module.module, new InTabBackend(wasm, storage));
+  const editor = await Editor.create(
+    module.module,
+    new InTabBackend(wasm, storage, { projects: new MemoryProjectLibrary() }),
+  );
   return { editor, wasm, storage, module };
+}
+
+/** What this tab sent, less the listing it does to keep each session from its first edit. */
+function sent(wasm: FakeEditor): FakeEditor["requests"] {
+  return wasm.requests.filter((request) => request.cmd !== "session_list");
 }
 
 describe("snapshot utilities", () => {
@@ -131,7 +141,7 @@ describe("opening models", () => {
     const session = await editor.openFile(bytes, "Akari Final.clm");
 
     expect(session.id).toBe(1);
-    expect(wasm.requests.map((r) => r.cmd)).toEqual(["session_create"]);
+    expect(sent(wasm).map((r) => r.cmd)).toEqual(["session_create"]);
     expect(wasm.requests[0]).toMatchObject({ cmd: "session_create", name: "Akari_Final.clm" });
     expect(wasm.attached[0]).toEqual({ model: bytes });
     expect(wasm.writtenKeys()).toEqual([]);
@@ -149,7 +159,7 @@ describe("opening models", () => {
     const options = { blush: false, hair_shadow: true, clothing_shadows: true, tune_hair: false };
     await editor.importLayers({ ...layers, closedEyes: encoded("shut") }, options);
 
-    expect(wasm.requests).toMatchObject([
+    expect(sent(wasm)).toMatchObject([
       { cmd: "session_create", name: "Akari.clm", source: { format: "see_through", options } },
     ]);
     expect(wasm.attached[0]).toEqual({
@@ -196,29 +206,6 @@ describe("opening models", () => {
     expect(current!.warnings).toBeUndefined();
     expect((await editor.attachSession(launched!)).openWarnings).toEqual(["Removed spine \"Hair\" (hair)."]);
     expect((await editor.attachSession(current!)).openWarnings).toEqual([]);
-  });
-
-  test("importing reads the manifest here and attaches every texture it names", async () => {
-    const { editor, storage, wasm } = await inTab();
-    const manifest = new TextEncoder().encode(
-      JSON.stringify({ textures: [{ id: "a", path: "tex0.png" }, { id: "b", path: "tex1.png" }] }),
-    );
-    const tex0 = new TextEncoder().encode("a texture");
-    const tex1 = new TextEncoder().encode("another");
-    await storage.write("rig/model.json", manifest);
-    await storage.write("rig/tex0.png", tex0);
-    await storage.write("rig/tex1.png", tex1);
-
-    const session = await editor.importManifest("rig/model.json");
-
-    expect(session.id).toBe(1);
-    expect(wasm.requests.map((r) => r.cmd)).toEqual(["session_create"]);
-    expect(wasm.attached[0]).toEqual({
-      manifest,
-      "texture:tex0.png": tex0,
-      "texture:tex1.png": tex1,
-    });
-    expect(wasm.writtenKeys()).toEqual([]);
   });
 
   test("opening a file twice is two models", async () => {
@@ -268,7 +255,7 @@ describe("opening models", () => {
 
     await editor.closeSession(session.id);
 
-    expect(wasm.requests.map((request) => request.cmd)).toEqual(["session_create", "session_close"]);
+    expect(sent(wasm).map((request) => request.cmd)).toEqual(["session_create", "session_close"]);
     expect(await editor.listSessions()).toEqual([]);
     expect(editor.session(session.id)).toBeUndefined();
     expect(module.replicas[0]?.freed).toBe(true);
@@ -293,7 +280,7 @@ describe("opening models", () => {
 
     // A list refreshed only on open and close would show a model clean forever.
     await session.send({ cmd: "node_add", parent: "root", kind: "part", name: "hair" });
-    expect(changes).toBe(1);
+    expect(changes).toBeGreaterThan(0);
     off();
   });
 

@@ -5,9 +5,8 @@ import {
   Editor,
   InTabBackend,
   MemoryStorage,
-  OpfsStorage,
 } from "@catchlight/editor-core";
-import type { Backend, Session, Storage } from "@catchlight/editor-core";
+import type { Backend, Session } from "@catchlight/editor-core";
 import { CatchlightEditor, fitCamera } from "@catchlight/editor-web";
 import "@catchlight/editor-web/theme.css";
 // wasm-bindgen's bundler target initializes itself on import.
@@ -32,22 +31,10 @@ export async function start(): Promise<void> {
 
 async function pick(server: string | null): Promise<Backend> {
   if (server !== null) return ConnectedBackend.connect(server);
-  return new InTabBackend(new catchlight.CatchlightEditor(), await store(), {
-    keepEdited: true,
+  return new InTabBackend(new catchlight.CatchlightEditor(), new MemoryStorage(), {
     // SQLite, fetched only when a .clp file is brought in or taken away.
     clp: () => import("@catchlight/wasm/clp.js"),
   });
-}
-
-/** Private windows lack OPFS; fall back rather than refuse to start. */
-async function store(): Promise<Storage> {
-  if (!OpfsStorage.available()) return new MemoryStorage();
-  try {
-    return await OpfsStorage.open();
-  } catch (cause) {
-    report(cause);
-    return new MemoryStorage();
-  }
 }
 
 /** Reported rather than thrown: a failed starter should not withhold a working editor. */

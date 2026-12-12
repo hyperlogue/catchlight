@@ -9,7 +9,8 @@ export type { Camera } from "@catchlight/player";
 
 export * from "./protocol.gen.js";
 
-export { Editor, fileKey, opensLayers, opensModel } from "./editor.js";
+export { Editor, opensLayers, opensModel } from "./editor.js";
+export { fileKey } from "./file-key.js";
 export type { ExportedModel, ImageModel, ImageModelChange, Layers } from "./editor.js";
 export { Session } from "./session.js";
 export { MeshDraft, RecordingGesture } from "./authoring.js";
@@ -53,7 +54,7 @@ export type {
   SocketFactory,
   SocketLike,
 } from "./connected.js";
-export { MemoryStorage, NotFoundError, OpfsStorage } from "./storage.js";
+export { MemoryStorage, NotFoundError } from "./storage.js";
 export type { Storage } from "./storage.js";
 export {
   blobHash,

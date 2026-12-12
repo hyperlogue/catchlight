@@ -1,6 +1,6 @@
 /**
- * Keeps only the last path segment, so a save never writes back into a tree
- * the user did not name, and maps characters outside the key charset to `_`.
+ * Keeps only the last path segment, so a key never reaches into a tree the
+ * user did not name, and maps characters outside the key charset to `_`.
  */
 export function fileKey(name: string): string {
   const last = name.split(/[\\/]/).pop() ?? "";

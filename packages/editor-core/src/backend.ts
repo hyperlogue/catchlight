@@ -82,7 +82,7 @@ export interface Backend {
 
   /**
    * `undefined` when there is no copy in this tab (connected). A missing key
-   * in-tab is an error, since a save that reported a key wrote it.
+   * in-tab is an error, since an export that reported a key wrote it.
    */
   readFile(key: string): Promise<Uint8Array | undefined>;
 

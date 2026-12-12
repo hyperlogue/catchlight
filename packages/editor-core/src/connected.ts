@@ -180,7 +180,7 @@ export class ConnectedBackend implements Backend {
     return { ...reply, payload: bytes };
   }
 
-  /** `undefined`: the save landed in the editor's own store, which has no read route. */
+  /** `undefined`: the export landed in the editor's own store, which has no read route. */
   readFile(_key: string): Promise<Uint8Array | undefined> {
     return Promise.resolve(undefined);
   }

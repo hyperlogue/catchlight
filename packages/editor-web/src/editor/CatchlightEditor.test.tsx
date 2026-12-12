@@ -200,6 +200,7 @@ describe("the assembled editor", () => {
     const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
     await settle();
     expect(text(view, "[data-catchlight-version-trigger]")).toContain("Current");
+    const saves = wasm.requests.filter((r) => r.cmd === "session_save").length;
 
     await run(() =>
       document.body.dispatchEvent(
@@ -208,7 +209,7 @@ describe("the assembled editor", () => {
     );
     await settle();
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Version label");
-    expect(wasm.requests.some((r) => r.cmd === "session_save")).toBe(false);
+    expect(wasm.requests.filter((r) => r.cmd === "session_save")).toHaveLength(saves);
 
     await run(() => button(view, "[data-catchlight-review-tab]").click());
     await settle();
@@ -441,7 +442,6 @@ describe("the assembled editor", () => {
     const { editor } = await fakeStack({
       projects: new MemoryProjectLibrary(),
       saveAfter: { quietMs: 0, longestMs: 0 },
-      keepEdited: true,
     });
     const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
     await settle();
@@ -804,7 +804,10 @@ async function fakeStack(options: InTabOptions = {}): Promise<{
 }> {
   const module = fakeWasm();
   const wasm = new module.module.CatchlightEditor() as FakeEditor;
-  const editor = await Editor.create(module.module, new InTabBackend(wasm, new MemoryStorage(), options));
+  const editor = await Editor.create(module.module, new InTabBackend(wasm, new MemoryStorage(), {
+    projects: new MemoryProjectLibrary(),
+    ...options,
+  }));
   return { editor, wasm, gpu: module.gpu, viewports: module.viewports, module };
 }
 

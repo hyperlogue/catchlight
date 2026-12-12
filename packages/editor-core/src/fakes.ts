@@ -603,7 +603,7 @@ export class FakeEditor implements WasmEditor {
         if (!doc) return this.#noSession(id, request.session);
         const key = request.path ?? doc.file;
         if (!key || !this.placed.has(key) && !request.path) {
-          return this.#err(id, "no_save_path", "session has no file; pass a path to save");
+          return this.#err(id, "no_save_path", "the session is kept in no project; pass a .clp path to save");
         }
         if (!key.toLowerCase().endsWith(".clp")) {
           return this.#err(id, "bad_request", `a session is saved as a .clp project, which ${key} is not`);
@@ -1598,12 +1598,6 @@ export function fakeWasm(): FakeModule {
     failNextAcquire: undefined,
     module: {
       CatchlightEditor: FakeEditor,
-      manifestRequirements: (json: string): string[] => {
-        const doc = JSON.parse(json) as { textures?: Array<{ path?: string }> };
-        return (doc.textures ?? []).flatMap((t) =>
-          t.path === undefined ? [] : [t.path],
-        );
-      },
       seeThroughAttachments: (names: string[]): string[] => {
         const psd = names.find((name) => name.endsWith(".psd"));
         if (psd === undefined) throw new Error("expected a colour PSD");

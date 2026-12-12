@@ -195,12 +195,11 @@ describe("in-tab", () => {
     for (const each of [backend, other, third]) each.close();
   });
 
-  test("asked to, the tab keeps a session from its first edit, under a name of its own", async () => {
+  test("the tab keeps a session from its first edit, under a name of its own", async () => {
     const library = new MemoryProjectLibrary();
     const backend = new InTabBackend(new FakeEditor(), new MemoryStorage(), {
       projects: library,
       saveAfter: { quietMs: 0, longestMs: 0 },
-      keepEdited: true,
     });
     const add = (session: number) =>
       backend.send({ cmd: "node_add", session, parent: "root", kind: "group", name: null, node: null });

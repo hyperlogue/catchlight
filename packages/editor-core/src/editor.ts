@@ -16,7 +16,6 @@ import type {
 import type { Attachment, Backend, BackendLibrary, OkReply, OkReplyWithPayload, Unsubscribe } from "./backend.js";
 import { asProtocolError, expectResult, ProtocolError } from "./backend.js";
 import { Session } from "./session.js";
-import { joinKey, parentKey } from "./storage.js";
 import { Viewport } from "@catchlight/player";
 import type { WasmGpu } from "@catchlight/player";
 import type { WasmModule } from "./wasm.js";
@@ -129,8 +128,8 @@ export class Editor {
   }
 
   /**
-   * A `.clm` source is validated before the session becomes visible; it has
-   * no store path until saved. A `.clp` file is copied into the tab's library.
+   * A `.clm` source is validated before the session becomes visible; it is
+   * in no Project until placed. A `.clp` file is copied into the tab's library.
    */
   async openFile(bytes: Uint8Array, name: string): Promise<Session> {
     if (isProjectKey(name)) return this.importProject(bytes, name);
@@ -165,7 +164,7 @@ export class Editor {
     return layers;
   }
 
-  /** Rigs `layers` into a new session, which has no store path until saved. */
+  /** Rigs `layers` into a new session, which is in no Project until placed. */
   async importLayers(layers: Layers, options: RigOptions): Promise<Session> {
     const attachments = [...layers.artwork];
     if (layers.mouthSheet) attachments.push(["mouth_sheet", layers.mouthSheet]);
@@ -201,28 +200,6 @@ export class Editor {
     return imageModel(await this.#backend.sendWith(
       { cmd: "image_model_set", model: change.model ?? null, remove_key: change.removeKey ?? false },
       attachments,
-    ));
-  }
-
-  /**
-   * References resolve against the manifest's own key and attach under the
-   * name the manifest spells them with.
-   */
-  async importManifest(key: string): Promise<Session> {
-    const manifest = await this.#read(key);
-    let required: string[];
-    try {
-      required = this.#wasm.manifestRequirements(new TextDecoder().decode(manifest));
-    } catch (cause) {
-      throw asProtocolError(cause, "manifest");
-    }
-    const attachments: Attachment[] = [["manifest", manifest]];
-    for (const reference of required) {
-      attachments.push([`texture:${reference}`, await this.#read(joinKey(parentKey(key), reference))]);
-    }
-
-    return this.#adopt(await this.#backend.sendWith(
-      { cmd: "session_create", name: key, source: { format: "manifest" } }, attachments,
     ));
   }
 
@@ -390,15 +367,6 @@ export class Editor {
     this.#backend.close();
   }
 
-  async #read(key: string): Promise<Uint8Array> {
-    const bytes = await this.#backend.readFile(key);
-    if (bytes) return bytes;
-    throw new ProtocolError({
-      code: "io",
-      message: `${key} is not in this tab's store`,
-    });
-  }
-
   async #adopt(reply: OkReply): Promise<Session> {
     const { session: id, warnings } = expectResult(reply.body, "session");
     const session = await (this.#sessions.get(id) ?? this.#adoptId(id, reply.rev ?? 0));
@@ -451,4 +419,3 @@ async function bytesOf(file: File): Promise<Uint8Array> {
   return new Uint8Array(await file.arrayBuffer());
 }
 
-export { fileKey };

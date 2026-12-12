@@ -187,7 +187,7 @@ export function relativeTime(ms: number, now = Date.now()): string {
 function keptNote(kept: Kept): string | undefined {
   switch (kept) {
     case "unsaved":
-      return "Save the model to keep its versions.";
+      return "Not kept yet: versions are kept with the model once it is in a project.";
     case "unreadable":
       return "Versions kept with this model could not be read and were left untouched. New ones last until this editor closes.";
     case "stored":

@@ -8,7 +8,7 @@ import { EditorProvider, FileSave, keptInProject, saveKey, saveState, useFileSav
 import type { FileSaver, SaveOutcome } from "./index.js";
 import { fire, harness, mount, settle } from "./test/harness.js";
 
-describe("saving as", () => {
+describe("exporting as", () => {
   test("sends the key typed and downloads the bytes the store holds", async () => {
     const { editor, wasm } = await harness();
     const session = await editor.newSession("akari");

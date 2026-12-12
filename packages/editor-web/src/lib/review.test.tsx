@@ -245,7 +245,7 @@ describe("the review panel", () => {
     wasm.reviewKept = "unsaved";
     await run(() => session.refreshReview());
     await settle();
-    expect(note()?.textContent).toBe("Save the model to keep these comments.");
+    expect(note()?.textContent).toBe("Not kept yet: these comments are kept with the model once it is in a project.");
 
     wasm.reviewKept = "unreadable";
     await run(() => session.refreshReview());

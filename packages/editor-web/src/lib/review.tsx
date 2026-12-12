@@ -620,7 +620,7 @@ function ReviewKeptNote({ review }: { review: Review }) {
   if (review.kept === "stored" || review.threads.length === 0) return null;
   return (
     <p data-catchlight-review-kept={review.kept} role="status">
-      Save the model to keep these comments.
+      Not kept yet: these comments are kept with the model once it is in a project.
     </p>
   );
 }

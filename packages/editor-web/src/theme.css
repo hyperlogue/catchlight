@@ -2944,46 +2944,6 @@
     padding: 6px;
     justify-content: center;
   }
-  .catchlight [data-catchlight-key-gate] {
-    margin-bottom: 16px;
-    padding: 12px;
-    border: 1px solid color-mix(in srgb, var(--cl-warn) 30%, transparent);
-    border-radius: 7px;
-    background: color-mix(in srgb, var(--cl-warn) 5%, var(--cl-mantle));
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-  }
-  .catchlight [data-catchlight-key-gate] > div:first-child {
-    flex: 1;
-    min-width: 180px;
-  }
-  .catchlight [data-catchlight-key-gate] strong {
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--cl-warn);
-  }
-  .catchlight [data-catchlight-key-gate] p {
-    margin: 4px 0 0;
-    font-size: 11px;
-    color: var(--cl-text-secondary);
-  }
-  .catchlight [data-catchlight-key-gate] > div:nth-child(2) {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-  .catchlight [data-catchlight-key-gate] button {
-    font-size: 11px;
-    padding-inline: 8px;
-  }
-  .catchlight [data-catchlight-key-gate] small {
-    width: 100%;
-    font-size: 11px;
-    color: var(--cl-text-dim);
-  }
-
   .catchlight
     [data-catchlight-selection-overlay][data-recording]
     :is(
@@ -4566,8 +4526,7 @@
     .catchlight [data-mode]:not([data-mode="mesh"]) [data-catchlight-dock][data-open] {
       height: min(var(--cl-dock-height, 280px), 34dvh);
     }
-    .catchlight [data-mode="record"] [data-catchlight-dock][data-open]:has([data-paired]),
-    .catchlight [data-mode="record"] [data-catchlight-dock][data-open]:has([data-catchlight-key-gate]) {
+    .catchlight [data-mode="record"] [data-catchlight-dock][data-open]:has([data-paired]) {
       height: min(340px, 43dvh);
     }
     .catchlight [data-catchlight-status-selection],

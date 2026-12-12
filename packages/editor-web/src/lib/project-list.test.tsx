@@ -11,7 +11,6 @@ test("the tab's projects are listed, opened, renamed and deleted", async () => {
   const { editor } = await harness({
     projects: new MemoryProjectLibrary(),
     saveAfter: { quietMs: 0, longestMs: 0 },
-    keepEdited: true,
   });
   const opened: Session[] = [];
   const errors: unknown[] = [];

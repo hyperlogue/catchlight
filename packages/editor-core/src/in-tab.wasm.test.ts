@@ -36,7 +36,6 @@ test.skipIf(!built || !clpBuilt)(
       new InTabBackend(new CatchlightEditor(), new MemoryStorage(), {
         projects: new MemoryProjectLibrary(),
         saveAfter: { quietMs: 0, longestMs: 0 },
-        keepEdited: true,
         clp: loadClp,
       });
     const sessions = async (backend: InTabBackend) => {
@@ -100,8 +99,6 @@ test.skipIf(!built)(
     if (created.body.result !== "session") throw new Error("not a session");
     const id = created.body.session;
     await add(first, id, "a");
-    expect((await session(first)).dirty).toBe(true);
-    await first.send({ cmd: "session_save", session: id, path: "akari.clp" });
     expect(await session(first)).toMatchObject({ file: "akari.clp", dirty: false });
     const store = library.stores.get("akari.clp")!;
     expect((await store.read([])).revision).toBe(1);

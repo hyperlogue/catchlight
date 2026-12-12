@@ -16,8 +16,11 @@ const yaw = (): SessionEditCommand => ({
 
 });
 
+// The tab itself lists sessions and places each at its first edit.
+const TAB_OWN = new Set(["session_create", "session_list", "session_save"]);
+
 function sent(requests: Request[]): Request[] {
-  return requests.filter((request) => request.cmd !== "session_create");
+  return requests.filter((request) => !TAB_OWN.has(request.cmd));
 }
 
 function last(requests: Request[]): Request {

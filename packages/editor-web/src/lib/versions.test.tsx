@@ -138,7 +138,7 @@ describe("versions", () => {
     await click(view.container, "[data-catchlight-version-trigger]");
     expect(view.container.querySelector('[data-catchlight-version-option="3"]')?.textContent).toContain("hair pass");
     expect(view.container.querySelector('[data-catchlight-version-kept="unsaved"]')?.textContent).toBe(
-      "Save the model to keep its versions.",
+      "Not kept yet: versions are kept with the model once it is in a project.",
     );
   });
 

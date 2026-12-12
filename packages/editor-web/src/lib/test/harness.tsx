@@ -1,4 +1,4 @@
-import { Editor, InTabBackend, MemoryStorage } from "@catchlight/editor-core";
+import { Editor, InTabBackend, MemoryProjectLibrary, MemoryStorage } from "@catchlight/editor-core";
 import type { InTabOptions, Session } from "@catchlight/editor-core";
 import { FakeEditor, fakeWasm } from "@catchlight/editor-core/fakes";
 import type { FakeReplica, FakeViewport } from "@catchlight/editor-core/fakes";
@@ -16,7 +16,11 @@ export interface Harness {
 export async function harness(options: InTabOptions = {}): Promise<Harness> {
   const module = fakeWasm();
   const wasm = new module.module.CatchlightEditor() as FakeEditor;
-  const editor = await Editor.create(module.module, new InTabBackend(wasm, new MemoryStorage(), options));
+  const editor = await Editor.create(module.module, new InTabBackend(wasm, new MemoryStorage(), {
+    // Not the global IndexedDB another suite may have installed, which every test would share.
+    projects: new MemoryProjectLibrary(),
+    ...options,
+  }));
   return { editor, wasm, replicas: module.replicas, viewports: module.viewports };
 }
 

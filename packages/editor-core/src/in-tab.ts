@@ -41,12 +41,6 @@ export interface InTabOptions {
   projects?: ProjectLibrary;
   /** How long after an edit its Project is saved, and how long at most while edits keep coming. */
   saveAfter?: { quietMs: number; longestMs: number };
-  /**
-   * Keep every session made here in the library from its first edit, under
-   * a name made from its title, so that nothing waits to be saved. Off by
-   * default: a session is then kept once `session_save` names a key.
-   */
-  keepEdited?: boolean;
   /** Loads the module that reads and writes `.clp` files; without it they cannot be exchanged. */
   clp?: () => Promise<ClpModule>;
 }
@@ -74,8 +68,10 @@ export class InTabBackend implements Backend {
   #saveTimer: ReturnType<typeof setTimeout> | undefined;
   /** When the edits now waiting for a save began. */
   #unsavedSince: number | undefined;
-  #keepEdited: boolean;
-  /** Sessions made here that no Project holds yet. */
+  /**
+   * Sessions made here that no Project holds yet: each is kept in the
+   * library from its first edit, under a name made from its title.
+   */
   #unkept = new Set<number>();
   #keeping: Promise<void> | undefined;
   #clp: (() => Promise<ClpModule>) | undefined;
@@ -88,7 +84,6 @@ export class InTabBackend implements Backend {
       options.projects ??
       (typeof indexedDB === "undefined" ? new MemoryProjectLibrary() : new IndexedDbProjectLibrary());
     this.#saveAfter = options.saveAfter ?? { quietMs: 200, longestMs: 1000 };
-    this.#keepEdited = options.keepEdited ?? false;
     this.#clp = options.clp;
     this.#openai = new OpenAi(
       editor.defaultImageModel(),
@@ -139,18 +134,16 @@ export class InTabBackend implements Backend {
     if (command.cmd === "session_save" && command.path && reply.body.result === "saved") {
       await this.#place(editor, reply.body.path);
     }
-    if (this.#keepEdited) {
-      const made = reply.body.result === "session" || reply.body.result === "session_fork";
-      if (made && (command.cmd === "session_create" || command.cmd === "session_fork")) {
-        this.#unkept.add((reply.body as { session: number }).session);
-      }
-      if (this.#unkept.size > 0) {
-        const keeping = this.#keepWhatWasEdited(editor).finally(() => {
-          this.#keeping = undefined;
-        });
-        this.#keeping = keeping;
-        await keeping;
-      }
+    const made = reply.body.result === "session" || reply.body.result === "session_fork";
+    if (made && (command.cmd === "session_create" || command.cmd === "session_fork")) {
+      this.#unkept.add((reply.body as { session: number }).session);
+    }
+    if (this.#unkept.size > 0) {
+      const keeping = this.#keepWhatWasEdited(editor).finally(() => {
+        this.#keeping = undefined;
+      });
+      this.#keeping = keeping;
+      await keeping;
     }
     this.#release(editor);
     if (this.#kept.size > 0) this.#saveSoon();

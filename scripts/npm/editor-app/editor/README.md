@@ -6,7 +6,7 @@ with [`@catchlight/editor-cli`](https://www.npmjs.com/package/@catchlight/editor
 while you watch.
 
 ```sh
-npx @catchlight/editor character.clm   # open a model in the Editor
+npx @catchlight/editor character.clp   # open a model in the Editor
 ```
 
 Install it globally (`npm install -g @catchlight/editor`) to get a

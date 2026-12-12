@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { MemoryStorage, NotFoundError, OpfsStorage } from "./storage.js";
+import { MemoryStorage, NotFoundError } from "./storage.js";
 
 describe("MemoryStorage", () => {
   test("reads back what it wrote, and lists it sorted", async () => {
@@ -25,12 +25,5 @@ describe("MemoryStorage", () => {
     await storage.delete("a.clm");
     await storage.delete("a.clm");
     expect(await storage.list()).toEqual([]);
-  });
-});
-
-describe("OpfsStorage", () => {
-  test("refuses up front where there is no origin private file system", async () => {
-    expect(OpfsStorage.available()).toBe(false);
-    await expect(OpfsStorage.open()).rejects.toBeInstanceOf(Error);
   });
 });
