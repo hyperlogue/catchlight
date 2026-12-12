@@ -269,17 +269,21 @@ fn faded(mut layer: Layer, fade: impl Fn(usize, usize, f32) -> f32) -> Layer {
 
 #[must_use]
 pub fn with_side_face(stack: Stack) -> Stack {
-    with_head_guide(stack, None)
+    let anchors = frame::measure(&stack).ok();
+    with_head_guide(stack, anchors, None)
 }
 
-pub(crate) fn with_head_guide(mut stack: Stack, guide: Option<&crate::headgraph::Front>) -> Stack {
+pub(crate) fn with_head_guide(
+    mut stack: Stack,
+    mut anchors: Option<frame::Anchors>,
+    guide: Option<&crate::headgraph::Front>,
+) -> Stack {
     let found = stack
         .position("face")
         .and_then(|at| Some((at, stack.layers[at].bbox(SOLID)?)));
     let Some((face_at, mut bounds)) = found else {
         return stack;
     };
-    let mut anchors = frame::measure(&stack).ok();
     if let Some(face) = anchors
         .as_ref()
         .and_then(|a| super::scalp::paint(&stack, a, guide))

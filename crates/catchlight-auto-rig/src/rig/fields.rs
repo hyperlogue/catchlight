@@ -52,7 +52,9 @@ macro_rules! tuning {
 }
 
 tuning! {
+    /// Head turn in degrees at full yaw. Also limits guided playback unless overridden.
     turn_degrees: 21.6,
+    /// Head nod in degrees at full pitch. Also limits guided playback unless overridden.
     nod_degrees: 9.0,
     nod_down: 1.0,
     shift_x: 17.0,
@@ -95,8 +97,8 @@ tuning! {
     ear_tuck: 2.0,
     hair_roll_hold: 80.0,
     roll_degrees: 15.0,
-    /// How far the neck leans after the chin at a full head turn, in
-    /// degrees, pinned where it widens into the shoulders.
+    /// Set explicitly to replace automatic chin following with a fixed neck
+    /// lean in degrees at a full head turn.
     neck_follow_degrees: 19.0,
     body_roll_degrees: 10.0,
     body_turn_degrees: 30.0,
@@ -530,23 +532,26 @@ const BALL_BELOW: f64 = 0.5;
 impl Cranium {
     #[must_use]
     pub fn of(a: &Anchors) -> Self {
-        let ears: Vec<&Rect> = a.ears.values().collect();
+        let ears = &a.ears;
         let (top, lobe) = if ears.is_empty() {
             (a.eye_y, a.eye_y + 0.5 * (a.mouth_y - a.eye_y))
         } else {
             let count = ears.len() as f64;
             (
-                ears.iter().map(|ear| ear.y0).sum::<f64>() / count,
-                ears.iter().map(|ear| ear.y1).sum::<f64>() / count,
+                ears.values().map(|ear| ear.y0).sum::<f64>() / count,
+                ears.values().map(|ear| ear.y1).sum::<f64>() / count,
             )
         };
         let widest = |left: bool| {
-            a.head_outline
+            let outline = &a.head_outline;
+            let widths = if left { &outline.left } else { &outline.right };
+            outline
                 .ys
                 .iter()
-                .filter(|&&y| y <= top && y >= a.face.y0)
-                .map(|&y| (y, a.head_outline.half(left, y)))
-                .fold((top, a.head_outline.half(left, top)), |best, row| {
+                .copied()
+                .zip(widths.iter().copied())
+                .filter(|&(y, _)| y <= top && y >= a.face.y0)
+                .fold((top, outline.half(left, top)), |best, row| {
                     if row.1 > best.1 { row } else { best }
                 })
         };

@@ -99,6 +99,18 @@ impl Motion {
         self.shift + self.bend * offset
     }
 
+    // Limit stretch in the most affected direction while preserving the
+    // relative bend along both axes.
+    fn limit_bend(mut self, most: f64) -> Self {
+        let gram = self.bend.transpose() * self.bend;
+        let half = f64::midpoint(gram.x_axis.x, gram.y_axis.y);
+        let widest = (half + (half * half - gram.determinant()).max(0.0).sqrt()).sqrt();
+        if widest > most {
+            self.bend *= most / widest;
+        }
+        self
+    }
+
     /// The motion seen in a mirror.
     fn flipped(self) -> Self {
         let mirror = DMat2::from_diagonal(dvec2(-1.0, 1.0));
@@ -292,14 +304,7 @@ fn affine(points: &[(DVec2, DVec2, f64)], span: f64, (stiff, most): (f64, f64)) 
         }
         motion = Some(fitted);
     }
-    let mut motion = motion?;
-    let gram = motion.bend.transpose() * motion.bend;
-    let half = f64::midpoint(gram.x_axis.x, gram.y_axis.y);
-    let widest = (half + (half * half - gram.determinant()).max(0.0).sqrt()).sqrt();
-    if widest > most {
-        motion.bend *= most / widest;
-    }
-    Some(motion)
+    Some(motion?.limit_bend(most))
 }
 
 /// The motion that best moves each of a ball's outline places, given as its
@@ -351,17 +356,11 @@ fn across_outline(points: &[(DVec2, DVec2, f64)], span: f64) -> Motion {
             bend: DMat2::from_cols(dvec2(x[2], x[3]), dvec2(x[4], x[5])) / span,
         };
         for (&(at, out, far), w) in points.iter().zip(&mut weights) {
-            let miss = (out.dot(motion.shift + motion.bend * at) - far) / (NOISE * span);
+            let miss = (out.dot(motion.at(at)) - far) / (NOISE * span);
             *w = 1.0 / (1.0 + miss * miss);
         }
     }
-    let gram = motion.bend.transpose() * motion.bend;
-    let half = f64::midpoint(gram.x_axis.x, gram.y_axis.y);
-    let widest = (half + (half * half - gram.determinant()).max(0.0).sqrt()).sqrt();
-    if widest > BEND {
-        motion.bend *= BEND / widest;
-    }
-    motion
+    motion.limit_bend(BEND)
 }
 
 fn centre(points: impl Iterator<Item = DVec2>) -> DVec2 {

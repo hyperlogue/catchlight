@@ -82,6 +82,10 @@ fn cheek_raise(side: &str) -> Param {
     param(format!("cheek_{}_raise", long(side)), 0.0, 1.0, 0.0)
 }
 
+fn turn_axes() -> [Axis; 2] {
+    [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS))
+}
+
 fn halves(param: &Param) -> Axis {
     let Param { min, max, .. } = *param;
     Axis::new(param, [min, min / 2.0, 0.0, max / 2.0, max])
@@ -143,6 +147,17 @@ impl Rig {
         overrides: &[Override],
     ) -> Result<Self> {
         let anchors = frame::measure(stack)?;
+        let tuning = fields::single_image_tuning(&anchors);
+        Self::measured(stack, anchors, tuning, guides, overrides)
+    }
+
+    pub(crate) fn measured(
+        stack: &Stack,
+        anchors: Anchors,
+        mut tuning: Tuning,
+        guides: Option<&ExpressionGuides>,
+        overrides: &[Override],
+    ) -> Result<Self> {
         let guide = guides.and_then(|guides| guides.mouth.as_ref());
         let eyes = guides.and_then(|guides| guides.closed_eyes.as_ref());
         if let Some(guides) = guides {
@@ -159,7 +174,6 @@ impl Rig {
         let stack = with_eye_art(legs::separate(&stack), &anchors, guides)?;
         let chin = anchors.roll.to_canvas(dvec2(anchors.cx, anchors.chin_y));
         let stack = super::collar::with_facing(stack, chin.x);
-        let mut tuning = fields::single_image_tuning(&anchors);
         tuning.apply(overrides);
         let shown = stack.layers.iter().filter(|layer| layer.opacity > 0.0);
         let figure = Rect::union_all(shown.map(|layer| layer.bbox(SOLID)))
@@ -327,17 +341,33 @@ impl Rig {
         join_y
     }
 
+    fn angles(&self, keys: &[f64]) -> (f64, f64) {
+        (
+            self.travel.x * keys[0] / HEAD_YAW.max,
+            self.travel.y * keys[1] / HEAD_PITCH.max,
+        )
+    }
+
+    fn correction(&self, follow: Follow, p: DVec2, yaw: f64, pitch: f64) -> DVec2 {
+        self.track.as_ref().map_or(DVec2::ZERO, |track| {
+            track.at(follow, p, yaw, pitch) * self.tuning.head_track
+        })
+    }
+
+    fn shell(&self, p: DVec2, yaw: f64, pitch: f64) -> DVec2 {
+        fields::crowned(&self.anchors, p, yaw, pitch, &self.tuning)
+            + self.correction(Follow::Shell, p, yaw, pitch)
+    }
+
     fn neck_follow(&self) -> Deform<'_> {
         let pivot = self.chin();
         let jaw = self.neck_jaw(pivot.y);
         let base = self.neck_base(jaw, self.neck_join(pivot.y));
         let degrees = self.tuning.neck_follow_degrees;
-        let travel = self.travel;
-        let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
         if self.neck_lean_override {
-            return Deform::each(axes, move |p, v| {
-                let nod = 1.0 - NECK_NOD * travel.y * v[1] / 30.0;
-                fields::neck_follow(p, base, travel.x * v[0] / 30.0 * nod * degrees)
+            return Deform::each(turn_axes(), move |p, v| {
+                let (yaw, pitch) = self.angles(v);
+                fields::neck_follow(p, base, yaw * (1.0 - NECK_NOD * pitch) * degrees)
             });
         }
         let (a, t) = (&self.anchors, &self.tuning);
@@ -345,12 +375,9 @@ impl Rig {
         // A raised lapel or shoulder can reach the cheek beside a long open
         // neckline. Bend down to the measured opening in front of the neck.
         let base = base.max(jaw + 1.0);
-        Deform::new(axes, move |points, v| {
-            let (yaw, pitch) = (travel.x * v[0] / 30.0, travel.y * v[1] / 30.0);
-            let correction = self.track.as_ref().map_or(DVec2::ZERO, |track| {
-                track.at(Follow::Shell, chin, yaw, pitch)
-            });
-            let turned = chin + fields::crowned(a, chin, yaw, pitch, t) + t.head_track * correction;
+        Deform::new(turn_axes(), move |points, v| {
+            let (yaw, pitch) = self.angles(v);
+            let turned = chin + self.shell(chin, yaw, pitch);
             let placed = turned + fields::head_placement(a, turned, yaw, pitch, t);
             let delta = (a.roll.to_canvas(placed) - pivot) * dvec2(0.36, 0.12) * NECK_RESPONSE;
             points
@@ -589,14 +616,11 @@ impl<'a> Builder<'a> {
         aligned(self.a.roll, axes, field)
     }
 
-    fn turned(
-        &self,
-        field: impl Fn(&'a Anchors, DVec2, f64, f64, &'a Tuning) -> DVec2 + 'a,
-    ) -> Deform<'a> {
-        let (a, tuning, travel) = (self.a, self.tuning, self.rig.travel);
-        let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
-        self.aligned(axes, move |p, v| {
-            p + field(a, p, travel.x * v[0] / 30.0, travel.y * v[1] / 30.0, tuning)
+    fn turned(&self, field: impl Fn(&'a Rig, DVec2, f64, f64) -> DVec2 + 'a) -> Deform<'a> {
+        let rig = self.rig;
+        self.aligned(turn_axes(), move |p, v| {
+            let (yaw, pitch) = rig.angles(v);
+            p + field(rig, p, yaw, pitch)
         })
     }
 
@@ -607,10 +631,8 @@ impl<'a> Builder<'a> {
         follow: Follow,
         field: impl Fn(&'a Anchors, DVec2, f64, f64, &'a Tuning) -> DVec2 + 'a,
     ) -> Deform<'a> {
-        let track = self.rig.track.as_ref();
-        self.turned(move |a, p, yaw, pitch, tuning| {
-            let tracked = track.map_or(DVec2::ZERO, |track| track.at(follow, p, yaw, pitch));
-            field(a, p, yaw, pitch, tuning) + tracked * tuning.head_track
+        self.turned(move |rig, p, yaw, pitch| {
+            field(&rig.anchors, p, yaw, pitch, &rig.tuning) + rig.correction(follow, p, yaw, pitch)
         })
     }
 
@@ -668,9 +690,9 @@ impl<'a> Builder<'a> {
         let iris = eye.iris.map(|iris| {
             let irises = self.irises(&lids, &mut members, skin);
             let region = iris.pad(0.14, 0.0);
-            let turned = self.turned(move |a, p, yaw, _, tuning| {
-                let far = (region.cx() - a.cx) * yaw > 0.0;
-                fields::iris(&region, p, far, yaw, tuning)
+            let turned = self.turned(move |rig, p, yaw, _| {
+                let far = (region.cx() - rig.anchors.cx) * yaw > 0.0;
+                fields::iris(&region, p, far, yaw, &rig.tuning)
             });
             let name = format!("Iris {}", side.to_uppercase());
             Group::new(name, [turned], (3, 3), nodes(irises))
@@ -954,22 +976,14 @@ impl<'a> Builder<'a> {
         for (side, ear) in &self.a.ears {
             let members = self.take_side(Detail::Skin, &["ears", "earwear"], side);
             let name = format!("Ear {}", side.to_uppercase());
-            let (a, tuning, track) = (self.a, self.tuning, self.rig.track.as_ref());
-            let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
-            let travel = self.rig.travel;
-            let turned = Deform::aligned(a.roll, axes, move |points, v| {
-                let (yaw, pitch) = (travel.x * v[0] / 30.0, travel.y * v[1] / 30.0);
-                let follow = |p| {
-                    let correction =
-                        track.map_or(DVec2::ZERO, |t| t.at(Follow::Ear, p, yaw, pitch));
-                    fields::ear(a, p, yaw, pitch, tuning) + correction * tuning.head_track
-                };
-                let frame = fields::ear_frame(a, ear, yaw, tuning, follow);
-                let frame = fields::seat_ear(a, ear, frame, |p| {
-                    let correction =
-                        track.map_or(DVec2::ZERO, |t| t.at(Follow::Shell, p, yaw, pitch));
-                    fields::crowned(a, p, yaw, pitch, tuning) + correction * tuning.head_track
+            let (a, tuning, rig) = (self.a, self.tuning, self.rig);
+            let turned = Deform::aligned(a.roll, turn_axes(), move |points, v| {
+                let (yaw, pitch) = rig.angles(v);
+                let frame = fields::ear_frame(a, ear, yaw, tuning, |p| {
+                    fields::ear(a, p, yaw, pitch, tuning)
+                        + rig.correction(Follow::Ear, p, yaw, pitch)
                 });
+                let frame = fields::seat_ear(a, ear, frame, |p| rig.shell(p, yaw, pitch));
                 points.iter().map(|&p| frame.transform_point2(p)).collect()
             });
             out.push(Group::new(name, [turned], (3, 3), nodes(members)));
@@ -987,33 +1001,23 @@ impl<'a> Builder<'a> {
         }
         let jaw = super::jaw_shadow::Jaw::measure(self.stack.get("face")?, self.a)?;
         let jaw = Rc::new(jaw);
-        let (a, t, track, travel) = (
-            self.a,
-            self.tuning,
-            self.rig.track.as_ref(),
-            self.rig.travel,
-        );
-        let axes = [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS));
-        let light = self.rig.cast;
+        let rig = self.rig;
+        let light = rig.cast;
         let cast_at = move |pitch| light.at(NECK_RESPONSE * pitch);
-        let opening = self.rig.mouth.as_ref().map(|mouth| {
+        let opening = rig.mouth.as_ref().map(|mouth| {
             let jaw = Rc::clone(&jaw);
-            let rig = self.rig;
             let distance = JAW_DROP * mouth.hole.height();
             self.aligned([Axis::new(&mouth::OPEN, UNIT)], move |p, v| {
                 let caster = dvec2(p.x, jaw.height(p.x));
                 dvec2(p.x, p.y + v[0] * rig.jaw_drop(caster, distance))
             })
         });
-        let moved = Deform::aligned(a.roll, axes, move |points, v| {
-            let (yaw, pitch) = (travel.x * v[0] / 30.0, travel.y * v[1] / 30.0);
+        let moved = Deform::aligned(self.a.roll, turn_axes(), move |points, v| {
+            let (yaw, pitch) = rig.angles(v);
             if yaw == 0.0 && pitch == 0.0 {
                 return points.to_vec();
             }
-            let follow = |p| {
-                let correction = track.map_or(DVec2::ZERO, |t| t.at(Follow::Shell, p, yaw, pitch));
-                p + fields::crowned(a, p, yaw, pitch, t) + correction * t.head_track
-            };
+            let follow = |p| p + rig.shell(p, yaw, pitch);
             jaw.project(points, follow, cast_at(pitch).depth)
         });
         // In a straight neck column the projection is affine in height.
@@ -1026,7 +1030,7 @@ impl<'a> Builder<'a> {
         if light.varies_opacity() {
             part.fades
                 .push(Fade::new([Axis::new(&HEAD_PITCH, TURN_KEYS)], move |v| {
-                    cast_at(travel.y * v[0] / 30.0).opacity
+                    cast_at(rig.travel.y * v[0] / HEAD_PITCH.max).opacity
                 }));
         }
         Some(Group::new(
@@ -1059,7 +1063,7 @@ impl<'a> Builder<'a> {
         for part in &mut members {
             part.deforms.extend(carried.iter().cloned());
         }
-        let turned = self.tracked(Follow::Shell, fields::crowned);
+        let turned = self.turned(Rig::shell);
         // Fine enough that the jaw's line bends as smoothly as the field
         // moving it.
         Group::new("Face", [turned], (48, 48), nodes(members))
@@ -1273,7 +1277,8 @@ impl<'a> Builder<'a> {
         children.extend(self.hair(true).map(Node::from));
         let headwear = nodes(self.take(Detail::Hair, &["headwear"]));
         if !headwear.is_empty() {
-            let turned = self.turned(|a, p, yaw, pitch, t| {
+            let turned = self.turned(|rig, p, yaw, pitch| {
+                let (a, t) = (&rig.anchors, &rig.tuning);
                 let hair = fields::hair(a, p, yaw, pitch, true, t);
                 hair + (fields::face(a, p, yaw, pitch, t) - hair) * t.headwear_follow
             });
@@ -1286,7 +1291,9 @@ impl<'a> Builder<'a> {
             });
             children.push(Group::new("Head Hair", [turned], (8, 10), worn).into());
         }
-        let placed = self.turned(fields::head_placement);
+        let placed = self.turned(|rig, p, yaw, pitch| {
+            fields::head_placement(&rig.anchors, p, yaw, pitch, &rig.tuning)
+        });
         let head = Group::new("Head", [placed], (4, 5), children);
 
         let (a, tuning, pivot) = (self.a, self.tuning, self.rig.chin());

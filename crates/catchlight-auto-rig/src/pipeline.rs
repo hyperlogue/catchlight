@@ -24,15 +24,26 @@ pub struct ExpressionArt {
 }
 
 #[derive(Debug, Clone)]
+struct FittedHead {
+    stack: Stack,
+    anchors: Anchors,
+    tuning: fields::Tuning,
+    track: Option<Track>,
+    cast: headgraph::shadow::Cast,
+}
+
+fn prepare(stack: Stack, anchors: Anchors, middle: Option<&headgraph::Front>) -> Stack {
+    let stack = with_head_guide(stack, Some(anchors), middle);
+    with_neck_under_face(with_chest_shadow_join(stack))
+}
+
+#[derive(Debug, Clone)]
 pub struct Character {
     picture: Rgb8,
     stack: Stack,
     anchors: Anchors,
     options: Options,
-    head: Vec<Override>,
-    track: Option<Track>,
-    middle: Option<headgraph::Front>,
-    cast: headgraph::shadow::Cast,
+    head: Option<FittedHead>,
     tuning: Vec<Override>,
 }
 
@@ -48,10 +59,7 @@ impl Character {
             stack,
             anchors,
             options,
-            head: Vec::new(),
-            track: None,
-            middle: None,
-            cast: headgraph::shadow::Cast::default(),
+            head: None,
             tuning: Vec::new(),
         })
     }
@@ -72,6 +80,10 @@ impl Character {
         let read = headgraph::read(&graph, &sent, |picture, region| {
             landmarker.locate(picture, region)
         });
+        self.apply_guide(&graph, read)
+    }
+
+    fn apply_guide(&mut self, graph: &Rgb8, read: headgraph::Reading) -> Result<HeadFit> {
         if !read.doubts.is_empty() {
             let doubts = read.doubts.join(", ");
             return Err(RigError::Expression(format!(
@@ -80,8 +92,11 @@ impl Character {
         }
         let middle = read
             .middle
-            .map(|outline| headgraph::Front::new(outline, &graph));
-        let anchors = frame::measure(&self.prepared(middle.as_ref()))?;
+            .map(|outline| headgraph::Front::new(outline, graph));
+        // Keep the original layers and registration for expression art and
+        // subsequent fits. Build from the exact surface the solver measured.
+        let stack = prepare(self.stack.clone(), self.anchors.clone(), middle.as_ref());
+        let anchors = frame::measure(&stack)?;
         // Keep the guide fit independent of the playback nod limit. Its
         // starting angles also serve as priors for the landmark solver.
         let start = fields::Tuning {
@@ -91,31 +106,24 @@ impl Character {
         let mut fit = head_fit::fit(&anchors, &read.rest, &read.views, &start);
         let mut fitted = start;
         fitted.apply(&fit.tuning);
-        self.track = head_track::track(
+        let track = head_track::track(
             &anchors,
             &read.rest,
             &read.views,
             middle.as_ref().map(|front| &front.silhouette),
             &fitted,
         );
-        fit.tracked = self
-            .track
+        fit.tracked = track
             .as_ref()
             .map(|track| head_fit::tracked_miss(&anchors, &read.rest, &read.views, &fitted, track));
-        self.middle = middle;
-        self.cast = read.cast;
-        self.head.clone_from(&fit.tuning);
-        // The solver only returns knobs that moved away from its priors.
-        if !self.head.iter().any(|knob| knob.key() == "nod_degrees") {
-            self.head
-                .push(Override::new("nod_degrees", fitted.nod_degrees));
-        }
+        self.head = Some(FittedHead {
+            stack,
+            anchors,
+            tuning: fitted,
+            track,
+            cast: read.cast,
+        });
         Ok(fit)
-    }
-
-    fn prepared(&self, middle: Option<&headgraph::Front>) -> Stack {
-        let stack = with_head_guide(self.stack.clone(), middle);
-        with_neck_under_face(with_chest_shadow_join(stack))
     }
 
     pub fn request(&self, drawing: Drawing) -> Result<Option<ArtRequest>> {
@@ -137,15 +145,23 @@ impl Character {
             art.mouth_sheet.as_deref(),
             art.closed_eyes.as_deref(),
         )?;
-        let stack = self.prepared(self.middle.as_ref());
-        let guided = !self.head.is_empty();
-        let mut tuning = self.head;
-        tuning.extend_from_slice(&self.tuning);
-        let mut rig = Rig::tuned(&stack, Some(&guides), &tuning)?.with_track(self.track);
-        rig.cast = self.cast;
-        if guided {
+        let rig = if let Some(head) = self.head {
+            drop(self.stack);
+            let mut rig = Rig::measured(
+                &head.stack,
+                head.anchors,
+                head.tuning,
+                Some(&guides),
+                &self.tuning,
+            )?
+            .with_track(head.track);
+            rig.cast = head.cast;
             rig.limit_fitted_travel(&self.tuning);
-        }
+            rig
+        } else {
+            let stack = prepare(self.stack, self.anchors, None);
+            Rig::tuned(&stack, Some(&guides), &self.tuning)?
+        };
         let mut model = Model::from_clm_file(&document(&rig)?)?;
         fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
         if self.options.tune_hair {
@@ -194,6 +210,34 @@ mod tests {
             drawing: None,
             head: None,
         }
+    }
+
+    #[test]
+    fn an_exact_guide_keeps_its_calibration_even_if_a_later_guide_fails() {
+        use crate::rig::head_fit::tests::{rest, views};
+        let mut character = Character::new(&export(), Options::default()).unwrap();
+        let stack = prepare(character.stack.clone(), character.anchors.clone(), None);
+        let anchors = frame::measure(&stack).unwrap();
+        let expected = fields::Tuning {
+            nod_degrees: 4.5,
+            ..fields::single_image_tuning(&anchors)
+        };
+        let marks = rest(&anchors);
+        let mut read = headgraph::Reading {
+            rest: marks,
+            views: views(&anchors, &marks, &expected, true),
+            middle: None,
+            cast: headgraph::shadow::Cast::default(),
+            doubts: Vec::new(),
+        };
+        let graph = Rgb8::new(3, 3, [255; 3]);
+        let fit = character.apply_guide(&graph, read.clone()).unwrap();
+        assert!(fit.tuning.is_empty());
+        read.doubts.push("missing middle view".into());
+        assert!(character.apply_guide(&graph, read).is_err());
+        let head = character.head.unwrap();
+        assert_eq!(head.tuning, expected);
+        assert_eq!(head.anchors, anchors);
     }
 
     #[test]
