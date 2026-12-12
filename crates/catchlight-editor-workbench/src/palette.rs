@@ -145,9 +145,9 @@ impl Workbench {
                 true,
             ),
             command(
-                WindowAction::PastJobs,
-                "Past Character Jobs…",
-                "Reopen, rename or delete a character you started",
+                WindowAction::RecentProjects,
+                "Recent Projects…",
+                "Reopen a project you saved or opened lately",
                 "history",
                 true,
             ),

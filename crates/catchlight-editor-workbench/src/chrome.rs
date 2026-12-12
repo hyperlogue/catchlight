@@ -92,8 +92,8 @@ pub enum WindowAction {
     NewFromDrawing,
     /// Opens the character jobs panel on a new character's layers.
     ImportLayers,
-    /// Opens the past character jobs' dialog.
-    PastJobs,
+    /// Opens the recent projects' dialog.
+    RecentProjects,
     ImportArtwork,
     /// Makes sure the edits are saved, or asks where to keep a model kept
     /// nowhere.
@@ -791,7 +791,7 @@ impl Workbench {
                         "New Character from Drawing…",
                         "spark",
                     ),
-                    Control::new(WindowAction::PastJobs, "Past Character Jobs…", "history"),
+                    Control::new(WindowAction::RecentProjects, "Recent Projects…", "history"),
                     Control::new(WindowAction::ImportLayers, "Import Layers…", "composite"),
                     Control::new(WindowAction::ImportArtwork, "Import artwork…", "upload")
                         .enabled(self.can_import_artwork(active)),
@@ -1014,6 +1014,21 @@ impl Workbench {
                 extensions: &["clp"],
                 help: Vec::new(),
             },
+            PromptKind::CharacterLocation { title, .. } => PromptWording {
+                title: "Save the new character",
+                text: "A .clp project keeps the character, everything made for it and every \
+                       paid reply as it arrives. Choose where it goes before anything is made."
+                    .to_owned(),
+                warning: None,
+                answers: vec![
+                    button(Choice::SaveDialog, "Choose where…", Primary),
+                    button(answer(Answer::Cancel), "Cancel", Plain),
+                ],
+                dismiss: Answer::Cancel,
+                file_name: Some(file_name(None, title, "clp")),
+                extensions: &["clp"],
+                help: Vec::new(),
+            },
             PromptKind::SaveFailed { title, problem, .. } => PromptWording {
                 title: "Your last changes are not saved",
                 text: format!("“{title}” could not be saved: {problem}"),
@@ -1178,8 +1193,8 @@ impl Workbench {
                 self.open_new_character(Target::Layers);
                 Ok(Ran::Done)
             }
-            WindowAction::PastJobs => {
-                self.open_past_jobs();
+            WindowAction::RecentProjects => {
+                self.open_recent_projects();
                 Ok(Ran::Done)
             }
             WindowAction::Save => self.save(session?).map(|_| Ran::Done),

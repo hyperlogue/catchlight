@@ -1,6 +1,7 @@
 //! What the character jobs panel shows, as plain data a view draws without
 //! a word or a rule of its own, and the chip that stands for a hidden run.
 
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -8,14 +9,13 @@ use catchlight_editor_protocol::{ApiKeySource, ImageService};
 use catchlight_editor_server::Unit;
 pub use catchlight_editor_server::character_job::FileState;
 use catchlight_editor_server::character_job::{
-    CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, JobFile, JobSummary, LAYER_INFO, LAYERS, MOUTH_SHEET,
-    tuning_keys,
+    CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, JobFile, LAYER_INFO, LAYERS, MOUTH_SHEET, tuning_keys,
 };
 
 use super::words::{self, Problem, plural, service_name, unit_title};
 use super::{
-    CharacterJobId, Content, JobPanel, JobStep, Loaded, RigStep, SERVICES, Selected, Target,
-    UnitState, Units, records_of, service_slot, tuning_value,
+    Content, JobPanel, JobStep, Loaded, RigStep, SERVICES, Selected, Target, UnitState, Units,
+    records_of, service_slot, tuning_value,
 };
 use crate::workbench::Workbench;
 
@@ -67,93 +67,46 @@ pub struct SaveButton {
     pub extensions: &'static [&'static str],
 }
 
-/// A button that opens a save dialog; the path chosen goes to
-/// [`Workbench::export_character_job`].
+/// One recent project. Clicking it is [`Workbench::open_recent_project`]
+/// with [`Self::path`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExportButton {
-    pub label: &'static str,
-    pub file_name: String,
-}
-
-/// A job that cannot be read, among the past jobs: only deleting it is
-/// offered.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnreadableCard {
-    /// Why, as one plain sentence.
-    pub reason: String,
-    /// "Its folder: …".
-    pub folder: String,
-    /// The technical cause, shown dim and monospaced.
-    pub detail: String,
-    pub note: &'static str,
-    /// The folder and the detail show, in full, on the card:
-    /// [`Workbench::toggle_past_job_details`].
-    pub expanded: bool,
-    /// "Show details" or "Hide details".
-    pub toggle: &'static str,
-}
-
-/// One past job. Clicking it is [`Workbench::open_past_job`], or for one
-/// that cannot be read [`Workbench::toggle_past_job_details`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JobCard {
+pub struct ProjectCard {
     /// For element ids.
     pub id: String,
-    pub job: CharacterJobId,
+    pub path: PathBuf,
     pub name: String,
-    /// How far it is: "Needs a drawing", "Ready to split", "Layers ready",
-    /// "Ready to rig", "Rigged", or "Cannot be read".
-    pub note: &'static str,
-    /// A run goes on it.
-    pub running: Option<&'static str>,
-    /// The note with when the job last changed, or that it is generating:
-    /// "Ready to rig · 8 minutes ago".
+    /// Its folder and when it was last opened: "Pictures · 8 minutes ago".
     pub detail: String,
-    /// What it holds, telling apart jobs of one name: "drawing · 17
-    /// layers · mouth, eyes, head turns".
-    pub layers: Option<String>,
-    /// The top of the job's drawing or layers, square; `None` shows a
-    /// neutral mark.
+    /// The top of its drawing, square; `None` shows a neutral mark.
     pub thumbnail: Option<super::Picture>,
-    /// The job the steps showed last, marked with [`Self::open_mark`].
+    /// The project of the character the steps showed last, marked with
+    /// [`Self::open_mark`].
     pub open: bool,
     pub open_mark: Option<&'static str>,
-    /// Renaming takes the new name through
-    /// [`Workbench::rename_character_job`].
-    pub rename: Option<&'static str>,
-    pub export: Option<ExportButton>,
-    /// Asks through [`Workbench::delete_character_job`].
-    pub delete: Button,
-    /// Drawn quieter: a job that cannot be read.
-    pub dim: bool,
-    pub unreadable: Option<UnreadableCard>,
+    /// Takes it off the list, its file kept:
+    /// [`Workbench::remove_recent_project`].
+    pub remove: &'static str,
 }
 
-/// What shows while there are no past jobs.
+/// What shows while there are no recent projects.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EmptyPast {
+pub struct EmptyRecent {
     pub title: &'static str,
     pub text: &'static str,
 }
 
-/// The past jobs' own dialog: [`Workbench::open_past_jobs`]. Closing it
-/// is [`Workbench::close_past_jobs`].
+/// The recent projects' own dialog: [`Workbench::open_recent_projects`].
+/// Closing it is [`Workbench::close_recent_projects`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PastJobsView {
+pub struct RecentProjectsView {
     pub title: &'static str,
     pub close: &'static str,
-    /// [`Workbench::new_character_from_past`].
+    /// [`Workbench::new_character_from_recent`].
     pub new: Button,
-    /// Opens a file dialog titled [`Self::import_dialog`] for one zip file,
-    /// which goes to [`Workbench::import_character_job`].
-    pub import: Button,
-    pub import_dialog: &'static str,
     pub error: Option<String>,
-    pub no_store: Option<&'static str>,
     pub busy: Option<&'static str>,
-    pub cards: Vec<JobCard>,
-    pub empty: Option<EmptyPast>,
-    pub confirm: Option<ConfirmView>,
+    pub cards: Vec<ProjectCard>,
+    pub empty: Option<EmptyRecent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -488,22 +441,6 @@ pub enum PreviewBody {
     Generate(Box<GenerateView>),
     File(Box<FileView>),
     Layers(Box<LayersView>),
-    /// A job whose record cannot be read: only deleting it is offered.
-    Unreadable(UnreadableView),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnreadableView {
-    /// Deleting it asks through [`Workbench::delete_character_job`].
-    pub job: CharacterJobId,
-    pub title: &'static str,
-    pub reason: String,
-    /// "Its folder: …".
-    pub folder: String,
-    /// The technical cause, shown dim and monospaced.
-    pub detail: String,
-    pub note: &'static str,
-    pub delete: Button,
 }
 
 /// The files step's right side: what the selected file shows.
@@ -570,13 +507,11 @@ pub struct RigView {
     /// What goes into the rig.
     pub inputs_title: &'static str,
     pub inputs: Vec<RigInput>,
-    /// [`Workbench::set_rig_name`], kept by [`Workbench::commit_rig_name`].
-    pub name_label: &'static str,
-    pub name: String,
     pub steps_title: &'static str,
     pub steps: Vec<RigSwitch>,
     pub tuning: TuningView,
-    /// [`Workbench::create_character`].
+    /// [`Workbench::create_character`]: "Rig again" once rigged, which
+    /// replaces the model.
     pub create: Button,
     /// "Rigging…" while it rigs, else when it was last rigged.
     pub status: Option<String>,
@@ -642,13 +577,13 @@ impl Footer {
     }
 }
 
-/// Deleting a job waits for this: [`Workbench::confirm_character_job_delete`]
-/// or [`Workbench::cancel_character_job_delete`].
+/// Rigging again over hand edits waits for this:
+/// [`Workbench::confirm_character_rig`] or
+/// [`Workbench::cancel_character_rig`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmView {
     pub title: String,
-    pub text: &'static str,
-    /// Only when the job holds paid replies.
+    pub text: String,
     pub warning: Option<&'static str>,
     pub cancel: &'static str,
     pub confirm: &'static str,
@@ -663,12 +598,10 @@ pub struct JobPanelView {
     /// [`Workbench::close_character_jobs`]: "Hide" while a run goes.
     pub close: &'static str,
     pub error: Option<String>,
-    /// There is no folder to keep characters in; nothing else is offered.
-    pub no_store: Option<&'static str>,
-    /// "Reading…" while the store is read or changed.
+    /// "Reading…" while the jobs are read or changed.
     pub busy: Option<&'static str>,
-    /// [`Workbench::browse_past_jobs`]: the steps' dialog gives way to the
-    /// past jobs' own.
+    /// [`Workbench::browse_recent_projects`]: the steps' dialog gives way
+    /// to the recent projects' own.
     pub browse: Button,
     /// In the middle of the title bar.
     pub steps: Vec<StepView>,
@@ -688,49 +621,6 @@ pub struct JobPanelView {
 pub struct JobChip {
     pub text: String,
     pub failed: bool,
-}
-
-fn note(summary: &JobSummary) -> &'static str {
-    use catchlight_editor_protocol::ExpressionArtKind::{ClosedEyes, MouthSheet};
-    if summary.rigged.is_some() {
-        "Rigged"
-    } else if summary.has_layers
-        && summary.pictures.contains(&MouthSheet)
-        && summary.pictures.contains(&ClosedEyes)
-    {
-        "Ready to rig"
-    } else if summary.has_layers {
-        "Layers ready"
-    } else if summary.has_drawing {
-        "Ready to split"
-    } else {
-        "Needs a drawing"
-    }
-}
-
-/// What a job holds, short: "drawing · 17 layers · mouth, eyes".
-fn holds(summary: &JobSummary) -> Option<String> {
-    use catchlight_editor_protocol::ExpressionArtKind::{ClosedEyes, HeadGraph, MouthSheet};
-    let mut parts = Vec::new();
-    if summary.has_drawing {
-        parts.push("drawing".to_owned());
-    }
-    if let Some((count, _)) = summary.layers {
-        parts.push(plural(count, "layer", "layers"));
-    }
-    let pictures: Vec<&str> = [
-        (MouthSheet, "mouth"),
-        (ClosedEyes, "eyes"),
-        (HeadGraph, "head turns"),
-    ]
-    .into_iter()
-    .filter(|(kind, _)| summary.pictures.contains(kind))
-    .map(|(_, name)| name)
-    .collect();
-    if !pictures.is_empty() {
-        parts.push(pictures.join(", "));
-    }
-    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 const fn badge(state: FileState) -> &'static str {
@@ -858,9 +748,6 @@ const OUTDATED: &str = "outdated";
 
 const READING: &str = "Reading…";
 
-const UNREADABLE_NOTE: &str =
-    "It may still hold replies that were paid for. Catchlight can only delete it.";
-
 /// The most characters of a file name a version's row shows.
 const ROW_NAME: usize = 26;
 
@@ -875,120 +762,62 @@ impl JobPanel {
         Some((ran.units.clone(), false, &ran.name))
     }
 
-    /// The past jobs' dialog, with times as of `wall`.
+    /// The recent projects' dialog, with times as of `wall`; `shown` is
+    /// the project of the character the steps show.
     #[must_use]
-    pub fn past_view(&self, wall: SystemTime) -> PastJobsView {
-        let mut cards = Vec::new();
-        for summary in &self.list {
-            let running = self.running_on(&summary.id);
-            let generating = running.then_some("Generating…");
-            let open = self.selected() == Some(&summary.id);
-            cards.push(JobCard {
-                id: format!("job-{}", summary.id),
-                job: summary.id.clone(),
-                name: summary.name.clone(),
-                note: note(summary),
-                running: generating,
-                detail: generating.map_or_else(
-                    || {
-                        let when = summary.rigged.unwrap_or(summary.changed);
-                        format!("{} · {}", note(summary), words::ago(when, wall))
-                    },
-                    str::to_owned,
-                ),
-                layers: holds(summary),
-                thumbnail: self
-                    .pictures
-                    .thumbnails
-                    .iter()
-                    .find(|(job, _)| job == &summary.id)
-                    .map(|(_, picture)| picture.clone()),
-                open,
-                open_mark: open.then_some("Last opened"),
-                rename: Some("Rename"),
-                export: Some(ExportButton {
-                    label: "Export as a zip file",
-                    file_name: words::export_name(&summary.name),
-                }),
-                delete: Button::new("Delete", running.then(|| "Stop its run first.".to_owned())),
-                dim: false,
-                unreadable: None,
-            });
-        }
-        for job in &self.unreadable {
-            let expanded = self.details.as_ref() == Some(&job.id);
-            cards.push(JobCard {
-                id: format!("job-{}", job.id),
-                job: job.id.clone(),
-                name: "Cannot be read".to_owned(),
-                note: "Cannot be read",
-                running: None,
-                detail: job.reason.clone(),
-                layers: None,
-                thumbnail: None,
-                open: false,
-                open_mark: None,
-                rename: None,
-                export: None,
-                delete: Button::new("Delete", None),
-                dim: true,
-                unreadable: Some(UnreadableCard {
-                    reason: job.reason.clone(),
-                    folder: format!("Its folder: {}", job.dir.display()),
-                    detail: job.detail.clone(),
-                    note: UNREADABLE_NOTE,
-                    expanded,
-                    toggle: if expanded {
-                        "Hide details"
-                    } else {
-                        "Show details"
-                    },
-                }),
-            });
-        }
-        let empty = (cards.is_empty() && self.listed).then_some(EmptyPast {
-            title: "No characters yet",
+    pub fn recent_view(
+        &self,
+        wall: SystemTime,
+        shown: Option<&std::path::Path>,
+    ) -> RecentProjectsView {
+        let cards: Vec<ProjectCard> = self
+            .list
+            .iter()
+            .enumerate()
+            .map(|(at, project)| {
+                let open = shown == Some(project.path.as_path());
+                let folder = project
+                    .path
+                    .parent()
+                    .and_then(|folder| folder.file_name())
+                    .map_or_else(String::new, |folder| folder.to_string_lossy().into_owned());
+                ProjectCard {
+                    id: format!("project-{at}"),
+                    path: project.path.clone(),
+                    name: project.name.clone(),
+                    detail: format!("{folder} · {}", words::ago(project.opened, wall)),
+                    thumbnail: self
+                        .pictures
+                        .thumbnails
+                        .iter()
+                        .find(|(path, _)| *path == project.path)
+                        .map(|(_, picture)| picture.clone()),
+                    open,
+                    open_mark: open.then_some("Shown"),
+                    remove: "Remove from list",
+                }
+            })
+            .collect();
+        let empty = (cards.is_empty() && self.listed).then_some(EmptyRecent {
+            title: "No projects yet",
             text: "Start a new character, or drop a drawing or layers here.",
         });
-        PastJobsView {
-            title: "Past jobs",
+        RecentProjectsView {
+            title: "Recent projects",
             close: "Close",
-            new: self.new_button(),
-            import: Button::new(
-                "Import…",
-                if self.store_missing() {
-                    Some("There is nowhere to keep characters.".to_owned())
-                } else {
-                    self.busy().then(|| READING.to_owned())
-                },
-            ),
-            import_dialog: "Import a character from a zip file",
+            new: Button::new("New character", None),
             error: self.error.clone(),
-            no_store: self.store_missing().then_some(super::NO_STORE),
             busy: self.busy().then_some(READING),
             cards,
             empty,
-            confirm: self.confirm_view(),
         }
-    }
-
-    fn new_button(&self) -> Button {
-        Button::new(
-            "New character",
-            self.store_missing()
-                .then(|| "There is nowhere to keep characters.".to_owned()),
-        )
     }
 
     /// The job's name beside the title.
     fn subtitle(&self) -> Option<String> {
         match self.selected.as_ref()? {
             Selected::Draft => Some(super::NEW_NAME.to_owned()),
-            Selected::Job(id) => self
-                .list
-                .iter()
-                .find(|summary| &summary.id == id)
-                .map(|summary| summary.name.clone()),
+            Selected::Job(_) => self.loaded_job().map(|loaded| loaded.job.name().to_owned()),
         }
     }
 
@@ -1170,7 +999,7 @@ impl JobPanel {
         image: &'static str,
         layers: [&'static str; 2],
     ) -> Vec<PickButton> {
-        let enabled = !self.store_missing();
+        let enabled = true;
         match target {
             Target::Layers => vec![
                 PickButton {
@@ -1507,7 +1336,7 @@ impl JobPanel {
                 dialog: "Choose a file",
                 want: Want::File(words::extensions(key)),
                 target: Target::File(key.to_owned()),
-                enabled: !self.store_missing(),
+                enabled: true,
             },
             save: SaveButton {
                 label: "Save a copy…",
@@ -1605,23 +1434,8 @@ impl JobPanel {
 
     fn body(&self, wall: SystemTime) -> PreviewBody {
         let Some(selected) = &self.selected else {
-            return PreviewBody::Empty("Start a new character, or open one from the past jobs.");
+            return PreviewBody::Empty("Start a new character, or open a recent project.");
         };
-        if let Some(job) = self
-            .unreadable
-            .iter()
-            .find(|job| self.selected() == Some(&job.id))
-        {
-            return PreviewBody::Unreadable(UnreadableView {
-                job: job.id.clone(),
-                delete: Button::new("Delete…", None),
-                title: "This character cannot be read",
-                reason: job.reason.clone(),
-                folder: format!("Its folder: {}", job.dir.display()),
-                detail: job.detail.clone(),
-                note: UNREADABLE_NOTE,
-            });
-        }
         let Some(target) = &self.target else {
             return PreviewBody::Empty(READING);
         };
@@ -1901,8 +1715,6 @@ impl JobPanel {
             reason,
             inputs_title: "Made from",
             inputs: self.rig_inputs(),
-            name_label: "Name",
-            name: self.form.name.clone(),
             steps_title: "Rig details",
             steps: RigStep::ALL
                 .into_iter()
@@ -1919,10 +1731,10 @@ impl JobPanel {
                 })
                 .collect(),
             tuning: self.tuning_view(),
-            // A model was made from this job already: another is a new tab.
+            // A model was made from this job already: another replaces it.
             create: Button::new(
                 if self.loaded_job().is_some_and(|l| l.job.rigged().is_some()) {
-                    "Create character again"
+                    "Rig again"
                 } else {
                     "Create character"
                 },
@@ -1934,27 +1746,22 @@ impl JobPanel {
     }
 
     fn confirm_view(&self) -> Option<ConfirmView> {
-        let id = self.confirm.as_ref()?;
-        let unreadable = self.unreadable.iter().any(|job| &job.id == id);
-        if unreadable {
-            return Some(ConfirmView {
-                title: "Delete this character's folder?".to_owned(),
-                text: "Its record cannot be read, so Catchlight cannot tell what it holds.",
-                warning: Some("Anything that was paid for to make it is gone for good."),
-                cancel: "Keep it",
-                confirm: "Delete",
-            });
+        if !self.confirm_rig {
+            return None;
         }
-        let summary = self.list.iter().find(|summary| &summary.id == id);
-        let name = summary.map_or("this character", |summary| summary.name.as_str());
-        let paid = summary.is_some_and(|summary| summary.paid);
+        let name = self
+            .loaded_job()
+            .map_or("this character", |loaded| loaded.job.name());
         Some(ConfirmView {
-            title: format!("Delete {name}?"),
-            text: "Its drawing, layers, pictures and every version of them are removed from \
-                   this computer.",
-            warning: paid.then_some("What was paid for to generate them is gone for good."),
-            cancel: "Keep it",
-            confirm: "Delete",
+            title: format!("Rig {name} again?"),
+            text: format!(
+                "{name} has changes made by hand since it was last rigged. Rigging again \
+                 replaces the model and those changes with it. The model as it is now is \
+                 saved as a version first, so it can be brought back."
+            ),
+            warning: None,
+            cancel: "Keep the model",
+            confirm: "Rig again",
         })
     }
 
@@ -1962,14 +1769,9 @@ impl JobPanel {
     /// `wall`.
     #[must_use]
     pub fn view(&self, now: Instant, wall: SystemTime) -> JobPanelView {
-        let no_store = self.store_missing().then_some(super::NO_STORE);
         let assets = AssetsView {
             run: self.run_view(now),
-            body: if no_store.is_some() {
-                PreviewBody::Empty(super::NO_STORE)
-            } else {
-                self.body(wall)
-            },
+            body: self.body(wall),
         };
         let rig = self.rig_view(wall);
         JobPanelView {
@@ -1977,9 +1779,8 @@ impl JobPanel {
             subtitle: self.subtitle(),
             close: if self.run.is_some() { "Hide" } else { "Close" },
             error: self.error.clone(),
-            no_store,
             busy: self.busy().then_some(READING),
-            browse: Button::new("Browse past jobs", None),
+            browse: Button::new("Open a recent project", None),
             steps: self.steps_view(),
             step: self.step,
             files_title: "Files",
@@ -2105,12 +1906,22 @@ impl Workbench {
         })
     }
 
-    /// The past jobs' own dialog; `None` while it is closed.
+    /// The recent projects' own dialog; `None` while it is closed.
     #[must_use]
-    pub fn past_jobs_view(&self) -> Option<PastJobsView> {
-        self.character_jobs
-            .is_past_open()
-            .then(|| self.character_jobs.past_view(SystemTime::now()))
+    pub fn recent_projects_view(&self) -> Option<RecentProjectsView> {
+        if !self.character_jobs.is_recent_open() {
+            return None;
+        }
+        let shown = self
+            .character_jobs
+            .selected()
+            .and_then(|session| self.tab(*session).ok())
+            .and_then(|tab| tab.file.clone())
+            .map(PathBuf::from);
+        Some(
+            self.character_jobs
+                .recent_view(SystemTime::now(), shown.as_deref()),
+        )
     }
 
     /// The chip in the top bar while the panel is hidden and a run goes or

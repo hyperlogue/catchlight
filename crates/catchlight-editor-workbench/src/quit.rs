@@ -49,7 +49,9 @@ impl Workbench {
             && !self.prompts().any(|prompt| {
                 !matches!(
                     prompt.kind,
-                    PromptKind::Panel { .. } | PromptKind::OpenElsewhere { .. }
+                    PromptKind::Panel { .. }
+                        | PromptKind::OpenElsewhere { .. }
+                        | PromptKind::CharacterLocation { .. }
                 )
             })
             && !self.jobs().iter().any(|job| job.kind == JobKind::Save)

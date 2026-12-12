@@ -1,13 +1,14 @@
 //! Creating characters as character jobs: every character started from a
-//! drawing or from layers, kept per user with each file it holds, every
-//! version of it and every paid response, until the person deletes it.
-//! The panel lists the jobs, shows the selected job's files as a tree,
-//! previews and replaces them, generates what is missing and rigs the job
-//! into a new session.
+//! drawing or from layers is kept, with each file it holds, every version
+//! of it and every paid response, in the `.clp` Project of the model it
+//! makes, which the person names before anything is made. The panel shows
+//! the job of the shown tab's model: its files as a tree, previews and
+//! replaces them, generates what is missing and rigs the job into that
+//! model.
 //!
-//! The store lives on disk and is only touched on jobs: the panel keeps a
-//! snapshot of the list, of the selected job and of the previewed file's
-//! bytes, and reads them again after every change it makes and whenever a
+//! The jobs are only touched on jobs: the panel keeps a snapshot of the
+//! recent projects, of the selected job and of the previewed file's bytes,
+//! and reads them again after every change it makes and whenever a
 //! running unit ends.
 
 mod drop;
@@ -26,10 +27,10 @@ use catchlight_editor_protocol::{
     ResponseBody, RigOptions, SessionId,
 };
 use catchlight_editor_server::character_job::{
-    CharacterJob, CharacterJobs, Cost, DRAWING, GivenLayers, ImageServices, JobEntry, JobSummary,
-    LAYER_INFO, LAYERS, RigSettings, RunOutcome, RunPlan, UnitEnd, UnitEvent, UnreadableJob,
-    tuning_overrides,
+    CharacterJob, CharacterJobs, Cost, DRAWING, GivenLayers, ImageServices, LAYER_INFO, LAYERS,
+    RigSettings, Rigged, RunOutcome, RunPlan, UnitEnd, UnitEvent, tuning_overrides,
 };
+use catchlight_editor_server::recent::{RecentProject, RecentProjects};
 use catchlight_editor_server::{Attachments, Editor, EditorError, Unit};
 
 use crate::inbox::Message;
@@ -37,21 +38,15 @@ use crate::jobs::{JobId, JobKind};
 use crate::notices::NoticeLevel;
 use crate::workbench::{Refusal, Workbench};
 use drop::has_extension;
-pub use drop::{
-    DRAWING_EXTENSIONS, Dropped, opens_character, opens_drawing, opens_layers, opens_model,
-};
+pub use drop::{DRAWING_EXTENSIONS, Dropped, opens_drawing, opens_layers, opens_model};
 pub use view::*;
 pub use words::Problem;
 
-/// A character job's id in the store.
-pub type CharacterJobId = catchlight_editor_server::JobId;
+/// A character job is its model's: the session the model is open in.
+pub type CharacterJobId = SessionId;
 
 /// How often a run's times move.
 const TICK: Duration = Duration::from_secs(1);
-
-const NO_STORE: &str = "This computer names no folder for your characters, so Catchlight cannot \
-                        keep what it generates. Set CATCHLIGHT_STATE_DIR to a folder and open \
-                        this again.";
 
 const NOT_A_SOURCE: &str =
     "Choose a drawing (PNG, JPG or WebP), a See-through PSD or a folder of layers.";
@@ -63,7 +58,7 @@ const CHECKING: &str = "Checking what can be generated…";
 const JOB_CHANGED: &str = "This character changed since Generate was shown, so nothing was \
                            asked for. Check what Generate will do now and press it again.";
 
-/// The name a job started from a file other than a drawing or layers takes.
+/// What a character not kept in a project yet is called.
 const NEW_NAME: &str = "New character";
 /// What a new character lacks for rigging, as the store says it of a job.
 const DRAFT_RIG: &str = "Rigging needs layers, mouth shapes and closed eyes.";
@@ -242,19 +237,41 @@ pub enum UnitState {
     Skipped,
 }
 
-#[derive(Debug, Clone)]
-enum Store {
-    /// Read from the environment when first needed.
-    Unresolved,
-    Missing,
-    Ready(Arc<CharacterJobs>),
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Selected {
-    /// A new character not kept yet: it is kept once it holds a file.
+    /// A new character not kept yet: giving it its first file asks where
+    /// its project goes.
     Draft,
     Job(CharacterJobId),
+}
+
+/// What a new character starts from, kept while the person is asked where
+/// its project goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    /// Files given as the selected file, or as layers.
+    Files { target: Target, paths: Vec<PathBuf> },
+}
+
+impl Start {
+    /// The name the project is offered under.
+    #[must_use]
+    pub fn title(&self) -> String {
+        let Self::Files { target, paths } = self;
+        let named = match target {
+            Target::File(key) if key == DRAWING => paths.first().map(|p| file_stem(p)),
+            Target::File(_) => None,
+            Target::Layers => Some(file_stem(Path::new(&source_name(paths)))),
+        };
+        named
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| NEW_NAME.to_owned())
+    }
+}
+
+fn file_stem(path: &Path) -> String {
+    path.file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned())
 }
 
 type Availability = Vec<(Unit, Result<(), String>)>;
@@ -307,17 +324,17 @@ impl Loaded {
     }
 }
 
-/// What a read of the store found.
+/// What a read of the jobs found.
 #[derive(Debug)]
 struct Snapshot {
-    list: Vec<JobSummary>,
-    unreadable: Vec<UnreadableJob>,
+    list: Vec<RecentProject>,
     job: Option<Loaded>,
     target: Option<Target>,
     content: Option<Content>,
 }
 
-/// The longest side of a job's thumbnail in the list and of a version's.
+/// The longest side of a project's thumbnail in the list and of a
+/// version's.
 const THUMBNAIL_SIDE: usize = 96;
 /// A list thumbnail is read this large so that the square cut from the top
 /// of a tall figure still has [`THUMBNAIL_SIDE`] pixels across.
@@ -331,8 +348,10 @@ const SUMMARY_SIDE: usize = 160;
 struct Pictures {
     /// The job whose pictures these are, besides the list's thumbnails.
     job: Option<CharacterJobId>,
-    /// Each listed job's drawing, else its layers put together.
-    thumbnails: Vec<(CharacterJobId, Picture)>,
+    /// Each recent project's drawing.
+    thumbnails: Vec<(PathBuf, Picture)>,
+    /// The picture last kept for the recent projects, by project.
+    kept: Option<(PathBuf, String)>,
     /// Each layer set, small, while the layers folder shows.
     sets: Vec<(u32, Picture)>,
     /// The versions of the selected file.
@@ -357,7 +376,7 @@ impl Pictures {
     }
 }
 
-/// What the store gives as `id`, decoded; `held` when it was read before.
+/// What the job gives as `id`, decoded; `held` when it was read before.
 fn picture_of(
     held: &Pictures,
     id: String,
@@ -391,7 +410,7 @@ fn list_picture_of(
 /// A layer set's picture's id: a set's layers can change under the same
 /// set id, and every change raises the job's revision.
 fn set_id(job: &CharacterJob, set: u32) -> String {
-    format!("{}/set/{set}/{}", job.id(), job.revision())
+    format!("{}/set/{set}/{}", job.id().0, job.revision())
 }
 
 fn current_set(job: &CharacterJob) -> Option<u32> {
@@ -401,52 +420,51 @@ fn current_set(job: &CharacterJob) -> Option<u32> {
         .map(|set| set.id)
 }
 
-/// Reads the pictures for the list and for `loaded`'s `target`.
+/// Where the pictures are read from: the jobs, and the recent projects
+/// with the project the loaded job is kept in.
+struct Sources<'a> {
+    jobs: CharacterJobs<'a>,
+    recent: Option<&'a RecentProjects>,
+    project: Option<PathBuf>,
+}
+
+/// Reads the pictures for the list and for `loaded`'s `target`, and keeps
+/// the loaded job's drawing as its project's picture among the recent ones.
 fn pictures_of(
-    store: &CharacterJobs,
-    list: &[JobSummary],
+    sources: &Sources<'_>,
+    list: &[RecentProject],
     loaded: Option<&CharacterJob>,
     target: Option<&Target>,
     shown_set: Option<u32>,
     held: &Pictures,
 ) -> Pictures {
+    let store = sources.jobs;
     let thumbnails = list
         .iter()
-        .filter_map(|summary| {
-            let job = &summary.id;
+        .filter_map(|project| {
+            let bytes = sources.recent?.picture(&project.path)?;
+            let id = format!("recent/{}/{}", project.path.display(), stamp(&bytes));
             let square = |picture: Picture| picture.top_square(THUMBNAIL_SIDE as u32);
-            let picture = if let Some(version) = summary.drawing_version {
-                let id = format!("{job}/{DRAWING}/{version}@top{THUMBNAIL_SIDE}");
-                list_picture_of(held, id, square, || {
-                    store.thumbnail(job, DRAWING, Some(version), LIST_READ_SIDE)
-                })?
-            } else if summary.has_layers {
-                let opened = store.open(job).ok()?;
-                let set = current_set(&opened)?;
-                let id = format!("{}@top{THUMBNAIL_SIDE}", set_id(&opened, set));
-                list_picture_of(held, id, square, || {
-                    store.layer_set_picture(job, set, LIST_READ_SIDE)
-                })?
-            } else {
-                return None;
-            };
-            Some((job.clone(), picture))
+            let picture = list_picture_of(held, id, square, || Ok(bytes))?;
+            Some((project.path.clone(), picture))
         })
         .collect();
+    let kept = keep_recent_picture(sources, loaded, held);
     let Some(job) = loaded else {
         return Pictures {
             thumbnails,
+            kept,
             ..Pictures::default()
         };
     };
-    let id = job.id();
+    let id = *job.id();
     let versions = match target {
         Some(Target::File(key)) if key != LAYER_INFO => {
             job.file_of(key).map_or_else(Vec::new, |file| {
                 file.versions
                     .iter()
                     .filter_map(|version| {
-                        let name = format!("{id}/{key}/{}@{THUMBNAIL_SIDE}", version.id);
+                        let name = format!("{}/{key}/{}@{THUMBNAIL_SIDE}", id.0, version.id);
                         let picture = picture_of(held, name, || {
                             store.thumbnail(id, key, Some(version.id), THUMBNAIL_SIDE)
                         })?;
@@ -492,12 +510,56 @@ fn pictures_of(
         })
     });
     Pictures {
-        job: Some(id.clone()),
+        job: Some(id),
         thumbnails,
+        kept,
         versions,
         sets: small_sets,
         composite,
         summary,
+    }
+}
+
+/// A cheap fingerprint of `bytes`, so a picture read again is decoded
+/// again only when it changed.
+fn stamp(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Keeps the loaded job's drawing, small, as the picture of the project it
+/// is kept in among the recent ones, once per drawing.
+fn keep_recent_picture(
+    sources: &Sources<'_>,
+    loaded: Option<&CharacterJob>,
+    held: &Pictures,
+) -> Option<(PathBuf, String)> {
+    let (Some(recent), Some(project), Some(job)) = (sources.recent, &sources.project, loaded)
+    else {
+        return held.kept.clone();
+    };
+    let Some(version) = job.file_of(DRAWING).and_then(|file| file.current) else {
+        return held.kept.clone();
+    };
+    let id = format!("{}/{DRAWING}/{version}", job.id().0);
+    if held.kept.as_ref() == Some(&(project.clone(), id.clone())) {
+        return held.kept.clone();
+    }
+    let png = sources
+        .jobs
+        .thumbnail(*job.id(), DRAWING, Some(version), LIST_READ_SIDE);
+    match png.map(|png| recent.set_picture(project, &png)) {
+        Ok(Ok(())) => Some((project.clone(), id)),
+        Ok(Err(error)) => {
+            tracing::debug!("the recent project's picture cannot be kept: {error}");
+            held.kept.clone()
+        }
+        Err(error) => {
+            tracing::debug!("the drawing cannot be pictured: {error}");
+            held.kept.clone()
+        }
     }
 }
 
@@ -587,7 +649,6 @@ struct Keys {
 struct RigForm {
     /// The job the form was filled from.
     job: Option<CharacterJobId>,
-    name: String,
     options: RigOptions,
     /// Each tuning value as typed, by key.
     tuning: Vec<(String, String)>,
@@ -604,7 +665,6 @@ impl Default for RigForm {
     fn default() -> Self {
         Self {
             job: None,
-            name: String::new(),
             options: RigSettings::default().options,
             tuning: Vec::new(),
             show_tuning: false,
@@ -621,8 +681,7 @@ impl RigForm {
     fn fill(&mut self, job: &CharacterJob) {
         let settings = job.rig_settings();
         *self = Self {
-            job: Some(job.id().clone()),
-            name: job.name().to_owned(),
+            job: Some(*job.id()),
             options: settings.options,
             tuning: settings
                 .tuning
@@ -683,29 +742,24 @@ struct PromptDraft {
     text: String,
 }
 
-/// The character jobs panel's state. It belongs to no session: rigging
-/// makes a new one.
+/// The character jobs panel's state: the job of one session's model,
+/// which rigging fills.
 #[derive(Debug)]
 pub struct JobPanel {
     open: bool,
-    store: Store,
+    /// Where the recent projects are listed; `None` lists none.
+    recent: Option<Arc<RecentProjects>>,
     /// `None`: the host's own image model, with the person's keys.
     services: Option<Arc<dyn ImageServices>>,
-    list: Vec<JobSummary>,
-    /// Job directories whose record cannot be read, which can only be
-    /// deleted.
-    unreadable: Vec<UnreadableJob>,
+    list: Vec<RecentProject>,
     listed: bool,
     selected: Option<Selected>,
     job: Option<Loaded>,
     target: Option<Target>,
     expanded: bool,
     step: JobStep,
-    /// The past jobs' own dialog shows; never with the steps' one.
-    past_open: bool,
-    /// The job that cannot be read whose details are shown among the past
-    /// jobs.
-    details: Option<CharacterJobId>,
+    /// The recent projects' own dialog shows; never with the steps' one.
+    recent_open: bool,
     content: Option<Content>,
     /// The version of the selected file shown, when it is not the current
     /// one.
@@ -732,7 +786,7 @@ pub struct JobPanel {
     ran: Option<Ran>,
     form: RigForm,
     keys: Keys,
-    /// Jobs reading or changing the store.
+    /// Jobs reading or changing the jobs.
     busy: usize,
     /// Of those, the checks of what can be generated.
     checks: usize,
@@ -740,11 +794,12 @@ pub struct JobPanel {
     /// a snapshot of the same record is not checked twice.
     checking: Option<(CharacterJobId, u64)>,
     checked_for: Option<(CharacterJobId, u64)>,
-    /// Counts reads of the store; only the latest one's snapshot is shown.
+    /// Counts reads of the jobs; only the latest one's snapshot is shown.
     loads: u64,
     error: Option<String>,
-    /// The job whose deletion waits for the person to confirm it.
-    confirm: Option<CharacterJobId>,
+    /// Rigging again waits for the person to say the hand edits it
+    /// replaces may go.
+    confirm_rig: bool,
     /// When the views were last told a run's time moved.
     ticked: Option<Instant>,
     /// Set when a running unit ends, so the snapshot is read again.
@@ -757,18 +812,16 @@ impl Default for JobPanel {
     fn default() -> Self {
         Self {
             open: false,
-            store: Store::Unresolved,
+            recent: None,
             services: None,
             list: Vec::new(),
-            unreadable: Vec::new(),
             listed: false,
             selected: None,
             job: None,
             target: None,
             expanded: true,
             step: JobStep::Assets,
-            past_open: false,
-            details: None,
+            recent_open: false,
             content: None,
             viewing: None,
             viewing_set: None,
@@ -789,7 +842,7 @@ impl Default for JobPanel {
             checked_for: None,
             loads: 0,
             error: None,
-            confirm: None,
+            confirm_rig: false,
             ticked: None,
             stale: Arc::default(),
             keys_read: false,
@@ -862,7 +915,7 @@ fn has_target(job: &CharacterJob, target: &Target) -> bool {
 /// The bytes of `target`'s version `viewing` when it has one, else of its
 /// current version.
 fn content_of(
-    store: &CharacterJobs,
+    store: CharacterJobs<'_>,
     job: &CharacterJob,
     target: &Target,
     viewing: Option<u32>,
@@ -874,12 +927,12 @@ fn content_of(
     let version = viewing
         .filter(|v| file.versions.iter().any(|version| version.id == *v))
         .or(file.current)?;
-    match store.file_bytes(job.id(), key, Some(version)) {
+    match store.file_bytes(*job.id(), key, Some(version)) {
         Ok(bytes) if key == LAYER_INFO => {
             Some(Content::Text(String::from_utf8_lossy(&bytes).into_owned()))
         }
         Ok(bytes) => Some(
-            Picture::decode(format!("{}/{key}/{version}", job.id()), &bytes).map_or(
+            Picture::decode(format!("{}/{key}/{version}", job.id().0), &bytes).map_or(
                 Content::Unreadable,
                 |picture| Content::Image {
                     picture,
@@ -888,41 +941,35 @@ fn content_of(
             ),
         ),
         Err(error) => {
-            tracing::warn!(job = %job.id(), key, "cannot read a job's file: {error}");
+            tracing::warn!(job = job.id().0, key, "cannot read a job's file: {error}");
             None
         }
     }
 }
 
-/// Reads the list and the job `id`, with `target`'s bytes, else the job's
-/// first file it needs.
+/// Reads the recent projects and the job `id`, with `target`'s bytes,
+/// else the job's first file it needs.
 fn snapshot(
-    store: &CharacterJobs,
+    store: CharacterJobs<'_>,
+    recent: Option<&RecentProjects>,
     id: Option<&CharacterJobId>,
     target: Option<Target>,
     viewing: Option<u32>,
 ) -> Snapshot {
-    let (mut list, mut unreadable) = (Vec::new(), Vec::new());
-    for entry in store.list() {
-        match entry {
-            JobEntry::Job(summary) => list.push(summary),
-            JobEntry::Unreadable(job) => unreadable.push(job),
-        }
-    }
+    let list = recent.map_or_else(Vec::new, RecentProjects::list);
     let empty = |list, target| Snapshot {
         list,
-        unreadable: unreadable.clone(),
         job: None,
         target,
         content: None,
     };
-    let Some(id) = id else {
+    let Some(&id) = id else {
         return empty(list, target);
     };
     let job = match store.open(id) {
         Ok(job) => job,
         Err(error) => {
-            tracing::debug!(job = %id, "the selected job is gone: {error}");
+            tracing::debug!(job = id.0, "the selected job is gone: {error}");
             return empty(list, None);
         }
     };
@@ -933,7 +980,6 @@ fn snapshot(
     let content = content_of(store, &job, &target, viewing);
     Snapshot {
         list,
-        unreadable,
         job: Some(Loaded {
             job,
             recorded,
@@ -966,7 +1012,7 @@ fn source_name(paths: &[PathBuf]) -> String {
 }
 
 /// Reads See-through's layers among `paths`, with the pictures found
-/// beside them, as the store takes them. Runs on a job.
+/// beside them, as a job takes them. Runs on a job.
 fn read_layers(paths: &[PathBuf]) -> Result<GivenLayers, String> {
     let found = layers::read(paths)?;
     let mut files: Vec<(String, Vec<u8>)> = found
@@ -990,10 +1036,11 @@ fn read_layers(paths: &[PathBuf]) -> Result<GivenLayers, String> {
     })
 }
 
-/// What a store change does with the selection once it is done.
+/// What a change to the jobs does with the selection once it is done.
 enum Then {
     Stay,
-    Select(CharacterJobId),
+    /// A new character's session, kept in the project at the key, titled.
+    Started(CharacterJobId, String, String),
 }
 
 impl JobPanel {
@@ -1002,10 +1049,10 @@ impl JobPanel {
         self.open
     }
 
-    /// The past jobs' own dialog shows.
+    /// The recent projects' own dialog shows.
     #[must_use]
-    pub const fn is_past_open(&self) -> bool {
-        self.past_open
+    pub const fn is_recent_open(&self) -> bool {
+        self.recent_open
     }
 
     #[must_use]
@@ -1028,14 +1075,10 @@ impl JobPanel {
         self.target.as_ref()
     }
 
-    /// Jobs still reading or changing the store.
+    /// Jobs still reading or changing the jobs.
     #[must_use]
     pub const fn busy(&self) -> bool {
         self.busy > 0
-    }
-
-    const fn store_missing(&self) -> bool {
-        matches!(self.store, Store::Missing)
     }
 
     fn service_of(&self, unit: Unit) -> ImageService {
@@ -1081,7 +1124,7 @@ impl JobPanel {
             .collect()
     }
 
-    /// What Generate would run, as the store plans it; `None` while a
+    /// What Generate would run, as the job plans it; `None` while a
     /// ticked unit cannot run.
     fn plan(&self) -> Option<RunPlan> {
         self.loaded_job()?.job.plan(&self.asked()).ok()
@@ -1107,9 +1150,6 @@ impl JobPanel {
 
     /// Why Generate cannot run now.
     fn generate_blocked(&self) -> Option<String> {
-        if self.store_missing() {
-            return Some("There is nowhere to keep what is generated.".to_owned());
-        }
         if let Some(run) = &self.run {
             return Some(if self.selected() == Some(&run.job) {
                 "Generating…".to_owned()
@@ -1166,9 +1206,6 @@ impl JobPanel {
 
     /// Why the selected job's prompts cannot change now.
     fn prompt_blocked(&self) -> Option<String> {
-        if self.store_missing() {
-            return Some(NO_STORE.to_owned());
-        }
         let selected = self.selected()?;
         self.running_on(selected)
             .then(|| words::PROMPT_WHILE_GENERATING.to_owned())
@@ -1186,11 +1223,11 @@ impl Workbench {
         &mut self.character_jobs
     }
 
-    /// Keeps character jobs in `store`, or nowhere with `None`; tests keep
-    /// them in a temporary folder. Unset, the panel uses this user's
-    /// folder ([`CharacterJobs::for_user`]) when it first needs one.
-    pub fn set_character_jobs(&mut self, store: Option<CharacterJobs>) {
-        self.panel().store = store.map_or(Store::Missing, |store| Store::Ready(Arc::new(store)));
+    /// Lists recent projects from `recent`, and keeps them there as they
+    /// are opened and saved; `None`, the default, lists none. The Editor
+    /// gives [`RecentProjects::for_user`]; tests a temporary folder.
+    pub fn set_recent_projects(&mut self, recent: Option<RecentProjects>) {
+        self.panel().recent = recent.map(Arc::new);
     }
 
     /// Puts something else in front of the paid image models; tests stand
@@ -1200,102 +1237,144 @@ impl Workbench {
         self.panel().services = Some(services);
     }
 
-    fn job_store(&mut self) -> Option<Arc<CharacterJobs>> {
-        if matches!(self.character_jobs.store, Store::Unresolved) {
-            self.character_jobs.store = CharacterJobs::for_user()
-                .map_or(Store::Missing, |store| Store::Ready(Arc::new(store)));
-        }
-        match &self.character_jobs.store {
-            Store::Ready(store) => Some(store.clone()),
-            Store::Unresolved | Store::Missing => None,
+    /// Puts the `.clp` at `key`, as `name`, first among the recent
+    /// projects.
+    pub(crate) fn remember_project(&mut self, key: &str, name: &str) {
+        let Some(recent) = self.character_jobs.recent.clone() else {
+            return;
+        };
+        let path = PathBuf::from(key);
+        let at = std::time::SystemTime::now();
+        if let Err(error) = recent.opened(&path, name, at) {
+            tracing::warn!("the recent projects cannot be kept: {error}");
         }
     }
 
-    fn no_store(&mut self) -> Refusal {
-        self.panel().error = Some(NO_STORE.to_owned());
-        Refusal::new(ErrorCode::BadRequest, NO_STORE)
+    /// The session whose job the panel shows when it opens: the one whose
+    /// run goes, else the shown tab's if its model has a job.
+    fn bound_job(&self) -> Option<CharacterJobId> {
+        if let Some(run) = &self.character_jobs.run {
+            return Some(run.job);
+        }
+        let active = self.active()?;
+        self.host()
+            .character_jobs()
+            .has(active)
+            .unwrap_or(false)
+            .then_some(active)
     }
 
-    /// Opens the panel where it was, reading the jobs again; on the job
-    /// whose run goes, if one does. The past jobs' dialog gives way to it.
+    /// Opens the panel on the shown tab's job, reading it again; on the job
+    /// whose run goes, if one does. A tab whose model has no job offers to
+    /// start a new character in a project of its own. The recent projects'
+    /// dialog gives way to it.
     pub fn open_character_jobs(&mut self) {
+        let bound = self.bound_job();
         let panel = self.panel();
         panel.open = true;
-        panel.past_open = false;
-        panel.confirm = None;
-        panel.details = None;
-        if let Some(running) = panel.run.as_ref().map(|run| run.job.clone())
-            && panel.selected() != Some(&running)
-        {
-            self.select_character_job(&running);
-        }
-        let panel = self.panel();
-        if let Some(ran) = &panel.ran
-            && panel.run.is_none()
-            && panel.selected.is_none()
-        {
-            panel.selected = Some(Selected::Job(ran.job.clone()));
+        panel.recent_open = false;
+        panel.confirm_rig = false;
+        match bound {
+            Some(job) => {
+                if panel.selected() != Some(&job) {
+                    self.select_character_job(&job);
+                }
+            }
+            None => {
+                if panel.selected != Some(Selected::Draft) {
+                    self.new_character_job();
+                }
+            }
         }
         if !self.character_jobs.keys_read {
             self.character_jobs.keys_read = true;
             self.refresh_job_image_models();
         }
-        if self.job_store().is_some() {
-            self.reload_jobs();
-        }
+        self.reload_jobs();
     }
 
-    /// Opens the panel on the drawing or the layers among `paths`, as the
-    /// window's entry points hand them over: a drawing opens the job that
-    /// already holds it, else starts one; layers, with the pictures beside
-    /// them, start a job of their own.
-    pub fn open_character_jobs_with(&mut self, paths: Vec<PathBuf>) -> Result<JobId, Refusal> {
+    /// Opens the panel on a new character from the drawing or the layers
+    /// among `paths`, as the window's entry points hand them over: first it
+    /// asks where the character's project goes.
+    pub fn open_character_jobs_with(&mut self, paths: Vec<PathBuf>) -> Result<(), Refusal> {
         self.open_character_jobs();
-        let Some(store) = self.job_store() else {
-            return Err(self.no_store());
+        let target = if opens_drawing(&paths).is_some() {
+            Target::file(DRAWING)
+        } else if opens_layers(&paths) {
+            Target::Layers
+        } else {
+            let panel = self.panel();
+            panel.error = Some(NOT_A_SOURCE.to_owned());
+            return Err(Refusal::new(ErrorCode::BadRequest, NOT_A_SOURCE));
         };
-        if let Some(drawing) = opens_drawing(&paths) {
-            let path = drawing.to_path_buf();
-            return Ok(self.change_jobs("Reading a drawing", true, move |_| {
-                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let id = match store.find_by_drawing(&bytes) {
-                    Some(id) => id,
-                    None => store
-                        .create_from_drawing(&bytes, &file_name(&path))
-                        .map_err(|e| e.to_string())?,
-                };
-                Ok((store, Then::Select(id)))
-            }));
-        }
-        if opens_layers(&paths) {
-            return Ok(self.change_jobs("Reading layers", true, move |_| {
-                let given = read_layers(&paths)?;
-                let id = store
-                    .create_from_layers(&given)
-                    .map_err(|e| e.to_string())?;
-                Ok((store, Then::Select(id)))
-            }));
-        }
-        let panel = self.panel();
-        panel.error = Some(NOT_A_SOURCE.to_owned());
-        Err(Refusal::new(ErrorCode::BadRequest, NOT_A_SOURCE))
+        let paths = match &target {
+            Target::File(_) => opens_drawing(&paths)
+                .map(Path::to_path_buf)
+                .into_iter()
+                .collect(),
+            Target::Layers => paths,
+        };
+        self.new_character_job();
+        self.panel().target = Some(target.clone());
+        self.ask_character_location(Start::Files { target, paths });
+        Ok(())
+    }
+
+    /// Asks where a new character's project goes; the answer starts it.
+    fn ask_character_location(&mut self, start: Start) {
+        self.changes.bump();
+        self.prompts_mut().ask(
+            crate::prompts::PromptKind::CharacterLocation {
+                title: start.title(),
+                start,
+            },
+            crate::prompts::Then::Nothing,
+        );
+    }
+
+    /// Starts the character `start` gives in a new project at `path`: a
+    /// session titled after the file, kept there, with its job made from
+    /// what was given. Nothing is left behind when it cannot be made.
+    pub(crate) fn start_character(&mut self, path: &Path, start: Start) -> Result<JobId, Refusal> {
+        let path = match path.extension() {
+            None => path.with_extension("clp"),
+            Some(given) if given.eq_ignore_ascii_case("clp") => path.to_path_buf(),
+            Some(_) => {
+                let refusal = Refusal::new(
+                    ErrorCode::BadRequest,
+                    "A character is kept in a .clp project; choose a name ending in .clp.",
+                );
+                self.panel().error = Some(refusal.message.clone());
+                return Err(refusal);
+            }
+        };
+        let key = crate::host::grant_file(&**self.grants(), &path).map_err(|error| {
+            let refusal = Refusal::io(&error);
+            self.panel().error = Some(refusal.message.clone());
+            refusal
+        })?;
+        let title = file_stem(&path);
+        Ok(self.change_jobs("Starting a character", true, move |host| {
+            let made = start_in(host, &key, &title, &start)?;
+            Ok(Then::Started(made, key, title))
+        }))
     }
 
     /// Hides the panel; a run carries on, and the chip stands for it.
     pub fn close_character_jobs(&mut self) {
         let panel = self.panel();
         panel.open = false;
-        panel.confirm = None;
+        panel.confirm_rig = false;
     }
 
-    /// Runs `change` on the store on a job, then reads the snapshot again:
+    /// Runs `change` on the jobs on a job, then reads the snapshot again:
     /// of the job it selects, else of the one selected now. A snapshot
     /// overtaken by a later read is dropped and read again.
     fn change_jobs(
         &mut self,
         label: &str,
         mutates: bool,
-        change: impl FnOnce(&Editor) -> Result<(Arc<CharacterJobs>, Then), String> + Send + 'static,
+        change: impl FnOnce(&Editor) -> Result<Then, String> + Send + 'static,
     ) -> JobId {
         let panel = self.panel();
         panel.busy += 1;
@@ -1307,17 +1386,19 @@ impl Workbench {
         let selected = panel.selected().cloned();
         let target = panel.target.clone();
         let viewing = panel.viewing;
+        let recent = panel.recent.clone();
         self.spawn_job_or(
             JobKind::CharacterJob,
             label,
             None,
             move |host| match change(host) {
-                Ok((store, then)) => {
+                Ok(then) => {
                     let (id, target, viewing) = match &then {
-                        Then::Select(id) => (Some(id.clone()), None, None),
+                        Then::Started(id, ..) => (Some(*id), None, None),
                         Then::Stay => (selected, target, viewing),
                     };
-                    let snapshot = snapshot(&store, id.as_ref(), target, viewing);
+                    let jobs = host.character_jobs();
+                    let snapshot = snapshot(jobs, recent.as_deref(), id.as_ref(), target, viewing);
                     (Ok(then), Some(snapshot))
                 }
                 Err(error) => (Err(error), None),
@@ -1359,9 +1440,17 @@ impl Workbench {
             }
             return;
         }
-        if let Then::Select(id) = then {
-            panel.selected = Some(Selected::Job(id));
-            panel.step = JobStep::Assets;
+        match then {
+            Then::Stay => {}
+            Then::Started(id, key, title) => {
+                panel.selected = Some(Selected::Job(id));
+                panel.step = JobStep::Assets;
+                panel.form = RigForm::default();
+                self.remember_project(&key, &title);
+                if let Err(refusal) = self.show(id) {
+                    self.notify(NoticeLevel::Error, Some(id), refusal.message);
+                }
+            }
         }
         self.apply_snapshot(snapshot);
     }
@@ -1369,23 +1458,14 @@ impl Workbench {
     fn apply_snapshot(&mut self, snapshot: Snapshot) {
         let panel = self.panel();
         panel.list = snapshot.list;
-        panel.unreadable = snapshot.unreadable;
         panel.listed = true;
         let Some(Selected::Job(id)) = panel.selected.clone() else {
             panel.job = None;
-            // The past jobs' pictures, beside a new character.
+            // The recent projects' pictures, beside a new character.
             self.read_pictures();
             return;
         };
         let Some(loaded) = snapshot.job.filter(|loaded| loaded.job.id() == &id) else {
-            if panel.unreadable.iter().any(|job| job.id == id) {
-                // Shown for its reason; nothing else of it can be read.
-                panel.job = None;
-                panel.target = None;
-                panel.content = None;
-                self.read_pictures();
-                return;
-            }
             panel.selected = None;
             panel.job = None;
             panel.target = None;
@@ -1437,10 +1517,14 @@ impl Workbench {
 
     /// Reads the thumbnails and the composites the snapshot shows.
     fn read_pictures(&mut self) {
-        let Some(store) = self.job_store() else {
-            return;
-        };
         let panel = &self.character_jobs;
+        let recent = panel.recent.clone();
+        let project = panel
+            .loaded_job()
+            .and_then(|loaded| self.tab(*loaded.job.id()).ok())
+            .and_then(|tab| tab.file.clone())
+            .filter(|file| has_extension(Path::new(file), "clp"))
+            .map(PathBuf::from);
         let list = panel.list.clone();
         let job = panel.loaded_job().map(|loaded| loaded.job.clone());
         let target = panel.target.clone();
@@ -1451,9 +1535,14 @@ impl Workbench {
             JobKind::CharacterJob,
             "Reading pictures".to_owned(),
             None,
-            move |_| {
+            move |host| {
+                let sources = Sources {
+                    jobs: host.character_jobs(),
+                    recent: recent.as_deref(),
+                    project,
+                };
                 pictures_of(
-                    &store,
+                    &sources,
                     &list,
                     job.as_ref(),
                     target.as_ref(),
@@ -1471,31 +1560,28 @@ impl Workbench {
         );
     }
 
-    /// Asks the store which units the selected job can run, which looks at
-    /// the layers pictures are drawn from.
+    /// Asks the job which units it can run, which looks at the layers
+    /// pictures are drawn from.
     fn check_units(&mut self) {
-        let Some(store) = self.job_store() else {
-            return;
-        };
         let panel = self.panel();
         let Some(loaded) = panel.loaded_job() else {
             return;
         };
         let job = loaded.job.clone();
-        let key = (job.id().clone(), job.revision());
+        let key = (*job.id(), job.revision());
         let done = loaded.checked.is_some() && panel.checked_for.as_ref() == Some(&key);
         if done || panel.checking.as_ref() == Some(&key) {
             return;
         }
-        panel.checking = Some(key.clone());
+        panel.checking = Some(key);
         panel.busy += 1;
         panel.checks += 1;
-        let failed = key.clone();
+        let failed = key;
         self.spawn_job_or(
             JobKind::CharacterJob,
             "Checking what can be generated".to_owned(),
             None,
-            move |_| store.units(&job),
+            move |host| host.character_jobs().units(&job),
             move |workbench, units| workbench.units_checked(key, units),
             move |workbench, failure| {
                 let units = Unit::ALL
@@ -1547,13 +1633,9 @@ impl Workbench {
     /// Takes files dropped anywhere on the open panel: they go to the
     /// selected file, or wait until there is one.
     pub fn drop_on_job_panel(&mut self, paths: Vec<PathBuf>) {
-        if let Some(zip) = opens_character(&paths) {
-            let _ = self.import_character_job(zip.to_owned());
-            return;
-        }
-        if self.character_jobs.past_open {
-            // Among past jobs nothing is selected to give it to: a drawing
-            // or layers start or reopen their job on the steps. The refusal
+        if self.character_jobs.recent_open {
+            // Among recent projects nothing is selected to give it to: a
+            // drawing or layers start a character on the steps. The refusal
             // is shown.
             let _ = self.open_character_jobs_with(paths);
             return;
@@ -1570,25 +1652,20 @@ impl Workbench {
         }
     }
 
-    /// Reads the list and the selected job again.
+    /// Reads the recent projects and the selected job again.
     pub fn reload_jobs(&mut self) {
-        let Some(store) = self.job_store() else {
-            return;
-        };
-        self.change_jobs("Reading characters", false, move |_| {
-            Ok((store, Then::Stay))
-        });
+        self.change_jobs("Reading characters", false, move |_| Ok(Then::Stay));
     }
 
     /// Shows the job, with the first file it still needs selected.
     pub fn select_character_job(&mut self, id: &CharacterJobId) {
         let panel = self.panel();
-        panel.confirm = None;
+        panel.confirm_rig = false;
         if panel.selected() == Some(id) {
             return;
         }
         panel.step = JobStep::Assets;
-        panel.selected = Some(Selected::Job(id.clone()));
+        panel.selected = Some(Selected::Job(*id));
         panel.job = None;
         panel.target = None;
         panel.content = None;
@@ -1596,7 +1673,6 @@ impl Workbench {
         panel.viewing_set = None;
         panel.regenerate = false;
         panel.chosen.clear();
-        panel.confirm = None;
         panel.error = None;
         // A drop held for the job shown before is not this job's.
         panel.dropped = None;
@@ -1611,7 +1687,8 @@ impl Workbench {
         self.panel().target = Some(target);
     }
 
-    /// Starts a new character, which is kept once it holds a file.
+    /// Starts a new character, which is kept, in a project the person
+    /// names, once it is given a file.
     pub fn new_character_job(&mut self) {
         let panel = self.panel();
         panel.selected = Some(Selected::Draft);
@@ -1625,84 +1702,6 @@ impl Workbench {
         panel.chosen.clear();
         panel.step = JobStep::Assets;
         panel.form = RigForm::default();
-    }
-
-    pub fn rename_character_job(&mut self, id: &CharacterJobId, name: &str) -> Result<(), Refusal> {
-        let name = name.trim().to_owned();
-        if name.is_empty() {
-            return Err(Refusal::new(
-                ErrorCode::BadRequest,
-                "a character needs a name",
-            ));
-        }
-        let Some(store) = self.job_store() else {
-            return Err(self.no_store());
-        };
-        let panel = self.panel();
-        if panel.form.job.as_ref() == Some(id) {
-            panel.form.name.clone_from(&name);
-        }
-        let id = id.clone();
-        self.change_jobs("Renaming a character", true, move |_| {
-            store.rename(&id, &name).map_err(|e| e.to_string())?;
-            Ok((store, Then::Stay))
-        });
-        Ok(())
-    }
-
-    /// Asks the person to confirm deleting the job, which removes what was
-    /// paid for with it for good.
-    pub fn delete_character_job(&mut self, id: &CharacterJobId) -> Result<(), Refusal> {
-        if self.character_jobs.running_on(id) {
-            return Err(Refusal::new(
-                ErrorCode::BadRequest,
-                "stop the character's run before deleting it",
-            ));
-        }
-        self.panel().confirm = Some(id.clone());
-        Ok(())
-    }
-
-    /// Deletes the job the confirmation asked about.
-    pub fn confirm_character_job_delete(&mut self) -> Result<(), Refusal> {
-        let Some(id) = self.panel().confirm.take() else {
-            return Ok(());
-        };
-        if self.character_jobs.running_on(&id) {
-            return Err(Refusal::new(
-                ErrorCode::BadRequest,
-                "stop the character's run before deleting it",
-            ));
-        }
-        let Some(store) = self.job_store() else {
-            return Err(self.no_store());
-        };
-        let panel = self.panel();
-        if panel.details.as_ref() == Some(&id) {
-            panel.details = None;
-        }
-        if panel.selected() == Some(&id) {
-            panel.dropped = None;
-            panel.step = JobStep::Assets;
-            panel.selected = None;
-            panel.job = None;
-            panel.target = None;
-            panel.content = None;
-            panel.viewing = None;
-            panel.viewing_set = None;
-        }
-        if panel.ran.as_ref().is_some_and(|ran| ran.job == id) {
-            panel.ran = None;
-        }
-        self.change_jobs("Deleting a character", true, move |_| {
-            store.delete(&id).map_err(|e| e.to_string())?;
-            Ok((store, Then::Stay))
-        });
-        Ok(())
-    }
-
-    pub fn cancel_character_job_delete(&mut self) {
-        self.panel().confirm = None;
     }
 
     /// Selects a file or the layers folder, its maker pre-ticked.
@@ -1753,143 +1752,126 @@ impl Workbench {
         self.panel().step = JobStep::Assets;
     }
 
-    /// Opens the past jobs' own dialog, read again, in place of the
+    /// Opens the recent projects' own dialog, read again, in place of the
     /// steps' one; a run carries on.
-    pub fn open_past_jobs(&mut self) {
+    pub fn open_recent_projects(&mut self) {
         if !self.character_jobs.keys_read {
             self.character_jobs.keys_read = true;
             self.refresh_job_image_models();
         }
         let panel = self.panel();
         panel.open = false;
-        panel.past_open = true;
-        panel.confirm = None;
-        panel.details = None;
+        panel.recent_open = true;
+        panel.confirm_rig = false;
         panel.error = None;
         self.reload_jobs();
     }
 
-    /// From the steps to the past jobs: "Browse past jobs".
-    pub fn browse_past_jobs(&mut self) {
-        self.open_past_jobs();
+    /// From the steps to the recent projects: "Open a recent project".
+    pub fn browse_recent_projects(&mut self) {
+        self.open_recent_projects();
     }
 
-    /// Closes the past jobs' dialog, back to the editor.
-    pub fn close_past_jobs(&mut self) {
-        let panel = self.panel();
-        panel.past_open = false;
-        panel.confirm = None;
-        panel.details = None;
+    /// Closes the recent projects' dialog, back to the editor.
+    pub fn close_recent_projects(&mut self) {
+        self.panel().recent_open = false;
     }
 
-    /// Opens a past job on its files, the steps' dialog in place of the
-    /// past jobs'.
-    pub fn open_past_job(&mut self, id: &CharacterJobId) {
-        self.close_past_jobs();
-        let panel = self.panel();
-        panel.open = true;
-        self.select_character_job(id);
-        self.panel().step = JobStep::Assets;
+    /// Opens the recent project at `path` as any project opens, then shows
+    /// its character on the steps' dialog in place of this one.
+    pub fn open_recent_project(&mut self, path: &Path) -> Result<Option<JobId>, Refusal> {
+        self.close_recent_projects();
+        self.open_project_then(path, |workbench, session| {
+            let has = workbench.host().character_jobs().has(session);
+            if has.unwrap_or(false) {
+                workbench.panel().open = true;
+                workbench.select_character_job(&session);
+                workbench.panel().step = JobStep::Assets;
+            }
+        })
     }
 
-    /// Starts a new character on the steps' dialog, in place of the past
-    /// jobs'.
-    pub fn new_character_from_past(&mut self) {
-        self.close_past_jobs();
+    /// Takes the project at `path` off the recent projects; its file stays.
+    pub fn remove_recent_project(&mut self, path: &Path) {
+        if let Some(recent) = self.character_jobs.recent.clone()
+            && let Err(error) = recent.remove(path)
+        {
+            self.panel().error = Some(format!("The list could not be changed: {error}"));
+        }
+        self.reload_jobs();
+    }
+
+    /// Starts a new character on the steps' dialog, in place of the recent
+    /// projects'.
+    pub fn new_character_from_recent(&mut self) {
+        self.close_recent_projects();
         self.open_new_character(Target::file(DRAWING));
-    }
-
-    /// Shows or hides why a job cannot be read, among the past jobs.
-    pub fn toggle_past_job_details(&mut self, id: &CharacterJobId) {
-        let panel = self.panel();
-        panel.details = if panel.details.as_ref() == Some(id) {
-            None
-        } else {
-            Some(id.clone())
-        };
     }
 
     /// Gives the files the person chose or dropped as `target`: one file
     /// as that file, a PSD or a folder of layers as a new layer set. A new
-    /// character is kept with it, and a drawing starts its job.
+    /// character asks first where its project goes, then starts there with
+    /// them; `None` then, as nothing runs until it is answered.
     pub fn give_job_files(
         &mut self,
         target: Target,
         paths: Vec<PathBuf>,
-    ) -> Result<JobId, Refusal> {
-        let Some(store) = self.job_store() else {
-            return Err(self.no_store());
-        };
-        let job = self.character_jobs.selected().cloned();
+    ) -> Result<Option<JobId>, Refusal> {
+        let job = self.character_jobs.selected().copied();
         let one_file = match (&target, paths.as_slice()) {
             (Target::File(_), [path]) if path.is_file() && !has_extension(path, "psd") => {
                 Some(path.clone())
             }
             _ => None,
         };
+        let target = match (&target, &one_file) {
+            (Target::File(_), Some(_)) => target,
+            _ if opens_layers(&paths) => Target::Layers,
+            _ => {
+                let panel = self.panel();
+                panel.error = Some(NOT_A_SOURCE.to_owned());
+                return Err(Refusal::new(ErrorCode::BadRequest, NOT_A_SOURCE));
+            }
+        };
+        let Some(id) = job else {
+            self.panel().target = Some(target.clone());
+            self.ask_character_location(Start::Files { target, paths });
+            return Ok(None);
+        };
         if let (Target::File(key), Some(path)) = (&target, one_file) {
             let key = key.clone();
-            return Ok(self.change_jobs("Reading a file", true, move |_| {
-                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let name = file_name(&path);
-                let given = |id: &CharacterJobId| {
-                    store
-                        .give(id, &key, &bytes, &name)
-                        .map_err(|e| e.to_string())
-                };
-                let then = match job {
-                    Some(id) => {
-                        given(&id)?;
-                        Then::Stay
-                    }
-                    None if key == DRAWING => Then::Select(
-                        store
-                            .create_from_drawing(&bytes, &name)
-                            .map_err(|e| e.to_string())?,
-                    ),
-                    None => {
-                        let id = store.create(NEW_NAME).map_err(|e| e.to_string())?;
-                        if let Err(error) = given(&id) {
-                            let _ = store.delete(&id);
-                            return Err(error);
-                        }
-                        Then::Select(id)
-                    }
-                };
-                Ok((store, then))
-            }));
-        }
-        if !opens_layers(&paths) {
-            let panel = self.panel();
-            panel.error = Some(NOT_A_SOURCE.to_owned());
-            return Err(Refusal::new(ErrorCode::BadRequest, NOT_A_SOURCE));
+            return Ok(Some(self.change_jobs(
+                "Reading a file",
+                true,
+                move |host| {
+                    let bytes =
+                        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    host.character_jobs()
+                        .give(id, &key, &bytes, &file_name(&path))
+                        .map_err(|e| e.to_string())?;
+                    Ok(Then::Stay)
+                },
+            )));
         }
         let panel = self.panel();
         panel.target = Some(Target::Layers);
-        Ok(self.change_jobs("Reading layers", true, move |_| {
-            let given = read_layers(&paths)?;
-            let then = match job {
-                Some(id) => {
-                    store.give_layers(&id, &given).map_err(|e| e.to_string())?;
-                    Then::Stay
-                }
-                None => Then::Select(
-                    store
-                        .create_from_layers(&given)
-                        .map_err(|e| e.to_string())?,
-                ),
-            };
-            Ok((store, then))
-        }))
+        Ok(Some(self.change_jobs(
+            "Reading layers",
+            true,
+            move |host| {
+                let given = read_layers(&paths)?;
+                host.character_jobs()
+                    .give_layers(id, &given)
+                    .map_err(|e| e.to_string())?;
+                Ok(Then::Stay)
+            },
+        )))
     }
 
     /// Writes a copy of the file's current version to `path`: a layer as
     /// large as its canvas.
     pub fn save_job_file_copy(&mut self, key: &str, path: PathBuf) -> Result<JobId, Refusal> {
-        let Some(store) = self.job_store() else {
-            return Err(self.no_store());
-        };
-        let Some(id) = self.character_jobs.selected().cloned() else {
+        let Some(id) = self.character_jobs.selected().copied() else {
             return Err(Refusal::new(
                 ErrorCode::BadRequest,
                 "no character is chosen",
@@ -1900,10 +1882,11 @@ impl Workbench {
             JobKind::CharacterJob,
             "Saving a copy",
             None,
-            move |_| {
+            move |host| {
+                let jobs = host.character_jobs();
                 let bytes = match key.strip_prefix(LAYERS) {
-                    Some(tag) if key != LAYER_INFO => store.full_canvas_layer(&id, tag),
-                    _ => store.file_bytes(&id, &key, None),
+                    Some(tag) if key != LAYER_INFO => jobs.full_canvas_layer(id, tag),
+                    _ => jobs.file_bytes(id, &key, None),
                 };
                 let bytes = bytes.map_err(|e| e.to_string())?;
                 std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
@@ -1914,58 +1897,6 @@ impl Workbench {
                         NoticeLevel::Error,
                         None,
                         format!("The copy could not be saved: {error}"),
-                    );
-                }
-            },
-        ))
-    }
-
-    /// Writes the job, all it was given and paid for, to a zip file at
-    /// `path`.
-    pub fn export_character_job(
-        &mut self,
-        id: &CharacterJobId,
-        path: PathBuf,
-    ) -> Result<JobId, Refusal> {
-        let Some(store) = self.job_store() else {
-            return Err(self.no_store());
-        };
-        let id = id.clone();
-        Ok(self.spawn_job(
-            JobKind::CharacterJob,
-            "Exporting a character",
-            None,
-            move |_| store.export_zip(&id, &path).map_err(|e| e.to_string()),
-            |workbench, written| {
-                if let Err(error) = written {
-                    workbench.notify(
-                        NoticeLevel::Error,
-                        None,
-                        format!("The character could not be exported: {error}"),
-                    );
-                }
-            },
-        ))
-    }
-
-    /// Adds the job a zip file from [`Self::export_character_job`] holds,
-    /// as a copy, then opens the panel on it.
-    pub fn import_character_job(&mut self, path: PathBuf) -> Result<JobId, Refusal> {
-        let Some(store) = self.job_store() else {
-            return Err(self.no_store());
-        };
-        Ok(self.spawn_job(
-            JobKind::CharacterJob,
-            "Importing a character",
-            None,
-            move |_| store.import_zip(&path).map_err(|e| e.to_string()),
-            |workbench, imported| match imported {
-                Ok(id) => workbench.open_past_job(&id),
-                Err(error) => {
-                    workbench.notify(
-                        NoticeLevel::Error,
-                        None,
-                        format!("The character could not be imported: {error}"),
                     );
                 }
             },
@@ -2002,10 +1933,7 @@ impl Workbench {
 
     /// Makes an older version of the selected job's file current again.
     pub fn use_job_version(&mut self, key: &str, version: u32) -> Result<JobId, Refusal> {
-        let Some(store) = self.job_store() else {
-            return Err(self.no_store());
-        };
-        let Some(id) = self.character_jobs.selected().cloned() else {
+        let Some(id) = self.character_jobs.selected().copied() else {
             return Err(Refusal::new(
                 ErrorCode::BadRequest,
                 "no character is chosen",
@@ -2013,31 +1941,28 @@ impl Workbench {
         };
         let key = key.to_owned();
         self.panel().viewing = None;
-        Ok(self.change_jobs("Changing a file", true, move |_| {
-            store
-                .make_current(&id, &key, version)
+        Ok(self.change_jobs("Changing a file", true, move |host| {
+            host.character_jobs()
+                .make_current(id, &key, version)
                 .map_err(|e| e.to_string())?;
-            Ok((store, Then::Stay))
+            Ok(Then::Stay)
         }))
     }
 
     /// Makes another layer set of the selected job current.
     pub fn use_job_layer_set(&mut self, set: u32) -> Result<JobId, Refusal> {
-        let Some(store) = self.job_store() else {
-            return Err(self.no_store());
-        };
-        let Some(id) = self.character_jobs.selected().cloned() else {
+        let Some(id) = self.character_jobs.selected().copied() else {
             return Err(Refusal::new(
                 ErrorCode::BadRequest,
                 "no character is chosen",
             ));
         };
         self.panel().viewing_set = None;
-        Ok(self.change_jobs("Changing the layers", true, move |_| {
-            store
-                .make_set_current(&id, set)
+        Ok(self.change_jobs("Changing the layers", true, move |host| {
+            host.character_jobs()
+                .make_set_current(id, set)
                 .map_err(|e| e.to_string())?;
-            Ok((store, Then::Stay))
+            Ok(Then::Stay)
         }))
     }
 
@@ -2119,7 +2044,7 @@ impl Workbench {
             ));
         };
         let draft = PromptDraft {
-            job: loaded.job.id().clone(),
+            job: *loaded.job.id(),
             unit,
             text: loaded.job.prompt(unit).to_owned(),
         };
@@ -2152,30 +2077,25 @@ impl Workbench {
         if let Some(why) = self.character_jobs.prompt_blocked() {
             return Err(Refusal::new(ErrorCode::BadRequest, why));
         }
-        let Some(store) = self.job_store() else {
-            return Err(self.no_store());
-        };
         self.panel().prompt = None;
         let text = (!reset).then_some(draft.text);
-        self.change_jobs("Keeping the prompt", true, move |_| {
-            store
-                .set_prompt(&draft.job, draft.unit, text.as_deref())
+        self.change_jobs("Keeping the prompt", true, move |host| {
+            host.character_jobs()
+                .set_prompt(draft.job, draft.unit, text.as_deref())
                 .map_err(|e| e.to_string())?;
-            Ok((store, Then::Stay))
+            Ok(Then::Stay)
         });
         Ok(())
     }
 
     /// Runs the ticked units, and those they bring, on the selected job:
-    /// each paid response is kept the moment it arrives, so a unit that
-    /// fails or a stop loses nothing paid for.
+    /// each paid response is committed to its project the moment it
+    /// arrives, so a unit that fails, a stop or a quit loses nothing paid
+    /// for.
     pub fn generate(&mut self) -> Result<JobId, Refusal> {
         if let Some(why) = self.character_jobs.generate_blocked() {
             return Err(Refusal::new(ErrorCode::BadRequest, why));
         }
-        let Some(store) = self.job_store() else {
-            return Err(self.no_store());
-        };
         let panel = &self.character_jobs;
         let Some(loaded) = panel.loaded_job() else {
             return Err(Refusal::new(
@@ -2183,7 +2103,7 @@ impl Workbench {
                 "no character is chosen",
             ));
         };
-        let id = loaded.job.id().clone();
+        let id = *loaded.job.id();
         let name = loaded.job.name().to_owned();
         let plan = loaded
             .job
@@ -2201,7 +2121,7 @@ impl Workbench {
         let cancel = Arc::new(AtomicBool::new(false));
         let inbox = self.inbox();
         let clock = self.clock.clone();
-        let (heard, stop, job) = (records.clone(), cancel.clone(), id.clone());
+        let (heard, stop, job) = (records.clone(), cancel.clone(), id);
         let label = format!("Generating {name}");
         let spawned = self.spawn_job_or(
             JobKind::CharacterJob,
@@ -2237,10 +2157,11 @@ impl Workbench {
                     stale.store(true, Ordering::Relaxed);
                     inbox.push(Message::Progress);
                 };
+                let jobs = host.character_jobs();
                 let ran = match &services {
-                    Some(services) => store.run(&job, &plan, &**services, &events, &stop),
+                    Some(services) => jobs.run(job, &plan, &**services, &events, &stop),
                     None => match host.image_model() {
-                        Some(model) => store.run(&job, &plan, model, &events, &stop),
+                        Some(model) => jobs.run(job, &plan, model, &events, &stop),
                         None => Err(EditorError::BadRequest(
                             "this editor has nowhere to keep an image model".to_owned(),
                         )),
@@ -2335,6 +2256,32 @@ impl Workbench {
         }
         self.panel().ran = Some(ran);
         self.reload_jobs();
+    }
+
+    /// Lets go of the jobs of sessions no longer open: a run on a closed
+    /// tab's model stops before its next request, as what it is paid for
+    /// could no longer be kept; what it was paid for so far is in the
+    /// project already.
+    pub(crate) fn character_job_sessions_open(
+        &mut self,
+        open: &std::collections::HashSet<SessionId>,
+    ) {
+        let panel = &mut self.character_jobs;
+        if let Some(run) = &panel.run
+            && !open.contains(&run.job)
+        {
+            run.cancel.store(true, Ordering::Relaxed);
+        }
+        if panel.selected().is_some_and(|job| !open.contains(job)) {
+            panel.selected = None;
+            panel.job = None;
+            panel.target = None;
+            panel.content = None;
+            panel.confirm_rig = false;
+            if panel.open && panel.run.is_none() {
+                self.new_character_job();
+            }
+        }
     }
 
     /// Stops the run before its next request; what was paid for is kept.
@@ -2489,28 +2436,6 @@ impl Workbench {
         );
     }
 
-    /// Edits the model's name in the Rig tab; [`Self::commit_rig_name`]
-    /// keeps it.
-    pub fn set_rig_name(&mut self, name: &str) {
-        name.clone_into(&mut self.panel().form.name);
-    }
-
-    /// Renames the job to the name typed in the Rig tab.
-    pub fn commit_rig_name(&mut self) -> Result<(), Refusal> {
-        let Some(id) = self.character_jobs.selected().cloned() else {
-            return Ok(());
-        };
-        let name = self.character_jobs.form.name.trim().to_owned();
-        let same = self
-            .character_jobs
-            .loaded_job()
-            .is_some_and(|loaded| loaded.job.name() == name);
-        if same {
-            return Ok(());
-        }
-        self.rename_character_job(&id, &name)
-    }
-
     pub fn set_job_rig_step(&mut self, step: RigStep, on: bool) {
         *step.on(&mut self.panel().form.options) = on;
         self.save_rig_settings();
@@ -2543,13 +2468,10 @@ impl Workbench {
 
     /// Keeps the Rig tab's settings with the job, one write at a time.
     fn save_rig_settings(&mut self) {
-        let Some(id) = self.character_jobs.form.job.clone() else {
+        let Some(id) = self.character_jobs.form.job else {
             return;
         };
         let Ok(settings) = self.character_jobs.form.settings() else {
-            return;
-        };
-        let Some(store) = self.job_store() else {
             return;
         };
         let form = &mut self.panel().form;
@@ -2562,9 +2484,9 @@ impl Workbench {
             JobKind::CharacterJob,
             "Keeping the rig settings",
             None,
-            move |_| {
-                store
-                    .set_rig_settings(&id, settings)
+            move |host| {
+                host.character_jobs()
+                    .set_rig_settings(id, settings)
                     .map_err(|e| e.to_string())
             },
             Self::rig_settings_kept,
@@ -2583,16 +2505,30 @@ impl Workbench {
         }
     }
 
-    /// Rigs the selected job on a job with the Rig tab's settings and opens
-    /// it as a new session in its own tab, then closes the panel. Rigging
-    /// again makes another tab.
+    /// Rigs the selected job on a job with the Rig tab's settings into its
+    /// own tab's model, then closes the panel. A model that holds changes
+    /// made by hand since the last rig is not replaced until the person
+    /// says so: [`Self::confirm_character_rig`].
     pub fn create_character(&mut self) -> Result<JobId, Refusal> {
+        self.rig_character(false)
+    }
+
+    /// Rigs again over the hand edits the confirmation named; the model
+    /// they are in is saved as a version first.
+    pub fn confirm_character_rig(&mut self) -> Result<JobId, Refusal> {
+        self.panel().confirm_rig = false;
+        self.rig_character(true)
+    }
+
+    /// Leaves the model as it is.
+    pub fn cancel_character_rig(&mut self) {
+        self.panel().confirm_rig = false;
+    }
+
+    fn rig_character(&mut self, over_hand_edits: bool) -> Result<JobId, Refusal> {
         if let Some(why) = self.character_jobs.rig_blocked() {
             return Err(Refusal::new(ErrorCode::BadRequest, why));
         }
-        let Some(store) = self.job_store() else {
-            return Err(self.no_store());
-        };
         let panel = &self.character_jobs;
         let Some(loaded) = panel.loaded_job() else {
             return Err(Refusal::new(
@@ -2600,9 +2536,7 @@ impl Workbench {
                 "no character is chosen",
             ));
         };
-        let id = loaded.job.id().clone();
-        let typed = panel.form.name.trim().to_owned();
-        let rename = (!typed.is_empty() && typed != loaded.job.name()).then_some(typed);
+        let id = *loaded.job.id();
         let settings = panel
             .form
             .settings()
@@ -2612,15 +2546,13 @@ impl Workbench {
         form.error = None;
         let label = format!("Rigging {}", loaded_name(&self.character_jobs));
         Ok(self.start_rig(label, move |host| {
+            let jobs = host.character_jobs();
             let rigged = (|| {
-                if let Some(name) = &rename {
-                    store.rename(&id, name)?;
+                jobs.set_rig_settings(id, settings)?;
+                if !over_hand_edits && jobs.hand_edited(id)? {
+                    return Ok(Rig::Ask);
                 }
-                store.set_rig_settings(&id, settings)?;
-                let rigged = store.rig(&id)?;
-                let (session, mut warnings) = host.open_model(rigged.model, &rigged.name)?;
-                warnings.extend(rigged.warnings);
-                Ok::<_, EditorError>((session, rigged.name, warnings))
+                Ok::<_, EditorError>(Rig::Done(id, Box::new(jobs.rig(id)?)))
             })();
             rigged.map_err(|e| e.to_string())
         }))
@@ -2630,7 +2562,7 @@ impl Workbench {
     fn start_rig(
         &mut self,
         label: String,
-        rig: impl FnOnce(&Editor) -> Result<(SessionId, String, Vec<String>), String> + Send + 'static,
+        rig: impl FnOnce(&Editor) -> Result<Rig, String> + Send + 'static,
     ) -> JobId {
         self.spawn_job_or(
             JobKind::CharacterJob,
@@ -2642,12 +2574,13 @@ impl Workbench {
         )
     }
 
-    fn rigged(&mut self, rigged: Result<(SessionId, String, Vec<String>), String>) {
+    fn rigged(&mut self, rigged: Result<Rig, String>) {
         self.panel().form.rigging = false;
         match rigged {
-            Ok((session, name, warnings)) => {
+            Ok(Rig::Ask) => self.panel().confirm_rig = true,
+            Ok(Rig::Done(session, rigged)) => {
                 self.panel().open = false;
-                self.character_made(session, &name, warnings);
+                self.character_rigged(session, *rigged);
             }
             Err(error) => {
                 let panel = self.panel();
@@ -2664,8 +2597,8 @@ impl Workbench {
         self.reload_jobs();
     }
 
-    fn character_made(&mut self, session: SessionId, name: &str, warnings: Vec<String>) {
-        for warning in warnings {
+    fn character_rigged(&mut self, session: SessionId, rigged: Rigged) {
+        for warning in rigged.warnings {
             let text = if words::about_head(&warning) {
                 words::HEAD_UNREAD.to_owned()
             } else {
@@ -2673,17 +2606,110 @@ impl Workbench {
             };
             self.notify(NoticeLevel::Warning, Some(session), text);
         }
-        let drafting = self
-            .active_replica()
-            .and_then(crate::Replica::mesh)
-            .is_some_and(crate::MeshMode::dirty);
-        if drafting {
-            self.notify(NoticeLevel::Info, Some(session), words::READY_IN_ITS_TAB);
-        } else if let Err(refusal) = self.show(session) {
-            self.notify(NoticeLevel::Error, Some(session), refusal.message);
+        if let Some(saved) = rigged.saved {
+            self.notify(
+                NoticeLevel::Info,
+                Some(session),
+                words::saved_before_rig(saved.version),
+            );
         }
-        self.notify(NoticeLevel::Info, Some(session), words::ready(name, true));
+        if self.active() != Some(session) {
+            let drafting = self
+                .active_replica()
+                .and_then(crate::Replica::mesh)
+                .is_some_and(crate::MeshMode::dirty);
+            if drafting {
+                self.notify(NoticeLevel::Info, Some(session), words::READY_IN_ITS_TAB);
+            } else if let Err(refusal) = self.show(session) {
+                self.notify(NoticeLevel::Error, Some(session), refusal.message);
+            }
+        }
+        self.notify(
+            NoticeLevel::Info,
+            Some(session),
+            words::ready(&rigged.name, true),
+        );
     }
+}
+
+/// How a rig ended.
+#[derive(Debug)]
+enum Rig {
+    /// The model holds hand edits; the person is asked first.
+    Ask,
+    Done(SessionId, Box<Rigged>),
+}
+
+/// Starts the character `start` gives in a new session titled `title`,
+/// kept in a new project at `key`; on a job. Everything given is read
+/// first, and a session or file made before the job fails is let go of.
+fn start_in(host: &Editor, key: &str, title: &str, start: &Start) -> Result<SessionId, String> {
+    enum Given {
+        Drawing(Vec<u8>, String),
+        Layers(GivenLayers),
+        File(String, Vec<u8>, String),
+    }
+    let Start::Files { target, paths } = start;
+    let given = match target {
+        Target::Layers => Given::Layers(read_layers(paths)?),
+        Target::File(key) => {
+            let path = paths.first().ok_or("no file was given")?;
+            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if key == DRAWING {
+                Given::Drawing(bytes, file_name(path))
+            } else {
+                Given::File(key.clone(), bytes, file_name(path))
+            }
+        }
+    };
+    let ask = |command| match host.handle(Request { id: 0, command }) {
+        Reply::Ok { body, .. } => Ok(body),
+        Reply::Err { message, .. } => Err(message),
+        other => Err(format!("the host answered {other:?}")),
+    };
+    let named = ask(Command::SessionNew {
+        name: Some(title.to_owned()),
+        source: None,
+    });
+    let named = match named {
+        Ok(named) => named,
+        // A file name the session's title cannot take.
+        Err(_) => ask(Command::SessionNew {
+            name: None,
+            source: None,
+        })?,
+    };
+    let ResponseBody::Session { session, .. } = named else {
+        return Err("the host did not answer with a session".to_owned());
+    };
+    let close = || {
+        let _ = ask(Command::SessionClose {
+            session,
+            force: true,
+        });
+    };
+    if let Err(error) = ask(Command::Save {
+        session,
+        path: Some(key.to_owned()),
+    }) {
+        close();
+        return Err(error);
+    }
+    let jobs = host.character_jobs();
+    let made = match &given {
+        Given::Drawing(bytes, name) => jobs.create_from_drawing(session, bytes, name),
+        Given::Layers(layers) => jobs.create_from_layers(session, layers),
+        Given::File(key, bytes, name) => jobs
+            .create(session)
+            .and_then(|()| jobs.give(session, key, bytes, name).map(drop)),
+    };
+    if let Err(error) = made {
+        close();
+        // The project was made for this character, and holds nothing else.
+        let _ = std::fs::remove_file(key);
+        return Err(error.to_string());
+    }
+    Ok(session)
 }
 
 fn loaded_name(panel: &JobPanel) -> String {
@@ -2693,12 +2719,8 @@ fn loaded_name(panel: &JobPanel) -> String {
 }
 
 impl JobPanel {
-    /// Why the character cannot be rigged now.
     /// Why the job cannot go on to rigging yet: what it still lacks.
     fn rig_blocker(&self) -> Option<String> {
-        if self.store_missing() {
-            return Some(NO_STORE.to_owned());
-        }
         match &self.selected {
             None => Some("Choose or start a character first.".to_owned()),
             Some(Selected::Draft) => Some(DRAFT_RIG.to_owned()),
@@ -2791,7 +2813,6 @@ mod tests {
     fn a_rig_that_panics_lets_go_of_rigging_and_says_why() {
         let dir = tempfile::tempdir().unwrap();
         let mut workbench = workbench(dir.path());
-        workbench.set_character_jobs(None);
         workbench.panel().form.rigging = true;
         workbench.start_rig("Rigging Lan".to_owned(), |_| panic!("the rig broke"));
         settle(&mut workbench);

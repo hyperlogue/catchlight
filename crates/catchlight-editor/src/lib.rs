@@ -153,7 +153,10 @@ impl Started {
             }
         };
         let (host, grants) = native_host(None).map_err(|e| e.to_string())?;
-        let unshown = Unshown::new(host.clone(), grants);
+        let mut unshown = Unshown::new(host.clone(), grants);
+        unshown
+            .workbench
+            .set_recent_projects(catchlight_editor_server::recent::RecentProjects::for_user());
         let door = Door::open(
             host,
             &DoorOptions {

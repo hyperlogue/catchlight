@@ -353,13 +353,17 @@ into a new session. A structure that is a fragment can instead be installed
 into an existing session.
 
 **Character job**:
-Everything made for one character drawing, kept per user until the person
-deletes it: the drawing, its layer sets, the pictures drawn from them and
-every paid response. Each of its files has versions, one of them current. A
-version is **generated** when it came from an image model, **given** when the
-person supplied it, and **outdated** when what it was made from is no longer
-current. Nothing paid for is lost: a response is on disk before anything else
-is done with it.
+Everything made for one character drawing, kept with the model it makes in
+that model's Project: the drawing, its layer sets, the pictures drawn from
+them, every paid response and the rig settings. A model has at most one job,
+whose name is its session's title. Each of its files has versions, one of
+them current. A version is **generated** when it came from an image model,
+**given** when the person supplied it, and **outdated** when what it was made
+from is no longer current; the model is outdated when the files or settings
+it was rigged from are. Nothing paid for is lost: a paid run needs a model
+kept in a Project, and each response is committed to it before the next
+request is sent. Rigging again replaces the model, after saving it as a
+version unless it is still empty; a version holds the job's record too.
 _Avoid_: job (alone — that's background work in the Editor), wizard
 
 **Layer set**:

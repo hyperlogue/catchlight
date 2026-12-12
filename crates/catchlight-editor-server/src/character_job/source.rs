@@ -10,10 +10,9 @@ use catchlight_auto_rig::{Export, SeeThrough, split};
 use serde::Deserialize;
 
 use super::record::{Record, Set};
-use super::{
-    CLOSED_EYES, CharacterJobs, DRAWING, GivenLayers, HEAD, HEAD_GRAPH, JobId, MOUTH_SHEET, bad,
-};
+use super::{CLOSED_EYES, DRAWING, GivenLayers, HEAD, HEAD_GRAPH, MOUTH_SHEET, bad, content};
 use crate::EditorError;
+use crate::kept::KeptFiles;
 use crate::see_through::refused;
 
 #[derive(Deserialize)]
@@ -270,78 +269,79 @@ const fn size([x0, y0, x1, y1]: [i64; 4]) -> (i64, i64) {
     (x1 - x0, y1 - y0)
 }
 
-impl CharacterJobs {
-    /// `set`'s current info and layers as the rig reads them: each layer in
-    /// its own box where it has one, else the info's, at the info's depth
-    /// or the split's. Refused, naming the part, unless every layer with a
-    /// file has a box its picture fills exactly and every part of the info
-    /// has a file, but for a known-empty optional one.
-    pub(super) fn effective(&self, id: &JobId, set: &Set) -> Result<Effective, EditorError> {
-        let info = set
-            .info
-            .current()
-            .ok_or_else(|| bad("the layers have no info"))?;
-        let info = read_info(&self.content(id, &info.content)?)?;
-        if info.frame_size != set.frame {
-            return Err(bad("the info's canvas is not the layers' canvas"));
-        }
-        let depths: BTreeMap<String, f64> = split::parts().into_iter().collect();
-        if let Some(stray) = info.parts.keys().find(|name| set.layer(name).is_none()) {
-            return Err(bad(format!("the info's part {stray:?} has no layer")));
-        }
-        let mut parts = Vec::new();
-        for layer in &set.layers {
-            let listed = info.parts.get(&layer.tag);
-            let Some(version) = layer.track.current() else {
-                if listed.is_some() && !layer.optional {
-                    return Err(bad(format!("the layer {:?} has no picture", layer.tag)));
-                }
-                continue;
-            };
-            let xyxy = version.xyxy.or_else(|| listed.map(|part| part.xyxy));
-            let xyxy = xyxy
-                .ok_or_else(|| bad(format!("the layer {:?} has no part in the info", layer.tag)))?;
-            let png = self.content(id, &version.content)?;
-            let (h, w) = pil::shape(&png).map_err(|e| refused(&e))?;
-            let (box_w, box_h) = size(xyxy);
-            if (box_w, box_h) != (w as i64, h as i64) {
-                return Err(bad(format!(
-                    "the part {:?} is {box_w}×{box_h} in the info, but its picture is {w}×{h}",
-                    layer.tag
-                )));
+/// `set`'s current info and layers as the rig reads them: each layer in
+/// its own box where it has one, else the info's, at the info's depth
+/// or the split's. Refused, naming the part, unless every layer with a
+/// file has a box its picture fills exactly and every part of the info
+/// has a file, but for a known-empty optional one.
+pub(super) fn effective(files: &KeptFiles, set: &Set) -> Result<Effective, EditorError> {
+    let info = set
+        .info
+        .current()
+        .ok_or_else(|| bad("the layers have no info"))?;
+    let info = read_info(&content(files, &info.content)?)?;
+    if info.frame_size != set.frame {
+        return Err(bad("the info's canvas is not the layers' canvas"));
+    }
+    let depths: BTreeMap<String, f64> = split::parts().into_iter().collect();
+    if let Some(stray) = info.parts.keys().find(|name| set.layer(name).is_none()) {
+        return Err(bad(format!("the info's part {stray:?} has no layer")));
+    }
+    let mut parts = Vec::new();
+    for layer in &set.layers {
+        let listed = info.parts.get(&layer.tag);
+        let Some(version) = layer.track.current() else {
+            if listed.is_some() && !layer.optional {
+                return Err(bad(format!("the layer {:?} has no picture", layer.tag)));
             }
-            let depth = listed.map_or_else(
-                || depths.get(&layer.tag).copied().unwrap_or(0.5),
-                |part| part.depth,
-            );
-            parts.push((layer.tag.clone(), xyxy, depth, png));
+            continue;
+        };
+        let xyxy = version.xyxy.or_else(|| listed.map(|part| part.xyxy));
+        let xyxy =
+            xyxy.ok_or_else(|| bad(format!("the layer {:?} has no part in the info", layer.tag)))?;
+        let png = content(files, &version.content)?;
+        let (h, w) = pil::shape(&png).map_err(|e| refused(&e))?;
+        let (box_w, box_h) = size(xyxy);
+        if (box_w, box_h) != (w as i64, h as i64) {
+            return Err(bad(format!(
+                "the part {:?} is {box_w}×{box_h} in the info, but its picture is {w}×{h}",
+                layer.tag
+            )));
         }
-        parts.sort_by(|a, b| b.2.total_cmp(&a.2));
-        Ok(Effective {
-            frame: set.frame,
-            parts,
-        })
+        let depth = listed.map_or_else(
+            || depths.get(&layer.tag).copied().unwrap_or(0.5),
+            |part| part.depth,
+        );
+        parts.push((layer.tag.clone(), xyxy, depth, png));
     }
+    parts.sort_by(|a, b| b.2.total_cmp(&a.2));
+    Ok(Effective {
+        frame: set.frame,
+        parts,
+    })
+}
 
-    /// The current layer set as the export the rig reads, with the set's
-    /// drawing and the job's head.
-    pub(super) fn source(&self, id: &JobId, record: &Record) -> Result<SeeThrough, EditorError> {
-        let set = record
-            .current_set()
-            .ok_or_else(|| bad("there are no layers yet"))?;
-        let effective = self.effective(id, set)?;
-        let info = effective.info();
-        let images = effective
-            .parts
-            .into_iter()
-            .map(|(name, _, _, png)| (name, png))
-            .collect();
-        let read =
-            |content: Option<&String>| content.map(|content| self.content(id, content)).transpose();
-        Ok(SeeThrough {
-            export: Export::Optimized { info, images },
-            drawing: read(set.picture.as_ref())?,
-            head: read(record.head.current().map(|version| &version.content))?,
-        })
-    }
+/// The current layer set as the export the rig reads, with the set's
+/// drawing and the job's head.
+pub(super) fn source(files: &KeptFiles, record: &Record) -> Result<SeeThrough, EditorError> {
+    let set = record
+        .current_set()
+        .ok_or_else(|| bad("there are no layers yet"))?;
+    let effective = effective(files, set)?;
+    let info = effective.info();
+    let images = effective
+        .parts
+        .into_iter()
+        .map(|(name, _, _, png)| (name, png))
+        .collect();
+    let read = |content: Option<&String>| {
+        content
+            .map(|content| super::content(files, content))
+            .transpose()
+    };
+    Ok(SeeThrough {
+        export: Export::Optimized { info, images },
+        drawing: read(set.picture.as_ref())?,
+        head: read(record.head.current().map(|version| &version.content))?,
+    })
 }

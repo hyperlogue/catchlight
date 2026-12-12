@@ -47,7 +47,7 @@ impl Refusal {
         )
     }
 
-    fn io(error: &std::io::Error) -> Self {
+    pub(crate) fn io(error: &std::io::Error) -> Self {
         Self::new(ErrorCode::Io, error.to_string())
     }
 }
@@ -533,6 +533,7 @@ impl Workbench {
         self.copied_from.retain(|session, _| open.contains(session));
         self.prompts
             .retain_sessions(|session| open.contains(&session));
+        self.character_job_sessions_open(&open);
         if self.active.is_some_and(|active| !open.contains(&active)) {
             self.active = None;
             self.follow_mode();
@@ -583,6 +584,16 @@ impl Workbench {
     }
 
     fn start_open(&mut self, key: String, unlocked: bool) -> JobId {
+        self.start_open_then(key, unlocked, |_, _| {})
+    }
+
+    /// [`Self::start_open`], then `then` with the session shown.
+    fn start_open_then(
+        &mut self,
+        key: String,
+        unlocked: bool,
+        then: impl FnOnce(&mut Self, SessionId) + Send + 'static,
+    ) -> JobId {
         let label = format!("Opening {}", display_name(&key));
         let id = self.next_request();
         self.spawn_job(
@@ -598,26 +609,73 @@ impl Workbench {
                     },
                 })
             },
-            Self::opened,
+            move |workbench, reply| {
+                if let Some(session) = workbench.opened(reply) {
+                    then(workbench, session);
+                }
+            },
         )
     }
 
-    fn opened(&mut self, reply: Reply) {
+    /// Opens the file at `path` as [`Self::open_now`] does, then runs
+    /// `then` with the session it is shown in.
+    pub(crate) fn open_project_then(
+        &mut self,
+        path: &Path,
+        then: impl FnOnce(&mut Self, SessionId) + Send + 'static,
+    ) -> Result<Option<JobId>, Refusal> {
+        let key = self.grant(None, path)?;
+        if let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.file.as_deref() == Some(key.as_str()))
+        {
+            let session = tab.session;
+            self.show(session)?;
+            self.offer_take_over(session, false);
+            then(self, session);
+            return Ok(None);
+        }
+        Ok(Some(self.start_open_then(key, false, then)))
+    }
+
+    fn opened(&mut self, reply: Reply) -> Option<SessionId> {
         match reply {
             Reply::Ok {
                 body: ResponseBody::Session { session, .. },
                 ..
             } => match self.show(session) {
-                Ok(()) => self.offer_take_over(session, true),
+                Ok(()) => {
+                    self.remember_tab(session);
+                    self.offer_take_over(session, true);
+                    Some(session)
+                }
                 Err(refusal) => {
                     self.notices
                         .post(NoticeLevel::Error, Some(session), refusal.message);
+                    None
                 }
             },
             Reply::Err { message, .. } => {
                 self.notices.post(NoticeLevel::Error, None, message);
+                None
             }
-            other => tracing::error!(?other, "an open answered with something else"),
+            other => {
+                tracing::error!(?other, "an open answered with something else");
+                None
+            }
+        }
+    }
+
+    /// Puts the tab's project first among the recent projects, if it is
+    /// kept in one.
+    fn remember_tab(&mut self, session: SessionId) {
+        let Ok(tab) = self.tab(session) else {
+            return;
+        };
+        if let Some(file) = tab.file.clone().filter(|file| is_project(file)) {
+            let title = tab.title.clone();
+            self.remember_project(&file, &title);
         }
     }
 
@@ -794,6 +852,7 @@ impl Workbench {
                         Some(session),
                         format!("Saved {}", display_name(&path)),
                     );
+                    self.remember_project(&path, title);
                 }
                 if then == Then::Close {
                     self.close(session).ok();
@@ -1114,9 +1173,10 @@ impl Workbench {
     pub fn answer(&mut self, prompt: PromptId, answer: Answer) -> Result<(), AnswerError> {
         if answer == Answer::Apply
             && let Some(asked) = self.prompts.get(prompt)
+            && let Some(session) = asked.kind.session()
             && self
                 .replicas
-                .get(&asked.kind.session())
+                .get(&session)
                 .and_then(Replica::mesh)
                 .is_some_and(crate::MeshMode::stale)
         {
@@ -1124,7 +1184,16 @@ impl Workbench {
         }
         let (asked, then) = self.prompts.take(prompt, &answer)?;
         self.changes.bump();
-        let session = asked.kind.session();
+        if let PromptKind::CharacterLocation { start, .. } = asked.kind {
+            if let Answer::Location(path) = answer {
+                // A failure is shown in the panel.
+                self.start_character(&path, start).ok();
+            }
+            return Ok(());
+        }
+        let Some(session) = asked.kind.session() else {
+            return Ok(());
+        };
         if matches!(answer, Answer::KeepEditing | Answer::Cancel)
             && !matches!(asked.kind, PromptKind::Panel { .. })
         {
@@ -1209,6 +1278,10 @@ impl Workbench {
     pub(crate) fn prompts_mut(&mut self) -> &mut Prompts {
         self.changes.bump();
         &mut self.prompts
+    }
+
+    pub(crate) fn grants(&self) -> &Arc<dyn Grants> {
+        &self.grants
     }
 
     pub(crate) fn tab(&self, session: SessionId) -> Result<&Tab, Refusal> {

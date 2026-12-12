@@ -109,27 +109,6 @@ pub fn save_name(key: &str) -> String {
     }
 }
 
-/// The job's name as a zip file's, without what file systems refuse.
-pub fn export_name(name: &str) -> String {
-    let name: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    // Windows drops a trailing dot or space from a file name.
-    let name = name.trim().trim_end_matches(['.', ' ']);
-    if name.is_empty() {
-        "character.zip".to_owned()
-    } else {
-        format!("{name}.zip")
-    }
-}
-
 /// What may be dropped or chosen for the file, as a hint.
 pub fn accepts(key: &str) -> &'static str {
     match key {
@@ -395,7 +374,12 @@ pub fn ready(name: &str, talks: bool) -> String {
     } else {
         "Next: move the sliders in Params, under the character, to pose it."
     };
-    format!("{name} is open in a new tab but not saved yet. Save it to keep it. {next}")
+    format!("{name} is rigged. {next}")
+}
+
+/// Told once a rig replaced a model that held hand edits.
+pub fn saved_before_rig(version: u64) -> String {
+    format!("The model as it was before this rig is saved as version {version}.")
 }
 
 #[cfg(test)]
@@ -411,13 +395,6 @@ mod tests {
         let cut = source(&given("dir/mouth-sheet-redder-final-version-3.png"), 26);
         assert_eq!(cut, "From mouth-sheet-r…ersion-3.png");
         assert_eq!(cut.chars().count(), "From ".len() + 26);
-    }
-
-    #[test]
-    fn an_export_is_named_after_its_job_as_any_file_system_takes_it() {
-        assert_eq!(export_name("Mira"), "Mira.zip");
-        assert_eq!(export_name("a/b: c?. "), "a_b_ c_.zip");
-        assert_eq!(export_name(" ... "), "character.zip");
     }
 
     #[test]

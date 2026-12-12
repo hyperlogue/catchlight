@@ -420,6 +420,108 @@ mod tests {
         assert_eq!(listed["body"]["sessions"][0]["file"], "akari.clp");
     }
 
+    /// Writes what the editor plans for `key` into `store`.
+    fn pump(editor: &CatchlightEditor, store: &catchlight_project::MemoryStore, key: &str) {
+        use catchlight_project::{ProjectStore as _, Revision};
+        while let Some(plan) = editor.project_plan_of(key).unwrap() {
+            for (hash, bytes) in &plan.blobs {
+                store.put_blob(*hash, bytes).unwrap();
+            }
+            let revision = store
+                .commit(Revision(plan.expected), &plan.changes)
+                .unwrap();
+            editor.project_saved(key, revision.0 as f64);
+        }
+    }
+
+    #[test]
+    fn a_character_job_in_a_pumped_project_opens_again_with_all_it_holds() {
+        use catchlight_editor_protocol::SessionId;
+        use catchlight_editor_server::character_job::{DRAWING, GivenLayers, HEAD, LAYER_INFO};
+        use catchlight_project::{MemoryStore, ProjectStore as _};
+
+        let store = MemoryStore::default();
+        let editor = CatchlightEditor::new();
+        let session = call(
+            &editor,
+            json!({"id": 1, "cmd": "session_create", "name": "akari"}),
+        )["body"]["session"]
+            .as_u64()
+            .unwrap();
+        call(
+            &editor,
+            json!({"id": 2, "cmd": "session_save", "session": session, "path": "akari.clp"}),
+        );
+        let session = SessionId(session);
+        let jobs = editor.editor.character_jobs();
+        let drawing = png(image::RgbaImage::from_pixel(
+            40,
+            60,
+            image::Rgba([240, 240, 240, 255]),
+        ));
+        jobs.create_from_drawing(session, &drawing, "akari.png")
+            .unwrap();
+        let layer = png(image::RgbaImage::from_pixel(
+            30,
+            20,
+            image::Rgba([200, 90, 90, 255]),
+        ));
+        let info = br#"{"frame_size": [20, 30], "parts": {"face": {"xyxy": [0, 0, 30, 20], "depth_median": 0.5}}}"#;
+        let layers = GivenLayers {
+            title: "akari".to_owned(),
+            file_name: "akari".to_owned(),
+            files: vec![
+                ("info".to_owned(), info.to_vec()),
+                ("texture:face".to_owned(), layer),
+            ],
+        };
+        jobs.give_layers(session, &layers).unwrap();
+        jobs.give(session, HEAD, &one_pixel_png(), "head.png")
+            .unwrap();
+        let job = jobs.open(session).unwrap();
+        let held: Vec<(String, Vec<u8>)> = job
+            .contents()
+            .into_iter()
+            .map(|hash| {
+                let bytes = jobs.content(session, &hash).unwrap();
+                (hash, bytes)
+            })
+            .collect();
+        pump(&editor, &store, "akari.clp");
+
+        let snapshot = store.read(&Editor::project_queries()).unwrap();
+        let blobs = Editor::project_blobs(&snapshot)
+            .unwrap()
+            .into_iter()
+            .map(|hash| (hash, store.get_blob(hash, None).unwrap()))
+            .collect();
+        let other = CatchlightEditor::new();
+        let opened = SessionId(
+            other
+                .open_project_from("akari.clp", snapshot, &blobs, None)
+                .unwrap(),
+        );
+        let jobs = other.editor.character_jobs();
+        let again = jobs.open(opened).unwrap();
+        assert_eq!(again.revision(), job.revision());
+        assert_eq!(again.files(), job.files());
+        assert_eq!(again.layer_sets(), job.layer_sets());
+        assert_eq!(jobs.drawing(opened).unwrap(), Some(drawing));
+        assert!(jobs.file_bytes(opened, LAYER_INFO, None).is_ok());
+        assert!(jobs.file_bytes(opened, DRAWING, None).is_ok());
+        for (hash, bytes) in held {
+            assert_eq!(jobs.content(opened, &hash).unwrap(), bytes);
+        }
+    }
+
+    fn png(image: image::RgbaImage) -> Vec<u8> {
+        let mut out = io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .expect("encode png");
+        out.into_inner()
+    }
+
     #[test]
     fn attachments_reach_the_command_and_a_payload_comes_back() {
         let editor = CatchlightEditor::new();

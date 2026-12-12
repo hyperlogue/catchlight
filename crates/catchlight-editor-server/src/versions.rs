@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use crate::kept::KeptFiles;
 use crate::lifecycle::sha256;
-use crate::session::Captured;
+use crate::session::{Captured, Session};
 use crate::{Editor, EditorError, Payload};
 
 const RECORD_FORMAT: u32 = 1;
@@ -51,6 +51,10 @@ fn record_name(version: u64) -> String {
 
 fn chunk_name(hash: &str) -> String {
     format!("versions/chunks/{hash}")
+}
+
+fn job_name(hash: &str) -> String {
+    format!("versions/jobs/{hash}")
 }
 
 /// Content-defined chunking with a gear hash, as `FastCDC` does without its
@@ -119,6 +123,9 @@ struct Record {
     chunks: Vec<(String, u32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     keyed: Option<Keyed>,
+    /// The sha256 of the character job's record as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job: Option<String>,
 }
 
 /// A session's versions.
@@ -193,17 +200,18 @@ pub struct Draft {
 fn check_record(record: &Record) -> Result<(), String> {
     let mut total = 0u64;
     for (hash, len) in &record.chunks {
-        let digest = hash.len() == 64
-            && hash
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        if !digest {
+        if !is_digest(hash) {
             return Err(format!("chunk {hash:?} is not named by its sha256"));
         }
         if *len as usize > chunking::MAX {
             return Err(format!("chunk {hash} claims {len} bytes"));
         }
         total += u64::from(*len);
+    }
+    if let Some(job) = &record.job
+        && !is_digest(job)
+    {
+        return Err(format!("job record {job:?} is not named by its sha256"));
     }
     if total != record.info.byte_length {
         return Err(format!(
@@ -214,11 +222,20 @@ fn check_record(record: &Record) -> Result<(), String> {
     Ok(())
 }
 
+fn is_digest(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// A version prepared, not yet among the session's versions.
 pub struct NewVersion {
     record: Record,
     /// Chunks none of the session's versions holds yet.
     fresh: HashMap<String, Arc<[u8]>>,
+    /// The job's record, by its sha256.
+    job: Option<(String, Arc<[u8]>)>,
 }
 
 pub enum Prepared {
@@ -291,13 +308,15 @@ impl Versions {
             .ok_or(EditorError::NoVersion(version))
     }
 
-    /// A version of `bytes`, not yet among these, or the one a keyed save
-    /// already made.
+    /// A version of `bytes`, with the character job's record `job` when
+    /// there is one, not yet among these, or the one a keyed save already
+    /// made.
     pub(crate) fn prepare(
         &self,
         limits: VersionLimits,
         draft: Draft,
         bytes: &[u8],
+        job: Option<Arc<[u8]>>,
         rev: u64,
         time: u64,
     ) -> Result<Prepared, EditorError> {
@@ -368,22 +387,38 @@ impl Versions {
                 info,
                 chunks,
                 keyed: retry.map(|key| Keyed { key, digest }),
+                job: job.as_ref().map(|job| sha256(job)),
             },
             fresh,
+            job: job.map(|job| (sha256(&job), job)),
         }))
     }
 
     /// Takes in `adding`, its chunks before the record that names them.
     pub(crate) fn add(&mut self, files: &mut KeptFiles, adding: NewVersion) -> io::Result<()> {
-        let NewVersion { record, fresh } = adding;
+        let NewVersion {
+            record,
+            mut fresh,
+            job,
+        } = adding;
         if self.unreadable.is_none() {
             for (hash, piece) in &fresh {
                 files.write(&chunk_name(hash), Arc::clone(piece))?;
             }
+            if let Some((hash, job)) = &job
+                && files.files().get(&job_name(hash)).is_none()
+            {
+                files.write(&job_name(hash), Arc::clone(job))?;
+            }
             let document = serde_json::to_vec(&record).map_err(bad)?;
             files.write(&record_name(record.info.version), document.as_slice())?;
         }
-        for (hash, piece) in fresh {
+        if self.unreadable.is_some()
+            && let Some((hash, job)) = job
+        {
+            self.held.insert(hash, job);
+        }
+        for (hash, piece) in fresh.drain() {
             self.sizes.insert(hash.clone(), piece.len() as u32);
             if self.unreadable.is_some() {
                 self.held.insert(hash, piece);
@@ -417,9 +452,66 @@ impl Versions {
         }
         Ok((record.info.clone(), bytes))
     }
+
+    /// The character job's record as the version saved it, if it saved
+    /// one.
+    pub(crate) fn job(
+        &self,
+        files: &KeptFiles,
+        version: u64,
+    ) -> Result<Option<Arc<[u8]>>, EditorError> {
+        let Some(hash) = &self.record(version)?.job else {
+            return Ok(None);
+        };
+        let bytes = match self.held.get(hash) {
+            Some(held) => Arc::clone(held),
+            None => files
+                .read(&job_name(hash))?
+                .ok_or_else(|| bad(format!("version {version} is missing its character job")))?,
+        };
+        if sha256(&bytes) != *hash {
+            return Err(bad(format!("version {version}'s character job is damaged")).into());
+        }
+        Ok(Some(bytes))
+    }
 }
 
 impl Editor {
+    /// Saves the session's model, and its character job's record, as a
+    /// version, holding its lock.
+    pub(crate) fn save_version_in(
+        &self,
+        s: &mut Session,
+        draft: Draft,
+        time: u64,
+    ) -> Result<VersionInfo, EditorError> {
+        self.save_version_of(s, draft, time).map(|(info, _)| info)
+    }
+
+    /// The version, and whether it is new rather than a keyed save repeated.
+    fn save_version_of(
+        &self,
+        s: &mut Session,
+        draft: Draft,
+        time: u64,
+    ) -> Result<(VersionInfo, bool), EditorError> {
+        s.writable()?;
+        let bytes = s.model.to_clm_bytes()?;
+        let job = s.files.read(crate::character_job::RECORD)?;
+        let prepared = s
+            .versions
+            .prepare(self.version_limits, draft, &bytes, job, s.rev, time)?;
+        match prepared {
+            Prepared::Repeat(info) => Ok((info, false)),
+            Prepared::New(adding) => {
+                let info = adding.record.info.clone();
+                s.versions.add(&mut s.files, adding)?;
+                s.hand_files_to_project();
+                Ok((info, true))
+            }
+        }
+    }
+
     fn versions_of(
         &self,
         session: SessionId,
@@ -451,22 +543,8 @@ impl Editor {
                     author,
                     key,
                 };
-                let captured = self.with_session_captured(session, |s| {
-                    s.writable()?;
-                    let bytes = s.model.to_clm_bytes()?;
-                    let prepared =
-                        s.versions
-                            .prepare(self.version_limits, draft, &bytes, s.rev, time)?;
-                    match prepared {
-                        Prepared::Repeat(info) => Ok((info, false)),
-                        Prepared::New(adding) => {
-                            let info = adding.record.info.clone();
-                            s.versions.add(&mut s.files, adding)?;
-                            s.hand_files_to_project();
-                            Ok((info, true))
-                        }
-                    }
-                })?;
+                let captured =
+                    self.with_session_captured(session, |s| self.save_version_of(s, draft, time))?;
                 let (version, added) = captured.value;
                 if added {
                     self.notify(Event::VersionsChanged { session });
@@ -497,10 +575,14 @@ impl Editor {
                 if_rev,
             } => {
                 let (info, bytes, _) = self.versions_of(session, version)?.value;
+                let job = self.with_session(session, |s| s.versions.job(&s.files, version))?;
                 let model = Model::from_clm_bytes(&bytes)?;
                 self.edit_session_captured(session, |s| {
                     s.check_revision(if_rev)?;
                     s.model.replace_from(&model);
+                    if let Some(job) = &job {
+                        crate::character_job::restore_record(&mut s.files, job)?;
+                    }
                     Ok(ResponseBody::Version { version: info })
                 })
             }

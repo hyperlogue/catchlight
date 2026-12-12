@@ -685,7 +685,7 @@ impl Shell {
         let Some(session) = self.active(cx) else {
             return;
         };
-        self.choose_save_path(session, None, cx, move |this, path, cx| {
+        self.choose_save_path(Some(session), None, cx, move |this, path, cx| {
             if let Some(path) = path {
                 this.act(cx, |workbench| workbench.save_as(session, &path).ok());
             }
@@ -719,12 +719,13 @@ impl Shell {
     /// chosen, or `None`.
     pub(crate) fn choose_save_path(
         &self,
-        session: SessionId,
+        session: Option<SessionId>,
         name: Option<String>,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Option<PathBuf>, &mut Context<Self>) + 'static,
     ) {
-        let (directory, name) = match self.bench.read(cx).workbench().model_save(session) {
+        let save = session.and_then(|session| self.bench.read(cx).workbench().model_save(session));
+        let (directory, name) = match save {
             Some(save) => (save.directory, name.or(Some(save.file_name))),
             None => (PathBuf::from("."), name),
         };

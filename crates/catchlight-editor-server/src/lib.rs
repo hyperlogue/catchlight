@@ -2,7 +2,6 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod atomic;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod character_job;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod connection;
@@ -28,6 +27,8 @@ mod ops;
 mod preview;
 mod project;
 mod query;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod recent;
 mod review;
 mod see_through;
 mod session;
@@ -39,8 +40,7 @@ mod transport;
 mod versions;
 
 pub use catchlight_editor_protocol::ImageService;
-#[cfg(not(target_arch = "wasm32"))]
-pub use character_job::{CharacterJob, CharacterJobs, JobId, Unit, user_jobs_dir};
+pub use character_job::{CharacterJob, CharacterJobs, Unit};
 pub use editor::{Attachments, Editor, Observer, Payload, Subscription};
 pub use error::EditorError;
 #[cfg(not(target_arch = "wasm32"))]

@@ -1,25 +1,23 @@
-//! Character jobs: everything made for one character drawing, kept per user
-//! until the person deletes it. A job's files are versioned and its paid
-//! responses are written to disk the moment they arrive, so nothing paid
-//! for is ever lost.
+//! Character jobs: everything made for one character drawing, kept with
+//! the model it makes as that model's files in its Project. A job's files
+//! are versioned, and its paid responses are committed to the Project the
+//! moment they arrive, so nothing paid for is ever lost.
 //!
-//! A job is a directory: `job.json`, its record; `content/`, files named by
-//! the SHA-256 of their bytes and never changed once written; `derived/`,
-//! thumbnails that are safe to delete; and `lock`, which every change holds
-//! across processes while it reads and rewrites the record. Content is
-//! written before the record that names it, each flushed to disk.
+//! A job is `job/job.json`, its record, and `job/content/<sha256>`, its
+//! files, each named by the SHA-256 of its bytes and never changed once
+//! written. Pictures made from them for showing are kept in memory only.
 
 mod record;
 mod run;
+#[cfg(not(target_arch = "wasm32"))]
+mod running;
 mod source;
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests;
 
 use std::collections::VecDeque;
-use std::fs::File;
-use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
@@ -28,12 +26,16 @@ use catchlight_auto_rig::ops::pil;
 use catchlight_auto_rig::{Drawing, split};
 use catchlight_auto_rig::{Override, RigError, Tuning, TuningKey};
 use catchlight_core::Model;
-use catchlight_editor_protocol::{ExpressionArtKind, ImageService};
+use catchlight_editor_protocol::{
+    Event, ExpressionArtKind, ImageService, ReviewAuthor, SessionId, VersionInfo,
+};
 
 use crate::editor::lock;
-use crate::{EditorError, atomic};
+use crate::kept::KeptFiles;
+use crate::project::Placed;
+use crate::{Editor, EditorError};
 pub use record::RigSettings;
-use record::{Fingerprint, Origin, Record, Track, Version};
+use record::{Fingerprint, Origin, Record, Rigging, Track, Version};
 pub use run::{
     Cost, Hired, ImageServices, PlannedUnit, RunOutcome, RunPlan, UnitEnd, UnitEvent, UnitFailure,
 };
@@ -48,10 +50,17 @@ pub const LAYER_INFO: &str = "layers/info";
 /// The prefix of a layer's key, `layers/<tag>`.
 pub const LAYERS: &str = "layers/";
 
-const RECORD: &str = "job.json";
-const CONTENT: &str = "content";
-const DERIVED: &str = "derived";
-const LOCK: &str = "lock";
+/// The model's file holding the job's record.
+pub(crate) const RECORD: &str = "job/job.json";
+/// The prefix of the model's files holding the job's content.
+const CONTENT: &str = "job/content/";
+
+/// The label of the version a rig saves before it replaces a model.
+pub const BEFORE_RERIG: &str = "Before re-rig";
+
+/// Why a paid run is refused on a model kept in no Project.
+pub const SAVE_FIRST: &str = "Save the project first: what a run pays for is kept in its \
+                              .clp file as it arrives.";
 
 /// The key of the layer `tag`.
 #[must_use]
@@ -141,32 +150,6 @@ impl Unit {
     }
 }
 
-/// A job's directory name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct JobId(String);
-
-impl JobId {
-    /// `None` for text no job is named by.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        let safe = !text.is_empty()
-            && text.len() <= 64
-            && text.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
-        safe.then(|| Self(text.to_owned()))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for JobId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
 /// A file's state, derived from its versions and the job's other files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileState {
@@ -234,82 +217,6 @@ pub struct LayerSetInfo {
     pub size: (usize, usize),
 }
 
-/// A job as the list shows it, read without any image.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JobSummary {
-    pub id: JobId,
-    pub name: String,
-    pub created: SystemTime,
-    pub changed: SystemTime,
-    pub has_drawing: bool,
-    pub has_layers: bool,
-    /// The pictures with a current version.
-    pub pictures: Vec<ExpressionArtKind>,
-    /// When it was last rigged.
-    pub rigged: Option<SystemTime>,
-    /// Some reply was paid for, so deleting the job throws money away.
-    pub paid: bool,
-    /// The current drawing's version, to ask for its thumbnail.
-    pub drawing_version: Option<u32>,
-    /// The current layer set's layers that hold a picture, and its canvas,
-    /// width by height.
-    pub layers: Option<(usize, (usize, usize))>,
-}
-
-/// One row of [`CharacterJobs::list`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum JobEntry {
-    Job(JobSummary),
-    /// A job directory whose record cannot be read; it can only be
-    /// deleted.
-    Unreadable(UnreadableJob),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnreadableJob {
-    /// The directory's name.
-    pub id: JobId,
-    /// Why, as one plain sentence.
-    pub reason: String,
-    /// The technical cause, for whoever looks into the folder.
-    pub detail: String,
-    pub dir: PathBuf,
-}
-
-/// Why a record cannot be read.
-enum Unreadable {
-    Missing,
-    Io(io::Error),
-    Newer(u64),
-    Older(u64),
-    Damaged(String),
-}
-
-impl Unreadable {
-    /// A plain sentence, then the technical cause.
-    fn words(&self) -> (&'static str, String) {
-        match self {
-            Self::Missing => ("Its record is missing.", format!("there is no {RECORD}")),
-            Self::Io(e) => ("Its record cannot be opened.", e.to_string()),
-            Self::Newer(format) => (
-                "It was made by a newer Catchlight.",
-                format!(
-                    "record format {format}; this Catchlight reads {}",
-                    record::FORMAT
-                ),
-            ),
-            Self::Older(format) => (
-                "It was made by an older Catchlight.",
-                format!(
-                    "record format {format}; this Catchlight reads {}",
-                    record::FORMAT
-                ),
-            ),
-            Self::Damaged(why) => ("Its record is damaged.", why.clone()),
-        }
-    }
-}
-
 /// A paid reply the job keeps, usable or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponseInfo {
@@ -326,15 +233,16 @@ pub struct ResponseInfo {
     pub prompt: Option<String>,
 }
 
-/// A rigged job's model, to open as a session.
+/// A rig, installed in its job's model.
 #[derive(Debug)]
 pub struct Rigged {
-    pub model: Model,
     /// The job's name, the model's name.
     pub name: String,
     /// What did not stop the rig but went unused, such as a head graph that
     /// could not be read.
     pub warnings: Vec<String>,
+    /// The version saved of the model it replaced, when that held anything.
+    pub saved: Option<VersionInfo>,
 }
 
 /// Layers the person gives, named as
@@ -351,10 +259,11 @@ pub struct GivenLayers {
     pub files: Vec<(String, Vec<u8>)>,
 }
 
-/// A snapshot of one job's record, read from disk.
+/// A snapshot of one job's record, read from its model's files.
 #[derive(Debug, Clone)]
 pub struct CharacterJob {
-    id: JobId,
+    session: SessionId,
+    name: String,
     record: Record,
 }
 
@@ -362,20 +271,11 @@ fn time(ms: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(ms)
 }
 
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |since| {
-        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-    })
-}
-
-/// A new job's id, which sorts by when it was made, and that time.
-fn mint() -> Result<(JobId, u64), EditorError> {
-    let mut random = [0u8; 4];
-    getrandom::fill(&mut random).map_err(|e| bad(e.to_string()))?;
-    let stamp = now();
-    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    Ok((JobId(format!("{stamp:013x}-{suffix}")), stamp))
+/// Why a record cannot be read.
+enum Unreadable {
+    Newer(u64),
+    Older(u64),
+    Damaged(String),
 }
 
 /// A record read from `bytes`, refused when another Catchlight's format.
@@ -394,17 +294,115 @@ fn bad(message: impl Into<String>) -> EditorError {
     EditorError::BadRequest(message.into())
 }
 
+fn no_job(session: SessionId) -> EditorError {
+    bad(format!("session {} holds no character job", session.0))
+}
+
+fn content_name(hash: &str) -> String {
+    format!("{CONTENT}{hash}")
+}
+
+/// The job `files` hold, if they hold one.
+fn read_record(files: &KeptFiles) -> Result<Option<Record>, EditorError> {
+    let Some(bytes) = files.read(RECORD)? else {
+        return Ok(None);
+    };
+    parse_record(&bytes).map(Some).map_err(|why| {
+        let (reason, detail) = match why {
+            Unreadable::Newer(format) => (
+                "It was made by a newer Catchlight.",
+                format!(
+                    "record format {format}; this Catchlight reads {}",
+                    record::FORMAT
+                ),
+            ),
+            Unreadable::Older(format) => (
+                "It was made by an older Catchlight.",
+                format!(
+                    "record format {format}; this Catchlight reads {}",
+                    record::FORMAT
+                ),
+            ),
+            Unreadable::Damaged(why) => ("Its record is damaged.", why),
+        };
+        bad(format!(
+            "this model's character job cannot be used. {reason} ({detail})"
+        ))
+    })
+}
+
+fn write_record(files: &mut KeptFiles, record: &Record) -> Result<(), EditorError> {
+    let bytes = serde_json::to_vec_pretty(record).map_err(|e| bad(e.to_string()))?;
+    files.write(RECORD, bytes)?;
+    Ok(())
+}
+
+/// The bytes of the content file `hash`.
+fn content(files: &KeptFiles, hash: &str) -> Result<Vec<u8>, EditorError> {
+    let bytes = files.read(&content_name(hash))?;
+    let bytes = bytes.ok_or_else(|| bad(format!("the job's content {hash} is missing")))?;
+    Ok(bytes.to_vec())
+}
+
+/// The job's files while a change to its record is made: content put now
+/// is taken out again when the change fails, so no file is left unnamed.
+struct Writer<'a> {
+    files: &'a mut KeptFiles,
+    put: Vec<String>,
+}
+
+impl Writer<'_> {
+    const fn files(&self) -> &KeptFiles {
+        self.files
+    }
+
+    /// Writes `bytes` among the job's content, once, and returns their name.
+    fn put(&mut self, bytes: &[u8]) -> Result<String, EditorError> {
+        let hash = crate::lifecycle::sha256(bytes);
+        let name = content_name(&hash);
+        if self.files.files().get(&name).is_none() {
+            self.files.write(&name, bytes.to_vec())?;
+            self.put.push(name);
+        }
+        Ok(hash)
+    }
+
+    fn undo(self) {
+        for name in self.put {
+            self.files.delete(&name);
+        }
+    }
+}
+
+/// Restores the record of a saved version, raised past the one it
+/// replaces so no snapshot of either is mistaken for the other.
+pub(crate) fn restore_record(files: &mut KeptFiles, bytes: &[u8]) -> Result<(), EditorError> {
+    let revision = read_record(files)
+        .ok()
+        .flatten()
+        .map_or(0, |held| held.revision);
+    match parse_record(bytes) {
+        Ok(mut restored) => {
+            restored.revision = restored.revision.max(revision) + 1;
+            write_record(files, &restored)
+        }
+        Err(_) => Ok(files.write(RECORD, bytes.to_vec())?),
+    }
+}
+
 const PLAIN: [&str; 5] = [DRAWING, HEAD, MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH];
 
 impl CharacterJob {
+    /// The session whose model the job makes.
     #[must_use]
-    pub const fn id(&self) -> &JobId {
-        &self.id
+    pub const fn id(&self) -> &SessionId {
+        &self.session
     }
 
+    /// The session's title.
     #[must_use]
     pub fn name(&self) -> &str {
-        &self.record.name
+        &self.name
     }
 
     #[must_use]
@@ -419,7 +417,24 @@ impl CharacterJob {
 
     #[must_use]
     pub fn rigged(&self) -> Option<SystemTime> {
-        self.record.rigged.map(time)
+        self.record.rigged.as_ref().map(|rigged| time(rigged.at))
+    }
+
+    /// The model was rigged from files or settings that are no longer the
+    /// current ones.
+    #[must_use]
+    pub fn model_outdated(&self) -> bool {
+        self.record.model_outdated()
+    }
+
+    /// The hash of every content file the record names.
+    #[must_use]
+    pub fn contents(&self) -> Vec<String> {
+        self.record
+            .contents()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// The prompt `unit` is sent with: the job's own, or the default.
@@ -455,7 +470,7 @@ impl CharacterJob {
         }
     }
 
-    /// Raised by every change to the job, here or in another process.
+    /// Raised by every change to the job.
     #[must_use]
     pub const fn revision(&self) -> u64 {
         self.record.revision
@@ -638,34 +653,6 @@ impl CharacterJob {
             [rest @ .., last] => Err(format!("Rigging needs {} and {last}.", rest.join(", "))),
         }
     }
-
-    fn summary(&self) -> JobSummary {
-        let record = &self.record;
-        JobSummary {
-            id: self.id.clone(),
-            name: record.name.clone(),
-            created: self.created(),
-            changed: self.changed(),
-            has_drawing: record.drawing.current.is_some(),
-            has_layers: record.current_set.is_some(),
-            pictures: [
-                (ExpressionArtKind::MouthSheet, &record.mouth_sheet),
-                (ExpressionArtKind::ClosedEyes, &record.closed_eyes),
-                (ExpressionArtKind::HeadGraph, &record.head_graph),
-            ]
-            .into_iter()
-            .filter(|(_, track)| track.current.is_some())
-            .map(|(kind, _)| kind)
-            .collect(),
-            rigged: self.rigged(),
-            paid: !record.responses.is_empty(),
-            drawing_version: record.drawing.current,
-            layers: record.current_set().map(|set| {
-                let held = set.layers.iter().filter(|l| l.track.current.is_some());
-                (held.count(), (set.frame[1], set.frame[0]))
-            }),
-        }
-    }
 }
 
 /// Every tuning key with its default, range and meaning.
@@ -684,7 +671,7 @@ pub fn tuning_overrides(tuning: &[(String, f64)]) -> Result<Vec<Override>, Strin
 
 type Availability = Vec<(Unit, Result<(), String>)>;
 
-/// How many results each of the store's caches holds.
+/// How many results each of the caches holds.
 const RECENT: usize = 8;
 
 /// The few results used most recently.
@@ -721,407 +708,212 @@ impl<K: PartialEq, V: Clone> Recent<K, V> {
 }
 
 /// A set's picture: the job, the set's layers and the largest side.
-type Composed = (JobId, Fingerprint, usize);
+type Composed = (SessionId, Fingerprint, usize);
 
-/// The character jobs kept in one directory, one directory each.
+/// How many thumbnails are kept: a file's versions and a few layer sets.
+const THUMBNAILS: usize = 64;
+
+/// What the editor keeps of its jobs in memory, which is slow to make.
 #[derive(Debug)]
-pub struct CharacterJobs {
-    root: PathBuf,
+pub(crate) struct Caches {
     /// Which pictures each set of layers can be drawn from, as building
     /// the character to find out takes a while.
-    drawable: Mutex<Recent<(JobId, Fingerprint), Availability>>,
+    drawable: Mutex<Recent<(SessionId, Fingerprint), Availability>>,
     composed: Mutex<Recent<Composed, Vec<u8>>>,
+    /// Thumbnails by content and largest side.
+    thumbnails: Mutex<Recent<(String, usize), Vec<u8>>>,
 }
 
-/// This user's jobs directory: `jobs` in the per-user state directory,
-/// `CATCHLIGHT_STATE_DIR` when it is set.
-#[must_use]
-pub fn user_jobs_dir() -> Option<PathBuf> {
-    Some(crate::state_dir::user_state_dir(|name| std::env::var_os(name))?.join("jobs"))
-}
-
-fn named(path: &Path, e: io::Error) -> EditorError {
-    EditorError::Io(io::Error::new(e.kind(), format!("{}: {e}", path.display())))
-}
-
-impl CharacterJobs {
-    pub fn new(root: impl Into<PathBuf>) -> Self {
+impl Default for Caches {
+    fn default() -> Self {
         Self {
-            root: root.into(),
             drawable: Mutex::new(Recent::new(RECENT)),
             composed: Mutex::new(Recent::new(RECENT)),
+            thumbnails: Mutex::new(Recent::new(THUMBNAILS)),
         }
     }
+}
 
-    /// This user's, or `None` when the environment names no directory.
+/// The character jobs of an editor's sessions, at most one per session,
+/// each kept in its session's model's files.
+#[derive(Debug, Clone, Copy)]
+pub struct CharacterJobs<'a> {
+    editor: &'a Editor,
+}
+
+impl Editor {
     #[must_use]
-    pub fn for_user() -> Option<Self> {
-        Some(Self::new(user_jobs_dir()?))
+    pub const fn character_jobs(&self) -> CharacterJobs<'_> {
+        CharacterJobs { editor: self }
+    }
+}
+
+/// A job as it was read, with its model's files to read its content from.
+struct Held {
+    job: CharacterJob,
+    files: KeptFiles,
+}
+
+impl<'a> CharacterJobs<'a> {
+    fn now(&self) -> u64 {
+        (self.editor.clock)()
     }
 
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
+    const fn caches(&self) -> &'a Caches {
+        &self.editor.job_caches
     }
 
-    fn dir(&self, id: &JobId) -> PathBuf {
-        self.root.join(&id.0)
-    }
-
-    /// Holds `id`'s lock file until the returned file is dropped, against
-    /// this and every other process; refused once the job is deleted.
-    fn hold(&self, id: &JobId) -> Result<File, EditorError> {
-        let path = self.dir(id).join(LOCK);
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path);
-        let file = match file {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(bad(format!("there is no character job {id}")));
-            }
-            Err(e) => return Err(named(&path, e)),
-        };
-        file.lock().map_err(|e| named(&path, e))?;
-        if !self.dir(id).join(RECORD).is_file() {
-            return Err(bad(format!("there is no character job {id}")));
-        }
-        Ok(file)
-    }
-
-    fn read_record(&self, id: &JobId) -> Result<Record, EditorError> {
-        self.record_of(id).map_err(|why| match why {
-            Unreadable::Missing => bad(format!("there is no character job {id}")),
-            Unreadable::Io(e) => named(&self.dir(id).join(RECORD), e),
-            why => {
-                let (reason, detail) = why.words();
-                bad(format!(
-                    "the character job {id} cannot be used. {reason} ({detail})"
-                ))
-            }
+    /// Reads the job under the session's lock; its content is read after.
+    fn held(&self, session: SessionId) -> Result<Held, EditorError> {
+        self.editor.with_session(session, |s| {
+            let record = read_record(&s.files)?.ok_or_else(|| no_job(session))?;
+            Ok(Held {
+                job: CharacterJob {
+                    session,
+                    name: s.title.clone(),
+                    record,
+                },
+                files: s.files.snapshot(),
+            })
         })
     }
 
-    fn record_of(&self, id: &JobId) -> Result<Record, Unreadable> {
-        let path = self.dir(id).join(RECORD);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Unreadable::Missing),
-            Err(e) => return Err(Unreadable::Io(e)),
-        };
-        parse_record(&bytes)
+    /// Reads, changes and writes the job's record under the session's
+    /// lock, then hands its files to the Project, which it returns. Nothing
+    /// is written when `change` fails. With `create`, the job is made, and
+    /// refused when the session has one.
+    fn change<R>(
+        &self,
+        session: SessionId,
+        create: bool,
+        change: impl FnOnce(&mut Record, &mut Writer<'_>) -> Result<R, EditorError>,
+    ) -> Result<(R, Option<Arc<Placed>>), EditorError> {
+        let now = self.now();
+        self.editor.with_session(session, |s| {
+            s.writable()?;
+            let held = read_record(&s.files)?;
+            let mut record = match (held, create) {
+                (Some(_), true) => return Err(bad("this model has a character job already")),
+                (Some(record), false) => record,
+                (None, true) => Record::new(now),
+                (None, false) => return Err(no_job(session)),
+            };
+            let mut writer = Writer {
+                files: &mut s.files,
+                put: Vec::new(),
+            };
+            let changed = match change(&mut record, &mut writer) {
+                Ok(changed) => changed,
+                Err(error) => {
+                    writer.undo();
+                    return Err(error);
+                }
+            };
+            drop(writer);
+            if !create {
+                record.changed = now.max(record.changed);
+                record.revision += 1;
+            }
+            write_record(&mut s.files, &record)?;
+            s.hand_files_to_project();
+            Ok((changed, s.placed.as_ref().map(|(placed, _)| placed.clone())))
+        })
     }
 
-    fn write_record(&self, id: &JobId, record: &Record) -> Result<(), EditorError> {
-        let dir = self.dir(id);
-        let path = dir.join(RECORD);
-        let bytes = serde_json::to_vec_pretty(record).map_err(|e| bad(e.to_string()))?;
-        std::fs::create_dir_all(&dir)
-            .and_then(|()| atomic::write_durably(&path, &bytes))
-            .map_err(|e| named(&path, e))
-    }
-
-    /// Reads, changes and writes `id`'s record, holding its lock. Nothing is
-    /// written when `change` fails, but the content it put stays, unnamed.
     fn update<R>(
         &self,
-        id: &JobId,
-        change: impl FnOnce(&mut Record) -> Result<R, EditorError>,
+        session: SessionId,
+        change: impl FnOnce(&mut Record, &mut Writer<'_>) -> Result<R, EditorError>,
     ) -> Result<R, EditorError> {
-        let _held = self.hold(id)?;
-        let mut record = self.read_record(id)?;
-        let changed = change(&mut record)?;
-        record.changed = now().max(record.changed);
-        record.revision += 1;
-        self.write_record(id, &record)?;
-        Ok(changed)
+        self.change(session, false, change)
+            .map(|(changed, _)| changed)
     }
 
-    /// Writes `bytes` among `id`'s content, once, and returns their name.
-    /// Only called holding the job's lock, so it never brings a deleted
-    /// job's directory back.
-    fn put(&self, id: &JobId, bytes: &[u8]) -> Result<String, EditorError> {
-        let hash = crate::lifecycle::sha256(bytes);
-        let dir = self.dir(id).join(CONTENT);
-        let path = dir.join(&hash);
-        if !path.is_file() {
-            match std::fs::create_dir(&dir) {
-                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
-                    return Err(named(&dir, e));
-                }
-                _ => {}
-            }
-            atomic::write_durably(&path, bytes).map_err(|e| named(&path, e))?;
-        }
-        Ok(hash)
+    /// Starts an empty job in the session, which takes its name from the
+    /// session's title. Refused for a session that has one.
+    pub fn create(&self, session: SessionId) -> Result<(), EditorError> {
+        self.change(session, true, |_, _| Ok(())).map(drop)
     }
 
-    fn content(&self, id: &JobId, hash: &str) -> Result<Vec<u8>, EditorError> {
-        let path = self.dir(id).join(CONTENT).join(hash);
-        std::fs::read(&path).map_err(|e| named(&path, e))
-    }
-
-    /// Starts an empty job named `name`.
-    pub fn create(&self, name: &str) -> Result<JobId, EditorError> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(bad("a character job needs a name"));
-        }
-        let (id, stamp) = mint()?;
-        self.write_record(&id, &Record::new(name.to_owned(), stamp))?;
-        Ok(id)
-    }
-
-    /// A new job for `drawing`, named after `file_name`'s stem.
+    /// Starts a job in the session for `drawing`, given as `file_name`.
     pub fn create_from_drawing(
         &self,
+        session: SessionId,
         drawing: &[u8],
         file_name: &str,
-    ) -> Result<JobId, EditorError> {
+    ) -> Result<(), EditorError> {
         check_drawing(drawing)?;
-        let id = self.create(&stem(file_name))?;
-        if let Err(error) = self.give(&id, DRAWING, drawing, file_name) {
-            let _ = self.delete(&id);
-            return Err(error);
-        }
-        Ok(id)
-    }
-
-    /// A new job for `layers`, named after their title.
-    pub fn create_from_layers(&self, layers: &GivenLayers) -> Result<JobId, EditorError> {
-        let id = self.create(&layers.title)?;
-        if let Err(error) = self.give_layers(&id, layers) {
-            let _ = self.delete(&id);
-            return Err(error);
-        }
-        Ok(id)
-    }
-
-    /// Every job, the most recently changed first, without reading any
-    /// image; then every job directory whose record cannot be read, which
-    /// may still hold paid replies.
-    #[must_use]
-    pub fn list(&self) -> Vec<JobEntry> {
-        let (mut jobs, mut unreadable): (Vec<_>, Vec<_>) = (Vec::new(), Vec::new());
-        for job in self.all() {
-            match job {
-                Ok(job) => jobs.push(job.summary()),
-                Err(job) => unreadable.push(job),
-            }
-        }
-        jobs.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| b.id.cmp(&a.id)));
-        unreadable.sort_by(|a, b| a.id.cmp(&b.id));
-        let jobs = jobs.into_iter().map(JobEntry::Job);
-        jobs.chain(unreadable.into_iter().map(JobEntry::Unreadable))
-            .collect()
-    }
-
-    fn all(&self) -> Vec<Result<CharacterJob, UnreadableJob>> {
-        let entries = match std::fs::read_dir(&self.root) {
-            Ok(entries) => entries,
-            Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound {
-                    tracing::warn!(root = %self.root.display(), "cannot list character jobs: {e}");
-                }
-                return Vec::new();
-            }
-        };
-        entries
-            .flatten()
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-            .filter_map(|entry| {
-                let id = JobId::parse(entry.file_name().to_str()?)?;
-                match self.record_of(&id) {
-                    Ok(record) => Some(Ok(CharacterJob { id, record })),
-                    // A folder with nothing in it holds nothing to lose.
-                    Err(Unreadable::Missing)
-                        if std::fs::read_dir(entry.path())
-                            .is_ok_and(|mut inside| inside.next().is_none()) =>
-                    {
-                        None
-                    }
-                    Err(why) => {
-                        let (reason, detail) = why.words();
-                        tracing::warn!(job = %id, "a character job cannot be read: {reason} {detail}");
-                        Some(Err(UnreadableJob {
-                            dir: self.dir(&id),
-                            id,
-                            reason: reason.to_owned(),
-                            detail,
-                        }))
-                    }
-                }
-            })
-            .collect()
-    }
-
-    /// The most recently changed job whose current drawing is `drawing`.
-    #[must_use]
-    pub fn find_by_drawing(&self, drawing: &[u8]) -> Option<JobId> {
-        let hash = crate::lifecycle::sha256(drawing);
-        self.all()
-            .into_iter()
-            .flatten()
-            .filter(|job| {
-                job.record
-                    .drawing
-                    .current()
-                    .is_some_and(|v| v.content == hash)
-            })
-            .max_by_key(|job| job.record.changed)
-            .map(|job| job.id)
-    }
-
-    pub fn open(&self, id: &JobId) -> Result<CharacterJob, EditorError> {
-        Ok(CharacterJob {
-            id: id.clone(),
-            record: self.read_record(id)?,
+        let now = self.now();
+        self.change(session, true, |record, writer| {
+            give_plain(record, writer, DRAWING, drawing, file_name, now).map(drop)
         })
+        .map(drop)
     }
 
-    /// Removes the job and everything made for it, or the directory of a
-    /// job whose record cannot be read. Its record goes first, holding its
-    /// lock, so a change that comes after finds no job and writes nothing.
-    pub fn delete(&self, id: &JobId) -> Result<(), EditorError> {
-        let dir = self.dir(id);
-        if !dir.exists() {
-            return Ok(());
-        }
-        {
-            let _held = self.hold(id).ok();
-            let record = dir.join(RECORD);
-            match std::fs::remove_file(&record) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(named(&record, e)),
-                _ => {}
-            }
-        }
-        match std::fs::remove_dir_all(&dir) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(named(&dir, e)),
-            _ => Ok(()),
-        }
-    }
-
-    /// Writes the job's record and content to a zip file at `to`, under one
-    /// folder named after the job, holding its lock so no change tears it.
-    /// Thumbnails stay behind, as they are made again on demand.
-    pub fn export_zip(&self, id: &JobId, to: &Path) -> Result<(), EditorError> {
-        let bytes = {
-            let _held = self.hold(id)?;
-            self.zip(id)?
-        };
-        atomic::write(to, &bytes).map_err(|e| named(to, e))
-    }
-
-    fn zip(&self, id: &JobId) -> Result<Vec<u8>, EditorError> {
-        use zip::write::SimpleFileOptions;
-        let failed = |e: zip::result::ZipError| bad(format!("cannot write the zip file: {e}"));
-        let dir = self.dir(id);
-        let mut files = vec![(RECORD.to_owned(), dir.join(RECORD))];
-        let content = dir.join(CONTENT);
-        match std::fs::read_dir(&content) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry.map_err(|e| named(&content, e))?;
-                    if let Some(name) = entry.file_name().to_str() {
-                        files.push((format!("{CONTENT}/{name}"), entry.path()));
-                    }
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(named(&content, e)),
-        }
-        files[1..].sort();
-        let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-        for (name, path) in files {
-            // Content is mostly PNG, which deflate would not shrink.
-            let method = if name == RECORD {
-                zip::CompressionMethod::Deflated
-            } else {
-                zip::CompressionMethod::Stored
-            };
-            let bytes = std::fs::read(&path).map_err(|e| named(&path, e))?;
-            zip.start_file(
-                format!("{id}/{name}"),
-                SimpleFileOptions::default().compression_method(method),
-            )
-            .map_err(failed)?;
-            io::Write::write_all(&mut zip, &bytes).map_err(|e| named(&path, e))?;
-        }
-        Ok(zip.finish().map_err(failed)?.into_inner())
-    }
-
-    /// Adds the job a zip file from [`Self::export_zip`] holds, as a new job
-    /// under a new id, so importing a job already kept makes a copy. The
-    /// zip file is refused unless it holds only that job's record and the
-    /// content it names, each content file's bytes matching its name.
-    pub fn import_zip(&self, from: &Path) -> Result<JobId, EditorError> {
-        let (id, _) = mint()?;
-        std::fs::create_dir_all(&self.root).map_err(|e| named(&self.root, e))?;
-        // A leading dot is no job's id, so the folder is never listed.
-        let staging = self.root.join(format!(".import-{id}"));
-        let unpacked = std::fs::create_dir(&staging)
-            .map_err(|e| named(&staging, e))
-            .and_then(|()| unpack(from, &staging));
-        let moved = unpacked.and_then(|()| {
-            let dir = self.dir(&id);
-            std::fs::rename(&staging, &dir).map_err(|e| named(&dir, e))
-        });
-        match moved {
-            Ok(()) => Ok(id),
-            Err(error) => {
-                let _ = std::fs::remove_dir_all(&staging);
-                Err(error)
-            }
-        }
-    }
-
-    pub fn rename(&self, id: &JobId, name: &str) -> Result<(), EditorError> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(bad("a character job needs a name"));
-        }
-        self.update(id, |record| {
-            name.clone_into(&mut record.name);
-            Ok(())
+    /// Starts a job in the session for `layers`.
+    pub fn create_from_layers(
+        &self,
+        session: SessionId,
+        layers: &GivenLayers,
+    ) -> Result<(), EditorError> {
+        let given = source::GivenSet::read(layers)?;
+        check_given(&given)?;
+        let now = self.now();
+        self.change(session, true, |record, writer| {
+            take_layers(record, writer, &given, &layers.file_name, now).map(drop)
         })
+        .map(drop)
+    }
+
+    /// Whether the session's model has a job.
+    pub fn has(&self, session: SessionId) -> Result<bool, EditorError> {
+        self.editor
+            .with_session(session, |s| Ok(s.files.files().get(RECORD).is_some()))
+    }
+
+    pub fn open(&self, session: SessionId) -> Result<CharacterJob, EditorError> {
+        Ok(self.held(session)?.job)
     }
 
     /// The current drawing's bytes, for a thumbnail.
-    pub fn drawing(&self, id: &JobId) -> Result<Option<Vec<u8>>, EditorError> {
-        let record = self.read_record(id)?;
-        record
+    pub fn drawing(&self, session: SessionId) -> Result<Option<Vec<u8>>, EditorError> {
+        let held = self.held(session)?;
+        held.job
+            .record
             .drawing
             .current()
-            .map(|version| self.content(id, &version.content))
+            .map(|version| content(&held.files, &version.content))
             .transpose()
+    }
+
+    /// The bytes of the content file `hash`, one of
+    /// [`CharacterJob::contents`].
+    pub fn content(&self, session: SessionId, hash: &str) -> Result<Vec<u8>, EditorError> {
+        content(&self.held(session)?.files, hash)
     }
 
     /// The bytes of `key`'s version `version`, else its current one. A
     /// layer's are its own box's; see [`Self::full_canvas_layer`].
     pub fn file_bytes(
         &self,
-        id: &JobId,
+        session: SessionId,
         key: &str,
         version: Option<u32>,
     ) -> Result<Vec<u8>, EditorError> {
-        let record = self.read_record(id)?;
-        let track = record
-            .track(key)
-            .ok_or_else(|| bad(format!("this job has no file {key}")))?;
-        let found = match version {
-            Some(version) => track.version(version),
-            None => track.current(),
-        };
-        let found = found.ok_or_else(|| bad(format!("{key} has no such version")))?;
-        self.content(id, &found.content)
+        let held = self.held(session)?;
+        let found = version_of(&held.job.record, key, version)?;
+        content(&held.files, &found.content)
     }
 
     /// Makes `version` of `key` current again; a layer's within the current
     /// layer set.
-    pub fn make_current(&self, id: &JobId, key: &str, version: u32) -> Result<(), EditorError> {
-        self.update(id, |record| {
+    pub fn make_current(
+        &self,
+        session: SessionId,
+        key: &str,
+        version: u32,
+    ) -> Result<(), EditorError> {
+        self.update(session, |record, writer| {
             let track = record
                 .track_mut(key)
                 .ok_or_else(|| bad(format!("this job has no file {key}")))?;
@@ -1130,27 +922,19 @@ impl CharacterJobs {
             }
             track.current = Some(version);
             if !PLAIN.contains(&key) {
-                self.check_current_set(id, record)?;
+                check_current_set(writer.files(), record)?;
             }
             Ok(())
         })
     }
 
-    /// Refuses a current layer set the rig could not read.
-    fn check_current_set(&self, id: &JobId, record: &Record) -> Result<(), EditorError> {
-        match record.current_set() {
-            Some(set) => self.effective(id, set).map(|_| ()),
-            None => Ok(()),
-        }
-    }
-
-    pub fn make_set_current(&self, id: &JobId, set: u32) -> Result<(), EditorError> {
-        self.update(id, |record| {
+    pub fn make_set_current(&self, session: SessionId, set: u32) -> Result<(), EditorError> {
+        self.update(session, |record, writer| {
             if record.set(set).is_none() {
                 return Err(bad(format!("this job has no layer set {set}")));
             }
             record.current_set = Some(set);
-            self.check_current_set(id, record)
+            check_current_set(writer.files(), record)
         })
     }
 
@@ -1162,149 +946,76 @@ impl CharacterJobs {
     /// current. Returns the current version.
     pub fn give(
         &self,
-        id: &JobId,
+        session: SessionId,
         key: &str,
         bytes: &[u8],
         file_name: &str,
     ) -> Result<u32, EditorError> {
-        let origin = Origin::Given {
-            file_name: file_name.to_owned(),
-        };
+        let now = self.now();
         if PLAIN.contains(&key) {
             match key {
                 DRAWING => check_drawing(bytes)?,
                 _ => check_picture(bytes, key)?,
             }
-            return self.update(id, |record| {
-                let content = self.put(id, bytes)?;
-                let version = record.take_id();
-                let track = record.track_mut(key).ok_or_else(|| bad("no such file"))?;
-                Ok(track.add(Version {
-                    id: version,
-                    at: now(),
-                    content,
-                    origin,
-                    xyxy: None,
-                }))
+            return self.update(session, |record, writer| {
+                give_plain(record, writer, key, bytes, file_name, now)
             });
         }
-        self.update(id, |record| {
+        let origin = Origin::Given {
+            file_name: file_name.to_owned(),
+        };
+        self.update(session, |record, writer| {
             let set = record.current_set().ok_or_else(|| {
                 bad("there are no layers yet: give a layer set or split the drawing")
             })?;
             let (content, xyxy) = if key == LAYER_INFO {
                 source::check_info(bytes, set.frame)?;
-                (self.put(id, bytes)?, None)
+                (writer.put(bytes)?, None)
             } else {
                 let tag = key
                     .strip_prefix(LAYERS)
                     .filter(|tag| set.layer(tag).is_some());
                 let tag = tag.ok_or_else(|| bad(format!("this job has no file {key}")))?;
-                let current = self.layer_box(id, set, tag)?;
+                let current = layer_box(writer.files(), set, tag)?;
                 let (bytes, xyxy) = source::placed_layer(bytes, key, set.frame, current)?;
-                (self.put(id, &bytes)?, Some(xyxy))
+                (writer.put(&bytes)?, Some(xyxy))
             };
             let version = record.take_id();
             let track = record.track_mut(key).ok_or_else(|| bad("no such file"))?;
             let current = track.add(Version {
                 id: version,
-                at: now(),
+                at: now,
                 content,
                 origin,
                 xyxy,
             });
-            self.check_current_set(id, record)?;
+            check_current_set(writer.files(), record)?;
             Ok(current)
         })
     }
 
     /// Takes the person's layers as a new current layer set, and the
     /// pictures given with them as their files' current versions.
-    pub fn give_layers(&self, id: &JobId, layers: &GivenLayers) -> Result<u32, EditorError> {
+    pub fn give_layers(
+        &self,
+        session: SessionId,
+        layers: &GivenLayers,
+    ) -> Result<u32, EditorError> {
         let given = source::GivenSet::read(layers)?;
-        for (key, bytes) in &given.pictures {
-            if *key == DRAWING {
-                check_drawing(bytes)?;
-            } else {
-                check_picture(bytes, key)?;
-            }
-        }
-        let origin = Origin::Given {
-            file_name: layers.file_name.clone(),
-        };
-        let at = now();
-        self.update(id, |record| {
-            let mut contents = Vec::new();
-            for (key, bytes) in &given.pictures {
-                contents.push((*key, self.put(id, bytes)?));
-            }
-            let info = self.put(id, &given.info)?;
-            let mut images = Vec::new();
-            for (tag, png) in &given.images {
-                images.push((tag.clone(), self.put(id, png)?));
-            }
-            let picture = given
-                .picture
-                .as_deref()
-                .map(|png| self.put(id, png))
-                .transpose()?;
-            let mut drawing = None;
-            for (key, content) in contents {
-                let version = record.take_id();
-                let track = record.track_mut(key).ok_or_else(|| bad("no such file"))?;
-                let current = track.add(Version {
-                    id: version,
-                    at,
-                    content,
-                    origin: origin.clone(),
-                    xyxy: None,
-                });
-                if key == DRAWING {
-                    drawing = Some(current);
-                }
-            }
-            let set = record.take_id();
-            let version = |record: &mut Record, content: String| {
-                let mut track = Track::default();
-                track.add(Version {
-                    id: record.take_id(),
-                    at,
-                    content,
-                    origin: origin.clone(),
-                    xyxy: None,
-                });
-                track
-            };
-            let info = version(record, info);
-            let layers = images
-                .into_iter()
-                .map(|(tag, content)| record::Layer {
-                    tag,
-                    track: version(record, content),
-                    optional: false,
-                })
-                .collect();
-            record.sets.push(record::Set {
-                id: set,
-                at,
-                origin: origin.clone(),
-                drawing,
-                picture,
-                frame: given.frame,
-                info,
-                layers,
-            });
-            record.current_set = Some(set);
-            self.check_current_set(id, record)?;
-            Ok(set)
+        check_given(&given)?;
+        let now = self.now();
+        self.update(session, |record, writer| {
+            take_layers(record, writer, &given, &layers.file_name, now)
         })
     }
 
     /// The layer `tag` of the current set, placed on a transparent canvas
     /// as large as the set's, as a PNG: a copy to edit and give back.
-    pub fn full_canvas_layer(&self, id: &JobId, tag: &str) -> Result<Vec<u8>, EditorError> {
-        let record = self.read_record(id)?;
-        let set = record
+    pub fn full_canvas_layer(&self, session: SessionId, tag: &str) -> Result<Vec<u8>, EditorError> {
+        let held = self.held(session)?;
+        let set = held
+            .job
+            .record
             .current_set()
             .ok_or_else(|| bad("there are no layers yet"))?;
         let layer = set
@@ -1314,29 +1025,9 @@ impl CharacterJobs {
         let version = version.ok_or_else(|| bad(format!("the layer {tag:?} is empty")))?;
         let at = match version.xyxy {
             Some(xyxy) => xyxy,
-            None => self.layer_box(id, set, tag)?.unwrap_or_default(),
+            None => layer_box(&held.files, set, tag)?.unwrap_or_default(),
         };
-        source::on_canvas(&self.content(id, &version.content)?, at, set.frame)
-    }
-
-    /// The box the current version of `tag` sits in, if it has one.
-    fn layer_box(
-        &self,
-        id: &JobId,
-        set: &record::Set,
-        tag: &str,
-    ) -> Result<Option<[i64; 4]>, EditorError> {
-        let Some(version) = set.layer(tag).and_then(|layer| layer.track.current()) else {
-            return Ok(None);
-        };
-        if version.xyxy.is_some() {
-            return Ok(version.xyxy);
-        }
-        let info = set
-            .info
-            .current()
-            .ok_or_else(|| bad("the layers have no info"))?;
-        source::info_box(&self.content(id, &info.content)?, tag)
+        source::on_canvas(&content(&held.files, &version.content)?, at, set.frame)
     }
 
     /// The layer set `set` composed back to front on a transparent canvas,
@@ -1344,33 +1035,34 @@ impl CharacterJobs {
     /// layer versions.
     pub fn layer_set_picture(
         &self,
-        id: &JobId,
+        session: SessionId,
         set: u32,
         max_side: usize,
     ) -> Result<Vec<u8>, EditorError> {
-        let record = self.read_record(id)?;
-        let set = record
+        let held = self.held(session)?;
+        let set = held
+            .job
+            .record
             .set(set)
             .ok_or_else(|| bad(format!("this job has no layer set {set}")))?;
         let fingerprint = set
             .fingerprint()
             .ok_or_else(|| bad("the layers have no info"))?;
-        let cached = (id.clone(), fingerprint, max_side);
-        if let Some(png) = lock(&self.composed).get(&cached) {
+        let cached = (session, fingerprint, max_side);
+        if let Some(png) = lock(&self.caches().composed).get(&cached) {
             return Ok(png);
         }
-        let composed = self.effective(id, set)?.composed(max_side)?;
+        let composed = source::effective(&held.files, set)?.composed(max_side)?;
         let png = pil::encode_png(&composed).map_err(|e| crate::see_through::refused(&e))?;
-        lock(&self.composed).put(cached, png.clone());
+        lock(&self.caches().composed).put(cached, png.clone());
         Ok(png)
     }
 
     /// Version `version` of the image file `key`, else its current one,
-    /// scaled down to fit `max_side`, as a PNG. Kept in the job's
-    /// `derived/`, which is safe to delete.
+    /// scaled down to fit `max_side`, as a PNG. Kept in memory.
     pub fn thumbnail(
         &self,
-        id: &JobId,
+        session: SessionId,
         key: &str,
         version: Option<u32>,
         max_side: usize,
@@ -1378,31 +1070,18 @@ impl CharacterJobs {
         if key == LAYER_INFO {
             return Err(bad("the layers' info is not a picture"));
         }
-        let record = self.read_record(id)?;
-        let track = record
-            .track(key)
-            .ok_or_else(|| bad(format!("this job has no file {key}")))?;
-        let found = match version {
-            Some(version) => track.version(version),
-            None => track.current(),
-        };
-        let found = found.ok_or_else(|| bad(format!("{key} has no such version")))?;
+        let held = self.held(session)?;
+        let found = version_of(&held.job.record, key, version)?;
         let side = max_side.max(1);
-        let path = self
-            .dir(id)
-            .join(DERIVED)
-            .join(format!("{}-{side}.png", found.content));
-        if let Ok(png) = std::fs::read(&path) {
+        let cached = (found.content.clone(), side);
+        if let Some(png) = lock(&self.caches().thumbnails).get(&cached) {
             return Ok(png);
         }
-        let image = pil::decode_rgba(&self.content(id, &found.content)?)
+        let image = pil::decode_rgba(&content(&held.files, &found.content)?)
             .map_err(|e| crate::see_through::refused(&e))?;
         let small = pil::thumbnail(&image, (side, side), pil::Filter::Lanczos);
         let png = pil::encode_png(&small).map_err(|e| crate::see_through::refused(&e))?;
-        let _held = self.hold(id)?;
-        std::fs::create_dir_all(path.parent().unwrap_or(&path))
-            .and_then(|()| atomic::write(&path, &png))
-            .map_err(|e| named(&path, e))?;
+        lock(&self.caches().thumbnails).put(cached, png.clone());
         Ok(png)
     }
 
@@ -1410,12 +1089,12 @@ impl CharacterJobs {
     /// default brings back the default.
     pub fn set_prompt(
         &self,
-        id: &JobId,
+        session: SessionId,
         unit: Unit,
         prompt: Option<&str>,
     ) -> Result<(), EditorError> {
         let prompt = prompt.filter(|p| !p.trim().is_empty() && *p != unit.default_prompt());
-        self.update(id, |record| {
+        self.update(session, |record, _| {
             match prompt {
                 Some(prompt) => record.prompts.insert(unit, prompt.to_owned()),
                 None => record.prompts.remove(&unit),
@@ -1425,34 +1104,60 @@ impl CharacterJobs {
     }
 
     /// Remembers what the next rig is built with.
-    pub fn set_rig_settings(&self, id: &JobId, settings: RigSettings) -> Result<(), EditorError> {
+    pub fn set_rig_settings(
+        &self,
+        session: SessionId,
+        settings: RigSettings,
+    ) -> Result<(), EditorError> {
         tuning_overrides(&settings.tuning).map_err(bad)?;
-        self.update(id, |record| {
+        self.update(session, |record, _| {
             record.rig = settings;
             Ok(())
         })
     }
 
-    /// Rigs the job's current files with its rig settings.
-    pub fn rig(&self, id: &JobId) -> Result<Rigged, EditorError> {
-        self.rig_with(id, crate::see_through::user_face_landmarker)
+    /// Whether the session's model holds anything the last rig did not
+    /// make, which a rig now would replace: any model at all before the
+    /// first rig.
+    pub fn hand_edited(&self, session: SessionId) -> Result<bool, EditorError> {
+        self.editor.with_session(session, |s| {
+            if s.model.authored_eq(&Model::new())? {
+                return Ok(false);
+            }
+            let record = read_record(&s.files)?.ok_or_else(|| no_job(session))?;
+            let Some(rigged) = record.rigged else {
+                return Ok(true);
+            };
+            Ok(crate::lifecycle::sha256(&s.model.to_clm_bytes()?) != rigged.model)
+        })
+    }
+
+    /// Rigs the job's current files with its rig settings and installs the
+    /// model in the job's session; see [`Self::rig_with`].
+    pub fn rig(&self, session: SessionId) -> Result<Rigged, EditorError> {
+        self.rig_with(session, crate::see_through::user_face_landmarker)
     }
 
     /// [`Self::rig`], reading a head graph with the landmarker `landmarker`
-    /// makes; it is only made for a head graph that decodes.
+    /// makes; it is only made for a head graph that decodes. The session's
+    /// model is replaced as restoring a version replaces it, after it is
+    /// saved as a version named [`BEFORE_RERIG`] unless it is still empty.
+    /// The session is not locked while the rig is built.
     pub fn rig_with(
         &self,
-        id: &JobId,
+        session: SessionId,
         landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
     ) -> Result<Rigged, EditorError> {
-        let job = self.open(id)?;
+        let Held { job, files } = self.held(session)?;
         job.can_rig().map_err(bad)?;
         let record = &job.record;
-        let source = self.source(id, record)?;
+        let set = record.current_set().and_then(record::Set::fingerprint);
+        let set = set.ok_or_else(|| bad("the layers have no info"))?;
+        let source = source::source(&files, record)?;
         let read = |track: &Track| {
             track
                 .current()
-                .map(|version| self.content(id, &version.content))
+                .map(|version| content(&files, &version.content))
                 .transpose()
         };
         let art = catchlight_auto_rig::ExpressionArt {
@@ -1470,15 +1175,57 @@ impl CharacterJobs {
             tuning,
             landmarker,
         )?;
-        self.update(id, |record| {
-            record.rigged = Some(now());
-            Ok(())
-        })?;
+        let rigging = Rigging {
+            at: self.now(),
+            set,
+            settings: record.rig.clone(),
+            files: record.rig_files(),
+            model: String::new(),
+        };
+        let saved = self.install(session, &model, rigging)?;
         Ok(Rigged {
-            model,
-            name: record.name.clone(),
+            name: job.name,
             warnings,
+            saved,
         })
+    }
+
+    fn install(
+        &self,
+        session: SessionId,
+        model: &Model,
+        mut rigging: Rigging,
+    ) -> Result<Option<VersionInfo>, EditorError> {
+        let editor = self.editor;
+        let now = self.now();
+        let saved = editor.edit_session_captured(session, |s| {
+            let mut record = read_record(&s.files)?.ok_or_else(|| no_job(session))?;
+            let saved = if s.model.authored_eq(&Model::new())? {
+                None
+            } else {
+                let draft = crate::versions::Draft {
+                    label: Some(BEFORE_RERIG.to_owned()),
+                    summary: None,
+                    author: ReviewAuthor::Human {
+                        id: None,
+                        name: None,
+                    },
+                    key: None,
+                };
+                Some(editor.save_version_in(s, draft, now)?)
+            };
+            s.model.replace_from(model);
+            rigging.model = crate::lifecycle::sha256(&s.model.to_clm_bytes()?);
+            record.rigged = Some(rigging);
+            record.changed = now.max(record.changed);
+            record.revision += 1;
+            write_record(&mut s.files, &record)?;
+            Ok(saved)
+        })?;
+        if saved.value.is_some() {
+            editor.notify(Event::VersionsChanged { session });
+        }
+        Ok(saved.value)
     }
 
     /// [`CharacterJob::units`], with each picture checked against the
@@ -1490,11 +1237,11 @@ impl CharacterJobs {
         let Some(fingerprint) = job.record.current_set().and_then(record::Set::fingerprint) else {
             return units;
         };
-        let cached = (job.id.clone(), fingerprint);
-        let drawable = lock(&self.drawable).get(&cached);
+        let cached = (job.session, fingerprint);
+        let drawable = lock(&self.caches().drawable).get(&cached);
         let drawable = drawable.unwrap_or_else(|| {
             let found = self.drawable(job);
-            lock(&self.drawable).put(cached, found.clone());
+            lock(&self.caches().drawable).put(cached, found.clone());
             found
         });
         for (unit, available) in &mut units {
@@ -1507,7 +1254,9 @@ impl CharacterJobs {
 
     fn drawable(&self, job: &CharacterJob) -> Availability {
         let requests = self
-            .source(&job.id, &job.record)
+            .editor
+            .with_session(job.session, |s| Ok(s.files.snapshot()))
+            .and_then(|files| source::source(&files, &job.record))
             .and_then(|source| crate::see_through::art_requests_of(&source));
         let pictures = Unit::ALL
             .into_iter()
@@ -1527,124 +1276,159 @@ impl CharacterJobs {
     }
 }
 
-/// The most a zip file may unpack to.
-const MOST_UNPACKED: u64 = 4 << 30;
-
-/// Writes the job the zip file at `from` holds into `to`, checking it as
-/// [`CharacterJobs::import_zip`] says.
-fn unpack(from: &Path, to: &Path) -> Result<(), EditorError> {
-    let file = File::open(from).map_err(|e| named(from, e))?;
-    let mut zip = zip::ZipArchive::new(file)
-        .map_err(|e| bad(format!("{} is not a zip file ({e})", from.display())))?;
-    let content = to.join(CONTENT);
-    std::fs::create_dir(&content).map_err(|e| named(&content, e))?;
-    let mut top: Option<String> = None;
-    let mut record = None;
-    let mut written = std::collections::HashSet::new();
-    let mut left = MOST_UNPACKED;
-    for index in 0..zip.len() {
-        let mut entry = zip
-            .by_index(index)
-            .map_err(|e| bad(format!("the zip file cannot be read ({e})")))?;
-        let raw = entry
-            .name()
-            .map_or_else(|_| "?".to_owned(), std::borrow::Cow::into_owned);
-        let stray = || {
-            bad(format!(
-                "the zip file holds {raw}, which is not part of a character job"
-            ))
-        };
-        let parts: Option<Vec<String>> = entry.enclosed_name().and_then(|path| {
-            path.components()
-                .map(|part| match part {
-                    std::path::Component::Normal(part) => part.to_str().map(str::to_owned),
-                    _ => None,
-                })
-                .collect()
-        });
-        let Some(parts) = parts.filter(|parts| !parts.is_empty()) else {
-            return Err(stray());
-        };
-        if entry.is_symlink() {
-            return Err(stray());
-        }
-        match &top {
-            Some(top) if *top != parts[0] => {
-                return Err(bad("the zip file holds more than one folder"));
-            }
-            Some(_) => {}
-            None => top = Some(parts[0].clone()),
-        }
-        let named_hash = match &parts[1..] {
-            _ if entry.is_dir() => continue,
-            [file] if file == RECORD => None,
-            [folder, hash] if folder == CONTENT && is_hash(hash) => Some(hash.clone()),
-            _ => return Err(stray()),
-        };
-        let mut bytes = Vec::new();
-        io::Read::read_to_end(&mut io::Read::take(&mut entry, left + 1), &mut bytes)
-            .map_err(|e| bad(format!("the zip file's {raw} cannot be read ({e})")))?;
-        left = left
-            .checked_sub(bytes.len() as u64)
-            .ok_or_else(|| bad("the zip file unpacks to more than 4 GiB"))?;
-        match named_hash {
-            None if record.is_some() => {
-                return Err(bad(format!("the zip file holds two {RECORD}")));
-            }
-            None => record = Some(bytes),
-            Some(hash) => {
-                if crate::lifecycle::sha256(&bytes) != hash {
-                    return Err(bad(format!(
-                        "the zip file's {raw} is damaged: its bytes do not match its name"
-                    )));
-                }
-                let path = content.join(&hash);
-                atomic::write(&path, &bytes).map_err(|e| named(&path, e))?;
-                written.insert(hash);
-            }
-        }
-    }
-    let Some(bytes) = record else {
-        return Err(bad(format!(
-            "the zip file holds no {RECORD}, so no character job"
-        )));
+/// `key`'s version `version`, else its current one.
+fn version_of<'r>(
+    record: &'r Record,
+    key: &str,
+    version: Option<u32>,
+) -> Result<&'r Version, EditorError> {
+    let track = record
+        .track(key)
+        .ok_or_else(|| bad(format!("this job has no file {key}")))?;
+    let found = match version {
+        Some(version) => track.version(version),
+        None => track.current(),
     };
-    let record = parse_record(&bytes).map_err(|why| {
-        let (reason, detail) = why.words();
-        bad(format!(
-            "the character job in the zip file cannot be used. {reason} ({detail})"
-        ))
-    })?;
-    if let Some(hash) = record
-        .contents()
-        .into_iter()
-        .find(|hash| !written.contains(*hash))
-    {
-        return Err(bad(format!(
-            "the zip file lacks content the job's record names ({hash})"
-        )));
-    }
-    let path = to.join(RECORD);
-    let bytes = serde_json::to_vec_pretty(&record).map_err(|e| bad(e.to_string()))?;
-    atomic::write_durably(&path, &bytes).map_err(|e| named(&path, e))
+    found.ok_or_else(|| bad(format!("{key} has no such version")))
 }
 
-/// A content file's name: a SHA-256 in lowercase hex.
-fn is_hash(name: &str) -> bool {
-    name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+/// Refuses a current layer set the rig could not read.
+fn check_current_set(files: &KeptFiles, record: &Record) -> Result<(), EditorError> {
+    match record.current_set() {
+        Some(set) => source::effective(files, set).map(|_| ()),
+        None => Ok(()),
+    }
 }
 
-fn stem(file_name: &str) -> String {
-    let name = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
-    let stem = Path::new(name)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or(name);
-    if stem.trim().is_empty() {
-        "character".to_owned()
-    } else {
-        stem.to_owned()
+/// The box the current version of `tag` sits in, if it has one.
+fn layer_box(
+    files: &KeptFiles,
+    set: &record::Set,
+    tag: &str,
+) -> Result<Option<[i64; 4]>, EditorError> {
+    let Some(version) = set.layer(tag).and_then(|layer| layer.track.current()) else {
+        return Ok(None);
+    };
+    if version.xyxy.is_some() {
+        return Ok(version.xyxy);
     }
+    let info = set
+        .info
+        .current()
+        .ok_or_else(|| bad("the layers have no info"))?;
+    source::info_box(&content(files, &info.content)?, tag)
+}
+
+/// Takes a plain file the person gave, checked, as its current version.
+fn give_plain(
+    record: &mut Record,
+    writer: &mut Writer<'_>,
+    key: &str,
+    bytes: &[u8],
+    file_name: &str,
+    now: u64,
+) -> Result<u32, EditorError> {
+    let content = writer.put(bytes)?;
+    let version = record.take_id();
+    let track = record.track_mut(key).ok_or_else(|| bad("no such file"))?;
+    Ok(track.add(Version {
+        id: version,
+        at: now,
+        content,
+        origin: Origin::Given {
+            file_name: file_name.to_owned(),
+        },
+        xyxy: None,
+    }))
+}
+
+fn check_given(given: &source::GivenSet) -> Result<(), EditorError> {
+    for (key, bytes) in &given.pictures {
+        if *key == DRAWING {
+            check_drawing(bytes)?;
+        } else {
+            check_picture(bytes, key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Takes `given` as a new current layer set.
+fn take_layers(
+    record: &mut Record,
+    writer: &mut Writer<'_>,
+    given: &source::GivenSet,
+    file_name: &str,
+    at: u64,
+) -> Result<u32, EditorError> {
+    let origin = Origin::Given {
+        file_name: file_name.to_owned(),
+    };
+    let mut contents = Vec::new();
+    for (key, bytes) in &given.pictures {
+        contents.push((*key, writer.put(bytes)?));
+    }
+    let info = writer.put(&given.info)?;
+    let mut images = Vec::new();
+    for (tag, png) in &given.images {
+        images.push((tag.clone(), writer.put(png)?));
+    }
+    let picture = given
+        .picture
+        .as_deref()
+        .map(|png| writer.put(png))
+        .transpose()?;
+    let mut drawing = None;
+    for (key, content) in contents {
+        let version = record.take_id();
+        let track = record.track_mut(key).ok_or_else(|| bad("no such file"))?;
+        let current = track.add(Version {
+            id: version,
+            at,
+            content,
+            origin: origin.clone(),
+            xyxy: None,
+        });
+        if key == DRAWING {
+            drawing = Some(current);
+        }
+    }
+    let set = record.take_id();
+    let version = |record: &mut Record, content: String| {
+        let mut track = Track::default();
+        track.add(Version {
+            id: record.take_id(),
+            at,
+            content,
+            origin: origin.clone(),
+            xyxy: None,
+        });
+        track
+    };
+    let info = version(record, info);
+    let layers = given
+        .images
+        .iter()
+        .zip(images)
+        .map(|(_, (tag, content))| record::Layer {
+            tag,
+            track: version(record, content),
+            optional: false,
+        })
+        .collect();
+    record.sets.push(record::Set {
+        id: set,
+        at,
+        origin: origin.clone(),
+        drawing,
+        picture,
+        frame: given.frame,
+        info,
+        layers,
+    });
+    record.current_set = Some(set);
+    check_current_set(writer.files(), record)?;
+    Ok(set)
 }
 
 fn check_drawing(bytes: &[u8]) -> Result<(), EditorError> {

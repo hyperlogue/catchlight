@@ -5,14 +5,14 @@
 )]
 
 //! The character jobs panel through stand-ins for the paid image models: a
-//! job per drawing, the files tree, the generation list and what a run
-//! pays for, a failed or stopped run keeping what was paid, layers given
-//! from a folder, versions and layer sets, rigging into a new tab, and a
-//! computer with nowhere to keep characters.
+//! character started in a `.clp` project the person places first, the files
+//! tree, the generation list and what a run pays for, a failed or stopped
+//! run keeping what was paid, layers given from a folder, versions and
+//! layer sets, rigging into the job's own tab, and the recent projects.
 //!
 //! No test reaches a real image model, the face landmark weights or the
-//! person's own characters: every bench keeps its jobs in a temporary
-//! folder and generates through [`Services`].
+//! person's own projects: every bench keeps its projects and recent list in
+//! a temporary folder and generates through [`Services`].
 
 mod common;
 
@@ -25,17 +25,20 @@ use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
 use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter, Reply};
 use catchlight_auto_rig::split::LAYERS as SPLIT_LAYERS;
 use catchlight_auto_rig::{RigError, ServiceFailure};
-use catchlight_editor_protocol::{ErrorCode, ImageService};
-use catchlight_editor_server::character_job::{
-    CharacterJobs, FileState, Hired, ImageServices, MOUTH_SHEET,
+use catchlight_editor_protocol::{
+    Command, ErrorCode, ImageService, ResponseBody, ReviewAuthor, SessionId, VersionInfo,
 };
+use catchlight_editor_server::character_job::{
+    CharacterJob, FileState, Hired, ImageServices, MOUTH_SHEET,
+};
+use catchlight_editor_server::recent::RecentProjects;
 use catchlight_editor_server::{Editor, EditorError, ImageModel, Unit};
 use catchlight_editor_workbench::panels::character_job::{
-    CharacterJobId, Content, Dropped, FileRow, FooterAction, GenerateView, JobCard, JobPanelView,
-    JobStep, KeyState, LayersView, PastJobsView, PreviewBody, RowState, RunView, ServicePick,
-    Target,
+    CharacterJobId, Content, Dropped, FileRow, FooterAction, GenerateView, JobPanelView, JobStep,
+    KeyState, LayersView, PreviewBody, ProjectCard, RecentProjectsView, RowState, RunView,
+    ServicePick, Target,
 };
-use catchlight_editor_workbench::{NoticeLevel, Workbench};
+use catchlight_editor_workbench::{Answer, NoticeLevel, PromptId, PromptKind, Workbench};
 
 use common::Bench;
 
@@ -335,8 +338,8 @@ struct Panel {
 }
 
 impl Panel {
-    /// A bench keeping its jobs and its keys in a temporary folder, the
-    /// panel open.
+    /// A bench keeping its projects, its recent list and its keys in a
+    /// temporary folder, the panel open.
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let storage = Arc::new(catchlight_editor_server::GrantedStorage::new(dir.path()).unwrap());
@@ -345,7 +348,7 @@ impl Panel {
         let mut bench = Bench::over(Arc::new(host), storage);
         let services = Arc::new(Services::default());
         let wb = &mut bench.workbench;
-        wb.set_character_jobs(Some(CharacterJobs::new(dir.path().join("jobs"))));
+        wb.set_recent_projects(Some(RecentProjects::new(dir.path().join("recent"))));
         wb.set_image_services(services.clone());
         wb.open_character_jobs();
         bench.settle();
@@ -374,8 +377,9 @@ impl Panel {
         self.bench.workbench.job_panel_view().unwrap()
     }
 
-    fn store(&self) -> CharacterJobs {
-        CharacterJobs::new(self.dir.path().join("jobs"))
+    /// The job as its session holds it now.
+    fn job(&self, id: CharacterJobId) -> CharacterJob {
+        self.bench.host.character_jobs().open(id).unwrap()
     }
 
     /// A drawing file of `shade`, written once.
@@ -404,13 +408,38 @@ impl Panel {
         }
     }
 
-    fn open_with(&mut self, paths: Vec<PathBuf>) {
-        self.wb().open_character_jobs_with(paths).unwrap();
-        self.bench.settle();
+    /// The question where a new character's project goes.
+    fn location_asked(&self) -> PromptId {
+        self.bench
+            .workbench
+            .prompts()
+            .find(|prompt| matches!(prompt.kind, PromptKind::CharacterLocation { .. }))
+            .unwrap_or_else(|| panic!("no project location was asked"))
+            .id
     }
 
-    fn selected(&self) -> CharacterJobId {
-        self.bench.workbench.job_panel().selected().unwrap().clone()
+    /// Answers where the new character's project goes: `<name>.clp` in the
+    /// bench's folder.
+    fn place(&mut self, name: &str) -> PathBuf {
+        let path = self.dir.path().join(format!("{name}.clp"));
+        assert!(!path.exists(), "{name}.clp is placed once");
+        let asked = self.location_asked();
+        self.wb()
+            .answer(asked, Answer::Location(path.clone()))
+            .unwrap();
+        self.bench.settle();
+        path
+    }
+
+    /// Starts a character from `paths` in a project named after the first.
+    fn open_with(&mut self, paths: Vec<PathBuf>) -> PathBuf {
+        let name = paths[0].file_stem().unwrap().to_str().unwrap().to_owned();
+        self.wb().open_character_jobs_with(paths).unwrap();
+        self.place(&name)
+    }
+
+    const fn selected(&self) -> CharacterJobId {
+        *self.bench.workbench.job_panel().selected().unwrap()
     }
 
     fn generate_view(&self) -> GenerateView {
@@ -427,21 +456,22 @@ impl Panel {
         }
     }
 
-    /// The past jobs, browsed and left again when they were not showing.
-    fn cards(&mut self) -> Vec<JobCard> {
-        if let Some(past) = self.bench.workbench.past_jobs_view() {
-            return past.cards;
+    /// The recent projects, browsed and left again when they were not
+    /// showing.
+    fn cards(&mut self) -> Vec<ProjectCard> {
+        if let Some(recent) = self.bench.workbench.recent_projects_view() {
+            return recent.cards;
         }
-        self.wb().browse_past_jobs();
+        self.wb().browse_recent_projects();
         self.settle_beside_run();
-        let cards = self.past().cards;
+        let cards = self.recent().cards;
         self.wb().open_character_jobs();
         self.settle_beside_run();
         cards
     }
 
-    fn past(&self) -> PastJobsView {
-        self.bench.workbench.past_jobs_view().unwrap()
+    fn recent(&self) -> RecentProjectsView {
+        self.bench.workbench.recent_projects_view().unwrap()
     }
 
     fn run(&self) -> RunView {
@@ -471,6 +501,29 @@ impl Panel {
             .map(|n| (n.level, n.text.clone()))
             .collect()
     }
+
+    /// The `.clp` files in the bench's folder.
+    fn projects(&self) -> Vec<String> {
+        let mut found: Vec<String> = std::fs::read_dir(self.dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".clp"))
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn versions(&self, session: SessionId) -> Vec<VersionInfo> {
+        match common::body(self.bench.agent(Command::VersionList { session })) {
+            ResponseBody::Versions { versions, .. } => versions,
+            other => panic!("not versions: {other:?}"),
+        }
+    }
+
+    fn model_bytes(&self, session: SessionId) -> Vec<u8> {
+        let replica = self.bench.workbench.replica(session).unwrap();
+        replica.model().to_clm_bytes().unwrap()
+    }
 }
 
 fn key_in_environment(service: ImageService) -> bool {
@@ -485,23 +538,41 @@ fn unit_row(
 }
 
 #[test]
-fn a_drawing_starts_a_job_and_the_same_drawing_opens_it_again() {
+fn a_drawing_asks_where_its_project_goes_then_starts_a_job_in_its_tab() {
     let mut panel = Panel::new();
     let view = panel.view();
     assert_eq!(view.title, "Create a character");
-    panel.wb().browse_past_jobs();
+    panel.wb().browse_recent_projects();
     panel.bench.settle();
-    let past = panel.past();
-    assert!(past.cards.is_empty() && past.empty.is_some());
-    panel.wb().close_past_jobs();
+    let recent = panel.recent();
+    assert!(recent.cards.is_empty() && recent.empty.is_some());
+    panel.wb().close_recent_projects();
 
+    // Cancelled, the question leaves nothing behind.
     let girl = panel.drawing_file("girl.png", 240);
-    panel.open_with(vec![girl.clone()]);
+    panel
+        .wb()
+        .open_character_jobs_with(vec![girl.clone()])
+        .unwrap();
+    let asked = panel.location_asked();
+    panel.wb().answer(asked, Answer::Cancel).unwrap();
+    panel.bench.settle();
+    assert_eq!(panel.bench.workbench.prompts().count(), 0);
+    assert!(panel.bench.workbench.tabs().is_empty());
+    assert!(panel.bench.workbench.job_panel().selected().is_none());
+    assert!(panel.projects().is_empty());
+    assert!(panel.cards().is_empty());
+
+    let project = panel.open_with(vec![girl]);
     let first = panel.selected();
+    assert!(project.is_file());
+    let wb = &panel.bench.workbench;
+    assert_eq!(wb.tabs().len(), 1);
+    assert_eq!(wb.active(), Some(first), "the job is its tab's model");
     let cards = panel.cards();
     assert_eq!(cards.len(), 1);
     let card = &cards[0];
-    assert_eq!((card.name.as_str(), card.note), ("girl", "Ready to split"));
+    assert_eq!((card.name.as_str(), &card.path), ("girl", &project));
     assert!(card.open);
     let view = panel.view();
     assert_eq!(view.subtitle.as_deref(), Some("girl"));
@@ -527,14 +598,6 @@ fn a_drawing_starts_a_job_and_the_same_drawing_opens_it_again() {
         steps[1].reason.as_deref(),
         Some("Rigging needs layers, mouth shapes and closed eyes.")
     );
-
-    // The same drawing again, under another name: the same job.
-    let copy = panel.dir.path().join("copy.png");
-    std::fs::copy(&girl, &copy).unwrap();
-    panel.wb().new_character_job();
-    panel.open_with(vec![copy]);
-    assert_eq!(panel.selected(), first);
-    assert_eq!(panel.cards().len(), 1);
 
     let other = panel.drawing_file("boy.png", 200);
     panel.open_with(vec![other]);
@@ -566,6 +629,394 @@ fn a_drawing_starts_a_job_and_the_same_drawing_opens_it_again() {
     assert!(file.generate_again.is_none(), "a drawing is only given");
 }
 
+#[test]
+fn rigging_fills_the_jobs_own_tab_and_asks_before_replacing_hand_edits() {
+    let mut panel = Panel::new();
+    let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
+    panel.open_with(vec![folder]);
+    let id = panel.selected();
+    let rig = panel.view().rig;
+    assert!(!rig.enabled && !rig.create.enabled);
+    assert_eq!(
+        rig.reason.as_deref(),
+        Some("Rigging needs mouth shapes and closed eyes.")
+    );
+    assert_eq!(rig.steps.len(), 4);
+    assert!(rig.steps.iter().all(|step| step.on));
+
+    // Lan's pictures, as the rig reads real ones; an LFS fixture.
+    let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
+    for (key, file) in [
+        ("mouth_sheet", "mouth-sheet.png"),
+        ("closed_eyes", "closed-eyes.png"),
+    ] {
+        panel
+            .wb()
+            .give_job_files(Target::File(key.to_owned()), vec![lan.join(file)])
+            .unwrap();
+        panel.bench.settle();
+    }
+    assert!(panel.view().steps[1].enabled);
+    panel.wb().next_job_step().unwrap();
+    assert_eq!(panel.view().step, JobStep::Rig);
+
+    panel.wb().show_job_tuning(true);
+    panel.wb().set_job_tuning_filter("iris");
+    let tuning = panel.view().rig.tuning;
+    assert!(tuning.rows.iter().any(|row| row.key == "gaze_x"));
+    let gaze = tuning.rows.iter().find(|row| row.key == "gaze_x").unwrap();
+    assert_eq!(
+        (
+            gaze.default.as_str(),
+            gaze.range.as_deref().unwrap_or_default()
+        ),
+        ("0.6", "0 to 1")
+    );
+    assert_eq!(gaze.limits, "default 0.6 · 0 to 1");
+    let open = tuning.rows.iter().find(|row| row.range.is_none()).unwrap();
+    assert_eq!(
+        open.limits,
+        format!("default {}", open.default),
+        "no range, no words for it"
+    );
+    panel.wb().set_job_tuning("gaze_x", "lots");
+    let rig = panel.view().rig;
+    assert!(!rig.create.enabled);
+    assert!(rig.tuning.rows.iter().any(|row| row.invalid.is_some()));
+    panel.wb().set_job_tuning("gaze_x", "3");
+    let reason = panel.view().rig.create.reason.unwrap();
+    assert!(reason.contains("outside"), "{reason}");
+    panel.wb().set_job_tuning("gaze_x", "0.3");
+    panel.wb().set_job_rig_step(
+        catchlight_editor_workbench::panels::character_job::RigStep::TuneHair,
+        false,
+    );
+    panel.bench.settle();
+    let rig = panel.view().rig;
+    assert_eq!(rig.tuning.changed.as_deref(), Some("1 changed"));
+    assert!(rig.create.enabled, "{:?}", rig.create);
+    let kept = panel.job(id);
+    assert_eq!(kept.rig_settings().tuning, [("gaze_x".to_owned(), 0.3)]);
+    assert!(!kept.rig_settings().options.tune_hair);
+
+    // The first rig fills the empty model in place, with nothing to keep.
+    let nodes = |panel: &Panel| {
+        panel
+            .bench
+            .workbench
+            .replica(id)
+            .unwrap()
+            .model()
+            .node_count()
+    };
+    let empty = nodes(&panel);
+    panel.wb().create_character().unwrap();
+    assert_eq!(panel.view().rig.status.as_deref(), Some("Rigging…"));
+    panel.bench.settle();
+    let wb = &panel.bench.workbench;
+    assert!(wb.job_panel_view().is_none(), "the panel closes");
+    assert_eq!(wb.tabs().len(), 1, "no new tab");
+    assert_eq!(wb.active(), Some(id));
+    assert!(nodes(&panel) > empty, "the model is the rig");
+    assert!(panel.versions(id).is_empty(), "an empty model is not kept");
+    let ready = panel.notices().last().unwrap().1.clone();
+    assert!(ready.starts_with("akari is rigged"), "{ready}");
+    assert!(ready.contains("Params"), "{ready}");
+    let rigged = panel.job(id).rigged().unwrap();
+
+    // Reopened, the job says it was just rigged.
+    panel.wb().open_character_jobs();
+    panel.bench.settle();
+    assert_eq!(panel.selected(), id);
+    let view = panel.view();
+    assert_eq!(view.step, JobStep::Rig);
+    assert!(
+        view.footer
+            .status
+            .as_deref()
+            .is_some_and(|status| status.starts_with("Rigged ")),
+        "{:?}",
+        view.footer.status
+    );
+    assert_eq!(view.rig.create.label, "Rig again");
+
+    // Edited by hand, the model is not replaced until the person says so.
+    let root = common::root(&panel.bench.workbench, id);
+    panel.wb().send(common::add_group(id, root, "Hat")).unwrap();
+    panel.bench.settle();
+    let edited = panel.model_bytes(id);
+    panel.wb().create_character().unwrap();
+    panel.bench.settle();
+    let confirm = panel.view().confirm.unwrap();
+    assert!(!confirm.text.is_empty());
+    panel.wb().cancel_character_rig();
+    panel.bench.settle();
+    assert!(panel.view().confirm.is_none());
+    assert_eq!(panel.model_bytes(id), edited, "the model is left alone");
+    assert!(panel.versions(id).is_empty());
+    assert_eq!(panel.job(id).rigged(), Some(rigged), "not rigged again");
+
+    panel.wb().create_character().unwrap();
+    panel.bench.settle();
+    assert!(panel.view().confirm.is_some());
+    panel.wb().confirm_character_rig().unwrap();
+    panel.bench.settle();
+    let wb = &panel.bench.workbench;
+    assert_eq!(wb.tabs().len(), 1, "still no new tab");
+    assert_eq!(wb.active(), Some(id));
+    assert_ne!(panel.model_bytes(id), edited, "rigged again");
+    let versions = panel.versions(id);
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].label.as_deref(), Some("Before re-rig"));
+    assert!(
+        panel
+            .notices()
+            .iter()
+            .any(|(_, text)| text.contains(&format!("saved as version {}", versions[0].version)))
+    );
+    assert_eq!(panel.services.splits() + panel.services.drawings(), 0);
+}
+
+#[test]
+fn a_new_character_asks_where_its_project_goes_once_it_holds_a_file() {
+    let mut panel = Panel::new();
+    panel.wb().new_character_job();
+    let view = panel.view();
+    assert_eq!(view.subtitle.as_deref(), Some("New character"));
+    assert!(!view.footer.primary().is_some_and(|b| b.button.enabled));
+    let PreviewBody::Drop(drop) = view.assets.body else {
+        panic!("not a drop target");
+    };
+    assert_eq!(drop.title, "Drop your character drawing here");
+    assert_eq!(drop.choose[0].label, "Choose a file…");
+
+    let girl = panel.drawing_file("girl.png", 240);
+    let given = panel
+        .wb()
+        .give_job_files(Target::File("drawing".to_owned()), vec![girl])
+        .unwrap();
+    assert_eq!(given, None, "nothing runs until it is placed");
+    panel.bench.settle();
+    assert!(panel.bench.workbench.tabs().is_empty());
+    let project = panel.place("Mira");
+    assert_eq!(panel.projects(), ["Mira.clp"]);
+    assert_eq!(panel.bench.workbench.tabs().len(), 1);
+    assert_eq!(panel.view().subtitle.as_deref(), Some("Mira"));
+    let cards = panel.cards();
+    assert_eq!((cards[0].name.as_str(), &cards[0].path), ("Mira", &project));
+    assert_eq!(panel.row("drawing").state, FileState::Given);
+}
+
+#[test]
+fn drops_open_the_panel_on_their_job() {
+    let mut panel = Panel::new();
+    panel.wb().close_character_jobs();
+
+    // Two pictures with no model open are refused.
+    let arm = panel.drawing_file("arm.png", 9);
+    let leg = panel.drawing_file("leg.png", 9);
+    assert!(panel.wb().drop_files(vec![arm.clone(), leg]).is_err());
+    assert_eq!(
+        panel.notices().last().unwrap().1,
+        "Create a model first, then drop your artwork here."
+    );
+
+    let girl = panel.drawing_file("girl.png", 240);
+    let dropped = panel.wb().drop_files(vec![girl]).unwrap();
+    assert_eq!(dropped, Dropped::Drawing);
+    panel.place("girl");
+    assert_eq!(panel.view().subtitle.as_deref(), Some("girl"));
+
+    // While the panel shows, a drop goes to its selected file.
+    let mouth = panel.drawing_file("mouth.png", 64);
+    panel
+        .wb()
+        .select_job_file(Target::File(MOUTH_SHEET.to_owned()));
+    let dropped = panel.wb().drop_files(vec![mouth]).unwrap();
+    assert_eq!(dropped, Dropped::Panel);
+    panel.bench.settle();
+    assert_eq!(panel.row(MOUTH_SHEET).badge, Some("Your file"));
+
+    panel.wb().close_character_jobs();
+    let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
+    let dropped = panel.wb().drop_files(vec![folder]).unwrap();
+    assert_eq!(dropped, Dropped::Layers);
+    panel.place("akari");
+    assert_eq!(panel.view().subtitle.as_deref(), Some("akari"));
+
+    // A model opens, even beside artwork, and artwork then goes back to the
+    // caller.
+    panel.wb().close_character_jobs();
+    let model = panel.dir.path().join("Hero.CLM");
+    common::model_file(&model);
+    let dropped = panel.wb().drop_files(vec![arm.clone(), model]).unwrap();
+    assert!(matches!(dropped, Dropped::Model(Some(_))));
+    panel.bench.settle();
+    assert_eq!(panel.bench.workbench.tabs().len(), 3);
+    let dropped = panel.wb().drop_files(vec![arm.clone()]).unwrap();
+    assert_eq!(dropped, Dropped::Artwork(vec![arm]));
+}
+
+#[test]
+fn files_dropped_with_no_dialog_open_go_where_they_belong() {
+    let mut panel = Panel::new();
+    let closed = |panel: &mut Panel| {
+        panel.wb().close_character_jobs();
+        let jobs = panel.bench.workbench.job_panel();
+        assert!(!jobs.is_open() && !jobs.is_recent_open());
+    };
+    closed(&mut panel);
+
+    let notes = panel.dir.path().join("notes.txt");
+    std::fs::write(&notes, "hello").unwrap();
+    assert!(panel.wb().drop_files(vec![notes.clone()]).is_err());
+    assert!(!panel.bench.workbench.job_panel().is_open());
+    assert_eq!(
+        panel.notices(),
+        [(
+            NoticeLevel::Error,
+            "Catchlight opens a .clp project, a .clm model, a drawing (PNG, JPG or WebP), a \
+             See-through PSD or a folder of layers."
+                .to_owned()
+        )]
+    );
+
+    let girl = panel.drawing_file("girl.png", 240);
+    assert_eq!(panel.wb().drop_files(vec![girl]), Ok(Dropped::Drawing));
+    assert!(panel.bench.workbench.job_panel().is_open());
+    panel.place("girl");
+    assert_eq!(panel.view().subtitle.as_deref(), Some("girl"));
+
+    closed(&mut panel);
+    let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
+    assert_eq!(panel.wb().drop_files(vec![folder]), Ok(Dropped::Layers));
+    panel.place("akari");
+    assert!(panel.bench.workbench.job_panel().is_open());
+    assert_eq!(panel.view().subtitle.as_deref(), Some("akari"));
+
+    // A PSD goes to the wizard to be read, which says when it cannot be,
+    // and leaves no project behind.
+    closed(&mut panel);
+    let psd = panel.dir.path().join("Hero.PSD");
+    std::fs::write(&psd, b"not a psd").unwrap();
+    assert_eq!(panel.wb().drop_files(vec![psd]), Ok(Dropped::Layers));
+    panel.place("Hero");
+    assert!(panel.bench.workbench.job_panel().is_open());
+    assert!(panel.view().error.is_some());
+    assert_eq!(panel.projects(), ["akari.clp", "girl.clp"]);
+    assert_eq!(panel.bench.workbench.tabs().len(), 2);
+
+    closed(&mut panel);
+    let model = panel.dir.path().join("hero.clm");
+    common::model_file(&model);
+    assert!(matches!(
+        panel.wb().drop_files(vec![model]),
+        Ok(Dropped::Model(_))
+    ));
+    panel.bench.settle();
+    assert_eq!(panel.bench.workbench.tabs().len(), 3);
+    assert!(!panel.bench.workbench.job_panel().is_open());
+
+    // With a model open, anything else is the artwork import's to take.
+    assert_eq!(
+        panel.wb().drop_files(vec![notes.clone()]),
+        Ok(Dropped::Artwork(vec![notes]))
+    );
+}
+
+#[test]
+fn recent_projects_have_a_dialog_of_their_own_and_open_their_project() {
+    let mut panel = Panel::new();
+    let girl = panel.drawing_file("girl.png", 240);
+    let girl_project = panel.open_with(vec![girl]);
+    let girl = panel.selected();
+    let boy = panel.drawing_file("boy.png", 200);
+    let boy_project = panel.open_with(vec![boy]);
+    let boy = panel.selected();
+    let both = |panel: &Panel| {
+        (
+            panel.bench.workbench.job_panel_view().is_some(),
+            panel.bench.workbench.recent_projects_view().is_some(),
+        )
+    };
+
+    // From the steps to the recent projects: one dialog in place of the
+    // other.
+    panel.wb().browse_recent_projects();
+    panel.bench.settle();
+    assert_eq!(both(&panel), (false, true));
+    let recent = panel.recent();
+    assert_eq!(recent.title, "Recent projects");
+    assert!(recent.new.enabled);
+    let paths: Vec<&PathBuf> = recent.cards.iter().map(|c| &c.path).collect();
+    assert_eq!(paths, [&boy_project, &girl_project]);
+    let open: Vec<bool> = recent.cards.iter().map(|c| c.open).collect();
+    assert_eq!(open, [true, false], "the project shown last is marked");
+    assert!(recent.cards[0].open_mark.is_some());
+    assert!(
+        recent.cards.iter().all(|card| card.thumbnail.is_some()),
+        "each shows its drawing"
+    );
+
+    // Closing it goes back to the editor, not to the steps.
+    panel.wb().close_recent_projects();
+    assert_eq!(both(&panel), (false, false));
+
+    // An entry opens its project and shows its job on the steps.
+    panel.wb().close(girl).unwrap();
+    panel.bench.settle();
+    let asked = panel
+        .bench
+        .workbench
+        .prompts()
+        .next()
+        .map(|prompt| prompt.id);
+    if let Some(asked) = asked {
+        // What is kept is what the project holds.
+        panel.wb().answer(asked, Answer::Discard).unwrap();
+        panel.bench.settle();
+    }
+    assert_eq!(panel.bench.workbench.tabs().len(), 1);
+    panel.wb().open_recent_projects();
+    panel.bench.settle();
+    panel.wb().open_recent_project(&girl_project).unwrap();
+    panel.bench.settle();
+    assert_eq!(both(&panel), (true, false));
+    let opened = panel.selected();
+    assert_ne!(opened, boy);
+    assert_eq!(panel.bench.workbench.active(), Some(opened));
+    assert_eq!(panel.view().step, JobStep::Assets);
+    assert_eq!(panel.view().subtitle.as_deref(), Some("girl"));
+    assert_eq!(panel.row("drawing").state, FileState::Given);
+
+    // Reopening the steps closes the recent projects.
+    panel.wb().open_recent_projects();
+    assert_eq!(both(&panel), (false, true));
+    panel.wb().open_character_jobs();
+    assert_eq!(both(&panel), (true, false));
+
+    // Removed from the list, its file stays; New character opens the steps
+    // on a new one.
+    panel.wb().open_recent_projects();
+    panel.wb().remove_recent_project(&girl_project);
+    panel.bench.settle();
+    let cards = panel.recent().cards;
+    let paths: Vec<&PathBuf> = cards.iter().map(|c| &c.path).collect();
+    assert_eq!(paths, [&boy_project]);
+    assert!(girl_project.is_file());
+    panel.wb().new_character_from_recent();
+    assert_eq!(both(&panel), (true, false));
+    assert_eq!(panel.view().subtitle.as_deref(), Some("New character"));
+
+    // A drawing dropped while the recent projects show asks where its
+    // project goes.
+    panel.wb().open_recent_projects();
+    let again = panel.drawing_file("again.png", 200);
+    assert_eq!(panel.wb().drop_files(vec![again]).unwrap(), Dropped::Panel);
+    panel.place("again");
+    assert_eq!(both(&panel), (true, false));
+    assert_eq!(panel.view().subtitle.as_deref(), Some("again"));
+}
 #[test]
 fn the_generation_list_ticks_what_a_unit_needs_and_asks_for_keys() {
     let mut panel = Panel::new();
@@ -730,7 +1181,6 @@ fn a_failed_face_keeps_the_paid_body_and_trying_again_pays_only_the_face() {
             .starts_with("Generated by Gemini (splitting-model)")
     );
     assert_eq!(panel.row("layers/").state, FileState::Generated);
-    assert_eq!(panel.cards()[0].note, "Layers ready");
     panel.wb().dismiss_job_run();
     assert!(panel.view().assets.run.is_none());
 
@@ -816,7 +1266,6 @@ fn one_run_goes_at_a_time_and_a_stop_keeps_what_was_paid() {
         None,
         "generating, not also what it was"
     );
-    assert!(panel.cards().iter().any(|c| c.running.is_some()));
 
     // The other job is browsable, and its Generate waits.
     panel.wb().select_character_job(&second);
@@ -837,17 +1286,11 @@ fn one_run_goes_at_a_time_and_a_stop_keeps_what_was_paid() {
         "{}",
         chip.text
     );
-    // The run goes on under the past jobs, and the chip opens its job.
-    panel.wb().open_past_jobs();
+    // The run goes on under the recent projects, and the chip opens its
+    // job.
+    panel.wb().open_recent_projects();
     panel.settle_beside_run();
     assert!(panel.bench.workbench.job_chip().is_some());
-    assert!(
-        panel
-            .past()
-            .cards
-            .iter()
-            .any(|c| c.running == Some("Generating…"))
-    );
     panel.wb().open_character_jobs();
     assert_eq!(panel.selected(), first, "the chip opens the running job");
     panel.wb().close_character_jobs();
@@ -868,7 +1311,7 @@ fn one_run_goes_at_a_time_and_a_stop_keeps_what_was_paid() {
     let states: Vec<_> = run.rows.iter().map(|r| r.state).collect();
     assert_eq!(states, [RowState::Done, RowState::Stopped]);
     assert_eq!(run.kept.unwrap().1, "Finished steps are kept.");
-    assert!(panel.store().open(&first).unwrap().has_usable_body());
+    assert!(panel.job(first).has_usable_body());
 }
 
 #[test]
@@ -879,11 +1322,7 @@ fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
     std::fs::write(&sheet, drawing(90)).unwrap();
     panel.open_with(vec![folder]);
     let id = panel.selected();
-    let cards = panel.cards();
-    assert_eq!(cards[0].name, "akari");
-    assert_eq!(cards[0].note, "Layers ready");
-    let layers = cards[0].layers.clone().unwrap();
-    assert!(layers.ends_with(" layers · mouth"), "{layers}");
+    assert_eq!(panel.view().subtitle.as_deref(), Some("akari"));
     assert_eq!(
         panel.row("mouth_sheet").state,
         FileState::Given,
@@ -1017,314 +1456,6 @@ fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
 }
 
 #[test]
-fn rigging_needs_the_required_files_checks_tuning_and_opens_a_tab() {
-    let mut panel = Panel::new();
-    let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
-    panel.open_with(vec![folder]);
-    let id = panel.selected();
-    let rig = panel.view().rig;
-    assert!(!rig.enabled && !rig.create.enabled);
-    assert_eq!(
-        rig.reason.as_deref(),
-        Some("Rigging needs mouth shapes and closed eyes.")
-    );
-    assert_eq!(rig.steps.len(), 4);
-    assert!(rig.steps.iter().all(|step| step.on));
-
-    // Lan's pictures, as the rig reads real ones; an LFS fixture.
-    let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
-    for (key, file) in [
-        ("mouth_sheet", "mouth-sheet.png"),
-        ("closed_eyes", "closed-eyes.png"),
-    ] {
-        panel
-            .wb()
-            .give_job_files(Target::File(key.to_owned()), vec![lan.join(file)])
-            .unwrap();
-        panel.bench.settle();
-    }
-    assert!(panel.view().steps[1].enabled);
-    panel.wb().next_job_step().unwrap();
-    assert_eq!(panel.view().step, JobStep::Rig);
-
-    panel.wb().show_job_tuning(true);
-    panel.wb().set_job_tuning_filter("iris");
-    let tuning = panel.view().rig.tuning;
-    assert!(tuning.rows.iter().any(|row| row.key == "gaze_x"));
-    let gaze = tuning.rows.iter().find(|row| row.key == "gaze_x").unwrap();
-    assert_eq!(
-        (
-            gaze.default.as_str(),
-            gaze.range.as_deref().unwrap_or_default()
-        ),
-        ("0.6", "0 to 1")
-    );
-    assert_eq!(gaze.limits, "default 0.6 · 0 to 1");
-    let open = tuning.rows.iter().find(|row| row.range.is_none()).unwrap();
-    assert_eq!(
-        open.limits,
-        format!("default {}", open.default),
-        "no range, no words for it"
-    );
-    panel.wb().set_job_tuning("gaze_x", "lots");
-    let rig = panel.view().rig;
-    assert!(!rig.create.enabled);
-    assert!(rig.tuning.rows.iter().any(|row| row.invalid.is_some()));
-    panel.wb().set_job_tuning("gaze_x", "3");
-    let reason = panel.view().rig.create.reason.unwrap();
-    assert!(reason.contains("outside"), "{reason}");
-    panel.wb().set_job_tuning("gaze_x", "0.3");
-    panel.wb().set_job_rig_step(
-        catchlight_editor_workbench::panels::character_job::RigStep::TuneHair,
-        false,
-    );
-    panel.bench.settle();
-    let rig = panel.view().rig;
-    assert_eq!(rig.tuning.changed.as_deref(), Some("1 changed"));
-    assert!(rig.create.enabled, "{:?}", rig.create);
-    let kept = panel.store().open(&id).unwrap();
-    assert_eq!(kept.rig_settings().tuning, [("gaze_x".to_owned(), 0.3)]);
-    assert!(!kept.rig_settings().options.tune_hair);
-
-    panel.wb().set_rig_name("Akari Two");
-    panel.wb().create_character().unwrap();
-    assert_eq!(panel.view().rig.status.as_deref(), Some("Rigging…"));
-    panel.bench.settle();
-    let wb = &panel.bench.workbench;
-    assert!(wb.job_panel_view().is_none(), "the panel closes");
-    assert_eq!(wb.tabs().len(), 1);
-    assert_eq!(wb.active(), Some(wb.tabs()[0].session));
-    let ready = panel.notices().last().unwrap().1.clone();
-    assert!(
-        ready.starts_with("Akari Two is open in a new tab"),
-        "{ready}"
-    );
-    assert!(ready.contains("Params"), "{ready}");
-    let kept = panel.store().open(&id).unwrap();
-    assert_eq!(kept.name(), "Akari Two");
-    assert!(kept.rigged().is_some());
-
-    // Reopened, the job says it was just rigged.
-    panel.wb().open_character_jobs();
-    panel.bench.settle();
-    assert_eq!(panel.selected(), id);
-    let card = panel.cards().into_iter().find(|card| card.open).unwrap();
-    assert!(card.detail.starts_with("Rigged · "), "{}", card.detail);
-    let view = panel.view();
-    assert_eq!(view.step, JobStep::Rig);
-    assert!(
-        view.footer
-            .status
-            .as_deref()
-            .is_some_and(|status| status.starts_with("Rigged ")),
-        "{:?}",
-        view.footer.status
-    );
-
-    assert_eq!(view.rig.create.label, "Create character again");
-
-    // Again: another tab.
-    panel.wb().create_character().unwrap();
-    panel.bench.settle();
-    assert_eq!(panel.bench.workbench.tabs().len(), 2);
-    assert_eq!(panel.services.splits() + panel.services.drawings(), 0);
-}
-
-#[test]
-fn deleting_a_job_asks_first() {
-    let mut panel = Panel::new();
-    let girl = panel.drawing_file("girl.png", 240);
-    panel.open_with(vec![girl]);
-    let id = panel.selected();
-    panel.wb().delete_character_job(&id).unwrap();
-    let confirm = panel.view().confirm.unwrap();
-    assert_eq!(confirm.title, "Delete girl?");
-    assert!(confirm.warning.is_none(), "nothing was paid for");
-    panel.wb().cancel_character_job_delete();
-    assert!(panel.view().confirm.is_none());
-    assert!(panel.store().open(&id).is_ok());
-
-    panel.wb().delete_character_job(&id).unwrap();
-    panel.wb().confirm_character_job_delete().unwrap();
-    panel.bench.settle();
-    assert!(matches!(panel.view().assets.body, PreviewBody::Empty(_)));
-    assert!(panel.cards().is_empty());
-    assert!(panel.store().list().is_empty());
-}
-
-#[test]
-fn a_new_character_is_kept_once_it_holds_a_file() {
-    let mut panel = Panel::new();
-    panel.wb().new_character_job();
-    let view = panel.view();
-    assert_eq!(view.subtitle.as_deref(), Some("New character"));
-    assert!(!view.footer.primary().is_some_and(|b| b.button.enabled));
-    let PreviewBody::Drop(drop) = view.assets.body else {
-        panic!("not a drop target");
-    };
-    assert_eq!(drop.title, "Drop your character drawing here");
-    assert_eq!(drop.choose[0].label, "Choose a file…");
-    assert!(panel.store().list().is_empty(), "nothing kept yet");
-
-    let girl = panel.drawing_file("girl.png", 240);
-    panel
-        .wb()
-        .give_job_files(Target::File("drawing".to_owned()), vec![girl])
-        .unwrap();
-    panel.bench.settle();
-    assert_eq!(panel.store().list().len(), 1);
-    assert_eq!(panel.cards()[0].name, "girl");
-
-    let id = panel.selected();
-    panel.wb().rename_character_job(&id, "Mira").unwrap();
-    panel.bench.settle();
-    assert_eq!(panel.cards()[0].name, "Mira");
-    assert_eq!(panel.view().subtitle.as_deref(), Some("Mira"));
-}
-
-#[test]
-fn with_nowhere_to_keep_characters_nothing_is_offered() {
-    let mut panel = Panel::new();
-    panel.wb().set_character_jobs(None);
-    panel.wb().open_character_jobs();
-    let view = panel.view();
-    assert!(view.no_store.unwrap().contains("CATCHLIGHT_STATE_DIR"));
-    assert!(view.footer.buttons.iter().all(|b| !b.button.enabled));
-    panel.wb().browse_past_jobs();
-    let past = panel.past();
-    assert!(!past.new.enabled && past.no_store.is_some());
-    panel.wb().open_character_jobs();
-    let view = panel.view();
-    assert!(matches!(view.assets.body, PreviewBody::Empty(_)));
-    let girl = panel.drawing_file("girl.png", 240);
-    assert!(panel.wb().open_character_jobs_with(vec![girl]).is_err());
-    panel.bench.settle();
-    assert!(panel.store().list().is_empty());
-}
-
-#[test]
-fn drops_open_the_panel_on_their_job() {
-    let mut panel = Panel::new();
-    panel.wb().close_character_jobs();
-    let girl = panel.drawing_file("girl.png", 240);
-    let dropped = panel.wb().drop_files(vec![girl]).unwrap();
-    assert_eq!(dropped, Dropped::Drawing);
-    panel.bench.settle();
-    assert_eq!(panel.cards()[0].name, "girl");
-
-    // While the panel shows, a drop goes to its selected file.
-    let mouth = panel.drawing_file("mouth.png", 64);
-    panel
-        .wb()
-        .select_job_file(Target::File(MOUTH_SHEET.to_owned()));
-    let dropped = panel.wb().drop_files(vec![mouth]).unwrap();
-    assert_eq!(dropped, Dropped::Panel);
-    panel.bench.settle();
-    assert_eq!(panel.row(MOUTH_SHEET).badge, Some("Your file"));
-
-    panel.wb().close_character_jobs();
-    let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
-    let dropped = panel.wb().drop_files(vec![folder]).unwrap();
-    assert_eq!(dropped, Dropped::Layers);
-    panel.bench.settle();
-    assert_eq!(panel.cards()[0].name, "akari");
-
-    // Two pictures with no model open are refused; a model opens, even
-    // beside artwork, and artwork then goes back to the caller.
-    panel.wb().close_character_jobs();
-    let arm = panel.drawing_file("arm.png", 9);
-    let leg = panel.drawing_file("leg.png", 9);
-    assert!(panel.wb().drop_files(vec![arm.clone(), leg]).is_err());
-    assert_eq!(
-        panel.notices().last().unwrap().1,
-        "Create a model first, then drop your artwork here."
-    );
-    let model = panel.dir.path().join("Hero.CLM");
-    common::model_file(&model);
-    let dropped = panel.wb().drop_files(vec![arm.clone(), model]).unwrap();
-    assert!(matches!(dropped, Dropped::Model(Some(_))));
-    panel.bench.settle();
-    assert_eq!(panel.bench.workbench.tabs().len(), 1);
-    let dropped = panel.wb().drop_files(vec![arm.clone()]).unwrap();
-    assert_eq!(dropped, Dropped::Artwork(vec![arm]));
-}
-
-#[test]
-fn files_dropped_with_no_dialog_open_go_where_they_belong() {
-    let mut panel = Panel::new();
-    let closed = |panel: &mut Panel| {
-        panel.wb().close_character_jobs();
-        let jobs = panel.bench.workbench.job_panel();
-        assert!(!jobs.is_open() && !jobs.is_past_open());
-    };
-    closed(&mut panel);
-
-    let girl = panel.drawing_file("girl.png", 240);
-    assert_eq!(panel.wb().drop_files(vec![girl]), Ok(Dropped::Drawing));
-    panel.bench.settle();
-    assert!(panel.bench.workbench.job_panel().is_open());
-    let first = panel.selected();
-    assert_eq!(panel.view().subtitle.as_deref(), Some("girl"));
-
-    // The same drawing under another name opens its job again.
-    closed(&mut panel);
-    let again = panel.drawing_file("girl again.png", 240);
-    assert_eq!(panel.wb().drop_files(vec![again]), Ok(Dropped::Drawing));
-    panel.bench.settle();
-    assert!(panel.bench.workbench.job_panel().is_open());
-    assert_eq!(panel.selected(), first);
-    assert_eq!(panel.store().list().len(), 1);
-
-    closed(&mut panel);
-    let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
-    assert_eq!(panel.wb().drop_files(vec![folder]), Ok(Dropped::Layers));
-    panel.bench.settle();
-    assert!(panel.bench.workbench.job_panel().is_open());
-    assert_eq!(panel.view().subtitle.as_deref(), Some("akari"));
-
-    // A PSD goes to the wizard to be read, which says when it cannot be.
-    closed(&mut panel);
-    let psd = panel.dir.path().join("Hero.PSD");
-    std::fs::write(&psd, b"not a psd").unwrap();
-    assert_eq!(panel.wb().drop_files(vec![psd]), Ok(Dropped::Layers));
-    panel.bench.settle();
-    assert!(panel.bench.workbench.job_panel().is_open());
-    assert!(panel.view().error.is_some());
-
-    closed(&mut panel);
-    let notes = panel.dir.path().join("notes.txt");
-    std::fs::write(&notes, "hello").unwrap();
-    let before = panel.notices().len();
-    assert!(panel.wb().drop_files(vec![notes.clone()]).is_err());
-    assert!(!panel.bench.workbench.job_panel().is_open());
-    assert_eq!(
-        panel.notices()[before..],
-        [(
-            NoticeLevel::Error,
-            "Catchlight opens a .clp project, a .clm model, a character job's .zip file, a \
-             drawing (PNG, JPG or WebP), a See-through PSD or a folder of layers."
-                .to_owned()
-        )]
-    );
-
-    let model = panel.dir.path().join("hero.clm");
-    common::model_file(&model);
-    assert!(matches!(
-        panel.wb().drop_files(vec![model]),
-        Ok(Dropped::Model(_))
-    ));
-    panel.bench.settle();
-    assert_eq!(panel.bench.workbench.tabs().len(), 1);
-    assert!(!panel.bench.workbench.job_panel().is_open());
-
-    // With a model open, anything else is the artwork import's to take.
-    assert_eq!(
-        panel.wb().drop_files(vec![notes.clone()]),
-        Ok(Dropped::Artwork(vec![notes]))
-    );
-}
-
-#[test]
 fn the_file_menu_opens_a_new_character_on_its_drawing_or_layers() {
     use catchlight_editor_workbench::chrome::WindowAction;
     let mut panel = Panel::new();
@@ -1455,147 +1586,6 @@ fn a_kept_reply_that_could_not_be_used_shows_on_its_row() {
         "{kept}"
     );
     assert!(unit_row(&panel.generate_view(), Unit::Body).kept.is_none());
-    let delete = panel.selected();
-    panel.wb().delete_character_job(&delete).unwrap();
-    assert!(
-        panel.view().confirm.unwrap().warning.is_some(),
-        "it was paid for"
-    );
-}
-
-#[test]
-fn the_total_is_the_store_plan_and_a_changed_plan_is_not_run() {
-    let mut panel = Panel::keyed();
-    let girl = panel.drawing_file("girl.png", 240);
-    panel.open_with(vec![girl]);
-    let id = panel.selected();
-    panel.wb().delete_character_job(&id).unwrap();
-    assert!(
-        panel.view().confirm.unwrap().warning.is_none(),
-        "nothing paid"
-    );
-    panel.wb().cancel_character_job_delete();
-    panel.only(&[Unit::Face]);
-    panel.wb().generate().unwrap();
-    panel.bench.settle();
-    assert_eq!(panel.services.splits(), 2);
-
-    // As if the editor stopped between keeping the face and putting the
-    // layers together.
-    let record = panel
-        .dir
-        .path()
-        .join("jobs")
-        .join(id.to_string())
-        .join("job.json");
-    let mut json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
-    json["sets"] = serde_json::json!([]);
-    json["current_set"] = serde_json::Value::Null;
-    std::fs::write(&record, serde_json::to_vec(&json).unwrap()).unwrap();
-    panel.wb().reload_jobs();
-    panel.bench.settle();
-    panel.wb().dismiss_job_run();
-    panel.wb().select_job_file(Target::Layers);
-    panel.bench.settle();
-    panel.only(&[Unit::Face]);
-
-    let view = panel.generate_view();
-    assert_eq!(
-        unit_row(&view, Unit::Face).requests.as_deref(),
-        Some("free")
-    );
-    assert!(view.total.starts_with("No paid requests"), "{}", view.total);
-    assert!(view.keys.is_empty(), "a free run needs no key");
-
-    // Behind the panel's back the kept face turns out unusable: the shown
-    // run would now pay, so it is refused before asking for anything.
-    let responses = json["responses"].as_array_mut().unwrap();
-    responses.last_mut().unwrap()["unusable"] = serde_json::json!("it has no face");
-    std::fs::write(&record, serde_json::to_vec(&json).unwrap()).unwrap();
-    panel.wb().generate().unwrap();
-    panel.bench.settle();
-    assert_eq!(panel.services.splits(), 2, "nothing is asked for");
-    let view = panel.view();
-    assert!(
-        view.error
-            .as_deref()
-            .is_some_and(|error| error.starts_with("This character changed")),
-        "{:?}",
-        view.error
-    );
-    assert!(view.assets.run.is_none());
-    let view = panel.generate_view();
-    assert!(
-        view.total.starts_with("1 request to Gemini"),
-        "{}",
-        view.total
-    );
-    assert!(unit_row(&view, Unit::Face).kept.is_some());
-}
-
-#[test]
-fn a_job_that_cannot_be_read_is_listed_to_delete() {
-    let mut panel = Panel::new();
-    let girl = panel.drawing_file("girl.png", 240);
-    panel.open_with(vec![girl]);
-    let id = panel.selected();
-    let broken = panel.dir.path().join("jobs").join(id.to_string());
-    std::fs::write(broken.join("job.json"), b"{ not json").unwrap();
-    panel.wb().reload_jobs();
-    panel.bench.settle();
-    panel.wb().browse_past_jobs();
-    panel.bench.settle();
-    let card = |panel: &Panel| {
-        panel
-            .past()
-            .cards
-            .into_iter()
-            .find(|card| card.note == "Cannot be read")
-            .unwrap()
-    };
-    let shown = card(&panel);
-    assert!(shown.dim && shown.rename.is_none() && shown.delete.enabled);
-    assert_eq!(shown.detail, "Its record is damaged.");
-    assert_eq!(shown.job, id);
-    let unreadable = shown.unreadable.unwrap();
-    assert!(!unreadable.expanded);
-    panel.wb().toggle_past_job_details(&id);
-    let unreadable = card(&panel).unreadable.unwrap();
-    assert!(unreadable.expanded && unreadable.toggle == "Hide details");
-    assert!(unreadable.folder.contains(&id.to_string()));
-    assert!(
-        unreadable.detail.contains("line 1"),
-        "{}",
-        unreadable.detail
-    );
-    panel.wb().open_character_jobs();
-
-    // A job that breaks while it shows says why and offers nothing but
-    // deleting it.
-    let view = panel.view();
-    let PreviewBody::Unreadable(shown) = &view.assets.body else {
-        panic!("not the reason: {:?}", view.assets.body);
-    };
-    assert_eq!(shown.reason, "Its record is damaged.");
-    assert!(shown.folder.contains(&id.to_string()));
-    assert!(
-        shown.detail.contains("line 1"),
-        "the parser's words: {}",
-        shown.detail
-    );
-    assert_eq!(shown.job, id);
-    assert!(shown.delete.enabled, "deleting it is offered beside why");
-    assert!(view.files.is_empty());
-    assert!(!view.steps[1].enabled);
-    assert!(view.footer.primary().is_none());
-    panel.wb().delete_character_job(&id).unwrap();
-    let confirm = panel.view().confirm.unwrap();
-    assert_eq!(confirm.title, "Delete this character's folder?");
-    assert!(confirm.warning.is_some(), "it may hold paid replies");
-    panel.wb().confirm_character_job_delete().unwrap();
-    panel.bench.settle();
-    assert!(!broken.exists());
 }
 
 #[test]
@@ -1644,7 +1634,7 @@ fn a_drop_held_for_one_job_never_lands_in_another() {
     panel.wb().select_character_job(&second);
     panel.bench.settle();
     for id in [&first, &second] {
-        let job = panel.store().open(id).unwrap();
+        let job = panel.job(*id);
         assert_eq!(job.file_of("drawing").unwrap().versions.len(), 1);
     }
 }
@@ -1655,6 +1645,19 @@ fn next_waits_for_the_files_rigging_needs_and_the_rig_step_falls_back() {
     let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
     panel.open_with(vec![folder]);
     let id = panel.selected();
+    let saved = panel.bench.agent(Command::VersionSave {
+        session: id,
+        label: None,
+        summary: None,
+        author: ReviewAuthor::Human {
+            id: None,
+            name: None,
+        },
+        key: None,
+    });
+    let ResponseBody::Version { version } = common::body(saved) else {
+        panic!("no version");
+    };
     let why = "Rigging needs mouth shapes and closed eyes.";
     let view = panel.view();
     let next = view.footer.buttons.last().unwrap();
@@ -1705,185 +1708,19 @@ fn next_waits_for_the_files_rigging_needs_and_the_rig_step_falls_back() {
     panel.wb().back_job_step();
     panel.wb().next_job_step().unwrap();
 
-    // The mouth shapes taken away elsewhere: back to the files.
-    let record = panel
-        .dir
-        .path()
-        .join("jobs")
-        .join(id.to_string())
-        .join("job.json");
-    let mut json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
-    json["mouth_sheet"]["current"] = serde_json::Value::Null;
-    std::fs::write(&record, serde_json::to_vec(&json).unwrap()).unwrap();
+    // An agent restores the version from before the pictures were given:
+    // back to the files.
+    common::body(panel.bench.agent(Command::VersionRestore {
+        session: id,
+        version: version.version,
+        if_rev: None,
+    }));
+    panel.bench.settle();
     panel.wb().reload_jobs();
     panel.bench.settle();
     let view = panel.view();
     assert_eq!(view.step, JobStep::Assets);
     assert!(!view.steps[1].enabled);
-}
-
-#[test]
-fn past_jobs_have_a_dialog_of_their_own_and_only_one_dialog_shows() {
-    let mut panel = Panel::new();
-    let girl = panel.drawing_file("girl.png", 240);
-    panel.open_with(vec![girl]);
-    let girl = panel.selected();
-    let boy = panel.drawing_file("boy.png", 200);
-    panel.open_with(vec![boy]);
-    let boy = panel.selected();
-    let both = |panel: &Panel| {
-        (
-            panel.bench.workbench.job_panel_view().is_some(),
-            panel.bench.workbench.past_jobs_view().is_some(),
-        )
-    };
-
-    // From the steps to the past jobs: one dialog in place of the other.
-    assert_eq!(panel.view().browse.label, "Browse past jobs");
-    panel.wb().browse_past_jobs();
-    panel.bench.settle();
-    assert_eq!(both(&panel), (false, true));
-    let past = panel.past();
-    assert_eq!(past.title, "Past jobs");
-    assert!(past.new.enabled);
-    assert_eq!(past.cards.len(), 2);
-    let open: Vec<bool> = past.cards.iter().map(|c| c.open).collect();
-    assert_eq!(open, [true, false], "the job shown last is marked");
-    assert_eq!(past.cards[0].open_mark, Some("Last opened"));
-
-    panel.wb().rename_character_job(&girl, "Mira").unwrap();
-    panel.bench.settle();
-    assert!(panel.past().cards.iter().any(|c| c.name == "Mira"));
-
-    // A job exports to a zip file named after it.
-    let card = panel
-        .past()
-        .cards
-        .into_iter()
-        .find(|c| c.job == girl)
-        .unwrap();
-    let export = card.export.unwrap();
-    assert_eq!(export.file_name, "Mira.zip");
-    let zipped = panel.dir.path().join(&export.file_name);
-    panel
-        .wb()
-        .export_character_job(&girl, zipped.clone())
-        .unwrap();
-    panel.bench.settle();
-    assert!(std::fs::read(&zipped).unwrap().starts_with(b"PK"));
-
-    // Closing it goes back to the editor, not to the steps.
-    panel.wb().delete_character_job(&girl).unwrap();
-    assert!(panel.past().confirm.is_some());
-    panel.wb().close_past_jobs();
-    assert_eq!(both(&panel), (false, false));
-
-    // A card opens the steps on its job's files, in place of the past jobs.
-    panel.wb().open_past_jobs();
-    panel.bench.settle();
-    assert!(panel.past().confirm.is_none());
-    panel.wb().open_past_job(&girl);
-    panel.bench.settle();
-    assert_eq!(both(&panel), (true, false));
-    let view = panel.view();
-    assert_eq!(view.step, JobStep::Assets);
-    assert_eq!(panel.selected(), girl);
-    assert_eq!(view.subtitle.as_deref(), Some("Mira"));
-
-    // Reopening the steps closes the past jobs.
-    panel.wb().open_past_jobs();
-    assert_eq!(both(&panel), (false, true));
-    panel.wb().open_character_jobs();
-    assert_eq!(both(&panel), (true, false));
-
-    // Deleting from the past jobs; New character opens the steps on a
-    // new one.
-    panel.wb().open_past_jobs();
-    panel.wb().delete_character_job(&girl).unwrap();
-    assert!(panel.past().confirm.unwrap().title.contains("Mira"));
-    panel.wb().confirm_character_job_delete().unwrap();
-    panel.bench.settle();
-    let cards = panel.past().cards;
-    assert_eq!(cards.len(), 1);
-    assert!(
-        cards[0].thumbnail.is_some(),
-        "pictures are read with no job open too"
-    );
-    panel.wb().new_character_from_past();
-    assert_eq!(both(&panel), (true, false));
-    assert_eq!(panel.view().subtitle.as_deref(), Some("New character"));
-
-    // A drawing dropped while the past jobs show opens its job's steps.
-    panel.wb().open_past_jobs();
-    let again = panel.drawing_file("again.png", 200);
-    assert_eq!(panel.wb().drop_files(vec![again]).unwrap(), Dropped::Panel);
-    panel.bench.settle();
-    assert_eq!(both(&panel), (true, false));
-    assert_eq!(panel.selected(), boy);
-}
-
-#[test]
-fn an_exported_job_imports_as_a_copy_from_the_dialog_or_a_drop() {
-    let mut panel = Panel::new();
-    let girl = panel.drawing_file("girl.png", 240);
-    panel.open_with(vec![girl]);
-    let girl = panel.selected();
-    panel.wb().rename_character_job(&girl, "Mira").unwrap();
-    panel.bench.settle();
-    let zipped = panel.dir.path().join("Mira.zip");
-    panel
-        .wb()
-        .export_character_job(&girl, zipped.clone())
-        .unwrap();
-    panel.bench.settle();
-
-    // Imported from the past jobs, the copy opens on the steps.
-    panel.wb().open_past_jobs();
-    panel.bench.settle();
-    let past = panel.past();
-    assert_eq!(past.import.label, "Import…");
-    assert!(past.import.enabled);
-    panel.wb().import_character_job(zipped.clone()).unwrap();
-    panel.bench.settle();
-    let jobs = panel.bench.workbench.job_panel();
-    assert!(jobs.is_open() && !jobs.is_past_open());
-    let copy = panel.selected();
-    assert_ne!(copy, girl);
-    assert_eq!(panel.view().subtitle.as_deref(), Some("Mira"));
-    assert_eq!(panel.store().list().len(), 2);
-
-    // A zip file dropped on the panel imports, and so does one dropped
-    // with no dialog open.
-    assert_eq!(
-        panel.wb().drop_files(vec![zipped.clone()]).unwrap(),
-        Dropped::Panel
-    );
-    panel.bench.settle();
-    let third = panel.selected();
-    assert!(third != girl && third != copy);
-    panel.wb().close_character_jobs();
-    assert_eq!(panel.wb().drop_files(vec![zipped]), Ok(Dropped::Character));
-    panel.bench.settle();
-    assert!(panel.bench.workbench.job_panel().is_open());
-    assert_ne!(panel.selected(), third);
-    assert_eq!(panel.store().list().len(), 4);
-
-    // A zip file that holds no character job says why.
-    let notes = panel.dir.path().join("notes.zip");
-    std::fs::write(&notes, "hello").unwrap();
-    let before = panel.notices().len();
-    panel.wb().drop_files(vec![notes]).unwrap();
-    panel.bench.settle();
-    let notices = &panel.notices()[before..];
-    assert!(
-        notices
-            .iter()
-            .any(|(level, text)| *level == NoticeLevel::Error
-                && text.starts_with("The character could not be imported: ")),
-        "{notices:?}"
-    );
-    assert_eq!(panel.store().list().len(), 4);
 }
 
 #[test]
@@ -1947,7 +1784,7 @@ fn a_units_prompt_is_edited_kept_with_the_job_and_reset() {
     panel.wb().set_job_prompt("Split her into ten layers.");
     let editor = prompt(&panel, Unit::Body).editor.unwrap();
     assert!(editor.save.enabled && editor.reset.enabled);
-    let kept = panel.store().open(&id).unwrap();
+    let kept = panel.job(id);
     assert!(
         !kept.prompt_edited(Unit::Body),
         "nothing is kept while typing"
@@ -1957,7 +1794,7 @@ fn a_units_prompt_is_edited_kept_with_the_job_and_reset() {
     let saved = prompt(&panel, Unit::Body);
     assert_eq!((saved.label, saved.edited), ("Edited prompt", true));
     assert!(saved.editor.is_none());
-    let kept = panel.store().open(&id).unwrap();
+    let kept = panel.job(id);
     assert_eq!(kept.prompt(Unit::Body), "Split her into ten layers.");
 
     // Opened again, it holds the job's own prompt, and a run sends it.
@@ -1988,6 +1825,6 @@ fn a_units_prompt_is_edited_kept_with_the_job_and_reset() {
     panel.bench.settle();
     let reset = prompt(&panel, Unit::Body);
     assert_eq!((reset.label, reset.edited), ("Prompt", false));
-    let kept = panel.store().open(&id).unwrap();
+    let kept = panel.job(id);
     assert_eq!(kept.prompt(Unit::Body), Unit::Body.default_prompt());
 }

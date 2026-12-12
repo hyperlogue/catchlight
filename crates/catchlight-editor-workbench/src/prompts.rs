@@ -6,6 +6,7 @@ use catchlight_editor_protocol::SessionId;
 
 use crate::modes::Guarded;
 use crate::panels::Question;
+use crate::panels::character_job::Start;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PromptId(u64);
@@ -59,18 +60,24 @@ pub enum PromptKind {
         session: SessionId,
         question: Question,
     },
+    /// A new character needs a project before anything is made for it:
+    /// [`Answer::Location`], from the system's save dialog, starts it there
+    /// from `start`; [`Answer::Cancel`] makes nothing.
+    CharacterLocation { title: String, start: Start },
 }
 
 impl PromptKind {
+    /// The session it is about; a new character's location is about none.
     #[must_use]
-    pub const fn session(&self) -> SessionId {
+    pub const fn session(&self) -> Option<SessionId> {
         match self {
             Self::UnsavedChanges { session, .. }
             | Self::SaveLocation { session, .. }
             | Self::SaveFailed { session, .. }
             | Self::OpenElsewhere { session, .. }
             | Self::MeshDraft { session, .. }
-            | Self::Panel { session, .. } => *session,
+            | Self::Panel { session, .. } => Some(*session),
+            Self::CharacterLocation { .. } => None,
         }
     }
 
@@ -84,7 +91,7 @@ impl PromptKind {
                 Self::UnsavedChanges { .. },
                 Answer::Save | Answer::KeepEditing | Answer::Discard
             ) | (
-                Self::SaveLocation { .. },
+                Self::SaveLocation { .. } | Self::CharacterLocation { .. },
                 Answer::Location(_) | Answer::Cancel
             ) | (
                 Self::SaveFailed { .. },
@@ -167,7 +174,8 @@ impl Prompts {
     /// Drops every question about a session that is gone.
     pub fn retain_sessions(&mut self, open: impl Fn(SessionId) -> bool) -> bool {
         let before = self.pending.len();
-        self.pending.retain(|(p, _)| open(p.kind.session()));
+        self.pending
+            .retain(|(p, _)| p.kind.session().is_none_or(&open));
         self.pending.len() != before
     }
 

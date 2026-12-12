@@ -162,6 +162,8 @@ pub struct Editor {
     /// Told to clients with the session list; see [`mint_instance`].
     pub(crate) instance: String,
     pub(crate) version_limits: versions::VersionLimits,
+    /// What its character jobs keep in memory.
+    pub(crate) job_caches: crate::character_job::Caches,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) preview: Mutex<Option<PreviewRenderer>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -271,6 +273,7 @@ impl Editor {
             clock: system_clock,
             instance: mint_instance(),
             version_limits: versions::VersionLimits::default(),
+            job_caches: crate::character_job::Caches::default(),
             #[cfg(not(target_arch = "wasm32"))]
             preview: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]

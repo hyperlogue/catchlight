@@ -1,5 +1,6 @@
-//! A character job's record as it is kept on disk, and what is derived from
-//! it: each file's state, what is outdated, which units can run.
+//! A character job's record as its model's files keep it, and what is
+//! derived from it: each file's state, what is outdated, which units can
+//! run.
 
 use std::collections::BTreeMap;
 
@@ -10,14 +11,13 @@ use serde::{Deserialize, Serialize};
 use super::{CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, LAYER_INFO, LAYERS, MOUTH_SHEET, Unit};
 
 /// Raised whenever a record changes in a way an older editor would misread.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
     pub format: u32,
     /// Raised by every change, so a snapshot can tell it is stale.
     pub revision: u64,
-    pub name: String,
     /// Milliseconds since the Unix epoch, as every time in a record.
     pub created: u64,
     pub changed: u64,
@@ -33,8 +33,9 @@ pub struct Record {
     pub sets: Vec<Set>,
     pub current_set: Option<u32>,
     pub rig: RigSettings,
-    /// When the job was last rigged.
-    pub rigged: Option<u64>,
+    /// What the model was last rigged from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rigged: Option<Rigging>,
     /// Prompts the person wrote in place of a unit's default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prompts: BTreeMap<Unit, String>,
@@ -81,6 +82,8 @@ pub struct Response {
     pub unit: Unit,
     pub service: ImageService,
     pub model: String,
+    /// The Catchlight that sent the request.
+    pub catchlight: String,
     pub from: MadeFrom,
     pub content: Vec<String>,
     pub reading: Reading,
@@ -141,6 +144,18 @@ pub struct Layer {
     pub optional: bool,
 }
 
+/// What one rig was built from, and the model it made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rigging {
+    pub at: u64,
+    pub set: Fingerprint,
+    pub settings: RigSettings,
+    /// The current version of each plain file the rig read, by key.
+    pub files: BTreeMap<String, u32>,
+    /// The SHA-256 of the model's `.clm` bytes as the rig left it.
+    pub model: String,
+}
+
 /// What the rig is built with, remembered from the last change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RigSettings {
@@ -188,6 +203,7 @@ impl Track {
     }
 
     /// A track of one version.
+    #[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "runs are native"))]
     pub fn of(version: Version) -> Self {
         let mut track = Self::default();
         track.add(version);
@@ -236,11 +252,10 @@ impl Response {
 }
 
 impl Record {
-    pub fn new(name: String, now: u64) -> Self {
+    pub fn new(now: u64) -> Self {
         Self {
             format: FORMAT,
             revision: 0,
-            name,
             created: now,
             changed: now,
             next: 1,
@@ -335,6 +350,7 @@ impl Record {
         self.responses.iter().find(|response| response.id == id)
     }
 
+    #[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "runs are native"))]
     pub fn response_mut(&mut self, id: u32) -> Option<&mut Response> {
         self.responses.iter_mut().find(|response| response.id == id)
     }
@@ -370,7 +386,8 @@ impl Record {
             .is_some_and(|drawing| self.drawing.current != Some(drawing))
     }
 
-    /// Drawn from layers that are no longer the current ones.
+    /// Drawn from layers that are no longer the current ones, or from a
+    /// set made from a drawing that is no longer current.
     pub fn picture_outdated(&self, version: &Version) -> bool {
         let Origin::Generated { responses } = &version.origin else {
             return false;
@@ -380,9 +397,46 @@ impl Record {
             Some(Response {
                 from: MadeFrom::Layers(from),
                 ..
-            }) => current.as_ref() != Some(from),
+            }) => {
+                current.as_ref() != Some(from)
+                    || self.set(from.set).is_some_and(|set| self.set_outdated(set))
+            }
             _ => false,
         })
+    }
+
+    /// The current version of each plain file but the drawing, which the
+    /// rig reads.
+    pub fn rig_files(&self) -> BTreeMap<String, u32> {
+        [
+            (HEAD, &self.head),
+            (MOUTH_SHEET, &self.mouth_sheet),
+            (CLOSED_EYES, &self.closed_eyes),
+            (HEAD_GRAPH, &self.head_graph),
+        ]
+        .into_iter()
+        .filter_map(|(key, track)| Some((key.to_owned(), track.current?)))
+        .collect()
+    }
+
+    /// The model was rigged from what is no longer current: other layers,
+    /// layers of an older drawing, other pictures or other settings.
+    pub fn model_outdated(&self) -> bool {
+        let Some(rigged) = &self.rigged else {
+            return false;
+        };
+        let set = self.current_set();
+        rigged.settings != self.rig
+            || set.and_then(Set::fingerprint).as_ref() != Some(&rigged.set)
+            || set.is_some_and(|set| self.set_outdated(set))
+            || self.rig_files() != rigged.files
+            || [MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH]
+                .into_iter()
+                .any(|key| {
+                    self.track(key)
+                        .and_then(Track::current)
+                        .is_some_and(|version| self.picture_outdated(version))
+                })
     }
 
     /// Whether `unit` can run now, with the units it brings into a run;

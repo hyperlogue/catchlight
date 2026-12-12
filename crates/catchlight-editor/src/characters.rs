@@ -9,11 +9,11 @@ use std::path::PathBuf;
 use catchlight_editor_protocol::ImageService;
 use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::character_job::{
-    Button as JobButton, CharacterJobId, ConfirmView, Content, DropView, FileMark, FileRow,
-    FileState, FileView, Footer, FooterAction, GenerateView, JobCard, JobChip, JobPanelView,
-    JobStep, KeyCard, KeyState, LayersView, MarkKind, PastJobsView, PickButton, Picture,
-    PreviewBody, PromptEditor, RigView, RowState, RunView, ServicePick, StepView, TuningRow,
-    UnitRow, UnreadableCard, UseShown, Want as Pick,
+    Button as JobButton, ConfirmView, Content, DropView, FileMark, FileRow, FileState, FileView,
+    Footer, FooterAction, GenerateView, JobChip, JobPanelView, JobStep, KeyCard, KeyState,
+    LayersView, MarkKind, PickButton, Picture, PreviewBody, ProjectCard, PromptEditor,
+    RecentProjectsView, RigView, RowState, RunView, ServicePick, StepView, TuningRow, UnitRow,
+    UseShown, Want as Pick,
 };
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
@@ -43,11 +43,12 @@ const LEFT: f32 = 300.0;
 const SIDE: f32 = 260.0;
 /// The rig step's content is no wider than this, centred.
 const RIG_WIDTH: f32 = 780.0;
-/// Below this window width the title bar's "Browse past jobs" is an icon.
+/// Below this window width the title bar's "Open a recent project" is an
+/// icon.
 const NARROW: f32 = 1300.0;
-/// A past job's picture.
+/// A recent project's picture.
 const CARD_PICTURE: f32 = 96.0;
-/// The past jobs' dialog, less a margin in a smaller window.
+/// The recent projects' dialog, less a margin in a smaller window.
 const PAST_WIDTH: f32 = 760.0;
 const PAST_HEIGHT: f32 = 620.0;
 
@@ -57,10 +58,7 @@ const PAST_HEIGHT: f32 = 620.0;
 pub struct Characters {
     /// Each service's key as typed; cleared once saved, never read back.
     keys: [Option<TextFieldState>; 2],
-    name: Option<TextFieldState>,
     filter: Option<TextFieldState>,
-    /// The job being renamed in the list, and its field.
-    rename: Option<(CharacterJobId, TextFieldState)>,
     tuning: Vec<(&'static str, TextFieldState)>,
     /// The open prompt's area, by its unit row's id.
     prompt: Option<(String, TextAreaState)>,
@@ -293,7 +291,6 @@ impl Shell {
     /// Frees the panels' pictures once neither of their dialogs shows.
     pub(crate) fn release_job_pictures(&mut self, cx: &mut App) {
         self.characters.release(cx);
-        self.characters.rename = None;
     }
 
     /// The panel and its confirmation over the window, while it is open.
@@ -307,9 +304,6 @@ impl Shell {
             return Vec::new();
         };
         let mut notes = Vec::new();
-        if let Some(text) = view.no_store {
-            notes.push(note_box(TOKENS.warn).child(Label::new(text)));
-        }
         if let Some(error) = &view.error {
             notes.push(note_box(TOKENS.danger).child(Label::error(error.clone())));
         }
@@ -343,7 +337,7 @@ impl Shell {
         {
             let browse = &view.browse;
             let open = cx.listener(|this, _, _, cx| {
-                this.on_jobs(cx, Workbench::browse_past_jobs);
+                this.on_jobs(cx, Workbench::browse_recent_projects);
             });
             modal = if narrow {
                 modal.header_action(
@@ -479,7 +473,7 @@ impl Shell {
     fn confirm(confirm: &ConfirmView, cx: &mut Context<Self>) -> Modal {
         Modal::new("jobs-confirm", confirm.title.clone())
             .on_close(cx.listener(|this, _, _, cx| {
-                this.on_jobs(cx, Workbench::cancel_character_job_delete);
+                this.on_jobs(cx, Workbench::cancel_character_rig);
             }))
             .on_external_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
                 let paths = dropped.paths().to_vec();
@@ -488,41 +482,35 @@ impl Shell {
             .child(
                 column()
                     .gap(px(8.0))
-                    .child(Label::new(confirm.text))
+                    .child(Label::new(confirm.text.clone()))
                     .children(confirm.warning.map(Label::warning)),
             )
+            .footer(Button::new("jobs-confirm-cancel", confirm.cancel).on_click(
+                cx.listener(|this, _, _, cx| this.on_jobs(cx, Workbench::cancel_character_rig)),
+            ))
             .footer(
-                Button::new("jobs-confirm-cancel", confirm.cancel).on_click(cx.listener(
-                    |this, _, _, cx| this.on_jobs(cx, Workbench::cancel_character_job_delete),
-                )),
-            )
-            .footer(
-                Button::new("jobs-confirm-delete", confirm.confirm)
-                    .variant(ButtonVariant::Danger)
+                Button::new("jobs-confirm-rig", confirm.confirm)
+                    .variant(ButtonVariant::Primary)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.on_jobs(cx, |wb| drop(wb.confirm_character_job_delete()));
+                        this.on_jobs(cx, |wb| drop(wb.confirm_character_rig()));
                     })),
             )
     }
 
-    /// The past jobs' own dialog and its confirmation, while it is open.
-    pub(crate) fn past_jobs_dialog(
+    /// The recent projects' own dialog, while it is open.
+    pub(crate) fn recent_projects_dialog(
         &mut self,
-        past: Option<&PastJobsView>,
+        recent: Option<&RecentProjectsView>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let Some(past) = past else {
-            self.characters.rename = None;
+        let Some(recent) = recent else {
             return Vec::new();
         };
         let mut body = column().flex_1().min_h_0().gap(px(10.0));
-        if let Some(text) = past.no_store {
-            body = body.child(note_box(TOKENS.warn).child(Label::new(text)));
-        }
-        if let Some(error) = &past.error {
+        if let Some(error) = &recent.error {
             body = body.child(note_box(TOKENS.danger).child(Label::error(error.clone())));
         }
-        if let Some(empty) = &past.empty {
+        if let Some(empty) = &recent.empty {
             body = body.child(
                 column()
                     .flex_1()
@@ -532,28 +520,28 @@ impl Shell {
             );
         } else {
             let mut list = column().gap(px(10.0)).pb(px(4.0));
-            for card in &past.cards {
-                list = list.child(self.job_card(card, cx));
+            for card in &recent.cards {
+                list = list.child(self.project_card(card, cx));
             }
             body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(ScrollArea::new("jobs-past").flex_1().min_h_0().child(list)),
+                div().flex().flex_col().flex_1().min_h_0().child(
+                    ScrollArea::new("jobs-recent")
+                        .flex_1()
+                        .min_h_0()
+                        .child(list),
+                ),
             );
         }
-        let status = past.busy.map(|busy| {
+        let status = recent.busy.map(|busy| {
             div()
                 .flex_1()
                 .min_w_0()
                 .child(Label::new(busy).color(TOKENS.text_secondary))
         });
-        let modal = Modal::new("jobs-past", past.title)
+        let modal = Modal::new("jobs-recent", recent.title)
             .size(px(PAST_WIDTH), px(PAST_HEIGHT))
             .on_close(cx.listener(|this, _, _, cx| {
-                this.on_jobs(cx, Workbench::close_past_jobs);
+                this.on_jobs(cx, Workbench::close_recent_projects);
             }))
             .on_external_drop(cx.listener(|this, dropped: &ExternalPaths, _, cx| {
                 let paths = dropped.paths().to_vec();
@@ -562,111 +550,35 @@ impl Shell {
             .child(body)
             .footer(status.unwrap_or_else(|| div().flex_1()))
             .footer(
-                Button::new("jobs-past-close", past.close).on_click(cx.listener(
+                Button::new("jobs-recent-close", recent.close).on_click(cx.listener(
                     |this, _, _, cx| {
-                        this.on_jobs(cx, Workbench::close_past_jobs);
+                        this.on_jobs(cx, Workbench::close_recent_projects);
                     },
                 )),
             )
-            .footer({
-                let dialog = past.import_dialog;
-                job_button("jobs-past-import", &past.import).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        files::pick(&this.bench, Want::File, dialog, cx, |wb, paths| {
-                            if let [path] = paths.as_slice() {
-                                drop(wb.import_character_job(path.clone()));
-                            }
-                        });
-                    },
-                ))
-            })
             .footer(
-                job_button("jobs-past-new", &past.new)
+                job_button("jobs-recent-new", &recent.new)
                     .variant(ButtonVariant::Primary)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.on_jobs(cx, Workbench::new_character_from_past);
+                        this.on_jobs(cx, Workbench::new_character_from_recent);
                     })),
             );
-        let mut shown = vec![modal.into_any_element()];
-        if let Some(confirm) = &past.confirm {
-            shown.push(Self::confirm(confirm, cx).into_any_element());
-        }
-        shown
+        vec![modal.into_any_element()]
     }
 
-    /// Why a job cannot be read, in full, on its expanded card.
-    fn unreadable_details(unreadable: &UnreadableCard) -> Div {
-        column()
-            .gap(px(4.0))
-            .pt(px(4.0))
-            .child(dim(unreadable.folder.clone()))
-            .child(
-                Label::mono(unreadable.detail.clone())
-                    .small(true)
-                    .color(TOKENS.text_dim),
-            )
-            .child(
-                Label::new(unreadable.note)
-                    .small(true)
-                    .color(TOKENS.text_secondary),
-            )
-    }
-
-    fn job_card(&mut self, card: &JobCard, cx: &mut Context<Self>) -> AnyElement {
-        let renaming = match &self.characters.rename {
-            Some((held, field)) if *held == card.job => Some(field.clone()),
-            _ => None,
-        };
+    fn project_card(&mut self, card: &ProjectCard, cx: &mut Context<Self>) -> AnyElement {
         let picture = self.thumbnail(card.thumbnail.as_ref(), CARD_PICTURE, cx);
-        let name: AnyElement = if let Some(field) = renaming {
-            let job = card.job.clone();
-            TextField::new(&field)
-                .compact(true)
-                .on_commit(cx.listener(move |this, name: &SharedString, _, cx| {
-                    let name = name.to_string();
-                    let job = job.clone();
-                    this.characters.rename = None;
-                    this.on_jobs(cx, |wb| drop(wb.rename_character_job(&job, &name)));
-                    cx.notify();
-                }))
-                .on_escape({
-                    let shell = cx.entity().downgrade();
-                    move |_, cx| {
-                        shell
-                            .update(cx, |this, cx| {
-                                this.characters.rename = None;
-                                cx.notify();
-                            })
-                            .ok();
-                    }
-                })
-                .into_any_element()
-        } else {
-            line(card.name.clone())
-                .font_weight(FontWeight::SEMIBOLD)
-                .into_any_element()
-        };
-        let mut text = column()
+        let text = column()
             .flex_1()
             .min_w_0()
             .gap(px(4.0))
-            .child(name)
+            .child(line(card.name.clone()).font_weight(FontWeight::SEMIBOLD))
             .child(
                 div()
                     .text_size(TOKENS.font_size_small)
-                    .text_color(if card.running.is_some() {
-                        TOKENS.accent
-                    } else {
-                        TOKENS.text_dim
-                    })
+                    .text_color(TOKENS.text_dim)
                     .child(card.detail.clone()),
             )
-            .children(card.layers.clone().map(|layers| {
-                div()
-                    .text_size(TOKENS.font_size_small)
-                    .text_color(TOKENS.text_dim)
-                    .child(layers)
-            }))
             .children(card.open_mark.map(|mark| {
                 div().flex().child(
                     div()
@@ -678,66 +590,16 @@ impl Shell {
                         .child(mark),
                 )
             }));
-        if let Some(unreadable) = &card.unreadable {
-            if unreadable.expanded {
-                text = text.child(Self::unreadable_details(unreadable));
-            }
-            let job = card.job.clone();
-            text = text.child(
-                link(id(format!("{}-details", card.id)), unreadable.toggle).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let job = job.clone();
-                        this.on_jobs(cx, |wb| wb.toggle_past_job_details(&job));
-                    },
-                )),
-            );
-        }
-        let mut actions = column().flex_none().gap(px(4.0));
-        if let Some(rename) = card.rename {
-            let (renamed, name) = (card.job.clone(), card.name.clone());
-            actions = actions.child(
-                IconButton::new(id(format!("{}-rename", card.id)), Icon::Pen, rename)
-                    .compact(true)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let field = TextFieldState::new("", window, cx);
-                        field.set_value(name.clone(), window, cx);
-                        field.focus(window, cx);
-                        this.characters.rename = Some((renamed.clone(), field));
-                        cx.notify();
-                    })),
-            );
-        }
-        if let Some(export) = &card.export {
-            let (job, name) = (card.job.clone(), export.file_name.clone());
-            actions = actions.child(
-                IconButton::new(
-                    id(format!("{}-export", card.id)),
-                    Icon::Download,
-                    export.label,
-                )
+        let removed = card.path.clone();
+        let actions = column().flex_none().gap(px(4.0)).child(
+            IconButton::new(id(format!("{}-remove", card.id)), Icon::Trash, card.remove)
                 .compact(true)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.export_job(job.clone(), &name, cx);
-                })),
-            );
-        }
-        let deleted = card.job.clone();
-        let label = card
-            .delete
-            .reason
-            .clone()
-            .unwrap_or_else(|| card.delete.label.to_owned());
-        actions = actions.child(
-            IconButton::new(id(format!("{}-delete", card.id)), Icon::Trash, label)
-                .compact(true)
-                .disabled(!card.delete.enabled)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let job = deleted.clone();
-                    this.on_jobs(cx, |wb| drop(wb.delete_character_job(&job)));
+                    let path = removed.clone();
+                    this.on_jobs(cx, |wb| wb.remove_recent_project(&path));
                 })),
         );
-        let opened = card.job.clone();
-        let readable = card.unreadable.is_none();
+        let opened = card.path.clone();
         let main = div()
             .id(id(format!("{}-open", card.id)))
             .flex()
@@ -745,14 +607,11 @@ impl Shell {
             .min_w_0()
             .items_start()
             .gap(px(12.0))
-            .when(card.dim, |main| main.opacity(0.6))
-            .when(readable, |main| {
-                main.cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let job = opened.clone();
-                        this.on_jobs(cx, |wb| wb.open_past_job(&job));
-                    }))
-            })
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let path = opened.clone();
+                this.on_jobs(cx, |wb| drop(wb.open_recent_project(&path)));
+            }))
             .child(picture)
             .child(text);
         div()
@@ -932,33 +791,6 @@ impl Shell {
         }
         let body = match &view.assets.body {
             PreviewBody::Empty(text) => div().p(px(20.0)).child(dim(*text)),
-            PreviewBody::Unreadable(unreadable) => note_box(TOKENS.warn)
-                .gap(px(6.0))
-                .child(title(unreadable.title))
-                .child(Label::new(unreadable.reason.clone()))
-                .child(dim(unreadable.folder.clone()))
-                .child(
-                    Label::mono(unreadable.detail.clone())
-                        .small(true)
-                        .color(TOKENS.text_dim),
-                )
-                .child(
-                    Label::new(unreadable.note)
-                        .small(true)
-                        .color(TOKENS.text_secondary),
-                )
-                .child({
-                    let job = unreadable.job.clone();
-                    row().pt(px(4.0)).child(
-                        job_button("jobs-unreadable-delete", &unreadable.delete)
-                            .variant(ButtonVariant::Danger)
-                            .compact(true)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let job = job.clone();
-                                this.on_jobs(cx, |wb| drop(wb.delete_character_job(&job)));
-                            })),
-                    )
-                }),
             PreviewBody::Drop(drop) => self.drop_view(drop, cx),
             PreviewBody::Generate(generate) => self.generate_view(generate, window, cx),
             PreviewBody::Layers(_) | PreviewBody::File(_) => div(),
@@ -1477,22 +1309,6 @@ impl Shell {
             .child(side)
     }
 
-    fn export_job(&self, job: CharacterJobId, name: &str, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_new_path(&PathBuf::from("."), Some(name));
-        cx.spawn(async move |this, cx| {
-            let chosen = chosen.await;
-            this.update(cx, |this, cx| match chosen {
-                Ok(Ok(Some(path))) => {
-                    this.on_jobs(cx, |wb| drop(wb.export_character_job(&job, path)));
-                }
-                Ok(Err(error)) => this.could_not_ask(&error, cx),
-                _ => {}
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn save_job_copy(&self, key: String, name: String, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_new_path(&PathBuf::from("."), Some(&name));
         cx.spawn(async move |this, cx| {
@@ -1791,27 +1607,6 @@ impl Shell {
         if let Some(reason) = &rig.reason {
             body = body.child(note_box(TOKENS.text_dim).child(Label::new(reason.clone())));
         }
-        let name = Self::synced(&mut self.characters.name, "", &rig.name, window, cx);
-        body = body.child(
-            column().gap(px(6.0)).child(section(rig.name_label)).child(
-                div().w(px(360.0)).child(
-                    TextField::new(&name)
-                        .on_escape(|_, _| {})
-                        .disabled(!rig.enabled)
-                        .on_change(cx.listener(|this, text: &SharedString, _, cx| {
-                            let text = text.to_string();
-                            this.on_jobs(cx, |wb| wb.set_rig_name(&text));
-                        }))
-                        .on_commit(cx.listener(|this, text: &SharedString, _, cx| {
-                            let text = text.to_string();
-                            this.on_jobs(cx, |wb| {
-                                wb.set_rig_name(&text);
-                                drop(wb.commit_rig_name());
-                            });
-                        })),
-                ),
-            ),
-        );
         if !rig.inputs.is_empty() {
             let mut inputs = column();
             for (index, input) in rig.inputs.iter().enumerate() {

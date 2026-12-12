@@ -95,7 +95,7 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
         file[0][2].enabled && file[0][3].enabled && file[0][4].enabled,
         "creating a character needs no model"
     );
-    assert_eq!(file[0][3].action, WindowAction::PastJobs);
+    assert_eq!(file[0][3].action, WindowAction::RecentProjects);
     assert!(!file[0][5].enabled && !file[1][5].enabled);
     let import = wb.artwork_import();
     assert_eq!(
@@ -147,7 +147,7 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
             (WindowAction::NewModel, true),
             (WindowAction::OpenModel, true),
             (WindowAction::NewFromDrawing, true),
-            (WindowAction::PastJobs, true),
+            (WindowAction::RecentProjects, true),
             (WindowAction::ImportLayers, true),
             (WindowAction::ImportArtwork, false),
             (WindowAction::Save, false),

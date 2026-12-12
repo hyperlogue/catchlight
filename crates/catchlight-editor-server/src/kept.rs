@@ -1,5 +1,6 @@
-//! What a session keeps with its model that is not part of it, its review
-//! and its saved versions, as the model's files in its Project. They are
+//! What a session keeps with its model that is not part of it, its review,
+//! its saved versions and its character job, as the model's files in its
+//! Project. They are
 //! held in memory until the session is kept in a Project, and saved with
 //! the model from then on.
 
@@ -28,6 +29,11 @@ impl KeptFiles {
 
     pub(crate) const fn files(&self) -> &Files {
         &self.files
+    }
+
+    /// The files as they are now, to read once the session is unlocked.
+    pub(crate) fn snapshot(&self) -> Self {
+        Self::new(self.files.clone(), self.store.clone())
     }
 
     /// Every file with its bytes, for a Project whose store has none of

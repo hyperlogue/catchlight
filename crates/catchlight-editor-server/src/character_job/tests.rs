@@ -7,8 +7,14 @@ use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter, Reply};
 use catchlight_auto_rig::ops::pil;
 use catchlight_auto_rig::split::LAYERS as SPLIT_LAYERS;
 use catchlight_auto_rig::{RigError, ServiceFailure};
-use catchlight_editor_protocol::{ErrorCode, ImageService};
+use std::path::Path;
 
+use catchlight_auto_rig::SeeThrough;
+use catchlight_editor_protocol::{
+    Command, ErrorCode, ImageService, NodeKindArg, Reply as Answer, Request, ResponseBody,
+};
+
+use super::record::Record;
 use super::*;
 
 fn png(image: &image::RgbaImage) -> Vec<u8> {
@@ -219,14 +225,16 @@ impl Splitter {
 }
 
 #[derive(Debug, Default)]
-struct Editor {
+struct Painter {
     calls: AtomicUsize,
+    /// Paints this red rather than the usual.
+    red: Option<u8>,
     refused: Option<ServiceFailure>,
     broken: Option<Broken>,
     prompts: Mutex<Vec<String>>,
 }
 
-impl ImageEditor for Editor {
+impl ImageEditor for Painter {
     fn ask(
         &self,
         reference: &Rgb8,
@@ -247,7 +255,7 @@ impl ImageEditor for Editor {
     }
 }
 
-impl Editor {
+impl Painter {
     fn drawn(
         &self,
         _reference: &Rgb8,
@@ -262,7 +270,8 @@ impl Editor {
                 said: "the key was refused (status 401)".to_owned(),
             });
         }
-        Ok(Rgb8::new(h.min(64), w.min(64), [200, 180, 170]))
+        let red = self.red.unwrap_or(200);
+        Ok(Rgb8::new(h.min(64), w.min(64), [red, 180, 170]))
     }
 }
 
@@ -270,7 +279,7 @@ impl Editor {
 #[derive(Debug, Default)]
 struct Services {
     splitter: Arc<Splitter>,
-    editor: Arc<Editor>,
+    editor: Arc<Painter>,
     asked: Mutex<Vec<ImageService>>,
 }
 
@@ -288,7 +297,7 @@ impl LayerSplitter for Shared<Splitter> {
     }
 }
 
-impl ImageEditor for Shared<Editor> {
+impl ImageEditor for Shared<Painter> {
     fn ask(
         &self,
         reference: &Rgb8,
@@ -329,15 +338,743 @@ impl Services {
     }
 }
 
-fn store() -> (tempfile::TempDir, CharacterJobs) {
+/// One editor's character jobs, each in a session of its own kept in a
+/// `.clp` of its own in a temporary folder, addressed by reference as the
+/// tests were written.
+struct Jobs {
+    editor: Editor,
+    made: AtomicUsize,
+}
+
+fn stem(file_name: &str) -> String {
+    let name = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
+    Path::new(name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(name)
+        .to_owned()
+}
+
+fn file_editor(dir: &Path) -> Editor {
+    Editor::with_storage(Arc::new(crate::FileStorage::new(dir).unwrap()))
+}
+
+fn ok(editor: &Editor, command: Command) -> ResponseBody {
+    match editor.handle(Request { id: 1, command }) {
+        Answer::Ok { body, .. } => body,
+        other => panic!("{other:?}"),
+    }
+}
+
+impl Jobs {
+    fn new(dir: &Path) -> Self {
+        Self {
+            editor: file_editor(dir),
+            made: AtomicUsize::new(0),
+        }
+    }
+
+    /// An editor on the folder `dir` with the project at `key` open, and
+    /// its first session.
+    fn reopen(dir: &Path, key: &str) -> (Self, SessionId) {
+        let jobs = Self::new(dir);
+        let session = match ok(
+            &jobs.editor,
+            Command::SessionOpen {
+                path: key.to_owned(),
+                unlocked: false,
+            },
+        ) {
+            ResponseBody::Session { session, .. } => session,
+            other => panic!("{other:?}"),
+        };
+        (jobs, session)
+    }
+
+    fn jobs(&self) -> CharacterJobs<'_> {
+        self.editor.character_jobs()
+    }
+
+    fn ok(&self, command: Command) -> ResponseBody {
+        ok(&self.editor, command)
+    }
+
+    /// A session named `name`, kept nowhere.
+    fn unsaved(&self, name: &str) -> SessionId {
+        match self.ok(Command::SessionNew {
+            name: Some(name.to_owned()),
+            source: None,
+        }) {
+            ResponseBody::Session { session, .. } => session,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A session named `name`, kept in a project of its own.
+    fn session(&self, name: &str) -> SessionId {
+        let session = self.unsaved(name);
+        let made = self.made.fetch_add(1, Ordering::SeqCst);
+        self.ok(Command::Save {
+            session,
+            path: Some(format!("{name}-{made}.clp")),
+        });
+        session
+    }
+
+    /// The project the session is kept in.
+    fn key(&self, id: &SessionId) -> String {
+        self.editor
+            .with_session(*id, |s| Ok(s.file.clone().unwrap()))
+            .unwrap()
+    }
+
+    fn close(&self, id: &SessionId) {
+        self.ok(Command::SessionClose {
+            session: *id,
+            force: false,
+        });
+    }
+
+    fn files(&self, id: &SessionId) -> KeptFiles {
+        self.editor
+            .with_session(*id, |s| Ok(s.files.snapshot()))
+            .unwrap()
+    }
+
+    /// The names of the model's files.
+    fn names(&self, id: &SessionId) -> Vec<String> {
+        let files = self.files(id);
+        files.files().names().map(str::to_owned).collect()
+    }
+
+    fn file(&self, id: &SessionId, name: &str) -> Vec<u8> {
+        self.files(id).read(name).unwrap().unwrap().to_vec()
+    }
+
+    fn write_file(&self, id: &SessionId, name: &str, bytes: &[u8]) {
+        self.editor
+            .with_session(*id, |s| {
+                s.files.write(name, bytes.to_vec())?;
+                s.hand_files_to_project();
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn create(&self, name: &str) -> Result<SessionId, EditorError> {
+        let session = self.session(name);
+        self.jobs().create(session)?;
+        Ok(session)
+    }
+
+    fn create_from_drawing(&self, bytes: &[u8], file_name: &str) -> Result<SessionId, EditorError> {
+        let session = self.session(&stem(file_name));
+        self.jobs().create_from_drawing(session, bytes, file_name)?;
+        Ok(session)
+    }
+
+    fn create_from_layers(&self, layers: &GivenLayers) -> Result<SessionId, EditorError> {
+        let session = self.session(&layers.title);
+        self.jobs().create_from_layers(session, layers)?;
+        Ok(session)
+    }
+
+    fn open(&self, id: &SessionId) -> Result<CharacterJob, EditorError> {
+        self.jobs().open(*id)
+    }
+
+    fn read_record(&self, id: &SessionId) -> Result<Record, EditorError> {
+        Ok(self.open(id)?.record)
+    }
+
+    fn give(
+        &self,
+        id: &SessionId,
+        key: &str,
+        bytes: &[u8],
+        file_name: &str,
+    ) -> Result<u32, EditorError> {
+        self.jobs().give(*id, key, bytes, file_name)
+    }
+
+    fn give_layers(&self, id: &SessionId, layers: &GivenLayers) -> Result<u32, EditorError> {
+        self.jobs().give_layers(*id, layers)
+    }
+
+    fn make_current(&self, id: &SessionId, key: &str, version: u32) -> Result<(), EditorError> {
+        self.jobs().make_current(*id, key, version)
+    }
+
+    fn make_set_current(&self, id: &SessionId, set: u32) -> Result<(), EditorError> {
+        self.jobs().make_set_current(*id, set)
+    }
+
+    fn drawing(&self, id: &SessionId) -> Result<Option<Vec<u8>>, EditorError> {
+        self.jobs().drawing(*id)
+    }
+
+    fn file_bytes(
+        &self,
+        id: &SessionId,
+        key: &str,
+        version: Option<u32>,
+    ) -> Result<Vec<u8>, EditorError> {
+        self.jobs().file_bytes(*id, key, version)
+    }
+
+    fn full_canvas_layer(&self, id: &SessionId, tag: &str) -> Result<Vec<u8>, EditorError> {
+        self.jobs().full_canvas_layer(*id, tag)
+    }
+
+    fn layer_set_picture(
+        &self,
+        id: &SessionId,
+        set: u32,
+        side: usize,
+    ) -> Result<Vec<u8>, EditorError> {
+        self.jobs().layer_set_picture(*id, set, side)
+    }
+
+    fn thumbnail(
+        &self,
+        id: &SessionId,
+        key: &str,
+        version: Option<u32>,
+        side: usize,
+    ) -> Result<Vec<u8>, EditorError> {
+        self.jobs().thumbnail(*id, key, version, side)
+    }
+
+    fn set_prompt(
+        &self,
+        id: &SessionId,
+        unit: Unit,
+        prompt: Option<&str>,
+    ) -> Result<(), EditorError> {
+        self.jobs().set_prompt(*id, unit, prompt)
+    }
+
+    fn set_rig_settings(&self, id: &SessionId, settings: RigSettings) -> Result<(), EditorError> {
+        self.jobs().set_rig_settings(*id, settings)
+    }
+
+    fn rig_with(
+        &self,
+        id: &SessionId,
+        landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
+    ) -> Result<Rigged, EditorError> {
+        self.jobs().rig_with(*id, landmarker)
+    }
+
+    fn units(&self, job: &CharacterJob) -> Availability {
+        self.jobs().units(job)
+    }
+
+    fn reply(&self, id: &SessionId, response: u32) -> Result<Reply, EditorError> {
+        self.jobs().reply(*id, response)
+    }
+
+    fn run(
+        &self,
+        id: &SessionId,
+        plan: &RunPlan,
+        services: &dyn ImageServices,
+        events: &(dyn Fn(UnitEvent) + Sync),
+        cancel: &AtomicBool,
+    ) -> Result<RunOutcome, EditorError> {
+        self.jobs().run(*id, plan, services, events, cancel)
+    }
+
+    fn update(
+        &self,
+        id: &SessionId,
+        change: impl FnOnce(&mut Record) -> Result<(), EditorError>,
+    ) -> Result<(), EditorError> {
+        self.jobs().update(*id, |record, _| change(record))
+    }
+
+    fn source(&self, id: &SessionId, record: &Record) -> Result<SeeThrough, EditorError> {
+        source::source(&self.files(id), record)
+    }
+
+    fn content(&self, id: &SessionId, hash: &str) -> Result<Vec<u8>, EditorError> {
+        self.jobs().content(*id, hash)
+    }
+
+    fn model(&self, id: &SessionId) -> Vec<u8> {
+        self.editor
+            .with_model(*id, |model| model.to_clm_bytes().unwrap())
+            .unwrap()
+    }
+
+    /// Adds a group to the model by hand.
+    fn hand_edit(&self, id: &SessionId, name: &str) {
+        let root = match self.ok(Command::NodeTree { session: *id }) {
+            ResponseBody::Tree { root } => root.id,
+            other => panic!("{other:?}"),
+        };
+        self.ok(Command::NodeAdd {
+            session: *id,
+            parent: root,
+            kind: NodeKindArg::Group,
+            name: Some(name.to_owned()),
+            node: None,
+        });
+    }
+
+    fn versions(&self, id: &SessionId) -> Vec<VersionInfo> {
+        match self.ok(Command::VersionList { session: *id }) {
+            ResponseBody::Versions { versions, .. } => versions,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn restore(&self, id: &SessionId, version: u64) {
+        self.ok(Command::VersionRestore {
+            session: *id,
+            version,
+            if_rev: None,
+        });
+    }
+}
+
+/// Lan's mouth sheet and closed eyes, as the rig reads real ones; an LFS
+/// fixture.
+fn give_lans_pictures(jobs: &Jobs, id: &SessionId) {
+    let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
+    for (key, file) in [
+        (MOUTH_SHEET, "mouth-sheet.png"),
+        (CLOSED_EYES, "closed-eyes.png"),
+    ] {
+        let bytes = std::fs::read(lan.join(file)).unwrap();
+        jobs.give(id, key, &bytes, file).unwrap();
+    }
+}
+
+/// The given face, with a drawing among its files, so its layers are made
+/// from that drawing.
+fn given_face_with_drawing() -> GivenLayers {
+    let mut layers = given_face();
+    layers.files.push((DRAWING.to_owned(), drawing(240)));
+    layers
+}
+
+fn head() -> Vec<u8> {
+    png(&image::RgbaImage::from_pixel(
+        8,
+        8,
+        image::Rgba([1, 2, 3, 255]),
+    ))
+}
+
+/// Every content file with its bytes.
+fn contents(jobs: &Jobs, id: &SessionId) -> Vec<(String, Vec<u8>)> {
+    let job = jobs.open(id).unwrap();
+    let mut hashes = job.contents();
+    hashes.sort();
+    hashes.dedup();
+    hashes
+        .into_iter()
+        .map(|hash| {
+            let bytes = jobs.content(id, &hash).unwrap();
+            (hash, bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_job_with_its_layers_and_model_outlasts_its_project_file() {
+    let (dir, jobs) = store();
+    let id = jobs
+        .create_from_drawing(&drawing(240), "art/girl.png")
+        .unwrap();
+    jobs.give(&id, HEAD, &head(), "head.png").unwrap();
+    let error = jobs
+        .give(&id, MOUTH_SHEET, b"not a picture", "x.png")
+        .unwrap_err();
+    assert!(error.to_string().contains("mouth sheet"), "{error}");
+    let (outcome, _) = run(&jobs, &id, &[Unit::Face], &Services::default());
+    assert!(outcome.units.iter().all(|(_, end)| *end == UnitEnd::Done));
+    jobs.give_layers(&id, &given_face()).unwrap();
+    give_lans_pictures(&jobs, &id);
+    jobs.rig_with(&id, no_weights).unwrap();
+
+    let record = jobs.file(&id, RECORD);
+    let held = contents(&jobs, &id);
+    let model = jobs.model(&id);
+    assert!(!jobs.jobs().hand_edited(id).unwrap());
+    let key = jobs.key(&id);
+    jobs.close(&id);
+    drop(jobs);
+
+    let (again, id) = Jobs::reopen(dir.path(), &key);
+    assert_eq!(again.file(&id, RECORD), record);
+    assert_eq!(contents(&again, &id), held);
+    assert_eq!(again.model(&id), model);
+    let job = again.open(&id).unwrap();
+    assert_eq!(job.name(), "girl");
+    assert_eq!(state(&job, DRAWING), FileState::Given);
+    assert_eq!(state(&job, HEAD), FileState::Given);
+    assert_eq!(job.layer_sets().len(), 2);
+    assert_eq!(job.responses().len(), 2);
+    assert!(job.rigged().is_some() && !job.model_outdated());
+    let drawn = job.file_of(DRAWING).unwrap();
+    assert_eq!(
+        drawn.versions[0].origin,
+        VersionOrigin::Given {
+            file_name: "art/girl.png".to_owned()
+        }
+    );
+    assert_eq!(again.drawing(&id).unwrap(), Some(drawing(240)));
+    assert_eq!(again.file_bytes(&id, HEAD, None).unwrap(), head());
+    assert!(
+        !again.jobs().hand_edited(id).unwrap(),
+        "a model as the rig left it has no hand edits"
+    );
+}
+
+#[test]
+fn a_paid_image_is_kept_after_layers_are_split_from_it_and_a_later_run() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+    let services = Services::default();
+    run(&jobs, &id, &[Unit::Face], &services);
+    let body = jobs.open(&id).unwrap().responses()[0].clone();
+    assert_eq!(body.unit, Unit::Body);
+    let first = jobs.reply(&id, body.id).unwrap();
+    assert_eq!(first.images.len(), SPLIT_LAYERS);
+    let record = jobs.read_record(&id).unwrap();
+    let response = record.response(body.id).unwrap();
+    assert_eq!(response.catchlight, env!("CARGO_PKG_VERSION"));
+    for (bytes, hash) in first.images.iter().zip(&response.content) {
+        assert_eq!(&crate::lifecycle::sha256(bytes), hash);
+    }
+
+    run(&jobs, &id, &[Unit::MouthSheet], &services);
+    let sheet = jobs.open(&id).unwrap().file_of(MOUTH_SHEET).unwrap();
+    let painted = jobs
+        .read_record(&id)
+        .unwrap()
+        .responses
+        .last()
+        .unwrap()
+        .clone();
+    let original = jobs.reply(&id, painted.id).unwrap().images;
+    // The later run is asked for the whole split again, and another picture.
+    let other = Services {
+        editor: Arc::new(Painter {
+            red: Some(90),
+            ..Painter::default()
+        }),
+        ..Services::default()
+    };
+    run(&jobs, &id, &[Unit::Body, Unit::MouthSheet], &other);
+    let job = jobs.open(&id).unwrap();
+    assert_eq!(job.layer_sets().len(), 2);
+    assert_ne!(job.file_of(MOUTH_SHEET).unwrap().current, sheet.current);
+    assert_eq!(jobs.reply(&id, body.id).unwrap().images, first.images);
+    assert_eq!(jobs.reply(&id, painted.id).unwrap().images, original);
+    assert!(
+        jobs.file_bytes(&id, MOUTH_SHEET, sheet.current).is_ok(),
+        "the first picture is still a version"
+    );
+}
+
+/// The keys of the files whose current version is outdated, and the model
+/// when it is.
+fn outdated(job: &CharacterJob) -> Vec<String> {
+    let mut keys: Vec<String> = job
+        .files()
+        .into_iter()
+        .filter(JobFile::outdated)
+        .map(|file| file.key)
+        .collect();
+    if job.model_outdated() {
+        keys.push("model".to_owned());
+    }
+    keys
+}
+
+#[test]
+fn a_rig_setting_outdates_only_the_model_and_a_drawing_only_what_was_made_from_it() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face_with_drawing()).unwrap();
+    jobs.give(&id, HEAD, &head(), "head.png").unwrap();
+    give_lans_pictures(&jobs, &id);
+    jobs.rig_with(&id, no_weights).unwrap();
+    assert!(outdated(&jobs.open(&id).unwrap()).is_empty());
+
+    let services = Services::default();
+    let settings = RigSettings {
+        tuning: vec![("gaze_x".to_owned(), 0.3)],
+        ..RigSettings::default()
+    };
+    jobs.set_rig_settings(&id, settings).unwrap();
+    assert_eq!(outdated(&jobs.open(&id).unwrap()), ["model"]);
+    let sets = jobs.open(&id).unwrap().layer_sets().len();
+    jobs.rig_with(&id, no_weights).unwrap();
+    let job = jobs.open(&id).unwrap();
+    assert!(outdated(&job).is_empty());
+    assert_eq!(job.layer_sets().len(), sets, "nothing was split again");
+    assert_eq!((services.splits(), services.drawings()), (0, 0));
+
+    run(&jobs, &id, &[Unit::MouthSheet], &services);
+    assert_eq!((services.splits(), services.drawings()), (0, 1));
+    assert_eq!(outdated(&jobs.open(&id).unwrap()), ["model"]);
+    jobs.rig_with(&id, no_weights).ok();
+    jobs.give(&id, DRAWING, &drawing(200), "again.png").unwrap();
+    let job = jobs.open(&id).unwrap();
+    let mut expected: Vec<String> = job
+        .files()
+        .into_iter()
+        .map(|file| file.key)
+        .filter(|key| key.starts_with(LAYERS))
+        .collect();
+    expected.extend([MOUTH_SHEET.to_owned(), "model".to_owned()]);
+    assert_eq!(outdated(&job), expected);
+    for kept in [HEAD, CLOSED_EYES, DRAWING] {
+        assert!(!job.file_of(kept).unwrap().outdated(), "{kept}");
+    }
+    assert_eq!((services.splits(), services.drawings()), (0, 1));
+}
+
+#[test]
+fn a_paid_response_is_in_the_closed_project_when_the_editor_stops_right_after_it() {
+    let (dir, jobs) = store();
+    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
+    let key = jobs.key(&id);
+    let panicking = Services {
+        splitter: Arc::new(Splitter {
+            face_panics: true,
+            ..Splitter::default()
+        }),
+        ..Services::default()
+    };
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(&jobs, &id, &[Unit::Body], &panicking)
+    }));
+    assert!(ran.is_err());
+    drop(jobs);
+
+    let (again, id) = Jobs::reopen(dir.path(), &key);
+    let job = again.open(&id).unwrap();
+    assert!(
+        job.has_usable_body(),
+        "the body was kept before the face was asked for"
+    );
+    let body = &job.record.responses[0];
+    assert_eq!(body.content.len(), SPLIT_LAYERS);
+    for hash in &body.content {
+        let bytes = again.content(&id, hash).unwrap();
+        assert_eq!(&crate::lifecycle::sha256(&bytes), hash);
+    }
+}
+
+#[test]
+fn a_paid_run_on_a_model_kept_nowhere_is_refused_and_asks_for_nothing() {
+    let (_dir, jobs) = store();
+    let id = jobs.unsaved("girl");
+    jobs.jobs()
+        .create_from_drawing(id, &drawing(240), "girl.png")
+        .unwrap();
+    jobs.give(&id, HEAD, &head(), "head.png").unwrap();
+    let services = Services::default();
+    let refused = jobs.run(
+        &id,
+        &plan(&jobs, &id, &[Unit::Face]),
+        &services,
+        &|_| {},
+        &AtomicBool::new(false),
+    );
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains("Save the project first"), "{error}");
+    assert_eq!((services.splits(), services.drawings()), (0, 0));
+}
+
+#[test]
+fn a_rig_over_hand_edits_saves_a_version_that_brings_back_model_and_job() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    give_lans_pictures(&jobs, &id);
+    assert!(!jobs.jobs().hand_edited(id).unwrap(), "an empty model");
+    let first = jobs.rig_with(&id, no_weights).unwrap();
+    assert!(first.saved.is_none());
+    assert!(jobs.versions(&id).is_empty());
+
+    jobs.hand_edit(&id, "by hand");
+    assert!(jobs.jobs().hand_edited(id).unwrap());
+    let edited = jobs.model(&id);
+    let before = jobs.file(&id, RECORD);
+    let settings = RigSettings {
+        tuning: vec![("gaze_x".to_owned(), 0.3)],
+        ..RigSettings::default()
+    };
+    jobs.set_rig_settings(&id, settings.clone()).unwrap();
+    let kept_settings = jobs.file(&id, RECORD);
+    let again = jobs.rig_with(&id, no_weights).unwrap();
+    let saved = again.saved.unwrap();
+    assert_eq!(saved.label.as_deref(), Some(BEFORE_RERIG));
+    assert_eq!(jobs.versions(&id).len(), 1);
+    assert!(!jobs.jobs().hand_edited(id).unwrap());
+    assert_ne!(jobs.model(&id), edited);
+
+    jobs.restore(&id, saved.version);
+    assert_eq!(jobs.model(&id), edited);
+    let restored: serde_json::Value = serde_json::from_slice(&jobs.file(&id, RECORD)).unwrap();
+    let mut was: serde_json::Value = serde_json::from_slice(&kept_settings).unwrap();
+    assert!(restored["revision"].as_u64() > was["revision"].as_u64());
+    was["revision"] = restored["revision"].clone();
+    assert_eq!(restored, was, "the job as it was before the rig");
+    assert_ne!(before, kept_settings);
+    assert_eq!(jobs.open(&id).unwrap().rig_settings(), &settings);
+    assert!(jobs.jobs().hand_edited(id).unwrap());
+}
+
+#[test]
+fn a_saved_version_keeps_the_jobs_settings() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    let first = RigSettings {
+        tuning: vec![("gaze_x".to_owned(), 0.3)],
+        ..RigSettings::default()
+    };
+    jobs.set_rig_settings(&id, first.clone()).unwrap();
+    let version = match jobs.ok(Command::VersionSave {
+        session: id,
+        label: Some("first".to_owned()),
+        summary: None,
+        author: ReviewAuthor::Human {
+            id: None,
+            name: None,
+        },
+        key: None,
+    }) {
+        ResponseBody::Version { version } => version.version,
+        other => panic!("{other:?}"),
+    };
+    jobs.set_rig_settings(&id, RigSettings::default()).unwrap();
+    jobs.give(&id, HEAD, &head(), "head.png").unwrap();
+    jobs.restore(&id, version);
+    let job = jobs.open(&id).unwrap();
+    assert_eq!(job.rig_settings(), &first);
+    assert!(job.file_of(HEAD).unwrap().current.is_none());
+    assert!(
+        jobs.names(&id)
+            .iter()
+            .any(|name| name.starts_with("versions/jobs/")),
+        "{:?}",
+        jobs.names(&id)
+    );
+}
+
+#[test]
+fn an_exported_model_holds_nothing_of_its_job_and_the_project_stays_whole() {
+    let (dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    give_lans_pictures(&jobs, &id);
+    jobs.rig_with(&id, no_weights).unwrap();
+    jobs.ok(Command::ExportClm {
+        session: id,
+        path: "girl.clm".to_owned(),
+    });
+    let exported = std::fs::read(dir.path().join("girl.clm")).unwrap();
+    assert_eq!(exported, jobs.model(&id));
+    let key = jobs.key(&id);
+    jobs.close(&id);
+    drop(jobs);
+
+    let path = dir.path().join(&key);
+    let store = catchlight_project_sqlite::ClpFile::open(&path).unwrap();
+    catchlight_project::collect_garbage(&store).unwrap();
+    let checked = catchlight_project::check(&store).unwrap();
+    assert!(checked.problems.is_empty(), "{:?}", checked.problems);
+    assert!(checked.unnamed.is_empty(), "{:?}", checked.unnamed);
+}
+
+#[test]
+fn two_models_of_one_project_keep_their_jobs_apart() {
+    use catchlight_project::{Contents, Project};
+
+    let (dir, jobs) = store();
+    let mut contents = Contents::default();
+    contents.add("ana", Model::new());
+    contents.add("bea", Model::new());
+    let path = dir.path().join("two.clp");
+    let store = catchlight_project_sqlite::ClpFile::create(&path).unwrap();
+    Project::create(&store, &contents).unwrap();
+    drop(store);
+    drop(jobs);
+    let (jobs, first) = Jobs::reopen(dir.path(), "two.clp");
+    let second = SessionId(first.0 + 1);
+    jobs.jobs()
+        .create_from_drawing(first, &drawing(240), "ana.png")
+        .unwrap();
+    jobs.jobs()
+        .create_from_drawing(second, &drawing(100), "bea.png")
+        .unwrap();
+    jobs.give(&second, HEAD, &head(), "head.png").unwrap();
+    jobs.close(&first);
+    jobs.close(&second);
+    drop(jobs);
+
+    let (again, first) = Jobs::reopen(dir.path(), "two.clp");
+    let second = SessionId(first.0 + 1);
+    assert_eq!(again.drawing(&first).unwrap(), Some(drawing(240)));
+    assert_eq!(again.drawing(&second).unwrap(), Some(drawing(100)));
+    assert!(
+        again
+            .open(&first)
+            .unwrap()
+            .file_of(HEAD)
+            .unwrap()
+            .current
+            .is_none()
+    );
+    let a: Vec<String> = again.names(&first);
+    let b: Vec<String> = again.names(&second);
+    assert!(a.iter().all(|name| !b.contains(name) || name == RECORD));
+    assert!(again.jobs().create(first).is_err(), "one job per model");
+}
+
+#[test]
+fn a_record_of_another_format_is_refused_and_a_refused_file_makes_no_job() {
+    let (_dir, jobs) = store();
+    let id = jobs.create("newer").unwrap();
+    let text = String::from_utf8(jobs.file(&id, RECORD)).unwrap();
+    jobs.write_file(
+        &id,
+        RECORD,
+        text.replace("\"format\": 3", "\"format\": 99").as_bytes(),
+    );
+    let error = jobs.open(&id).unwrap_err().to_string();
+    assert!(error.contains("newer Catchlight"), "{error}");
+    assert!(jobs.give(&id, HEAD, &head(), "head.png").is_err());
+
+    let id = jobs.session("broken");
+    assert!(
+        jobs.jobs()
+            .create_from_drawing(id, b"not a picture", "b.png")
+            .is_err()
+    );
+    let broken = GivenLayers {
+        title: "broken".to_owned(),
+        file_name: "broken".to_owned(),
+        files: vec![("info".to_owned(), b"{}".to_vec())],
+    };
+    assert!(jobs.jobs().create_from_layers(id, &broken).is_err());
+    assert!(!jobs.jobs().has(id).unwrap());
+    assert!(jobs.names(&id).is_empty());
+}
+
+fn store() -> (tempfile::TempDir, Jobs) {
     let dir = tempfile::tempdir().unwrap();
-    let jobs = CharacterJobs::new(dir.path().join("jobs"));
+    let jobs = Jobs::new(dir.path());
     (dir, jobs)
 }
 
 fn run(
-    jobs: &CharacterJobs,
-    id: &JobId,
+    jobs: &Jobs,
+    id: &SessionId,
     units: &[Unit],
     services: &Services,
 ) -> (RunOutcome, Vec<UnitEvent>) {
@@ -354,17 +1091,7 @@ fn run(
     (outcome, heard.into_inner().unwrap())
 }
 
-fn summaries(jobs: &CharacterJobs) -> Vec<JobSummary> {
-    jobs.list()
-        .into_iter()
-        .filter_map(|entry| match entry {
-            JobEntry::Job(job) => Some(job),
-            JobEntry::Unreadable(_) => None,
-        })
-        .collect()
-}
-
-fn plan(jobs: &CharacterJobs, id: &JobId, units: &[Unit]) -> RunPlan {
+fn plan(jobs: &Jobs, id: &SessionId, units: &[Unit]) -> RunPlan {
     let asked: Vec<_> = units.iter().map(|&u| (u, ImageService::OpenAi)).collect();
     jobs.open(id).unwrap().plan(&asked).unwrap()
 }
@@ -375,54 +1102,6 @@ fn state(job: &CharacterJob, key: &str) -> FileState {
 
 fn no_weights() -> Result<FaceLandmarker, RigError> {
     Err(RigError::Source("no weights in a test".to_owned()))
-}
-
-#[test]
-fn a_job_and_its_files_outlast_the_store() {
-    let (dir, jobs) = store();
-    let id = jobs
-        .create_from_drawing(&drawing(240), "art/girl.png")
-        .unwrap();
-    let head = png(&image::RgbaImage::from_pixel(
-        8,
-        8,
-        image::Rgba([1, 2, 3, 255]),
-    ));
-    jobs.give(&id, HEAD, &head, "head.png").unwrap();
-    let error = jobs
-        .give(&id, MOUTH_SHEET, b"not a picture", "x.png")
-        .unwrap_err();
-    assert!(error.to_string().contains("mouth sheet"), "{error}");
-
-    let again = CharacterJobs::new(dir.path().join("jobs"));
-    let job = again.open(&id).unwrap();
-    assert_eq!(job.name(), "girl");
-    assert_eq!(state(&job, DRAWING), FileState::Given);
-    assert_eq!(state(&job, HEAD), FileState::Given);
-    assert_eq!(state(&job, LAYER_INFO), FileState::ReadyToGenerate);
-    assert_eq!(state(&job, MOUTH_SHEET), FileState::ReadyToGenerate);
-    let drawn = job.file_of(DRAWING).unwrap();
-    assert_eq!(
-        drawn.versions[0].origin,
-        VersionOrigin::Given {
-            file_name: "art/girl.png".to_owned()
-        }
-    );
-    assert_eq!(again.drawing(&id).unwrap(), Some(drawing(240)));
-    assert_eq!(again.file_bytes(&id, HEAD, None).unwrap(), head);
-
-    again.rename(&id, "Mira").unwrap();
-    let listed = summaries(&jobs);
-    assert_eq!(listed.len(), 1);
-    let summary = &listed[0];
-    assert_eq!(summary.name, "Mira");
-    assert!(summary.has_drawing && !summary.has_layers && summary.rigged.is_none());
-    assert_eq!(summary.layers, None);
-    assert!(summary.pictures.is_empty());
-
-    jobs.delete(&id).unwrap();
-    assert!(summaries(&jobs).is_empty());
-    assert!(jobs.open(&id).is_err());
 }
 
 #[test]
@@ -477,36 +1156,6 @@ fn a_failed_face_keeps_the_paid_body_and_the_next_run_asks_only_for_the_face() {
         (ImageService::Gemini, "splitting-model")
     );
     assert_eq!(responses.len(), 2);
-}
-
-#[test]
-fn a_paid_response_is_on_disk_before_the_next_request() {
-    let (dir, jobs) = store();
-    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
-    let panicking = Services {
-        splitter: Arc::new(Splitter {
-            face_panics: true,
-            ..Splitter::default()
-        }),
-        ..Services::default()
-    };
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(&jobs, &id, &[Unit::Body], &panicking)
-    }));
-    assert!(ran.is_err());
-    let job = CharacterJobs::new(dir.path().join("jobs"))
-        .open(&id)
-        .unwrap();
-    assert!(
-        job.has_usable_body(),
-        "the body was kept before the face was asked for"
-    );
-    let body = &job.record.responses[0];
-    assert_eq!(body.content.len(), SPLIT_LAYERS);
-    for hash in &body.content {
-        let bytes = jobs.content(&id, hash).unwrap();
-        assert_eq!(&crate::lifecycle::sha256(&bytes), hash);
-    }
 }
 
 #[test]
@@ -605,19 +1254,6 @@ fn a_split_and_its_pictures_run_together_and_the_pictures_go_with_their_layers()
     let sheet = job.file_of(MOUTH_SHEET).unwrap();
     assert_eq!(sheet.state, FileState::Generated);
     assert!(!sheet.outdated());
-    let summary = &summaries(&jobs)[0];
-    assert!(summary.has_layers);
-    let set = &job.layer_sets()[0];
-    let held = job
-        .files()
-        .iter()
-        .filter(|f| f.key.starts_with("layers/") && f.key != LAYER_INFO && f.current.is_some())
-        .count();
-    assert_eq!(summary.layers, Some((held, set.size)));
-    assert_eq!(
-        summary.pictures,
-        [ExpressionArtKind::MouthSheet, ExpressionArtKind::ClosedEyes]
-    );
 
     let mouth = job.file_of("layers/mouth").unwrap();
     let canvas = jobs.full_canvas_layer(&id, "mouth").unwrap();
@@ -761,85 +1397,13 @@ fn layer_sets_are_versioned_and_follow_the_drawing_they_were_split_from() {
 }
 
 #[test]
-fn the_same_drawing_finds_its_job() {
-    let (_dir, jobs) = store();
-    let first = jobs.create_from_drawing(&drawing(240), "a.png").unwrap();
-    let second = jobs.create_from_drawing(&drawing(200), "b.png").unwrap();
-    assert_eq!(jobs.find_by_drawing(&drawing(240)), Some(first));
-    assert_eq!(jobs.find_by_drawing(&drawing(200)), Some(second.clone()));
-    assert_eq!(jobs.find_by_drawing(&drawing(100)), None);
-    jobs.give(&second, DRAWING, &drawing(100), "c.png").unwrap();
-    assert_eq!(jobs.find_by_drawing(&drawing(200)), None);
-    assert_eq!(jobs.find_by_drawing(&drawing(100)), Some(second));
-}
-
-#[test]
-fn a_job_whose_record_cannot_be_read_is_listed_and_can_only_be_deleted() {
-    let (_dir, jobs) = store();
-    let kept = jobs.create_from_drawing(&drawing(240), "a.png").unwrap();
-    let torn = jobs.create("torn").unwrap();
-    std::fs::write(jobs.dir(&torn).join(RECORD), b"{\"format\": 2, \"na").unwrap();
-    let newer = jobs.create("newer").unwrap();
-    let path = jobs.dir(&newer).join(RECORD);
-    let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replace("\"format\": 2", "\"format\": 99")).unwrap();
-    let older = jobs.create("older").unwrap();
-    let path = jobs.dir(&older).join(RECORD);
-    let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replace("\"format\": 2", "\"format\": 1")).unwrap();
-    std::fs::create_dir_all(jobs.root().join("not-a-job!")).unwrap();
-    let lost = jobs.create("lost").unwrap();
-    std::fs::remove_file(jobs.dir(&lost).join(RECORD)).unwrap();
-    std::fs::write(jobs.dir(&lost).join("left.png"), b"x").unwrap();
-    let empty = jobs.create("empty").unwrap();
-    std::fs::remove_dir_all(jobs.dir(&empty)).unwrap();
-    std::fs::create_dir(jobs.dir(&empty)).unwrap();
-
-    let listed = jobs.list();
-    assert_eq!(listed.len(), 5, "an empty folder holds nothing to list");
-    assert!(matches!(&listed[0], JobEntry::Job(job) if job.id == kept));
-    let reason = |id: &JobId| {
-        listed
-            .iter()
-            .find_map(|entry| match entry {
-                JobEntry::Unreadable(job) if job.id == *id => Some(job.clone()),
-                _ => None,
-            })
-            .unwrap()
-    };
-    assert_eq!(reason(&torn).reason, "Its record is damaged.");
-    assert!(
-        reason(&torn).detail.contains("EOF"),
-        "{}",
-        reason(&torn).detail
-    );
-    assert_eq!(reason(&newer).reason, "It was made by a newer Catchlight.");
-    assert!(reason(&newer).detail.contains("format 99"));
-    assert_eq!(reason(&older).reason, "It was made by an older Catchlight.");
-    assert_eq!(reason(&lost).reason, "Its record is missing.");
-    assert_eq!(reason(&torn).dir, jobs.dir(&torn));
-
-    let error = jobs.open(&newer).unwrap_err().to_string();
-    assert!(error.contains("newer Catchlight"), "{error}");
-    let head = png(&image::RgbaImage::from_pixel(
-        4,
-        4,
-        image::Rgba([1, 0, 0, 255]),
-    ));
-    assert!(jobs.give(&torn, HEAD, &head, "head.png").is_err());
-    jobs.delete(&torn).unwrap();
-    assert!(!jobs.dir(&torn).exists());
-    assert_eq!(jobs.list().len(), 4);
-}
-
-#[test]
 fn a_picture_refused_by_its_service_keeps_the_services_code() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
     let services = Services {
-        editor: Arc::new(Editor {
+        editor: Arc::new(Painter {
             refused: Some(ServiceFailure::Key),
-            ..Editor::default()
+            ..Painter::default()
         }),
         ..Services::default()
     };
@@ -898,11 +1462,10 @@ fn a_job_is_rigged_from_its_current_files_with_its_settings() {
     );
     let job = jobs.open(&id).unwrap();
     assert_eq!(job.rig_settings(), &settings);
-    assert!(job.rigged().is_some() && summaries(&jobs)[0].rigged.is_some());
-
-    let editor = crate::Editor::new();
-    let (session, _) = editor.open_model(rigged.model, &rigged.name).unwrap();
-    assert!(editor.revision(session).is_some());
+    assert!(job.rigged().is_some() && !job.model_outdated());
+    assert!(rigged.saved.is_none(), "an empty model is filled");
+    let nodes = jobs.editor.with_model(id, Model::node_count).unwrap();
+    assert!(nodes > 1, "the rig is the session's model");
 }
 
 #[test]
@@ -964,7 +1527,7 @@ fn failure(outcome: &RunOutcome, unit: Unit) -> UnitFailure {
 }
 
 /// The kept reply `failure` names: on disk as it came, and marked.
-fn kept_unusable(jobs: &CharacterJobs, id: &JobId, failure: &UnitFailure, images: usize) {
+fn kept_unusable(jobs: &Jobs, id: &SessionId, failure: &UnitFailure, images: usize) {
     assert!(
         failure.message.contains("The reply is kept"),
         "{}",
@@ -1051,9 +1614,9 @@ fn a_picture_reply_that_cannot_be_read_is_kept_and_nothing_else_changes() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
     let services = Services {
-        editor: Arc::new(Editor {
+        editor: Arc::new(Painter {
             broken: Some(Broken::Undecodable),
-            ..Editor::default()
+            ..Painter::default()
         }),
         ..Services::default()
     };
@@ -1061,9 +1624,9 @@ fn a_picture_reply_that_cannot_be_read_is_kept_and_nothing_else_changes() {
     let (outcome, _) = run(&jobs, &id, &[Unit::MouthSheet], &services);
     kept_unusable(&jobs, &id, &failure(&outcome, Unit::MouthSheet), 1);
     let refused = Services {
-        editor: Arc::new(Editor {
+        editor: Arc::new(Painter {
             broken: Some(Broken::NoImage),
-            ..Editor::default()
+            ..Painter::default()
         }),
         ..Services::default()
     };
@@ -1081,9 +1644,9 @@ fn a_picture_reply_that_cannot_be_read_is_kept_and_nothing_else_changes() {
     // A reply with more images than asked for is kept whole; its first is
     // the picture.
     let extra = Services {
-        editor: Arc::new(Editor {
+        editor: Arc::new(Painter {
             broken: Some(Broken::NineImages),
-            ..Editor::default()
+            ..Painter::default()
         }),
         ..Services::default()
     };
@@ -1143,7 +1706,8 @@ fn a_run_refuses_a_plan_its_job_no_longer_gives() {
     assert_eq!(shown.paid(), 1);
 
     // Another change that leaves the plan as it was does not refuse it.
-    jobs.rename(&id, "Mira").unwrap();
+    jobs.set_prompt(&id, Unit::HeadGraph, Some("Turn."))
+        .unwrap();
     assert!(jobs.open(&id).unwrap().revision() > shown.revision);
     let (outcome, _) = run(&jobs, &id, &[Unit::Face], &Services::default());
     assert_eq!(outcome.end(Unit::Face), Some(&UnitEnd::Done));
@@ -1259,61 +1823,6 @@ fn layers_info_must_agree_with_its_layers() {
 }
 
 #[test]
-fn two_stores_on_one_directory_lose_no_change() {
-    let (dir, jobs) = store();
-    let id = jobs.create("shared").unwrap();
-    let other = CharacterJobs::new(dir.path().join("jobs"));
-    let each = 12;
-    std::thread::scope(|scope| {
-        for (store, shade) in [(&jobs, 0u8), (&other, 100u8)] {
-            let id = &id;
-            scope.spawn(move || {
-                for i in 0..each {
-                    let head = png(&image::RgbaImage::from_pixel(
-                        4,
-                        4,
-                        image::Rgba([shade + i, 0, 0, 255]),
-                    ));
-                    store.give(id, HEAD, &head, "head.png").unwrap();
-                }
-            });
-        }
-    });
-    let job = jobs.open(&id).unwrap();
-    let head = job.file_of(HEAD).unwrap();
-    let mut ids: Vec<u32> = head.versions.iter().map(|v| v.id).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    assert_eq!(ids.len(), 2 * usize::from(each));
-    assert_eq!(job.revision(), 2 * u64::from(each));
-}
-
-#[test]
-fn a_deleted_job_takes_no_late_writes() {
-    let (_dir, jobs) = store();
-    let id = jobs.create_from_drawing(&drawing(240), "a.png").unwrap();
-    jobs.delete(&id).unwrap();
-    let head = png(&image::RgbaImage::from_pixel(
-        4,
-        4,
-        image::Rgba([1, 0, 0, 255]),
-    ));
-    assert!(jobs.give(&id, HEAD, &head, "head.png").is_err());
-    assert!(jobs.thumbnail(&id, DRAWING, None, 8).is_err());
-    assert!(!jobs.dir(&id).exists());
-    jobs.delete(&id).unwrap();
-
-    assert!(jobs.create_from_drawing(b"not a picture", "b.png").is_err());
-    let broken = GivenLayers {
-        title: "broken".to_owned(),
-        file_name: "broken".to_owned(),
-        files: vec![("info".to_owned(), b"{}".to_vec())],
-    };
-    assert!(jobs.create_from_layers(&broken).is_err());
-    assert!(std::fs::read_dir(jobs.root()).unwrap().next().is_none());
-}
-
-#[test]
 fn pictures_for_the_panel_are_small_and_kept() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
@@ -1332,15 +1841,13 @@ fn pictures_for_the_panel_are_small_and_kept() {
     jobs.give(&id, DRAWING, &drawing(240), "girl.png").unwrap();
     let thumbnail = jobs.thumbnail(&id, DRAWING, None, 30).unwrap();
     assert_eq!(pil::decode_rgba(&thumbnail).unwrap().shape(), (30, 20));
-    let derived = jobs.dir(&id).join(DERIVED);
-    assert_eq!(std::fs::read_dir(&derived).unwrap().count(), 1);
-    std::fs::remove_dir_all(&derived).unwrap();
     assert_eq!(jobs.thumbnail(&id, DRAWING, None, 30).unwrap(), thumbnail);
-    let summary = &summaries(&jobs)[0];
-    assert!(!summary.paid);
-    assert_eq!(
-        summary.drawing_version,
-        jobs.open(&id).unwrap().file_of(DRAWING).unwrap().current
+    let names = jobs.names(&id);
+    assert!(
+        names
+            .iter()
+            .all(|name| name == RECORD || name.starts_with(CONTENT)),
+        "pictures for showing are not kept with the model: {names:?}"
     );
 
     let split = jobs.create_from_drawing(&drawing(240), "b.png").unwrap();
@@ -1364,7 +1871,7 @@ fn the_stores_caches_keep_only_the_latest_few() {
         let (h, w) = pil::decode_rgba(&png).unwrap().shape();
         assert_eq!(h.max(w), side * 8);
     }
-    assert_eq!(lock(&jobs.composed).entries.len(), RECENT);
+    assert_eq!(lock(&jobs.editor.job_caches.composed).entries.len(), RECENT);
 
     let mut recent = Recent::new(2);
     recent.put(1, 'a');
@@ -1409,7 +1916,7 @@ fn layers_of_one_depth_are_ordered_by_name() {
 }
 
 #[test]
-fn a_prompt_of_the_jobs_own_outlasts_the_store_and_clears_back_to_the_default() {
+fn a_prompt_of_the_jobs_own_outlasts_its_project_and_clears_back_to_the_default() {
     let (dir, jobs) = store();
     let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
     let job = jobs.open(&id).unwrap();
@@ -1419,7 +1926,9 @@ fn a_prompt_of_the_jobs_own_outlasts_the_store_and_clears_back_to_the_default() 
     let revision = job.revision();
     jobs.set_prompt(&id, Unit::Body, Some("Split her in ten."))
         .unwrap();
-    let again = CharacterJobs::new(dir.path().join("jobs"));
+    let key = jobs.key(&id);
+    drop(jobs);
+    let (again, id) = Jobs::reopen(dir.path(), &key);
     let job = again.open(&id).unwrap();
     assert!(job.revision() > revision);
     assert_eq!(job.prompt(Unit::Body), "Split her in ten.");
@@ -1434,7 +1943,7 @@ fn a_prompt_of_the_jobs_own_outlasts_the_store_and_clears_back_to_the_default() 
         assert!(!job.prompt_edited(Unit::Body), "{clear:?}");
         assert_eq!(job.prompt(Unit::Body), default);
     }
-    let text = std::fs::read_to_string(again.dir(&id).join(RECORD)).unwrap();
+    let text = String::from_utf8(again.file(&id, RECORD)).unwrap();
     assert!(!text.contains("prompts"), "{text}");
 }
 
@@ -1487,186 +1996,13 @@ fn a_record_written_before_prompts_loads_with_the_defaults() {
     let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
     jobs.set_prompt(&id, Unit::HeadGraph, Some("Turn her head."))
         .unwrap();
-    let path = jobs.dir(&id).join(RECORD);
-    let mut record: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&jobs.file(&id, RECORD)).unwrap();
     assert!(record.as_object_mut().unwrap().remove("prompts").is_some());
-    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    jobs.write_file(&id, RECORD, &serde_json::to_vec(&record).unwrap());
     let job = jobs.open(&id).unwrap();
     assert!(!job.prompt_edited(Unit::HeadGraph));
     assert_eq!(
         job.prompt(Unit::HeadGraph),
         Unit::HeadGraph.default_prompt()
     );
-}
-
-#[test]
-fn a_job_exports_its_record_and_content_to_a_zip() {
-    let (dir, jobs) = store();
-    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
-    jobs.give(&id, DRAWING, &drawing(120), "girl.png").unwrap();
-    jobs.thumbnail(&id, DRAWING, None, 30).unwrap();
-    let job = jobs.dir(&id);
-    assert!(job.join(DERIVED).is_dir() && job.join(LOCK).is_file());
-
-    let to = dir.path().join("girl.zip");
-    jobs.export_zip(&id, &to).unwrap();
-    let mut zip = zip::ZipArchive::new(File::open(&to).unwrap()).unwrap();
-    let mut expected = vec![(
-        format!("{id}/{RECORD}"),
-        std::fs::read(job.join(RECORD)).unwrap(),
-    )];
-    for entry in std::fs::read_dir(job.join(CONTENT)).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name().into_string().unwrap();
-        expected.push((
-            format!("{id}/{CONTENT}/{name}"),
-            std::fs::read(entry.path()).unwrap(),
-        ));
-    }
-    assert_eq!(expected.len(), 3, "the record and both drawings");
-    let mut names: Vec<String> = zip
-        .file_names()
-        .map(|name| name.unwrap().into_owned())
-        .collect();
-    names.sort();
-    let mut wanted: Vec<String> = expected.iter().map(|(name, _)| name.clone()).collect();
-    wanted.sort();
-    assert_eq!(names, wanted, "no lock and no thumbnails");
-    for (name, bytes) in expected {
-        let mut read = Vec::new();
-        io::Read::read_to_end(&mut zip.by_name(&name).unwrap(), &mut read).unwrap();
-        assert_eq!(read, bytes, "{name}");
-    }
-
-    let unknown = JobId::parse("0000000000000-00000000").unwrap();
-    assert!(
-        jobs.export_zip(&unknown, &dir.path().join("none.zip"))
-            .is_err()
-    );
-    assert!(!dir.path().join("none.zip").exists());
-}
-
-#[test]
-fn an_exported_job_imports_as_a_copy_under_a_new_id() {
-    let (dir, jobs) = store();
-    let id = jobs.create_from_layers(&given_face()).unwrap();
-    jobs.give(&id, DRAWING, &drawing(240), "girl.png").unwrap();
-    jobs.give(&id, DRAWING, &drawing(120), "girl.png").unwrap();
-    jobs.rename(&id, "Mira").unwrap();
-    let to = dir.path().join("mira.zip");
-    jobs.export_zip(&id, &to).unwrap();
-
-    let copy = jobs.import_zip(&to).unwrap();
-    assert_ne!(copy, id);
-    let (kept, imported) = (jobs.open(&id).unwrap(), jobs.open(&copy).unwrap());
-    assert_eq!(imported.name(), "Mira");
-    assert_eq!(imported.files(), kept.files());
-    assert_eq!(imported.layer_sets(), kept.layer_sets());
-    let names = |id: &JobId| {
-        let mut names: Vec<_> = std::fs::read_dir(jobs.dir(id).join(CONTENT))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        names.sort();
-        names
-    };
-    assert_eq!(names(&copy), names(&id));
-    assert_eq!(
-        jobs.drawing(&copy).unwrap(),
-        Some(drawing(120)),
-        "the current drawing"
-    );
-    assert_eq!(jobs.list().len(), 2);
-
-    // Again: the same zip file makes another copy.
-    let again = jobs.import_zip(&to).unwrap();
-    assert!(again != copy && again != id);
-}
-
-/// A zip file of `entries`, named as given.
-fn zipped(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, bytes) in entries {
-        zip.start_file(*name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        io::Write::write_all(&mut zip, bytes).unwrap();
-    }
-    zip.finish().unwrap().into_inner()
-}
-
-#[test]
-fn an_import_refuses_anything_but_one_whole_job() {
-    let (dir, jobs) = store();
-    let id = jobs.create_from_drawing(&drawing(240), "girl.png").unwrap();
-    let record = std::fs::read(jobs.dir(&id).join(RECORD)).unwrap();
-    let picture = drawing(240);
-    let hash = crate::lifecycle::sha256(&picture);
-    let content = format!("j/{CONTENT}/{hash}");
-    let newer = String::from_utf8(record.clone())
-        .unwrap()
-        .replace("\"format\": 2", "\"format\": 99");
-    let wrong = format!("j/{CONTENT}/{}", "0".repeat(64));
-    let cases: Vec<(&str, Vec<u8>, &str)> = vec![
-        (
-            "traversal",
-            zipped(&[
-                ("j/job.json", &record),
-                (&content, &picture),
-                ("j/../../evil", b"x"),
-            ]),
-            "not part of a character job",
-        ),
-        (
-            "stray",
-            zipped(&[
-                ("j/job.json", &record),
-                (&content, &picture),
-                ("j/notes.txt", b"x"),
-            ]),
-            "not part of a character job",
-        ),
-        (
-            "two folders",
-            zipped(&[("j/job.json", &record), ("k/job.json", &record)]),
-            "more than one folder",
-        ),
-        (
-            "mismatch",
-            zipped(&[("j/job.json", &record), (&wrong, &picture)]),
-            "do not match its name",
-        ),
-        (
-            "missing",
-            zipped(&[("j/job.json", &record)]),
-            "lacks content",
-        ),
-        (
-            "newer",
-            zipped(&[("j/job.json", newer.as_bytes()), (&content, &picture)]),
-            "made by a newer Catchlight",
-        ),
-        (
-            "no record",
-            zipped(&[(&content, &picture)]),
-            "holds no job.json",
-        ),
-        ("not a zip", picture.clone(), "is not a zip file"),
-    ];
-    for (case, bytes, words) in cases {
-        let path = dir.path().join(format!("{case}.zip"));
-        std::fs::write(&path, bytes).unwrap();
-        let error = jobs.import_zip(&path).unwrap_err().to_string();
-        assert!(error.contains(words), "{case}: {error}");
-        assert_eq!(jobs.list().len(), 1, "{case}");
-        let left: Vec<_> = std::fs::read_dir(jobs.root())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(left, [std::ffi::OsString::from(id.as_str())], "{case}");
-    }
-
-    // A staging folder left by a crash is never listed as a job.
-    std::fs::create_dir_all(jobs.root().join(".import-0").join(CONTENT)).unwrap();
-    assert_eq!(jobs.list().len(), 1);
 }
