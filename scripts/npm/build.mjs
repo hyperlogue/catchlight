@@ -75,6 +75,10 @@ for (const name of ['player', 'editor-core', 'editor-web']) {
         default: './dist/wasm/clp.js',
       };
       pkg.exports['./clp/clp_bg.wasm'] = './dist/wasm/clp_bg.wasm';
+      // What `runConformance` holds a ProjectStore to, for a store of one's own.
+      cpSync('crates/catchlight-project/src/conformance/cases.json',
+        resolve(dest, 'dist/project-conformance-cases.json'));
+      pkg.exports['./project-conformance-cases.json'] = './dist/project-conformance-cases.json';
     }
     // Keep any wasm-bindgen snippets whose top-level initialization matters.
     pkg.sideEffects = ['dist/wasm/**/*.js'];

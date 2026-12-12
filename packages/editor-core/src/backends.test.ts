@@ -195,6 +195,44 @@ describe("in-tab", () => {
     for (const each of [backend, other, third]) each.close();
   });
 
+  test("asked to, the tab keeps a session from its first edit, under a name of its own", async () => {
+    const library = new MemoryProjectLibrary();
+    const backend = new InTabBackend(new FakeEditor(), new MemoryStorage(), {
+      projects: library,
+      saveAfter: { quietMs: 0, longestMs: 0 },
+      keepEdited: true,
+    });
+    const add = (session: number) =>
+      backend.send({ cmd: "node_add", session, parent: "root", kind: "group", name: null, node: null });
+    await backend.send({ cmd: "session_create", name: "Akari" });
+    expect(await backend.library.list()).toEqual([]);
+
+    await add(1);
+    expect(await backend.library.list()).toEqual(["Akari.clp"]);
+    expect((await listed(backend))[0]).toMatchObject({ file: "Akari.clp", dirty: false });
+    await add(1);
+    await backend.flush();
+    expect(await revision(library, "Akari.clp")).toBe(2);
+
+    await backend.send({ cmd: "session_create", name: "Akari" });
+    await add(2);
+    expect(await backend.library.list()).toEqual(["Akari-2.clp", "Akari.clp"]);
+
+    await expect(backend.library.delete("Akari.clp")).rejects.toMatchObject({ code: "bad_request" });
+    await backend.send({ cmd: "session_close", session: 1 });
+    await backend.library.delete("Akari.clp");
+    expect(await backend.library.list()).toEqual(["Akari-2.clp"]);
+    await expect(backend.library.exportClp("Akari-2.clp")).rejects.toMatchObject({ code: "bad_request" });
+
+    await expect(backend.library.rename("Akari-2.clp", "Hana")).rejects.toMatchObject({ code: "bad_request" });
+    await backend.send({ cmd: "session_close", session: 2 });
+    expect(await backend.library.rename("Akari-2.clp", "Hana")).toBe("Hana.clp");
+    expect(await backend.library.list()).toEqual(["Hana.clp"]);
+    await backend.send({ cmd: "session_open", path: "Hana.clp" });
+    expect((await listed(backend))[0]).toMatchObject({ file: "Hana.clp", dirty: false });
+    backend.close();
+  });
+
   test("a key nothing is kept under does not open, and nothing is left under it", async () => {
     const { backend, library } = kept();
     await expect(backend.send({ cmd: "session_open", path: "nothing.clp" })).rejects.toMatchObject({ code: "io" });

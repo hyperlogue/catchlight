@@ -300,7 +300,7 @@ export class FakeEditor implements WasmEditor {
             session,
             title: doc.title,
             file: doc.file,
-            dirty: !!doc.file && this.#unsaved(doc.file),
+            dirty: doc.file ? this.#unsaved(doc.file) : doc.rev !== 0,
             rev: doc.rev,
             ...(this.elsewhere.has(session) ? { read_only: { why: "open_elsewhere" as const, holder: this.elsewhere.get(session)! } } : {}),
             ...(doc.file && this.placed.get(doc.file)?.problem ? { save_problem: this.placed.get(doc.file)!.problem! } : {}),

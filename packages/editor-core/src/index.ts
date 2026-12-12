@@ -32,6 +32,7 @@ export type {
 export { FeedQueue, ProtocolError } from "./backend.js";
 export type {
   Backend,
+  BackendLibrary,
   Attachment,
   ClientErrorCode,
   FailureCode,

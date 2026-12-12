@@ -55,6 +55,19 @@ export interface OkReplyWithPayload extends OkReply {
   readonly payload?: Uint8Array | undefined;
 }
 
+/** A tab's own Projects: what is kept, and their exchange as `.clp` files. */
+export interface BackendLibrary {
+  /** Keys, sorted. */
+  list(): Promise<string[]>;
+  /** One that is open is refused. */
+  delete(key: string): Promise<void>;
+  /** Keeps the Project under a key made from `name` instead, and answers that key. One that is open is refused. */
+  rename(key: string, name: string): Promise<string>;
+  exportClp(key: string): Promise<Uint8Array>;
+  /** Answers as `session_open` of the copy does. */
+  importClp(bytes: Uint8Array, name: string): Promise<OkReply>;
+}
+
 export interface Backend {
   readonly kind: "in-tab" | "connected";
 
@@ -75,6 +88,9 @@ export interface Backend {
 
   /** Saves the Projects this backend saves itself; one whose editor saves them has none. */
   flush?(): Promise<void>;
+
+  /** The Projects this backend keeps itself, where it does. */
+  readonly library?: BackendLibrary;
 
   /** Resolves with the revision held afterwards, which may be newer than asked. */
   feed(replica: WasmReplica, session: number, rev: number): Promise<number>;

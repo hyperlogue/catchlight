@@ -1,36 +1,11 @@
 import "fake-indexeddb/auto";
 
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-
 import cases from "../../../crates/catchlight-project/src/conformance/cases.json";
-import type { ClpModule } from "./clp.js";
 import { ClpProjectStore } from "./clp.js";
 import { runConformance } from "./project-conformance.js";
 import { blobHash, copyProject, IndexedDbProjectStore } from "./project-store.js";
-
-// `cargo xtask build-wasm` writes these; a bundler joins them, here by hand.
-const glue = fileURLToPath(new URL("../../wasm/clp_bg.js", import.meta.url));
-const wasm = fileURLToPath(new URL("../../wasm/clp_bg.wasm", import.meta.url));
-const built = existsSync(glue) && existsSync(wasm);
-
-let loaded: Promise<ClpModule> | undefined;
-
-/** Once: the glue is one module, and keeps hold of the instance it was given. */
-function load(): Promise<ClpModule> {
-  return (loaded ??= instantiate());
-}
-
-async function instantiate(): Promise<ClpModule> {
-  const bg = await import(glue);
-  const { instance } = await WebAssembly.instantiate(await Bun.file(wasm).arrayBuffer(), {
-    "./clp_bg.js": bg,
-  });
-  bg.__wbg_set_wasm(instance.exports);
-  (instance.exports.__wbindgen_start as () => void)();
-  return bg as ClpModule;
-}
+import { clpBuilt as built, loadClp as load } from "./test/clp-module.js";
 
 const text = (value: string) => new TextEncoder().encode(value);
 

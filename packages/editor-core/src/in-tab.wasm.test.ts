@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { InTabBackend } from "./in-tab.js";
 import { MemoryProjectLibrary } from "./project-library.js";
 import { MemoryStorage } from "./storage.js";
+import { clpBuilt, loadClp } from "./test/clp-module.js";
 import type { WasmEditor } from "./wasm.js";
 
 // `cargo xtask build-wasm` writes these; a bundler joins them, here by hand.
@@ -26,6 +27,53 @@ function load(): Promise<{ CatchlightEditor: new () => WasmEditor }> {
     return bg;
   })());
 }
+
+test.skipIf(!built || !clpBuilt)(
+  "a session kept from its first edit leaves the tab as a .clp file and comes back from one",
+  async () => {
+    const { CatchlightEditor } = await load();
+    const tab = () =>
+      new InTabBackend(new CatchlightEditor(), new MemoryStorage(), {
+        projects: new MemoryProjectLibrary(),
+        saveAfter: { quietMs: 0, longestMs: 0 },
+        keepEdited: true,
+        clp: loadClp,
+      });
+    const sessions = async (backend: InTabBackend) => {
+      const { body } = await backend.send({ cmd: "session_list" });
+      if (body.result !== "sessions") throw new Error("not a session list");
+      return body.sessions;
+    };
+    const exported = async (backend: InTabBackend, id: number, rev: number) =>
+      (await backend.sendWith({ cmd: "model_export", session: id, if_rev: rev }, [])).payload!;
+
+    const first = tab();
+    const created = await first.send({ cmd: "session_create", name: "akari" });
+    if (created.body.result !== "session") throw new Error("not a session");
+    const id = created.body.session;
+    expect(await first.library.list()).toEqual([]);
+    await first.send({ cmd: "node_add", session: id, parent: "root", kind: "group", name: "a", node: null });
+    expect(await first.library.list()).toEqual(["akari.clp"]);
+    const [kept] = await sessions(first);
+    expect(kept).toMatchObject({ file: "akari.clp", dirty: false });
+    const model = await exported(first, id, kept!.rev);
+
+    const file = await first.library.exportClp("akari.clp");
+    expect(new TextDecoder().decode(file.subarray(0, 15))).toBe("SQLite format 3");
+
+    const second = tab();
+    const opened = await second.library.importClp(file, "akari.clp");
+    if (opened.body.result !== "session") throw new Error("not a session");
+    const [imported] = await sessions(second);
+    expect(imported).toMatchObject({ title: "akari", file: "akari.clp", dirty: false });
+    expect(await exported(second, opened.body.session, imported!.rev)).toEqual(model);
+    await expect(second.library.importClp(new Uint8Array([1, 2, 3]), "junk.clp")).rejects.toMatchObject({
+      code: "io",
+    });
+    expect(await second.library.list()).toEqual(["akari.clp"]);
+    for (const backend of [first, second]) backend.close();
+  },
+);
 
 test.skipIf(!built)(
   "the real editor's project is saved by the tab as it is edited, and opens again in another",

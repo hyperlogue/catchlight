@@ -4,15 +4,17 @@
  * `Session`'s bounded wait never fires here.
  */
 
-import type { Command, Event } from "./protocol.gen.js";
+import type { Command, Event, SessionInfo } from "./protocol.gen.js";
 import type {
   Attachment,
   Backend,
+  BackendLibrary,
   OkReply,
   OkReplyWithPayload,
   Request,
   Unsubscribe,
 } from "./backend.js";
+import { fileKey } from "./file-key.js";
 import {
   asProtocolError,
   FeedQueue,
@@ -24,7 +26,9 @@ import type { PageFetch, Settings } from "./openai.js";
 import { OpenAi, pageSettings } from "./openai.js";
 import { IndexedDbProjectLibrary, isProjectKey, MemoryProjectLibrary } from "./project-library.js";
 import type { HeldProjectStore, ProjectLibrary } from "./project-library.js";
-import { LockedError } from "./project-store.js";
+import { ClpProjectStore } from "./clp.js";
+import type { ClpModule } from "./clp.js";
+import { copyProject, LockedError } from "./project-store.js";
 import type { Change, Query } from "./project-store.js";
 import type { Storage } from "./storage.js";
 import type { ArtRequests, StoredRecord, WasmEditor, WasmReplica } from "./wasm.js";
@@ -37,6 +41,14 @@ export interface InTabOptions {
   projects?: ProjectLibrary;
   /** How long after an edit its Project is saved, and how long at most while edits keep coming. */
   saveAfter?: { quietMs: number; longestMs: number };
+  /**
+   * Keep every session made here in the library from its first edit, under
+   * a name made from its title, so that nothing waits to be saved. Off by
+   * default: a session is then kept once `session_save` names a key.
+   */
+  keepEdited?: boolean;
+  /** Loads the module that reads and writes `.clp` files; without it they cannot be exchanged. */
+  clp?: () => Promise<ClpModule>;
 }
 
 /** A Project some session is kept in, and its store, held to write. */
@@ -62,6 +74,10 @@ export class InTabBackend implements Backend {
   #saveTimer: ReturnType<typeof setTimeout> | undefined;
   /** When the edits now waiting for a save began. */
   #unsavedSince: number | undefined;
+  #keepEdited: boolean;
+  /** Sessions made here that no Project holds yet. */
+  #unkept = new Set<number>();
+  #clp: (() => Promise<ClpModule>) | undefined;
 
   /** Takes ownership of `editor`: [`close`] frees it. */
   constructor(editor: WasmEditor, storage: Storage, options: InTabOptions = {}) {
@@ -71,6 +87,8 @@ export class InTabBackend implements Backend {
       options.projects ??
       (typeof indexedDB === "undefined" ? new MemoryProjectLibrary() : new IndexedDbProjectLibrary());
     this.#saveAfter = options.saveAfter ?? { quietMs: 200, longestMs: 1000 };
+    this.#keepEdited = options.keepEdited ?? false;
+    this.#clp = options.clp;
     this.#openai = new OpenAi(
       editor.defaultImageModel(),
       options.settings ?? pageSettings(),
@@ -118,9 +136,177 @@ export class InTabBackend implements Backend {
     if (command.cmd === "session_save" && command.path && reply.body.result === "saved") {
       await this.#place(editor, reply.body.path);
     }
+    if (this.#keepEdited) {
+      const made = reply.body.result === "session" || reply.body.result === "session_fork";
+      if (made && (command.cmd === "session_create" || command.cmd === "session_fork")) {
+        this.#unkept.add((reply.body as { session: number }).session);
+      }
+      if (this.#unkept.size > 0) await this.#keepWhatWasEdited(editor);
+    }
     this.#release(editor);
     if (this.#kept.size > 0) this.#saveSoon();
     return answer.payload === undefined ? reply : { ...reply, payload: answer.payload };
+  }
+
+  /** Gives each session made here a place in the library once it has an edit to lose. */
+  async #keepWhatWasEdited(editor: WasmEditor): Promise<void> {
+    const open = new Map(this.#sessions(editor).map((info) => [info.session, info]));
+    for (const session of [...this.#unkept]) {
+      const info = open.get(session);
+      if (!info || info.file || info.read_only || info.viewing) {
+        this.#unkept.delete(session);
+        continue;
+      }
+      if (!info.dirty) continue;
+      this.#unkept.delete(session);
+      try {
+        const key = await this.#freeKey(info.title);
+        const request = { id: this.#nextId++, cmd: "session_save", session, path: key };
+        readReply(editor.handle(JSON.stringify(request)), "session_save");
+        this.#dispatch(editor);
+        await this.#place(editor, key);
+      } catch {
+        // It stays where it was, kept nowhere, and says so.
+      }
+    }
+  }
+
+  #sessions(editor: WasmEditor): SessionInfo[] {
+    const request = { id: this.#nextId++, cmd: "session_list" };
+    const listed = readReply(editor.handle(JSON.stringify(request)), "session_list");
+    return listed.body.result === "sessions" ? listed.body.sessions : [];
+  }
+
+  /** A key no Project is kept under, named for `title`. */
+  async #freeKey(title: string): Promise<string> {
+    const base = fileKey(title).replace(/\.cl[mp]$/i, "") || "untitled";
+    const taken = new Set(await this.#library.list());
+    for (let nth = 1; ; nth += 1) {
+      const key = nth === 1 ? `${base}.clp` : `${base}-${nth}.clp`;
+      if (!taken.has(key) && !this.#kept.has(key)) return key;
+    }
+  }
+
+  readonly library: BackendLibrary = {
+    list: () => {
+      this.#live();
+      return this.#library.list();
+    },
+    delete: (key) => this.#deleteProject(key),
+    rename: (key, name) => this.#renameProject(key, name),
+    exportClp: (key) => this.#exportClp(key),
+    importClp: (bytes, name) => this.#importClp(bytes, name),
+  };
+
+  /** Removes a Project no session here is kept in. */
+  async #deleteProject(key: string): Promise<void> {
+    (await this.#closedProject(key, "deleting")).close();
+    await this.#library.delete(key);
+  }
+
+  async #renameProject(key: string, name: string): Promise<string> {
+    const from = await this.#closedProject(key, "renaming");
+    let to: string;
+    try {
+      to = await this.#freeKey(name);
+      const store = await this.#library.create(to);
+      try {
+        await copyProject(from, store);
+      } catch (cause) {
+        store.close();
+        await this.#library.delete(to).catch(() => undefined);
+        throw cause;
+      }
+      store.close();
+    } catch (cause) {
+      throw asProtocolError(cause, "io");
+    } finally {
+      from.close();
+    }
+    await this.#library.delete(key);
+    return to;
+  }
+
+  /**
+   * A Project no session here is kept in, held to write so that no other
+   * tab has it open while it is removed.
+   */
+  async #closedProject(key: string, doing: string): Promise<HeldProjectStore> {
+    this.#live();
+    if (this.#kept.has(key)) {
+      throw new ProtocolError({ code: "bad_request", message: `${key} is open; close it before ${doing} it` });
+    }
+    try {
+      // Opening a key makes a store under it.
+      if (!(await this.#library.list()).includes(key)) {
+        throw new ProtocolError({ code: "bad_request", message: `no project is kept as ${key}` });
+      }
+      return await this.#library.open(key, "write");
+    } catch (cause) {
+      throw asProtocolError(cause, "io");
+    }
+  }
+
+  /** The Project under `key` as the bytes of a `.clp` file. */
+  async #exportClp(key: string): Promise<Uint8Array> {
+    const module = await this.#clpModule();
+    await this.flush();
+    const kept = this.#kept.get(key);
+    if (!kept && !(await this.#library.list()).includes(key)) {
+      throw new ProtocolError({ code: "bad_request", message: `no project is kept as ${key}` });
+    }
+    const from = kept?.store ?? (await this.#library.open(key, "read"));
+    const file = ClpProjectStore.empty(module);
+    try {
+      await kept?.saving;
+      await copyProject(from, file);
+      return file.toBytes();
+    } catch (cause) {
+      throw asProtocolError(cause, "io");
+    } finally {
+      file.close();
+      if (!kept) from.close();
+    }
+  }
+
+  /** Copies a `.clp` file into the library under a key named for `name`, and opens it. */
+  async #importClp(bytes: Uint8Array, name: string): Promise<OkReply> {
+    const module = await this.#clpModule();
+    let key: string;
+    try {
+      const file = ClpProjectStore.fromBytes(module, bytes);
+      try {
+        key = await this.#freeKey(name);
+        const store = await this.#library.create(key);
+        try {
+          await copyProject(file, store);
+        } finally {
+          store.close();
+        }
+      } finally {
+        file.close();
+      }
+    } catch (cause) {
+      throw asProtocolError(cause, "io");
+    }
+    try {
+      return await this.#openProject(key, false);
+    } catch (cause) {
+      await this.#library.delete(key).catch(() => undefined);
+      throw cause;
+    }
+  }
+
+  async #clpModule(): Promise<ClpModule> {
+    this.#live();
+    if (!this.#clp) {
+      throw new ProtocolError({ code: "bad_request", message: "this editor was not given a way to read .clp files" });
+    }
+    try {
+      return await this.#clp();
+    } catch (cause) {
+      throw asProtocolError(cause, "io");
+    }
   }
 
   /**
@@ -243,9 +429,7 @@ export class InTabBackend implements Backend {
       }
     }
     this.#dispatch(editor);
-    const listed = readReply(editor.handle(JSON.stringify({ id: this.#nextId++, cmd: "session_list" })), "session_list");
-    const info =
-      listed.body.result === "sessions" ? listed.body.sessions.find((s) => s.session === session) : undefined;
+    const info = this.#sessions(editor).find((s) => s.session === session);
     return { body: { result: "session", session, warnings: info?.warnings ?? [] }, rev: info?.rev ?? 0 };
   }
 

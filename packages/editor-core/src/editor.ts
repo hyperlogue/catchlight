@@ -3,6 +3,7 @@
  * this package; anything a native editor would also need belongs in Rust.
  */
 
+import { fileKey } from "./file-key.js";
 import type {
   Command,
   ExpressionArtKind,
@@ -11,7 +12,7 @@ import type {
   SessionId,
   SessionInfo,
 } from "./protocol.gen.js";
-import type { Attachment, Backend, OkReply, OkReplyWithPayload, Unsubscribe } from "./backend.js";
+import type { Attachment, Backend, BackendLibrary, OkReply, OkReplyWithPayload, Unsubscribe } from "./backend.js";
 import { asProtocolError, expectResult, ProtocolError } from "./backend.js";
 import { Session } from "./session.js";
 import { joinKey, parentKey } from "./storage.js";
@@ -237,6 +238,44 @@ export class Editor {
     return expectResult(reply.body, "saved").path;
   }
 
+  /** Whether this editor keeps Projects in a library of the tab's own, to list and exchange. */
+  get keepsProjects(): boolean {
+    return this.#backend.library !== undefined;
+  }
+
+  /** The keys of the Projects in the tab's library, sorted; none where it has no library. */
+  async listProjects(): Promise<string[]> {
+    return (await this.#backend.library?.list()) ?? [];
+  }
+
+  /** Removes a Project from the tab's library; one that is open is refused. */
+  async deleteProject(key: string): Promise<void> {
+    await this.#library().delete(key);
+  }
+
+  /** Keeps a Project under a key made from `name` instead, and answers that key; one that is open is refused. */
+  renameProject(key: string, name: string): Promise<string> {
+    return this.#library().rename(key, name);
+  }
+
+  /** The Project under `key` as the bytes of a `.clp` file. */
+  exportProject(key: string): Promise<Uint8Array> {
+    return this.#library().exportClp(key);
+  }
+
+  /** Copies a `.clp` file into the tab's library under a key named for `name`, and opens it. */
+  async importProject(bytes: Uint8Array, name: string): Promise<Session> {
+    return this.#adopt(await this.#library().importClp(bytes, name));
+  }
+
+  #library(): BackendLibrary {
+    const library = this.#backend.library;
+    if (!library) {
+      throw new ProtocolError({ code: "bad_request", message: "this editor keeps its projects itself" });
+    }
+    return library;
+  }
+
   /** Resolves once every Project this tab saves itself is saved, or has failed to. */
   async flush(): Promise<void> {
     await this.#backend.flush?.();
@@ -404,12 +443,4 @@ async function bytesOf(file: File): Promise<Uint8Array> {
   return new Uint8Array(await file.arrayBuffer());
 }
 
-/**
- * Keeps only the last path segment, so a save never writes back into a tree
- * the user did not name, and maps characters outside the key charset to `_`.
- */
-export function fileKey(name: string): string {
-  const last = name.split(/[\\/]/).pop() ?? "";
-  const safe = last.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[.-]+/, "");
-  return safe.length > 0 ? safe : "untitled.clm";
-}
+export { fileKey };
