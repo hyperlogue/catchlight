@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { openModel, selectNode, prepareAuthoring } from "./model.ts";
+import { closeCurrent, openKeptProject, openModel, selectNode, prepareAuthoring } from "./model.ts";
 import type { Editor } from "@catchlight/editor-core";
 import type { Page } from "playwright-core";
 
@@ -531,7 +531,7 @@ export async function authoring(
     const downloaded = inTab ? page.waitForEvent("download") : undefined;
     await page.locator("[data-catchlight-save]").click();
     const savedFile = downloaded ? await (await downloaded).path() : undefined;
-    // The model is written out; the session itself is kept nowhere.
+    // The model is written out; where the session is kept does not change.
     await page.waitForFunction(() =>
       /^(Downloaded|Saved) /.test(
         document.querySelector("[data-catchlight-notice]")?.textContent ?? "",
@@ -541,31 +541,44 @@ export async function authoring(
     const rev = (await read()).revision;
     await field("Translate x", "9");
     await change(rev);
-    await page
-      .locator(
-        "[data-catchlight-session][data-current] [data-catchlight-session-close]",
-      )
-      .click();
-    await page
-      .getByRole("dialog", { name: "Save your changes?", exact: true })
-      .waitFor();
-    await page
-      .getByRole("button", { name: "Keep editing", exact: true })
-      .click();
-    assert.equal((await read("face")).info?.translate[0], 9);
     const identity = await canvas.evaluate((c) => {
       c.setAttribute("data-kept-canvas", "yes");
       return true;
     });
     assert(identity);
-    await page
-      .locator(
-        "[data-catchlight-session][data-current] [data-catchlight-session-close]",
-      )
-      .click();
-    await page
-      .getByRole("button", { name: "Close without saving", exact: true })
-      .click();
+    const close = page.locator(
+      "[data-catchlight-session][data-current] [data-catchlight-session-close]",
+    );
+    if (inTab) {
+      // The tab kept the session at its first edit: closing asks nothing, and the edit is there to reopen.
+      const key = await page.evaluate(async () => {
+        const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: Editor } }).__catchlightProbe;
+        const id = Number(document.querySelector("[data-catchlight-session][data-current]")?.getAttribute("data-session"));
+        return (await editor.listSessions()).find((s) => s.session === id)?.file ?? null;
+      });
+      assert(key?.endsWith(".clp"), `the edited session is kept in a project, not ${key}`);
+      await page.waitForFunction(
+        () => document.querySelector("[data-catchlight-save-state]")?.textContent === "All changes saved",
+      );
+      await closeCurrent(page);
+      await openKeptProject(page, key!);
+      await page.locator('[data-catchlight-node][data-node="face"]').waitFor();
+      assert.equal((await read("face")).info?.translate[0], 9, "the project reopens with the last edit");
+      await closeCurrent(page);
+    } else {
+      await close.click();
+      await page
+        .getByRole("dialog", { name: "Save your changes?", exact: true })
+        .waitFor();
+      await page
+        .getByRole("button", { name: "Keep editing", exact: true })
+        .click();
+      assert.equal((await read("face")).info?.translate[0], 9);
+      await close.click();
+      await page
+        .getByRole("button", { name: "Close without saving", exact: true })
+        .click();
+    }
     await page.waitForTimeout(250);
     assert.equal(await canvas.getAttribute("data-kept-canvas"), "yes");
     if (savedFile) {

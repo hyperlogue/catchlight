@@ -592,6 +592,43 @@
     min-width: 0;
     gap: 2px;
   }
+  .catchlight [data-catchlight-project-list] {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    max-height: 50vh;
+    overflow-y: auto;
+    list-style: none;
+  }
+  .catchlight [data-catchlight-project],
+  .catchlight [data-catchlight-project-rename] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .catchlight [data-catchlight-project] {
+    min-height: var(--cl-control-height);
+    padding: 2px 4px;
+    border-radius: var(--cl-radius);
+  }
+  .catchlight [data-catchlight-project]:hover {
+    background: var(--cl-surface);
+  }
+  .catchlight [data-catchlight-project-rename],
+  .catchlight [data-catchlight-project-rename] > input,
+  .catchlight [data-catchlight-project] > :is([data-catchlight-project-open], span) {
+    min-width: 0;
+    flex: 1;
+  }
+  .catchlight [data-catchlight-project-open] {
+    overflow: hidden;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .catchlight [data-catchlight-session] {
     display: flex;
     align-items: center;

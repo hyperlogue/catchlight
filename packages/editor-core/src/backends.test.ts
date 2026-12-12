@@ -207,9 +207,12 @@ describe("in-tab", () => {
     await backend.send({ cmd: "session_create", name: "Akari" });
     expect(await backend.library.list()).toEqual([]);
 
-    await add(1);
+    // Asked while the edit is still being given its place, the tab answers once it has one.
+    const edited = add(1);
+    const asked = listed(backend);
+    await edited;
+    expect((await asked)[0]).toMatchObject({ file: "Akari.clp", dirty: false });
     expect(await backend.library.list()).toEqual(["Akari.clp"]);
-    expect((await listed(backend))[0]).toMatchObject({ file: "Akari.clp", dirty: false });
     await add(1);
     await backend.flush();
     expect(await revision(library, "Akari.clp")).toBe(2);

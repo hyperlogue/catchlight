@@ -91,6 +91,8 @@ export { SessionList, SessionListRoot } from "./session-list.js";
 export type { SessionListRootProps } from "./session-list.js";
 
 export { FileOpen, FileOpenRoot } from "./file-open.js";
+export { ProjectList, ProjectListRoot, projectName, useProjectLibrary } from "./project-list.js";
+export type { KeptProject, ProjectLibraryState, ProjectListRootProps } from "./project-list.js";
 export type { FileOpenRootProps } from "./file-open.js";
 
 export {

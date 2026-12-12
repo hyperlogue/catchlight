@@ -32,7 +32,11 @@ export async function start(): Promise<void> {
 
 async function pick(server: string | null): Promise<Backend> {
   if (server !== null) return ConnectedBackend.connect(server);
-  return new InTabBackend(new catchlight.CatchlightEditor(), await store());
+  return new InTabBackend(new catchlight.CatchlightEditor(), await store(), {
+    keepEdited: true,
+    // SQLite, fetched only when a .clp file is brought in or taken away.
+    clp: () => import("@catchlight/wasm/clp.js"),
+  });
 }
 
 /** Private windows lack OPFS; fall back rather than refuse to start. */

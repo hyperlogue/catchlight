@@ -1,5 +1,5 @@
 import { Editor, InTabBackend, MemoryStorage } from "@catchlight/editor-core";
-import type { Session } from "@catchlight/editor-core";
+import type { InTabOptions, Session } from "@catchlight/editor-core";
 import { FakeEditor, fakeWasm } from "@catchlight/editor-core/fakes";
 import type { FakeReplica, FakeViewport } from "@catchlight/editor-core/fakes";
 import { act } from "react";
@@ -13,10 +13,10 @@ export interface Harness {
   viewports: FakeViewport[];
 }
 
-export async function harness(): Promise<Harness> {
+export async function harness(options: InTabOptions = {}): Promise<Harness> {
   const module = fakeWasm();
   const wasm = new module.module.CatchlightEditor() as FakeEditor;
-  const editor = await Editor.create(module.module, new InTabBackend(wasm, new MemoryStorage()));
+  const editor = await Editor.create(module.module, new InTabBackend(wasm, new MemoryStorage(), options));
   return { editor, wasm, replicas: module.replicas, viewports: module.viewports };
 }
 

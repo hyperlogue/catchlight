@@ -77,6 +77,7 @@ export class InTabBackend implements Backend {
   #keepEdited: boolean;
   /** Sessions made here that no Project holds yet. */
   #unkept = new Set<number>();
+  #keeping: Promise<void> | undefined;
   #clp: (() => Promise<ClpModule>) | undefined;
 
   /** Takes ownership of `editor`: [`close`] frees it. */
@@ -109,6 +110,8 @@ export class InTabBackend implements Backend {
     if (command.cmd === "image_model_set") return this.#openai.change(command, attachments);
     if (command.cmd === "expression_art_draw") return this.#draw(command.art, attachments);
     if (rigs(command)) await painted();
+    // A session being given its place answers as kept nowhere until it has one.
+    while (this.#keeping) await this.#keeping;
     if (command.cmd === "session_open" && isProjectKey(command.path)) {
       return this.#openProject(command.path, command.unlocked ?? false);
     }
@@ -141,7 +144,13 @@ export class InTabBackend implements Backend {
       if (made && (command.cmd === "session_create" || command.cmd === "session_fork")) {
         this.#unkept.add((reply.body as { session: number }).session);
       }
-      if (this.#unkept.size > 0) await this.#keepWhatWasEdited(editor);
+      if (this.#unkept.size > 0) {
+        const keeping = this.#keepWhatWasEdited(editor).finally(() => {
+          this.#keeping = undefined;
+        });
+        this.#keeping = keeping;
+        await keeping;
+      }
     }
     this.#release(editor);
     if (this.#kept.size > 0) this.#saveSoon();

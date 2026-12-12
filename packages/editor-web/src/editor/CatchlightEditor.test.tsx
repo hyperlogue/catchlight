@@ -2,7 +2,8 @@
 import "./test/setup.js";
 
 import { describe, expect, test } from "bun:test";
-import { Editor, InTabBackend, MemoryStorage } from "@catchlight/editor-core";
+import { Editor, InTabBackend, MemoryProjectLibrary, MemoryStorage } from "@catchlight/editor-core";
+import type { InTabOptions } from "@catchlight/editor-core";
 import { Icon } from "../lib/index.js";
 import { fakeWasm } from "@catchlight/editor-core/fakes";
 import type {
@@ -434,6 +435,55 @@ describe("the assembled editor", () => {
     stop();
   });
 
+  test("a tab that keeps its own projects saves an edited model itself, offers the file, and lists it to reopen", async () => {
+    const stop = stubObservers();
+    const download = stubDownload();
+    const { editor } = await fakeStack({
+      projects: new MemoryProjectLibrary(),
+      saveAfter: { quietMs: 0, longestMs: 0 },
+      keepEdited: true,
+    });
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    await settle();
+
+    await run(() => button(view, "[data-catchlight-new]").click());
+    await settle();
+    expect(save(view).textContent).toBe("Save model");
+    const [info] = await editor.listSessions();
+    const session = editor.session(info!.session)!;
+    await run(() => session.send({ cmd: "node_add", parent: "root", kind: "part", name: "hair" }));
+    for (let turn = 0; turn < 6; turn += 1) await settle();
+
+    expect(await editor.listProjects()).toEqual(["untitled.clp"]);
+    expect(text(view, "[data-catchlight-save-state]")).toBe("All changes saved");
+    expect(save(view).textContent).toBe("Download model");
+    await run(() => save(view).click());
+    for (let turn = 0; turn < 4; turn += 1) await settle();
+    expect(download.names).toEqual(["untitled.clm"]);
+
+    // Closing asks nothing, and the empty screen offers what was kept.
+    await run(() => button(view, "[data-catchlight-session-close]").click());
+    for (let turn = 0; turn < 4; turn += 1) await settle();
+    expect(view.querySelectorAll("[data-catchlight-session]")).toHaveLength(0);
+    expect(view.querySelector("dialog[open]")).toBeNull();
+    const kept = Array.from(view.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+      b.textContent?.startsWith("Your projects (1)"),
+    );
+    if (!kept) throw new Error("the empty screen does not offer the kept project");
+    await run(() => kept.click());
+    await settle();
+    await run(() => button(view, "[data-catchlight-project-open]").click());
+    for (let turn = 0; turn < 6; turn += 1) await settle();
+    expect(view.querySelectorAll("[data-catchlight-session]")).toHaveLength(1);
+    expect(view.querySelector("[data-catchlight-project-list]")).toBeNull();
+    expect((await editor.listSessions())[0]).toMatchObject({ file: "untitled.clp", dirty: false });
+
+    await unmount();
+    editor.close();
+    download.restore();
+    stop();
+  });
+
   test("a model with a hundred spines still opens with one short notice", async () => {
     const stop = stubObservers();
     const { editor, wasm } = await fakeStack();
@@ -745,7 +795,7 @@ async function fakeEditor(): Promise<Editor> {
   return (await fakeStack()).editor;
 }
 
-async function fakeStack(): Promise<{
+async function fakeStack(options: InTabOptions = {}): Promise<{
   editor: Editor;
   wasm: FakeEditor;
   gpu: FakeGpu;
@@ -754,7 +804,7 @@ async function fakeStack(): Promise<{
 }> {
   const module = fakeWasm();
   const wasm = new module.module.CatchlightEditor() as FakeEditor;
-  const editor = await Editor.create(module.module, new InTabBackend(wasm, new MemoryStorage()));
+  const editor = await Editor.create(module.module, new InTabBackend(wasm, new MemoryStorage(), options));
   return { editor, wasm, gpu: module.gpu, viewports: module.viewports, module };
 }
 

@@ -1,4 +1,4 @@
-/** Opens a picked file as a model. The input is reset so picking the same file again fires again. */
+/** Opens a picked `.clm` or `.clp` file. The input is reset so picking the same file again fires again. */
 
 import type { Session } from "@catchlight/editor-core";
 import type { ChangeEvent, ComponentProps } from "react";
@@ -33,7 +33,7 @@ export function FileOpenRoot({ onOpened, onError, ...rest }: FileOpenRootProps) 
   return (
     <input
       type="file"
-      accept=".clm"
+      accept=".clm,.clp"
       data-catchlight-file-open=""
       onChange={handleChange}
       {...rest}

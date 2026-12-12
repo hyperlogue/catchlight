@@ -3,6 +3,7 @@
  * this package; anything a native editor would also need belongs in Rust.
  */
 
+import { isProjectKey } from "./project-library.js";
 import { fileKey } from "./file-key.js";
 import type {
   Command,
@@ -127,8 +128,12 @@ export class Editor {
     return { bytes: reply.payload, format, byte_length, sha256, rev };
   }
 
-  /** The source is validated before the session becomes visible; it has no store path until saved. */
+  /**
+   * A `.clm` source is validated before the session becomes visible; it has
+   * no store path until saved. A `.clp` file is copied into the tab's library.
+   */
   async openFile(bytes: Uint8Array, name: string): Promise<Session> {
+    if (isProjectKey(name)) return this.importProject(bytes, name);
     return this.#adopt(await this.#backend.sendWith(
       { cmd: "session_create", name: fileKey(name), source: { format: "clm" } },
       [["model", bytes]],
@@ -271,7 +276,10 @@ export class Editor {
   #library(): BackendLibrary {
     const library = this.#backend.library;
     if (!library) {
-      throw new ProtocolError({ code: "bad_request", message: "this editor keeps its projects itself" });
+      throw new ProtocolError({
+        code: "bad_request",
+        message: "this editor keeps its projects where it runs; open a project there by its path",
+      });
     }
     return library;
   }
@@ -426,7 +434,7 @@ export class Editor {
 
 /** The model among these files, if any; the rest is artwork to import. */
 export function opensModel(files: readonly File[]): File | undefined {
-  return files.find((file) => /\.clm$/i.test(file.name));
+  return files.find((file) => /\.cl[mp]$/i.test(file.name));
 }
 
 /** Whether these files look like a See-through export, rather than loose artwork. */

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { openModel, selectNode } from "./model.ts";
+import { openKeptProject, openModel, selectNode } from "./model.ts";
 import type { Editor } from "@catchlight/editor-core";
 import type { Page } from "playwright-core";
 
@@ -29,8 +29,10 @@ export async function draftClose(page: Page, step: Step, shots: string, tag: str
         revision: session.getRevision(),
         mesh: session.mesh("face"),
         info: (await editor.listSessions()).find((s) => s.session === id),
+        kept: await editor.listProjects(),
       };
     });
+    const inTab = (await page.locator("[data-catchlight-backend]").textContent()) === "in-tab";
     const before = await read();
     assert.equal(before.info?.dirty, false, "the model starts saved");
 
@@ -50,6 +52,24 @@ export async function draftClose(page: Page, step: Step, shots: string, tag: str
     const finish = page.getByRole("dialog", { name: "Finish your mesh edit", exact: true });
     await finish.waitFor();
     await finish.getByRole("button", { name: "Apply & continue", exact: true }).click();
+
+    if (inTab) {
+      // Applying was the session's first edit, so the tab kept it: the close asks nothing more.
+      await page.locator(`[data-catchlight-session][data-session="${before.id}"]`).waitFor({ state: "detached" });
+      const kept = await page.evaluate(async () => {
+        const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: Editor } }).__catchlightProbe;
+        return editor.listProjects();
+      });
+      const [key, ...others] = kept.filter((each) => !before.kept.includes(each));
+      assert(key && others.length === 0, `closing kept one new project, not ${kept}`);
+      await openKeptProject(page, key);
+      await page.locator('[data-catchlight-node][data-node="face"]').waitFor();
+      const reopened = await read();
+      assert.equal(reopened.info?.dirty, false);
+      assert.notDeepEqual(reopened.mesh.verts, before.mesh.verts, "the project holds the applied mesh");
+      assert.equal(await page.locator("[data-catchlight-workspace]").getAttribute("data-mode"), "arrange");
+      return;
+    }
 
     const confirm = page.getByRole("dialog", { name: "Save your changes?", exact: true });
     await confirm.waitFor();

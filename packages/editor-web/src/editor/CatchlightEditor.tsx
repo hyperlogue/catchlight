@@ -23,6 +23,7 @@ import {
   ExtensionsPanel,
   FileOpen,
   FileSave,
+  ProjectList,
   Icon,
   IconButton,
   Modal,
@@ -46,6 +47,7 @@ import {
   kindLabels,
   useEditor,
   useFileSave,
+  useProjectLibrary,
   useLayerImport,
   useParams,
   usePosePublisher,
@@ -453,7 +455,8 @@ function Workspace({
   const [focus, setFocus] = useState(false);
   const [search, setSearch] = useState("");
   const { param, selectParam: setParam } = editing;
-  const [dialog, setDialog] = useState<"save" | "commands" | "help" | "layers">();
+  const [dialog, setDialog] = useState<"save" | "commands" | "help" | "layers" | "projects">();
+  const library = useProjectLibrary();
   const viewing = versionView.viewing;
   const [saveVersionAsked, setSaveVersionAsked] = useState(0);
   const askSaveVersion = () => {
@@ -593,12 +596,13 @@ function Workspace({
     if (viewing) return;
     const run = () => {
       if (session)
-        if (info && keptInProject(info)) void editor.saveSession(session).catch(onError);
+        // A tab that keeps its own Projects has nothing to save; what a person wants from it is the file.
+        if (info && keptInProject(info) && !library.available) void editor.saveSession(session).catch(onError);
         else void save(downloadName(info?.file ?? info?.title ?? "untitled")).then(saved, onError);
     };
     if (editing.mesh?.dirty) editing.guard(run);
     else run();
-  }, [editor, session, info, save, saved, onError, editing, viewing]);
+  }, [editor, session, info, save, saved, onError, editing, viewing, library.available]);
   useEffect(() => {
     setSearch("");
   }, [session]);
@@ -633,14 +637,37 @@ function Workspace({
   const newModel = () => editing.guard(onNew);
   const importImages = () => editing.guard(() => art.current?.click());
   const saveCopy = () => editing.guard(() => setDialog("save"));
+  const downloads = library.available && !!info && keptInProject(info);
+  const showProjects = () => editing.guard(() => setDialog("projects"));
+  const downloadProject = () => {
+    const key = info?.file;
+    if (key) void library.download(key).then(() => onNotice(`Downloaded ${downloadName(key)}`), onError);
+  };
   const commands: PaletteAction[] = [
     {
       name: "Open model…",
-      detail: "Load a .clm file",
+      detail: library.available ? "Load a .clm or .clp file" : "Load a .clm file",
       icon: "group",
       key: "⌘ O",
       run: openModel,
     },
+    ...(library.available
+      ? ([
+          {
+            name: "Your projects…",
+            detail: "Models kept in this browser",
+            icon: "group",
+            run: showProjects,
+          },
+          {
+            name: "Download project",
+            detail: "A .clp file with everything in it",
+            icon: "download",
+            run: downloadProject,
+            disabled: !info || !keptInProject(info),
+          },
+        ] satisfies PaletteAction[])
+      : []),
     {
       name: "New model",
       detail: "Start with an empty canvas",
@@ -648,7 +675,7 @@ function Workspace({
       run: newModel,
     },
     {
-      name: "Save model",
+      name: downloads ? "Download model" : "Save model",
       detail: "Download a .clm file",
       icon: "save",
       key: "⌘ S",
@@ -1035,8 +1062,9 @@ function Workspace({
           disabled={!session || !!viewing}
           onClick={quickSave}
         >
-          <Icon name="save" width="15" height="15" />
-          Save<span data-catchlight-save-label=""> model</span>
+          <Icon name={downloads ? "download" : "save"} width="15" height="15" />
+          {downloads ? "Download" : "Save"}
+          <span data-catchlight-save-label=""> model</span>
         </button>
         <label data-catchlight-hidden-file="">
           <FileOpen.Root ref={file} onOpened={onOpened} onError={onError} />
@@ -1386,6 +1414,12 @@ function Workspace({
                   <Icon name="arrow" width="14" height="14" />
                 </button>
               )}
+              {library.projects.length > 0 && (
+                <button type="button" data-catchlight-text-button="" onClick={showProjects}>
+                  Your projects ({library.projects.length}){" "}
+                  <Icon name="arrow" width="14" height="14" />
+                </button>
+              )}
               <small>
                 Or drop a .clm file or a See-through PSD anywhere on the canvas
               </small>
@@ -1692,6 +1726,22 @@ function Workspace({
           >
             Save model
           </FileSave.Root>
+        </Modal>
+      )}
+      {dialog === "projects" && (
+        <Modal title="Your projects" onClose={() => setDialog(undefined)}>
+          <p data-catchlight-hint="">
+            {library.projects.length > 0
+              ? "Kept in this browser and saved as you edit. Download a .clp file to take one elsewhere."
+              : "Nothing is kept here yet. A model is kept in this browser from its first edit."}
+          </p>
+          <ProjectList.Root
+            onOpened={(opened) => {
+              setDialog(undefined);
+              onOpened(opened);
+            }}
+            onError={onError}
+          />
         </Modal>
       )}
       {dialog === "layers" && (

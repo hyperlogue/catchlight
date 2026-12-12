@@ -30,6 +30,32 @@ export async function openModel(page: Page, path = modelPath()): Promise<void> {
   }, previous, { timeout: 90000 });
 }
 
+/** Opens a Project the tab keeps, through the editor's own list. */
+export async function openKeptProject(page: Page, key: string): Promise<void> {
+  const previous = await page.evaluate(() => document.querySelector(
+    "[data-catchlight-session][data-current]",
+  )?.getAttribute("data-session") ?? null);
+  await page.keyboard.press("Control+k");
+  const commands = page.getByRole("dialog", { name: "Command palette", exact: true });
+  await commands.getByRole("combobox", { name: "Search commands and nodes", exact: true }).fill("Your projects");
+  await page.keyboard.press("Enter");
+  const projects = page.getByRole("dialog", { name: "Your projects", exact: true });
+  await projects.getByRole("button", { name: key.replace(/\.clp$/, ""), exact: true }).click();
+  await projects.waitFor({ state: "hidden" });
+  await page.waitForFunction((before) => {
+    const current = document.querySelector("[data-catchlight-session][data-current]")?.getAttribute("data-session");
+    return current != null && current !== before;
+  }, previous);
+}
+
+/** Closes the current session and waits for its tab to go; answers nothing a dialog may ask. */
+export async function closeCurrent(page: Page): Promise<void> {
+  const row = page.locator("[data-catchlight-session][data-current]");
+  const id = await row.getAttribute("data-session");
+  await row.locator("[data-catchlight-session-close]").click();
+  return page.locator(`[data-catchlight-session][data-session="${id}"]`).waitFor({ state: "detached" });
+}
+
 export async function selectNode(page: Page, id: string, label = id.replaceAll("-", " ")): Promise<void> {
   const search = page.getByRole("textbox", { name: "Search nodes", exact: true });
   await search.fill(label);
