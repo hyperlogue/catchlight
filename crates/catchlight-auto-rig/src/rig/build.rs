@@ -706,23 +706,37 @@ impl<'a> Builder<'a> {
             open: param(format!("eye_{}_open", long(side)), 0.0, 1.0, 1.0),
         };
         let mut members = self.lids(&lids)?;
+        let closure = lids.closure.clone();
+        let axes = [cheek_raise(side), lids.open.clone()].map(|param| Axis::new(&param, UNIT));
+        let smile = self.aligned(axes.clone(), move |p, v| {
+            let lift = closure.smile_lift(p, opening.h(), v[1]);
+            dvec2(p.x, p.y - v[0] * lift)
+        });
+        // Move the lid and its clipping mask together. The white underneath
+        // extends beyond both corners and would fold under the same bend.
+        for part in &mut members {
+            if !part.layer.tag.starts_with("eyelid-crease-") {
+                part.deforms.push(smile.clone());
+            }
+        }
         members.extend(self.take_side(Detail::Feature, &["eyewhite", "eye-close"], side));
         let drawn_shut = lids.get("eyelash-closed").is_some();
         for mut part in self.take_side(Detail::Feature, &["eyelid-top", "eyelid-bottom"], side) {
-            if drawn_shut {
+            // Split lash paint inside the opening would leave a second
+            // outline as the lower lid rises.
+            let overlaps = part.layer.bbox(SOLID).is_some_and(|bounds| {
+                let bounds = lids.roll.box_to_aligned(&bounds);
+                bounds.y0 < opening.y1 && bounds.y1 > opening.y0
+            });
+            if overlaps {
+                let bottom = part.layer.tag.starts_with("eyelid-bottom-");
+                part.fades.push(Fade::new(axes.clone(), move |v| {
+                    if bottom { v[1] * (1.0 - v[0]) } else { v[1] }
+                }));
+            } else if drawn_shut {
                 part.fades.push(lids.fade());
             }
             members.push(part);
-        }
-        let closure = lids.closure.clone();
-        let axes = [cheek_raise(side), lids.open.clone()].map(|param| Axis::new(&param, UNIT));
-        let cheek = self.aligned(axes, move |p, v| {
-            let below = (p.y - closure.y(p.x)) / (opening.h() * 0.5).max(1e-6);
-            let raised = smoothstep(below) * opening.h() * 0.22 * v[0] * v[1];
-            dvec2(p.x, p.y - raised)
-        });
-        for part in &mut members {
-            part.deforms.push(cheek.clone());
         }
 
         let iris = eye.iris.map(|iris| {
@@ -767,7 +781,7 @@ impl<'a> Builder<'a> {
                         lids.band(&mut part, 128, [1, 3, 1], |x| {
                             (drawn.top_at(x), drawn.bottom_at(x))
                         });
-                    } else if lash {
+                    } else if lash || kind == "eyelash-bottom" {
                         lids.stroke(&mut part, drawn);
                     }
                 }
@@ -1947,6 +1961,51 @@ mod tests {
     }
 
     #[test]
+    fn a_one_sided_smile_lifts_the_lash_and_mask_together_through_a_blink() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let open = ParamId::new("eye_right_open").unwrap();
+        let cheek = ParamId::new("cheek_right_raise").unwrap();
+        let parts = ["eyelash-r", "eye-aperture-r", "eyewhite-r", "eyelash-l"]
+            .map(|name| NodeId::new(name).unwrap());
+        let [lash, mask, white, other] = &parts;
+        for opening in [1.0, 0.5, 0.0] {
+            let pose = |amount| {
+                crate::rigmeasure::geometry(&model, &[(&open, opening), (&cheek, amount)], &parts)
+                    .unwrap()
+            };
+            let rest = pose(0.0);
+            let smile = pose(1.0);
+            assert_eq!(rest[other], smile[other]);
+            assert_eq!(rest[white], smile[white]);
+            let lift = |id: &NodeId| {
+                smile[id]
+                    .iter()
+                    .zip(&rest[id])
+                    .map(|(a, b)| a.y - b.y)
+                    .fold(0.0, f64::max)
+            };
+            assert!(lift(mask) > 0.5);
+            if opening == 0.0 {
+                assert!((lift(lash) - lift(mask)).abs() < 0.05);
+                let mesh = crate::rigmeasure::mesh(&model, mask).unwrap();
+                let area = |points: &[DVec2]| {
+                    mesh.tris
+                        .iter()
+                        .map(|triangle| {
+                            let [a, b, c] = triangle.map(|i| points[i]);
+                            (b - a).perp_dot(c - a).abs() * 0.5
+                        })
+                        .sum::<f64>()
+                };
+                let shut = area(&smile[mask]);
+                assert!(shut < 0.001 * area(&mesh.verts));
+                assert!((shut - area(&rest[mask])).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
     fn only_the_far_temple_recedes_over_the_eye_on_a_turn() {
         let stack = crate::rig::layers::with_side_face(character());
         let rig = Rig::new(&stack, None).unwrap();
@@ -2048,6 +2107,9 @@ mod tests {
             stack
                 .layers
                 .push(solid("eyelid-top-r", [110.0, 84.0, 28.0, 4.0]));
+            stack
+                .layers
+                .push(solid("eyelid-bottom-r", [110.0, 100.0, 28.0, 4.0]));
             if drawn {
                 stack
                     .layers
@@ -2057,14 +2119,18 @@ mod tests {
             let file = document(&Rig::new(&stack, None).unwrap()).unwrap();
             let model = Loaded::from_clm_bytes(&file.encode().unwrap()).unwrap();
             let mut puppet = Puppet::new(&model);
-            let mut shown = |open| {
+            let mut shown = |open, cheek| {
                 puppet.set_param_value(&ParamId::new("eye_right_open").unwrap(), open);
+                puppet.set_param_value(&ParamId::new("cheek_right_raise").unwrap(), cheek);
                 puppet.tick(&model, 1.0 / 60.0);
-                let lid = NodeId::new("eyelid-top-r").unwrap();
-                puppet.opacity(puppet.node_idx(&lid).unwrap()).unwrap()
+                ["eyelid-top-r", "eyelid-bottom-r"].map(|name| {
+                    let lid = NodeId::new(name).unwrap();
+                    puppet.opacity(puppet.node_idx(&lid).unwrap()).unwrap()
+                })
             };
-            assert_eq!(shown(1.0), 1.0);
-            assert_eq!(shown(0.0), if drawn { 0.0 } else { 1.0 });
+            assert_eq!(shown(1.0, 0.0), [1.0, 1.0]);
+            assert_eq!(shown(1.0, 1.0), [1.0, 0.0]);
+            assert_eq!(shown(0.0, 0.0), [if drawn { 0.0 } else { 1.0 }, 0.0]);
         }
     }
 

@@ -6,7 +6,7 @@ use super::expression_guides::MouthShape;
 use super::frame::{Eye, Roll};
 use super::layers::{Layer, Rect};
 use crate::grid::{Grid, Mask};
-use crate::ops::math::{self, Pchip, interp, linspace};
+use crate::ops::math::{self, Pchip, interp, linspace, smoothstep};
 use crate::ops::morph;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -408,11 +408,39 @@ impl Closure {
     #[must_use]
     pub fn with_curve(self, samples: &[f64], height: f64) -> Self {
         assert!(samples.len() >= 2);
-        let curve = samples.iter().map(|s| s * height).collect();
+        let at = linspace(0.0, 1.0, samples.len());
+        let curve: Vec<_> = samples.iter().map(|s| s * height).collect();
+        let chord = f64::midpoint(curve[0], curve[curve.len() - 1]);
         Self {
-            curve: Some([linspace(0.0, 1.0, samples.len()), curve]),
+            sag: interp(0.5, &at, &curve) - chord,
+            curve: Some([at, curve]),
             ..self
         }
+    }
+
+    // Continue the tangent past the corners and ease it out at the lash tips.
+    fn arch(&self, x: f64) -> f64 {
+        let width = (self.right.x - self.left.x).max(1e-6);
+        let n = (x - f64::midpoint(self.left.x, self.right.x)).abs() / (width / 2.0);
+        if n <= 1.0 {
+            1.0 - n * n
+        } else {
+            let d = (n - 1.0).min(1.0);
+            -2.0 * d + d * d
+        }
+    }
+
+    #[must_use]
+    pub fn smile_lift(&self, p: DVec2, height: f64, open: f64) -> f64 {
+        let arch = self.arch(p.x);
+        let below = (p.y - self.y(p.x)) / height.max(1e-6);
+        let lower = smoothstep((below + 0.16) / 0.62);
+        let raised = height * 0.26 * lower * (0.3 + 0.7 * arch.max(0.0));
+
+        // At closure the mask rows must coincide. Only add the bend
+        // missing from the existing lash, including a hand-drawn one.
+        let shut = (self.sag + 0.19 * height).clamp(0.0, 0.6 * height) * arch;
+        raised * open + shut * (1.0 - open)
     }
 
     #[must_use]
@@ -421,14 +449,7 @@ impl Closure {
         let t = (x - self.left.x) / width;
         let line = self.left.y + (self.right.y - self.left.y) * (x - self.left.x) / width;
         let Some([at, curve]) = &self.curve else {
-            let n = (x - f64::midpoint(self.left.x, self.right.x)).abs() / (width / 2.0);
-            let d = (n - 1.0).clamp(0.0, 1.0);
-            let drop = if n <= 1.0 {
-                1.0 - n * n
-            } else {
-                -2.0 * d + d * d
-            };
-            return line + self.sag * drop;
+            return line + self.sag * self.arch(x);
         };
         let last = curve.len() - 1;
         let before = (curve[1] - curve[0]) * last as f64 * t.min(0.0);
@@ -545,6 +566,29 @@ mod tests {
         close(shut[0].y, 7.2 - 0.5);
         close(shut[1].y, 7.2 + 0.5);
         close(lash_offset(-5.0, 2.0, 0.5), -3.5);
+    }
+
+    #[test]
+    fn a_smile_raises_the_lower_lid_and_turns_a_blink_into_an_arch() {
+        let eye = Eye {
+            opening: Rect::new(0.0, 0.0, 20.0, 10.0),
+            corners: [dvec2(0.0, 4.0), dvec2(20.0, 6.0)],
+            region: Rect::new(0.0, 0.0, 20.0, 10.0),
+            iris: None,
+        };
+        let lid = Closure::of(&eye);
+        let lift = |x, y, open| lid.smile_lift(dvec2(x, y), eye.opening.h(), open);
+        close(lift(10.0, 0.0, 1.0), 0.0);
+        assert!(lift(10.0, 10.0, 1.0) > 0.0);
+        close(lift(0.0, 4.0, 0.0), 0.0);
+        close(lift(20.0, 6.0, 0.0), 0.0);
+        assert!(lid.y(10.0) - lift(10.0, 0.0, 0.0) < 4.0);
+        for x in 0..=20 {
+            let x = f64::from(x);
+            close(lift(x, 0.0, 0.0), lift(x, 10.0, 0.0));
+        }
+        let smiling = lid.with_curve(&[0.0, -0.25, 0.0], 10.0);
+        close(smiling.smile_lift(dvec2(10.0, 2.0), 10.0, 0.0), 0.0);
     }
 
     #[test]
