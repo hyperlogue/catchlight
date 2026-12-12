@@ -23,17 +23,30 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 
 version=$(python3 scripts/release/check.py)
-packages=()
-for crate in "${crates[@]}"; do
-  status=$(curl --silent --show-error --retry 3 --max-time 30 \
-    --output /dev/null --write-out '%{http_code}' --user-agent catchlight-release \
-    "https://crates.io/api/v1/crates/$crate/$version")
-  case "$status" in
-    200) echo "Already published: $crate $version" ;;
-    404) packages+=(-p "$crate") ;;
-    *) echo "Cannot check $crate $version (HTTP $status)" >&2; exit 1 ;;
-  esac
+missing() {
+  packages=()
+  for crate in "${crates[@]}"; do
+    status=$(curl --silent --show-error --retry 3 --max-time 30 \
+      --output /dev/null --write-out '%{http_code}' --user-agent catchlight-release \
+      "https://crates.io/api/v1/crates/$crate/$version")
+    case "$status" in
+      200) echo "Already published: $crate $version" ;;
+      404) packages+=(-p "$crate") ;;
+      *) echo "Cannot check $crate $version (HTTP $status)" >&2; exit 1 ;;
+    esac
+  done
+}
+
+# The crates.io index can lag an upload by minutes; cargo then gives up on the
+# crates that depend on it, so wait longer and retry whatever is still absent.
+export CARGO_PUBLISH_TIMEOUT=${CARGO_PUBLISH_TIMEOUT:-300}
+for attempt in 1 2 3; do
+  missing
+  (( ${#packages[@]} )) || exit 0
+  if cargo publish --registry crates-io --locked "${flags[@]}" "${packages[@]}"; then
+    exit 0
+  fi
+  [[ $1 == publish && $attempt -lt 3 ]] || exit 1
+  echo "Publishing stopped; retrying the crates still absent in 60s" >&2
+  sleep 60
 done
-if (( ${#packages[@]} )); then
-  cargo publish --registry crates-io --locked "${flags[@]}" "${packages[@]}"
-fi
