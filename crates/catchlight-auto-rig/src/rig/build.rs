@@ -492,17 +492,33 @@ impl<'a> Lids<'a> {
         squash: f64,
         share: f64,
     ) -> Deform<'a> {
-        let (Some(from), Some(to)) = (&drawn, target) else {
-            let closure = self.closure.clone();
-            return Deform::aligned(self.roll, self.axis(&UNIT), move |points, v| {
-                let closed = expr::blink(points, &closure, drawn.as_ref(), squash, share);
-                let pairs = points.iter().zip(closed);
-                pairs
-                    .map(|(p, shut)| p + (shut - p) * (1.0 - v[0]))
-                    .collect()
-            });
+        let (from, to) = match (drawn, target) {
+            (Some(from), Some(to)) => (from, to),
+            // Without a second drawing the open lash remains visible. Preserve
+            // the stroke weight but tuck the tall outer corner into the blink.
+            (Some(stroke), None) if lash => {
+                let core = self.core(&stroke);
+                let closure = self.closure.clone();
+                return aligned(self.roll, self.axis(&UNIT), move |p, v| {
+                    let old = stroke.centre_at(p.x);
+                    let offset = expr::lash_offset(p.y - old, core, 0.2);
+                    let shut = closure.y(p.x) + offset * squash;
+                    dvec2(p.x, p.y + (shut - p.y) * (1.0 - v[0]))
+                });
+            }
+            (drawn, _) => {
+                let closure = self.closure.clone();
+                return Deform::aligned(self.roll, self.axis(&UNIT), move |points, v| {
+                    let closed = expr::blink(points, &closure, drawn.as_ref(), squash, share);
+                    points
+                        .iter()
+                        .zip(closed)
+                        .map(|(p, shut)| p + (shut - p) * (1.0 - v[0]))
+                        .collect()
+                });
+            }
         };
-        let (from, core) = (from.clone(), self.core(from));
+        let core = self.core(&from);
         let axis = if lash {
             self.axis(&[0.0, 0.05, 0.1, 0.2, 0.35, 1.0])
         } else {
@@ -726,7 +742,7 @@ impl<'a> Builder<'a> {
                         lids.band(&mut part, 128, [1, 3, 1], |x| {
                             (drawn.top_at(x), drawn.bottom_at(x))
                         });
-                    } else if lash && closed.is_some() {
+                    } else if lash {
                         lids.stroke(&mut part, drawn);
                     }
                 }
@@ -1822,6 +1838,31 @@ mod tests {
         assert!(drop > 0.5);
         assert!((open[1].y - at[1].y - drop).abs() < 1e-9);
         assert!(open[2].y - at[2].y < drop);
+    }
+
+    #[test]
+    fn a_blink_without_closed_art_keeps_the_stroke_and_tucks_its_tail() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let eye = &rig.anchors.eyes["r"];
+        let lids = Lids {
+            roll: rig.anchors.roll,
+            opening: eye.opening,
+            step: 0.25,
+            closure: Closure::of(eye),
+            stack: &rig.stack,
+            side: "r",
+            open: Param::new("eye_right_open", 0.0, 1.0, 1.0),
+        };
+        let stroke = lids.profile(lids.get("eyelash").unwrap()).unwrap();
+        let x = eye.opening.x0;
+        let core = lids.core(&stroke);
+        let points = [0.0, 1.0, 5.0].map(|d| dvec2(x, stroke.centre_at(x) + d * core));
+        let close = lids.closing(Some(stroke), None, true, 0.88, 1.0);
+        assert_eq!((close.field)(&points, &[1.0]), points);
+        let shut = (close.field)(&points, &[0.0]);
+        let weight = shut[1].y - shut[0].y;
+        assert!((weight - 0.88 * core).abs() < 1e-9);
+        assert!(shut[1].y < shut[2].y && shut[2].y - shut[1].y < weight);
     }
 
     fn lash_height(model: &Loaded, puppet: &mut Puppet, open: f32) -> f32 {
