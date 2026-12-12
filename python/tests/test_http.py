@@ -37,6 +37,14 @@ def test_a_client_over_the_door_answers_a_query_and_an_edit(
     assert over_http.revision(session) is not None
 
 
+def test_open_uses_the_same_server_key_as_save(over_http: Client) -> None:
+    session = over_http.new()
+    over_http.add_part(session, name="Body")
+    saved = over_http.save(session, "kept.clp")
+    over_http.close_session(session)
+    assert over_http.open(Path(saved)) != session
+
+
 def test_an_edit_over_the_door_is_the_editors_and_not_the_connections(
     served: LaunchedServer, over_http: Client
 ) -> None:

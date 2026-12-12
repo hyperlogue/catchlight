@@ -53,9 +53,14 @@ def test_a_version_keeps_the_model_as_it_was_and_restores_as_one_edit(either: Cl
 def test_a_version_opens_read_only(either: Client) -> None:
     session = either.new()
     either.version_save(session)
+    either.add_part(session, name="ear")
+    edited = either.revision(session)
     view = either.version_open(session, 1)
     assert view != session
     assert either.version_open(session, 1) == view
+    assert either.revision(session) == edited
+    assert either.revision(view) == 0
+    either.undo(session)
     with pytest.raises(ProtocolError) as raised:
         either.add_part(view, name="ear")
     assert raised.value.code is ErrorCode.READ_ONLY

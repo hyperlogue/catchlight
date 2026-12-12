@@ -248,7 +248,7 @@ class Client:
         return self._revisions.get(session)
 
     def _record(self, command: Command, reply: ReplyOk) -> None:
-        """A fork's outer revision belongs to the new session, not its source."""
+        """Opening a version or forking reports the resulting session’s revision."""
         if isinstance(command, SessionClose):
             self._revisions.pop(command.session, None)
             return
@@ -258,9 +258,10 @@ class Client:
             self._revisions[reply.body.session] = reply.rev
             self._revisions[reply.body.source.session] = reply.body.source.rev
             return
+        if isinstance(reply.body, ResponseBodySession):
+            self._revisions[reply.body.session] = reply.rev
+            return
         session = getattr(command, "session", None)
-        if session is None and isinstance(reply.body, ResponseBodySession):
-            session = reply.body.session
         if session is not None:
             self._revisions[session] = reply.rev
 
@@ -290,7 +291,8 @@ class Client:
         read-only unless `unlocked` takes the writing over.
 
         Over HTTP `path` is a key under the server's own root instead."""
-        return _session(self.send(SessionOpen(path=_absolute(path), unlocked=unlocked)))
+        key = os.fspath(path) if isinstance(self._transport, ByteTransport) else _absolute(path)
+        return _session(self.send(SessionOpen(path=key, unlocked=unlocked)))
 
     def close_session(self, session: SessionId, *, force: bool = False) -> None:
         """A session kept in a project is saved first, and stays open if
