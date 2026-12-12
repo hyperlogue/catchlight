@@ -576,17 +576,14 @@ impl<'a> Builder<'a> {
         {
             return Part::new(layer, mesh);
         }
-        // Coincident grid cells keep the two portions of each cheek stroke
-        // registered with the face. Thin contour triangles fold on a turn.
-        if matches!(layer.tag.as_str(), "face" | HEADBACK) || layer.tag.starts_with(FACE_LINE) {
-            return Part::new(layer, painted_grid(layer, 24));
+        // Match cell size across the face and its ink. A contour triangulation
+        // can fold thin slivers of paint even when the skin turns smoothly.
+        if detail == Detail::Skin {
+            let [_, _, w, h] = layer.place;
+            let cells = (24.0 * w.max(h) / self.a.face.h()).ceil().clamp(8.0, 24.0);
+            return Part::new(layer, painted_grid(layer, cells as usize));
         }
-        if matches!(layer.tag.as_str(), "ears-l" | "ears-r") {
-            return Part::new(layer, painted_grid(layer, 8));
-        }
-        let head = FACE_TAGS.contains(&&*layer.tag);
-        let hub = head.then(|| self.a.roll.to_canvas(dvec2(self.a.cx, self.a.eye_y)));
-        Part::new(layer, mesh(layer, detail, hub))
+        Part::new(layer, mesh(layer, detail, None))
     }
 
     fn take_where(&mut self, detail: Detail, wanted: impl Fn(&Layer) -> bool) -> Vec<Part<'a>> {
@@ -947,7 +944,7 @@ impl<'a> Builder<'a> {
         }
         out.extend(self.mouth());
         if self.a.nose.is_some() {
-            let nose = nodes(self.take(Detail::Feature, &["nose"]));
+            let nose = nodes(self.take(Detail::Skin, &["nose"]));
             out.push(self.feature_group(Feature::Nose, "Nose", (3, 4), nose));
         }
         let glasses = nodes(self.take(Detail::Feature, &["eyewear"]));
@@ -1867,6 +1864,50 @@ mod tests {
                 puppet.param_limits(&ParamId::new(id).unwrap()).is_some(),
                 "{id}"
             );
+        }
+    }
+
+    #[test]
+    fn the_turned_skin_keeps_its_triangle_orientation_through_diagonal_nods() {
+        use crate::rigmeasure;
+        let mut stack = character();
+        stack.layers.extend([
+            ellipse("blush-l", [166.0, 103.0, 26.0, 9.0], [215, 125, 105]),
+            ellipse("face-shadow", [120.0, 146.0, 60.0, 15.0], [120, 80, 60]),
+        ]);
+        let stack = crate::rig::layers::with_side_face(stack);
+        let rig = Rig::new(&stack, None).unwrap();
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let parts = [
+            "face",
+            "headback",
+            "face-line-l",
+            "ears-l",
+            "blush-l",
+            "face-shadow",
+            "nose",
+        ]
+        .map(|name| NodeId::new(name).unwrap());
+        let rest = rigmeasure::geometry(&model, &[], &parts).unwrap();
+        let yaw = ParamId::new("head_yaw").unwrap();
+        let pitch = ParamId::new("head_pitch").unwrap();
+        for x in [-30.0, -15.0, 15.0, 30.0] {
+            for y in [-30.0, 30.0] {
+                let pose = [(&yaw, x), (&pitch, y)];
+                let turned = rigmeasure::geometry(&model, &pose, &parts).unwrap();
+                for part in &parts {
+                    for tri in rigmeasure::mesh(&model, part).unwrap().tris {
+                        let area = |points: &[DVec2]| {
+                            let [a, b, c] = tri.map(|i| points[i]);
+                            (b - a).perp_dot(c - a)
+                        };
+                        assert!(
+                            area(&rest[part]) * area(&turned[part]) > 0.0,
+                            "{part} at {x}, {y}"
+                        );
+                    }
+                }
+            }
         }
     }
 
