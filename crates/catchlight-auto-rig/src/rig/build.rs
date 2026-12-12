@@ -348,10 +348,35 @@ impl Rig {
         )
     }
 
+    // A finishing stroke on the silhouette, after the guide fit. Leave the
+    // eye in its fitted position so the turning temple passes in front of it.
+    fn temple(&self, p: DVec2, yaw: f64) -> f64 {
+        let a = &self.anchors;
+        let turn = self.tuning.turn_degrees.to_radians() * yaw;
+        let side = turn.signum();
+        let across = side * (p.x - a.cx) / a.rx;
+        if turn == 0.0 || across <= 0.35 || self.stack.get(FACE_OUT).is_none() {
+            return 0.0;
+        }
+        let Some(eye) = a.eyes.get(if side > 0.0 { "l" } else { "r" }) else {
+            return 0.0;
+        };
+        let depth = (a.rx * (1.0 - turn.cos()))
+            .min(0.14 * eye.opening.w())
+            .min(0.08 * a.rx);
+        let height = (0.7 * eye.opening.w()).clamp(0.26 * a.rx, 0.36 * a.rx);
+        let row = (p.y - eye.opening.cy()) / height;
+        -side * depth * smoothstep((across - 0.35) / 0.55) * (-row * row).exp()
+    }
+
     fn correction(&self, follow: Follow, p: DVec2, yaw: f64, pitch: f64) -> DVec2 {
-        self.track.as_ref().map_or(DVec2::ZERO, |track| {
+        let mut offset = self.track.as_ref().map_or(DVec2::ZERO, |track| {
             track.at(follow, p, yaw, pitch) * self.tuning.head_track
-        })
+        });
+        if matches!(follow, Follow::Shell | Follow::Ball) {
+            offset.x += self.temple(p, yaw);
+        }
+        offset
     }
 
     fn shell(&self, p: DVec2, yaw: f64, pitch: f64) -> DVec2 {
@@ -992,10 +1017,13 @@ impl<'a> Builder<'a> {
             let (a, tuning, rig) = (self.a, self.tuning, self.rig);
             let turned = Deform::aligned(a.roll, turn_axes(), move |points, v| {
                 let (yaw, pitch) = rig.angles(v);
-                let frame = fields::ear_frame(a, ear, yaw, tuning, |p| {
+                let mut frame = fields::ear_frame(a, ear, yaw, tuning, |p| {
                     fields::ear(a, p, yaw, pitch, tuning)
                         + rig.correction(Follow::Ear, p, yaw, pitch)
                 });
+                // Tuck the ear as a unit so its upper rim cannot peek out
+                // through the recessed temple.
+                frame.translation.x += rig.temple(dvec2(ear.cx(), a.eye_y), yaw);
                 let frame = fields::seat_ear(a, ear, frame, |p| rig.shell(p, yaw, pitch));
                 points.iter().map(|&p| frame.transform_point2(p)).collect()
             });
@@ -1071,7 +1099,17 @@ impl<'a> Builder<'a> {
         let mut members = self.take(Detail::Skin, &FACE_TAGS);
         members.append(&mut lines);
         members.append(&mut blush);
-        members.extend(self.take(Detail::Skin, &[FACE_OUT]));
+        for mut mask in self.take(Detail::Skin, &[FACE_OUT]) {
+            // Clip just inside the stroke so the sclera cannot erase its ink.
+            let rig = self.rig;
+            mask.deforms.push(
+                self.aligned([Axis::new(&HEAD_YAW, TURN_KEYS)], move |p, v| {
+                    let yaw = rig.travel.x * v[0] / HEAD_YAW.max;
+                    p + dvec2(rig.temple(p, yaw) / 3.0, 0.0)
+                }),
+            );
+            members.push(mask);
+        }
         let carried = self.on_skin();
         for part in &mut members {
             part.deforms.extend(carried.iter().cloned());
@@ -1909,6 +1947,27 @@ mod tests {
     }
 
     #[test]
+    fn only_the_far_temple_recedes_over_the_eye_on_a_turn() {
+        let stack = crate::rig::layers::with_side_face(character());
+        let rig = Rig::new(&stack, None).unwrap();
+        let a = &rig.anchors;
+        for side in [-1.0, 1.0] {
+            let eye = dvec2(a.cx + side * a.rx, a.eye_y);
+            let inset = |yaw| -side * rig.temple(eye, yaw);
+            assert_eq!(inset(0.0), 0.0);
+            assert_eq!(inset(-side), 0.0);
+            assert!(0.0 < inset(0.5 * side) && inset(0.5 * side) < 0.5 * inset(side));
+            for dy in [-0.5, 0.5] {
+                let edge = eye + dvec2(0.0, dy * a.rx);
+                assert!(rig.temple(edge, side).abs() < inset(side) * 0.25);
+            }
+            let shift = |follow| rig.correction(follow, eye, side, 0.0);
+            assert_eq!(shift(Follow::Shell), shift(Follow::Ball));
+            assert_eq!(shift(Follow::Feature(Feature::Eye)), DVec2::ZERO);
+        }
+    }
+
+    #[test]
     fn the_turned_skin_keeps_its_triangle_orientation_through_diagonal_nods() {
         use crate::rigmeasure;
         let mut stack = character();
@@ -1923,6 +1982,7 @@ mod tests {
             "face",
             "headback",
             "face-line-l",
+            FACE_OUT,
             "ears-l",
             "blush-l",
             "face-shadow",
@@ -2025,8 +2085,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_ear_painted_over_the_cheek_needs_an_outside_stencil() {
-        let mut layers = portrait().layers;
+    fn the_face_clips_the_eye_and_the_ear_in_front_on_opposite_sides() {
+        let mut layers = character().layers;
         layers.insert(0, solid("ears-r", [94.0, 90.0, 10.0, 20.0]));
         let stack = super::super::layers::with_side_face(Stack::new(portrait().world, layers));
         let parts = stack
@@ -2036,7 +2096,13 @@ mod tests {
         let body = Group::new("Body", [], (1, 1), nodes(parts.collect()));
         let mut model = flatten(&body, &stack).unwrap();
         masks(&mut model, &stack).unwrap();
-        for (name, stencilled) in [("ears-r", false), ("ears-l", true)] {
+        for (name, expected) in [
+            ("ears-r", None),
+            ("ears-l", Some(MaskMode::Mask)),
+            ("eyewhite-r", Some(MaskMode::DodgeMask)),
+            ("irides-l", Some(MaskMode::DodgeMask)),
+            ("eyelash-r", Some(MaskMode::DodgeMask)),
+        ] {
             let node = model.nodes.iter().find(|n| n.name == name).unwrap();
             let NodeKind::Part(part) = &node.kind else {
                 panic!()
@@ -2044,8 +2110,9 @@ mod tests {
             assert_eq!(
                 part.masks
                     .iter()
-                    .any(|&(i, _)| model.nodes[i].name == FACE_OUT),
-                stencilled,
+                    .find_map(|&(i, mode)| (model.nodes[i].name == FACE_OUT).then_some(mode)),
+                expected,
+                "{name}",
             );
         }
     }
