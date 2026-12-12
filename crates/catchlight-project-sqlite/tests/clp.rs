@@ -149,3 +149,20 @@ fn two_handles_on_one_file_see_each_other_and_conflict() {
     let read = second.read(&[Query::all("a")]).unwrap();
     assert_eq!(read.records[0].value, b"first");
 }
+
+#[test]
+fn compacting_gives_back_what_deleted_blobs_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.clp");
+    let file = ClpFile::create(&path).unwrap();
+    let big = vec![7u8; 4 << 20];
+    file.put_blob(BlobHash::of(&big), &big).unwrap();
+    file.put_blob(BlobHash::of(b"kept"), b"kept").unwrap();
+    file.delete_blobs(&[BlobHash::of(&big)]).unwrap();
+    assert!(file.integrity().unwrap().is_empty());
+
+    file.compact().unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() < 1 << 20);
+    assert!(file.integrity().unwrap().is_empty());
+    assert_eq!(file.get_blob(BlobHash::of(b"kept"), None).unwrap(), b"kept");
+}

@@ -5,7 +5,8 @@ set -euo pipefail
 # ships as release binaries and on npm, not here.
 crates=(
   catchlight
-  catchlight-core catchlight-extension-humanoid catchlight-extension-expressions catchlight-extension-animations catchlight-wgpu catchlight-bevy catchlight-cli
+  catchlight-core catchlight-extension-humanoid catchlight-extension-expressions catchlight-extension-animations catchlight-wgpu catchlight-bevy
+  catchlight-project catchlight-project-sqlite catchlight-cli
   catchlight-auto-rig
   catchlight-editor-core catchlight-editor-protocol catchlight-editor-server catchlight-editor-cli
 )

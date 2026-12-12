@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use catchlight_cli::render::execute::Cancellation;
 use catchlight_cli::{
     EXIT_DIFFERS, EXIT_ERROR, Error, clip, diff, expression, extension, fragment, humanoid,
-    migrate, patch, poses, print_json, render, storage, texture,
+    migrate, patch, poses, print_json, project, render, storage, texture,
 };
 use catchlight_core::formats::clm::TextureAlpha;
 use catchlight_extension_animations::Animations;
@@ -175,10 +175,45 @@ enum Cmd {
     /// controls, expressions and visemes.
     #[command(subcommand)]
     Clip(ClipCmd),
+    /// Work on a .clp Project file, the editable workspace a model is
+    /// authored in.
+    #[command(subcommand)]
+    Project(ProjectCmd),
     /// Render to a PNG, inspect a render plan, or discover its JSON schema.
     Render(render::args::RenderArgs),
     /// Inspect overall and per-Part evaluated world bounds without a GPU.
     Bounds(render::args::BoundsArgs),
+}
+
+#[derive(Subcommand)]
+enum ProjectCmd {
+    /// Make a new Project holding a model.
+    Create {
+        /// The .clm to start from.
+        model: PathBuf,
+        /// The .clp to make. Refused if it exists.
+        out: PathBuf,
+    },
+    /// Write the Project's model as a .clm, without anything else the
+    /// Project holds.
+    Export {
+        /// The .clp to read.
+        project: PathBuf,
+        /// The .clm to write.
+        out: PathBuf,
+    },
+    /// Read all of a Project and say what it holds and what is wrong
+    /// with it. Exits 2 when anything is.
+    Check {
+        /// The .clp to check.
+        project: PathBuf,
+    },
+    /// Delete the blobs nothing in the Project names any more, and shrink
+    /// the file. Not while the Project is open in an editor.
+    Gc {
+        /// The .clp to clean.
+        project: PathBuf,
+    },
 }
 
 /// A key is `vendor.name`: the id charset with a required dot. `catchlight.`
@@ -789,6 +824,31 @@ fn run(stdout: &mut dyn Write) -> Result<u8, Error> {
         Cmd::Storage { file } => {
             let report = storage::run(&file)?;
             print_json(stdout, &report)?;
+        }
+        Cmd::Project(ProjectCmd::Create { model, out }) => {
+            let made = project::create(&model, &out)?;
+            say!(
+                stdout,
+                "{}: {} records, {} blobs",
+                out.display(),
+                made.records,
+                made.blobs
+            );
+        }
+        Cmd::Project(ProjectCmd::Export { project, out }) => {
+            project::export(&project, &out)?;
+            say!(stdout, "{}", out.display());
+        }
+        Cmd::Project(ProjectCmd::Check { project }) => {
+            let report = project::check(&project)?;
+            say!(stdout, "{report}");
+            if !report.sound() {
+                return Ok(EXIT_ERROR);
+            }
+        }
+        Cmd::Project(ProjectCmd::Gc { project }) => {
+            let collected = project::gc(&project)?;
+            say!(stdout, "{collected}");
         }
     }
     Ok(0)

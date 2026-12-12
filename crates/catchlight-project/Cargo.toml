@@ -8,8 +8,6 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "The catchlight authoring Project and the storage interface behind it"
-# Until the Editor opens Projects.
-publish = false
 
 [dependencies]
 catchlight-core.workspace = true

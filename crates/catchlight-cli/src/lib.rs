@@ -1,4 +1,5 @@
-//! `catchlight-cli` — the command line over a `.clm` model file.
+//! `catchlight-cli` — the command line over a `.clm` model file, and over
+//! the `.clp` Project file a model is authored in.
 //!
 //! - This crate never depends on `catchlight-editor-protocol`,
 //!   `catchlight-editor-server`, or their clients; an `xtask` test enforces it.
@@ -17,6 +18,7 @@ pub mod humanoid;
 pub mod migrate;
 pub mod patch;
 pub mod poses;
+pub mod project;
 pub mod render;
 pub mod storage;
 pub mod texture;
@@ -78,6 +80,12 @@ pub enum Error {
         limit: u64,
         requested: u64,
         hint: &'static str,
+    },
+    #[error("{}: {source}", .path.display())]
+    Project {
+        path: PathBuf,
+        #[source]
+        source: catchlight_project::ProjectError,
     },
     #[error("{}: {source}", .path.display())]
     Io {

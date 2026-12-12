@@ -232,3 +232,60 @@ fn a_save_against_a_store_someone_else_moved_is_a_conflict() {
     // Nothing was taken as saved: the change is still to write.
     assert!(project.plan(&model).unwrap().is_some());
 }
+
+#[test]
+fn a_whole_project_checks_clean_and_a_broken_one_says_what_is_wrong() {
+    let store = MemoryStore::new();
+    Project::create(&store, &model("welded_seam.clm")).unwrap();
+    let checked = catchlight_project::check(&store).unwrap();
+    assert_eq!(checked.problems, Vec::<String>::new());
+    assert!(checked.unnamed.is_empty());
+    assert!(checked.records > 3 && checked.blobs > 0);
+
+    let lost = store.list_blobs().unwrap()[0].hash;
+    store.delete_blobs(&[lost]).unwrap();
+    let checked = catchlight_project::check(&store).unwrap();
+    assert_eq!(checked.problems, [format!("blob {lost} is missing")]);
+
+    let empty = MemoryStore::new();
+    let checked = catchlight_project::check(&empty).unwrap();
+    assert_eq!(checked.problems, ["there is no project here"]);
+}
+
+#[test]
+fn garbage_is_the_blobs_no_record_names() {
+    let mut model = model("welded_seam.clm");
+    let store = MemoryStore::new();
+    let mut project = Project::create(&store, &model).unwrap();
+    assert!(
+        catchlight_project::collect_garbage(&store)
+            .unwrap()
+            .is_empty()
+    );
+
+    let part = a_part(&model);
+    let id = TexId::new("passing").unwrap();
+    let texture = png(77);
+    let hash = catchlight_project::BlobHash::of(&texture.data);
+    model
+        .add_texture_with_id(id.clone(), &part, texture)
+        .unwrap();
+    project.save(&store, &model).unwrap();
+    let with = store.list_blobs().unwrap().len();
+    model.delete_texture(&id).unwrap();
+    project.save(&store, &model).unwrap();
+
+    let checked = catchlight_project::check(&store).unwrap();
+    assert!(checked.unnamed.iter().any(|blob| blob.hash == hash));
+    let collected = catchlight_project::collect_garbage(&store).unwrap();
+    assert!(collected.iter().any(|blob| blob.hash == hash));
+    assert!(store.list_blobs().unwrap().len() < with);
+    assert!(
+        catchlight_project::check(&store)
+            .unwrap()
+            .problems
+            .is_empty()
+    );
+    let (_, reopened) = Project::open(&store).unwrap();
+    assert!(model.authored_eq(&reopened).unwrap());
+}

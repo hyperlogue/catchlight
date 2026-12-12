@@ -1895,6 +1895,8 @@ dependencies = [
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
+ "catchlight-project",
+ "catchlight-project-sqlite",
  "catchlight-wgpu",
  "ciborium",
  "clap",

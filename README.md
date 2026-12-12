@@ -226,6 +226,7 @@ the `bevy` feature instead (it includes `wgpu`).
 | `catchlight-wgpu`, `catchlight-bevy` | Rendering with wgpu, and the Bevy plugin. |
 | `catchlight-auto-rig` | Turns See-through layers into a rigged model. |
 | `catchlight-cli` | Command-line tool for `.clm` files—no editor required. |
+| `catchlight-project`, `-sqlite` | The authoring Project, its storage interface, and the `.clp` file. |
 | `catchlight-editor-core`, `-protocol`, `-server`, `-cli` | Editing engine, wire protocol, server, and CLI for building custom editor tooling. |
 
 </details>

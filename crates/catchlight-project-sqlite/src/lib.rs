@@ -96,6 +96,29 @@ impl ClpFile {
         }
     }
 
+    /// What SQLite finds wrong with the file itself; nothing, when it is
+    /// sound. What the Project in it holds is `catchlight_project::check`'s
+    /// to say.
+    pub fn integrity(&self) -> Result<Vec<String>, StoreError> {
+        let connection = self.connection();
+        let mut check = connection
+            .prepare("PRAGMA integrity_check")
+            .map_err(StoreError::backend)?;
+        let found = check
+            .query_map([], |row| row.get::<_, String>(0))
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            .map_err(StoreError::backend)?;
+        Ok(found.into_iter().filter(|line| line != "ok").collect())
+    }
+
+    /// Gives back to the file system the room deleted records and blobs
+    /// left. Rewrites the whole file: not for every save.
+    pub fn compact(&self) -> Result<(), StoreError> {
+        self.connection()
+            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(StoreError::backend)
+    }
+
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path

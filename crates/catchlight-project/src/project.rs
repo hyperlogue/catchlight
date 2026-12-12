@@ -32,6 +32,8 @@ pub enum ProjectError {
     AlreadyAProject,
     #[error("the project is in format {found}; this catchlight reads up to {FORMAT}")]
     NewerFormat { found: u32 },
+    #[error("the project is in format {found}, older than {FORMAT}; open and save it first")]
+    OlderFormat { found: u32 },
 }
 
 /// An open Project: what its store holds, so a save sends only what
@@ -84,6 +86,7 @@ pub struct Saved {
 /// A Project being opened: its records are read, its blobs not yet.
 #[derive(Debug)]
 pub struct Opening {
+    format: u32,
     revision: Revision,
     records: Records,
     blobs: Vec<BlobHash>,
@@ -103,16 +106,23 @@ impl Opening {
             .into_iter()
             .map(|record| ((record.collection, record.key), record.value))
             .collect();
-        match records::format(&records)? {
+        let format = match records::format(&records)? {
             None => return Err(ProjectError::NoProject),
             Some(found) if found > FORMAT => return Err(ProjectError::NewerFormat { found }),
-            Some(_) => {}
-        }
+            Some(found) => found,
+        };
         Ok(Self {
+            format,
             revision: snapshot.revision,
             blobs: records::blobs_named(&records)?,
             records,
         })
+    }
+
+    /// The format the Project was written in, at most [`FORMAT`].
+    #[must_use]
+    pub const fn format(&self) -> u32 {
+        self.format
     }
 
     /// The blobs [`finish`](Self::finish) needs the bytes of.

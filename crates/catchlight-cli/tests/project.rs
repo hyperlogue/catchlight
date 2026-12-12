@@ -1,0 +1,125 @@
+#![expect(clippy::unwrap_used, reason = "a test aborts on a broken fixture")]
+
+//! `project`: a `.clp` file made from a model, exported, checked and cleaned.
+
+mod common;
+
+use std::path::Path;
+use std::process::Command;
+
+use catchlight_project::{BlobHash, ProjectStore};
+use catchlight_project_sqlite::ClpFile;
+
+use common::{bin, fixture, tmp};
+
+fn run(args: &[&std::ffi::OsStr]) -> (i32, String, String) {
+    let out = Command::new(bin()).args(args).output().unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+fn project(command: &str, paths: &[&Path]) -> (i32, String, String) {
+    let mut args = vec!["project".as_ref(), command.as_ref()];
+    args.extend(paths.iter().map(|path| path.as_os_str()));
+    run(&args)
+}
+
+#[test]
+fn a_model_goes_into_a_project_and_comes_out_the_same_bytes() {
+    let dir = tmp("project-1");
+    let model = fixture("welded_seam");
+    let clp = dir.join("p.clp");
+    let out = dir.join("out.clm");
+
+    let (code, stdout, stderr) = project("create", &[&model, &clp]);
+    assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+    assert!(stdout.contains("records"), "{stdout}");
+    let (code, _, stderr) = project("export", &[&clp, &out]);
+    assert_eq!((code, stderr.as_str()), (0, ""));
+    assert_eq!(std::fs::read(&model).unwrap(), std::fs::read(&out).unwrap());
+
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+}
+
+#[test]
+fn create_refuses_a_path_that_is_taken_and_leaves_it() {
+    let dir = tmp("project-2");
+    let clp = dir.join("p.clp");
+    std::fs::write(&clp, b"someone's file").unwrap();
+    let (code, _, stderr) = project("create", &[&fixture("welded_seam"), &clp]);
+    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(std::fs::read(&clp).unwrap(), b"someone's file");
+}
+
+#[test]
+fn create_from_what_is_not_a_model_leaves_no_file() {
+    let dir = tmp("project-3");
+    let not_a_model = dir.join("x.clm");
+    std::fs::write(&not_a_model, b"nothing").unwrap();
+    let clp = dir.join("p.clp");
+    let (code, _, _) = project("create", &[&not_a_model, &clp]);
+    assert_eq!(code, 2);
+    assert!(!clp.exists());
+}
+
+#[test]
+fn check_reports_a_sound_project_and_fails_a_broken_one() {
+    let dir = tmp("project-4");
+    let clp = dir.join("p.clp");
+    project("create", &[&fixture("welded_seam"), &clp]);
+
+    let (code, stdout, _) = project("check", &[&clp]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("0 blobs nothing names"), "{stdout}");
+    assert!(!stdout.contains("problem"), "{stdout}");
+
+    let file = ClpFile::open(&clp).unwrap();
+    let lost = file.list_blobs().unwrap()[0].hash;
+    file.delete_blobs(&[lost]).unwrap();
+    drop(file);
+    let (code, stdout, _) = project("check", &[&clp]);
+    assert_eq!(code, 2);
+    assert!(
+        stdout.contains(&format!("problem: blob {lost} is missing")),
+        "{stdout}"
+    );
+    let (code, _, stderr) = project("export", &[&clp, &dir.join("out.clm")]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains(&lost.to_string()), "{stderr}");
+}
+
+#[test]
+fn gc_deletes_what_nothing_names_and_shrinks_the_file() {
+    let dir = tmp("project-5");
+    let clp = dir.join("p.clp");
+    project("create", &[&fixture("welded_seam"), &clp]);
+    let stray = vec![3u8; 2 << 20];
+    let file = ClpFile::open(&clp).unwrap();
+    file.put_blob(BlobHash::of(&stray), &stray).unwrap();
+    drop(file);
+    let before = std::fs::metadata(&clp).unwrap().len();
+
+    let (code, stdout, stderr) = project("gc", &[&clp]);
+    assert_eq!((code, stderr.as_str()), (0, ""));
+    assert!(
+        stdout.starts_with("deleted 1 blobs, 2097152 bytes"),
+        "{stdout}"
+    );
+    assert!(std::fs::metadata(&clp).unwrap().len() < before - (1 << 20));
+
+    let (code, stdout, _) = project("check", &[&clp]);
+    assert_eq!(code, 0, "{stdout}");
+    let out = dir.join("out.clm");
+    project("export", &[&clp, &out]);
+    assert_eq!(
+        std::fs::read(fixture("welded_seam")).unwrap(),
+        std::fs::read(&out).unwrap()
+    );
+}

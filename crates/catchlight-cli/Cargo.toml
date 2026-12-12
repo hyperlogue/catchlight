@@ -14,6 +14,8 @@ catchlight-core = { workspace = true, features = ["schema"] }
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
+catchlight-project.workspace = true
+catchlight-project-sqlite.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

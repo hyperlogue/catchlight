@@ -8,8 +8,6 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 description = "The .clp file: a catchlight Project kept in one SQLite database"
-# Until the Editor opens Projects.
-publish = false
 
 [dependencies]
 catchlight-project.workspace = true
