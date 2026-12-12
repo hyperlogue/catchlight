@@ -2,3 +2,7 @@
 # Seconds. Skip versions published in the last 7 days so a compromised
 # release has time to be caught and yanked before we resolve it.
 minimumReleaseAge = 604800
+
+[test]
+# Scratch trees can contain other checkouts with their own test suites.
+pathIgnorePatterns = ["workspace/**"]

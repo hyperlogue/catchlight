@@ -644,7 +644,9 @@ fn switching_scenes_keeps_each_models_textures() {
 #[test]
 fn a_model_edit_between_frames_is_drawn_and_keeps_the_textures() {
     let mut bench = Bench::new();
-    let (session, scene) = bench.open("assets/characters/lan.clm");
+    let (source, _) = bench.open("assets/characters/lan.clm");
+    let session = bench.workbench.edit_copy(source).unwrap();
+    let scene = bench.workbench.replica(session).unwrap().scene().clone();
     let target = Offscreen::new([120, 160]);
     let mut renderer = renderer();
     frame(&mut renderer, &scene, &target, 1.0);
