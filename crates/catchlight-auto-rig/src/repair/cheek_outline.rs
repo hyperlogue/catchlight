@@ -127,24 +127,34 @@ fn recover(face: &Part, source: &Rgb8, eyes: [DVec2; 2]) -> Option<(Rgba8, [f64;
     let outer = median(&probes.iter().map(|s| s.outer).collect::<Vec<_>>());
     let soft = gaussian(&depth, 0.6);
     let unit = 1.0 / scale.min_element();
+    // A separated cheek may stop a few texels short of the ink. Back
+    // that gap with nearby skin from beyond the pale extraction fringe.
+    let fringe = (0.03 * span).max(1.5 * unit);
+    let donors = inside.zip(&image, |&d, p| d * unit >= fringe && p[3] >= 240);
+    if !donors.any() {
+        return None;
+    }
+    let (_, nearest) = sample::nearest(&donors.not());
     let painted = Rgba8::from_fn(image.h(), image.w(), |row, col| {
         let old = image[(row, col)];
         let d = soft[(row, col)] * unit;
         let fade = smoothstep(((canvas(row, col) - eyes).dot(down) / span + 0.035) / 0.12);
-        let line = fade * ((inner - d) / unit + 0.5).clamp(0.0, 1.0);
+        let line = ((inner - d) / unit + 0.5).clamp(0.0, 1.0);
         let coverage = fade * ((d - outer) / unit + 0.5).clamp(0.0, 1.0);
-        if coverage == 0.0 || line == 0.0 {
+        if coverage == 0.0 || (line == 0.0 && d >= fringe) {
             return old;
         }
         let a = f64::from(old[3]) / 255.0;
-        let add = (coverage - a).max(0.0);
+        let alpha = a.max(coverage);
+        let skin = image[nearest[(row, col)]];
+        let clean = smoothstep(2.0 * d / fringe - 1.0) * (1.0 - line);
+        let keep = a / alpha * (1.0 - fade * (1.0 - clean));
         let mut result = old;
         for c in 0..3 {
-            let colour = f64::from(ink[c]);
-            let mixed = f64::from(old[c]) * (1.0 - line) + colour * line;
-            result[c] = ((mixed * a + colour * add) / (a + add)).round() as u8;
+            let backing = f64::from(skin[c]) * (1.0 - line) + f64::from(ink[c]) * line;
+            result[c] = (f64::from(old[c]) * keep + backing * (1.0 - keep)).round() as u8;
         }
-        result[3] = ((a + add) * 255.0).round() as u8;
+        result[3] = (alpha * 255.0).round() as u8;
         result
     });
     let window = painted.bounds_where(|pixel| pixel[3] > 0)?;
@@ -199,14 +209,17 @@ mod tests {
             }
         });
         for density in [1, 2] {
-            let face = Rgba8::from_fn(126 * density, 106 * density, |y, x| {
-                let r = radius(
-                    47.0 + (x as f64 + 0.5) / density as f64,
-                    38.0 + (y as f64 + 0.5) / density as f64,
-                );
-                [SKIN[0], SKIN[1], SKIN[2], if r <= 1.0 { 255 } else { 0 }]
-            });
-            let original = Part::new("face", [47.0, 38.0, 106.0, 126.0], face);
+            let separated = |end| {
+                let face = Rgba8::from_fn(126 * density, 106 * density, |y, x| {
+                    let r = radius(
+                        47.0 + (x as f64 + 0.5) / density as f64,
+                        38.0 + (y as f64 + 0.5) / density as f64,
+                    );
+                    [SKIN[0], SKIN[1], SKIN[2], if r <= end { 255 } else { 0 }]
+                });
+                Part::new("face", [47.0, 38.0, 106.0, 126.0], face)
+            };
+            let original = separated(1.0);
             let (image, place) = recover(&original, &drawing, eyes).unwrap();
             let at = |p: DVec2| {
                 let col = ((p.x - place[0]) / place[2] * image.w() as f64) as usize;
@@ -217,6 +230,18 @@ mod tests {
             assert_eq!(at(dvec2(100.0, 39.5)), [235, 185, 147, 255]);
             assert!(at(dvec2(151.8, 112.0))[0] < 90);
             assert!(at(dvec2(48.2, 112.0))[0] < 90);
+            // A tight extraction can leave a white matte just inside the cut.
+            let mut cut = separated(0.955);
+            let inside = sample::distance(&cut.image.map(|p| p[3] > 0));
+            for (y, x, &depth) in inside.cells() {
+                if y >= 68 * density && depth == 1.0 {
+                    cut.image[(y, x)] = [255; 4];
+                }
+            }
+            let (patched, _) = recover(&cut, &drawing, eyes).unwrap();
+            let solid = patched.map(|p| p[3] >= 128);
+            assert!(!morph::fill_holes(&solid).and_not(&solid).any());
+            assert!(patched.data().iter().all(|p| p[2] <= SKIN[2]));
             let recovered = Part::new("face", place, image);
             assert!(recover(&recovered, &drawing, eyes).is_none());
             let uninked = drawing.map(|&c| if c == INK { SKIN } else { c });
