@@ -117,7 +117,12 @@ async function run(step: Exclude<Step, { op: "reopen" }>, store: ProjectStore): 
     }
     case "put_blob": {
       const bytes = bytesOf(step.bytes);
-      if (step.claim === undefined) return store.putBlob(await blobHash(bytes), bytes);
+      if (step.claim === undefined) {
+        const writing = store.putBlob(await blobHash(bytes), bytes);
+        // The caller may reuse its buffer as soon as the store takes the bytes.
+        bytes.fill(0);
+        return writing;
+      }
       const claim = await hashOf(step.claim);
       try {
         await store.putBlob(claim, bytes);

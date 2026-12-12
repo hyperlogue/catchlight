@@ -137,8 +137,19 @@ export class LockedError extends Error {
 }
 
 /** The name a blob of these bytes goes by. */
-export async function blobHash(bytes: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", exact(bytes)));
+export function blobHash(bytes: Uint8Array): Promise<string> {
+  return digest(exact(bytes));
+}
+
+/** Hash and store the same snapshot, even if the caller reuses its buffer during the digest. */
+export async function checkedBlob(hash: string, bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  const copy = exact(bytes);
+  if ((await digest(copy)) !== hash) throw new HashMismatchError(hash);
+  return copy;
+}
+
+async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
@@ -241,8 +252,8 @@ export class MemoryProjectStore implements ProjectStore {
   }
 
   async putBlob(hash: string, bytes: Uint8Array): Promise<void> {
-    if ((await blobHash(bytes)) !== hash) throw new HashMismatchError(hash);
-    if (!this.#blobs.has(hash)) this.#blobs.set(hash, exact(bytes));
+    const copy = await checkedBlob(hash, bytes);
+    if (!this.#blobs.has(hash)) this.#blobs.set(hash, copy);
   }
 
   getBlob(hash: string, range?: ByteRange): Promise<Uint8Array> {
@@ -497,16 +508,17 @@ export class IndexedDbProjectStore implements ProjectStore {
     if (this.#readOnly) throw new ReadOnlyError();
     // Hashed before the transaction opens: one left idle across an await
     // on anything but its own requests commits itself.
-    if ((await blobHash(bytes)) !== hash) throw new HashMismatchError(hash);
+    const copy = await checkedBlob(hash, bytes);
+    if (this.#readOnly) throw new ReadOnlyError();
     const transaction = this.#db.transaction([BLOBS, CHUNKS], "readwrite");
     const done = finished(transaction);
     const blobs = transaction.objectStore(BLOBS);
     if ((await settled(blobs.count(hash))) === 0) {
       const chunks = transaction.objectStore(CHUNKS);
-      for (let at = 0, index = 0; at < bytes.length; at += CHUNK, index++) {
-        chunks.put(bytes.slice(at, at + CHUNK).buffer, [hash, index]);
+      for (let at = 0, index = 0; at < copy.length; at += CHUNK, index++) {
+        chunks.put(copy.slice(at, at + CHUNK).buffer, [hash, index]);
       }
-      blobs.put(bytes.length, hash);
+      blobs.put(copy.length, hash);
     }
     await done;
   }

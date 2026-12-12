@@ -3,7 +3,7 @@
  * [`ProjectStore`] for each key a session is saved under.
  */
 
-import { IndexedDbProjectStore, LockedError, MemoryProjectStore } from "./project-store.js";
+import { IndexedDbProjectStore, LockedError, MemoryProjectStore, ReadOnlyError } from "./project-store.js";
 import type { LockRequests, ProjectStore } from "./project-store.js";
 
 /** A store the library opened, to be closed when no session is kept in it. */
@@ -43,7 +43,12 @@ export class IndexedDbProjectLibrary implements ProjectLibrary {
   async create(key: string): Promise<HeldProjectStore> {
     // Held before it is emptied, so that no other tab's Project is.
     const held = await this.open(key, "write");
-    if ((await held.read([])).revision === 0) return held;
+    try {
+      if ((await held.read([])).revision === 0) return held;
+    } catch (cause) {
+      held.close();
+      throw cause;
+    }
     held.close();
     await this.delete(key);
     return this.open(key, "write");
@@ -66,15 +71,18 @@ export class IndexedDbProjectLibrary implements ProjectLibrary {
 /** Projects that last as long as the page: for tests, and hosts without IndexedDB. */
 export class MemoryProjectLibrary implements ProjectLibrary {
   readonly stores = new Map<string, MemoryProjectStore>();
-  #writing = new Set<string>();
+  #writing = new Map<string, symbol>();
 
   open(key: string, mode: "write" | "read" | "steal"): Promise<HeldProjectStore> {
     if (mode === "write" && this.#writing.has(key)) return Promise.reject(new LockedError());
     let store = this.stores.get(key);
     if (!store) this.stores.set(key, (store = new MemoryProjectStore()));
-    if (mode === "read") return Promise.resolve(held(store, () => {}));
-    this.#writing.add(key);
-    return Promise.resolve(held(store, () => this.#writing.delete(key)));
+    const token = Symbol();
+    if (mode !== "read") this.#writing.set(key, token);
+    const owns = () => this.#writing.get(key) === token;
+    return Promise.resolve(held(store, owns, () => {
+      if (owns()) this.#writing.delete(key);
+    }));
   }
 
   async create(key: string): Promise<HeldProjectStore> {
@@ -93,16 +101,16 @@ export class MemoryProjectLibrary implements ProjectLibrary {
   }
 }
 
-function held(store: ProjectStore, close: () => void): HeldProjectStore {
+function held(store: ProjectStore, owns: () => boolean, close: () => void): HeldProjectStore {
   return {
     read: (queries) => store.read(queries),
     collections: () => store.collections(),
-    commit: (expected, changes) => store.commit(expected, changes),
+    commit: (expected, changes) => owns() ? store.commit(expected, changes) : Promise.reject(new ReadOnlyError()),
     statBlobs: (hashes) => store.statBlobs(hashes),
-    putBlob: (hash, bytes) => store.putBlob(hash, bytes),
+    putBlob: (hash, bytes) => owns() ? store.putBlob(hash, bytes) : Promise.reject(new ReadOnlyError()),
     getBlob: (hash, range) => store.getBlob(hash, range),
     listBlobs: () => store.listBlobs(),
-    deleteBlobs: (hashes) => store.deleteBlobs(hashes),
+    deleteBlobs: (hashes) => owns() ? store.deleteBlobs(hashes) : Promise.reject(new ReadOnlyError()),
     close,
   };
 }

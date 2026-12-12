@@ -8,10 +8,9 @@
 
 import type { BlobStat, ByteRange, Change, ProjectRecord, ProjectStore, Query, Snapshot } from "./project-store.js";
 import {
-  blobHash,
+  checkedBlob,
   clampRange,
   ConflictError,
-  HashMismatchError,
   MissingBlobError,
 } from "./project-store.js";
 
@@ -102,8 +101,7 @@ export class ClpProjectStore implements ProjectStore {
   }
 
   async putBlob(hash: string, bytes: Uint8Array): Promise<void> {
-    if ((await blobHash(bytes)) !== hash) throw new HashMismatchError(hash);
-    this.#clp.putBlob(hash, bytes);
+    this.#clp.putBlob(hash, await checkedBlob(hash, bytes));
   }
 
   getBlob(hash: string, range?: ByteRange): Promise<Uint8Array> {

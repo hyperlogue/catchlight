@@ -3,6 +3,7 @@ import "fake-indexeddb/auto";
 import { describe, expect, test } from "bun:test";
 
 import cases from "../../../crates/catchlight-project/src/conformance/cases.json";
+import { MemoryProjectLibrary } from "./project-library.js";
 import { runConformance } from "./project-conformance.js";
 import type { Change, LockRequests, ProjectStore } from "./project-store.js";
 import {
@@ -17,6 +18,26 @@ import {
 } from "./project-store.js";
 
 const text = (value: string) => new TextEncoder().encode(value);
+
+test("only the current writer can change a memory project or release its lock", async () => {
+  const library = new MemoryProjectLibrary();
+  const first = await library.create("model");
+  const reader = await library.open("model", "read");
+  await expect(reader.commit(0, [])).rejects.toBeInstanceOf(ReadOnlyError);
+  const next = await library.open("model", "steal");
+  await expect(first.putBlob(await blobHash(text("x")), text("x"))).rejects.toBeInstanceOf(ReadOnlyError);
+  await expect(first.deleteBlobs([])).rejects.toBeInstanceOf(ReadOnlyError);
+  first.close();
+  await expect(library.open("model", "write")).rejects.toBeInstanceOf(LockedError);
+  expect(await next.commit(0, [])).toBe(1);
+  expect((await reader.read([])).revision).toBe(1);
+  next.close();
+  const last = await library.open("model", "write");
+  next.close();
+  await expect(library.open("model", "write")).rejects.toBeInstanceOf(LockedError);
+  last.close();
+  reader.close();
+});
 
 describe("MemoryProjectStore", () => {
   test("conforms", async () => {
