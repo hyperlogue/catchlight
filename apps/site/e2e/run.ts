@@ -80,6 +80,9 @@ await must("cargo", [
 // A project, which the server opens to be edited: a `.clm` it would only show.
 const serverModel = join(runtime, "models", "Lan.clp");
 await must(at("target", "debug", "catchlight-cli"), ["project", "create", OPEN_MODEL, "--out", serverModel]);
+// A second one, for the tab to read: the server holds the first open.
+const exchanged = join(runtime, "models", "Exchange.clp");
+await must(at("target", "debug", "catchlight-cli"), ["project", "create", OPEN_MODEL, "--out", exchanged]);
 
 if (
   process.env.E2E_BUILD === "1" ||
@@ -148,7 +151,14 @@ async function drive(name: string, args: string[], extra: Record<string, string>
   console.log(`\n=== ${name} ===`);
   const child = Bun.spawn(["bun", "run", "apps/site/e2e/drive.ts", ...args], {
     cwd: root,
-    env: { ...env, ...extra, OPEN_FILE: OPEN_MODEL, SHOTS: "target/e2e" },
+    env: {
+      ...env,
+      ...extra,
+      OPEN_FILE: OPEN_MODEL,
+      PROJECT_FILE: exchanged,
+      PROJECT_CLI: at("target", "debug", "catchlight-cli"),
+      SHOTS: "target/e2e",
+    },
     stdout: "inherit",
     stderr: "inherit",
   });
