@@ -187,19 +187,26 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ProjectCmd {
-    /// Make a new Project holding a model.
+    /// Make a new Project holding one or more models.
     Create {
-        /// The .clm to start from.
-        model: PathBuf,
+        /// The .clm files to start from, each named after its file.
+        #[arg(required = true)]
+        models: Vec<PathBuf>,
         /// The .clp to make. Refused if it exists.
+        #[arg(short, long)]
         out: PathBuf,
     },
-    /// Write the Project's model as a .clm, without anything else the
-    /// Project holds.
+    /// Write one of the Project's models as a .clm, without anything else
+    /// the Project holds.
     Export {
         /// The .clp to read.
         project: PathBuf,
+        /// The model to write, by its id or name. Needed only when the
+        /// Project holds more than one.
+        #[arg(long)]
+        model: Option<String>,
         /// The .clm to write.
+        #[arg(short, long)]
         out: PathBuf,
     },
     /// Read all of a Project and say what it holds and what is wrong
@@ -825,18 +832,23 @@ fn run(stdout: &mut dyn Write) -> Result<u8, Error> {
             let report = storage::run(&file)?;
             print_json(stdout, &report)?;
         }
-        Cmd::Project(ProjectCmd::Create { model, out }) => {
-            let made = project::create(&model, &out)?;
+        Cmd::Project(ProjectCmd::Create { models, out }) => {
+            let made = project::create(&models, &out)?;
             say!(
                 stdout,
-                "{}: {} records, {} blobs",
+                "{}: {} models, {} records, {} blobs",
                 out.display(),
+                made.models.len(),
                 made.records,
                 made.blobs
             );
         }
-        Cmd::Project(ProjectCmd::Export { project, out }) => {
-            project::export(&project, &out)?;
+        Cmd::Project(ProjectCmd::Export {
+            project,
+            model,
+            out,
+        }) => {
+            project::export(&project, model.as_deref(), &out)?;
             say!(stdout, "{}", out.display());
         }
         Cmd::Project(ProjectCmd::Check { project }) => {

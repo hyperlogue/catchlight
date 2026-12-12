@@ -87,6 +87,19 @@ pub enum Error {
         #[source]
         source: catchlight_project::ProjectError,
     },
+    #[error(
+        "{}: {}; it holds {held}",
+        .path.display(),
+        .asked.as_ref().map_or_else(
+            || "say which model with --model".to_string(),
+            |asked| format!("not exactly one model is {asked:?}"),
+        )
+    )]
+    ProjectModel {
+        path: PathBuf,
+        asked: Option<String>,
+        held: String,
+    },
     #[error("{}: {source}", .path.display())]
     Io {
         path: PathBuf,

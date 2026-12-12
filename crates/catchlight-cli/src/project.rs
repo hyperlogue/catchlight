@@ -2,9 +2,9 @@
 //! export its model, check it, and delete what nothing in it names.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use catchlight_project::{Checked, Project};
+use catchlight_project::{Checked, Contents, Project};
 use catchlight_project_sqlite::ClpFile;
 
 use crate::{Error, file};
@@ -20,12 +20,19 @@ fn open(path: &Path) -> Result<ClpFile, Error> {
     ClpFile::open(path).map_err(|e| failed(path)(e.into()))
 }
 
-/// Makes `out`, which must not exist, the Project of the model at `model`.
-/// Texture bytes are kept as they are.
-pub fn create(model: &Path, out: &Path) -> Result<Checked, Error> {
-    let loaded = file::load_model(model)?;
+/// Makes `out`, which must not exist, a Project holding the models at
+/// `models`, each named after its file. Texture bytes are kept as they are.
+pub fn create(models: &[PathBuf], out: &Path) -> Result<Checked, Error> {
+    let mut contents = Contents::default();
+    for path in models {
+        let name = path.file_stem().map_or_else(
+            || "model".to_string(),
+            |stem| stem.to_string_lossy().into_owned(),
+        );
+        contents.add(name, file::load_model(path)?);
+    }
     let made = ClpFile::create(out).map_err(|e| failed(out)(e.into()))?;
-    let written = Project::create(&made, &loaded)
+    let written = Project::create(&made, &contents)
         .and_then(|_| catchlight_project::check(&made))
         .map_err(failed(out));
     if written.is_err() {
@@ -36,11 +43,29 @@ pub fn create(model: &Path, out: &Path) -> Result<Checked, Error> {
     written
 }
 
-/// Writes the Project's model to `out` as a `.clm`, which holds nothing of
-/// the Project but the model.
-pub fn export(project: &Path, out: &Path) -> Result<(), Error> {
-    let (_, model) = Project::open(&open(project)?).map_err(failed(project))?;
-    file::write_model(&model, out)
+/// Writes one of the Project's models to `out` as a `.clm`, which holds
+/// nothing of the Project but that model. `model` is its Id or its name,
+/// and may be left out when the Project holds one model.
+pub fn export(project: &Path, model: Option<&str>, out: &Path) -> Result<(), Error> {
+    let (_, contents) = Project::open(&open(project)?).map_err(failed(project))?;
+    let wanted: Vec<_> = contents
+        .models
+        .iter()
+        .filter(|(id, held)| model.is_none_or(|m| m == id.as_str() || m == held.name))
+        .collect();
+    let [(_, held)] = wanted.as_slice() else {
+        return Err(Error::ProjectModel {
+            path: project.to_path_buf(),
+            asked: model.map(str::to_string),
+            held: contents
+                .models
+                .iter()
+                .map(|(id, held)| format!("{id} ({})", held.name))
+                .collect::<Vec<_>>()
+                .join(", "),
+        });
+    };
+    file::write_model(&held.model, out)
 }
 
 #[derive(Debug)]
@@ -61,6 +86,7 @@ impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Checked {
             revision,
+            models,
             records,
             record_bytes,
             blobs,
@@ -69,6 +95,9 @@ impl fmt::Display for Report {
             problems,
         } = &self.checked;
         writeln!(f, "revision {revision}")?;
+        for (id, name) in models {
+            writeln!(f, "model {id}: {name}")?;
+        }
         writeln!(f, "{records} records, {record_bytes} bytes")?;
         writeln!(f, "{blobs} blobs, {blob_bytes} bytes")?;
         let unnamed_bytes: u64 = unnamed.iter().map(|blob| blob.len).sum();

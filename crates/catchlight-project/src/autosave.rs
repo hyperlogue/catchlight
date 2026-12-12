@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use catchlight_core::Model;
 
-use crate::project::{Project, ProjectError};
+use crate::project::{Contents, Project, ProjectError, ProjectModel};
+use crate::records::ModelId;
 use crate::store::{ProjectStore, Revision};
 
 /// A save waits for edits to pause for `quiet`, but never longer than
@@ -44,7 +45,8 @@ pub enum SaveState {
 }
 
 enum Message {
-    Changed(Box<Model>),
+    Changed(ModelId, Box<ProjectModel>),
+    Removed(ModelId),
     Flush(mpsc::Sender<Result<Revision, ProjectError>>),
 }
 
@@ -57,10 +59,12 @@ pub struct Autosave {
 }
 
 impl Autosave {
-    /// `report` is called on the saving thread whenever the state changes.
+    /// `contents` is what `project` holds now. `report` is called on the
+    /// saving thread whenever the state changes.
     pub fn start(
         store: Arc<dyn ProjectStore>,
         project: Project,
+        contents: Contents,
         timing: Timing,
         report: impl Fn(&SaveState) + Send + 'static,
     ) -> Self {
@@ -71,6 +75,7 @@ impl Autosave {
             timing,
             report: Box::new(report),
             state: None,
+            contents,
             unsaved: None,
         };
         Self {
@@ -79,9 +84,16 @@ impl Autosave {
         }
     }
 
-    /// `model` is what an edit left: it replaces any model not yet saved.
-    pub fn changed(&self, model: Model) {
-        self.send(Message::Changed(Box::new(model)));
+    /// `model` is what an edit left the model `id` as, or a model new to
+    /// the Project: it replaces any state of that model not yet saved.
+    pub fn changed(&self, id: ModelId, name: impl Into<String>, model: Model) {
+        let name = name.into();
+        self.send(Message::Changed(id, Box::new(ProjectModel { name, model })));
+    }
+
+    /// The model `id` is no longer in the Project.
+    pub fn removed(&self, id: ModelId) {
+        self.send(Message::Removed(id));
     }
 
     /// Saves now, and returns once the store has every edit handed over.
@@ -120,7 +132,6 @@ impl Drop for Autosave {
 }
 
 struct Unsaved {
-    model: Box<Model>,
     due: Instant,
     first: Instant,
 }
@@ -131,6 +142,8 @@ struct Worker {
     timing: Timing,
     report: Box<dyn Fn(&SaveState) + Send>,
     state: Option<SaveState>,
+    /// The newest state handed over, saved or not.
+    contents: Contents,
     unsaved: Option<Unsaved>,
 }
 
@@ -144,7 +157,16 @@ impl Worker {
                 }
             };
             match message {
-                Ok(Message::Changed(model)) => {
+                Ok(message @ (Message::Changed(..) | Message::Removed(_))) => {
+                    match message {
+                        Message::Changed(id, model) => {
+                            self.contents.models.insert(id, *model);
+                        }
+                        Message::Removed(id) => {
+                            self.contents.models.remove(&id);
+                        }
+                        Message::Flush(_) => {}
+                    }
                     let now = Instant::now();
                     let first = self.unsaved.as_ref().map_or(now, |unsaved| unsaved.first);
                     // A failed save is not hurried by the next edit.
@@ -152,7 +174,7 @@ impl Worker {
                         (Some(SaveState::Failed(_)), Some(unsaved)) => unsaved.due,
                         _ => self.timing.due(first, now),
                     };
-                    self.unsaved = Some(Unsaved { model, due, first });
+                    self.unsaved = Some(Unsaved { due, first });
                     if !matches!(self.state, Some(SaveState::Failed(_))) {
                         self.set(SaveState::Unsaved);
                     }
@@ -175,7 +197,7 @@ impl Worker {
         let Some(mut unsaved) = self.unsaved.take() else {
             return Ok(self.project.revision());
         };
-        match self.project.save(&*self.store, &unsaved.model) {
+        match self.project.save(&*self.store, &self.contents) {
             Ok(saved) => {
                 self.set(SaveState::Saved(saved.revision));
                 Ok(saved.revision)

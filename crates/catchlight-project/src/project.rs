@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use catchlight_core::{LoadError, Model, ModelError};
 
-use crate::records::{self, Blobs, FORMAT, Records, TextureHashes};
+use crate::records::{self, FORMAT, ModelId, Records, TextureHashes};
 use crate::store::{BlobHash, Change, ProjectStore, Query, Record, Revision, Snapshot, StoreError};
 
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +24,8 @@ pub enum ProjectError {
     },
     #[error("the project has no record {key:?} of {collection}")]
     MissingRecord { collection: String, key: String },
+    #[error("{0:?} cannot name a model: use letters, digits, - and _")]
+    BadModelId(String),
     #[error("the thread that saves this project has stopped")]
     SavingStopped,
     #[error("there is no project here")]
@@ -36,16 +38,77 @@ pub enum ProjectError {
     OlderFormat { found: u32 },
 }
 
+/// A model in a Project, and the name the Project gives it.
+#[derive(Debug, Clone)]
+pub struct ProjectModel {
+    pub name: String,
+    pub model: Model,
+}
+
+/// What a Project holds: its models, each under an Id that stays its own
+/// for as long as it is in the Project.
+#[derive(Debug, Clone, Default)]
+pub struct Contents {
+    pub models: BTreeMap<ModelId, ProjectModel>,
+}
+
+impl Contents {
+    /// Adds `model` under an Id no model here has, and returns the Id.
+    pub fn add(&mut self, name: impl Into<String>, model: Model) -> ModelId {
+        let id = (1u64..)
+            .map(|nth| ModelId::unchecked(format!("m{nth}")))
+            .find(|id| !self.models.contains_key(id))
+            .unwrap_or_else(|| ModelId::unchecked("m0".to_string()));
+        let name = name.into();
+        self.models.insert(id.clone(), ProjectModel { name, model });
+        id
+    }
+
+    /// A Project of this one model.
+    #[must_use]
+    pub fn of(name: impl Into<String>, model: Model) -> Self {
+        let mut contents = Self::default();
+        contents.add(name, model);
+        contents
+    }
+}
+
+/// A model as it was last found to be what the store holds, so it is not
+/// encoded again until it changes: a model's generation is never reissued.
+#[derive(Debug)]
+struct Unchanged {
+    identity: u64,
+    generation: u64,
+    name: String,
+}
+
+impl Unchanged {
+    fn of(held: &ProjectModel) -> Self {
+        Self {
+            identity: held.model.identity(),
+            generation: held.model.generation(),
+            name: held.name.clone(),
+        }
+    }
+
+    fn is(&self, held: &ProjectModel) -> bool {
+        self.identity == held.model.identity()
+            && self.generation == held.model.generation()
+            && self.name == held.name
+    }
+}
+
 /// An open Project: what its store holds, so a save sends only what
 /// changed. It does no I/O of its own: [`plan`](Self::plan) says what a
 /// save must write and [`saved`](Self::saved) is told when it has been,
 /// which is all a store reached asynchronously needs. [`save`](Self::save)
 /// does both against a store at hand.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Project {
     revision: Revision,
     committed: Records,
-    textures: TextureHashes,
+    unchanged: HashMap<ModelId, Unchanged>,
+    textures: HashMap<ModelId, TextureHashes>,
 }
 
 /// What one save writes. Its blobs go first, the changes after in one
@@ -55,7 +118,8 @@ pub struct SavePlan {
     pub expected: Revision,
     pub blobs: Vec<(BlobHash, Arc<[u8]>)>,
     pub changes: Vec<Change>,
-    after: Records,
+    /// The models these changes bring the store up to.
+    unchanged: Vec<(ModelId, Unchanged)>,
 }
 
 impl SavePlan {
@@ -134,14 +198,17 @@ impl Opening {
     pub fn finish(
         self,
         blobs: &HashMap<BlobHash, Vec<u8>>,
-    ) -> Result<(Project, Model), ProjectError> {
-        let model = records::to_model(&self.records, blobs)?;
+    ) -> Result<(Project, Contents), ProjectError> {
+        let mut contents = Contents::default();
+        for (id, name, model) in records::to_models(&self.records, blobs)? {
+            contents.models.insert(id, ProjectModel { name, model });
+        }
         let project = Project {
             revision: self.revision,
             committed: self.records,
-            textures: TextureHashes::default(),
+            ..Project::default()
         };
-        Ok((project, model))
+        Ok((project, contents))
     }
 }
 
@@ -150,25 +217,20 @@ impl Project {
     /// into a store that must be empty.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            revision: Revision(0),
-            committed: Records::new(),
-            textures: TextureHashes::default(),
-        }
+        Self::default()
     }
 
-    /// Makes `store`, which must be empty, the Project of `model`.
-    pub fn create(store: &dyn ProjectStore, model: &Model) -> Result<Self, ProjectError> {
-        let snapshot = store.read(&records::queries())?;
-        if snapshot.revision != Revision(0) || !snapshot.records.is_empty() {
+    /// Makes `store`, which must be empty, the Project of `contents`.
+    pub fn create(store: &dyn ProjectStore, contents: &Contents) -> Result<Self, ProjectError> {
+        if store.read(&[])?.revision != Revision(0) || !store.collections()?.is_empty() {
             return Err(ProjectError::AlreadyAProject);
         }
         let mut project = Self::new();
-        project.save(store, model)?;
+        project.save(store, contents)?;
         Ok(project)
     }
 
-    pub fn open(store: &dyn ProjectStore) -> Result<(Self, Model), ProjectError> {
+    pub fn open(store: &dyn ProjectStore) -> Result<(Self, Contents), ProjectError> {
         let opening = Opening::new(store.read(&Opening::queries())?)?;
         let mut blobs = HashMap::with_capacity(opening.blobs().len());
         for hash in opening.blobs() {
@@ -182,21 +244,59 @@ impl Project {
         self.revision
     }
 
-    /// What saving `model` must write, or `None` when the store has it all.
-    pub fn plan(&mut self, model: &Model) -> Result<Option<SavePlan>, ProjectError> {
-        let (after, blobs) = records::of_model(model, &mut self.textures)?;
+    /// What saving `contents` must write, or `None` when the store has it
+    /// all.
+    pub fn plan(&mut self, contents: &Contents) -> Result<Option<SavePlan>, ProjectError> {
         let mut changes = Vec::new();
-        for (key, value) in &after {
-            if self.committed.get(key) != Some(value) {
-                changes.push(Change::Put(Record {
-                    collection: key.0.clone(),
-                    key: key.1.clone(),
-                    value: value.clone(),
-                }));
+        let mut blobs = BTreeMap::new();
+        let mut unchanged = Vec::new();
+        let put = |(key, value): (&records::RecordKey, &Vec<u8>)| {
+            Change::Put(Record {
+                collection: key.0.clone(),
+                key: key.1.clone(),
+                value: value.clone(),
+            })
+        };
+
+        let (meta_key, meta) = records::meta()?;
+        if self.committed.get(&meta_key) != Some(&meta) {
+            changes.push(put((&meta_key, &meta)));
+        }
+        for (id, held) in &contents.models {
+            if self.unchanged.get(id).is_some_and(|same| same.is(held)) {
+                continue;
+            }
+            let hashes = self.textures.entry(id.clone()).or_default();
+            let (after, named) = records::of_model(id, &held.name, &held.model, hashes)?;
+            let before = changes.len();
+            changes.extend(
+                after
+                    .iter()
+                    .filter(|(key, value)| self.committed.get(*key) != Some(*value))
+                    .map(put),
+            );
+            for key in self.committed.keys() {
+                if records::is_of_model(key, id) && !after.contains_key(key) {
+                    changes.push(Change::Delete {
+                        collection: key.0.clone(),
+                        key: key.1.clone(),
+                    });
+                }
+            }
+            if changes.len() == before {
+                self.unchanged.insert(id.clone(), Unchanged::of(held));
+            } else {
+                blobs.extend(named);
+                unchanged.push((id.clone(), Unchanged::of(held)));
             }
         }
+        // Models the store holds that are no longer in the Project.
+        let gone: Vec<ModelId> = records::model_ids(&self.committed)?
+            .into_iter()
+            .filter(|id| !contents.models.contains_key(id))
+            .collect();
         for key in self.committed.keys() {
-            if !after.contains_key(key) {
+            if gone.iter().any(|id| records::is_of_model(key, id)) {
                 changes.push(Change::Delete {
                     collection: key.0.clone(),
                     key: key.1.clone(),
@@ -206,32 +306,45 @@ impl Project {
         if changes.is_empty() {
             return Ok(None);
         }
-        Ok(Some(SavePlan {
-            expected: self.revision,
-            blobs: self.new_blobs(blobs)?.into_iter().collect(),
-            changes,
-            after,
-        }))
-    }
-
-    /// Those of `blobs` no committed record names: the rest are in the
-    /// store already.
-    fn new_blobs(&self, mut blobs: Blobs) -> Result<Blobs, ProjectError> {
+        // What a committed record names is in the store already.
         for held in records::blobs_named(&self.committed)? {
             blobs.remove(&held);
         }
-        Ok(blobs)
+        Ok(Some(SavePlan {
+            expected: self.revision,
+            blobs: blobs.into_iter().collect(),
+            changes,
+            unchanged,
+        }))
     }
 
     /// `plan` was committed as `revision`.
     pub fn saved(&mut self, plan: SavePlan, revision: Revision) {
-        self.committed = plan.after;
+        for change in plan.changes {
+            match change {
+                Change::Put(record) => {
+                    self.committed
+                        .insert((record.collection, record.key), record.value);
+                }
+                Change::Delete { collection, key } => {
+                    self.committed.remove(&(collection, key));
+                }
+            }
+        }
+        self.unchanged.extend(plan.unchanged);
+        let held = records::model_ids(&self.committed).unwrap_or_default();
+        self.unchanged.retain(|id, _| held.contains(id));
+        self.textures.retain(|id, _| held.contains(id));
         self.revision = revision;
     }
 
-    /// Writes what `model` changed since the last save.
-    pub fn save(&mut self, store: &dyn ProjectStore, model: &Model) -> Result<Saved, ProjectError> {
-        let Some(plan) = self.plan(model)? else {
+    /// Writes what `contents` changed since the last save.
+    pub fn save(
+        &mut self,
+        store: &dyn ProjectStore,
+        contents: &Contents,
+    ) -> Result<Saved, ProjectError> {
+        let Some(plan) = self.plan(contents)? else {
             return Ok(Saved {
                 revision: self.revision,
                 ..Saved::default()
@@ -254,11 +367,5 @@ impl Project {
         saved.revision = store.commit(plan.expected, &plan.changes)?;
         self.saved(plan, saved.revision);
         Ok(saved)
-    }
-}
-
-impl Default for Project {
-    fn default() -> Self {
-        Self::new()
     }
 }

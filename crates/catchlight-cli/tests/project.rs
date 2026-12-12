@@ -21,9 +21,15 @@ fn run(args: &[&std::ffi::OsStr]) -> (i32, String, String) {
     )
 }
 
+/// `create` and `export` take their last path as `--out`.
 fn project(command: &str, paths: &[&Path]) -> (i32, String, String) {
     let mut args = vec!["project".as_ref(), command.as_ref()];
-    args.extend(paths.iter().map(|path| path.as_os_str()));
+    let (last, first) = paths.split_last().unwrap();
+    args.extend(first.iter().map(|path| path.as_os_str()));
+    if matches!(command, "create" | "export") {
+        args.push("--out".as_ref());
+    }
+    args.push(last.as_os_str());
     run(&args)
 }
 
@@ -122,4 +128,46 @@ fn gc_deletes_what_nothing_names_and_shrinks_the_file() {
         std::fs::read(fixture("welded_seam")).unwrap(),
         std::fs::read(&out).unwrap()
     );
+}
+
+#[test]
+fn a_project_of_several_models_exports_the_one_asked_for() {
+    let dir = tmp("project-several");
+    let clp = dir.join("p.clp");
+    let seam = fixture("welded_seam");
+    let grid = fixture("two_param_grid");
+    let (code, stdout, stderr) = project("create", &[&seam, &grid, &clp]);
+    assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+    assert!(stdout.contains("2 models"), "{stdout}");
+    let (_, stdout, _) = project("check", &[&clp]);
+    assert!(
+        stdout.contains("model m1: welded_seam\nmodel m2: two_param_grid"),
+        "{stdout}"
+    );
+
+    let out = dir.join("out.clm");
+    let (code, _, stderr) = project("export", &[&clp, &out]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("--model") && stderr.contains("m2 (two_param_grid)"),
+        "{stderr}"
+    );
+
+    let by = |model: &str| {
+        let args: [&std::ffi::OsStr; 7] = [
+            "project".as_ref(),
+            "export".as_ref(),
+            clp.as_os_str(),
+            "--model".as_ref(),
+            model.as_ref(),
+            "--out".as_ref(),
+            out.as_os_str(),
+        ];
+        run(&args).0
+    };
+    assert_eq!(by("two_param_grid"), 0);
+    assert_eq!(std::fs::read(&grid).unwrap(), std::fs::read(&out).unwrap());
+    assert_eq!(by("m1"), 0);
+    assert_eq!(std::fs::read(&seam).unwrap(), std::fs::read(&out).unwrap());
+    assert_eq!(by("nobody"), 2);
 }

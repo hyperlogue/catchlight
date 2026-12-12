@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use catchlight_core::Model;
-use catchlight_project::{Project, ProjectStore, Query, Revision};
+use catchlight_project::{Contents, Project, ProjectStore, Query, Revision};
 use catchlight_project_sqlite::ClpFile;
 
 fn model(path: &str) -> Model {
@@ -15,6 +15,17 @@ fn model(path: &str) -> Model {
     Model::from_clm_bytes(&std::fs::read(path).unwrap()).unwrap()
 }
 
+fn one(model: &Model) -> Contents {
+    Contents::of("model", model.clone())
+}
+
+fn open(store: &dyn ProjectStore) -> (Project, Model) {
+    let (project, contents) = Project::open(store).unwrap();
+    assert_eq!(contents.models.len(), 1);
+    let held = contents.models.into_values().next().unwrap();
+    (project, held.model)
+}
+
 #[test]
 fn a_project_saved_to_a_clp_file_reopens_with_its_edits() {
     let dir = tempfile::tempdir().unwrap();
@@ -22,18 +33,21 @@ fn a_project_saved_to_a_clp_file_reopens_with_its_edits() {
     let mut model = model("tests/models/two_param_grid.clm");
 
     let file = ClpFile::create(&path).unwrap();
-    let mut project = Project::create(&file, &model).unwrap();
+    let mut project = Project::create(&file, &one(&model)).unwrap();
     let param = model.param_ids()[0].clone();
     let max = model.param(&param).unwrap().max;
     model.set_param_default(&param, max).unwrap();
-    assert_eq!(project.save(&file, &model).unwrap().revision, Revision(2));
+    assert_eq!(
+        project.save(&file, &one(&model)).unwrap().revision,
+        Revision(2)
+    );
     drop(file);
 
     let file = ClpFile::open(&path).unwrap();
-    let (mut project, reopened) = Project::open(&file).unwrap();
+    let (mut project, reopened) = open(&file);
     assert_eq!(project.revision(), Revision(2));
     assert!(model.authored_eq(&reopened).unwrap());
-    assert!(project.plan(&reopened).unwrap().is_none());
+    assert!(project.plan(&one(&reopened)).unwrap().is_none());
 }
 
 #[test]
@@ -47,7 +61,7 @@ fn what_saving_a_character_costs() {
 
     let file = ClpFile::create(&path).unwrap();
     let started = Instant::now();
-    let mut project = Project::create(&file, &model).unwrap();
+    let mut project = Project::create(&file, &one(&model)).unwrap();
     println!("create: {:?}", started.elapsed());
 
     for collection in [
@@ -68,14 +82,14 @@ fn what_saving_a_character_costs() {
     }
 
     let started = Instant::now();
-    assert!(project.plan(&model).unwrap().is_none());
+    assert!(project.plan(&one(&model)).unwrap().is_none());
     println!("plan, nothing changed: {:?}", started.elapsed());
 
     let param = model.param_ids()[0].clone();
     let max = model.param(&param).unwrap().max;
     model.set_param_default(&param, max).unwrap();
     let started = Instant::now();
-    let saved = project.save(&file, &model).unwrap();
+    let saved = project.save(&file, &one(&model)).unwrap();
     println!("save, one parameter: {:?}, {saved:?}", started.elapsed());
 
     let binding = model
@@ -92,7 +106,7 @@ fn what_saving_a_character_costs() {
         .clone();
     model.invert_binding(&binding).unwrap();
     let started = Instant::now();
-    let saved = project.save(&file, &model).unwrap();
+    let saved = project.save(&file, &one(&model)).unwrap();
     println!(
         "save, one binding inverted: {:?}, {saved:?}",
         started.elapsed()
@@ -102,7 +116,7 @@ fn what_saving_a_character_costs() {
     println!(".clp: {} bytes", std::fs::metadata(&path).unwrap().len());
     let started = Instant::now();
     let file = ClpFile::open(&path).unwrap();
-    let (_, reopened) = Project::open(&file).unwrap();
+    let (_, reopened) = open(&file);
     println!("open: {:?}", started.elapsed());
     assert!(model.authored_eq(&reopened).unwrap());
 }

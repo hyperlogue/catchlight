@@ -11,6 +11,8 @@ use crate::store::{BlobHash, BlobStat, ProjectStore, Revision, StoreError};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked {
     pub revision: Revision,
+    /// The models it holds, by Id and name. Empty when it does not open.
+    pub models: Vec<(String, String)>,
     pub records: usize,
     pub record_bytes: u64,
     pub blobs: usize,
@@ -25,6 +27,7 @@ pub fn check(store: &dyn ProjectStore) -> Result<Checked, ProjectError> {
     let snapshot = store.read(&Opening::queries())?;
     let mut checked = Checked {
         revision: snapshot.revision,
+        models: Vec::new(),
         records: snapshot.records.len(),
         record_bytes: snapshot.records.iter().map(|r| r.value.len() as u64).sum(),
         blobs: 0,
@@ -63,7 +66,13 @@ pub fn check(store: &dyn ProjectStore) -> Result<Checked, ProjectError> {
         // Said once here, not once per record that names it.
         Err(ProjectError::Store(StoreError::MissingBlob(_))) => {}
         Err(e) => checked.problems.push(e.to_string()),
-        Ok(_) => {}
+        Ok((_, contents)) => {
+            checked.models = contents
+                .models
+                .iter()
+                .map(|(id, held)| (id.to_string(), held.name.clone()))
+                .collect();
+        }
     }
     for hash in named {
         if !bytes.contains_key(&hash) {

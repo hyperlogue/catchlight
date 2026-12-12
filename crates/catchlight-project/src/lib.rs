@@ -17,8 +17,8 @@ mod store;
 pub use autosave::{Autosave, SaveState, Timing};
 pub use maintain::{Checked, check, collect_garbage};
 pub use memory::MemoryStore;
-pub use project::{Opening, Project, ProjectError, SavePlan, Saved};
-pub use records::FORMAT;
+pub use project::{Contents, Opening, Project, ProjectError, ProjectModel, SavePlan, Saved};
+pub use records::{FORMAT, ModelId};
 pub use store::{
     BadBlobHash, BlobHash, BlobStat, Change, ProjectStore, Query, Record, Revision, Select,
     Snapshot, StoreError, clamp_range, copy,

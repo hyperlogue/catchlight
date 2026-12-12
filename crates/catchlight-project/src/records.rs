@@ -1,9 +1,14 @@
-//! A model as the records and blobs a Project keeps it in.
+//! What a Project holds, as the records and blobs it is kept in.
 //!
-//! One record per node, parameter, binding, texture and extension, so a
-//! save writes only what an edit touched; what gives them their order is a
+//! A Project holds any number of models, each under an Id of its own that
+//! starts the key of every record of it: `<model>/<item>`. A model is one
+//! record per node, parameter, binding, texture and extension, so a save
+//! writes only what an edit touched; what gives them their order is a
 //! record of its own. Texture, extension and unrecognised-section bytes are
 //! blobs. Values are CBOR of the `.clm` structure's own types.
+//!
+//! Nothing here assumes models are all a Project holds: another kind of
+//! thing takes collections of its own and names models by their Id.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -25,6 +30,9 @@ pub const FORMAT: u32 = 1;
 
 const META: &str = "meta";
 const FORMAT_KEY: &str = "format";
+/// One record per model, under its Id: what the Project knows of the model
+/// that the model does not say itself.
+const MODELS: &str = "models";
 const MODEL: &str = "model";
 const ORDER: &str = "order";
 const WELDS: &str = "welds";
@@ -42,15 +50,60 @@ pub type Blobs = BTreeMap<BlobHash, Arc<[u8]>>;
 
 /// Everything read when a Project is opened.
 pub fn queries() -> Vec<Query> {
-    [META, MODEL, NODES, PARAMS, BINDINGS, TEXTURES, EXTENSIONS]
-        .into_iter()
-        .map(Query::all)
-        .collect()
+    [
+        META, MODELS, MODEL, NODES, PARAMS, BINDINGS, TEXTURES, EXTENSIONS,
+    ]
+    .into_iter()
+    .map(Query::all)
+    .collect()
 }
 
 #[derive(Serialize, Deserialize)]
 struct Meta {
     format: u32,
+}
+
+/// Names a model within its Project, and never changes while the model is
+/// in it. Letters, digits, `-` and `_`: an Id starts record keys, where `/`
+/// ends it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModelId(String);
+
+impl ModelId {
+    pub fn new(id: impl Into<String>) -> Result<Self, ProjectError> {
+        let id = id.into();
+        let fits = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if id.is_empty() || !id.chars().all(fits) {
+            return Err(ProjectError::BadModelId(id));
+        }
+        Ok(Self(id))
+    }
+
+    /// For an Id made here, of characters known to fit.
+    pub(crate) const fn unchecked(id: String) -> Self {
+        Self(id)
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The key of this model's record `item`.
+    fn key(&self, item: &str) -> String {
+        format!("{}/{item}", self.0)
+    }
+}
+
+impl std::fmt::Display for ModelId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ModelEntry {
+    name: String,
 }
 
 /// What the per-item collections cannot say: the order of their items.
@@ -148,8 +201,36 @@ impl TextureHashes {
     }
 }
 
-/// The records `model` is kept as, and every blob they name.
+/// The record every Project has, whatever it holds.
+pub fn meta() -> Result<(RecordKey, Vec<u8>), ProjectError> {
+    Ok((at(META, FORMAT_KEY), encode(&Meta { format: FORMAT })?))
+}
+
+/// The models `records` hold.
+pub fn model_ids(records: &Records) -> Result<Vec<ModelId>, ProjectError> {
+    records
+        .range(at(MODELS, "")..)
+        .take_while(|(key, _)| key.0 == MODELS)
+        .map(|(key, _)| ModelId::new(key.1.clone()))
+        .collect()
+}
+
+/// Whether `key` is a record of the model `id`.
+pub fn is_of_model(key: &RecordKey, id: &ModelId) -> bool {
+    match key.0.as_str() {
+        MODELS => key.1 == id.as_str(),
+        MODEL | NODES | PARAMS | BINDINGS | TEXTURES | EXTENSIONS => key
+            .1
+            .strip_prefix(id.as_str())
+            .is_some_and(|rest| rest.starts_with('/')),
+        _ => false,
+    }
+}
+
+/// The records the model `id` is kept as, and every blob they name.
 pub fn of_model(
+    id: &ModelId,
+    name: &str,
     model: &Model,
     hashes: &mut TextureHashes,
 ) -> Result<(Records, Blobs), ProjectError> {
@@ -160,7 +241,10 @@ pub fn of_model(
         blobs.insert(hash, bytes);
         hash
     };
-    records.insert(at(META, FORMAT_KEY), encode(&Meta { format: FORMAT })?);
+    let entry = ModelEntry {
+        name: name.to_string(),
+    };
+    records.insert(at(MODELS, id.as_str()), encode(&entry)?);
 
     let mut order = Order {
         nodes: Vec::with_capacity(doc.nodes.len()),
@@ -169,31 +253,34 @@ pub fn of_model(
         textures: model.texture_ids().to_vec(),
     };
     for node in &doc.nodes {
-        records.insert(at(NODES, node.id.as_str()), encode(node)?);
+        records.insert(at(NODES, id.key(node.id.as_str())), encode(node)?);
         order.nodes.push(node.id.clone());
     }
     for param in &doc.params {
-        records.insert(at(PARAMS, param.id.as_str()), encode(param)?);
+        records.insert(at(PARAMS, id.key(param.id.as_str())), encode(param)?);
         order.params.push(param.id.clone());
     }
     for binding in &doc.bindings {
         let key = binding_key(binding);
-        records.insert(at(BINDINGS, key.clone()), encode(binding)?);
+        records.insert(at(BINDINGS, id.key(&key)), encode(binding)?);
         order.bindings.push(key);
     }
-    records.insert(at(MODEL, WELDS), encode(&doc.welds)?);
+    records.insert(at(MODEL, id.key(WELDS)), encode(&doc.welds)?);
 
     hashes.0.retain(|id, _| model.texture(id).is_some());
-    for id in model.texture_ids() {
-        let Some(texture) = model.texture(id) else {
+    for texture_id in model.texture_ids() {
+        let Some(texture) = model.texture(texture_id) else {
             continue;
         };
         let record = TextureRecord {
             encoding: texture.encoding,
             alpha: texture.alpha,
-            blob: keep(Arc::clone(&texture.data), hashes.of(id, &texture.data)),
+            blob: keep(
+                Arc::clone(&texture.data),
+                hashes.of(texture_id, &texture.data),
+            ),
         };
-        records.insert(at(TEXTURES, id.as_str()), encode(&record)?);
+        records.insert(at(TEXTURES, id.key(texture_id.as_str())), encode(&record)?);
     }
 
     let mut payloads: HashMap<ExtensionKey, Vec<u8>> = model
@@ -210,7 +297,7 @@ pub fn of_model(
             value: value.clone(),
             blob,
         };
-        records.insert(at(EXTENSIONS, key.as_str()), encode(&record)?);
+        records.insert(at(EXTENSIONS, id.key(key.as_str())), encode(&record)?);
     }
 
     let sections: Vec<SectionRecord> = model
@@ -221,8 +308,8 @@ pub fn of_model(
             blob: keep(Arc::clone(&section.data), BlobHash::of(&section.data)),
         })
         .collect();
-    records.insert(at(MODEL, SECTIONS), encode(&sections)?);
-    records.insert(at(MODEL, ORDER), encode(&order)?);
+    records.insert(at(MODEL, id.key(SECTIONS)), encode(&sections)?);
+    records.insert(at(MODEL, id.key(ORDER)), encode(&order)?);
     Ok((records, blobs))
 }
 
@@ -242,7 +329,7 @@ pub fn blobs_named(records: &Records) -> Result<Vec<BlobHash>, ProjectError> {
         match key.0.as_str() {
             TEXTURES => named.push(decode::<TextureRecord>(key, bytes)?.blob),
             EXTENSIONS => named.extend(decode::<ExtensionRecord>(key, bytes)?.blob),
-            MODEL if key.1 == SECTIONS => named.extend(
+            MODEL if key.1.ends_with(&format!("/{SECTIONS}")) => named.extend(
                 decode::<Vec<SectionRecord>>(key, bytes)?
                     .iter()
                     .map(|section| section.blob),
@@ -255,12 +342,31 @@ pub fn blobs_named(records: &Records) -> Result<Vec<BlobHash>, ProjectError> {
     Ok(named)
 }
 
-pub fn to_model(
+/// Every model `records` hold, with its name.
+pub fn to_models(
+    records: &Records,
+    blobs: &HashMap<BlobHash, Vec<u8>>,
+) -> Result<Vec<(ModelId, String, Model)>, ProjectError> {
+    let mut models = Vec::new();
+    for (key, bytes) in records.range(at(MODELS, "")..) {
+        if key.0 != MODELS {
+            break;
+        }
+        let id = ModelId::new(key.1.clone())?;
+        let entry: ModelEntry = decode(key, bytes)?;
+        let model = to_model(&id, records, blobs)?;
+        models.push((id, entry.name, model));
+    }
+    Ok(models)
+}
+
+fn to_model(
+    id: &ModelId,
     records: &Records,
     blobs: &HashMap<BlobHash, Vec<u8>>,
 ) -> Result<Model, ProjectError> {
-    let one = |collection: &str, key: &str| {
-        let key = at(collection, key);
+    let one = |collection: &str, item: &str| {
+        let key = at(collection, id.key(item));
         match records.get(&key) {
             Some(bytes) => Ok((key, bytes)),
             None => Err(ProjectError::MissingRecord {
@@ -283,43 +389,45 @@ pub fn to_model(
         welds: get::<Vec<ClmWeld>>(one(MODEL, WELDS)?)?,
         ..ClmStructure::default()
     };
-    for id in &order.nodes {
-        doc.nodes.push(get::<ClmNode>(one(NODES, id.as_str())?)?);
+    for node in &order.nodes {
+        doc.nodes.push(get::<ClmNode>(one(NODES, node.as_str())?)?);
     }
-    for id in &order.params {
-        doc.params.push(get::<ClmParam>(one(PARAMS, id.as_str())?)?);
+    for param in &order.params {
+        doc.params
+            .push(get::<ClmParam>(one(PARAMS, param.as_str())?)?);
     }
     for key in &order.bindings {
         doc.bindings.push(get::<ClmBinding>(one(BINDINGS, key)?)?);
     }
     let mut textures = Vec::with_capacity(order.textures.len());
-    for id in &order.textures {
-        let record: TextureRecord = get(one(TEXTURES, id.as_str())?)?;
+    for texture in &order.textures {
+        let record: TextureRecord = get(one(TEXTURES, texture.as_str())?)?;
         textures.push(ClmTexture {
-            id: id.clone(),
+            id: texture.clone(),
             encoding: record.encoding,
             alpha: record.alpha,
             data: blob(record.blob)?.clone(),
         });
     }
     let mut extensions = Vec::new();
-    for (key, bytes) in records.range(at(EXTENSIONS, "")..) {
-        if key.0 != EXTENSIONS {
+    let prefix = id.key("");
+    for (key, bytes) in records.range(at(EXTENSIONS, prefix.clone())..) {
+        let Some(extension) = key.1.strip_prefix(&prefix).filter(|_| key.0 == EXTENSIONS) else {
             break;
-        }
+        };
         let record: ExtensionRecord = decode(key, bytes)?;
-        let id = ExtensionKey::new(key.1.clone()).map_err(|e| ProjectError::BadRecord {
+        let extension = ExtensionKey::new(extension).map_err(|e| ProjectError::BadRecord {
             collection: key.0.clone(),
             key: key.1.clone(),
             why: e.to_string(),
         })?;
         if let Some(hash) = record.blob {
             extensions.push(ClmExtensionBlob {
-                key: id.clone(),
+                key: extension.clone(),
                 data: blob(hash)?.clone(),
             });
         }
-        doc.extensions.insert(id, record.value);
+        doc.extensions.insert(extension, record.value);
     }
     let mut unknown_sections = Vec::new();
     for section in get::<Vec<SectionRecord>>(one(MODEL, SECTIONS)?)? {

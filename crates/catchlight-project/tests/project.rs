@@ -8,7 +8,8 @@ use catchlight_core::formats::clm::{TextureAlpha, TextureEncoding};
 use catchlight_core::id::TexId;
 use catchlight_core::{Model, ModelNodeKind, ModelTexture, NodeId};
 use catchlight_project::{
-    Change, MemoryStore, Project, ProjectError, ProjectStore, Query, Record, Revision, StoreError,
+    Change, Contents, MemoryStore, ModelId, Project, ProjectError, ProjectStore, Query, Record,
+    Revision, StoreError,
 };
 
 fn models() -> PathBuf {
@@ -17,6 +18,17 @@ fn models() -> PathBuf {
 
 fn model(name: &str) -> Model {
     Model::from_clm_bytes(&std::fs::read(models().join(name)).unwrap()).unwrap()
+}
+
+fn one(model: &Model) -> Contents {
+    Contents::of("model", model.clone())
+}
+
+fn open(store: &dyn ProjectStore) -> (Project, Model) {
+    let (project, contents) = Project::open(store).unwrap();
+    assert_eq!(contents.models.len(), 1);
+    let held = contents.models.into_values().next().unwrap();
+    (project, held.model)
 }
 
 fn a_part(model: &Model) -> NodeId {
@@ -50,8 +62,8 @@ fn every_model_comes_back_as_it_went_in() {
         let bytes = std::fs::read(&path).unwrap();
         let before = Model::from_clm_bytes(&bytes).unwrap();
         let store = MemoryStore::new();
-        Project::create(&store, &before).unwrap();
-        let (_, after) = Project::open(&store).unwrap();
+        Project::create(&store, &one(&before)).unwrap();
+        let (_, after) = open(&store);
         assert!(before.authored_eq(&after).unwrap(), "{}", path.display());
         assert_eq!(
             before.to_clm_bytes().unwrap(),
@@ -68,24 +80,24 @@ fn every_model_comes_back_as_it_went_in() {
 fn saving_an_unchanged_model_writes_nothing() {
     let model = model("welded_seam.clm");
     let store = MemoryStore::new();
-    let mut project = Project::create(&store, &model).unwrap();
+    let mut project = Project::create(&store, &one(&model)).unwrap();
     assert_eq!(project.revision(), Revision(1));
 
-    let again = project.save(&store, &model).unwrap();
+    let again = project.save(&store, &one(&model)).unwrap();
     assert_eq!(
         (again.revision, again.records, again.blobs),
         (Revision(1), 0, 0)
     );
 
-    let (mut reopened, same) = Project::open(&store).unwrap();
-    assert!(reopened.plan(&same).unwrap().is_none());
+    let (mut reopened, same) = open(&store);
+    assert!(reopened.plan(&one(&same)).unwrap().is_none());
 }
 
 #[test]
 fn an_edit_writes_only_the_records_it_touched() {
     let mut model = model("two_param_grid.clm");
     let store = MemoryStore::new();
-    let mut project = Project::create(&store, &model).unwrap();
+    let mut project = Project::create(&store, &one(&model)).unwrap();
 
     let param = model.param_ids()[0].clone();
     let (min, max) = {
@@ -95,7 +107,7 @@ fn an_edit_writes_only_the_records_it_touched() {
     model
         .set_param_default(&param, (min + max) / 2.0 + (max - min) / 8.0)
         .unwrap();
-    let plan = project.plan(&model).unwrap().unwrap();
+    let plan = project.plan(&one(&model)).unwrap().unwrap();
     assert_eq!(plan.blobs.len(), 0);
     let [
         Change::Put(Record {
@@ -107,13 +119,13 @@ fn an_edit_writes_only_the_records_it_touched() {
     };
     assert_eq!(
         (collection.as_str(), key.as_str()),
-        ("model.param", param.as_str())
+        ("model.param", format!("m1/{param}").as_str())
     );
 
-    let saved = project.save(&store, &model).unwrap();
+    let saved = project.save(&store, &one(&model)).unwrap();
     assert_eq!((saved.revision, saved.records), (Revision(2), 1));
     assert!(saved.record_bytes < 200, "{saved:?}");
-    let (_, reopened) = Project::open(&store).unwrap();
+    let (_, reopened) = open(&store);
     assert!(model.authored_eq(&reopened).unwrap());
 }
 
@@ -121,26 +133,26 @@ fn an_edit_writes_only_the_records_it_touched() {
 fn a_new_texture_is_one_new_blob_and_equal_bytes_are_kept_once() {
     let mut model = model("welded_seam.clm");
     let store = MemoryStore::new();
-    let mut project = Project::create(&store, &model).unwrap();
+    let mut project = Project::create(&store, &one(&model)).unwrap();
     let before = store.list_blobs().unwrap().len();
 
     let part = a_part(&model);
     model
         .add_texture_with_id(TexId::new("new-one").unwrap(), &part, png(10))
         .unwrap();
-    let saved = project.save(&store, &model).unwrap();
+    let saved = project.save(&store, &one(&model)).unwrap();
     assert_eq!(saved.blobs, 1);
-    let (_, reopened) = Project::open(&store).unwrap();
+    let (_, reopened) = open(&store);
     assert!(model.authored_eq(&reopened).unwrap());
 
     // The same picture under another Id, held in another allocation.
     model
         .add_texture_with_id(TexId::new("new-two").unwrap(), &part, png(10))
         .unwrap();
-    let saved = project.save(&store, &model).unwrap();
+    let saved = project.save(&store, &one(&model)).unwrap();
     assert_eq!(saved.blobs, 0);
     assert!(store.list_blobs().unwrap().len() <= before + 1);
-    let (_, reopened) = Project::open(&store).unwrap();
+    let (_, reopened) = open(&store);
     assert!(model.authored_eq(&reopened).unwrap());
 }
 
@@ -148,21 +160,25 @@ fn a_new_texture_is_one_new_blob_and_equal_bytes_are_kept_once() {
 fn deleting_a_node_deletes_its_records() {
     let mut model = model("welded_seam.clm");
     let store = MemoryStore::new();
-    let mut project = Project::create(&store, &model).unwrap();
+    let mut project = Project::create(&store, &one(&model)).unwrap();
 
     let part = a_part(&model);
     model.delete_node(&part).unwrap();
-    let plan = project.plan(&model).unwrap().unwrap();
+    let plan = project.plan(&one(&model)).unwrap().unwrap();
     let gone = Change::Delete {
         collection: "model.node".to_string(),
-        key: part.as_str().to_string(),
+        key: format!("m1/{part}"),
     };
     assert!(plan.changes.contains(&gone), "{:?}", plan.changes);
-    project.save(&store, &model).unwrap();
+    project.save(&store, &one(&model)).unwrap();
 
     let nodes = store.read(&[Query::all("model.node")]).unwrap().records;
-    assert!(nodes.iter().all(|record| record.key != part.as_str()));
-    let (_, reopened) = Project::open(&store).unwrap();
+    assert!(
+        nodes
+            .iter()
+            .all(|record| record.key != format!("m1/{part}"))
+    );
+    let (_, reopened) = open(&store);
     assert!(model.authored_eq(&reopened).unwrap());
 }
 
@@ -175,9 +191,9 @@ fn create_wants_an_empty_store_and_open_a_project() {
         Err(ProjectError::NoProject)
     ));
 
-    Project::create(&store, &model).unwrap();
+    Project::create(&store, &one(&model)).unwrap();
     assert!(matches!(
-        Project::create(&store, &model),
+        Project::create(&store, &one(&model)),
         Err(ProjectError::AlreadyAProject)
     ));
 }
@@ -185,7 +201,7 @@ fn create_wants_an_empty_store_and_open_a_project() {
 #[test]
 fn a_project_in_a_newer_format_is_refused() {
     let store = MemoryStore::new();
-    Project::create(&store, &model("welded_seam.clm")).unwrap();
+    Project::create(&store, &one(&model("welded_seam.clm"))).unwrap();
     let mut newer = Vec::new();
     // CBOR `{"format": 2}`.
     newer.extend_from_slice(&[0xa1, 0x66]);
@@ -206,7 +222,7 @@ fn a_project_in_a_newer_format_is_refused() {
 #[test]
 fn a_project_missing_a_blob_does_not_open() {
     let store = MemoryStore::new();
-    Project::create(&store, &model("welded_seam.clm")).unwrap();
+    Project::create(&store, &one(&model("welded_seam.clm"))).unwrap();
     let blobs = store.list_blobs().unwrap();
     store.delete_blobs(&[blobs[0].hash]).unwrap();
     let Err(ProjectError::Store(StoreError::MissingBlob(hash))) = Project::open(&store) else {
@@ -219,24 +235,24 @@ fn a_project_missing_a_blob_does_not_open() {
 fn a_save_against_a_store_someone_else_moved_is_a_conflict() {
     let mut model = model("two_param_grid.clm");
     let store = MemoryStore::new();
-    let mut project = Project::create(&store, &model).unwrap();
+    let mut project = Project::create(&store, &one(&model)).unwrap();
     store.commit(Revision(1), &[]).unwrap();
 
     let param = model.param_ids()[0].clone();
     let max = model.param(&param).unwrap().max;
     model.set_param_default(&param, max).unwrap();
     assert!(matches!(
-        project.save(&store, &model),
+        project.save(&store, &one(&model)),
         Err(ProjectError::Store(StoreError::Conflict { .. }))
     ));
     // Nothing was taken as saved: the change is still to write.
-    assert!(project.plan(&model).unwrap().is_some());
+    assert!(project.plan(&one(&model)).unwrap().is_some());
 }
 
 #[test]
 fn a_whole_project_checks_clean_and_a_broken_one_says_what_is_wrong() {
     let store = MemoryStore::new();
-    Project::create(&store, &model("welded_seam.clm")).unwrap();
+    Project::create(&store, &one(&model("welded_seam.clm"))).unwrap();
     let checked = catchlight_project::check(&store).unwrap();
     assert_eq!(checked.problems, Vec::<String>::new());
     assert!(checked.unnamed.is_empty());
@@ -256,7 +272,7 @@ fn a_whole_project_checks_clean_and_a_broken_one_says_what_is_wrong() {
 fn garbage_is_the_blobs_no_record_names() {
     let mut model = model("welded_seam.clm");
     let store = MemoryStore::new();
-    let mut project = Project::create(&store, &model).unwrap();
+    let mut project = Project::create(&store, &one(&model)).unwrap();
     assert!(
         catchlight_project::collect_garbage(&store)
             .unwrap()
@@ -270,10 +286,10 @@ fn garbage_is_the_blobs_no_record_names() {
     model
         .add_texture_with_id(id.clone(), &part, texture)
         .unwrap();
-    project.save(&store, &model).unwrap();
+    project.save(&store, &one(&model)).unwrap();
     let with = store.list_blobs().unwrap().len();
     model.delete_texture(&id).unwrap();
-    project.save(&store, &model).unwrap();
+    project.save(&store, &one(&model)).unwrap();
 
     let checked = catchlight_project::check(&store).unwrap();
     assert!(checked.unnamed.iter().any(|blob| blob.hash == hash));
@@ -286,7 +302,7 @@ fn garbage_is_the_blobs_no_record_names() {
             .problems
             .is_empty()
     );
-    let (_, reopened) = Project::open(&store).unwrap();
+    let (_, reopened) = open(&store);
     assert!(model.authored_eq(&reopened).unwrap());
 }
 
@@ -294,15 +310,15 @@ fn garbage_is_the_blobs_no_record_names() {
 fn a_copy_is_the_same_project_in_another_store() {
     let mut edited = model("welded_seam.clm");
     let from = MemoryStore::new();
-    let mut project = Project::create(&from, &edited).unwrap();
+    let mut project = Project::create(&from, &one(&edited)).unwrap();
     let param = edited.param_ids()[0].clone();
     let max = edited.param(&param).unwrap().max;
     edited.set_param_default(&param, max).unwrap();
-    project.save(&from, &edited).unwrap();
+    project.save(&from, &one(&edited)).unwrap();
 
     let to = MemoryStore::new();
     assert_eq!(catchlight_project::copy(&from, &to).unwrap(), Revision(1));
-    let (_, copied) = Project::open(&to).unwrap();
+    let (_, copied) = open(&to);
     assert!(edited.authored_eq(&copied).unwrap());
     assert_eq!(from.list_blobs().unwrap(), to.list_blobs().unwrap());
 
@@ -311,4 +327,93 @@ fn a_copy_is_the_same_project_in_another_store() {
         catchlight_project::copy(&from, &to),
         Err(StoreError::Conflict { .. })
     ));
+}
+
+#[test]
+fn a_project_holds_several_models_and_saves_only_the_one_that_changed() {
+    let store = MemoryStore::new();
+    let mut contents = Contents::default();
+    let seam = contents.add("seam", model("welded_seam.clm"));
+    let grid = contents.add("grid", model("two_param_grid.clm"));
+    assert_ne!(seam, grid);
+    let mut project = Project::create(&store, &contents).unwrap();
+
+    let (mut reopened, held) = Project::open(&store).unwrap();
+    assert_eq!(held.models.len(), 2);
+    assert_eq!(held.models[&seam].name, "seam");
+    for id in [&seam, &grid] {
+        assert!(
+            contents.models[id]
+                .model
+                .authored_eq(&held.models[id].model)
+                .unwrap()
+        );
+    }
+    assert!(reopened.plan(&held).unwrap().is_none());
+
+    let edited = &mut contents.models.get_mut(&grid).unwrap().model;
+    let param = edited.param_ids()[0].clone();
+    let max = edited.param(&param).unwrap().max;
+    edited.set_param_default(&param, max).unwrap();
+    let plan = project.plan(&contents).unwrap().unwrap();
+    let [
+        Change::Put(Record {
+            collection, key, ..
+        }),
+    ] = plan.changes.as_slice()
+    else {
+        panic!("{:?}", plan.changes);
+    };
+    assert_eq!(
+        (collection.as_str(), key.as_str()),
+        ("model.param", format!("{grid}/{param}").as_str())
+    );
+    project.save(&store, &contents).unwrap();
+
+    // A name is the Project's to keep, and changing it is one record.
+    contents.models.get_mut(&seam).unwrap().name = "renamed".to_string();
+    let saved = project.save(&store, &contents).unwrap();
+    assert_eq!(saved.records, 1);
+
+    contents.models.remove(&grid);
+    project.save(&store, &contents).unwrap();
+    let (_, held) = Project::open(&store).unwrap();
+    assert_eq!(held.models.keys().collect::<Vec<_>>(), [&seam]);
+    assert_eq!(held.models[&seam].name, "renamed");
+    let left = store
+        .read(&[Query::all("model.node"), Query::all("model.param")])
+        .unwrap();
+    assert!(
+        left.records
+            .iter()
+            .all(|record| record.key.starts_with("m1/"))
+    );
+    assert!(
+        catchlight_project::check(&store)
+            .unwrap()
+            .problems
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_model_id_is_letters_digits_dashes_and_underscores() {
+    assert!(ModelId::new("Hero_2-b").is_ok());
+    for bad in ["", "a/b", "a b", "é"] {
+        assert!(
+            matches!(ModelId::new(bad), Err(ProjectError::BadModelId(_))),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unchanged_model_is_not_encoded_again() {
+    let model = model("welded_seam.clm");
+    let contents = one(&model);
+    let store = MemoryStore::new();
+    let mut project = Project::create(&store, &contents).unwrap();
+    // A model that cannot be written would fail a plan that encoded it.
+    assert!(project.plan(&contents).unwrap().is_none());
+    assert!(project.plan(&one(&model)).unwrap().is_none());
 }

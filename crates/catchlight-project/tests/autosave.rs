@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use catchlight_core::Model;
 use catchlight_project::{
-    Autosave, BlobHash, BlobStat, Change, MemoryStore, Project, ProjectStore, Query, Revision,
-    SaveState, Snapshot, StoreError, Timing,
+    Autosave, BlobHash, BlobStat, Change, Contents, MemoryStore, ModelId, Project, ProjectStore,
+    Query, Revision, SaveState, Snapshot, StoreError, Timing,
 };
 
 fn model() -> Model {
@@ -31,6 +31,15 @@ fn edited(model: &Model, nth: u8) -> Model {
     model
 }
 
+fn m1() -> ModelId {
+    ModelId::new("m1").unwrap()
+}
+
+fn stored(store: &dyn ProjectStore) -> Model {
+    let (_, contents) = Project::open(store).unwrap();
+    contents.models[&m1()].model.clone()
+}
+
 const WAIT: Duration = Duration::from_secs(10);
 
 fn started(
@@ -38,9 +47,10 @@ fn started(
     model: &Model,
     timing: Timing,
 ) -> (Autosave, mpsc::Receiver<SaveState>) {
-    let project = Project::create(&*store, model).unwrap();
+    let contents = Contents::of("model", model.clone());
+    let project = Project::create(&*store, &contents).unwrap();
     let (states, reported) = mpsc::channel();
-    let autosave = Autosave::start(store, project, timing, move |state| {
+    let autosave = Autosave::start(store, project, contents, timing, move |state| {
         let _ = states.send(state.clone());
     });
     (autosave, reported)
@@ -58,12 +68,12 @@ fn edits_before_a_save_become_one_commit_of_the_newest() {
     let model = model();
     let (autosave, _) = started(store.clone(), &model, NEVER);
     for nth in 1..=5 {
-        autosave.changed(edited(&model, nth));
+        autosave.changed(m1(), "model", edited(&model, nth));
     }
     assert_eq!(autosave.flush().unwrap(), Revision(2));
     assert_eq!(autosave.flush().unwrap(), Revision(2));
 
-    let (_, saved) = Project::open(&*store).unwrap();
+    let saved = stored(&*store);
     assert!(saved.authored_eq(&edited(&model, 5)).unwrap());
 }
 
@@ -76,13 +86,13 @@ fn a_pause_saves_without_being_asked() {
         longest: Duration::from_millis(50),
     };
     let (autosave, reported) = started(store.clone(), &model, timing);
-    autosave.changed(edited(&model, 9));
+    autosave.changed(m1(), "model", edited(&model, 9));
     assert_eq!(reported.recv_timeout(WAIT).unwrap(), SaveState::Unsaved);
     assert_eq!(
         reported.recv_timeout(WAIT).unwrap(),
         SaveState::Saved(Revision(2))
     );
-    let (_, saved) = Project::open(&*store).unwrap();
+    let saved = stored(&*store);
     assert!(saved.authored_eq(&edited(&model, 9)).unwrap());
 }
 
@@ -92,16 +102,16 @@ fn closing_and_dropping_save_what_is_left() {
 
     let store = Arc::new(MemoryStore::new());
     let (autosave, _) = started(store.clone(), &model, NEVER);
-    autosave.changed(edited(&model, 3));
+    autosave.changed(m1(), "model", edited(&model, 3));
     assert_eq!(autosave.close().unwrap(), Revision(2));
-    let (_, saved) = Project::open(&*store).unwrap();
+    let saved = stored(&*store);
     assert!(saved.authored_eq(&edited(&model, 3)).unwrap());
 
     let store = Arc::new(MemoryStore::new());
     let (autosave, _) = started(store.clone(), &model, NEVER);
-    autosave.changed(edited(&model, 4));
+    autosave.changed(m1(), "model", edited(&model, 4));
     drop(autosave);
-    let (_, saved) = Project::open(&*store).unwrap();
+    let saved = stored(&*store);
     assert!(saved.authored_eq(&edited(&model, 4)).unwrap());
 }
 
@@ -157,7 +167,7 @@ fn a_failed_save_is_reported_kept_and_tried_again() {
     };
     let (autosave, reported) = started(store.clone(), &model, timing);
     store.failing.store(2, Ordering::Relaxed);
-    autosave.changed(edited(&model, 7));
+    autosave.changed(m1(), "model", edited(&model, 7));
 
     assert_eq!(reported.recv_timeout(WAIT).unwrap(), SaveState::Unsaved);
     let failed = reported.recv_timeout(WAIT).unwrap();
@@ -170,7 +180,7 @@ fn a_failed_save_is_reported_kept_and_tried_again() {
         reported.recv_timeout(WAIT).unwrap(),
         SaveState::Saved(Revision(2))
     );
-    let (_, saved) = Project::open(&store.inner).unwrap();
+    let saved = stored(&store.inner);
     assert!(saved.authored_eq(&edited(&model, 7)).unwrap());
 }
 
@@ -183,7 +193,25 @@ fn a_flush_returns_the_failure_and_the_next_one_saves() {
     let model = model();
     let (autosave, _) = started(store.clone(), &model, NEVER);
     store.failing.store(1, Ordering::Relaxed);
-    autosave.changed(edited(&model, 8));
+    autosave.changed(m1(), "model", edited(&model, 8));
     assert!(autosave.flush().is_err());
     assert_eq!(autosave.flush().unwrap(), Revision(2));
+}
+
+#[test]
+fn models_come_and_go_while_saving() {
+    let store = Arc::new(MemoryStore::new());
+    let model = model();
+    let (autosave, _) = started(store.clone(), &model, NEVER);
+    let second = ModelId::new("second").unwrap();
+    autosave.changed(second.clone(), "another", edited(&model, 20));
+    autosave.flush().unwrap();
+    let (_, contents) = Project::open(&*store).unwrap();
+    assert_eq!(contents.models.len(), 2);
+    assert_eq!(contents.models[&second].name, "another");
+
+    autosave.removed(m1());
+    autosave.close().unwrap();
+    let (_, contents) = Project::open(&*store).unwrap();
+    assert_eq!(contents.models.keys().collect::<Vec<_>>(), [&second]);
 }
