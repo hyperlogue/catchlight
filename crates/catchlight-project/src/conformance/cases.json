@@ -1,0 +1,210 @@
+[
+  {
+    "name": "an empty store is at revision zero and holds nothing",
+    "steps": [
+      {"op": "read", "queries": [], "revision": 0, "records": []},
+      {"op": "read", "queries": [{"collection": "a"}], "revision": 0, "records": []},
+      {"op": "list_blobs", "blobs": []}
+    ]
+  },
+  {
+    "name": "a commit puts and deletes records and moves the revision by one",
+    "steps": [
+      {"op": "commit", "expected": 0, "changes": [{"put": ["a", "k2", "two"]}, {"put": ["a", "k1", "one"]}, {"put": ["b", "k1", "other"]}], "revision": 1},
+      {"op": "read", "queries": [{"collection": "a"}], "revision": 1, "records": [["a", "k1", "one"], ["a", "k2", "two"]]},
+      {"op": "commit", "expected": 1, "changes": [{"put": ["a", "k1", "uno"]}, {"delete": ["a", "k2"]}], "revision": 2},
+      {"op": "read", "queries": [{"collection": "a"}], "revision": 2, "records": [["a", "k1", "uno"]]},
+      {"op": "read", "queries": [{"collection": "b"}], "revision": 2, "records": [["b", "k1", "other"]]}
+    ]
+  },
+  {
+    "name": "a commit's changes apply in order",
+    "steps": [
+      {"op": "commit", "expected": 0, "changes": [
+        {"put": ["a", "k", "first"]},
+        {"put": ["a", "k", "second"]},
+        {"put": ["a", "gone", "x"]},
+        {"delete": ["a", "gone"]},
+        {"delete": ["a", "never"]},
+        {"delete": ["a", "back"]},
+        {"put": ["a", "back", "again"]}
+      ], "revision": 1},
+      {"op": "read", "queries": [{"collection": "a"}], "revision": 1, "records": [["a", "back", "again"], ["a", "k", "second"]]}
+    ]
+  },
+  {
+    "name": "a commit of nothing still moves the revision",
+    "steps": [
+      {"op": "commit", "expected": 0, "changes": [], "revision": 1},
+      {"op": "commit", "expected": 1, "changes": [], "revision": 2},
+      {"op": "read", "queries": [], "revision": 2, "records": []}
+    ]
+  },
+  {
+    "name": "a commit against another revision is refused whole",
+    "steps": [
+      {"op": "commit", "expected": 0, "changes": [{"put": ["a", "k", "v"]}], "revision": 1},
+      {"op": "commit", "expected": 0, "changes": [{"put": ["a", "k", "stale"]}, {"put": ["a", "other", "stale"]}], "conflict": 1},
+      {"op": "commit", "expected": 5, "changes": [{"delete": ["a", "k"]}], "conflict": 1},
+      {"op": "read", "queries": [{"collection": "a"}], "revision": 1, "records": [["a", "k", "v"]]},
+      {"op": "commit", "expected": 1, "changes": [{"put": ["a", "k", "w"]}], "revision": 2}
+    ]
+  },
+  {
+    "name": "a read answers its queries in their order, one collection each",
+    "steps": [
+      {"op": "commit", "expected": 0, "changes": [{"put": ["a", "1", "a1"]}, {"put": ["ab", "1", "ab1"]}, {"put": ["b", "1", "b1"]}], "revision": 1},
+      {"op": "read", "queries": [{"collection": "b"}, {"collection": "a"}, {"collection": "none"}, {"collection": "b"}], "revision": 1, "records": [["b", "1", "b1"], ["a", "1", "a1"], ["b", "1", "b1"]]}
+    ]
+  },
+  {
+    "name": "keys select the records that exist, sorted, each once",
+    "steps": [
+      {"op": "commit", "expected": 0, "changes": [{"put": ["a", "", "empty"]}, {"put": ["a", "p", "p"]}, {"put": ["a", "q", "q"]}, {"put": ["b", "r", "r"]}], "revision": 1},
+      {"op": "read", "queries": [{"collection": "a", "keys": ["q", "missing", "p", "q", "r"]}], "revision": 1, "records": [["a", "p", "p"], ["a", "q", "q"]]},
+      {"op": "read", "queries": [{"collection": "a", "keys": [""]}], "revision": 1, "records": [["a", "", "empty"]]},
+      {"op": "read", "queries": [{"collection": "a", "keys": []}], "revision": 1, "records": []}
+    ]
+  },
+  {
+    "name": "a prefix selects the keys that start with it, taken literally",
+    "steps": [
+      {"op": "commit", "expected": 0, "changes": [
+        {"put": ["a", "", "0"]},
+        {"put": ["a", "p", "1"]},
+        {"put": ["a", "p%", "2"]},
+        {"put": ["a", "p/1", "3"]},
+        {"put": ["a", "p/2", "4"]},
+        {"put": ["a", "p_x", "5"]},
+        {"put": ["a", "q", "6"]},
+        {"put": ["ab", "p", "7"]}
+      ], "revision": 1},
+      {"op": "read", "queries": [{"collection": "a", "prefix": "p/"}], "revision": 1, "records": [["a", "p/1", "3"], ["a", "p/2", "4"]]},
+      {"op": "read", "queries": [{"collection": "a", "prefix": "p"}], "revision": 1, "records": [["a", "p", "1"], ["a", "p%", "2"], ["a", "p/1", "3"], ["a", "p/2", "4"], ["a", "p_x", "5"]]},
+      {"op": "read", "queries": [{"collection": "a", "prefix": "p%"}], "revision": 1, "records": [["a", "p%", "2"]]},
+      {"op": "read", "queries": [{"collection": "a", "prefix": "p_"}], "revision": 1, "records": [["a", "p_x", "5"]]},
+      {"op": "read", "queries": [{"collection": "a", "prefix": "z"}], "revision": 1, "records": []},
+      {"op": "read", "queries": [{"collection": "a", "prefix": ""}], "revision": 1, "records": [["a", "", "0"], ["a", "p", "1"], ["a", "p%", "2"], ["a", "p/1", "3"], ["a", "p/2", "4"], ["a", "p_x", "5"], ["a", "q", "6"]]}
+    ]
+  },
+  {
+    "name": "keys sort by their UTF-8 bytes, not by UTF-16 units",
+    "steps": [
+      {"op": "commit", "expected": 0, "changes": [
+        {"put": ["a", "😀", "emoji"]},
+        {"put": ["a", "", "private use"]},
+        {"put": ["a", "é", "accent"]},
+        {"put": ["a", "b", "b"]},
+        {"put": ["a", "a", "a"]}
+      ], "revision": 1},
+      {"op": "read", "queries": [{"collection": "a"}], "revision": 1, "records": [["a", "a", "a"], ["a", "b", "b"], ["a", "é", "accent"], ["a", "", "private use"], ["a", "😀", "emoji"]]},
+      {"op": "read", "queries": [{"collection": "a", "keys": ["😀", ""]}], "revision": 1, "records": [["a", "", "private use"], ["a", "😀", "emoji"]]},
+      {"op": "read", "queries": [{"collection": "a", "prefix": "😀"}], "revision": 1, "records": [["a", "😀", "emoji"]]}
+    ]
+  },
+  {
+    "name": "a value is any bytes",
+    "steps": [
+      {"op": "commit", "expected": 0, "changes": [{"put": ["a", "binary", {"hex": "00ff000180"}]}, {"put": ["a", "empty", ""]}, {"put": ["a", "long", {"pattern": [0, 100000]}]}], "revision": 1},
+      {"op": "read", "queries": [{"collection": "a"}], "revision": 1, "records": [["a", "binary", {"hex": "00ff000180"}], ["a", "empty", ""], ["a", "long", {"pattern": [0, 100000]}]]}
+    ]
+  },
+  {
+    "name": "records, the revision and blobs are there when the store is reopened",
+    "steps": [
+      {"op": "commit", "expected": 0, "changes": [{"put": ["a", "k", "v"]}], "revision": 1},
+      {"op": "commit", "expected": 1, "changes": [{"put": ["a", "k2", "v2"]}], "revision": 2},
+      {"op": "put_blob", "bytes": "kept"},
+      {"op": "reopen"},
+      {"op": "read", "queries": [{"collection": "a"}], "revision": 2, "records": [["a", "k", "v"], ["a", "k2", "v2"]]},
+      {"op": "get_blob", "blob": "kept", "bytes": "kept"},
+      {"op": "commit", "expected": 1, "changes": [], "conflict": 2},
+      {"op": "commit", "expected": 2, "changes": [{"delete": ["a", "k"]}], "revision": 3},
+      {"op": "reopen"},
+      {"op": "read", "queries": [{"collection": "a"}], "revision": 3, "records": [["a", "k2", "v2"]]}
+    ]
+  },
+  {
+    "name": "a blob is kept under its hash, outside the revision",
+    "steps": [
+      {"op": "put_blob", "bytes": "hello blob"},
+      {"op": "stat_blobs", "blobs": ["hello blob", "absent"], "lens": [10, null]},
+      {"op": "get_blob", "blob": "hello blob", "bytes": "hello blob"},
+      {"op": "put_blob", "bytes": "hello blob"},
+      {"op": "list_blobs", "blobs": ["hello blob"]},
+      {"op": "read", "queries": [], "revision": 0, "records": []}
+    ]
+  },
+  {
+    "name": "bytes that do not hash to their name are refused and not kept",
+    "steps": [
+      {"op": "put_blob", "bytes": "real", "claim": "other"},
+      {"op": "stat_blobs", "blobs": ["real", "other"], "lens": [null, null]},
+      {"op": "list_blobs", "blobs": []}
+    ]
+  },
+  {
+    "name": "a blob the store lacks is missing to read and harmless to delete",
+    "steps": [
+      {"op": "get_blob", "blob": "absent"},
+      {"op": "get_blob", "blob": "absent", "range": [0, 4]},
+      {"op": "delete_blobs", "blobs": ["absent"]},
+      {"op": "stat_blobs", "blobs": [], "lens": []}
+    ]
+  },
+  {
+    "name": "an empty blob is a blob",
+    "steps": [
+      {"op": "put_blob", "bytes": ""},
+      {"op": "stat_blobs", "blobs": [""], "lens": [0]},
+      {"op": "get_blob", "blob": "", "bytes": ""},
+      {"op": "get_blob", "blob": "", "range": [0, 10], "bytes": ""},
+      {"op": "list_blobs", "blobs": [""]}
+    ]
+  },
+  {
+    "name": "a range is cut to the blob",
+    "steps": [
+      {"op": "put_blob", "bytes": "0123456789"},
+      {"op": "get_blob", "blob": "0123456789", "range": [0, 4], "bytes": "0123"},
+      {"op": "get_blob", "blob": "0123456789", "range": [3, 7], "bytes": "3456"},
+      {"op": "get_blob", "blob": "0123456789", "range": [6, 10], "bytes": "6789"},
+      {"op": "get_blob", "blob": "0123456789", "range": [0, 10], "bytes": "0123456789"},
+      {"op": "get_blob", "blob": "0123456789", "range": [6, 100], "bytes": "6789"},
+      {"op": "get_blob", "blob": "0123456789", "range": [10, 20], "bytes": ""},
+      {"op": "get_blob", "blob": "0123456789", "range": [50, 60], "bytes": ""},
+      {"op": "get_blob", "blob": "0123456789", "range": [4, 4], "bytes": ""},
+      {"op": "get_blob", "blob": "0123456789", "range": [7, 3], "bytes": ""}
+    ]
+  },
+  {
+    "name": "a large blob reads whole and in ranges",
+    "steps": [
+      {"op": "put_blob", "bytes": {"pattern": [0, 3000000]}},
+      {"op": "stat_blobs", "blobs": [{"pattern": [0, 3000000]}], "lens": [3000000]},
+      {"op": "get_blob", "blob": {"pattern": [0, 3000000]}, "range": [0, 16], "bytes": {"pattern": [0, 16]}},
+      {"op": "get_blob", "blob": {"pattern": [0, 3000000]}, "range": [1500000, 1500100], "bytes": {"pattern": [1500000, 1500100]}},
+      {"op": "get_blob", "blob": {"pattern": [0, 3000000]}, "range": [2999990, 4000000], "bytes": {"pattern": [2999990, 3000000]}},
+      {"op": "get_blob", "blob": {"pattern": [0, 3000000]}, "bytes": {"pattern": [0, 3000000]}},
+      {"op": "reopen"},
+      {"op": "get_blob", "blob": {"pattern": [0, 3000000]}, "range": [1048570, 1048590], "bytes": {"pattern": [1048570, 1048590]}}
+    ]
+  },
+  {
+    "name": "blobs list by hash and go when deleted",
+    "steps": [
+      {"op": "put_blob", "bytes": "one"},
+      {"op": "put_blob", "bytes": "two"},
+      {"op": "put_blob", "bytes": "three"},
+      {"op": "list_blobs", "blobs": ["one", "two", "three"]},
+      {"op": "delete_blobs", "blobs": ["two", "absent", "two"]},
+      {"op": "list_blobs", "blobs": ["one", "three"]},
+      {"op": "stat_blobs", "blobs": ["one", "two", "three"], "lens": [3, null, 5]},
+      {"op": "get_blob", "blob": "two"},
+      {"op": "put_blob", "bytes": "two"},
+      {"op": "get_blob", "blob": "two", "bytes": "two"},
+      {"op": "reopen"},
+      {"op": "list_blobs", "blobs": ["one", "two", "three"]}
+    ]
+  }
+]

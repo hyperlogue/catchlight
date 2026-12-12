@@ -1,0 +1,22 @@
+[package]
+name = "catchlight-project-sqlite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "The .clp file: a catchlight Project kept in one SQLite database"
+# Until the Editor opens Projects.
+publish = false
+
+[dependencies]
+catchlight-project.workspace = true
+rusqlite = { version = "0.43", features = ["bundled", "blob"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

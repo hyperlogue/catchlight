@@ -55,8 +55,8 @@
         craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
 
         # Keep shaders, crate Markdown embedded by rustdoc, the render
-        # schema's JSON example, the lip-sync shape network and the native
-        # icons. Git LFS model fixtures stay out, so a plain clone is enough
+        # schema's JSON example, the Project store's conformance cases, the
+        # lip-sync shape network and the native icons. Git LFS model fixtures stay out, so a plain clone is enough
         # to build the binaries. A listed file that moves fails evaluation.
         src = lib.fileset.toSource {
           root = ./.;
@@ -66,6 +66,7 @@
             (lib.fileset.fileFilter (file: file.name == "LICENSE-MIT" || file.name == "LICENSE-APACHE") ./.)
             ./THIRD-PARTY-NOTICES.md
             ./crates/catchlight-cli/tests/fixtures/render-spec.json
+            ./crates/catchlight-project/src/conformance/cases.json
             ./crates/catchlight-extension-expressions/src/lipsync/shapes.bin
             ./crates/catchlight-importer/src/livliv/model-v4.json
             ./crates/catchlight-importer/src/livliv/keyforms-v1.json

@@ -1,0 +1,313 @@
+//! The `.clp` file: a catchlight Project kept in one SQLite database.
+//!
+//! While a file is open its write-ahead log sits beside it as `-wal` and
+//! `-shm`, and holds commits the main file does not have yet: copying the
+//! main file alone can lose them. Closing the last handle folds the log in
+//! and removes both.
+
+use std::fs::File;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use catchlight_project::{
+    BlobHash, BlobStat, Change, ProjectStore, Query, Record, Revision, Select, Snapshot,
+    StoreError, clamp_range,
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+
+/// "CLP1", in SQLite's `application_id`.
+const APPLICATION_ID: i64 = 0x434C_5031;
+
+/// The table layout, in SQLite's `user_version`. What the records mean is
+/// versioned apart from it, inside them.
+const CONTAINER: i64 = 1;
+
+const SCHEMA: &str = "
+    CREATE TABLE project (revision INTEGER NOT NULL);
+    INSERT INTO project (revision) VALUES (0);
+    CREATE TABLE records (
+        collection TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value BLOB NOT NULL,
+        PRIMARY KEY (collection, key)
+    );
+    -- A rowid table, so a range of `data` is read without the rest.
+    CREATE TABLE blobs (
+        id INTEGER PRIMARY KEY,
+        hash BLOB NOT NULL UNIQUE,
+        data BLOB NOT NULL
+    );
+";
+
+#[derive(Debug)]
+pub struct ClpFile {
+    path: PathBuf,
+    connection: Mutex<Connection>,
+}
+
+impl ClpFile {
+    /// A new, empty Project at `path`, where there must be no file yet.
+    pub fn create(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let path = path.as_ref();
+        // SQLite takes an empty file for a new database.
+        File::create_new(path).map_err(StoreError::backend)?;
+        let mut connection = connect(path)?;
+        let setup = connection.transaction().map_err(StoreError::backend)?;
+        setup.execute_batch(SCHEMA).map_err(StoreError::backend)?;
+        setup
+            .pragma_update(None, "application_id", APPLICATION_ID)
+            .map_err(StoreError::backend)?;
+        setup
+            .pragma_update(None, "user_version", CONTAINER)
+            .map_err(StoreError::backend)?;
+        setup.commit().map_err(StoreError::backend)?;
+        Ok(Self::over(path, connection))
+    }
+
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let path = path.as_ref();
+        let connection = connect(path)?;
+        let pragma = |name: &str| {
+            connection
+                .pragma_query_value(None, name, |row| row.get::<_, i64>(0))
+                .map_err(StoreError::backend)
+        };
+        if pragma("application_id")? != APPLICATION_ID {
+            return Err(StoreError::backend(format!(
+                "{} is not a .clp file",
+                path.display()
+            )));
+        }
+        let container = pragma("user_version")?;
+        if container != CONTAINER {
+            return Err(StoreError::backend(format!(
+                "{} has container layout {container}; this catchlight reads {CONTAINER}",
+                path.display()
+            )));
+        }
+        Ok(Self::over(path, connection))
+    }
+
+    fn over(path: &Path, connection: Connection) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            connection: Mutex::new(connection),
+        }
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn connection(&self) -> MutexGuard<'_, Connection> {
+        // A panic mid-transaction rolled it back when the transaction dropped.
+        self.connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn connect(path: &Path) -> Result<Connection, StoreError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let connection = Connection::open_with_flags(path, flags).map_err(StoreError::backend)?;
+    connection
+        .pragma_update(None, "journal_mode", "WAL")
+        .map_err(StoreError::backend)?;
+    // With a write-ahead log, a power cut can lose the last commits but
+    // never corrupts the file.
+    connection
+        .pragma_update(None, "synchronous", "NORMAL")
+        .map_err(StoreError::backend)?;
+    Ok(connection)
+}
+
+fn revision(connection: &Connection) -> Result<Revision, StoreError> {
+    let revision: i64 = connection
+        .query_row("SELECT revision FROM project", [], |row| row.get(0))
+        .map_err(StoreError::backend)?;
+    u64::try_from(revision)
+        .map(Revision)
+        .map_err(StoreError::backend)
+}
+
+fn select(
+    connection: &Connection,
+    query: &Query,
+    into: &mut Vec<Record>,
+) -> Result<(), rusqlite::Error> {
+    let record = |key: String, value: Vec<u8>| Record {
+        collection: query.collection.clone(),
+        key,
+        value,
+    };
+    let from = |prefix: &str, into: &mut Vec<Record>| {
+        // `key` compares as bytes, so the keys with a prefix are one run
+        // starting at the prefix itself.
+        let mut rows = connection.prepare_cached(
+            "SELECT key, value FROM records WHERE collection = ?1 AND key >= ?2 ORDER BY key",
+        )?;
+        let mut rows = rows.query(params![query.collection, prefix])?;
+        while let Some(row) = rows.next()? {
+            let key: String = row.get(0)?;
+            if !key.starts_with(prefix) {
+                break;
+            }
+            into.push(record(key, row.get(1)?));
+        }
+        Ok(())
+    };
+    match &query.select {
+        Select::All => from("", into),
+        Select::Prefix(prefix) => from(prefix, into),
+        Select::Keys(keys) => {
+            let mut keys: Vec<&String> = keys.iter().collect();
+            keys.sort();
+            keys.dedup();
+            let mut one = connection
+                .prepare_cached("SELECT value FROM records WHERE collection = ?1 AND key = ?2")?;
+            for key in keys {
+                let value = one
+                    .query_row(params![query.collection, key], |row| row.get(0))
+                    .optional()?;
+                if let Some(value) = value {
+                    into.push(record(key.clone(), value));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// A blob's row and its length.
+fn blob_row(connection: &Connection, hash: BlobHash) -> Result<Option<(i64, u64)>, StoreError> {
+    let found: Option<(i64, i64)> = connection
+        .prepare_cached("SELECT id, length(data) FROM blobs WHERE hash = ?1")
+        .and_then(|mut one| {
+            one.query_row([hash.as_bytes()], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
+        .map_err(StoreError::backend)?;
+    found
+        .map(|(id, len)| Ok((id, u64::try_from(len).map_err(StoreError::backend)?)))
+        .transpose()
+}
+
+impl ProjectStore for ClpFile {
+    fn read(&self, queries: &[Query]) -> Result<Snapshot, StoreError> {
+        let mut connection = self.connection();
+        // One transaction, so another process's commit cannot land between
+        // the revision and the records.
+        let reading = connection.transaction().map_err(StoreError::backend)?;
+        let revision = revision(&reading)?;
+        let mut records = Vec::new();
+        for query in queries {
+            select(&reading, query, &mut records).map_err(StoreError::backend)?;
+        }
+        Ok(Snapshot { revision, records })
+    }
+
+    fn commit(&self, expected: Revision, changes: &[Change]) -> Result<Revision, StoreError> {
+        let mut connection = self.connection();
+        let writing = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::backend)?;
+        let actual = revision(&writing)?;
+        if actual != expected {
+            return Err(StoreError::Conflict { expected, actual });
+        }
+        let apply = || -> Result<(), rusqlite::Error> {
+            let mut put = writing.prepare_cached(
+                "INSERT INTO records (collection, key, value) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (collection, key) DO UPDATE SET value = excluded.value",
+            )?;
+            let mut delete =
+                writing.prepare_cached("DELETE FROM records WHERE collection = ?1 AND key = ?2")?;
+            for change in changes {
+                match change {
+                    Change::Put(record) => {
+                        put.execute(params![record.collection, record.key, record.value])?;
+                    }
+                    Change::Delete { collection, key } => {
+                        delete.execute(params![collection, key])?;
+                    }
+                }
+            }
+            Ok(())
+        };
+        apply().map_err(StoreError::backend)?;
+        let next = expected.next();
+        let stored = i64::try_from(next.0).map_err(StoreError::backend)?;
+        writing
+            .execute("UPDATE project SET revision = ?1", [stored])
+            .map_err(StoreError::backend)?;
+        writing.commit().map_err(StoreError::backend)?;
+        Ok(next)
+    }
+
+    fn stat_blobs(&self, hashes: &[BlobHash]) -> Result<Vec<Option<u64>>, StoreError> {
+        let connection = self.connection();
+        hashes
+            .iter()
+            .map(|hash| Ok(blob_row(&connection, *hash)?.map(|(_, len)| len)))
+            .collect()
+    }
+
+    fn put_blob(&self, hash: BlobHash, bytes: &[u8]) -> Result<(), StoreError> {
+        if BlobHash::of(bytes) != hash {
+            return Err(StoreError::HashMismatch(hash));
+        }
+        self.connection()
+            .prepare_cached("INSERT INTO blobs (hash, data) VALUES (?1, ?2) ON CONFLICT DO NOTHING")
+            .and_then(|mut put| put.execute(params![hash.as_bytes(), bytes]))
+            .map_err(StoreError::backend)?;
+        Ok(())
+    }
+
+    fn get_blob(&self, hash: BlobHash, range: Option<Range<u64>>) -> Result<Vec<u8>, StoreError> {
+        let connection = self.connection();
+        let (id, len) = blob_row(&connection, hash)?.ok_or(StoreError::MissingBlob(hash))?;
+        let range = clamp_range(range, len);
+        let mut bytes =
+            vec![0; usize::try_from(range.end - range.start).map_err(StoreError::backend)?];
+        let start = usize::try_from(range.start).map_err(StoreError::backend)?;
+        connection
+            .blob_open(rusqlite::MAIN_DB, "blobs", "data", id, true)
+            .and_then(|blob| blob.read_at_exact(&mut bytes, start))
+            .map_err(StoreError::backend)?;
+        Ok(bytes)
+    }
+
+    fn list_blobs(&self) -> Result<Vec<BlobStat>, StoreError> {
+        let connection = self.connection();
+        let mut all = connection
+            .prepare_cached("SELECT hash, length(data) FROM blobs ORDER BY hash")
+            .map_err(StoreError::backend)?;
+        let rows = all
+            .query_map([], |row| {
+                Ok((row.get::<_, [u8; 32]>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(StoreError::backend)?;
+        rows.map(|row| {
+            let (hash, len) = row.map_err(StoreError::backend)?;
+            Ok(BlobStat {
+                hash: BlobHash::from_bytes(hash),
+                len: u64::try_from(len).map_err(StoreError::backend)?,
+            })
+        })
+        .collect()
+    }
+
+    fn delete_blobs(&self, hashes: &[BlobHash]) -> Result<(), StoreError> {
+        let mut connection = self.connection();
+        let deleting = connection.transaction().map_err(StoreError::backend)?;
+        for hash in hashes {
+            deleting
+                .prepare_cached("DELETE FROM blobs WHERE hash = ?1")
+                .and_then(|mut delete| delete.execute([hash.as_bytes()]))
+                .map_err(StoreError::backend)?;
+        }
+        deleting.commit().map_err(StoreError::backend)
+    }
+}
