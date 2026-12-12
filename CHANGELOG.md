@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.12.0] - 2026-12-11
+
+### New
+
+- **Inspect a character in motion.** The player exposes each visible part’s
+  posed mesh edges and the motion responses that drive the art. On the
+  Catchlight homepage, toggle the mesh on the live character or follow the
+  making-of walkthrough from the original drawing to the moving model.
+- **Tune how the head follows the eyes.** Player integrations can set how
+  far a character turns its head when looking toward a target.
+
+### Fixed
+
+- **Head turns and nods keep the drawing together.** Auto-rigged heads nod
+  farther while the skull, jaw and neck move together. Ears stay against the
+  turned cheek, and the far temple covers the eye as the head turns away.
+- **Fine ink and shadows survive layer repair.** Rebuilt layers preserve
+  loose hair strokes, gaps between overlapping locks, and the drawn outlines
+  of the nose and jaw. The chin shadow continues onto exposed neck skin,
+  and a standing collar keeps its lining behind the neck.
+- **Blinks and speech close cleanly.** Lash tips tuck into blinks on rigs
+  without closed-eye artwork. Lip sync closes the mouth between words and
+  preserves the painted line where the lips meet.
+- **Thin mesh triangles keep their vertices attached.** The renderer also
+  skips parts and mask sources that have no triangles.
+
+### Removed
+
+- **macOS Editor tarballs.** Apple silicon and Intel downloads now ship as
+  signed disk images only.
+
 ## [0.11.0] - 2026-12-10
 
 Catchlight 0.11.0 fits an auto-rigged head's turns to the head reference
@@ -574,6 +605,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.12.0]: https://github.com/hyperlogue/catchlight/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/hyperlogue/catchlight/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/hyperlogue/catchlight/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/hyperlogue/catchlight/compare/v0.8.0...v0.9.0
