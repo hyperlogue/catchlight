@@ -19,7 +19,9 @@ use super::layers::{
 };
 use super::mouth::{self, Mouth};
 use super::mouth_art::is_mouth;
-use super::parts::{COVER, Detail, PartMesh, band_mesh, cut_mesh, mapped_onto, mesh, split_at_row};
+use super::parts::{
+    COVER, Detail, PartMesh, band_mesh, cut_mesh, mesh, painted_grid, split_at_row,
+};
 use super::pitch::CONTROL as BODY_PITCH;
 use super::sheet::Blend;
 use super::tree::{Axis, Deform, Fade, Group, Model, Node, Param, Part, Sensor, flatten};
@@ -83,6 +85,20 @@ fn cheek_raise(side: &str) -> Param {
 fn halves(param: &Param) -> Axis {
     let Param { min, max, .. } = *param;
     Axis::new(param, [min, min / 2.0, 0.0, max / 2.0, max])
+}
+
+// Once the temple separates from the face, only the outer stroke on the
+// skull should show. Sample the handoff close to neutral, before the two
+// strokes are far enough apart to read as parallel lines.
+fn cheek_fade(right: bool, degrees: f64) -> Fade<'static> {
+    let direction = if right { 1.0 } else { -1.0 };
+    let width = 3.0;
+    let key = (HEAD_YAW.max * width / degrees.abs()).clamp(1.0, 15.0);
+    let axis = [Axis::new(&HEAD_YAW, [-30.0, -key, 0.0, key, 30.0])];
+    Fade::new(axis, move |v| {
+        let angle = direction * degrees * v[0] / HEAD_YAW.max;
+        1.0 - (angle / width).clamp(0.0, 1.0)
+    })
 }
 
 fn blush_fade<'a>(layer: &Layer) -> Fade<'a> {
@@ -533,7 +549,15 @@ impl<'a> Builder<'a> {
         {
             return Part::new(layer, mesh);
         }
-        let head = FACE_TAGS.contains(&&*layer.tag) || layer.tag == HEADBACK;
+        // Coincident grid cells keep the two portions of each cheek stroke
+        // registered with the face. Thin contour triangles fold on a turn.
+        if matches!(layer.tag.as_str(), "face" | HEADBACK) || layer.tag.starts_with(FACE_LINE) {
+            return Part::new(layer, painted_grid(layer, 24));
+        }
+        if matches!(layer.tag.as_str(), "ears-l" | "ears-r") {
+            return Part::new(layer, painted_grid(layer, 8));
+        }
+        let head = FACE_TAGS.contains(&&*layer.tag);
         let hub = head.then(|| self.a.roll.to_canvas(dvec2(self.a.cx, self.a.eye_y)));
         Part::new(layer, mesh(layer, detail, hub))
     }
@@ -1020,30 +1044,12 @@ impl<'a> Builder<'a> {
             part.fades.push(blush_fade(part.layer));
         }
         let mut lines = self.take_where(Detail::Skin, |layer| layer.tag.starts_with(FACE_LINE));
-        // Both portions of a cheek line must sample the same posed triangles
-        // or a fractional turn can show two diverging ink strokes.
-        let meshes: Vec<(String, PartMesh)> = lines
-            .iter()
-            .map(|part| (part.layer.tag.clone(), part.mesh.clone()))
-            .collect();
-        for part in lines
-            .iter_mut()
-            .filter(|part| part.layer.tag.contains(FACE_COVER))
-        {
-            let line = part.layer.tag.replace(&format!("{FACE_COVER}-"), "");
-            if let Some((_, mesh)) = meshes.iter().find(|(tag, _)| *tag == line) {
-                part.mesh = mapped_onto(mesh, part.layer);
+        let degrees = self.tuning.turn_degrees * self.rig.travel.x;
+        for part in &mut lines {
+            if part.layer.tag.contains(FACE_COVER) {
+                part.fades
+                    .push(cheek_fade(part.layer.tag.ends_with('r'), degrees));
             }
-            let sign = if part.layer.tag.ends_with('r') {
-                -1.0
-            } else {
-                1.0
-            };
-            let axis = [Axis::new(&HEAD_YAW, TURN_KEYS)];
-            let travel = self.rig.travel.x;
-            part.fades.push(Fade::new(axis, move |v| {
-                1.0 - (-sign * travel * v[0] / 15.0).clamp(0.0, 1.0)
-            }));
         }
         let mut members = self.take(Detail::Skin, &FACE_TAGS);
         members.append(&mut lines);
@@ -1628,6 +1634,22 @@ mod tests {
     use crate::layers::Place;
     use crate::rig::expression_guides::ClosedEye;
     use crate::rig::frame::tests::portrait;
+
+    #[test]
+    fn the_inner_cheek_stroke_releases_before_the_first_half_turn() {
+        for right in [true, false] {
+            let sign = if right { 1.0 } else { -1.0 };
+            let fade = cheek_fade(right, 21.6);
+            let keys = &fade.axes[0].keys;
+            let release = keys[3];
+            assert!(0.0 < release && release < 15.0);
+            let at = |yaw| (fade.value)(&[sign * yaw]);
+            assert_eq!([at(-30.0), at(0.0), at(30.0)], [1.0, 1.0, 0.0]);
+            assert!((at(0.5 * release) - 0.5).abs() < 1e-9);
+            assert!(at(release) < 1e-9);
+            assert_eq!((cheek_fade(right, 0.0).value)(&[sign * 30.0]), 1.0);
+        }
+    }
 
     #[test]
     fn fitted_playback_uses_the_default_angles_and_respects_explicit_tuning() {

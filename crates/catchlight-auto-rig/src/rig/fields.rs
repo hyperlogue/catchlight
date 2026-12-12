@@ -498,16 +498,12 @@ fn shell_edge(a: &Anchors, x: f64, y: f64, pose: &Pose, t: &Tuning) -> DVec2 {
 
 #[must_use]
 pub fn face(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
-    let moved = skin(a, p, yaw, pitch, t);
-    if yaw == 0.0 {
-        return moved;
-    }
+    skin(a, p, yaw, pitch, t) + dvec2(side_shift(a, p, yaw, t), 0.0)
+}
+
+fn side_shift(a: &Anchors, p: DVec2, yaw: f64, t: &Tuning) -> f64 {
     let near = -sign(yaw) * (p.x - a.cx) / near_half(a, p, yaw);
-    moved
-        + dvec2(
-            skull_side(a, p, yaw, t) * smoothstep((near - 0.35) / 0.5),
-            0.0,
-        )
+    skull_side(a, p, yaw, t) * smoothstep((near - 0.35) / 0.5)
 }
 
 /// The back of the head seen as a ball on each side: the rest skull above
@@ -566,6 +562,12 @@ impl Cranium {
         }
     }
 
+    // Meet the jaw with a common tangent so a cell spanning the join
+    // cannot pull a second stroke out from behind the face.
+    pub(super) fn above_lobe(&self, y: f64) -> f64 {
+        1.0 - smoothstep((y - self.waist) / (self.lobe - self.waist).max(1.0))
+    }
+
     /// How far the ball reaches from the face's middle at row `y`; past the
     /// equator upward it is unbounded, the rest skull bounding it there.
     #[must_use]
@@ -592,34 +594,25 @@ impl Cranium {
 /// head turns from, filled out to the ball where the face narrows inside it.
 #[must_use]
 pub fn ball(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
-    let moved = face(a, p, yaw, pitch, t);
-    let skin = skin(a, p, yaw, pitch, t);
-    // Where the face rides the skin, the ball must move with it to stay
-    // hidden: on the near side, and down by the lobes where it meets the jaw.
-    let hidden = skin + (moved - skin) * on_ball(a, p);
-    let left = yaw > 0.0;
+    skin(a, p, yaw, pitch, t) + dvec2(ball_shift(a, p, yaw, t), 0.0)
+}
+
+fn ball_shift(a: &Anchors, p: DVec2, yaw: f64, t: &Tuning) -> f64 {
     let x = p.x - a.cx;
-    if yaw == 0.0 || (x < 0.0) != left {
-        return hidden;
+    if x * yaw >= 0.0 {
+        return 0.0;
     }
+    let shift = side_shift(a, p, yaw, t);
     let cranium = Cranium::of(a);
     if p.y <= cranium.equator {
-        return moved;
+        return shift;
     }
-    let rest = a.head_outline.half(left, p.y).max(1.0);
+    let left = yaw > 0.0;
+    let rest = near_half(a, p, yaw);
     let full = (cranium.half(left, p.y) / rest).clamp(1.0, 2.0);
-    let near = x.abs() / rest;
-    let swollen = moved
-        + dvec2(
-            x * (full - 1.0) * yaw.abs() * smoothstep((near - 0.35) / 0.5),
-            0.0,
-        );
-    // The side and the front share one stroke below the lobe. Match the
-    // tangent there too, so a cage cell spanning the joint cannot pull a
-    // second copy of the jaw line out from behind the face.
-    let down = ((p.y - cranium.waist) / (cranium.lobe - cranium.waist).max(1.0)).clamp(0.0, 1.0);
-    let above = 1.0 - smoothstep(down);
-    hidden + (swollen - hidden) * above
+    let swell = x * (full - 1.0) * yaw.abs() * smoothstep((x.abs() / rest - 0.35) / 0.5);
+    let hidden = shift * on_ball(a, p);
+    hidden + (shift + swell - hidden) * cranium.above_lobe(p.y)
 }
 
 /// How far the face at `p` rides the ball rather than the skin: its top
@@ -650,7 +643,11 @@ pub fn on_ball_between((top, brows): (f64, f64), y: f64) -> f64 {
 #[must_use]
 pub fn crowned(a: &Anchors, p: DVec2, yaw: f64, pitch: f64, t: &Tuning) -> DVec2 {
     let skin = skin(a, p, yaw, pitch, t);
-    skin + (ball(a, p, yaw, pitch, t) - skin) * on_ball(a, p)
+    let on = on_ball(a, p);
+    if on == 0.0 {
+        return skin;
+    }
+    skin + dvec2(ball_shift(a, p, yaw, t) * on, 0.0)
 }
 
 /// The share of the head side's swing the ear the head turns from follows:

@@ -190,8 +190,7 @@ pub struct Track {
     ball_centre: DVec2,
     /// The face's half width.
     half: f64,
-    /// The rows of the ears' middle and lobes.
-    ears: (f64, f64),
+    cranium: fields::Cranium,
     /// The rows between which the face leaves the ball for the skin.
     crown: (f64, f64),
     /// The skull's rest outline, and how far out each view pushes the hair
@@ -508,35 +507,23 @@ impl Track {
         sum / total
     }
 
-    /// The ball's move as one piece.
-    fn whole(&self, p: DVec2, yaw: f64, pitch: f64) -> DVec2 {
-        let mut out = DVec2::ZERO;
-        for (column, across) in between(yaw) {
-            for (row, down) in between(pitch) {
-                let share = across * down;
-                if share == 0.0 || (column, row) == (1, 1) {
-                    continue;
-                }
-                let moves = &self.moves[column][row];
-                out += share
-                    * moves.ball.map_or_else(
-                        || self.skin(moves, p),
-                        |motion| motion.at(p - self.ball_centre),
-                    );
-            }
+    // The side can widen independently, but both drawings must nod together.
+    // Blending a second vertical displacement out over the short lobe-to-jaw
+    // distance can turn a whole row of the skull inside out.
+    fn skull_share(&self, follow: Follow, p: DVec2, yaw: f64) -> DVec2 {
+        let crown = fields::on_ball_between(self.crown, p.y);
+        if follow == Follow::Shell {
+            return DVec2::splat(crown);
         }
-        out
-    }
-
-    /// How much of the ball shows at `p`: at its crown, and on the side the
-    /// head turns from above the ears' lobes; elsewhere it keeps behind the
-    /// face's edge, which rides the skin.
-    fn shows(&self, p: DVec2, yaw: f64) -> f64 {
         let from = -yaw.signum() * (p.x - self.ball_centre.x) / self.half;
-        let (waist, lobe) = self.ears;
-        let above = 1.0 - smoothstep((p.y - waist) / (lobe - waist).max(1.0));
-        fields::on_ball_between(self.crown, p.y)
-            .max(smoothstep(from / 0.3 + 0.5) * (yaw.abs() * 3.0).min(1.0) * above)
+        let above = self.cranium.above_lobe(p.y);
+        let side = smoothstep(from / 0.3 + 0.5) * (yaw.abs() * 3.0).min(1.0) * above;
+        let share = dvec2(crown.max(side), crown);
+        if follow == Follow::Ear {
+            share * fields::EAR_SWING
+        } else {
+            share
+        }
     }
 
     /// Each part of `kind`'s share at `p`, the nearest taking nearly all.
@@ -566,24 +553,28 @@ impl Track {
     /// with the head `yaw` and `pitch` of the way to its full turn and nod.
     #[must_use]
     pub fn at(&self, follow: Follow, p: DVec2, yaw: f64, pitch: f64) -> DVec2 {
-        match follow {
-            Follow::Ear => {
-                let skin = self.at(Follow::Skin, p, yaw, pitch);
-                skin + (self.at(Follow::Ball, p, yaw, pitch) - skin) * fields::EAR_SWING
-            }
-            Follow::Shell => {
-                let skin = self.at(Follow::Skin, p, yaw, pitch);
-                let on = fields::on_ball_between(self.crown, p.y);
-                skin + (self.whole(p, yaw, pitch) - skin) * on
-            }
-            Follow::Ball => {
-                let skin = self.at(Follow::Skin, p, yaw, pitch);
-                skin + (self.whole(p, yaw, pitch) - skin) * self.shows(p, yaw)
-            }
-            Follow::Hair => {
-                let mut out = DVec2::ZERO;
-                for (column, across) in between(yaw) {
-                    for (row, down) in between(pitch) {
+        let shares = match follow {
+            Follow::Feature(kind) => self.shares(kind, p),
+            _ => Vec::new(),
+        };
+        let mut out = DVec2::ZERO;
+        for (column, across) in between(yaw) {
+            for (row, down) in between(pitch) {
+                let share = across * down;
+                if share == 0.0 || (column, row) == (1, 1) {
+                    continue;
+                }
+                let moves = &self.moves[column][row];
+                let correction = match follow {
+                    Follow::Skin => self.skin(moves, p),
+                    Follow::Shell | Follow::Ball | Follow::Ear => {
+                        let skin = self.skin(moves, p);
+                        moves.ball.map_or(skin, |ball| {
+                            let delta = ball.at(p - self.ball_centre) - skin;
+                            skin + delta * self.skull_share(follow, p, yaw)
+                        })
+                    }
+                    Follow::Hair => {
                         let pushes = &self.pushes[column][row];
                         let mut total = self.weight(REACH * self.half);
                         let mut sum = DVec2::ZERO;
@@ -592,42 +583,22 @@ impl Track {
                             sum += w * *push;
                             total += w;
                         }
-                        out += across * down * sum / total;
+                        sum / total
                     }
-                }
-                out
-            }
-            Follow::Skin | Follow::Feature(_) => {
-                let shares = match follow {
-                    Follow::Feature(kind) => self.shares(kind, p),
-                    _ => Vec::new(),
+                    Follow::Feature(_) => shares
+                        .iter()
+                        .map(|&(part, w)| {
+                            let motion = moves.parts[part].unwrap_or_default();
+                            w * motion
+                                .at(p - self.centres[part])
+                                .clamp_length_max(MOST * self.span)
+                        })
+                        .sum(),
                 };
-                let mut out = DVec2::ZERO;
-                for (column, across) in between(yaw) {
-                    for (row, down) in between(pitch) {
-                        let share = across * down;
-                        if share == 0.0 || (column, row) == (1, 1) {
-                            continue;
-                        }
-                        let moves = &self.moves[column][row];
-                        out += share
-                            * match follow {
-                                Follow::Skin => self.skin(moves, p),
-                                _ => shares
-                                    .iter()
-                                    .map(|&(part, w)| {
-                                        let motion = moves.parts[part].unwrap_or_default();
-                                        w * motion
-                                            .at(p - self.centres[part])
-                                            .clamp_length_max(MOST * self.span)
-                                    })
-                                    .sum(),
-                            };
-                    }
-                }
-                out
+                out += share * correction;
             }
         }
+        out
     }
 }
 
@@ -805,10 +776,7 @@ pub fn track(
         jaw_centre,
         ball_centre,
         half: a.rx,
-        ears: {
-            let cranium = fields::Cranium::of(a);
-            (cranium.waist, cranium.lobe)
-        },
+        cranium: fields::Cranium::of(a),
         crown: fields::crown_rows(a),
         rims: rims.iter().map(|rim| rim.at).collect(),
         pushes,
@@ -1056,6 +1024,38 @@ mod tests {
         assert!(gained > 0.4 * by, "{gained} of {by}");
         let (ball, skin) = at(&wide, &middle, true);
         close(ball, skin, 1e-6);
+    }
+
+    #[test]
+    fn a_nod_keeps_the_side_and_face_together_as_the_ear_meets_the_jaw() {
+        let case = Case::new();
+        let mut track = case.track();
+        let a = &case.a;
+        let skull = track.cranium;
+        let height = skull.lobe - skull.waist;
+        assert!(height > 0.0);
+        // The guide puts the side of the head well below the face. A
+        // separate vertical correction would reverse the rows by the lobe.
+        for column in [1, 2] {
+            track.moves[column][2].ball = Some(Motion {
+                shift: dvec2(-0.1 * a.rx, 2.0 * height),
+                ..Motion::default()
+            });
+        }
+        let mut previous = f64::NEG_INFINITY;
+        for i in 0..=12 {
+            let y = skull.waist + height * f64::from(i) / 12.0;
+            let p = dvec2(a.cx - 0.8 * a.rx, y);
+            let side = track.at(Follow::Ball, p, 0.5, 1.0);
+            let front = track.at(Follow::Shell, p, 0.5, 1.0);
+            assert_eq!(side.y, front.y);
+            if i == 0 {
+                assert!(side.x < front.x);
+            }
+            let posed = y + fields::ball(a, p, 0.5, 1.0, &case.t).y + side.y;
+            assert!(posed > previous);
+            previous = posed;
+        }
     }
 
     #[test]

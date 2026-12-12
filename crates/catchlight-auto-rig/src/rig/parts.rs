@@ -354,8 +354,12 @@ pub(super) fn brow_mesh(layer: &Layer) -> Option<PartMesh> {
 
 #[must_use]
 pub fn cut_mesh(layer: &Layer) -> PartMesh {
+    painted_grid(layer, HAIR_FILL)
+}
+
+pub(super) fn painted_grid(layer: &Layer, cells: usize) -> PartMesh {
     let [x, y, w, h] = layer.place;
-    let step = w.max(h) / HAIR_FILL as f64;
+    let step = w.max(h) / cells as f64;
     let count = |length: f64| (length / step).ceil().max(1.0) as usize;
     let (cols, rows) = (count(w), count(h));
     let (verts, uvs, mut tris) = lattice(&Rect::new(x, y, x + w, y + h), cols, rows, &[]);
@@ -379,6 +383,9 @@ pub fn cut_mesh(layer: &Layer) -> PartMesh {
     }
     let mut painted = painted.into_iter();
     tris.retain(|_| painted.next() == Some(true));
+    if tris.is_empty() {
+        return rectangle(layer);
+    }
     PartMesh::used(&verts, &uvs, tris)
 }
 
@@ -649,6 +656,29 @@ mod tests {
         let grid = cut_mesh(&disc);
         assert!(covers(&disc, &grid));
         assert!(area(&grid) < 1100.0);
+    }
+
+    #[test]
+    fn a_cut_stroke_samples_the_same_triangles_as_the_skin_below_it() {
+        let skin = disc();
+        let mut ink = skin.clone();
+        for (y, x, _) in skin.alpha.cells() {
+            if x > 12 || y < 17 {
+                ink.alpha[(y, x)] = 0.0;
+            }
+        }
+        let face = painted_grid(&skin, 24);
+        let stroke = painted_grid(&ink, 24);
+        assert!(covers(&ink, &stroke));
+        assert!(stroke.verts.len() < face.verts.len());
+        for triangle in &stroke.tris {
+            let points = triangle.map(|i| stroke.verts[i]);
+            assert!(
+                face.tris
+                    .iter()
+                    .any(|tri| tri.map(|i| face.verts[i]) == points)
+            );
+        }
     }
 
     #[test]
