@@ -32,9 +32,9 @@ test.skipIf(!built || !clpBuilt)(
   "a session kept from its first edit leaves the tab as a .clp file and comes back from one",
   async () => {
     const { CatchlightEditor } = await load();
-    const tab = () =>
+    const tab = (projects = new MemoryProjectLibrary()) =>
       new InTabBackend(new CatchlightEditor(), new MemoryStorage(), {
-        projects: new MemoryProjectLibrary(),
+        projects,
         saveAfter: { quietMs: 0, longestMs: 0 },
         clp: loadClp,
       });
@@ -59,6 +59,18 @@ test.skipIf(!built || !clpBuilt)(
 
     const file = await first.library.exportClp("akari.clp");
     expect(new TextDecoder().decode(file.subarray(0, 15))).toBe("SQLite format 3");
+
+    const library = new MemoryProjectLibrary();
+    const create = library.create.bind(library);
+    library.create = async (key) => {
+      const store = await create(key);
+      store.commit = () => Promise.reject(new Error("the disk is full"));
+      return store;
+    };
+    const full = tab(library);
+    await expect(full.library.importClp(file, "akari.clp")).rejects.toMatchObject({ code: "io" });
+    expect(await full.library.list()).toEqual([]);
+    full.close();
 
     const second = tab();
     const opened = await second.library.importClp(file, "akari.clp");

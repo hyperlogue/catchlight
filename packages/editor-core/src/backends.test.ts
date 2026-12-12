@@ -150,6 +150,39 @@ describe("in-tab", () => {
     backend.close();
   });
 
+  test("a named save reports a refused first commit and can be retried", async () => {
+    const { backend, library } = kept();
+    const create = library.create.bind(library);
+    library.create = async (key) => {
+      const store = await create(key);
+      const commit = store.commit;
+      store.commit = () => {
+        store.commit = commit;
+        return Promise.reject(new Error("the disk is full"));
+      };
+      return store;
+    };
+    await backend.send({ cmd: "session_create", name: null });
+    await expect(backend.send({ cmd: "session_save", session: 1, path: "akari.clp" }))
+      .rejects.toMatchObject({ code: "io", message: "the disk is full" });
+    await backend.flush();
+    expect(await revision(library, "akari.clp")).toBe(1);
+    backend.close();
+  });
+
+  test("a failed read releases the writer without removing the project", async () => {
+    const { backend, library } = kept();
+    const store = await library.create("akari.clp");
+    await store.commit(0, []);
+    store.close();
+    const saved = library.stores.get("akari.clp")!;
+    saved.read = () => Promise.reject(new Error("read failed"));
+    await expect(backend.send({ cmd: "session_open", path: "akari.clp" })).rejects.toMatchObject({ code: "io" });
+    expect(await library.list()).toEqual(["akari.clp"]);
+    (await library.open("akari.clp", "write")).close();
+    backend.close();
+  });
+
   test("a save the store refuses is told and tried again", async () => {
     const { backend, library } = kept();
     const events: string[] = [];

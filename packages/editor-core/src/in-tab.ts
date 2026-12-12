@@ -29,7 +29,7 @@ import type { HeldProjectStore, ProjectLibrary } from "./project-library.js";
 import { ClpProjectStore } from "./clp.js";
 import type { ClpModule } from "./clp.js";
 import { copyProject, LockedError } from "./project-store.js";
-import type { Change, Query } from "./project-store.js";
+import type { Change, ProjectStore, Query } from "./project-store.js";
 import type { Storage } from "./storage.js";
 import type { ArtRequests, StoredRecord, WasmEditor, WasmReplica } from "./wasm.js";
 
@@ -210,16 +210,7 @@ export class InTabBackend implements Backend {
     const from = await this.#closedProject(key, "renaming");
     let to: string;
     try {
-      to = await this.#freeKey(name);
-      const store = await this.#library.create(to);
-      try {
-        await copyProject(from, store);
-      } catch (cause) {
-        store.close();
-        await this.#library.delete(to).catch(() => undefined);
-        throw cause;
-      }
-      store.close();
+      to = await this.#copyIntoLibrary(from, name);
     } catch (cause) {
       throw asProtocolError(cause, "io");
     } finally {
@@ -278,13 +269,7 @@ export class InTabBackend implements Backend {
     try {
       const file = ClpProjectStore.fromBytes(module, bytes);
       try {
-        key = await this.#freeKey(name);
-        const store = await this.#library.create(key);
-        try {
-          await copyProject(file, store);
-        } finally {
-          store.close();
-        }
+        key = await this.#copyIntoLibrary(file, name);
       } finally {
         file.close();
       }
@@ -297,6 +282,20 @@ export class InTabBackend implements Backend {
       await this.#library.delete(key).catch(() => undefined);
       throw cause;
     }
+  }
+
+  async #copyIntoLibrary(from: ProjectStore, name: string): Promise<string> {
+    const key = await this.#freeKey(name);
+    const store = await this.#library.create(key);
+    try {
+      await copyProject(from, store);
+    } catch (cause) {
+      store.close();
+      await this.#library.delete(key).catch(() => undefined);
+      throw cause;
+    }
+    store.close();
+    return key;
   }
 
   async #clpModule(): Promise<ClpModule> {
@@ -345,9 +344,12 @@ export class InTabBackend implements Backend {
             ([collection, record, value]): Change =>
               value ? { put: { collection, key: record, value } } : { delete: { collection, key: record } },
           );
-          editor.projectSaved(key, await kept.store.commit(plan.expected, changes));
+          const revision = await kept.store.commit(plan.expected, changes);
+          if (this.#editor !== editor) return;
+          editor.projectSaved(key, revision);
           this.#dispatch(editor);
         } catch (cause) {
+          if (this.#editor !== editor) return;
           editor.projectFailed(key, cause instanceof Error ? cause.message : String(cause));
           this.#dispatch(editor);
           // Tried again with the next edit, or after the longest wait.
@@ -375,6 +377,8 @@ export class InTabBackend implements Backend {
       this.#kept.set(key, { store, saving: Promise.resolve() });
     }
     await this.#save(key);
+    const problem = this.#sessions(this.#live()).find((info) => info.file === key && info.save_problem)?.save_problem;
+    if (problem) throw new ProtocolError({ code: "io", message: problem });
   }
 
   /** Lets go of the stores no session is kept in any more. */
@@ -403,8 +407,10 @@ export class InTabBackend implements Backend {
       }
     }
     let session: number;
+    let empty = false;
     try {
       const snapshot = await store.read(JSON.parse(editor.projectQueries()) as Query[]);
+      empty = snapshot.revision === 0;
       const records = snapshot.records.map(
         (record): StoredRecord => [record.collection, record.key, record.value],
       );
@@ -415,7 +421,6 @@ export class InTabBackend implements Backend {
       session = editor.openProject(key, snapshot.revision, records, blobs, elsewhere);
     } catch (cause) {
       if (!held) {
-        const empty = (await store.read([])).revision === 0;
         store.close();
         // Opening made the store; one that holds nothing is not left behind.
         if (empty && elsewhere === undefined) await this.#library.delete(key);
