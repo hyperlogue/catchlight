@@ -36,6 +36,16 @@ struct Shape {
     hinge: f64,
 }
 
+// The guide period describes a whole lock. Each spring follows its
+// parent's position, so using that period on every link compounds the lag.
+fn response_at(guide: &Guide, link: usize) -> (f64, f64) {
+    let along = link as f64 / (guide.links - 1) as f64;
+    let chain = 1.0 + 0.12 * (guide.links - 2) as f64 + 0.7 * (guide.period - 0.34).max(0.0);
+    let period = guide.period * (0.92 + 0.45 * along) / chain;
+    let damping = guide.damping * (1.2 - 0.28 * along);
+    (period, damping)
+}
+
 fn shape(points: &[DVec2], guide: &Guide, layer: &Layer, link: usize, width: f64) -> Shape {
     let end = guide.tip().y;
     let hang = layer.top - (0.12 * width).min(0.12 * (layer.top - layer.bottom));
@@ -273,8 +283,8 @@ impl Hair {
             pose("head_roll", 0.017 * gain)?,
         ];
         let z = vec![
-            pose("head_pitch", -0.025 * amplitude)?,
-            pose("body_pitch", 0.11 * amplitude)?,
+            pose("head_pitch", -0.013 * amplitude)?,
+            pose("body_pitch", 0.057 * amplitude)?,
             pose("hair_root_z", 0.25 * amplitude)?,
         ];
         let mut inputs = [xy, z];
@@ -293,7 +303,7 @@ impl Hair {
             if bend.iter().all(|dx| dx.abs() < 0.002) {
                 continue;
             }
-            let period = guide.period * (1.0 + 0.38 * link as f64 / (guide.links - 1) as f64);
+            let (period, resistance) = response_at(guide, link);
             let name = format!("{prefix}_link_{}", link + 1);
             let outputs = [
                 ParamId::new(&name).map_err(ModelError::from)?,
@@ -307,14 +317,14 @@ impl Hair {
             for axis in 0..2 {
                 let response = MotionResponse {
                     inputs: std::mem::take(&mut inputs[axis]),
-                    period_s: ([1.0, 1.12][axis] * period) as f32,
-                    damping_ratio: (guide.damping * damping) as f32,
+                    period_s: ([1.0, 0.94][axis] * period) as f32,
+                    damping_ratio: (resistance * damping) as f32,
                     output_param: Some(outputs[axis].clone()),
                 };
                 let offsets: &Vec<DVec2> = &offsets[axis];
                 parents[axis] =
                     self.axis(model, &parents[axis], &outputs[axis], response, offsets)?;
-                inputs[axis] = vec![input(ResponseSource::Parent, 0.98)];
+                inputs[axis] = vec![input(ResponseSource::Parent, 0.93)];
             }
             let [xy, z] = outputs;
             links.push(Link {
@@ -601,6 +611,21 @@ mod tests {
         );
         let chains = &installed[0].chains;
         assert_eq!(chains.len(), 5);
+        let responses: BTreeMap<_, _> = hair_responses(&model)
+            .into_iter()
+            .map(|(node, param, response)| (param, (node, response)))
+            .collect();
+        for chain in chains {
+            for pair in chain.links.windows(2) {
+                for (start, end) in [(&pair[0].xy, &pair[1].xy), (&pair[0].z, &pair[1].z)] {
+                    let (parent, root) = &responses[start];
+                    let (node, tip) = &responses[end];
+                    assert_eq!(model.node(node).unwrap().parent(), Some(parent));
+                    assert!(tip.period_s > root.period_s);
+                    assert!(tip.damping_ratio < root.damping_ratio);
+                }
+            }
+        }
         let links: Vec<&Link> = chains.iter().flat_map(|chain| &chain.links).collect();
         assert_eq!(hair_responses(&model).len(), 1 + 2 * links.len());
         let outputs = [links[0].xy.clone(), links[0].z.clone()];

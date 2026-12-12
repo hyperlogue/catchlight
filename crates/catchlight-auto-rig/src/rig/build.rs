@@ -297,7 +297,8 @@ impl Rig {
 
     fn neck_roll<'a>(&self) -> Deform<'a> {
         let pivot = self.chin();
-        let (jaw, join) = (self.neck_jaw(pivot.y), self.neck_join(pivot.y));
+        let jaw = self.neck_jaw(pivot.y);
+        let (join, _) = self.neck_span(jaw, self.neck_join(pivot.y));
         let degrees = self.tuning.roll_degrees;
         Deform::each([Axis::new(&HEAD_ROLL, ROLL_KEYS)], move |p, v| {
             p.lerp(
@@ -307,11 +308,10 @@ impl Rig {
         })
     }
 
-    /// The row where the neck below `jaw_y` widens into the shoulders or
-    /// meets the clothes.
-    fn neck_base(&self, jaw_y: f64, join_y: f64) -> f64 {
+    /// Base row and half-width of the throat, excluding flared shoulders.
+    fn neck_span(&self, jaw_y: f64, join_y: f64) -> (f64, f64) {
         let Some(neck) = self.stack.get("neck") else {
-            return join_y;
+            return (join_y, 0.0);
         };
         let x = self.chin().x;
         let solid = |x: f64, y: f64| neck.sample(dvec2(x, y + 0.5)) >= SOLID;
@@ -329,16 +329,12 @@ impl Rig {
             Some(reach(1.0) - reach(-1.0))
         };
         let rows = arange(jaw_y.ceil(), join_y, 1.0);
-        let mut first = None;
-        for &y in &rows {
-            match (width(y), first) {
-                (None, Some(_)) => return y,
-                (Some(w), None) => first = Some(w),
-                (Some(w), Some(first)) if w > 1.3 * first => return y,
-                _ => {}
-            }
-        }
-        join_y
+        let mut rows = rows.into_iter();
+        let Some(first) = rows.find_map(width) else {
+            return (join_y, 0.0);
+        };
+        let base = rows.find(|&y| width(y).is_none_or(|w| w > 1.3 * first));
+        (base.unwrap_or(join_y), 0.5 * first)
     }
 
     fn angles(&self, keys: &[f64]) -> (f64, f64) {
@@ -387,7 +383,7 @@ impl Rig {
     fn neck_follow(&self) -> Deform<'_> {
         let pivot = self.chin();
         let jaw = self.neck_jaw(pivot.y);
-        let base = self.neck_base(jaw, self.neck_join(pivot.y));
+        let (base, radius) = self.neck_span(jaw, self.neck_join(pivot.y));
         let degrees = self.tuning.neck_follow_degrees;
         if self.neck_lean_override {
             return Deform::each(turn_axes(), move |p, v| {
@@ -405,9 +401,20 @@ impl Rig {
             let turned = chin + self.shell(chin, yaw, pitch);
             let placed = turned + fields::head_placement(a, turned, yaw, pitch, t);
             let delta = (a.roll.to_canvas(placed) - pivot) * dvec2(0.36, 0.12) * NECK_RESPONSE;
+            let angle = (yaw * t.turn_degrees).to_radians();
+            let stretch = (pitch * t.nod_degrees).to_radians();
+            let taper = 0.24 * stretch.sin() + 0.35 * (1.0 - angle.cos());
+            let twist = 0.12 * angle.sin();
             points
                 .iter()
-                .map(|p| *p + smoothstep((base - p.y) / (base - jaw)) * delta)
+                .map(|p| {
+                    let follow = smoothstep((base - p.y) / (base - jaw));
+                    // Tension changes the side contours between two fixed
+                    // cross-sections. Keep both the collar and jaw widths.
+                    let side = ((p.x - pivot.x) / radius.max(1.0)).clamp(-1.0, 1.0);
+                    let span = 4.0 * follow * (1.0 - follow) * radius.min(base - jaw);
+                    *p + follow * delta - dvec2(span * side * (taper + twist * side), 0.0)
+                })
                 .collect()
         })
     }
@@ -435,7 +442,7 @@ const CLOSED_ART: [(&str, &str); 2] = [
     ("eyelash", "eyelash-closed"),
     ("eyelid-crease", "eyelid-fold-closed"),
 ];
-const BLEND_KEYS: [f64; 6] = [0.0, 0.1, 0.175, 0.2, 0.35, 1.0];
+const LASH_HANDOFF: f64 = 0.19;
 
 struct Lids<'a> {
     roll: Roll,
@@ -455,6 +462,24 @@ impl<'a> Lids<'a> {
     fn fade(&self) -> Fade<'a> {
         let axis = self.axis(&[0.0, 0.15, 0.3, 0.45, 0.6, 1.0]);
         Fade::new(axis, |v| smoothstep((v[0] - 0.15) / 0.45))
+    }
+
+    fn handoff(&self, lash: bool, closed: bool) -> Fade<'a> {
+        // A little overlap keeps the ink solid as the stroke narrows. The
+        // crease can change later, once there is room above the open lash.
+        if lash {
+            let axis = self.axis(&[0.0, 0.045, 0.09, 0.14, LASH_HANDOFF, 1.0]);
+            Fade::new(axis, move |v| {
+                let distance = if closed { LASH_HANDOFF - v[0] } else { v[0] };
+                smoothstep(distance / 0.14)
+            })
+        } else {
+            let axis = self.axis(&[0.0, 0.12, 0.18, 0.24, 0.32, 1.0]);
+            Fade::new(axis, move |v| {
+                let open = smoothstep((v[0] - 0.12) / 0.2);
+                if closed { 1.0 - open } else { open }
+            })
+        }
     }
 
     fn axis(&self, keys: &[f64]) -> [Axis; 1] {
@@ -572,8 +597,8 @@ impl<'a> Lids<'a> {
             let middle = centre.centre_at(p.x);
             let mut y = p.y;
             if lash {
-                let squeeze = 1.0 - 0.65 * smoothstep(v[0] / 0.1);
-                let scale = 1.0 - 0.65 * (v[0] / 0.35).min(1.0);
+                let squeeze = 1.0 - 0.5 * smoothstep(v[0] / 0.1);
+                let scale = 1.0 - 0.5 * (v[0] / LASH_HANDOFF).min(1.0);
                 y = middle + expr::lash_offset(p.y - middle, core, scale) * squeeze;
             }
             let shift = target.as_ref().map(|target| target.centre_at(p.x) - middle);
@@ -763,12 +788,6 @@ impl<'a> Builder<'a> {
 
     fn lids(&mut self, lids: &Lids<'a>) -> Result<Vec<Part<'a>>> {
         let side = lids.side;
-        let old = || Fade::new(lids.axis(&BLEND_KEYS), |v| smoothstep(v[0] / 0.175));
-        let new = || {
-            Fade::new(lids.axis(&BLEND_KEYS), |v| {
-                smoothstep((0.35 - v[0]) / 0.175)
-            })
-        };
         let mut members = Vec::new();
         for (kind, squash, share, fades) in LIDS {
             let lash = kind == "eyelash";
@@ -789,7 +808,7 @@ impl<'a> Builder<'a> {
                 part.deforms
                     .push(lids.closing(drawn, target, lash, squash, share));
                 if closed.is_some() {
-                    part.fades.push(old());
+                    part.fades.push(lids.handoff(lash, false));
                 } else if fades {
                     part.fades.push(lids.fade());
                 }
@@ -810,7 +829,7 @@ impl<'a> Builder<'a> {
                 }
                 let opening = lids.opening(target.clone(), centre.clone(), lash);
                 part.deforms.push(opening);
-                part.fades.push(new());
+                part.fades.push(lids.handoff(lash, true));
                 members.push(part);
             }
         }
@@ -906,11 +925,19 @@ impl<'a> Builder<'a> {
             let y = top.entry(p.x.floor() as i64).or_insert(p.y);
             *y = y.min(p.y);
         }
-        let room: (Vec<f64>, Vec<f64>) = bottom
+        let (xs, mut gaps): (Vec<f64>, Vec<f64>) = bottom
             .iter()
             .filter_map(|(&x, low)| Some((x as f64 + 0.5, (top.get(&x)? - low).max(0.0))))
             .unzip();
-        (!room.0.is_empty()).then_some(room)
+        // A tight spot should slow the neighbouring columns too. Limit
+        // the slope in both directions without increasing any clearance.
+        for i in 1..xs.len() {
+            gaps[i] = gaps[i].min(gaps[i - 1] + 0.4 * (xs[i] - xs[i - 1]));
+        }
+        for i in (1..xs.len()).rev() {
+            gaps[i - 1] = gaps[i - 1].min(gaps[i] + 0.4 * (xs[i] - xs[i - 1]));
+        }
+        (!xs.is_empty()).then_some((xs, gaps))
     }
 
     /// A share of the room between the iris and each eye corner, so an iris
@@ -956,6 +983,8 @@ impl<'a> Builder<'a> {
         let room = self.brow_room(side);
         let keep = t.brow_keep;
         let right = bounds.cx() > self.a.cx;
+        let inward = if right { -1.0 } else { 1.0 };
+        let pull = (0.35 * inner).clamp(0.0, 0.06 * bounds.w());
         let mut members = self.take_side(Detail::Feature, &["eyebrow"], side);
         for part in &mut members {
             let room = room.clone();
@@ -972,7 +1001,8 @@ impl<'a> Builder<'a> {
                     }
                     _ => rise,
                 };
-                dvec2(p.x, p.y - rise)
+                let gather = inward * pull * weight * (-v[1]).max(0.0);
+                dvec2(p.x + gather, p.y - rise)
             }));
         }
         let name = format!("Brow {}", side.to_uppercase());
@@ -1082,7 +1112,7 @@ impl<'a> Builder<'a> {
         self.claimed.insert(&layer.name);
         let mut part = Part::new(layer, PartMesh { verts, uvs, tris });
         part.deforms.extend(opening);
-        if light.varies_opacity() {
+        if cast_at(1.0).opacity < 0.999 || cast_at(-1.0).opacity < 0.999 {
             part.fades
                 .push(Fade::new([Axis::new(&HEAD_PITCH, TURN_KEYS)], move |v| {
                     cast_at(rig.travel.y * v[0] / HEAD_PITCH.max).opacity
@@ -1803,9 +1833,28 @@ mod tests {
         }
         let tune = Override::of("neck_follow_degrees", 11.0).unwrap();
         let manual = Rig::tuned(&stack, None, &[tune]).unwrap();
-        let base = manual.neck_base(jaw, collar);
+        let (base, _) = manual.neck_span(jaw, collar);
         let posed = (manual.neck_follow().field)(&at, &[30.0, 0.0]);
         assert_eq!(posed, at.map(|p| fields::neck_follow(p, base, 11.0)));
+    }
+
+    #[test]
+    fn the_throat_tapers_between_the_jaw_and_collar_on_a_nod() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let chin = rig.chin();
+        let jaw = rig.neck_jaw(chin.y);
+        let (base, radius) = rig.neck_span(jaw, rig.neck_join(chin.y));
+        let turn = rig.neck_follow();
+        let row = |y| [chin.x - radius, chin.x + radius].map(|x| dvec2(x, y));
+        let width = |y, pitch| {
+            let posed = (turn.field)(&row(y), &[0.0, pitch]);
+            posed[1].x - posed[0].x
+        };
+        let throat = f64::midpoint(jaw, base);
+        assert!(width(throat, 30.0) < width(throat, 0.0));
+        assert!(width(throat, 0.0) < width(throat, -30.0));
+        assert_eq!(width(jaw, 30.0), width(jaw, 0.0));
+        assert_eq!((turn.field)(&row(base), &[30.0, -30.0]), row(base));
     }
 
     #[test]
@@ -1848,7 +1897,7 @@ mod tests {
         let rig = Rig::new(&stack, None).unwrap();
         let pivot = rig.chin();
         let jaw = rig.neck_jaw(pivot.y);
-        let base = rig.neck_base(jaw, rig.neck_join(pivot.y));
+        let (base, _) = rig.neck_span(jaw, rig.neck_join(pivot.y));
         assert!(rig.anchors.shoulder_y < jaw && base > jaw + 5.0);
         let rows = [jaw, f64::midpoint(jaw, base), base].map(|y| dvec2(pivot.x, y));
         let posed = (rig.neck_follow().field)(&rows, &[30.0, 0.0]);
@@ -1958,6 +2007,22 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn lowering_one_inner_brow_gathers_it_toward_the_bridge() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let inner = ParamId::new("brow_right_inner_height").unwrap();
+        let brows = ["eyebrow-r", "eyebrow-l"].map(|name| NodeId::new(name).unwrap());
+        let [right, left] = &brows;
+        let rest = crate::rigmeasure::geometry(&model, &[], &brows).unwrap();
+        let drawn = crate::rigmeasure::geometry(&model, &[(&inner, -1.0)], &brows).unwrap();
+        assert_eq!(rest[left], drawn[left]);
+        let before = Rect::of(&rest[right]);
+        let after = Rect::of(&drawn[right]);
+        assert!(after.x1 > before.x1 + 0.1);
+        assert!((after.x0 - before.x0).abs() < 0.01);
     }
 
     #[test]
@@ -2131,6 +2196,21 @@ mod tests {
             assert_eq!(shown(1.0, 0.0), [1.0, 1.0]);
             assert_eq!(shown(1.0, 1.0), [1.0, 0.0]);
             assert_eq!(shown(0.0, 0.0), [if drawn { 0.0 } else { 1.0 }, 0.0]);
+            if drawn {
+                let opacity = |puppet: &Puppet, part: &str| {
+                    let node = puppet.node_idx(&NodeId::new(part).unwrap()).unwrap();
+                    puppet.opacity(node).unwrap()
+                };
+                for step in 0..=20 {
+                    let open = step as f32 / 100.0;
+                    puppet.set_param_value(&ParamId::new("eye_right_open").unwrap(), open);
+                    puppet.tick(&model, 0.0);
+                    let old = opacity(&puppet, "eyelash-r");
+                    let new = opacity(&puppet, "eyelash-closed-r");
+                    assert!(old + new >= 0.99 && old.min(new) < 0.8);
+                }
+                assert_eq!(opacity(&puppet, "eyelash-closed-r"), 0.0);
+            }
         }
     }
 

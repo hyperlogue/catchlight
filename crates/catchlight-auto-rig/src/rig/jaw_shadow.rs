@@ -62,7 +62,9 @@ impl Jaw {
             .zip(&self.ys)
             .map(|(&x, &y)| follow(dvec2(x, y)))
             .collect();
-        let drift = (turned[self.chin].x - self.xs[self.chin]) * 0.54;
+        // Keep the point of the painted V under the moving chin. Sliding
+        // only partway leaves a second corner in the cast on sharp jaws.
+        let drift = turned[self.chin].x - self.xs[self.chin];
         // At a deep turn the far jaw can overlap in projection. Only its
         // lowest point at the receiving column casts the visible edge.
         let bottom = |x: f64| {
@@ -108,7 +110,7 @@ mod tests {
         let delta = dvec2(4.0, -3.0);
         let result = jaw.project(&at, |p| p + delta, 0.75);
         for (i, p) in result.iter().enumerate() {
-            let x = at[i].x + 0.54 * delta.x;
+            let x = at[i].x + delta.x;
             let home = 20.0 - (at[i].x - 10.0).abs();
             let turned = 17.0 - (x - 14.0).abs();
             let expected = dvec2(x, turned + 0.75 * (at[i].y - home));

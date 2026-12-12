@@ -855,10 +855,12 @@ pub fn breath(
     let chest_y = a.shoulder_y + length * 0.3;
     let chest = rise * (-((p.y - chest_y) / (length * 0.45)).powi(2)).exp();
     let across = (p.x - centre_x).clamp(-half_width, half_width);
+    let lateral = smoothstep(across.abs() / half_width.max(1.0));
+    let shoulder = lateral * (-((p.y - a.shoulder_y) / (length * 0.32)).powi(2)).exp();
     p + amount / 100.0
         * dvec2(
             across * t.breath_widen * chest,
-            -t.breath_lift * length * rise,
+            -t.breath_lift * length * (rise + 0.25 * shoulder),
         )
 }
 

@@ -1,9 +1,11 @@
 use crate::grid::{Gray, Grid, Mask, Rgb, Rgba8};
 use crate::layers::{Blend, Layers, Part};
 use crate::ops::color::{linear, luma, srgb};
-use crate::ops::filter::{Edge, gaussian_1d, gaussian_axes, per_channel};
+use crate::ops::filter::{Edge, gaussian_1d, gaussian_axes, median_1d, per_channel};
 use crate::ops::label::label;
-use crate::ops::math::{gradient, interp, median, median_f32, median_rgb, percentile_f32};
+use crate::ops::math::{
+    gradient, interp, median, median_f32, median_rgb, percentile_f32, smoothstep,
+};
 use crate::ops::morph::{cross, erode, fill_holes, open, square};
 use crate::ops::sample::{inset, nearest, nearest_scaled};
 
@@ -211,6 +213,93 @@ fn neck_interior(img: &Rgba8, margin: f64) -> Mask {
     inset(&solid).map(|&depth| depth > margin)
 }
 
+// Trace the first return to light below the jaw. A tendon can continue
+// the same dark colour to the chest. Limit that run using the adjacent
+// lit skin, working outwards so the pointed chin retains its full depth.
+fn retain_neck_detail(
+    target: &mut Grid<[f64; 3]>,
+    base: &mut Grid<[f64; 3]>,
+    inside: &Mask,
+    jaw: &[i64],
+) -> Option<Vec<f64>> {
+    let (h, w) = inside.shape();
+    let row = jaw
+        .iter()
+        .copied()
+        .max()
+        .filter(|&y| (0..h as i64).contains(&y))?;
+    let cols: Vec<_> = (0..w).filter(|&x| inside[(row as usize, x)]).collect();
+    if cols.len() < 12 {
+        return None;
+    }
+    let width = cols.len() as f64;
+    let middle = cols[cols.len() / 2];
+    let sum = |p: [f64; 3]| p.into_iter().sum::<f64>();
+    let mut edge = vec![h as f64; w];
+    let step = (width * 0.04).round().max(2.0) as usize;
+    for &x in &cols {
+        let light = |y| sum(target[(y, x)]) >= 0.9 * sum(base[(y, x)]);
+        let start = (jaw[x].max(0) as usize).max(step);
+        for y in start..h - 1 {
+            let before = (y - step, x);
+            if inside[before]
+                && inside[(y, x)]
+                && sum(target[before]) < 0.5 * sum(base[before])
+                && light(y)
+                && light(y + 1)
+            {
+                // Light inside a two-tone shadow can look like its lower
+                // edge. Keep the entire tip if the centre darkens again.
+                if x.abs_diff(middle) <= cols.len() / 8
+                    && (y + 2..(y + 4 * step).min(h))
+                        .any(|r| inside[(r, x)] && sum(target[(r, x)]) < 0.65 * sum(base[(r, x)]))
+                {
+                    return None;
+                }
+                edge[x] = y as f64 - jaw[x] as f64;
+                break;
+            }
+        }
+    }
+    // A soft wash has no distinct lower edge. Trimming it would leave a
+    // second, stationary copy of the shadow when the head turns.
+    let centre = &cols[cols.len() / 4..3 * cols.len() / 4];
+    if centre.iter().filter(|&&x| edge[x] < h as f64).count() * 2 < centre.len() {
+        return None;
+    }
+    let window = (0.05 * width).round() as usize | 1;
+    let mut edge = median_1d(&edge, window, Edge::Nearest);
+    for x in (0..middle).rev() {
+        edge[x] = edge[x].min(edge[x + 1]);
+    }
+    for x in middle + 1..w {
+        edge[x] = edge[x].min(edge[x - 1]);
+    }
+    let feather = (width * 0.03).max(1.0);
+    for (i, pixel) in base.data_mut().iter_mut().enumerate() {
+        let (y, x) = (i / w, i % w);
+        let depth = y as f64 - jaw[x] as f64;
+        let distance = depth - edge[x];
+        let fixed = smoothstep(distance / feather);
+        // A sharpened edge can leave a thin bright rim on the bare skin.
+        // Clip only a local overshoot, keeping sustained highlights.
+        let below = (y + step, x);
+        if distance.abs() < feather
+            && below.0 < h
+            && inside[below]
+            && sum(target[(y, x)]) < 1.25 * sum(*pixel)
+        {
+            for (c, &lit) in pixel.iter().enumerate() {
+                target[(y, x)][c] = target[(y, x)][c].min(lit.max(target[below][c]));
+            }
+        }
+        for (c, value) in pixel.iter_mut().enumerate() {
+            *value = mix(*value, target[(y, x)][c], fixed);
+        }
+    }
+    Some(edge)
+}
+
 pub fn neck_shadow_split(layers: &mut Layers) {
     let (Some(neck_index), Some(_), None) = (
         layers.position("neck"),
@@ -300,9 +389,10 @@ pub fn neck_shadow_split(layers: &mut Layers) {
         let t = fade(y, x);
         std::array::from_fn(|c| linear(mix(from[c], f64::from(tex[(y, x)][c]), t) / 255.0))
     };
-    let target: Grid<[f64; 3]> =
+    let mut target: Grid<[f64; 3]> =
         Grid::from_fn(h, w, |y, x| toward(drawn[(y, x)].map(f64::from), y, x));
-    let base: Grid<[f64; 3]> = Grid::from_fn(h, w, |y, x| toward(lit[(0, x)], y, x));
+    let mut base: Grid<[f64; 3]> = Grid::from_fn(h, w, |y, x| toward(lit[(0, x)], y, x));
+    let detail = retain_neck_detail(&mut target, &mut base, &interior, bottom);
     let reach = |y: usize, x: usize| below(y, x) < 2 * ramp;
     let inner = Grid::from_fn(h, w, |y, x| interior[(y, x)] && reach(y, x));
     let mut sheet = Grid::new(sheet_h, sheet_w, [1.0; 3]);
@@ -323,29 +413,43 @@ pub fn neck_shadow_split(layers: &mut Layers) {
 
     let (_, near) = nearest(&inner.not());
     let encode = |v: f64| (255.0 * srgb(v)).round_ties_even() as u8;
-    let mut out = img.clone();
-    for (y, x, pixel) in img.cells() {
-        let at = (y, x);
-        if !reach(y, x) || pixel[3] == 0 {
-            continue;
-        }
-        for c in 0..3 {
-            let lifted = if inner[at] {
-                target[at][c].max(base[at][c])
-            } else {
-                let paint = f64::from(linear(tex[at][c] / 255.0));
-                let factor = sheet[(pad_y + y, pad_x + x)][c].max(CHIN_SHADOW_BLACK);
-                (paint / factor).min(paint.max(base[near[at]][c]))
-            };
-            out[at][c] = encode(lifted.clamp(0.0, 1.0));
-        }
-    }
     shadow.image = sheet.map(|pixel| {
         let [r, g, b] = pixel.map(encode);
         [r, g, b, 255]
     });
     if layers.source.is_some() {
         super::neck_shadow_fill::complete(&mut shadow.image, &shown, img, &jaw, pad_x, pad_y);
+    }
+    let mut out = img.clone();
+    for (y, x, pixel) in img.cells() {
+        let at = (y, x);
+        if !reach(y, x) || pixel[3] == 0 {
+            continue;
+        }
+        // The filled flank can end a few texels earlier than the split.
+        // Use its final colour when lifting skin near the tendon join.
+        let join = detail
+            .as_ref()
+            .is_some_and(|edge| (y as f64 - bottom[x] as f64 - edge[x]).abs() < margin);
+        let cast = (pad_y + y, pad_x + x);
+        for c in 0..3 {
+            let mut factor = sheet[cast][c];
+            if join {
+                factor = factor.max(crate::ops::color::linear_u8(shadow.image[cast][c]));
+            }
+            let paint = if inner[at] {
+                target[at][c]
+            } else {
+                f64::from(linear(tex[at][c] / 255.0))
+            };
+            let lit = paint.max(base[near[at]][c]);
+            let lifted = if inner[at] && (!join || factor < CHIN_SHADOW_BLACK) {
+                lit
+            } else {
+                (paint / factor.max(CHIN_SHADOW_BLACK)).min(lit)
+            };
+            out[at][c] = encode(lifted.clamp(0.0, 1.0));
+        }
     }
     layers.parts[neck_index].image = out;
     layers.parts.push(shadow);
@@ -354,6 +458,63 @@ pub fn neck_shadow_split(layers: &mut Layers) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_moving_shadow_stops_before_tendon_lines_on_the_throat() {
+        let jaw: Vec<i64> = (0..80).map(|x| 16 - (x - 40_i64).abs() / 4).collect();
+        let skin = [0.85, 0.6, 0.4];
+        let ink = [0.22, 0.16, 0.08];
+        let mut target = Grid::from_fn(64, 80, |y, x| {
+            let depth = y as i64 - jaw[x];
+            let tendon = (13..23).contains(&x) || (57..68).contains(&x);
+            if depth < 12 || (tendon && depth < 32) {
+                ink
+            } else if depth == 12 || (x == 40 && depth >= 12) {
+                skin.map(|v| 1.08 * v)
+            } else {
+                skin
+            }
+        });
+        let mut base = Grid::new(64, 80, skin);
+        retain_neck_detail(&mut target, &mut base, &Mask::new(64, 80, true), &jaw).unwrap();
+        assert_eq!(target[(jaw[39] as usize + 12, 39)], skin);
+        assert_eq!(target[(jaw[40] as usize + 12, 40)], skin.map(|v| 1.08 * v));
+        for (x, &height) in jaw.iter().enumerate() {
+            assert_eq!(base[(height as usize + 10, x)], skin);
+            let below = (height as usize + 20, x);
+            assert_eq!(base[below], target[below]);
+        }
+    }
+
+    #[test]
+    fn a_highlight_inside_a_pointed_cast_does_not_cut_off_its_tip() {
+        let skin = [0.85, 0.6, 0.4];
+        let mut target = Grid::from_fn(64, 80, |y, x| {
+            if y < 30 && !((22..25).contains(&y) && (37..43).contains(&x)) {
+                [0.18, 0.1, 0.06]
+            } else {
+                skin
+            }
+        });
+        let mut base = Grid::new(64, 80, skin);
+        let edge = retain_neck_detail(&mut target, &mut base, &Mask::new(64, 80, true), &[10; 80]);
+        assert!(edge.is_none());
+        assert_eq!(base[(29, 40)], skin);
+    }
+
+    #[test]
+    fn a_soft_wash_moves_as_one_shadow() {
+        let skin = [0.85, 0.6, 0.4];
+        let mut target = Grid::from_fn(64, 80, |y, _| {
+            skin.map(|c| c * (0.60 + 0.39 * smoothstep(y as f64 / 54.0)))
+        });
+        let mut base = Grid::new(64, 80, skin);
+        assert!(
+            retain_neck_detail(&mut target, &mut base, &Mask::new(64, 80, true), &[10; 80])
+                .is_none()
+        );
+        assert!(base.cells().all(|(_, _, &p)| p == skin));
+    }
 
     #[test]
     fn nearly_opaque_skin_inside_a_cast_does_not_make_a_false_neck_edge() {

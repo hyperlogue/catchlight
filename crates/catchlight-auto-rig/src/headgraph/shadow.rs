@@ -25,8 +25,8 @@ impl Default for Light {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Cast {
-    up: Light,
-    down: Light,
+    up: Option<Light>,
+    down: Option<Light>,
 }
 
 impl Cast {
@@ -38,7 +38,7 @@ impl Cast {
                 .filter_map(|c| Some((cells[3 * r + c]?, cells[3 + c]?)))
                 .collect();
             if pairs.len() < 2 {
-                return Light::default();
+                return None;
             }
             let ratio = |get: fn(Light) -> f64, tolerance: f64, low: f64, high: f64| {
                 let ratios: Vec<_> = pairs.iter().map(|&(a, b)| get(a) / get(b)).collect();
@@ -50,10 +50,10 @@ impl Cast {
                     1.0
                 }
             };
-            Light {
+            Some(Light {
                 opacity: ratio(|s| s.opacity, 0.15, 0.45, 1.0),
                 depth: ratio(|s| s.depth, 0.27, 0.68, 1.55),
-            }
+            })
         };
         Self {
             up: row(0),
@@ -62,16 +62,24 @@ impl Cast {
     }
 
     pub fn at(self, pitch: f64) -> Light {
-        let end = if pitch >= 0.0 { self.up } else { self.down };
+        // Without a measured view, expose more throat on a lift and
+        // lengthen the cast on a nod without darkening the artist's ink.
+        let end = if pitch >= 0.0 {
+            self.up.unwrap_or(Light {
+                opacity: 0.74,
+                depth: 0.72,
+            })
+        } else {
+            self.down.unwrap_or(Light {
+                opacity: 1.0,
+                depth: 1.28,
+            })
+        };
         let t = pitch.abs().min(1.0);
         Light {
             opacity: 1.0 + t * (end.opacity - 1.0),
             depth: 1.0 + t * (end.depth - 1.0),
         }
-    }
-
-    pub fn varies_opacity(self) -> bool {
-        self.up.opacity < 0.999 || self.down.opacity < 0.999
     }
 }
 
@@ -252,6 +260,12 @@ mod tests {
         assert!((half.opacity - 0.85).abs() < 1e-7 && (half.depth - 1.25).abs() < 1e-7);
         assert_eq!(light.at(-0.75), Light::default());
         cells[1] = None;
-        assert_eq!(Cast::fit(&cells).at(1.0), Light::default());
+        let sparse = Cast::fit(&cells);
+        assert!(sparse.up.is_none());
+        let fallback = sparse.at(0.5);
+        assert!(fallback.opacity < 1.0 && fallback.depth < 1.0);
+        assert_eq!(Cast::default().at(0.0), Light::default());
+        assert!(Cast::default().at(-0.5).depth > 1.0);
+        assert_eq!(Cast::fit(&[base; 9]).at(0.5), Light::default());
     }
 }

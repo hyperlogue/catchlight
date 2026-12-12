@@ -251,7 +251,11 @@ impl Body {
         let chin = self.a.chin_y;
         let neck = smoothstep((p.y - chin) / (self.shoulder_y - chin).max(1.0));
         let radius = self.half * (0.4 + 0.6 * neck);
-        let bulge = (1.0 - ((p.x - self.centre) / radius).powi(2)).max(0.0);
+        // Carry the centre seam around the rib cage while easing into the
+        // side seams with a flat tangent, where the sleeves take over.
+        let across = (p.x - self.centre).abs() / radius.max(1.0);
+        let chest = smoothstep((p.y - chin) / (self.rib_y() - chin).max(1.0));
+        let bulge = (1.0 + 0.4 * chest) * smoothstep(1.0 - across);
         let depth = radius * self.tuning.torso_depth / 100.0 * bulge;
         (radius, depth * self.ground(p.y))
     }
@@ -277,7 +281,7 @@ impl Body {
             return fit.posed(&carried, lean.pitch, role);
         }
         let bent = Bent::new(self, lean);
-        let head = bent.rigid(self.chin(), 1.0);
+        let head = bent.rigid(self.chin(), 0.82);
         let torso = |p: DVec2| {
             let neck = self.neck_weight(p);
             bent.project(p).0 * (1.0 - neck) + head.at(p) * neck
@@ -307,6 +311,19 @@ impl Body {
         let waist = self.a.waist_y;
         let reach = (waist - self.rib_y()).max(1.0);
         let posed = self.posed(points, lean, role);
+        // The waist pins the shirt, but a hanging hand still follows its
+        // shoulder. Fade the attachment at the shoulder, never at the cuff.
+        if let Role::Arm(arm) = role {
+            let shoulder = smoothstep((waist - arm.root.y) / reach);
+            return points
+                .iter()
+                .zip(posed)
+                .map(|(p, q)| {
+                    let local = smoothstep((waist - p.y) / reach);
+                    p.lerp(q, local + arm.attach(*p, 0.18) * (shoulder - local))
+                })
+                .collect();
+        }
         let pairs = points.iter().zip(posed);
         pairs
             .map(|(p, posed)| *p + (posed - *p) * smoothstep((waist - p.y) / reach))
@@ -319,7 +336,7 @@ impl Body {
             return points.to_vec();
         }
         let skin = |p| fields::breath(p, &self.a, self.centre, self.half, amount, &self.tuning);
-        let rise = skin(self.chin()) - self.chin();
+        let rise = (skin(self.chin()) - self.chin()) * 0.65;
         let torso = |p: DVec2| skin(p).lerp(p + rise, self.neck_weight(p));
         let breathe = |p: &DVec2| match role {
             Role::Head => *p + rise,
@@ -420,6 +437,31 @@ mod tests {
         assert!((turn - 8.0 * 0.18).abs() < 1e-6, "{turn}");
         let breath = body.breathing(&points, 1.0, Role::Arm(arm));
         close(breath[1] - points[1], breath[0] - points[0]);
+    }
+
+    #[test]
+    fn a_turned_sleeve_stays_attached_and_keeps_its_scale_past_the_belt() {
+        let body = body();
+        let arm = &body.arms["l"];
+        let points = [0.0, 0.5, 0.75, 1.0].map(|t| arm.root + dvec2(0.0, t * arm.length));
+        for yaw in [-7.5, 7.5] {
+            let turned = body.turn(&points, yaw, Role::Arm(arm));
+            close(turned[0], body.turn(&points, yaw, Role::Torso)[0]);
+            close(turned[2], turned[1].midpoint(turned[3]));
+            assert!(turned[3].distance(points[3]) > 0.1);
+        }
+    }
+
+    #[test]
+    fn breathing_lifts_the_shoulders_more_than_the_head_and_pins_the_waist() {
+        let body = body();
+        let arm = &body.arms["l"];
+        let points = [body.chin(), arm.root, dvec2(body.centre, body.a.waist_y)];
+        let lifted = body.breathing(&points, 1.0, Role::Torso);
+        let head = body.breathing(&points, 1.0, Role::Head);
+        assert!(points[1].y - lifted[1].y > points[0].y - head[0].y);
+        close(lifted[1], body.breathing(&points, 1.0, Role::Arm(arm))[1]);
+        close(lifted[2], points[2]);
     }
 
     #[test]
