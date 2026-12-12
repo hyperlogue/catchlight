@@ -12,7 +12,7 @@ class FakeNode {
   }
   /** Throws like the browser does for a node it is not connected to. */
   disconnect(node?: FakeNode): void {
-    if (node && !this.to.delete(node)) throw new Error("the given destination is not connected");
+    if (node && !this.to.delete(node)) throw new DOMException("not connected", "InvalidAccessError");
     if (!node) this.to.clear();
   }
 }
@@ -217,6 +217,29 @@ describe("lip sync", () => {
     ]);
     sync.stop();
     expect(microphone?.stopped).toEqual([true, true]);
+  });
+
+  test("a failed audio graph releases the microphone and the context", async () => {
+    class BrokenContext extends FakeContext {
+      override createAnalyser(): never {
+        throw new Error("no analyser");
+      }
+    }
+    Object.defineProperty(globalThis, "AudioContext", { value: BrokenContext });
+    await expect(startLipSync(open().playback)).rejects.toThrow("no analyser");
+    expect(microphone?.stopped).toEqual([true, true]);
+    expect(only(FakeContext.made).closed).toBe(true);
+    expect(frames.size).toBe(0);
+  });
+
+  test("the owner may disconnect a node before stopping lip sync", async () => {
+    const { playback } = open();
+    const node = new FakeNode(new FakeContext());
+    const sync = await startLipSync(playback, node as unknown as AudioNode);
+    node.disconnect();
+    sync.stop();
+    expect(frames.size).toBe(0);
+    expect(node.context.closed).toBe(false);
   });
 
   test("an element is tapped once and keeps sounding after a stop", async () => {

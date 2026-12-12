@@ -56,7 +56,13 @@ function tapElement(element: HTMLMediaElement): ElementTap {
   let tap = elements.get(element);
   if (!tap) {
     const context = new AudioContext();
-    const node = context.createMediaElementSource(element);
+    let node: MediaElementAudioSourceNode;
+    try {
+      node = context.createMediaElementSource(element);
+    } catch (cause) {
+      void context.close().catch(() => undefined);
+      throw cause;
+    }
     node.connect(context.destination);
     tap = { context, node, delaying: 0 };
     elements.set(element, tap);
@@ -158,35 +164,49 @@ export async function startLipSync(
   if (delaySound && !fromElement) {
     throw new Error("delaySound needs an <audio> or <video> element");
   }
-  if (source !== undefined && isNode(source)) {
-    tap = source;
-    context = source.context;
-  } else if (fromElement) {
-    element = tapElement(source);
-    ({ context, node: tap } = element);
-    hearThroughSilentMode();
-    unlock = unlockOnGesture(element.context);
-  } else {
-    if (!source) allowRecording();
-    const stream =
-      source ??
-      (opened = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      }));
-    made = new AudioContext();
-    context = made;
-    tap = made.createMediaStreamSource(stream);
-    unlock = unlockOnGesture(made);
+  let undelay: (() => void) | undefined;
+  let analyser: AnalyserNode;
+  const release = () => {
+    unlock();
+    undelay?.();
+    for (const track of opened?.getTracks() ?? []) track.stop();
+    // An element's context outlives this lip sync, and a node's is the caller's.
+    void made?.close().catch(() => undefined);
+  };
+  try {
+    if (source !== undefined && isNode(source)) {
+      tap = source;
+      context = source.context;
+    } else if (fromElement) {
+      element = tapElement(source);
+      ({ context, node: tap } = element);
+      hearThroughSilentMode();
+      unlock = unlockOnGesture(element.context);
+    } else {
+      if (!source) allowRecording();
+      const stream =
+        source ??
+        (opened = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        }));
+      made = new AudioContext();
+      context = made;
+      tap = made.createMediaStreamSource(stream);
+      unlock = unlockOnGesture(made);
+    }
+
+    undelay =
+      delaySound && element
+        ? delayElement(element, playback.voiceLatency(context.sampleRate))
+        : undefined;
+
+    analyser = context.createAnalyser();
+    analyser.fftSize = REACH;
+    tap.connect(analyser);
+  } catch (cause) {
+    release();
+    throw cause;
   }
-
-  const undelay =
-    delaySound && element
-      ? delayElement(element, playback.voiceLatency(context.sampleRate))
-      : undefined;
-
-  const analyser = context.createAnalyser();
-  analyser.fftSize = REACH;
-  tap.connect(analyser);
   const recent = new Float32Array(REACH);
   const rendered = () => Math.round(context.currentTime * context.sampleRate);
   let heard = rendered();
@@ -196,16 +216,18 @@ export async function startLipSync(
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    unlock();
     cancelAnimationFrame(frame);
-    tap.disconnect(analyser);
-    undelay?.();
-    for (const track of opened?.getTracks() ?? []) track.stop();
-    // An element's context outlives this lip sync, and a node's is the caller's.
-    void made?.close().catch(() => undefined);
+    release();
+    try {
+      tap.disconnect(analyser);
+    } catch (cause) {
+      // A caller may already have disconnected all outputs on its own node.
+      if (!(cause instanceof DOMException && cause.name === "InvalidAccessError")) throw cause;
+    }
     playback.clearVoice();
   };
   const listen = () => {
+    if (stopped) return;
     if (playback.closed) {
       stop();
       return;
@@ -217,7 +239,7 @@ export async function startLipSync(
       analyser.getFloatTimeDomainData(recent);
       playback.pushVoice(recent.subarray(REACH - fresh), context.sampleRate, reader);
     }
-    frame = requestAnimationFrame(listen);
+    if (!stopped) frame = requestAnimationFrame(listen);
   };
   frame = requestAnimationFrame(listen);
 

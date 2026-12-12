@@ -21,7 +21,7 @@ test.skipIf(!executablePath)("the demo preloads its sample and reopens it from t
     configFile: false,
     envDir: false,
     logLevel: "silent",
-    server: { ...config.server, host: "127.0.0.1", port: 0 },
+    server: { ...config.server, host: "127.0.0.1", port: 0, hmr: false },
   });
   await server.listen();
   const browser = await chromium.launch({
@@ -79,12 +79,14 @@ test.skipIf(!executablePath)("the demo preloads its sample and reopens it from t
         }) };
         const point = (x, y, z) => ({ x, y, z, visibility: 1 });
         const shoulders = (left, right) => [...Array(11).fill(point(0, 0, 0)), left, right];
-        export const PoseLandmarker = { createFromOptions: async () => ({
+        export const PoseLandmarker = { createFromOptions: async () => {
+          if (globalThis.failPose) throw new Error("pose unavailable");
+          return {
           close() { globalThis.poserClosed = true; },
           // Level shoulders turned toward the subject's left: that shoulder is 0.1 m further away.
           detectForVideo() { return { landmarks: [shoulders(point(0.7, 0.5, 0), point(0.5, 0.5, 0))],
             worldLandmarks: [shoulders(point(0.1, 0, 0.1), point(-0.1, 0, 0))] }; }
-        }) };`,
+        }; } };`,
     }));
     await page.goto(`${server.resolvedUrls!.local[0]}?demo=face&probe=1`);
     await page.getByRole("button", { name: "Start camera" }).waitFor();
@@ -95,10 +97,22 @@ test.skipIf(!executablePath)("the demo preloads its sample and reopens it from t
       // A canvas stream only emits frames when the canvas changes.
       let shade = 0;
       setInterval(() => { context.fillStyle = `rgb(${shade = (shade + 1) % 256}, 0, 0)`; context.fillRect(0, 0, 32, 32); }, 33);
-      const stream = canvas.captureStream(30);
-      Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: async () => stream });
-      (globalThis as unknown as { testStream: MediaStream }).testStream = stream;
+      const state = globalThis as unknown as { testStream: MediaStream; failPose: boolean };
+      state.failPose = true;
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: async () => {
+        state.testStream = canvas.captureStream(30);
+        return state.testStream;
+      } });
     });
+    await page.getByRole("button", { name: "Start camera" }).click();
+    await page.getByRole("status").filter({ hasText: "Tracking stopped" }).waitFor();
+    expect(await page.evaluate(() => {
+      const state = globalThis as unknown as { testStream: MediaStream; failPose: boolean; detectorClosed: boolean };
+      state.failPose = false;
+      const closed = state.detectorClosed && state.testStream.getTracks().every(t => t.readyState === "ended");
+      state.detectorClosed = false;
+      return closed;
+    })).toBe(true);
     await page.getByRole("button", { name: "Start camera" }).click();
     await page.getByRole("status").filter({ hasText: "Tracking live" }).waitFor();
     const readPose = () => page.evaluate(() => {

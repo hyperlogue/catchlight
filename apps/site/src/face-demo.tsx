@@ -129,15 +129,21 @@ export function FaceDemo({ player, canvas }: { player: Player; canvas: HTMLCanva
           baseOptions: { modelAssetPath: `${MODELS}/face_landmarker/face_landmarker/float16/1/face_landmarker.task` },
           runningMode: "VIDEO", numFaces: 1, outputFaceBlendshapes: true,
           outputFacialTransformationMatrixes: true,
+        }).then(value => {
+          if (disposed) value.close();
+          else detector = value;
+          return value;
         }),
         PoseLandmarker.createFromOptions(files, {
           baseOptions: { modelAssetPath: `${MODELS}/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task` },
           runningMode: "VIDEO", numPoses: 1,
+        }).then(value => {
+          if (disposed) value.close();
+          else poser = value;
+          return value;
         }),
       ]);
-      if (disposed) { loaded.close(); torso.close(); return; }
-      detector = loaded;
-      poser = torso;
+      if (disposed) return;
       let lastTime = -1;
       let lastFrame = 0;
       const tick = (now: number) => {
