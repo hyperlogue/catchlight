@@ -23,16 +23,13 @@ impl Grants for GrantedStorage {
     }
 }
 
-/// The native Editor's host: files are reached only under `root`, if one is
-/// given, and under the folders granted as the person hands the Editor
-/// files.
-pub fn native_host(root: Option<&Path>) -> io::Result<(Arc<Editor>, Arc<GrantedStorage>)> {
-    let storage = Arc::new(match root {
-        Some(root) => GrantedStorage::new(root)?,
-        None => GrantedStorage::unrooted(),
-    });
+/// The native Editor's host: files are reached only under the folders
+/// granted as the person hands the Editor files.
+#[must_use]
+pub fn native_host() -> (Arc<Editor>, Arc<GrantedStorage>) {
+    let storage = Arc::new(GrantedStorage::unrooted());
     let editor = Editor::with_storage(storage.clone()).with_image_model(ImageModel::for_user());
-    Ok((Arc::new(editor), storage))
+    (Arc::new(editor), storage)
 }
 
 /// Grants the folder of a file the person handed over and returns the

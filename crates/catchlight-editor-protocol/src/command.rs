@@ -993,7 +993,7 @@ pub enum Command {
     },
 
     /// Keep the session's model as it is now as the next numbered version.
-    /// Moves no revision, writes no file and leaves `dirty` alone.
+    /// Moves no revision; it is kept in the session's project with the model.
     #[serde(rename = "version_save")]
     #[command(Version)]
     VersionSave {

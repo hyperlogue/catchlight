@@ -1,6 +1,7 @@
 //! ```text
-//! catchlight-editor [model.clm | layers…]
-//! catchlight-editor --check <model.clm>
+//! catchlight-editor [<project.clp> | <model.clm> | <layers>...]
+//! catchlight-editor --check <project.clp | model.clm>
+//! catchlight-editor split <drawing> -o <folder> [options]
 //! catchlight-editor rig <source> -o <model.clm> [options]
 //! catchlight-editor config [set-key | remove-key | set-model <model>]
 //! ```

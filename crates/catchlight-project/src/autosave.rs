@@ -6,8 +6,6 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use catchlight_core::Model;
-
 use crate::project::{Contents, Project, ProjectError, ProjectModel};
 use crate::records::ModelId;
 use crate::store::{ProjectStore, Revision};
@@ -45,8 +43,6 @@ pub enum SaveState {
 }
 
 enum Message {
-    /// Keeps the files the model has.
-    Model(ModelId, String, Box<Model>),
     Changed(ModelId, Box<ProjectModel>),
     Removed(ModelId),
     Flush(mpsc::Sender<Result<Revision, ProjectError>>),
@@ -86,15 +82,10 @@ impl Autosave {
         }
     }
 
-    /// `model` is what an edit left the model `id` as, or a model new to
-    /// the Project: it replaces any state of that model not yet saved, and
-    /// keeps its files.
-    pub fn changed(&self, id: ModelId, name: impl Into<String>, model: Model) {
-        self.send(Message::Model(id, name.into(), Box::new(model)));
-    }
-
-    /// [`changed`](Self::changed), with the model's files as they now are.
-    pub fn changed_with_files(&self, id: ModelId, held: ProjectModel) {
+    /// `held` is what an edit left the model `id` and its files as, or a
+    /// model new to the Project: it replaces any state of that model not yet
+    /// saved.
+    pub fn changed(&self, id: ModelId, held: ProjectModel) {
         self.send(Message::Changed(id, Box::new(held)));
     }
 
@@ -164,18 +155,8 @@ impl Worker {
                 }
             };
             match message {
-                Ok(message @ (Message::Model(..) | Message::Changed(..) | Message::Removed(_))) => {
+                Ok(message @ (Message::Changed(..) | Message::Removed(_))) => {
                     match message {
-                        Message::Model(id, name, model) => {
-                            let files = self
-                                .contents
-                                .models
-                                .remove(&id)
-                                .map_or_else(Default::default, |held| held.files);
-                            let model = *model;
-                            let held = ProjectModel { name, model, files };
-                            self.contents.models.insert(id, held);
-                        }
                         Message::Changed(id, model) => {
                             self.contents.models.insert(id, *model);
                         }

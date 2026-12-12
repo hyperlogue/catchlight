@@ -102,7 +102,6 @@ fn given_face() -> GivenLayers {
     );
     files.insert(0, ("info".to_owned(), info.into_bytes()));
     GivenLayers {
-        title: "face".to_owned(),
         file_name: "face".to_owned(),
         files,
     }
@@ -474,7 +473,7 @@ impl Jobs {
     }
 
     fn create_from_layers(&self, layers: &GivenLayers) -> Result<SessionId, EditorError> {
-        let session = self.session(&layers.title);
+        let session = self.session(&stem(&layers.file_name));
         self.jobs().create_from_layers(session, layers)?;
         Ok(session)
     }
@@ -1057,7 +1056,6 @@ fn a_record_of_another_format_is_refused_and_a_refused_file_makes_no_job() {
             .is_err()
     );
     let broken = GivenLayers {
-        title: "broken".to_owned(),
         file_name: "broken".to_owned(),
         files: vec![("info".to_owned(), b"{}".to_vec())],
     };

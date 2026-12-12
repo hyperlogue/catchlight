@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use catchlight_editor_core::{Manifest, ManifestError};
 use catchlight_editor_protocol::{ErrorCode, Reply, Request, RequestId};
 use catchlight_editor_server::{Attachments, Editor, Storage};
 
@@ -29,19 +28,6 @@ pub use catchlight_player_wasm::{Gpu, Player, Viewport};
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
-
-/// Every texture a manifest names, verbatim, since the import matches
-/// attachments against those strings.
-pub fn manifest_requirements(json: &str) -> Result<Vec<String>, ManifestError> {
-    let manifest = Manifest::from_json(json)?;
-    Ok(manifest.textures.into_iter().map(|t| t.path).collect())
-}
-
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen(js_name = manifestRequirements)]
-pub fn manifest_requirements_js(json: &str) -> Result<Vec<String>, JsValue> {
-    manifest_requirements(json).map_err(|e| JsValue::from_str(&e.to_string()))
-}
 
 /// The attachments a picked or dropped See-through export sends, flattened to
 /// the name of each attachment and then of the file it takes.
@@ -388,7 +374,6 @@ mod tests {
             editor.written_keys().is_empty(),
             "a project is not bytes to drain"
         );
-        assert_eq!(editor.project_keys(), ["akari.clp"]);
 
         let plan = editor.project_plan_of("akari.clp").unwrap().unwrap();
         for (hash, bytes) in &plan.blobs {
@@ -468,7 +453,6 @@ mod tests {
         ));
         let info = br#"{"frame_size": [20, 30], "parts": {"face": {"xyxy": [0, 0, 30, 20], "depth_median": 0.5}}}"#;
         let layers = GivenLayers {
-            title: "akari".to_owned(),
             file_name: "akari".to_owned(),
             files: vec![
                 ("info".to_owned(), info.to_vec()),
@@ -593,16 +577,5 @@ mod tests {
                 .contains("never-written.clm"),
             "reply was {reply}"
         );
-    }
-
-    #[test]
-    fn a_manifests_references_come_back_verbatim() {
-        let refs = manifest_requirements(
-            r#"{"textures":[{"id":"face","path":"images/face.png"}],
-                "nodes":[{"id":"face","kind":"part","texture":"face"}]}"#,
-        )
-        .expect("a manifest reads");
-        assert_eq!(refs, vec!["images/face.png".to_string()]);
-        assert!(manifest_requirements("not json").is_err());
     }
 }

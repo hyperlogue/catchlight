@@ -36,7 +36,7 @@ use catchlight_editor_server::{Attachments, Editor, EditorError, Unit};
 use crate::inbox::Message;
 use crate::jobs::{JobId, JobKind};
 use crate::notices::NoticeLevel;
-use crate::workbench::{Refusal, Workbench};
+use crate::workbench::{Refusal, Workbench, with_extension};
 use drop::has_extension;
 pub use drop::{DRAWING_EXTENSIONS, Dropped, opens_drawing, opens_layers, opens_model};
 pub use view::*;
@@ -1030,7 +1030,6 @@ fn read_layers(paths: &[PathBuf]) -> Result<GivenLayers, String> {
         files.push((name.to_owned(), bytes.to_vec()));
     }
     Ok(GivenLayers {
-        title: found.layers.title,
         file_name: source_name(paths),
         files,
     })
@@ -1336,22 +1335,12 @@ impl Workbench {
     /// session titled after the file, kept there, with its job made from
     /// what was given. Nothing is left behind when it cannot be made.
     pub(crate) fn start_character(&mut self, path: &Path, start: Start) -> Result<JobId, Refusal> {
-        let path = match path.extension() {
-            None => path.with_extension("clp"),
-            Some(given) if given.eq_ignore_ascii_case("clp") => path.to_path_buf(),
-            Some(_) => {
-                let refusal = Refusal::new(
-                    ErrorCode::BadRequest,
-                    "A character is kept in a .clp project; choose a name ending in .clp.",
-                );
-                self.panel().error = Some(refusal.message.clone());
-                return Err(refusal);
-            }
-        };
-        let key = crate::host::grant_file(&**self.grants(), &path).map_err(|error| {
-            let refusal = Refusal::io(&error);
+        let placed = with_extension(path, "clp", |_| {
+            "A character is kept in a .clp project; choose a name ending in .clp.".to_owned()
+        })
+        .and_then(|path| Ok((self.granted(&path)?, path)));
+        let (key, path) = placed.inspect_err(|refusal| {
             self.panel().error = Some(refusal.message.clone());
-            refusal
         })?;
         let title = file_stem(&path);
         Ok(self.change_jobs("Starting a character", true, move |host| {
@@ -1767,21 +1756,25 @@ impl Workbench {
         self.reload_jobs();
     }
 
-    /// From the steps to the recent projects: "Open a recent project".
-    pub fn browse_recent_projects(&mut self) {
-        self.open_recent_projects();
-    }
-
     /// Closes the recent projects' dialog, back to the editor.
     pub fn close_recent_projects(&mut self) {
         self.panel().recent_open = false;
     }
 
     /// Opens the recent project at `path` as any project opens, then shows
-    /// its character on the steps' dialog in place of this one.
+    /// its character on the steps' dialog in place of this one. A mesh
+    /// draft with unapplied changes in the active tab asks first.
     pub fn open_recent_project(&mut self, path: &Path) -> Result<Option<JobId>, Refusal> {
         self.close_recent_projects();
-        self.open_project_then(path, |workbench, session| {
+        if self.guard(crate::Guarded::OpenRecent(path.to_path_buf()))? {
+            return self.open_recent_now(path);
+        }
+        Ok(None)
+    }
+
+    /// [`Self::open_recent_project`], unguarded.
+    pub(crate) fn open_recent_now(&mut self, path: &Path) -> Result<Option<JobId>, Refusal> {
+        self.open_now(path, |workbench, session| {
             let has = workbench.host().character_jobs().has(session);
             if has.unwrap_or(false) {
                 workbench.panel().open = true;
@@ -1799,13 +1792,6 @@ impl Workbench {
             self.panel().error = Some(format!("The list could not be changed: {error}"));
         }
         self.reload_jobs();
-    }
-
-    /// Starts a new character on the steps' dialog, in place of the recent
-    /// projects'.
-    pub fn new_character_from_recent(&mut self) {
-        self.close_recent_projects();
-        self.open_new_character(Target::file(DRAWING));
     }
 
     /// Gives the files the person chose or dropped as `target`: one file

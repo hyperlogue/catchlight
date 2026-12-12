@@ -17,9 +17,8 @@ use super::harness::Target;
 use super::process::{AgentProcess, Liveness};
 use crate::transport::Endpoint;
 
-/// `<base>/catchlight`, the directory the editor keeps `reviews/` in (see
-/// `catchlight_editor_server::user_review_dir`). `CATCHLIGHT_STATE_DIR`
-/// replaces it whole.
+/// `<base>/catchlight`, the editor's per-user state directory (see the
+/// server's `state_dir.rs`). `CATCHLIGHT_STATE_DIR` replaces it whole.
 pub fn state_dir(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     let absolute = |name: &str| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
     if let Some(dir) = absolute("CATCHLIGHT_STATE_DIR") {
@@ -347,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn the_state_dir_sits_beside_the_reviews() {
+    fn the_state_dir_is_the_editors() {
         let var = |pairs: &'static [(&'static str, &'static str)]| {
             move |name: &str| {
                 pairs

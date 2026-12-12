@@ -58,8 +58,7 @@ pub struct Options {
     pub files: Vec<PathBuf>,
     /// Open the one model in `files`, present a frame of it and quit: zero
     /// if it did, non-zero with the reason if not. The check keeps its door's
-    /// record and everything else it would write in a directory of its own,
-    /// never joins a running editor, and keeps no reviews or versions.
+    /// record in a directory of its own and never joins a running editor.
     pub check: bool,
 }
 
@@ -152,7 +151,7 @@ impl Started {
                 return Ok(None);
             }
         };
-        let (host, grants) = native_host(None).map_err(|e| e.to_string())?;
+        let (host, grants) = native_host();
         let mut unshown = Unshown::new(host.clone(), grants);
         unshown
             .workbench
@@ -188,7 +187,7 @@ impl Started {
         let scratch = std::env::temp_dir().join(format!("{NAME}-check-{}", std::process::id()));
         std::fs::create_dir_all(&scratch)
             .map_err(|e| format!("creating {}: {e}", scratch.display()))?;
-        let (host, grants) = native_host(None).map_err(|e| e.to_string())?;
+        let (host, grants) = native_host();
         let unshown = Unshown::new(host.clone(), grants);
         let door = Door::open(
             host,

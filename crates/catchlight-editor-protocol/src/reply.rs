@@ -121,7 +121,7 @@ pub enum ErrorCode {
     RevisionUnavailable,
     RevisionExhausted,
     LimitExceeded,
-    /// A save with no path, on a session that has no file of its own.
+    /// A save with no path, on a session kept in no project.
     NoSavePath,
     UnknownSlot,
     DuplicateId,

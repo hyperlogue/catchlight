@@ -14,10 +14,10 @@ npm install -g @catchlight/editor @catchlight/editor-cli
 ```
 
 ```sh
-catchlight-editor character.clm   # open a model; with one running, open it there
+catchlight-editor character.clp   # open a project; with one running, open it there
 ```
 
-`catchlight-editor rig`, `config` and `gc` work without a window; see
+`catchlight-editor split`, `rig` and `config` work without a window; see
 `catchlight-editor --help`.
 
 Licensed under MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT),

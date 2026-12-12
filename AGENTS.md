@@ -23,8 +23,9 @@ a tier-1 runtime target; browser rendering supports WebGPU and WebGL2.
   glue on top of it. In `packages/editor-web/src/`, `lib/` exposes hooks and
   unstyled parts, and `editor/` assembles them with the default theme under
   `@layer catchlight`. `lib/` never imports `editor/`.
-- `.clm` is the only model load format. External-format import adapters belong
-  in `catchlight-importer`, which depends on core, never the reverse.
+- `.clm` is the only format a player loads; `.clp` is the editors' Project.
+  External-format import adapters belong in `catchlight-importer`, which
+  depends on core, never the reverse.
 - `catchlight-cli` operates on model files and never depends on the editor
   server, protocol, or their clients. Its file operations preserve encoded
   texture bytes without decoding images. New inspection tools belong in CLI

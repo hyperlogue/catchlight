@@ -17,7 +17,7 @@ render caches are built from it.
 _Avoid_: rig, document
 
 **Model file**:
-A model as stored on disk, in `.clm`, the only format catchlight loads.
+A model as stored on disk, in `.clm`, the only format a player loads.
 _Avoid_: document
 
 **Project**:
@@ -555,7 +555,7 @@ _Avoid_: editor (that's the application), engine, backend
 
 **Session**:
 One open model in the editor host, with its history, its revision, and the
-store file it saves to, if any.
+Project it is kept in, if any.
 
 **History**:
 A session's record of its edits, which can be undone, redone or jumped
@@ -574,9 +574,9 @@ A numbered snapshot of a model's bytes, saved on purpose by the person or an
 agent with an optional label and summary. Numbered 1, 2, 3… per model and
 never reused or changed; kept with the model like its review, so it
 outlives the session, and not carried into a fork. Saving one is not an
-edit: it moves no revision and does not save the file. **Restoring** one is
-an edit that replaces the model, undone like any other; **viewing** one opens
-it as a read-only session beside the live one.
+edit: it moves no revision; it is kept in the session's Project with the
+model. **Restoring** one is an edit that replaces the model, undone like any
+other; **viewing** one opens it as a read-only session beside the live one.
 _Avoid_: revision (that's the session's edit counter), snapshot, checkpoint
 
 **Fork**:
@@ -589,12 +589,13 @@ the store, never one a client holds.
 _Avoid_: filesystem
 
 **Open**:
-Reading a model file from the store into a new session, which saves back to
-it.
+Reading a file from the store into sessions: a project file opens each of
+its models to edit, a model file opens read-only.
 _Avoid_: load (that's the runtime reading a file), import
 
 **Save**:
-Writing a session's model back to its file in the store. Moves no revision.
+Giving a session a Project, which saves it from then on as it is edited, or
+waiting until its Project holds every edit. Moves no revision.
 
 **Export**:
 Handing a session's model out as a payload — a model file, or a manifest
@@ -651,11 +652,11 @@ file, and not carried into a fork.
 _Avoid_: chat, annotations
 
 **Kept**:
-What the editor host keeps with a model between runs, its review and its
-versions: files of the model in its Project, saved with it and carried
-wherever the Project goes, never in a model file. A session in no Project
-holds them until it is first saved to one; a client is told only how long
-they last.
+What the editor host keeps with a model between runs, its review, its
+versions and its character job: files of the model in its Project, saved
+with it and carried wherever the Project goes, never in a model file. A
+session in no Project holds them until it is first saved to one; a client is
+told only how long they last.
 _Avoid_: sidecar, cache
 
 **Thread**:

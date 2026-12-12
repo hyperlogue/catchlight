@@ -26,6 +26,8 @@ pub enum Guarded {
     Close(SessionId),
     NewSession,
     Open(PathBuf),
+    /// Opening a recent project, then showing its character.
+    OpenRecent(PathBuf),
     Save(SessionId),
     SaveAs(SessionId, PathBuf),
     /// Writing the model as a `.clm` there.
@@ -54,7 +56,11 @@ impl Guarded {
             | Self::ExportModel(session, _)
             | Self::Restore { session, .. }
             | Self::Quit(session) => Some(*session),
-            Self::SwitchTab(_) | Self::NewSession | Self::Open(_) | Self::Export => active,
+            Self::SwitchTab(_)
+            | Self::NewSession
+            | Self::Open(_)
+            | Self::OpenRecent(_)
+            | Self::Export => active,
         }
     }
 }
@@ -100,7 +106,7 @@ impl Workbench {
     /// starts now.
     pub fn open_file(&mut self, path: &Path) -> Result<Option<JobId>, Refusal> {
         if self.guard(Guarded::Open(path.to_path_buf()))? {
-            return self.open_now(path);
+            return self.open_now(path, |_, _| {});
         }
         Ok(None)
     }
@@ -227,7 +233,10 @@ impl Workbench {
                 self.new_session().ok();
             }
             Guarded::Open(path) => {
-                self.open_now(&path).ok();
+                self.open_now(&path, |_, _| {}).ok();
+            }
+            Guarded::OpenRecent(path) => {
+                self.open_recent_now(&path).ok();
             }
             Guarded::Save(session) => {
                 self.save_now(session).ok();

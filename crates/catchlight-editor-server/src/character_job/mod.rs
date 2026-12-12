@@ -251,8 +251,6 @@ pub struct Rigged {
 /// `mouth_sheet`, `closed_eyes` and `head_graph`.
 #[derive(Debug, Clone, Default)]
 pub struct GivenLayers {
-    /// The PSD's or the folder's name, which a new job is named after.
-    pub title: String,
     /// The PSD's file name or the folder's, recorded as where the layers
     /// came from.
     pub file_name: String,
@@ -403,16 +401,6 @@ impl CharacterJob {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
-    }
-
-    #[must_use]
-    pub fn created(&self) -> SystemTime {
-        time(self.record.created)
-    }
-
-    #[must_use]
-    pub fn changed(&self) -> SystemTime {
-        time(self.record.changed)
     }
 
     #[must_use]

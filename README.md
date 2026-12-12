@@ -157,7 +157,7 @@ npm install -g @catchlight/editor @catchlight/editor-cli                        
 ```
 
 ```sh
-catchlight-editor character.clm
+catchlight-editor character.clp  # a .clm opens read-only
 ```
 
 ## What to use

@@ -1,6 +1,6 @@
 //! Where a session's model is kept: a Project, saved as the model, its
-//! review or its versions change. A session never given a place has none,
-//! and lasts as long as the editor.
+//! review, its versions or its character job change. A session never given
+//! a place has none, and lasts as long as the editor.
 //!
 //! With files, a Project is a `.clp` and a thread saves it. Without, as in
 //! a browser tab, whoever hosts the editor owns the store and pumps the
@@ -187,7 +187,7 @@ impl Placed {
                         *standing = Standing::Unsaved;
                     }
                 }
-                autosave.changed_with_files(id.clone(), held);
+                autosave.changed(id.clone(), held);
             }
             Saver::Pumped(pumped) => {
                 let mut pumped = lock(pumped);
@@ -230,16 +230,6 @@ impl Projects {
 
     pub(crate) fn get(&self, key: &str) -> Option<Arc<Placed>> {
         lock(&self.0).get(key).and_then(Weak::upgrade)
-    }
-
-    fn keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = lock(&self.0)
-            .iter()
-            .filter(|(_, held)| held.strong_count() > 0)
-            .map(|(key, _)| key.clone())
-            .collect();
-        keys.sort();
-        keys
     }
 }
 
@@ -441,12 +431,6 @@ impl Editor {
                 elsewhere,
             },
         )
-    }
-
-    /// The keys of the Projects some session here is kept in, sorted.
-    #[must_use]
-    pub fn open_projects(&self) -> Vec<String> {
-        self.projects.keys()
     }
 
     /// What a host reads from a store to open the Project in it.

@@ -12,8 +12,6 @@ use catchlight_editor_protocol::ExpressionArtKind;
 /// What the layers and the pictures found beside them hold, in memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layers {
-    /// The PSD's stem or the export's folder: the new job's name.
-    pub title: String,
     /// Each attachment's name and bytes: `psd`, or `info` and
     /// `texture:<layer>`, then `drawing` and `head`.
     pub artwork: Vec<(String, Arc<[u8]>)>,
@@ -65,7 +63,6 @@ pub fn read(paths: &[PathBuf]) -> Result<Found, String> {
     let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
     let found = catchlight_auto_rig::see_through::attachments(&names).map_err(|e| e.to_string())?;
     let mut layers = Layers {
-        title: "see-through".to_owned(),
         artwork: Vec::new(),
     };
     let mut beside = Vec::new();
@@ -79,28 +76,8 @@ pub fn read(paths: &[PathBuf]) -> Result<Found, String> {
             "mouth_sheet" => beside.push((ExpressionArtKind::MouthSheet, bytes, file())),
             "closed_eyes" => beside.push((ExpressionArtKind::ClosedEyes, bytes, file())),
             "head_graph" => beside.push((ExpressionArtKind::HeadGraph, bytes, file())),
-            _ => {
-                if attachment == "psd" {
-                    let file = name.rsplit('/').next().unwrap_or(name);
-                    strip_suffix_ignore_case(file, ".psd").clone_into(&mut layers.title);
-                } else if attachment == "info" {
-                    let mut folders: Vec<&str> = name.split('/').collect();
-                    folders.pop();
-                    if let Some(folder) = folders.into_iter().rfind(|f| *f != "optimized") {
-                        folder.clone_into(&mut layers.title);
-                    }
-                }
-                layers.artwork.push((attachment, bytes));
-            }
+            _ => layers.artwork.push((attachment, bytes)),
         }
     }
     Ok(Found { layers, beside })
-}
-
-fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> &'a str {
-    let at = text.len().saturating_sub(suffix.len());
-    match text.get(at..) {
-        Some(end) if end.eq_ignore_ascii_case(suffix) => &text[..at],
-        _ => text,
-    }
 }

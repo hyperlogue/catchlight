@@ -41,7 +41,7 @@ pub struct Session {
     pub(crate) placed: Option<(Arc<Placed>, ModelId)>,
     /// Why the session takes no edits, when it is not for `viewing`.
     pub(crate) read_only: Option<ReadOnly>,
-    /// What its review and versions are kept in.
+    /// What its review, versions and character job are kept in.
     pub(crate) files: KeptFiles,
     pub(crate) rev: u64,
     pub(crate) history: ModelHistory,
@@ -57,10 +57,9 @@ pub struct Session {
     pub(crate) versions: versions::Versions,
     /// Set on a read-only session showing a saved version.
     pub(crate) viewing: Option<VersionViewing>,
-    /// Held by a save, model or version, from before it reads the model
-    /// until its outcome is recorded, while its bytes are written with this
-    /// session unlocked. Saves of one session queue here; edits never take
-    /// it. Take it before the session's lock, never while holding it.
+    /// Held by a save that gives the session a new Project, so two such
+    /// saves of one session do not race; edits never take it. Take it
+    /// before the session's lock, never while holding it.
     pub(crate) saving: Arc<Mutex<()>>,
 }
 

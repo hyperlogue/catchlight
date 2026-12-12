@@ -44,7 +44,7 @@ pub enum EditorError {
     RevisionUnavailable(u64),
     #[error("the session publication revision is exhausted")]
     RevisionExhausted,
-    #[error("session has no file; pass a path to save")]
+    #[error("the session is kept in no project; pass a .clp path to save")]
     NoSavePath,
     #[error("node {0} is not a part")]
     NotAPart(NodeId),

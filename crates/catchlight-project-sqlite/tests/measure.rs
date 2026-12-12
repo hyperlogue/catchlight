@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use catchlight_core::Model;
 use catchlight_project::{
-    Autosave, BlobHash, Change, Contents, Project, ProjectStore, Record, Timing,
+    Autosave, BlobHash, Change, Contents, Files, Project, ProjectModel, ProjectStore, Record,
+    Timing,
 };
 use catchlight_project_sqlite::ClpFile;
 
@@ -247,7 +248,14 @@ fn what_a_large_image_heavy_project_costs() {
     for nth in 0..300 {
         nudge(&mut model, nth);
         let before = Instant::now();
-        autosave.changed(id.clone(), "model", model.clone());
+        autosave.changed(
+            id.clone(),
+            ProjectModel {
+                name: "model".to_owned(),
+                model: model.clone(),
+                files: Files::default(),
+            },
+        );
         handing.push(before.elapsed());
         std::thread::sleep(Duration::from_millis(10));
     }

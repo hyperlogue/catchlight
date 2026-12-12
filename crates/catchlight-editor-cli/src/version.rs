@@ -19,7 +19,7 @@ pub struct VersionArgs {
 #[derive(Subcommand)]
 enum VersionCmd {
     /// Keep the model as it is now as the next numbered version. Moves no
-    /// revision and saves no file.
+    /// revision; it is kept in the session's project with the model.
     Save {
         /// A short name, shown in the version list.
         #[arg(short, long)]

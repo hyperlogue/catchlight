@@ -1,7 +1,7 @@
 # Working in the Catchlight editor
 
-Catchlight models are `.clm` files: 2.5D characters built from 2D parts that
-deform as params move. The user works in the Catchlight Editor, a desktop
+Catchlight models are 2.5D characters built from 2D parts that deform as
+params move, edited in `.clp` projects and shipped as `.clm` files. The user works in the Catchlight Editor, a desktop
 app; you drive the same session from the command line with
 `catchlight-editor-cli`. Every edit you make appears in their window as it
 lands, and theirs appear in your reads.
@@ -274,7 +274,8 @@ catchlight-editor-cli review reply <thread> -m "Ear now draws above the hair." -
 A version is a numbered snapshot of the model (1, 2, 3…, never reused) that
 the user can open beside the live model and restore. It is not a revision:
 `rev` counts every edit and lasts as long as the session, while versions are
-kept with the model. Saving one moves no revision and does not save the file.
+kept with the model. Saving one moves no revision; it is kept in the
+session's project with the model.
 
 When a batch of review work is done, save a version and point each reply at
 it, so the user can compare before and after; `--save-version` does both in

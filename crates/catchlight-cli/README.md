@@ -1,7 +1,8 @@
 # catchlight-cli
 
 Command-line tools for `.clm` model files: inspect, patch, replace textures,
-extract or merge addons, compare models, and render images. File editing
+extract or merge addons, compare models, and render images. `project`
+makes, checks and exports `.clp` projects. File editing
 preserves encoded texture bytes without decoding them.
 
 This tool operates on model files directly; use `catchlight-editor-cli` to

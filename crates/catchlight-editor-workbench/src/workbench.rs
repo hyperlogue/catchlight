@@ -548,11 +548,15 @@ impl Workbench {
     }
 
     /// Opens a `.clp` Project or a `.clm` model the person handed over,
-    /// granting its folder, on a job. A file already open in a tab is shown
-    /// instead; then no job runs, and a Project another program writes asks
-    /// again whether to take it over. Unguarded; the UI calls
-    /// [`Self::open_file`].
-    pub(crate) fn open_now(&mut self, path: &Path) -> Result<Option<JobId>, Refusal> {
+    /// granting its folder, on a job, then runs `then` with the session it
+    /// is shown in. A file already open in a tab is shown instead; then no
+    /// job runs, and a Project another program writes asks again whether
+    /// to take it over. Unguarded; the UI calls [`Self::open_file`].
+    pub(crate) fn open_now(
+        &mut self,
+        path: &Path,
+        then: impl FnOnce(&mut Self, SessionId) + Send + 'static,
+    ) -> Result<Option<JobId>, Refusal> {
         let key = self.grant(None, path)?;
         if let Some(tab) = self
             .tabs
@@ -562,9 +566,10 @@ impl Workbench {
             let session = tab.session;
             self.show(session)?;
             self.offer_take_over(session, false);
+            then(self, session);
             return Ok(None);
         }
-        Ok(Some(self.start_open(key, false)))
+        Ok(Some(self.start_open(key, false, then)))
     }
 
     /// Opens the Project at `path` to edit here although another program
@@ -580,15 +585,11 @@ impl Workbench {
             self.notify(NoticeLevel::Error, None, refusal.message.clone());
             return Err(refusal);
         }
-        Ok(self.start_open(key, true))
+        Ok(self.start_open(key, true, |_, _| {}))
     }
 
-    fn start_open(&mut self, key: String, unlocked: bool) -> JobId {
-        self.start_open_then(key, unlocked, |_, _| {})
-    }
-
-    /// [`Self::start_open`], then `then` with the session shown.
-    fn start_open_then(
+    /// Opens `key` on a job, then runs `then` with the session shown.
+    fn start_open(
         &mut self,
         key: String,
         unlocked: bool,
@@ -615,28 +616,6 @@ impl Workbench {
                 }
             },
         )
-    }
-
-    /// Opens the file at `path` as [`Self::open_now`] does, then runs
-    /// `then` with the session it is shown in.
-    pub(crate) fn open_project_then(
-        &mut self,
-        path: &Path,
-        then: impl FnOnce(&mut Self, SessionId) + Send + 'static,
-    ) -> Result<Option<JobId>, Refusal> {
-        let key = self.grant(None, path)?;
-        if let Some(tab) = self
-            .tabs
-            .iter()
-            .find(|tab| tab.file.as_deref() == Some(key.as_str()))
-        {
-            let session = tab.session;
-            self.show(session)?;
-            self.offer_take_over(session, false);
-            then(self, session);
-            return Ok(None);
-        }
-        Ok(Some(self.start_open_then(key, false, then)))
     }
 
     fn opened(&mut self, reply: Reply) -> Option<SessionId> {
@@ -795,8 +774,7 @@ impl Workbench {
         Ok(self.start_save(session, Some(key), then))
     }
 
-    /// `path`, with `extension` added if it has none; another extension is
-    /// refused with `wrong`'s words.
+    /// [`with_extension`], telling a refusal as a notice.
     fn named(
         &mut self,
         session: Option<SessionId>,
@@ -804,19 +782,9 @@ impl Workbench {
         extension: &str,
         wrong: impl FnOnce(&str) -> String,
     ) -> Result<std::path::PathBuf, Refusal> {
-        match path.extension() {
-            None => Ok(path.with_extension(extension)),
-            Some(given) if given.eq_ignore_ascii_case(extension) => Ok(path.to_path_buf()),
-            Some(_) => {
-                let name = path.file_name().map_or_else(
-                    || path.display().to_string(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
-                let refusal = Refusal::new(ErrorCode::BadRequest, wrong(&name));
-                self.notify(NoticeLevel::Error, session, refusal.message.clone());
-                Err(refusal)
-            }
-        }
+        with_extension(path, extension, wrong).inspect_err(|refusal| {
+            self.notify(NoticeLevel::Error, session, refusal.message.clone());
+        })
     }
 
     /// With a `key`, the session moves to a new Project there; without one,
@@ -1280,10 +1248,6 @@ impl Workbench {
         &mut self.prompts
     }
 
-    pub(crate) fn grants(&self) -> &Arc<dyn Grants> {
-        &self.grants
-    }
-
     pub(crate) fn tab(&self, session: SessionId) -> Result<&Tab, Refusal> {
         self.tabs
             .iter()
@@ -1311,17 +1275,41 @@ impl Workbench {
     }
 
     fn grant(&mut self, session: Option<SessionId>, path: &Path) -> Result<String, Refusal> {
-        grant_file(&*self.grants, path).map_err(|error| {
-            let refusal = Refusal::io(&error);
+        self.granted(path).inspect_err(|refusal| {
             self.notify(NoticeLevel::Error, session, refusal.message.clone());
-            refusal
         })
+    }
+
+    /// [`Self::grant`] without the notice, for a caller that shows a
+    /// refusal its own way.
+    pub(crate) fn granted(&self, path: &Path) -> Result<String, Refusal> {
+        grant_file(&*self.grants, path).map_err(|error| Refusal::io(&error))
     }
 
     const fn next_request(&mut self) -> u64 {
         let id = self.next_request;
         self.next_request += 1;
         id
+    }
+}
+
+/// `path`, with `extension` added if it has none; another extension is
+/// refused with `wrong`'s words.
+pub fn with_extension(
+    path: &Path,
+    extension: &str,
+    wrong: impl FnOnce(&str) -> String,
+) -> Result<std::path::PathBuf, Refusal> {
+    match path.extension() {
+        None => Ok(path.with_extension(extension)),
+        Some(given) if given.eq_ignore_ascii_case(extension) => Ok(path.to_path_buf()),
+        Some(_) => {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            Err(Refusal::new(ErrorCode::BadRequest, wrong(&name)))
+        }
     }
 }
 

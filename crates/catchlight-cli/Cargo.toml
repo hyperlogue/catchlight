@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "The catchlight command line over a .clm model file: inspect, edit, rig and render it"
+description = "The catchlight command line over .clm model files and .clp projects: inspect, edit, rig and render"
 
 [dependencies]
 catchlight-core = { workspace = true, features = ["schema"] }

@@ -60,6 +60,7 @@ pub use see_through::{SplitBody, split_drawing_with};
 pub use session::SessionStatus;
 #[cfg(not(target_arch = "wasm32"))]
 pub use storage::{FileStorage, GrantedStorage};
-pub use storage::{NoStorage, Storage, join_key, key_stem, parent_key};
+pub use storage::{NoStorage, Storage};
+pub(crate) use storage::{join_key, key_stem, parent_key};
 #[cfg(unix)]
 pub use transport::{default_socket_path, serve_unix};

@@ -7,13 +7,14 @@
 use std::path::PathBuf;
 
 use catchlight_editor_protocol::ImageService;
+use catchlight_editor_server::character_job::DRAWING;
 use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::panels::character_job::{
     Button as JobButton, ConfirmView, Content, DropView, FileMark, FileRow, FileState, FileView,
     Footer, FooterAction, GenerateView, JobChip, JobPanelView, JobStep, KeyCard, KeyState,
     LayersView, MarkKind, PickButton, Picture, PreviewBody, ProjectCard, PromptEditor,
-    RecentProjectsView, RigView, RowState, RunView, ServicePick, StepView, TuningRow, UnitRow,
-    UseShown, Want as Pick,
+    RecentProjectsView, RigView, RowState, RunView, ServicePick, StepView, Target, TuningRow,
+    UnitRow, UseShown, Want as Pick,
 };
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
@@ -49,8 +50,8 @@ const NARROW: f32 = 1300.0;
 /// A recent project's picture.
 const CARD_PICTURE: f32 = 96.0;
 /// The recent projects' dialog, less a margin in a smaller window.
-const PAST_WIDTH: f32 = 760.0;
-const PAST_HEIGHT: f32 = 620.0;
+const RECENT_WIDTH: f32 = 760.0;
+const RECENT_HEIGHT: f32 = 620.0;
 
 /// What the panel keeps between frames: the fields being typed in and the
 /// pictures made ready for drawing.
@@ -337,7 +338,7 @@ impl Shell {
         {
             let browse = &view.browse;
             let open = cx.listener(|this, _, _, cx| {
-                this.on_jobs(cx, Workbench::browse_recent_projects);
+                this.on_jobs(cx, Workbench::open_recent_projects);
             });
             modal = if narrow {
                 modal.header_action(
@@ -539,7 +540,7 @@ impl Shell {
                 .child(Label::new(busy).color(TOKENS.text_secondary))
         });
         let modal = Modal::new("jobs-recent", recent.title)
-            .size(px(PAST_WIDTH), px(PAST_HEIGHT))
+            .size(px(RECENT_WIDTH), px(RECENT_HEIGHT))
             .on_close(cx.listener(|this, _, _, cx| {
                 this.on_jobs(cx, Workbench::close_recent_projects);
             }))
@@ -560,7 +561,9 @@ impl Shell {
                 job_button("jobs-recent-new", &recent.new)
                     .variant(ButtonVariant::Primary)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.on_jobs(cx, Workbench::new_character_from_recent);
+                        this.on_jobs(cx, |workbench| {
+                            workbench.open_new_character(Target::File(DRAWING.to_owned()));
+                        });
                     })),
             );
         vec![modal.into_any_element()]

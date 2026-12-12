@@ -576,11 +576,11 @@ fn a_host_that_owns_the_store_is_handed_what_to_write() {
     let writing = open_pumped(&reader, "lib/t.clp", &store, None);
     assert_ne!(writing, reading);
     assert_eq!(listed(&reader).len(), 1);
-    assert_eq!(reader.open_projects(), ["lib/t.clp"]);
+    assert_eq!(info(&reader, writing).file.as_deref(), Some("lib/t.clp"));
     ok(add_group(&reader, writing, "e"));
     assert!(pump(&reader, "lib/t.clp", &store));
     ok(close(&reader, writing, false));
-    assert!(reader.open_projects().is_empty());
+    assert!(listed(&reader).is_empty());
 }
 
 /// Larger than a file kept inline in a project, so it is kept as a blob.
@@ -836,6 +836,45 @@ fn a_host_that_owns_the_store_keeps_the_review_and_versions_in_it() {
         ("look", picture(9), version)
     );
     assert_eq!(kept.version_bytes, bytes);
+}
+
+#[test]
+fn an_edit_proceeds_while_a_version_is_written() {
+    let store = MemoryStore::default();
+    let ed = Editor::new().with_pumped_projects();
+    let s = new_session(&ed, "t");
+    ok(save(&ed, s, Some("lib/t.clp")));
+    assert!(pump(&ed, "lib/t.clp", &store));
+    let rev = |reply: Reply| match reply {
+        Reply::Ok { rev: Some(rev), .. } => rev,
+        other => panic!("{other:?}"),
+    };
+    let at = rev(add_group(&ed, s, "a"));
+    let snapshot = ed.save_bytes(s).unwrap();
+    let version = save_version(&ed, s, "one");
+    assert_eq!((version.version, version.rev), (1, at));
+
+    // The host has the version to write and has not written it yet.
+    let plan = ed.project_plan("lib/t.clp").unwrap().unwrap();
+    assert!(
+        rev(add_group(&ed, s, "b")) > at,
+        "an edit waits for no write"
+    );
+    assert_eq!(versions(&ed, s), (vec![version.clone()], Kept::Stored));
+    assert_eq!(version_bytes(&ed, s, 1), snapshot);
+    for (hash, bytes) in &plan.blobs {
+        store.put_blob(*hash, bytes).unwrap();
+    }
+    let written = store
+        .commit(Revision(plan.expected), &plan.changes)
+        .unwrap();
+    ed.project_saved("lib/t.clp", written.0);
+    while pump(&ed, "lib/t.clp", &store) {}
+
+    let other = Editor::new().with_pumped_projects();
+    let opened = open_pumped(&other, "lib/t.clp", &store, None);
+    assert_eq!(versions(&other, opened).0, [version]);
+    assert_eq!(version_bytes(&other, opened, 1), snapshot);
 }
 
 #[test]

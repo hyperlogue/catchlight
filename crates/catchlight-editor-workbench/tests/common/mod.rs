@@ -222,15 +222,13 @@ pub struct MemoryStorage {
     files: Mutex<HashMap<String, Vec<u8>>>,
 }
 
-impl MemoryStorage {
-    pub fn file(&self, key: &str) -> Option<Vec<u8>> {
-        self.files.lock().unwrap().get(key).cloned()
-    }
-}
-
 impl Storage for MemoryStorage {
     fn read(&self, key: &str) -> io::Result<Vec<u8>> {
-        self.file(key)
+        self.files
+            .lock()
+            .unwrap()
+            .get(key)
+            .cloned()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, key.to_owned()))
     }
 

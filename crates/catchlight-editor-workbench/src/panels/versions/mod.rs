@@ -1,5 +1,5 @@
-//! A session's saved versions: numbered snapshots of its model kept beside
-//! it. Not revisions: a revision counts edits and ends with the session.
+//! A session's saved versions: numbered snapshots of its model, kept with it
+//! in its Project. Not revisions: a revision counts edits and ends with the session.
 //! Looking at a version opens it as a read-only session of its own, whose
 //! replica the viewport shows in place of the live one.
 //!

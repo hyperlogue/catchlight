@@ -358,7 +358,8 @@ class Client:
     def from_file(
         self, path: str | os.PathLike[str], *, name: str | None = None,
     ) -> SessionId:
-        """The new session has no save path, unlike `open`."""
+        """The new session is kept in no project until it is saved; unlike
+        opening the `.clm`, it takes edits."""
         body, _ = self.send_with(
             SessionNew(name=name, source=SessionSourceClm()),
             {"model": Path(_absolute(path)).read_bytes()},
@@ -918,7 +919,8 @@ class Client:
     ) -> VersionInfo:
         """Keep the model as it is now as the next numbered version.
 
-        Moves no revision and saves no file. `agent=None` saves as the
+        Moves no revision; it is kept in the session's project with the
+        model. `agent=None` saves as the
         person. Repeating the call with the same `key` and label returns the
         version it saved and saves nothing.
         """

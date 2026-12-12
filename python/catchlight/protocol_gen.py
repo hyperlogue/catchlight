@@ -2062,7 +2062,7 @@ class ReviewRelease:
 @dataclass(frozen=True, kw_only=True)
 class VersionSave:
     """Keep the session's model as it is now as the next numbered version.
-    Moves no revision, writes no file and leaves `dirty` alone.
+    Moves no revision; it is kept in the session's project with the model.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -4509,7 +4509,7 @@ class ErrorCode(StrEnum):
     REVISION_UNAVAILABLE = "revision_unavailable"
     REVISION_EXHAUSTED = "revision_exhausted"
     LIMIT_EXCEEDED = "limit_exceeded"
-    # A save with no path, on a session that has no file of its own.
+    # A save with no path, on a session kept in no project.
     NO_SAVE_PATH = "no_save_path"
     UNKNOWN_SLOT = "unknown_slot"
     DUPLICATE_ID = "duplicate_id"

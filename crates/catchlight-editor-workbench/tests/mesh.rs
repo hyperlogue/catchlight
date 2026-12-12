@@ -1036,13 +1036,20 @@ fn no_entry_point_drops_a_draft_with_unapplied_changes() {
     let first = canvas.session;
     let second = canvas.wb().new_session().unwrap();
     canvas.wb().switch_to(first).unwrap();
-    let actions: [(&str, &Action<'_>); 7] = [
+    let actions: [(&str, &Action<'_>); 8] = [
         ("switch", &|wb| wb.switch_to(second).unwrap()),
         ("close", &|wb| wb.close(first).unwrap()),
         ("new", &|wb| wb.new_tab().unwrap()),
         ("open", &|wb| {
             assert_eq!(
                 wb.open_file(Path::new("/models/elsewhere.clm")).unwrap(),
+                None
+            );
+        }),
+        ("open recent", &|wb| {
+            assert_eq!(
+                wb.open_recent_project(Path::new("/models/recent.clp"))
+                    .unwrap(),
                 None
             );
         }),

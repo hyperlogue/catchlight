@@ -29,7 +29,7 @@ use catchlight_editor_protocol::{
     Command, ErrorCode, ImageService, ResponseBody, ReviewAuthor, SessionId, VersionInfo,
 };
 use catchlight_editor_server::character_job::{
-    CharacterJob, FileState, Hired, ImageServices, MOUTH_SHEET,
+    CharacterJob, DRAWING, FileState, Hired, ImageServices, MOUTH_SHEET,
 };
 use catchlight_editor_server::recent::RecentProjects;
 use catchlight_editor_server::{Editor, EditorError, ImageModel, Unit};
@@ -462,7 +462,7 @@ impl Panel {
         if let Some(recent) = self.bench.workbench.recent_projects_view() {
             return recent.cards;
         }
-        self.wb().browse_recent_projects();
+        self.wb().open_recent_projects();
         self.settle_beside_run();
         let cards = self.recent().cards;
         self.wb().open_character_jobs();
@@ -542,7 +542,7 @@ fn a_drawing_asks_where_its_project_goes_then_starts_a_job_in_its_tab() {
     let mut panel = Panel::new();
     let view = panel.view();
     assert_eq!(view.title, "Create a character");
-    panel.wb().browse_recent_projects();
+    panel.wb().open_recent_projects();
     panel.bench.settle();
     let recent = panel.recent();
     assert!(recent.cards.is_empty() && recent.empty.is_some());
@@ -942,7 +942,7 @@ fn recent_projects_have_a_dialog_of_their_own_and_open_their_project() {
 
     // From the steps to the recent projects: one dialog in place of the
     // other.
-    panel.wb().browse_recent_projects();
+    panel.wb().open_recent_projects();
     panel.bench.settle();
     assert_eq!(both(&panel), (false, true));
     let recent = panel.recent();
@@ -1004,7 +1004,9 @@ fn recent_projects_have_a_dialog_of_their_own_and_open_their_project() {
     let paths: Vec<&PathBuf> = cards.iter().map(|c| &c.path).collect();
     assert_eq!(paths, [&boy_project]);
     assert!(girl_project.is_file());
-    panel.wb().new_character_from_recent();
+    panel
+        .wb()
+        .open_new_character(Target::File(DRAWING.to_owned()));
     assert_eq!(both(&panel), (true, false));
     assert_eq!(panel.view().subtitle.as_deref(), Some("New character"));
 

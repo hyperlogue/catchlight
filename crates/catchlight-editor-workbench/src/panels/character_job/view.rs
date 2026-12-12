@@ -101,7 +101,7 @@ pub struct EmptyRecent {
 pub struct RecentProjectsView {
     pub title: &'static str,
     pub close: &'static str,
-    /// [`Workbench::new_character_from_recent`].
+    /// [`Workbench::open_new_character`] on the drawing.
     pub new: Button,
     pub error: Option<String>,
     pub busy: Option<&'static str>,
@@ -429,8 +429,6 @@ pub struct RunView {
     pub stop: Option<Button>,
     /// [`Workbench::dismiss_job_run`].
     pub dismiss: Option<&'static str>,
-    /// [`Workbench::close_character_jobs`]: the run carries on.
-    pub hide: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -600,7 +598,7 @@ pub struct JobPanelView {
     pub error: Option<String>,
     /// "Reading…" while the jobs are read or changed.
     pub busy: Option<&'static str>,
-    /// [`Workbench::browse_recent_projects`]: the steps' dialog gives way
+    /// [`Workbench::open_recent_projects`]: the steps' dialog gives way
     /// to the recent projects' own.
     pub browse: Button,
     /// In the middle of the title bar.
@@ -1542,7 +1540,6 @@ impl JobPanel {
                 kept: None,
                 stop: (!stopping).then(|| Button::new("Stop", None)),
                 dismiss: None,
-                hide: Some("Hide"),
             });
         }
         let body_done = units
@@ -1591,7 +1588,6 @@ impl JobPanel {
             kept: kept.map(|kept| ("Nothing is lost.", kept)),
             stop: None,
             dismiss: Some("Dismiss"),
-            hide: None,
         })
     }
 
