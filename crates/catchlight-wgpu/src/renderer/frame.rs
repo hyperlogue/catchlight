@@ -298,10 +298,10 @@ impl WgpuRenderer {
         if let (Some(profiler), Some(query)) = (self.gpu_profiler.as_ref(), gpu_query) {
             profiler.end_query(encoder, query);
         }
+        self.flush_deforms();
         self.flush_instance_writes();
         self.flush_part_uniform_writes();
         self.finalize_frame_stats();
-        self.pending_deform_bytes = 0;
         span.record("drawn_parts", self.current_stats.drawn_parts);
         self.frame_sizing_closed = false;
         self.current_stats

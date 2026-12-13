@@ -182,8 +182,9 @@ impl RenderCache {
             .map(|mesh| mesh.0)
     }
 
-    /// Uploads deforms into the renderer's first deform set, rebuilding first
-    /// if `model` moved. For several puppets of one model, use
+    /// Stages deforms in the renderer's first set, rebuilding if `model` moved.
+    /// Recording a draw uploads the latest offsets for the meshes it uses.
+    /// For several puppets of one model, use
     /// [`Self::refresh_puppet`].
     pub fn refresh(
         &mut self,
@@ -460,6 +461,9 @@ impl RenderCache {
                 uv_crop,
             });
         }
+        let layout_changed = !fresh_meshes.is_empty()
+            || meshes.len() != self.meshes.len()
+            || kept_meshes.iter().any(|(a, b)| a != b);
         renderer.retain_meshes(&kept_meshes, meshes.len());
         self.stats.meshes_kept += kept_meshes.len() as u64;
         for (node_slot, mesh_slot) in fresh_meshes {
@@ -484,6 +488,9 @@ impl RenderCache {
             }
         }
         meshes.retain(|up| renderer.has_mesh(up.slot));
+        if layout_changed {
+            pack_mesh_pages(renderer, model, &meshes);
+        }
         self.meshes = meshes;
 
         self.generation = model.generation();
@@ -497,6 +504,46 @@ pub fn collect(cache: &RenderCache, puppet: &Puppet) -> RenderList {
     let mut render_list = RenderList::default();
     Collector::default().collect_into(&CacheSource { cache, puppet }, &mut render_list);
     render_list
+}
+
+// A page duplicates static geometry so the original draws remain available
+// for masks, reordered parts and short runs. Only pack small, compatible parts.
+fn pack_mesh_pages(renderer: &mut WgpuRenderer, model: &Model, meshes: &[UploadedMesh]) {
+    use crate::renderer::{MIN_RUN, PAGE_SIZE};
+    let texture = |m: &UploadedMesh| match &model.node(&m.id)?.kind {
+        ModelNodeKind::Part(part)
+            if part.blend_mode == catchlight_core::BlendMode::Normal
+                && part.masks().is_empty()
+                && m.mesh.vertex_count() <= 2048
+                && m.mesh.triangle_count() <= 4096 =>
+        {
+            part.albedo()
+        }
+        _ => None,
+    };
+    for mut run in meshes.chunk_by(|a, b| a.slot + 1 == b.slot && texture(a) == texture(b)) {
+        if run.len() < MIN_RUN || texture(&run[0]).is_none() {
+            continue;
+        }
+        while run.len() >= MIN_RUN {
+            // WebGL reserves 0xffff for primitive restart.
+            let mut vertices = 0;
+            let count = run
+                .iter()
+                .take(PAGE_SIZE)
+                .take_while(|m| {
+                    vertices += m.mesh.vertex_count();
+                    u16::try_from(vertices).is_ok()
+                })
+                .count();
+            let (page, rest) = run.split_at(count);
+            renderer.pack_page(
+                page[0].slot,
+                page.iter().map(|m| build_mesh(&m.mesh, m.uv_crop)),
+            );
+            run = rest;
+        }
+    }
 }
 
 fn build_mesh(authored: &ClmMesh, uv_crop: Option<UvCrop>) -> Mesh {

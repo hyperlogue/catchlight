@@ -244,7 +244,7 @@ fn one_submit_per_frame_regardless_of_part_count() {
         );
         assert_eq!(
             fs.deform_buffer_writes, 0,
-            "{label}: deforms upload from upload_deforms, outside the frame",
+            "{label}: undeformed parts have no pending uploads",
         );
     }
 
@@ -255,6 +255,7 @@ fn one_submit_per_frame_regardless_of_part_count() {
     };
     let (stats, _) = stage.frame(&mut scene.0, &mut scene.1, &mut pool);
     assert_eq!(stats.drawn_parts, 40);
+    assert_eq!(stats.total_draw_calls, 1);
 }
 
 #[test]
@@ -367,8 +368,8 @@ fn every_reserved_slot_is_written_exactly_once() {
             fs.instance_slots_written,
         );
         assert_eq!(
-            fs.part_uniform_writes, parts as u32,
-            "{parts}-part frame: one part-uniform write per drawable",
+            fs.part_uniform_writes, 1,
+            "{parts}-part frame: all parts use identical appearance",
         );
         assert!(
             fs.part_uniform_writes <= fs.part_uniform_slots_budgeted,

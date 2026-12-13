@@ -177,6 +177,13 @@ pub(super) fn validate_rgba8_texture(
         .ok_or(RendererError::TextureByteLengthOverflow { width, height })
 }
 
+pub(super) fn mesh_vertices(mesh: &catchlight_core::Mesh) -> impl Iterator<Item = Vertex> {
+    mesh.vertices.iter().enumerate().map(|(i, pos)| Vertex {
+        position: (*pos - mesh.origin).to_array(),
+        uv: mesh.uvs.get(i).copied().unwrap_or_default().to_array(),
+    })
+}
+
 pub struct MeshBuffer {
     pub(super) vertex_buffer: wgpu::Buffer,
     pub(super) index_buffer: wgpu::Buffer,
@@ -200,6 +207,8 @@ impl WgpuRenderer {
     /// Drops every mesh, as a rebuild that keeps none does.
     #[doc(hidden)]
     pub fn clear_meshes(&mut self) {
+        self.pages.clear();
+        self.page_of_mesh.clear();
         self.mesh_buffers.clear();
         self.reset_deform_buffer_layout();
     }
@@ -223,6 +232,9 @@ impl WgpuRenderer {
     }
 
     pub(crate) fn retain_meshes(&mut self, keep: &[(u32, u32)], total: usize) {
+        if self.deform_buffer_len == 0 && self.mesh_buffers.live() == 0 {
+            return;
+        }
         if keep.len() == total
             && total == self.mesh_buffers.live()
             && keep.iter().all(|&(from, to)| from == to)
@@ -230,7 +242,7 @@ impl WgpuRenderer {
             // Rebaking restarts stack generations even when geometry is unchanged.
             // Keep residency and active slots, but compare their bytes on refresh.
             for set in &mut self.deform_sets {
-                for generation in set.uploaded.slots.iter_mut().flatten() {
+                for generation in set.staged.slots.iter_mut().flatten() {
                     *generation = None;
                 }
             }
@@ -306,25 +318,9 @@ impl WgpuRenderer {
             });
         }
 
-        let uv_at = |i: usize| {
-            mesh.uvs
-                .get(i)
-                .copied()
-                .unwrap_or(catchlight_core::Vec2::ZERO)
-        };
-        let vertices: Vec<Vertex> = mesh
-            .vertices
-            .iter()
-            .enumerate()
-            .map(|(i, pos)| {
-                let uv = uv_at(i);
-                Vertex {
-                    position: [pos.x - mesh.origin.x, pos.y - mesh.origin.y],
-                    uv: [uv.x, uv.y],
-                }
-            })
-            .collect();
-
+        self.pages.clear();
+        self.page_of_mesh.clear();
+        let vertices: Vec<_> = mesh_vertices(mesh).collect();
         let local_bounds = vertices.first().map(|first| {
             let mut min = glam::Vec2::from(first.position);
             let mut max = min;

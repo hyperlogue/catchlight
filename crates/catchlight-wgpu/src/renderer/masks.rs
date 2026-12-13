@@ -123,6 +123,7 @@ impl WgpuRenderer {
             let mut uniform_offsets = std::mem::take(&mut self.uniform_offset_scratch);
             uniform_offsets.clear();
             for part in &source.parts {
+                self.require_deform(part.mesh_id);
                 uniform_offsets.push(self.write_part_uniform(
                     1.0,
                     glam::Vec3::ONE,
@@ -198,6 +199,7 @@ impl WgpuRenderer {
         label: &str,
         mask_sources: &[crate::collect::MaskSourceData],
         base_offset: u64,
+        scissor: Option<ScreenRect>,
     ) {
         use crate::collect::MaskSourceData;
 
@@ -210,6 +212,7 @@ impl WgpuRenderer {
                 ..
             } = m
             {
+                self.require_deform(*mesh_id);
                 if !self.mesh_buffers.contains(*mesh_id as usize) {
                     self.current_stats.skipped_missing_mask_mesh += 1;
                 }
@@ -268,7 +271,7 @@ impl WgpuRenderer {
             },
         );
 
-        target.confine(&mut render_pass, None);
+        target.confine(&mut render_pass, scissor);
         self.bind_pass_instances(&mut render_pass);
 
         let Some(masks) = self.shared.masks.sampled() else {
@@ -367,6 +370,7 @@ impl WgpuRenderer {
                 ..
             } = m
             {
+                self.require_deform(*mesh_id);
                 if !self.mesh_buffers.contains(*mesh_id as usize) {
                     self.current_stats.skipped_missing_mask_mesh += 1;
                 }

@@ -17,6 +17,19 @@ pub struct ScreenRect {
     pub(super) height: u32,
 }
 
+impl ScreenRect {
+    pub(super) fn union(self, b: Self) -> Self {
+        let x = self.x.min(b.x);
+        let y = self.y.min(b.y);
+        Self {
+            x,
+            y,
+            width: (self.x + self.width).max(b.x + b.width) - x,
+            height: (self.y + self.height).max(b.y + b.height) - y,
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum ScreenBounds {
     Empty,

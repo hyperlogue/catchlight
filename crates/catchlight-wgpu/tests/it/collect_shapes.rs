@@ -554,3 +554,70 @@ fn a_node_without_a_mesh_has_no_mesh_slot() {
         );
     });
 }
+
+#[test]
+fn cached_order_tracks_an_animated_ancestor_and_keeps_ties_stable() {
+    use catchlight_core::{BindingKey, BindingTarget, ModelParam, Name, ScalarTarget};
+    let mut build = Build::new();
+    let tex = one_texture(&mut build);
+    let root = build.root();
+    let group = build.node(&root, "moving", 0., ModelNodeKind::Group);
+    let mut ids = Vec::new();
+    for i in 0..36 {
+        let parent = if i < 18 { &group } else { &root };
+        ids.push(part(
+            &mut build,
+            parent,
+            "part",
+            ((i * 7) % 9) as f32,
+            &tex,
+            |_| {},
+        ));
+    }
+    let param = build
+        .model
+        .add_param(
+            ModelParam::new(Name::truncated("depth"), 0., 1., 0.),
+            &mut build.hex,
+        )
+        .expect("add param");
+    let key = BindingKey::new(
+        param.clone(),
+        group,
+        BindingTarget::Scalar(ScalarTarget::ZOrder),
+    );
+    build
+        .model
+        .add_binding_with_positions(&key, vec![vec![0., 1.]])
+        .expect("bind z");
+    build
+        .model
+        .set_binding_key(&key, [1, 0], 8.)
+        .expect("key z");
+    let (mut scene, mut list) = framed(build.model);
+    for value in [0., 0., 1., 1., 0.5, 0.] {
+        scene.puppet.set_param_value(&param, value);
+        scene.puppet.tick(&scene.model, 0.);
+        scene.cache.collect_into(&scene.puppet, &mut list);
+        let mut expected: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let z = scene
+                    .puppet
+                    .accumulated_z(scene.puppet.node_idx(id).expect("baked"));
+                (mesh_slot(&scene, id), z)
+            })
+            .collect();
+        expected.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(
+            parts(list.root_drawables()),
+            expected.iter().map(|p| p.0).collect::<Vec<_>>()
+        );
+        assert!(
+            list.root_drawables()
+                .iter()
+                .map(DrawableInfo::z_order)
+                .eq(expected.iter().map(|p| p.1))
+        );
+    }
+}

@@ -5,7 +5,10 @@ use crate::{
 use catchlight_core::{BlendMode, MaskMode, Mesh};
 
 fn context() -> RenderContext {
-    let mut ctx = super::render_context(64, 64);
+    with_resources(super::render_context(64, 64))
+}
+
+fn with_resources(mut ctx: RenderContext) -> RenderContext {
     ctx.renderer.upload_mesh(0, &Mesh::quad(1.0, 1.0)).unwrap();
     ctx.renderer
         .upload_textures([(
@@ -208,4 +211,149 @@ fn resident_mesh_without_triangles_draws_no_pixels_as_a_part_or_mask() {
     assert_eq!(stats.skipped_missing_mesh, 0);
     assert_eq!(stats.skipped_missing_mask_mesh, 0);
     assert!(ctx.read_rgba().unwrap().iter().all(|&v| v == 0));
+}
+
+#[test]
+fn deferred_deforms_follow_visibility_and_mask_use() {
+    let mut ctx = context();
+    let set = ctx.renderer.first_deform_set();
+    let mut list = RenderList {
+        root_drawables: vec![part(0., BlendMode::Normal)],
+        ..Default::default()
+    };
+    let clear = Some(wgpu::Color::TRANSPARENT);
+    ctx.renderer.upload_mesh(1, &Mesh::quad(2., 2.)).unwrap();
+    if let DrawableInfo::Part {
+        mesh_id,
+        mask_sources,
+        ..
+    } = &mut list.root_drawables[0]
+    {
+        *mesh_id = 1;
+        mask_sources.push(MaskSourceData::Part {
+            mesh_id: 0,
+            texture_id: 0,
+            transform: glam::Mat4::IDENTITY,
+            mode: MaskMode::Mask,
+            mask_threshold: 0.5,
+        });
+    }
+    ctx.render(&list, clear);
+    let expected_mask = ctx.read_rgba().unwrap();
+    let masked = std::mem::replace(&mut list.root_drawables[0], part(5., BlendMode::Normal));
+    for i in 1..=2 {
+        let offsets = [glam::vec2(0.1 * i as f32, 0.); 4];
+        ctx.renderer
+            .upload_deforms(set, std::iter::once((0, i, &offsets[..], 0.2)))
+            .unwrap();
+        assert_eq!(ctx.render(&list, clear).deform_bytes_uploaded, 0);
+    }
+    list.root_drawables[0] = part(0., BlendMode::Normal);
+    assert_eq!(ctx.render(&list, clear).deform_bytes_uploaded, 32);
+    let shifted = ctx.read_rgba().unwrap();
+    assert_eq!(shifted[(32 * 64 + 19) * 4 + 3], 0);
+    assert_eq!(shifted[(32 * 64 + 49) * 4 + 3], 255);
+    assert_eq!(ctx.render(&list, clear).deform_bytes_uploaded, 0);
+
+    ctx.renderer
+        .upload_deforms(set, std::iter::empty())
+        .unwrap();
+    assert_eq!(
+        ctx.render(&RenderList::default(), clear)
+            .deform_bytes_uploaded,
+        0
+    );
+    list.root_drawables[0] = masked;
+    assert_eq!(ctx.render(&list, clear).deform_bytes_uploaded, 32);
+    assert!(ctx.read_rgba().unwrap() == expected_mask);
+}
+
+#[test]
+fn page_draws_match_individual_meshes_across_gaps_and_material_changes() {
+    let mut ctx = context();
+    let mesh = Mesh::quad(0.14, 0.14);
+    let mut list = RenderList::default();
+    for id in 0..48 {
+        ctx.renderer.upload_mesh(id, &mesh).unwrap();
+        let mut draw = part(0., BlendMode::Normal);
+        if let DrawableInfo::Part {
+            mesh_id,
+            transform,
+            opacity,
+            ..
+        } = &mut draw
+        {
+            *mesh_id = id;
+            *transform = glam::Mat4::from_translation(glam::vec3(
+                (id % 8) as f32 * 0.22 - 0.8,
+                (id / 8) as f32 * 0.23 - 0.65,
+                0.,
+            ));
+            if id == 22 {
+                *opacity = 0.5;
+            }
+        }
+        if id != 2 {
+            list.root_drawables.push(draw);
+        }
+    }
+    let delta = [glam::vec2(0.12, 0.); 4];
+    ctx.renderer
+        .upload_deforms(
+            ctx.renderer.first_deform_set(),
+            std::iter::once((27, 1, &delta[..], 0.12)),
+        )
+        .unwrap();
+    let clear = Some(wgpu::Color::TRANSPARENT);
+    assert_eq!(ctx.render(&list, clear).total_draw_calls, 47);
+    let expected = ctx.read_rgba().unwrap();
+    ctx.renderer.pack_page(0, (0..48).map(|_| mesh.clone()));
+    let stats = ctx.render(&list, clear);
+    assert_eq!(stats.total_draw_calls, 5);
+    assert_eq!(ctx.renderer.frame_stats().part_uniform_writes, 2);
+    assert_eq!(ctx.read_rgba().unwrap(), expected);
+}
+
+#[test]
+fn sampled_mask_shares_the_output_pass_without_clipping_the_prefix() {
+    let (device, queue) = super::shared_context();
+    let pipelines = crate::Pipelines::new(
+        &device,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        crate::PipelineOptions {
+            stencil: crate::StencilMode::Off,
+        },
+    );
+    let renderer = crate::WgpuRenderer::from_pipelines(device, queue, pipelines.into());
+    let mut ctx = with_resources(RenderContext::with_renderer(renderer, 64, 64));
+    let mut list = RenderList::default();
+    let mesh = Mesh::quad(0.1, 0.1);
+    for id in 1..=16 {
+        ctx.renderer.upload_mesh(id, &mesh).unwrap();
+        let mut draw = part(-0.9 + id as f32 * 0.03, BlendMode::Normal);
+        if let DrawableInfo::Part { mesh_id, .. } = &mut draw {
+            *mesh_id = id;
+        }
+        list.root_drawables.push(draw);
+    }
+    ctx.renderer.pack_page(1, (0..16).map(|_| mesh.clone()));
+    let mut masked = part(0.5, BlendMode::Normal);
+    if let DrawableInfo::Part { mask_sources, .. } = &mut masked {
+        mask_sources.push(MaskSourceData::Part {
+            mesh_id: 0,
+            texture_id: 0,
+            transform: glam::Mat4::IDENTITY,
+            mode: MaskMode::Mask,
+            mask_threshold: 0.5,
+        });
+    }
+    list.root_drawables.push(masked);
+    let stats = ctx.render(&list, Some(wgpu::Color::TRANSPARENT));
+    assert_eq!(stats.render_passes, 2);
+    assert_eq!(stats.total_draw_calls, 3);
+    let pixels = ctx.read_rgba().unwrap();
+    let alpha = |x: usize| pixels[(32 * 64 + x) * 4 + 3];
+    assert!(alpha(10) > 0);
+    assert!(alpha(39) > 0);
+    assert_eq!(alpha(51), 0);
 }

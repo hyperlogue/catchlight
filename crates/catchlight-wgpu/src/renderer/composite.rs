@@ -199,7 +199,12 @@ impl WgpuRenderer {
                 self.flush_pending_masked(
                     ctx,
                     &mut sink,
-                    std::slice::from_ref(&PreparedMaskedPartDraw { draw, mask_sources }),
+                    &[],
+                    std::slice::from_ref(&PreparedMaskedPartDraw {
+                        draw,
+                        mask_sources,
+                        scissor,
+                    }),
                 );
             }
             // If the draw filtered out, this emits the still-pending
@@ -214,9 +219,13 @@ impl WgpuRenderer {
         } else {
             self.render_masked_prepared_parts_to(
                 ctx,
-                std::slice::from_ref(&PreparedMaskedPartDraw { draw, mask_sources }),
+                &[],
+                std::slice::from_ref(&PreparedMaskedPartDraw {
+                    draw,
+                    mask_sources,
+                    scissor,
+                }),
                 Some(transparent),
-                scissor,
             )
         };
 
@@ -267,6 +276,7 @@ impl WgpuRenderer {
                 "Composite Blit Mask Write Pass",
                 mask_sources,
                 base_offset,
+                blit.scissor,
             );
             self.blit_composite_masked(ctx.encoder, blit, target, blend_mode);
             return;

@@ -19,9 +19,11 @@ impl DeformSet {
 
 #[derive(Default)]
 pub(super) struct DeformSetState {
-    /// Mesh slots with active deform data, keyed to the `DeformStack`
+    /// Mesh slots with staged deform data, keyed to the `DeformStack`
     /// generation that produced them. None rechecks bytes after a model rebake.
-    pub(super) uploaded: DenseMap<Option<u64>>,
+    pub(super) staged: DenseMap<Option<u64>>,
+    // Mirror changes survive skipped draws and later views of the same set.
+    pending: DenseMap<()>,
     pub(super) still_active: DenseMap<()>,
     /// Per-mesh max absolute deform component. Deform is added in local
     /// space, so expanding the local AABB by this bounds the deformed geometry.
@@ -41,7 +43,8 @@ impl DeformSetState {
     }
 
     pub(super) fn invalidate(&mut self) {
-        self.uploaded.clear();
+        self.staged.clear();
+        self.pending.clear();
         self.still_active.clear();
         self.max.clear();
         self.needs_clear = true;
@@ -49,8 +52,7 @@ impl DeformSetState {
 }
 
 impl WgpuRenderer {
-    /// The mirror is a byte-exact copy of the atlas, so re-uploading it keeps
-    /// every set's residency memo true. Only legal between frames.
+    /// The mirror includes pending changes. Only legal between frames.
     pub(super) fn ensure_deform_buffer_capacity(&mut self, needed: u64) {
         let needed = needed.max(8);
         if needed <= self.deform_buffer_capacity {
@@ -187,11 +189,6 @@ impl WgpuRenderer {
         set: DeformSet,
         active: impl Iterator<Item = (u32, u64, &'a [glam::Vec2], f32)>,
     ) -> RendererResult<()> {
-        // Coalesce dirty ranges only across gaps this small: below it,
-        // one write over the untouched bytes beats a second write_buffer's
-        // fixed overhead; above it, the copied span is pure waste.
-        const DEFORM_MERGE_GAP: u64 = 4096;
-
         self.check_deform_set(set)?;
         self.ensure_deform_sets_sized();
         let base = self.deform_base(set.index);
@@ -206,14 +203,15 @@ impl WgpuRenderer {
             return Ok(());
         };
         state.still_active.clear();
-        let mut ranges = std::mem::take(&mut self.deform_write_ranges);
-        ranges.clear();
+
         if state.needs_clear {
             state.needs_clear = false;
             let end = (base + stride).min(self.deform_upload_mirror.len() as u64);
             if end > base {
                 self.deform_upload_mirror[base as usize..end as usize].fill(0);
-                ranges.push((base, end));
+                for slot in self.mesh_buffers.keys() {
+                    state.pending.insert(slot, ());
+                }
             }
         }
         for (mesh_id, generation, combined, reach) in active {
@@ -229,7 +227,7 @@ impl WgpuRenderer {
                 );
                 continue;
             }
-            if state.uploaded.get(mesh_id as usize).copied() == Some(Some(generation)) {
+            if state.staged.get(mesh_id as usize).copied() == Some(Some(generation)) {
                 state.still_active.insert(mesh_id as usize, ());
                 continue;
             }
@@ -238,22 +236,22 @@ impl WgpuRenderer {
             let end = start + bytes.len();
             if self.deform_upload_mirror[start..end] != *bytes {
                 self.deform_upload_mirror[start..end].copy_from_slice(bytes);
-                ranges.push((start as u64, end as u64));
+                state.pending.insert(mesh_id as usize, ());
             }
-            state.uploaded.insert(mesh_id as usize, Some(generation));
+            state.staged.insert(mesh_id as usize, Some(generation));
             state.still_active.insert(mesh_id as usize, ());
             state.max.insert(mesh_id as usize, reach);
         }
 
         self.deform_inactive_scratch.clear();
-        for i in state.uploaded.keys() {
+        for i in state.staged.keys() {
             if !state.still_active.contains(i) {
                 self.deform_inactive_scratch.push(i as u32);
             }
         }
         for i in 0..self.deform_inactive_scratch.len() {
             let mesh_id = self.deform_inactive_scratch[i];
-            state.uploaded.remove(mesh_id as usize);
+            state.staged.remove(mesh_id as usize);
             state.max.remove(mesh_id as usize);
             let Some(buf) = self.mesh_buffers.get(mesh_id as usize) else {
                 continue;
@@ -261,10 +259,36 @@ impl WgpuRenderer {
             let start = (base + buf.deform_offset) as usize;
             let end = start + buf.deform_size as usize;
             self.deform_upload_mirror[start..end].fill(0);
-            ranges.push((start as u64, end as u64));
+            state.pending.insert(mesh_id as usize, ());
         }
 
-        // pending_deform_bytes counts merged-run lengths, not the min..max span.
+        if let Some(slot) = self.deform_sets.get_mut(set.index as usize) {
+            *slot = state;
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_deform(&mut self, mesh_id: u32) {
+        let slot = mesh_id as usize;
+        if let Some(state) = self.deform_sets.get_mut(self.deform_recording_set as usize)
+            && state.pending.take(slot).is_some()
+            && let Some(mesh) = self.mesh_buffers.get(slot)
+        {
+            let start = self.deform_recording_base + mesh.deform_offset;
+            self.deform_write_ranges
+                .push((start, start + mesh.deform_size));
+        }
+    }
+
+    // Queue writes precede the submitted command buffer, so we can wait until
+    // recording has identified every visible mesh, including mask sources.
+    pub(super) fn flush_deforms(&mut self) {
+        // Coalesce dirty ranges only across gaps this small: below it,
+        // one write over the untouched bytes beats a second write_buffer's
+        // fixed overhead; above it, the copied span is pure waste.
+        const DEFORM_MERGE_GAP: u64 = 4096;
+
+        let mut ranges = std::mem::take(&mut self.deform_write_ranges);
         ranges.sort_unstable_by_key(|&(start, _)| start);
         let mut written = 0u64;
         let mut run: Option<(u64, u64)> = None;
@@ -295,14 +319,9 @@ impl WgpuRenderer {
             );
             written += run_end - run_start;
         }
-        // Accumulated: N puppets each upload before the frame that draws them all.
-        self.pending_deform_bytes += written;
+        self.current_stats.deform_bytes_uploaded = written;
 
         ranges.clear();
         self.deform_write_ranges = ranges;
-        if let Some(slot) = self.deform_sets.get_mut(set.index as usize) {
-            *slot = state;
-        }
-        Ok(())
     }
 }

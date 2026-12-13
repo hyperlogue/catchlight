@@ -159,6 +159,8 @@ pub struct PipelineOptions {
 pub struct Pipelines {
     pub surface_format: wgpu::TextureFormat,
     pub(crate) parts: BlendPipelines,
+    pub(super) batch: wgpu::RenderPipeline,
+    pub(super) table_layout: wgpu::BindGroupLayout,
     pub(crate) blits: BlendPipelines,
     pub(crate) masks: MaskPipelines,
     pub(crate) composite_mask_part_pipeline: wgpu::RenderPipeline,
@@ -274,7 +276,7 @@ impl Pipelines {
             .features()
             .contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
         let basic_source = format!(
-            "const UV_DISCARD: bool = {};\n{}",
+            "const UV_DISCARD: bool = {};\nconst PAGE_SIZE: u32 = {PAGE_SIZE}u;\n{}",
             !has_clamp_to_border,
             include_str!("../shaders/basic.wgsl")
         );
@@ -371,6 +373,44 @@ impl Pipelines {
                 part_depth_stencil.clone(),
             )
         });
+
+        let table_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Mesh transform table"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: std::num::NonZeroU64::new(TABLE_BYTES),
+                },
+                count: None,
+            }],
+        });
+        let batch_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Mesh page layout"),
+            immediate_size: 0,
+            bind_group_layouts: &[
+                Some(&camera_bind_group_layout),
+                Some(&texture_bind_group_layout),
+                Some(&part_uniform_bind_group_layout),
+                Some(&table_layout),
+            ],
+        });
+        let batch = make_render_pipeline(
+            device,
+            "Mesh page",
+            &batch_layout,
+            &shader,
+            "vs_batch",
+            &[Some(page_layout()), Some(DeformAttr::desc())],
+            &shader,
+            "fs_main",
+            surface_format,
+            blend_mode_to_wgpu(BlendMode::Normal),
+            wgpu::ColorWrites::ALL,
+            part_depth_stencil,
+        );
 
         let blit_shader = Shader::new(device, "Blit Shader", include_str!("../shaders/blit.wgsl"));
 
@@ -790,6 +830,8 @@ impl Pipelines {
         Self {
             surface_format,
             parts,
+            batch,
+            table_layout,
             blits,
             masks,
             composite_mask_part_pipeline,

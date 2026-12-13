@@ -45,8 +45,7 @@ struct InstanceInput {
     @location(4) col_w: vec4<f32>,
 }
 
-@vertex
-fn vs_main(
+fn project(
     vertex: VertexInput,
     instance: InstanceInput,
     deform_in: DeformInput,
@@ -60,6 +59,20 @@ fn vs_main(
     out.clip_position = camera.view_proj * world_position;
     out.uv = vertex.uv;
     return out;
+}
+
+@vertex
+fn vs_main(vertex: VertexInput, instance: InstanceInput, deform_in: DeformInput) -> VertexOutput {
+    return project(vertex, instance, deform_in);
+}
+
+@group(3) @binding(2)
+var<uniform> transforms: array<mat3x4<f32>, PAGE_SIZE>;
+
+@vertex
+fn vs_batch(vertex: VertexInput, @location(7) slot: u32, deform_in: DeformInput) -> VertexOutput {
+    let m = transforms[slot];
+    return project(vertex, InstanceInput(m[0], m[1], m[2]), deform_in);
 }
 
 @group(1) @binding(0)

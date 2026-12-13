@@ -18,6 +18,7 @@ pub(super) struct PreparedPartDraw {
 pub(super) struct PreparedMaskedPartDraw<'a> {
     pub(super) draw: PreparedPartDraw,
     pub(super) mask_sources: &'a [crate::collect::MaskSourceData],
+    pub(super) scissor: Option<ScreenRect>,
 }
 
 /// Stencil path only. Masked batch k's sources REPLACE k (dodge sources
@@ -84,7 +85,7 @@ impl PartSink<'_, '_> {
 impl WgpuRenderer {
     /// Writes the batch's instance block `[mask0..maskK-1, part0..partN-1]` and
     /// returns the surviving indices plus mask and part bases. The caller must
-    /// return the indices to `draw_filter_scratch`.
+    /// return the indices to `masked_filter_scratch`.
     pub(super) fn prepare_masked_part_draws(
         &mut self,
         draws: &[PreparedMaskedPartDraw<'_>],
@@ -93,7 +94,7 @@ impl WgpuRenderer {
         // guarantees), so the sources come from the first draw.
         let mask_sources = draws.first()?.mask_sources;
 
-        let mut valid = std::mem::take(&mut self.draw_filter_scratch);
+        let mut valid = std::mem::take(&mut self.masked_filter_scratch);
         valid.clear();
         for (i, d) in draws.iter().enumerate() {
             let mesh = self.mesh_buffers.get(d.draw.draw.mesh_id as usize);
@@ -105,11 +106,12 @@ impl WgpuRenderer {
                 self.current_stats.skipped_missing_texture += 1;
             }
             if has_tex && mesh.is_some_and(|m| m.num_indices > 0) {
+                self.require_deform(d.draw.draw.mesh_id);
                 valid.push(i);
             }
         }
         if valid.is_empty() {
-            self.draw_filter_scratch = valid;
+            self.masked_filter_scratch = valid;
             return None;
         }
         self.current_stats.drawn_parts += valid.len() as u32;
@@ -151,6 +153,7 @@ impl WgpuRenderer {
         let stride = INSTANCE_STRIDE;
         let mut current_blend_mode: Option<BlendMode> = None;
         let mut current_mesh: Option<u32> = None;
+        let mut uniform = None;
         let mut pipeline_swaps = 0u32;
         let mut texture_binds = 0u32;
 
@@ -184,11 +187,14 @@ impl WgpuRenderer {
                 render_pass.set_index_buffer(mesh.index_buffer.slice(..), mesh.index_format);
                 current_mesh = Some(part.mesh_id);
             }
-            render_pass.set_bind_group(
-                2,
-                &self.part_uniform_bind_group,
-                &[d.draw.part_uniform_offset],
-            );
+            if uniform != Some(d.draw.part_uniform_offset) {
+                render_pass.set_bind_group(
+                    2,
+                    &self.part_uniform_bind_group,
+                    &[d.draw.part_uniform_offset],
+                );
+                uniform = Some(d.draw.part_uniform_offset);
+            }
             let off = parts_base + i as u64 * stride;
             self.emit_part_draw(render_pass, mesh.num_indices, off);
         }
@@ -203,9 +209,9 @@ impl WgpuRenderer {
     pub(super) fn render_masked_prepared_parts_to(
         &mut self,
         ctx: &mut PassCtx<'_>,
+        prefix: &[PreparedPartDraw],
         draws: &[PreparedMaskedPartDraw<'_>],
         clear: Option<wgpu::Color>,
-        scissor: Option<ScreenRect>,
     ) -> bool {
         let target = ctx.target;
         // `FrameTargets::prepare` builds the target to match the pipelines.
@@ -213,16 +219,25 @@ impl WgpuRenderer {
             return false;
         };
         let Some((valid, base_offset, parts_base)) = self.prepare_masked_part_draws(draws) else {
-            return false;
+            return self.render_prepared_parts(ctx, prefix, clear, None);
         };
         let mask_sources = draws[0].mask_sources;
 
+        let mut scissor = None;
+        for &i in &valid {
+            let Some(rect) = draws[i].scissor else {
+                scissor = None;
+                break;
+            };
+            scissor = Some(scissor.map_or(rect, |prev: ScreenRect| prev.union(rect)));
+        }
         self.write_mask_sources(
             ctx.encoder,
             target,
             ctx.labels.mask_write,
             mask_sources,
             base_offset,
+            scissor,
         );
 
         let load_op = clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear);
@@ -248,14 +263,21 @@ impl WgpuRenderer {
         );
 
         render_pass.set_bind_group(0, &self.camera_bind_group, &[self.camera_offset]);
+        // The alpha texture is independent of the target. Draw the preceding
+        // unmasked run in this pass before confining the masked content.
+        if !prefix.is_empty()
+            && let Some(filtered) = self.prepare_part_draws(prefix)
+        {
+            target.confine(&mut render_pass, None);
+            self.record_unmasked_part_draws(&mut render_pass, prefix, &filtered, &mut None);
+            self.draw_filter_scratch = filtered;
+        }
         render_pass.set_bind_group(3, mask, &[]);
-        // Only the content draw is scissored; it samples the mask only inside the
-        // rect.
         target.confine(&mut render_pass, scissor);
         self.record_masked_part_draws(&mut render_pass, draws, &valid, parts_base, &mut None);
         drop(render_pass);
 
-        self.draw_filter_scratch = valid;
+        self.masked_filter_scratch = valid;
         true
     }
 
@@ -263,7 +285,7 @@ impl WgpuRenderer {
     pub(super) fn prepare_part_draws(
         &mut self,
         drawables: &[PreparedPartDraw],
-    ) -> Option<(Vec<usize>, u64)> {
+    ) -> Option<Vec<usize>> {
         let mut filtered = std::mem::take(&mut self.draw_filter_scratch);
         filtered.clear();
         for (i, p) in drawables.iter().enumerate() {
@@ -288,6 +310,7 @@ impl WgpuRenderer {
                 continue;
             }
             if mesh.is_some_and(|m| m.num_indices > 0) {
+                self.require_deform(d.mesh_id);
                 filtered.push(i);
             }
         }
@@ -297,18 +320,7 @@ impl WgpuRenderer {
             return None;
         }
 
-        let base_offset = self.reserve_instances(filtered.len());
-        let mut instance_data = std::mem::take(&mut self.instance_scratch);
-        instance_data.clear();
-        instance_data.extend(
-            filtered
-                .iter()
-                .map(|&i| InstanceRaw::from_transform(drawables[i].draw.transform)),
-        );
-        self.write_instances(base_offset, &instance_data);
-        self.instance_scratch = instance_data;
-
-        Some((filtered, base_offset))
+        Some(filtered)
     }
 
     /// Every index in `filtered` was verified resident by `prepare_part_draws`.
@@ -317,49 +329,70 @@ impl WgpuRenderer {
         render_pass: &mut wgpu::RenderPass<'_>,
         drawables: &[PreparedPartDraw],
         filtered: &[usize],
-        base_offset: u64,
         bound_texture: &mut Option<u32>,
     ) {
-        let stride = INSTANCE_STRIDE;
-
-        let mut current_blend_mode: Option<BlendMode> = None;
-        let mut current_mesh: Option<u32> = None;
+        let mut current_blend_mode = None;
+        let mut current_mesh = None;
+        let mut uniform = None;
         let mut pipeline_swaps = 0u32;
         let mut texture_binds = 0u32;
-
-        self.bind_pass_instances(render_pass);
-        for (i, &idx) in filtered.iter().enumerate() {
+        let mut remaining = filtered;
+        let mut batching = false;
+        while let Some(&idx) = remaining.first() {
             let p = &drawables[idx];
             let d = &p.draw;
+            let len = self.batch_length(drawables, remaining);
+            let (run, tail) = remaining.split_at(len);
+            remaining = tail;
+            if *bound_texture != Some(d.albedo) {
+                let Some(texture) = self.part_bind_group(d.albedo) else {
+                    continue;
+                };
+                render_pass.set_bind_group(1, texture, &[]);
+                *bound_texture = Some(d.albedo);
+                texture_binds += 1;
+            }
+            if uniform != Some(p.part_uniform_offset) {
+                render_pass.set_bind_group(
+                    2,
+                    &self.part_uniform_bind_group,
+                    &[p.part_uniform_offset],
+                );
+                uniform = Some(p.part_uniform_offset);
+            }
+            if len > 1 {
+                if !batching {
+                    render_pass.set_pipeline(&self.shared.batch);
+                    pipeline_swaps += 1;
+                    batching = true;
+                }
+                self.draw_batch(render_pass, drawables, run);
+                current_mesh = None;
+                current_blend_mode = None;
+                continue;
+            }
+            batching = false;
+            let off = self.reserve_instances(1);
+            self.write_instances(off, &[InstanceRaw::from_transform(d.transform)]);
             let blend = canonical_part_blend(d.blend_mode);
             if current_blend_mode != Some(blend) {
+                if current_blend_mode.is_none() {
+                    self.bind_pass_instances(render_pass);
+                }
                 render_pass.set_pipeline(self.shared.parts.get(blend));
                 current_blend_mode = Some(blend);
                 pipeline_swaps += 1;
             }
-
-            let (Some(mesh_buffer), Some(bind_group)) = (
-                self.mesh_buffers.get(d.mesh_id as usize),
-                self.part_bind_group(d.albedo),
-            ) else {
+            let Some(mesh) = self.mesh_buffers.get(d.mesh_id as usize) else {
                 continue;
             };
-            let off = base_offset + i as u64 * stride;
-            let key = d.albedo;
-            if *bound_texture != Some(key) {
-                render_pass.set_bind_group(1, bind_group, &[]);
-                *bound_texture = Some(key);
-                texture_binds += 1;
-            }
             if current_mesh != Some(d.mesh_id) {
-                render_pass.set_vertex_buffer(0, mesh_buffer.vertex_buffer.slice(..));
-                render_pass.set_vertex_buffer(2, self.deform_slice(mesh_buffer));
-                render_pass
-                    .set_index_buffer(mesh_buffer.index_buffer.slice(..), mesh_buffer.index_format);
+                render_pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                render_pass.set_vertex_buffer(2, self.deform_slice(mesh));
+                render_pass.set_index_buffer(mesh.index_buffer.slice(..), mesh.index_format);
                 current_mesh = Some(d.mesh_id);
             }
-            render_pass.set_bind_group(2, &self.part_uniform_bind_group, &[p.part_uniform_offset]);
-            self.emit_part_draw(render_pass, mesh_buffer.num_indices, off);
+            self.emit_part_draw(render_pass, mesh.num_indices, off);
         }
 
         self.current_stats.pipeline_swaps += pipeline_swaps;
@@ -376,7 +409,7 @@ impl WgpuRenderer {
         clear: Option<wgpu::Color>,
         scissor: Option<ScreenRect>,
     ) -> bool {
-        let Some((filtered, base_offset)) = self.prepare_part_draws(drawables) else {
+        let Some(filtered) = self.prepare_part_draws(drawables) else {
             return false;
         };
 
@@ -404,13 +437,7 @@ impl WgpuRenderer {
 
         render_pass.set_bind_group(0, &self.camera_bind_group, &[self.camera_offset]);
         ctx.target.confine(&mut render_pass, scissor);
-        self.record_unmasked_part_draws(
-            &mut render_pass,
-            drawables,
-            &filtered,
-            base_offset,
-            &mut None,
-        );
+        self.record_unmasked_part_draws(&mut render_pass, drawables, &filtered, &mut None);
         drop(render_pass);
 
         self.draw_filter_scratch = filtered;
@@ -491,14 +518,13 @@ impl WgpuRenderer {
         }
         match sink {
             PartSink::Stencil(s) => {
-                if let Some((filtered, base_offset)) = self.prepare_part_draws(pending) {
+                if let Some(filtered) = self.prepare_part_draws(pending) {
                     self.open_stencil_pass(ctx.encoder, s);
                     if let Some(pass) = s.pass.as_mut() {
                         self.record_unmasked_part_draws(
                             pass,
                             pending,
                             &filtered,
-                            base_offset,
                             &mut s.bound_texture,
                         );
                     }
@@ -520,10 +546,15 @@ impl WgpuRenderer {
         &mut self,
         ctx: &mut PassCtx<'_>,
         sink: &mut PartSink<'_, '_>,
+        prefix: &[PreparedPartDraw],
         pending: &[PreparedMaskedPartDraw<'_>],
     ) {
         if pending.is_empty() {
+            self.flush_pending_parts(ctx, sink, prefix);
             return;
+        }
+        if matches!(sink, PartSink::Stencil(_)) {
+            self.flush_pending_parts(ctx, sink, prefix);
         }
         match sink {
             PartSink::Stencil(s) => {
@@ -558,7 +589,7 @@ impl WgpuRenderer {
                             &mut s.bound_texture,
                         );
                     }
-                    self.draw_filter_scratch = valid;
+                    self.masked_filter_scratch = valid;
                 }
             }
             PartSink::Alpha {
@@ -566,13 +597,13 @@ impl WgpuRenderer {
                 clear_color,
             } => {
                 let clear = clear_color.filter(|_| !**has_rendered);
-                let drew = self.render_masked_prepared_parts_to(ctx, pending, clear, None);
+                let drew = self.render_masked_prepared_parts_to(ctx, prefix, pending, clear);
                 **has_rendered |= drew;
             }
         }
     }
 
-    // At most one pending run is non-empty at a time, preserving z-order.
+    // The pending plain run always precedes the pending masked run.
     // The caller owns the sink's end-of-run handling.
     pub(super) fn render_children_run(
         &mut self,
@@ -602,15 +633,19 @@ impl WgpuRenderer {
             else {
                 continue;
             };
-            if self.part_screen_bounds(*mesh_id, *transform, width, height) == ScreenBounds::Empty {
+            let bounds = self.part_screen_bounds(*mesh_id, *transform, width, height);
+            if bounds == ScreenBounds::Empty {
                 continue;
             }
             let part_uniform_offset =
                 self.write_part_uniform(*opacity, *tint, *screen_tint, *mask_threshold);
 
             if mask_sources.is_empty() {
-                self.flush_pending_masked(ctx, sink, &pending_masked);
-                pending_masked.clear();
+                if !pending_masked.is_empty() {
+                    self.flush_pending_masked(ctx, sink, &pending_parts, &pending_masked);
+                    pending_parts.clear();
+                    pending_masked.clear();
+                }
                 pending_parts.push(PreparedPartDraw {
                     draw: PartDraw {
                         mesh_id: *mesh_id,
@@ -621,12 +656,11 @@ impl WgpuRenderer {
                     part_uniform_offset,
                 });
             } else {
-                self.flush_pending_parts(ctx, sink, &pending_parts);
-                pending_parts.clear();
                 if let Some(first) = pending_masked.first()
                     && !same_mask_signature(first.mask_sources, mask_sources)
                 {
-                    self.flush_pending_masked(ctx, sink, &pending_masked);
+                    self.flush_pending_masked(ctx, sink, &pending_parts, &pending_masked);
+                    pending_parts.clear();
                     pending_masked.clear();
                 }
                 pending_masked.push(PreparedMaskedPartDraw {
@@ -640,12 +674,12 @@ impl WgpuRenderer {
                         part_uniform_offset,
                     },
                     mask_sources,
+                    scissor: bounds.scissor(),
                 });
             }
         }
 
-        self.flush_pending_parts(ctx, sink, &pending_parts);
-        self.flush_pending_masked(ctx, sink, &pending_masked);
+        self.flush_pending_masked(ctx, sink, &pending_parts, &pending_masked);
         pending_parts.clear();
         self.pending_parts_scratch = pending_parts;
     }

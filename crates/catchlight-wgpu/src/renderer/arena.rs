@@ -82,6 +82,11 @@ impl FrameArena {
         grew
     }
 
+    pub(super) fn reserve_aligned(&mut self, bytes: u64, alignment: u64) -> u64 {
+        self.cursor = self.cursor.next_multiple_of(alignment);
+        self.reserve(bytes)
+    }
+
     pub(super) fn reserve(&mut self, bytes: u64) -> u64 {
         let offset = self.cursor;
         self.cursor += bytes;

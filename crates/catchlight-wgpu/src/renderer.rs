@@ -8,6 +8,7 @@ use thiserror::Error;
 use wgpu::util::DeviceExt;
 
 mod arena;
+mod batch;
 mod blend;
 mod bounds;
 mod composite;
@@ -23,6 +24,8 @@ mod targets;
 mod tests;
 mod wire;
 
+use batch::*;
+pub use batch::{MIN_RUN, PAGE_SIZE};
 use blend::*;
 use bounds::*;
 use deform::*;
@@ -183,7 +186,7 @@ pub struct FrameStats {
     /// At most 1, as `instance_buffer_writes`.
     pub part_uniform_buffer_writes: u32,
     pub camera_buffer_writes: u32,
-    /// Reads 0: deforms upload outside the frame.
+    /// Coalesced runs of changed meshes used by this view.
     pub deform_buffer_writes: u32,
     pub instance_buffer_reallocs: u32,
     pub part_uniform_buffer_reallocs: u32,
@@ -270,17 +273,19 @@ pub struct WgpuRenderer {
     pub(crate) shared: std::sync::Arc<Pipelines>,
     id: u64,
     part_uniforms: FrameArena,
+    uniform_offsets: std::collections::HashMap<[u32; 8], u32>,
     part_uniform_bind_group: wgpu::BindGroup,
     mesh_buffers: DenseMap<MeshBuffer>,
     textures: DenseMap<Texture>,
     instances: FrameArena,
+    table_binding: wgpu::BindGroup,
+    table_alignment: u64,
+    pages: Vec<MeshPage>,
+    page_of_mesh: DenseMap<usize>,
     deform_buffer: wgpu::Buffer,
     deform_buffer_capacity: u64,
     deform_buffer_len: u64,
     deform_upload_mirror: Vec<u8>,
-    // Folded into the next frame's stats; the upload runs before the frame
-    // resets them.
-    pending_deform_bytes: u64,
     // Atomic so `&self` blit helpers can count too.
     frame_render_passes: AtomicU32,
     frame_draw_calls: AtomicU32,
@@ -309,6 +314,7 @@ pub struct WgpuRenderer {
     /// CPU copy kept so per-part bounds can project to clip space.
     camera_view_proj: glam::Mat4,
     draw_filter_scratch: Vec<usize>,
+    masked_filter_scratch: Vec<usize>,
     instance_scratch: Vec<InstanceRaw>,
     pending_parts_scratch: Vec<PreparedPartDraw>,
     /// A drawable by the composite holding it (`None` for the root list)
@@ -363,9 +369,13 @@ impl WgpuRenderer {
         let instances = FrameArena::new(
             &device,
             "Instance Buffer",
-            wgpu::BufferUsages::VERTEX,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::UNIFORM,
             512 * INSTANCE_STRIDE,
         );
+        let table_binding = table_binding(&device, &shared, instances.buffer());
+        // A table must start on both a uniform boundary and an instance stride.
+        let table_alignment =
+            u64::from(device.limits().min_uniform_buffer_offset_alignment).max(16) * 3;
         let part_uniforms = FrameArena::new(
             &device,
             "Part Uniform Buffer",
@@ -429,15 +439,19 @@ impl WgpuRenderer {
             shared,
             id: NEXT_RENDERER_ID.fetch_add(1, Ordering::Relaxed),
             part_uniforms,
+            uniform_offsets: Default::default(),
             part_uniform_bind_group,
             mesh_buffers: DenseMap::new(),
             textures: DenseMap::new(),
             instances,
+            table_binding,
+            table_alignment,
+            pages: Vec::new(),
+            page_of_mesh: DenseMap::new(),
             deform_buffer,
             deform_buffer_capacity,
             deform_buffer_len: 0,
             deform_upload_mirror: Vec::new(),
-            pending_deform_bytes: 0,
             frame_render_passes: AtomicU32::new(0),
             frame_draw_calls: AtomicU32::new(0),
             camera_buffer,
@@ -456,6 +470,7 @@ impl WgpuRenderer {
             deform_recording_base: 0,
             camera_view_proj: glam::Mat4::IDENTITY,
             draw_filter_scratch: Vec::new(),
+            masked_filter_scratch: Vec::new(),
             instance_scratch: Vec::new(),
             pending_parts_scratch: Vec::new(),
             drawable_walk_scratch: Vec::new(),
@@ -506,9 +521,14 @@ impl WgpuRenderer {
     /// strands recorded passes.
     fn begin_frame_instances(&mut self, total_instances: usize, continues: bool) {
         self.frame_stats.instance_slots_budgeted = total_instances as u32;
-        let needed = total_instances as u64 * INSTANCE_STRIDE;
+        let mut needed = total_instances as u64 * INSTANCE_STRIDE;
+        if !self.pages.is_empty() {
+            needed += (total_instances / MIN_RUN) as u64
+                * (TABLE_BYTES + self.table_alignment - MIN_RUN as u64 * INSTANCE_STRIDE);
+        }
         if self.instances.begin_frame(&self.device, needed, continues) {
             self.note_realloc(RenderBuffer::Instance);
+            self.table_binding = table_binding(&self.device, &self.shared, self.instances.buffer());
         }
     }
 
@@ -565,6 +585,7 @@ impl WgpuRenderer {
     }
 
     fn begin_frame_uniforms(&mut self, count: u32, continues: bool) {
+        self.uniform_offsets.clear();
         self.frame_stats.part_uniform_slots_budgeted = count;
         let needed = u64::from(count) * self.shared.part_uniform_stride;
         if self
@@ -594,6 +615,20 @@ impl WgpuRenderer {
         screen_tint: glam::Vec3,
         mask_threshold: f32,
     ) -> u32 {
+        let key = [
+            opacity,
+            tint.x,
+            tint.y,
+            tint.z,
+            screen_tint.x,
+            screen_tint.y,
+            screen_tint.z,
+            mask_threshold,
+        ]
+        .map(f32::to_bits);
+        if let Some(&offset) = self.uniform_offsets.get(&key) {
+            return offset;
+        }
         // Tints are authored in sRGB; fragment math runs in linear.
         let tint_linear = srgb_to_linear_vec3(tint);
         let screen_tint_linear = srgb_to_linear_vec3(screen_tint);
@@ -602,6 +637,7 @@ impl WgpuRenderer {
         self.part_uniforms
             .write(offset, bytemuck::bytes_of(&uniform));
         self.frame_stats.part_uniform_writes += 1;
+        self.uniform_offsets.insert(key, offset as u32);
         offset as u32
     }
 
@@ -671,6 +707,5 @@ impl WgpuRenderer {
     fn finalize_frame_stats(&mut self) {
         self.current_stats.render_passes = self.frame_render_passes.load(Ordering::Relaxed);
         self.current_stats.total_draw_calls = self.frame_draw_calls.load(Ordering::Relaxed);
-        self.current_stats.deform_bytes_uploaded = self.pending_deform_bytes;
     }
 }

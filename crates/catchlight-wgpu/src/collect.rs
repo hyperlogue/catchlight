@@ -341,8 +341,66 @@ fn collect_mask_sources<S: DrawSource + ?Sized>(
     sources
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct Depth {
+    local: f32,
+    sum: Option<f32>,
+    changed: bool,
+}
+
+// Record the swaps for a stable sort. Equal keys retain traversal order
+// even when visibility changes which drawables occupy those positions.
+#[derive(Debug, Default)]
+struct DrawOrder {
+    keys: Vec<u32>,
+    swaps: Vec<(usize, usize)>,
+}
+
+impl DrawOrder {
+    fn apply(&mut self, draws: &mut [DrawableInfo], order: &mut Vec<usize>) {
+        let keys = |d: &DrawableInfo| d.z_order().to_bits();
+        if draws.len() < 16 {
+            draws.sort_by(|a, b| a.z_order().total_cmp(&b.z_order()));
+            return;
+        }
+        if !self.keys.iter().copied().eq(draws.iter().map(keys)) {
+            self.keys.clear();
+            self.keys.extend(draws.iter().map(keys));
+            self.swaps.clear();
+            if draws.is_sorted_by(|a, b| a.z_order().total_cmp(&b.z_order()).is_le()) {
+                return;
+            }
+            order.clear();
+            order.extend(0..draws.len());
+            order.sort_unstable_by(|&a, &b| {
+                draws[a]
+                    .z_order()
+                    .total_cmp(&draws[b].z_order())
+                    .then(a.cmp(&b))
+            });
+            for i in 0..order.len() {
+                let mut j = i;
+                while order[j] != i {
+                    let next = order[j];
+                    self.swaps.push((j, next));
+                    order[j] = j;
+                    j = next;
+                }
+                order[j] = j;
+            }
+        }
+        for &(a, b) in &self.swaps {
+            draws.swap(a, b);
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Collector {
+    depths: Vec<Depth>,
+    root_order: DrawOrder,
+    order_scratch: Vec<usize>,
+    composite_orders: std::collections::HashMap<usize, DrawOrder>,
     enabled_cum: Vec<bool>,
     composite_ancestor: Vec<Option<NodeIdx>>,
     composite_isolates: Vec<bool>,
@@ -373,6 +431,9 @@ impl Collector {
 
         let revision = source.structure_revision();
         if self.static_passthrough_len != n || self.static_passthrough_revision != revision {
+            self.depths.clear();
+            self.depths.resize(n, Depth::default());
+            self.composite_orders.clear();
             self.static_passthrough.clear();
             self.static_passthrough.resize(n, None);
             self.static_passthrough_len = n;
@@ -387,7 +448,15 @@ impl Collector {
 
             let parent = source.tree().get_parent(node_id);
 
-            let global_z = source.accumulated_z(node_id);
+            // Puppet sums child first. Prefix sums would reassociate f32
+            // addition and can reverse the order of nearly tied parts.
+            let changed = parent.is_some_and(|p| self.depths[p.0 as usize].changed);
+            let depth = &mut self.depths[slot];
+            depth.changed = changed || depth.local.to_bits() != node.z_order.to_bits();
+            if depth.changed {
+                depth.local = node.z_order;
+                depth.sum = None;
+            }
             let enabled = node.enabled
                 && parent
                     .and_then(|p| self.enabled_cum.get(p.0 as usize).copied())
@@ -442,7 +511,9 @@ impl Collector {
                     );
                     let info = DrawableInfo::Composite {
                         node_id: node_id.0,
-                        z_order: global_z,
+                        z_order: *self.depths[slot]
+                            .sum
+                            .get_or_insert_with(|| source.accumulated_z(node_id)),
                         blend_mode: composite.blend_mode,
                         opacity: composite.opacity,
                         tint: composite.tint,
@@ -473,7 +544,9 @@ impl Collector {
                         mesh_id: source.mesh_slot(node_id),
                         texture_id,
                         transform: source.transform(node_id),
-                        z_order: global_z,
+                        z_order: *self.depths[slot]
+                            .sum
+                            .get_or_insert_with(|| source.accumulated_z(node_id)),
                         blend_mode: part.blend_mode,
                         opacity: part.opacity,
                         tint: part.tint,
@@ -488,11 +561,15 @@ impl Collector {
             }
         });
 
-        render_list
-            .root_drawables
-            .sort_by(|a, b| a.z_order().total_cmp(&b.z_order()));
-        for children in &mut render_list.composite_children {
-            children.sort_by(|a, b| a.z_order().total_cmp(&b.z_order()));
+        self.root_order
+            .apply(&mut render_list.root_drawables, &mut self.order_scratch);
+        for (i, children) in render_list.composite_children.iter_mut().enumerate() {
+            if children.len() > 1 {
+                self.composite_orders
+                    .entry(i)
+                    .or_default()
+                    .apply(children, &mut self.order_scratch);
+            }
         }
     }
 
