@@ -78,9 +78,10 @@ export function projectName(key: string): string {
 export interface ProjectListRootProps extends Omit<ComponentProps<"ul">, "children" | "onError"> {
   onOpened?: (session: Session) => void;
   onError?: (cause: unknown) => void;
+  downloadProject?: (key: string) => Promise<void>;
 }
 
-export function ProjectListRoot({ onOpened, onError, ...rest }: ProjectListRootProps) {
+export function ProjectListRoot({ onOpened, onError, downloadProject, ...rest }: ProjectListRootProps) {
   const library = useProjectLibrary();
   const [asking, setAsking] = useState<{ key: string; what: "rename" | "delete" }>();
   const [busy, setBusy] = useState(false);
@@ -153,7 +154,7 @@ export function ProjectListRoot({ onOpened, onError, ...rest }: ProjectListRootP
                 type="button"
                 aria-label={`Download ${name} as a .clp file`}
                 disabled={busy}
-                onClick={() => run(() => library.download(key))}
+                onClick={() => run(() => (downloadProject ?? library.download)(key))}
               >
                 Download
               </button>

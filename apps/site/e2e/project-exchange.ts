@@ -36,7 +36,8 @@ export async function projectExchange(page: Page, step: Step) {
     await openModel(page, made);
     await page.locator('[data-catchlight-node][data-node="face"]').waitFor();
     const opened = await current();
-    assert(opened.info?.file?.endsWith(".clp"), `the file opens as a project, not ${opened.info?.file}`);
+    const key = opened.info?.file;
+    assert(key && key.endsWith(".clp"), `the file opens as a project, not ${key}`);
     assert.equal(opened.info?.dirty, false);
     assert.equal(opened.info?.read_only, undefined);
 
@@ -46,20 +47,47 @@ export async function projectExchange(page: Page, step: Step) {
       .getByRole("button", { name: "Properties", exact: true })
       .click();
     const x = page.getByRole("spinbutton", { name: "Translate x", exact: true });
-    await x.fill("7");
-    await x.press("Enter");
-    await page.waitForFunction((before) => {
-      const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: Editor } }).__catchlightProbe;
-      const id = Number(document.querySelector("[data-catchlight-session][data-current]")?.getAttribute("data-session"));
-      return (editor.session(id)?.getRevision() ?? 0) > before;
-    }, opened.revision);
+    const restore = await page.evaluateHandle(() => {
+      const transaction = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (...args) {
+        if (args[1] === "readwrite" && this.name.startsWith("catchlight-project:")) {
+          throw new DOMException("Storage is full", "QuotaExceededError");
+        }
+        return transaction.apply(this, args);
+      };
+      return () => { IDBDatabase.prototype.transaction = transaction; };
+    });
+    let premature = false;
+    const downloaded = () => { premature = true; };
+    page.on("download", downloaded);
+    try {
+      await x.fill("7");
+      await x.press("Enter");
+      await page.waitForFunction((before) => {
+        const { editor } = (globalThis as unknown as { __catchlightProbe: { editor: Editor } }).__catchlightProbe;
+        const id = Number(document.querySelector("[data-catchlight-session][data-current]")?.getAttribute("data-session"));
+        return (editor.session(id)?.getRevision() ?? 0) > before;
+      }, opened.revision);
+
+      await page.keyboard.press("Control+k");
+      const commands = page.getByRole("dialog", { name: "Command palette", exact: true });
+      await commands.getByRole("combobox", { name: "Search commands and nodes", exact: true }).fill("Download project");
+      await page.keyboard.press("Enter");
+      const notice = page.getByRole("alert").filter({ hasText: "Storage is full" });
+      await notice.waitFor();
+      assert((await notice.textContent())?.includes(key));
+      assert.equal((await current()).info?.dirty, true);
+      assert.equal(premature, false);
+    } finally {
+      page.off("download", downloaded);
+      await restore.evaluate((reset) => reset());
+      await restore.dispose();
+    }
 
     const downloading = page.waitForEvent("download");
-    await page.keyboard.press("Control+k");
-    const commands = page.getByRole("dialog", { name: "Command palette", exact: true });
-    await commands.getByRole("combobox", { name: "Search commands and nodes", exact: true }).fill("Download project");
-    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Retry download" }).click();
     const download = await downloading;
+    assert.equal((await current()).info?.dirty, false);
     assert(download.suggestedFilename().endsWith(".clp"), download.suggestedFilename());
     const dir = mkdtempSync(join(tmpdir(), "catchlight-exchange-"));
     const written = join(dir, "from-the-tab.clp");

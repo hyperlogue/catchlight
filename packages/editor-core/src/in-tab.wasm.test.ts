@@ -86,6 +86,63 @@ test.skipIf(!built || !clpBuilt)(
   },
 );
 
+test.skipIf(!built || !clpBuilt)(
+  "a project download waits for its own save and retries with all the edits still in the tab",
+  async () => {
+    const { CatchlightEditor } = await load();
+    const tab = (projects = new MemoryProjectLibrary()) =>
+      new InTabBackend(new CatchlightEditor(), new MemoryStorage(), {
+        projects,
+        saveAfter: { quietMs: 60_000, longestMs: 60_000 },
+        clp: loadClp,
+      });
+    const projects = new MemoryProjectLibrary();
+    const live = tab(projects);
+    const reopened = tab();
+    const sessions = async (backend: InTabBackend) => {
+      const { body } = await backend.send({ cmd: "session_list" });
+      if (body.result !== "sessions") throw new Error("not a session list");
+      return body.sessions;
+    };
+    const add = (session: number, name: string) =>
+      live.send({ cmd: "node_add", session, parent: "root", kind: "group", name, node: null });
+    const create = async (name: string) => {
+      const { body } = await live.send({ cmd: "session_create", name });
+      if (body.result !== "session") throw new Error("not a session");
+      await add(body.session, "saved");
+      return body.session;
+    };
+    try {
+      const session = await create("one");
+      await create("two");
+      const store = projects.stores.get("one.clp")!;
+      const commit = store.commit.bind(store);
+      store.commit = () => Promise.reject(new Error("disk full"));
+      await add(session, "pending");
+      await expect(live.library.exportClp("one.clp")).rejects.toThrow(/one\.clp.*disk full/);
+      expect((await live.library.exportClp("two.clp")).byteLength).toBeGreaterThan(0);
+      expect((await sessions(live))[0]).toMatchObject({ dirty: true, node_count: 3, save_problem: "disk full" });
+
+      // The model alone can still leave the tab while its Project cannot be saved.
+      await live.send({ cmd: "clm_export", session, path: "copy.clm" });
+      await reopened.sendWith({ cmd: "session_create", name: "copy", source: { format: "clm" } }, [
+        ["model", (await live.readFile("copy.clm"))!],
+      ]);
+      expect((await sessions(reopened))[0]?.node_count).toBe(3);
+      expect((await sessions(live))[0]?.dirty).toBe(true);
+
+      store.commit = commit;
+      const file = await live.library.exportClp("one.clp");
+      expect((await sessions(live))[0]?.dirty).toBe(false);
+      await reopened.library.importClp(file, "one.clp");
+      expect((await sessions(reopened))[1]).toMatchObject({ file: "one.clp", dirty: false, node_count: 3 });
+    } finally {
+      live.close();
+      reopened.close();
+    }
+  },
+);
+
 test.skipIf(!built)(
   "the real editor's project is saved by the tab as it is edited, and opens again in another",
   async () => {

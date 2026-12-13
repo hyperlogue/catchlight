@@ -241,7 +241,15 @@ export class InTabBackend implements Backend {
   /** The Project under `key` as the bytes of a `.clp` file. */
   async #exportClp(key: string): Promise<Uint8Array> {
     const module = await this.#clpModule();
-    await this.flush();
+    await this.#save(key);
+    const unsaved = this.#sessions(this.#live()).find((info) => info.file === key && info.dirty && !info.read_only);
+    if (unsaved) {
+      const reason = unsaved.save_problem || "changes are still pending";
+      throw new ProtocolError({
+        code: "io",
+        message: `Could not save ${key} (${reason}). Keep this tab open and retry the download.`,
+      });
+    }
     const kept = this.#kept.get(key);
     if (!kept && !(await this.#library.list()).includes(key)) {
       throw new ProtocolError({ code: "bad_request", message: `no project is kept as ${key}` });
@@ -249,7 +257,6 @@ export class InTabBackend implements Backend {
     const from = kept?.store ?? (await this.#library.open(key, "read"));
     const file = ClpProjectStore.empty(module);
     try {
-      await kept?.saving;
       await copyProject(from, file);
       return file.toBytes();
     } catch (cause) {

@@ -484,6 +484,52 @@ describe("the assembled editor", () => {
     stop();
   });
 
+  test("retry downloads the failed project from the palette or the project list", async () => {
+    const stop = stubObservers();
+    const download = stubDownload();
+    const editor = await fakeEditor();
+    const attempts: string[] = [];
+    editor.exportProject = async (key) => {
+      attempts.push(key);
+      if (attempts.length % 2) throw new Error(`Could not save ${key} (disk full).`);
+      return new Uint8Array([1]);
+    };
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    try {
+      const session = await run(() => editor.newSession("akari"));
+      await run(() => session.send({ cmd: "node_add", parent: "root", kind: "part", name: "hair" }));
+      await settle();
+      for (const [index, action] of ["Download project", "Your projects"].entries()) {
+        await run(() => button(view, '[aria-label="Catchlight home"]').click());
+        const option = [...view.querySelectorAll<HTMLElement>('[role="option"]')].find((item) =>
+          item.textContent?.includes(action),
+        );
+        if (!option) throw new Error(`Missing ${action} in ${text(view, "[data-catchlight-palette]")}`);
+        await run(() => option.click());
+        await settle();
+        if (action === "Your projects") {
+          await run(() => button(view, '[aria-label="Download akari as a .clp file"]').click());
+          await settle();
+        }
+        expect(text(view, "[data-catchlight-problem]")).toContain("akari.clp (disk full)");
+        expect(download.names).toHaveLength(index);
+        const retry = button(view, "[data-catchlight-toast] button");
+        expect(retry.textContent).toBe("Retry download");
+        await run(() => retry.click());
+        await settle();
+        expect(view.querySelector("[data-catchlight-problem]")).toBeNull();
+        expect(text(view, "[data-catchlight-notice]")).toBe("Downloaded akari.clp");
+      }
+      expect(attempts).toEqual(Array(4).fill("akari.clp"));
+      expect(download.names).toEqual(["akari.clp", "akari.clp"]);
+    } finally {
+      await unmount();
+      editor.close();
+      download.restore();
+      stop();
+    }
+  });
+
   test("a model with a hundred spines still opens with one short notice", async () => {
     const stop = stubObservers();
     const { editor, wasm } = await fakeStack();
@@ -823,6 +869,7 @@ function stubDownload(): { names: string[]; restore(): void } {
   URL.revokeObjectURL = (): void => {};
   HTMLAnchorElement.prototype.click = function click(this: HTMLAnchorElement): void {
     if (this.hasAttribute("data-catchlight-download")) names.push(this.download);
+    else saved.click.call(this);
   };
   return {
     names,

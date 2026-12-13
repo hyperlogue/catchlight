@@ -66,7 +66,7 @@ import {
   VersionBanner,
   VersionSelect,
 } from "../lib/index.js";
-import type { IconName, Reviewer, SaveOutcome, VersionsState, VersionView } from "../lib/index.js";
+import type { IconName, ProjectLibraryState, Reviewer, SaveOutcome, VersionsState, VersionView } from "../lib/index.js";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Stage, Environment } from "./stage.js";
@@ -129,11 +129,13 @@ function Shell({
   reviewer,
 }: Pick<CatchlightEditorProps, "onOpenStarter" | "agentConnect" | "reviewer">) {
   const editor = useEditor();
+  const library = useProjectLibrary();
   const listed = useSessions().sessions;
   // A version open for viewing is shown in place of its model, never as a tab.
   const sessions = listed.filter((s) => !s.viewing);
   const [session, setSession] = useState<Session>();
-  const [problem, setProblem] = useState<string>();
+  const [problem, setProblem] = useState<{ message: string; download?: string }>();
+  const retry = problem?.download;
   const [notice, setNotice] = useState<string>();
   /** What opening an older file changed; stays until dismissed. */
   const [migration, setMigration] = useState<{ session: number; text: string }>();
@@ -159,9 +161,19 @@ function Shell({
   const request = useRef(0);
   const failed = useCallback(
     (cause: unknown) =>
-      setProblem(cause instanceof Error ? cause.message : String(cause)),
+      setProblem({ message: cause instanceof Error ? cause.message : String(cause) }),
     [],
   );
+  const downloadProject = async (key: string) => {
+    setProblem((current) => current?.download === key ? undefined : current);
+    try {
+      await library.download(key);
+      setNotice(`Downloaded ${downloadName(key)}`);
+    } catch (cause) {
+      setNotice(undefined);
+      setProblem({ message: cause instanceof Error ? cause.message : String(cause), download: key });
+    }
+  };
   const opened = useCallback((next: Session) => {
     ++request.current;
     setProblem(undefined);
@@ -289,6 +301,7 @@ function Shell({
           {...(reviewer ? { reviewer } : {})}
         >
         <Workspace
+          library={{ ...library, download: downloadProject }}
           session={shown}
           live={session}
           versions={versions}
@@ -320,8 +333,16 @@ function Shell({
                 ? { "data-catchlight-problem": "" }
                 : { "data-catchlight-notice": "" })}
             >
-              {problem ?? notice ?? migration?.text}
+              {problem?.message ?? notice ?? migration?.text}
+              {retry && sessions.some((info) => info.session === session?.id && info.file === retry && info.save_problem)
+                ? " Use Download model for a .clm copy of just this model and its artwork."
+                : null}
             </span>
+            {retry && (
+              <button type="button" onClick={() => void downloadProject(retry)}>
+                Retry download
+              </button>
+            )}
             <IconButton
               icon="close"
               label="Dismiss notification"
@@ -396,6 +417,7 @@ function CloseDialog({
   );
 }
 type WorkspaceProps = {
+  library: ProjectLibraryState;
   /** What the stage shows: the live model, or a version of it read-only. */
   session: Session | undefined;
   /** The model being edited, whose review and versions these are. */
@@ -416,6 +438,7 @@ type WorkspaceProps = {
   reviewAsked: number;
 };
 function Workspace({
+  library,
   session,
   live,
   versions,
@@ -456,7 +479,6 @@ function Workspace({
   const [search, setSearch] = useState("");
   const { param, selectParam: setParam } = editing;
   const [dialog, setDialog] = useState<"save" | "commands" | "help" | "layers" | "projects">();
-  const library = useProjectLibrary();
   const viewing = versionView.viewing;
   const [saveVersionAsked, setSaveVersionAsked] = useState(0);
   const askSaveVersion = () => {
@@ -641,7 +663,7 @@ function Workspace({
   const showProjects = () => editing.guard(() => setDialog("projects"));
   const downloadProject = () => {
     const key = info?.file;
-    if (key) void library.download(key).then(() => onNotice(`Downloaded ${downloadName(key)}`), onError);
+    if (key) void library.download(key);
   };
   const commands: PaletteAction[] = [
     {
@@ -1736,6 +1758,7 @@ function Workspace({
               : "Nothing is kept here yet. A model is kept in this browser from its first edit."}
           </p>
           <ProjectList.Root
+            downloadProject={library.download}
             onOpened={(opened) => {
               setDialog(undefined);
               onOpened(opened);
