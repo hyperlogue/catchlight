@@ -311,12 +311,14 @@ fn frame_of(info: &[u8]) -> Result<[usize; 2], EditorError> {
 }
 
 impl CharacterJobs<'_> {
-    /// Runs `plan`, as [`CharacterJob::plan`] made it: the body, then the
-    /// face and its layer set, then the pictures in parallel. `events`
-    /// hears each unit start and end; `cancel` stops the run before its next
-    /// request. Refused with [`EditorError::JobChanged`], before anything is
-    /// paid for, when the job now plans the run differently, and for a
-    /// session kept in no Project, which could lose what is paid for.
+    /// Runs the plan from [`CharacterJob::plan`](super::CharacterJob::plan).
+    /// The body runs first, then the face and its layer set, then the
+    /// pictures in parallel. `events` reports when each unit starts and ends.
+    /// `cancel` stops the run before its next request.
+    ///
+    /// Before any paid request, a changed unit list returns
+    /// [`EditorError::JobChanged`]. A session without a Project returns
+    /// [`EditorError::BadRequest`] because it cannot save the results.
     pub fn run(
         &self,
         session: SessionId,

@@ -15,7 +15,7 @@ pub struct Hired<T: ?Sized> {
     pub client: Box<T>,
 }
 
-/// The paid image models a run asks. [`ImageModel`] asks the services with
+/// The paid image models a run asks. `ImageModel` asks the services with
 /// the person's keys; tests stand in for it, and nothing else should.
 pub trait ImageServices: Send + Sync + std::fmt::Debug {
     /// Gemini's model that splits a drawing into layers.

@@ -1,3 +1,5 @@
+#![cfg(target_arch = "wasm32")]
+
 //! The browser boundary for `.clp` files. A tab keeps its Projects in its
 //! own storage; this module is loaded only to read a `.clp` someone brought
 //! or to write one to take away, and holds it in memory meanwhile.
@@ -5,8 +7,6 @@
 //! It is a store's parts rather than a store: TypeScript composes them into
 //! a `ProjectStore`, and answers conflicts, wrong hashes and missing blobs
 //! itself from what [`Clp::revision`] and [`Clp::blob_len`] say.
-
-#![cfg(target_arch = "wasm32")]
 
 use catchlight_project::{BlobHash, Change, ProjectStore, Query, Record, Revision, Select};
 use catchlight_project_sqlite::ClpFile;
