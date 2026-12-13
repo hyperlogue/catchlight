@@ -115,13 +115,16 @@ fn a_busy_queue_cannot_postpone_a_due_save() {
         ..NEVER
     };
     // Hold the first report until another edit is already in the queue.
+    let (entered, reporting) = mpsc::channel();
     let (ready, queued) = mpsc::channel::<()>();
     let autosave = Autosave::start(store, project, contents, timing, move |state| {
         if *state == SaveState::Unsaved {
+            entered.send(()).unwrap();
             let _ = queued.recv_timeout(WAIT);
         }
     });
     autosave.changed(m1(), held("model", edited(&model, 1)));
+    reporting.recv_timeout(WAIT).unwrap();
     autosave.changed(m1(), held("model", edited(&model, 2)));
     drop(ready);
     assert_eq!(autosave.close().unwrap(), Revision(3));
@@ -157,6 +160,15 @@ struct Flaky {
     inner: MemoryStore,
     failing: AtomicU32,
     pause: Mutex<Option<Pause>>,
+}
+
+impl Flaky {
+    fn pause_next_commit(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (entered, blocked) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        *self.pause.lock().unwrap() = Some(Pause { entered, resume });
+        (blocked, release)
+    }
 }
 
 impl ProjectStore for Flaky {
@@ -230,7 +242,62 @@ fn a_flush_returns_the_failure_and_the_next_one_saves() {
     store.failing.store(1, Ordering::Relaxed);
     autosave.changed(m1(), held("model", edited(&model, 8)));
     assert!(autosave.flush().is_err());
+    let failure = autosave.state();
+    assert!(matches!(failure, SaveState::Failed(_)));
+    autosave.changed(m1(), held("model", edited(&model, 9)));
+    assert_eq!(autosave.state(), failure);
     assert_eq!(autosave.flush().unwrap(), Revision(2));
+    assert_eq!(autosave.state(), SaveState::Saved(Revision(2)));
+    assert!(stored(&*store).authored_eq(&edited(&model, 9)).unwrap());
+}
+
+#[test]
+fn a_blocked_flush_retains_only_the_latest_edit_per_model_and_stays_dirty() {
+    let store = Arc::new(Flaky::default());
+    let model = model();
+    let (autosave, reported) = started(store.clone(), &model, NEVER);
+    let second = ModelId::new("second").unwrap();
+    autosave.changed(second.clone(), held("second", model.clone()));
+    let (blocked, release) = store.pause_next_commit();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| autosave.flush());
+        blocked.recv_timeout(WAIT).unwrap();
+        let bytes: Arc<[u8]> = Arc::from([1, 2, 3]);
+        for nth in 1..=64 {
+            for id in [m1(), second.clone()] {
+                let mut next = held("edited", edited(&model, nth));
+                next.files.put("trace", bytes.clone()).unwrap();
+                autosave.changed(id, next);
+            }
+        }
+        // Each snapshot owns one reference to the same bytes.
+        assert_eq!(Arc::strong_count(&bytes), 3);
+        autosave.removed(second.clone());
+        assert_eq!(Arc::strong_count(&bytes), 2);
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap().unwrap(), Revision(2));
+    });
+
+    assert_eq!(autosave.state(), SaveState::Unsaved);
+    assert_eq!(
+        reported.try_iter().collect::<Vec<_>>(),
+        [SaveState::Unsaved]
+    );
+    let (_, before) = Project::open(&*store).unwrap();
+    assert!(before.models.contains_key(&second));
+    assert!(before.models[&m1()].model.authored_eq(&model).unwrap());
+
+    assert_eq!(autosave.flush().unwrap(), Revision(3));
+    assert_eq!(reported.try_recv().unwrap(), SaveState::Saved(Revision(3)));
+    let (_, after) = Project::open(&*store).unwrap();
+    assert_eq!(after.models.len(), 1);
+    assert!(
+        after.models[&m1()]
+            .model
+            .authored_eq(&edited(&model, 64))
+            .unwrap()
+    );
+    assert!(after.models[&m1()].files.get("trace").is_some());
 }
 
 #[test]
@@ -271,9 +338,7 @@ fn edits_while_a_commit_is_blocked() {
     let second = contents.add("second", model.clone());
     let store = Arc::new(Flaky::default());
     let project = Project::create(&*store, &contents).unwrap();
-    let (entered, blocked) = mpsc::channel();
-    let (release, resume) = mpsc::channel();
-    *store.pause.lock().unwrap() = Some(Pause { entered, resume });
+    let (blocked, release) = store.pause_next_commit();
     let (states, reported) = mpsc::channel();
     let autosave = Autosave::start(
         store.clone(),
@@ -318,7 +383,7 @@ fn edits_while_a_commit_is_blocked() {
     edits.sort();
     let p95 = edits.len() * 95 / 100 - 1;
     println!(
-        "{} queued snapshots over {stalled:?}, RSS growth in KiB {growth:?}",
+        "{} submitted edits over {stalled:?}, RSS growth in KiB {growth:?}",
         edits.len()
     );
     println!(
@@ -326,6 +391,7 @@ fn edits_while_a_commit_is_blocked() {
         edits[p95], handoff[p95]
     );
 
+    assert_eq!(events, [SaveState::Unsaved, SaveState::Saved(revision)]);
     let (project, saved) = Project::open(&*store).unwrap();
     assert_eq!(revision, project.revision());
     assert_eq!(saved.models.len(), 1);

@@ -119,8 +119,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      # Only the migrated-open tests read an LFS fixture.
-      - run: git lfs pull --include tests/models/legacy/format5_spines.clm
+      - run: git lfs pull --include="tests/models/legacy/format5_spines.clm,tests/models/two_param_grid.clm"
       # Installs the release rust-toolchain.toml names, as the Nix shell does.
       - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
@@ -128,6 +127,8 @@ jobs:
       - run: cargo test --locked -p catchlight-editor-cli
       # So does the lock that keeps a .clp to one writer.
       - run: cargo test --locked -p catchlight-project-sqlite --test clp
+      - run: cargo test --locked -p catchlight-project --lib --test autosave
+      - run: cargo test --locked -p catchlight-editor-server --test project
       # Previews need a GPU adapter, which these runners do not promise.
       - run: cargo test --locked -p catchlight-editor-server --bin catchlight-editor-server --test http_ws -- --skip payload
       - run: cargo test --locked -p catchlight-editor-server --lib connection

@@ -369,7 +369,7 @@ impl Editor {
 
     #[cfg(test)]
     pub(crate) fn is_dirty(&self, id: SessionId) -> Result<bool, EditorError> {
-        self.with_session(id, |s| Ok(s.dirty()))
+        self.with_session(id, |s| Ok(s.status().dirty))
     }
 
     pub fn with_model<R>(

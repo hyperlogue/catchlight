@@ -228,34 +228,26 @@ impl Session {
         Ok(model.duplicate_subtree(node, hex)?)
     }
 
-    /// Whether it holds edits no Project has: any at all, for a session
-    /// kept in none.
-    pub(crate) fn dirty(&self) -> bool {
-        match &self.placed {
-            Some((placed, _)) => placed.standing() != Standing::Saved,
-            None => self.rev != 0,
-        }
-    }
-
-    fn save_problem(&self) -> Option<String> {
-        match self.placed.as_ref()?.0.standing() {
-            Standing::Failed(why) => Some(why),
-            Standing::Saved | Standing::Unsaved => None,
-        }
-    }
-
     pub(crate) fn status(&self) -> SessionStatus {
         let (undo_steps, redo_steps) = self.history.depths();
+        let standing = match &self.placed {
+            Some((placed, _)) => placed.standing(),
+            None if self.rev == 0 => Standing::Saved,
+            None => Standing::Unsaved,
+        };
         SessionStatus {
             rev: self.rev,
             title: self.title.clone(),
             file: self.file.clone(),
-            dirty: self.dirty(),
+            dirty: standing != Standing::Saved,
             undo_steps,
             redo_steps,
             viewing: self.viewing,
             read_only_why: self.read_only.clone(),
-            save_problem: self.save_problem(),
+            save_problem: match standing {
+                Standing::Failed(why) => Some(why),
+                Standing::Saved | Standing::Unsaved => None,
+            },
         }
     }
 

@@ -426,16 +426,17 @@ impl Editor {
             let Ok(s) = self.enter(id, &handle) else {
                 continue;
             };
+            let status = s.status();
             sessions.push(SessionInfo {
                 session: id,
-                title: s.title.clone(),
-                file: s.file.clone(),
-                dirty: s.dirty(),
-                rev: s.rev,
+                title: status.title,
+                file: status.file,
+                dirty: status.dirty,
+                rev: status.rev,
                 node_count: s.model.node_count() as u32,
-                viewing: s.viewing,
-                read_only: s.read_only.clone(),
-                save_problem: s.status().save_problem,
+                viewing: status.viewing,
+                read_only: status.read_only_why,
+                save_problem: status.save_problem,
                 warnings: warnings_of(&s.model),
             });
         }

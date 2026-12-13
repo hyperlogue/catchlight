@@ -9,7 +9,7 @@
 //! [`Editor::project_failed`].
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use catchlight_core::Model;
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,7 +38,6 @@ pub enum Standing {
 /// close closes it.
 pub struct Placed {
     pub(crate) key: String,
-    standing: Arc<Mutex<Standing>>,
     saver: Saver,
 }
 
@@ -52,6 +51,7 @@ enum Saver {
 }
 
 struct Pumped {
+    standing: Standing,
     project: Project,
     contents: Contents,
     /// Taken by the host and not yet answered for.
@@ -95,21 +95,14 @@ impl Placed {
         contents: Contents,
         observers: Arc<Observers>,
     ) -> Arc<Self> {
-        let standing = Arc::new(Mutex::new(Standing::Saved));
-        let told = standing.clone();
-        let report = move |state: &SaveState| {
-            *lock(&told) = match state {
-                SaveState::Saved(_) => Standing::Saved,
-                SaveState::Unsaved => Standing::Unsaved,
-                SaveState::Failed(why) => Standing::Failed(why.clone()),
-            };
-            // The session list carries `dirty` and the save's problem.
+        let report = move |_: &SaveState| {
+            // Observers read the current state. Another edit may already
+            // have arrived since the worker finished the save.
             tell(&observers, &Event::SessionsChanged);
         };
         let autosave = Autosave::start(store.clone(), project, contents, Timing::default(), report);
         Arc::new(Self {
             key,
-            standing,
             saver: Saver::Thread { autosave, store },
         })
     }
@@ -122,8 +115,8 @@ impl Placed {
         };
         Arc::new(Self {
             key,
-            standing: Arc::new(Mutex::new(standing)),
             saver: Saver::Pumped(Box::new(Mutex::new(Pumped {
+                standing,
                 project,
                 contents,
                 taken: None,
@@ -156,7 +149,15 @@ impl Placed {
     }
 
     pub(crate) fn standing(&self) -> Standing {
-        lock(&self.standing).clone()
+        match &self.saver {
+            #[cfg(not(target_arch = "wasm32"))]
+            Saver::Thread { autosave, .. } => match autosave.state() {
+                SaveState::Saved(_) => Standing::Saved,
+                SaveState::Unsaved => Standing::Unsaved,
+                SaveState::Failed(why) => Standing::Failed(why),
+            },
+            Saver::Pumped(pumped) => lock(pumped).standing.clone(),
+        }
     }
 
     /// Where it is kept, for a Project saved by a thread.
@@ -178,24 +179,13 @@ impl Placed {
         };
         match &self.saver {
             #[cfg(not(target_arch = "wasm32"))]
-            Saver::Thread { autosave, .. } => {
-                // Before the thread says so itself, so that whoever reads
-                // the session right after its edit finds it unsaved.
-                {
-                    let mut standing = lock(&self.standing);
-                    if *standing == Standing::Saved {
-                        *standing = Standing::Unsaved;
-                    }
-                }
-                autosave.changed(id.clone(), held);
-            }
+            Saver::Thread { autosave, .. } => autosave.changed(id.clone(), held),
             Saver::Pumped(pumped) => {
                 let mut pumped = lock(pumped);
                 pumped.contents.models.insert(id.clone(), held);
                 pumped.changed = true;
-                let mut standing = lock(&self.standing);
-                if !matches!(*standing, Standing::Failed(_)) {
-                    *standing = Standing::Unsaved;
+                if pumped.standing == Standing::Saved {
+                    pumped.standing = Standing::Unsaved;
                 }
             }
         }
@@ -487,8 +477,7 @@ impl Editor {
         let plan = project.plan(contents)?;
         pumped.changed = false;
         let Some(plan) = plan else {
-            drop(pumped);
-            self.stand(&placed, Standing::Saved);
+            self.stand(pumped, Standing::Saved);
             return Ok(None);
         };
         let told = ProjectPlan {
@@ -508,19 +497,17 @@ impl Editor {
         let Some(pumped) = placed.pump() else {
             return;
         };
-        let standing = {
-            let mut pumped = lock(pumped);
-            let Some(plan) = pumped.taken.take() else {
-                return;
-            };
-            pumped.project.saved(plan, Revision(revision));
-            if pumped.changed {
-                Standing::Unsaved
-            } else {
-                Standing::Saved
-            }
+        let mut pumped = lock(pumped);
+        let Some(plan) = pumped.taken.take() else {
+            return;
         };
-        self.stand(&placed, standing);
+        pumped.project.saved(plan, Revision(revision));
+        let standing = if pumped.changed {
+            Standing::Unsaved
+        } else {
+            Standing::Saved
+        };
+        self.stand(pumped, standing);
     }
 
     /// The plan last taken for `key` could not be written, for `why`. The
@@ -532,22 +519,16 @@ impl Editor {
         let Some(pumped) = placed.pump() else {
             return;
         };
-        {
-            let mut pumped = lock(pumped);
-            pumped.taken = None;
-            pumped.changed = true;
-        }
-        self.stand(&placed, Standing::Failed(why));
+        let mut pumped = lock(pumped);
+        pumped.taken = None;
+        pumped.changed = true;
+        self.stand(pumped, Standing::Failed(why));
     }
 
-    fn stand(&self, placed: &Placed, standing: Standing) {
-        let moved = {
-            let mut held = lock(&placed.standing);
-            let moved = *held != standing;
-            *held = standing;
-            moved
-        };
-        if moved {
+    fn stand(&self, mut pumped: MutexGuard<'_, Pumped>, standing: Standing) {
+        if pumped.standing != standing {
+            pumped.standing = standing;
+            drop(pumped);
             self.notify_sessions();
         }
     }
