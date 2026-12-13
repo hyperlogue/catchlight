@@ -107,17 +107,33 @@ export class HashMismatchError extends Error {
 /**
  * Copies all that `from` holds into `to`, which must be at revision zero:
  * every blob, then every record in one commit. Blobs `to` holds already
- * are not sent again.
+ * are not sent again. Retry once if the source revision changes.
  */
 export async function copyProject(from: ProjectStore, to: ProjectStore): Promise<number> {
-  const queries = (await from.collections()).map((collection) => ({ collection }));
-  const { records } = await from.read(queries);
-  const hashes = (await from.listBlobs()).map((blob) => blob.hash);
-  const held = await to.statBlobs(hashes);
-  for (const [at, hash] of hashes.entries()) {
-    if (held[at] === null) await to.putBlob(hash, await from.getBlob(hash));
+  let expected = (await from.read([])).revision;
+  const staged: string[] = [];
+  for (let attempt = 0; ; attempt++) {
+    const queries = (await from.collections()).map((collection) => ({ collection }));
+    const snapshot = await from.read(queries);
+    let actual = snapshot.revision;
+    if (actual === expected) {
+      const hashes = (await from.listBlobs()).map((blob) => blob.hash);
+      if (staged.length > 0) {
+        const remaining = new Set(hashes);
+        for (const hash of staged) if (!remaining.has(hash)) throw new MissingBlobError(hash);
+      }
+      const held = await to.statBlobs(hashes);
+      for (const [at, hash] of hashes.entries()) {
+        if (held[at] !== null) continue;
+        await to.putBlob(hash, await from.getBlob(hash));
+        staged.push(hash);
+      }
+      actual = (await from.read([])).revision;
+      if (actual === expected) return to.commit(0, snapshot.records.map((put) => ({ put })));
+    }
+    if (attempt > 0) throw new ConflictError(expected, actual);
+    expected = actual;
   }
-  return to.commit(0, records.map((put) => ({ put })));
 }
 
 /** A store opened to read refuses every change with this. */

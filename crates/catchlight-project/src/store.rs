@@ -46,18 +46,45 @@ pub trait ProjectStore: Send + Sync + fmt::Debug {
 
 /// Copies all that `from` holds into `to`, which must be at revision zero:
 /// every blob, then every record in one commit. Blobs `to` holds already
-/// are not sent again.
+/// are not sent again. Retry once if the source revision changes.
 pub fn copy(from: &dyn ProjectStore, to: &dyn ProjectStore) -> Result<Revision, StoreError> {
-    let queries: Vec<Query> = from.collections()?.into_iter().map(Query::all).collect();
-    let records = from.read(&queries)?.records;
-    let blobs: Vec<BlobHash> = from.list_blobs()?.iter().map(|blob| blob.hash).collect();
-    for (hash, held) in blobs.iter().zip(to.stat_blobs(&blobs)?) {
-        if held.is_none() {
-            to.put_blob(*hash, &from.get_blob(*hash, None)?)?;
+    let mut expected = from.read(&[])?.revision;
+    let mut retried = false;
+    let mut staged = Vec::new();
+    loop {
+        let queries: Vec<Query> = from.collections()?.into_iter().map(Query::all).collect();
+        let snapshot = from.read(&queries)?;
+        let mut actual = snapshot.revision;
+        if actual == expected {
+            let blobs: Vec<_> = from
+                .list_blobs()?
+                .into_iter()
+                .map(|blob| blob.hash)
+                .collect();
+            // A retry cannot publish blobs collected from the source in the meantime.
+            for hash in &staged {
+                if blobs.binary_search(hash).is_err() {
+                    return Err(StoreError::MissingBlob(*hash));
+                }
+            }
+            for (hash, held) in blobs.iter().zip(to.stat_blobs(&blobs)?) {
+                if held.is_none() {
+                    to.put_blob(*hash, &from.get_blob(*hash, None)?)?;
+                    staged.push(*hash);
+                }
+            }
+            actual = from.read(&[])?.revision;
+            if actual == expected {
+                let changes: Vec<_> = snapshot.records.into_iter().map(Change::Put).collect();
+                return to.commit(Revision(0), &changes);
+            }
         }
+        if retried {
+            return Err(StoreError::Conflict { expected, actual });
+        }
+        expected = actual;
+        retried = true;
     }
-    let changes: Vec<Change> = records.into_iter().map(Change::Put).collect();
-    to.commit(Revision(0), &changes)
 }
 
 /// Counts a store's commits from zero, the empty store.

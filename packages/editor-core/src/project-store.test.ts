@@ -14,6 +14,7 @@ import {
   IndexedDbProjectStore,
   LockedError,
   MemoryProjectStore,
+  MissingBlobError,
   ReadOnlyError,
 } from "./project-store.js";
 
@@ -188,6 +189,55 @@ test("a copy holds what its source held, and is not made over a project", async 
   expect((await to.read([{ collection: "a" }])).records[0]?.value).toEqual(text("v"));
   expect(await to.getBlob(await blobHash(blob))).toEqual(blob);
   await expect(copyProject(from, to)).rejects.toBeInstanceOf(ConflictError);
+});
+
+test("a copy discovers new collections again if records change after listing", async () => {
+  const from = new MemoryProjectStore();
+  const put = (collection: string, value: string) => ({ put: { collection, key: "k", value: text(value) } });
+  await from.commit(0, [put("a", "old"), put("gone", "old")]);
+  const list = from.collections.bind(from);
+  from.collections = async () => {
+    const names = await list();
+    from.collections = list;
+    await from.commit(1, [put("a", "new"), put("b", "new"), { delete: { collection: "gone", key: "k" } }]);
+    return names;
+  };
+  const to = new MemoryProjectStore();
+  await copyProject(from, to);
+  expect(await to.collections()).toEqual(["a", "b"]);
+  const queries = [{ collection: "a" }, { collection: "b" }];
+  expect((await to.read(queries)).records).toEqual((await from.read(queries)).records);
+});
+
+test("a copy refuses a persistently changing source before publishing any records", async () => {
+  const from = new MemoryProjectStore();
+  const to = new MemoryProjectStore();
+  let commits = 0;
+  from.listBlobs = async () => {
+    if (commits >= 2) throw new Error("retried more than once");
+    await from.commit(commits++, []);
+    return [];
+  };
+  await expect(copyProject(from, to)).rejects.toBeInstanceOf(ConflictError);
+  expect(commits).toBe(2);
+  expect((await to.read([])).revision).toBe(0);
+});
+
+test("a blob removed during a copy cannot leak into the retried project", async () => {
+  const from = new MemoryProjectStore();
+  const to = new MemoryProjectStore();
+  const bytes = text("removed");
+  const hash = await blobHash(bytes);
+  await from.putBlob(hash, bytes);
+  const get = from.getBlob.bind(from);
+  from.getBlob = async (key) => {
+    const value = await get(key);
+    await from.commit(0, []);
+    await from.deleteBlobs([key]);
+    return value;
+  };
+  await expect(copyProject(from, to)).rejects.toBeInstanceOf(MissingBlobError);
+  expect((await to.read([])).revision).toBe(0);
 });
 
 test("a runner fails a store that keeps deleted records", async () => {
