@@ -4,8 +4,8 @@
 use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use catchlight_core::Model;
 use catchlight_project::{
@@ -146,11 +146,17 @@ fn closing_and_dropping_save_what_is_left() {
     assert!(saved.authored_eq(&edited(&model, 4)).unwrap());
 }
 
-/// Refuses its next `failing` commits.
 #[derive(Debug)]
+struct Pause {
+    entered: mpsc::Sender<()>,
+    resume: mpsc::Receiver<()>,
+}
+
+#[derive(Debug, Default)]
 struct Flaky {
     inner: MemoryStore,
     failing: AtomicU32,
+    pause: Mutex<Option<Pause>>,
 }
 
 impl ProjectStore for Flaky {
@@ -161,6 +167,10 @@ impl ProjectStore for Flaky {
         self.inner.collections()
     }
     fn commit(&self, expected: Revision, changes: &[Change]) -> Result<Revision, StoreError> {
+        if let Some(pause) = self.pause.lock().unwrap().take() {
+            pause.entered.send(()).unwrap();
+            pause.resume.recv_timeout(WAIT).unwrap();
+        }
         let left = self.failing.load(Ordering::Relaxed);
         if left > 0 {
             self.failing.store(left - 1, Ordering::Relaxed);
@@ -187,10 +197,7 @@ impl ProjectStore for Flaky {
 
 #[test]
 fn a_failed_save_is_reported_kept_and_tried_again() {
-    let store = Arc::new(Flaky {
-        inner: MemoryStore::new(),
-        failing: AtomicU32::new(0),
-    });
+    let store = Arc::new(Flaky::default());
     let model = model();
     let timing = Timing {
         quiet: Duration::from_millis(5),
@@ -217,10 +224,7 @@ fn a_failed_save_is_reported_kept_and_tried_again() {
 
 #[test]
 fn a_flush_returns_the_failure_and_the_next_one_saves() {
-    let store = Arc::new(Flaky {
-        inner: MemoryStore::new(),
-        failing: AtomicU32::new(0),
-    });
+    let store = Arc::new(Flaky::default());
     let model = model();
     let (autosave, _) = started(store.clone(), &model, NEVER);
     store.failing.store(1, Ordering::Relaxed);
@@ -245,4 +249,90 @@ fn models_come_and_go_while_saving() {
     autosave.close().unwrap();
     let (_, contents) = Project::open(&*store).unwrap();
     assert_eq!(contents.models.keys().collect::<Vec<_>>(), [&second]);
+}
+
+fn resident_kib() -> Option<u64> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+#[test]
+#[ignore = "measures queued snapshots and edit latency with a blocked commit, run alone for process memory"]
+fn edits_while_a_commit_is_blocked() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan.clm");
+    let model = Model::from_clm_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let mut contents = Contents::of("first", model.clone());
+    let second = contents.add("second", model.clone());
+    let store = Arc::new(Flaky::default());
+    let project = Project::create(&*store, &contents).unwrap();
+    let (entered, blocked) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    *store.pause.lock().unwrap() = Some(Pause { entered, resume });
+    let (states, reported) = mpsc::channel();
+    let autosave = Autosave::start(
+        store.clone(),
+        project,
+        contents,
+        Timing::default(),
+        move |state| {
+            states.send(state.clone()).unwrap();
+        },
+    );
+    autosave.changed(m1(), held("first", edited(&model, 1)));
+    blocked.recv_timeout(WAIT).unwrap();
+
+    let mut models = [
+        (m1(), "first", edited(&model, 1)),
+        (second.clone(), "second", model.clone()),
+    ];
+    let before = resident_kib();
+    let start = Instant::now();
+    let mut handoff = Vec::new();
+    let mut edits = Vec::new();
+    for nth in 2..=151 {
+        for (id, name, live) in &mut models {
+            let edit = Instant::now();
+            *live = edited(live, nth);
+            let send = Instant::now();
+            autosave.changed(id.clone(), held(name, live.clone()));
+            handoff.push(send.elapsed());
+            edits.push(edit.elapsed());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    autosave.removed(second);
+    let growth = before.zip(resident_kib()).map(|(a, b)| b.saturating_sub(a));
+    let stalled = start.elapsed();
+    let drain = Instant::now();
+    release.send(()).unwrap();
+    let revision = autosave.flush().unwrap();
+    let drained = drain.elapsed();
+    let events: Vec<_> = reported.try_iter().collect();
+    handoff.sort();
+    edits.sort();
+    let p95 = edits.len() * 95 / 100 - 1;
+    println!(
+        "{} queued snapshots over {stalled:?}, RSS growth in KiB {growth:?}",
+        edits.len()
+    );
+    println!(
+        "p95 edit {:?}, p95 handoff {:?}, flush {drained:?}, reports {events:?}",
+        edits[p95], handoff[p95]
+    );
+
+    let (project, saved) = Project::open(&*store).unwrap();
+    assert_eq!(revision, project.revision());
+    assert_eq!(saved.models.len(), 1);
+    assert!(
+        saved.models[&m1()]
+            .model
+            .authored_eq(&edited(&model, 151))
+            .unwrap()
+    );
 }
