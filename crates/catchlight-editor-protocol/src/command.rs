@@ -199,10 +199,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         force: bool,
     },
-    /// With a `path`, keep the session in a new `.clp` Project there, from
-    /// then on saved as it is edited; a file already there is replaced.
-    /// Without one, wait until every edit so far is in the session's
-    /// Project, which a session never given a path does not have.
+    /// A new `path` must be unused. Keep the session in a new `.clp`
+    /// Project there, saved as it is edited. With the current path or
+    /// none, wait until every edit so far is in the session's Project.
     #[serde(rename = "session_save")]
     #[command(Edit)]
     Save {

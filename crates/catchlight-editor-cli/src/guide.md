@@ -159,9 +159,9 @@ Never retry a refused edit blindly.
 - Edits to a session kept in a project are saved within a second. `save`
   with no path waits for that and reports a save that failed; `session
   list` shows `*` while edits are unsaved and `not saved: <why>` after a
-  failure. `save <path.clp>` keeps a session that has no project in a new
-  one, and moves one that has to a copy there; it replaces a file already
-  at that path, so confirm with the user first.
+  failure. Use an unused path for `save <path.clp>`. This creates a project
+  for a session without one, or moves all sessions of an existing project
+  to a copy at the new path. The current path works like `save`.
 - `export <path.clm>` writes the model for a player. Do it when the user
   asks for a `.clm`; the project is where the work is kept.
 

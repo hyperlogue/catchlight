@@ -117,7 +117,7 @@ test.skipIf(!built)(
 
     await add(first, id, "b");
     expect((await session(first)).dirty).toBe(true);
-    await first.flush();
+    await first.send({ cmd: "session_save", session: id, path: "akari.clp" });
     expect((await session(first)).dirty).toBe(false);
     expect((await store.read([])).revision).toBe(2);
     const kept = await exported(first, id, (await session(first)).rev);

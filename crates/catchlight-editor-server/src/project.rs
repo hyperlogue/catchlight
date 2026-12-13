@@ -256,23 +256,31 @@ pub struct OpenedProject {
 }
 
 impl Editor {
-    /// A new Project at `key` holding `contents`, replacing a file there
-    /// that nothing has open to write.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn new_project_store(
+        &self,
+        key: &str,
+    ) -> Result<(std::path::PathBuf, catchlight_project_sqlite::ClpFile), EditorError> {
+        let path = self.storage.path(key)?;
+        if path.exists() {
+            return Err(EditorError::BadRequest(format!(
+                "{key} already exists. Choose a new project name."
+            )));
+        }
+        // ClpFile uses create_new, so a competing save cannot be overwritten.
+        let store =
+            catchlight_project_sqlite::ClpFile::create(&path).map_err(ProjectError::from)?;
+        Ok((path, store))
+    }
+
+    /// A new Project at `key` holding `contents`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn create_project_file(
         &self,
         key: &str,
         contents: Contents,
     ) -> Result<Arc<Placed>, EditorError> {
-        use catchlight_project_sqlite::ClpFile;
-
-        let path = self.storage.path(key)?;
-        if path.exists() {
-            // Holding its lock shows no editor has it open.
-            drop(ClpFile::open(&path).map_err(ProjectError::from)?);
-            std::fs::remove_file(&path)?;
-        }
-        let store = ClpFile::create(&path).map_err(ProjectError::from)?;
+        let (path, store) = self.new_project_store(key)?;
         let project = match Project::create(&store, &contents) {
             Ok(project) => project,
             Err(e) => {
@@ -299,8 +307,6 @@ impl Editor {
         from: &Placed,
         key: &str,
     ) -> Result<Arc<Placed>, EditorError> {
-        use catchlight_project_sqlite::ClpFile;
-
         let Saver::Thread { store: held, .. } = &from.saver else {
             return Err(EditorError::BadRequest(
                 "this editor's host copies its projects".to_string(),
@@ -309,12 +315,7 @@ impl Editor {
         // What it cannot save is still in its sessions, which hand it to
         // the copy: this is how a Project whose file fails is rescued.
         let _ = from.flush();
-        let path = self.storage.path(key)?;
-        if path.exists() {
-            drop(ClpFile::open(&path).map_err(ProjectError::from)?);
-            std::fs::remove_file(&path)?;
-        }
-        let store = ClpFile::create(&path).map_err(ProjectError::from)?;
+        let (path, store) = self.new_project_store(key)?;
         let opened = catchlight_project::copy(&**held, &store)
             .map_err(ProjectError::from)
             .and_then(|_| Project::open(&store));

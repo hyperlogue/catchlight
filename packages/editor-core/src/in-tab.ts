@@ -114,6 +114,10 @@ export class InTabBackend implements Backend {
     if (command.cmd === "session_close" || (command.cmd === "session_save" && !command.path)) {
       await this.flush();
     }
+    if (command.cmd === "session_save" && command.path && isProjectKey(command.path)) {
+      if (!this.#kept.has(command.path)) return this.#place(command.session, command.path, attachments);
+      await this.#save(command.path);
+    }
 
     const editor = this.#live();
     const written = writesBytes(command) ? new Set(editor.writtenKeys()) : undefined;
@@ -131,9 +135,6 @@ export class InTabBackend implements Backend {
 
     const reply = readReply(answer.reply, command.cmd);
     if (written) await this.#drainBytes(editor, written, reply);
-    if (command.cmd === "session_save" && command.path && reply.body.result === "saved") {
-      await this.#place(editor, reply.body.path);
-    }
     const made = reply.body.result === "session" || reply.body.result === "session_fork";
     if (made && (command.cmd === "session_create" || command.cmd === "session_fork")) {
       this.#unkept.add((reply.body as { session: number }).session);
@@ -163,10 +164,7 @@ export class InTabBackend implements Backend {
       this.#unkept.delete(session);
       try {
         const key = await this.#freeKey(info.title);
-        const request = { id: this.#nextId++, cmd: "session_save", session, path: key };
-        readReply(editor.handle(JSON.stringify(request)), "session_save");
-        this.#dispatch(editor);
-        await this.#place(editor, key);
+        await this.#place(session, key, []);
       } catch {
         // It stays where it was, kept nowhere, and says so.
       }
@@ -363,22 +361,33 @@ export class InTabBackend implements Backend {
     return kept.saving;
   }
 
-  /** A session was just given `key`: the store there starts empty and is saved at once. */
-  async #place(editor: WasmEditor, key: string): Promise<void> {
-    if (!this.#kept.has(key)) {
-      let store: HeldProjectStore;
-      try {
-        store = await this.#library.create(key);
-      } catch (cause) {
-        editor.projectFailed(key, cause instanceof Error ? cause.message : String(cause));
-        this.#dispatch(editor);
-        throw new ProtocolError({ code: "io", message: `could not keep ${key}: ${String(cause)}` });
-      }
-      this.#kept.set(key, { store, saving: Promise.resolve() });
+  /** Reserve the name before the editor associates the session with that Project. */
+  async #place(session: number, key: string, attachments: readonly Attachment[]): Promise<OkReply> {
+    let store: HeldProjectStore;
+    try {
+      store = await this.#library.create(key);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw new ProtocolError({ code: "io", message: `could not keep ${key}: ${message}` });
     }
+    let reply: OkReply;
+    try {
+      const editor = this.#live();
+      const request: Request = { id: this.#nextId++, cmd: "session_save", session, path: key };
+      const answer = editor.handleWith(JSON.stringify(request), [...attachments]);
+      reply = readReply(answer.reply, request.cmd);
+    } catch (cause) {
+      store.close();
+      await this.#library.delete(key).catch(() => undefined);
+      throw asProtocolError(cause, "bad_reply");
+    }
+    this.#unkept.delete(session);
+    this.#kept.set(key, { store, saving: Promise.resolve() });
+    this.#dispatch(this.#live());
     await this.#save(key);
     const problem = this.#sessions(this.#live()).find((info) => info.file === key && info.save_problem)?.save_problem;
     if (problem) throw new ProtocolError({ code: "io", message: problem });
+    return reply;
   }
 
   /** Lets go of the stores no session is kept in any more. */

@@ -150,6 +150,23 @@ describe("in-tab", () => {
     backend.close();
   });
 
+  test("a rejected save leaves the session free to choose a new name and releases unused names", async () => {
+    const { backend, library } = kept();
+    const original = await library.create("taken.clp");
+    await original.commit(0, []);
+    original.close();
+    await backend.send({ cmd: "session_create", name: null });
+    await expect(backend.send({ cmd: "session_save", session: 1, path: "taken.clp" }))
+      .rejects.toThrow("already exists");
+    expect(await revision(library, "taken.clp")).toBe(1);
+    expect((await listed(backend))[0]?.file).toBeNull();
+    await expect(backend.send({ cmd: "session_save", session: 42, path: "free.clp" })).rejects.toThrow();
+    expect(await library.list()).toEqual(["taken.clp"]);
+    await backend.send({ cmd: "session_save", session: 1, path: "free.clp" });
+    expect((await listed(backend))[0]?.file).toBe("free.clp");
+    backend.close();
+  });
+
   test("a named save reports a refused first commit and can be retried", async () => {
     const { backend, library } = kept();
     const create = library.create.bind(library);

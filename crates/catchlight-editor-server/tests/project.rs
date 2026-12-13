@@ -445,15 +445,42 @@ fn every_model_of_a_project_is_a_session_and_they_move_together() {
     ));
     ok(close(&ed, second, false));
     drop(ClpFile::open(dir.path().join("q.clp")).unwrap());
+}
 
-    // A file nothing has open is replaced by a save to its name.
-    let u = new_session(&ed, "u");
-    ok(save(&ed, u, Some("p.clp")));
-    assert_eq!(in_file(&path), [Vec::<String>::new()]);
-    // One that a session here has open is not.
-    let (code, message) = refused(save(&ed, new_session(&ed, "v"), Some("p.clp")));
+#[test]
+fn a_new_project_or_a_copy_never_replaces_an_existing_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.clp");
+    let ed = editor(dir.path());
+    let original = new_session(&ed, "original");
+    ok(add_group(&ed, original, "keep"));
+    ok(save(&ed, original, Some("p.clp")));
+
+    let other = new_session(&ed, "other");
+    let (code, message) = refused(save(&ed, other, Some("p.clp")));
     assert_eq!(code, ErrorCode::BadRequest);
     assert!(message.contains("open in this editor"), "{message}");
+    ok(close(&ed, original, false));
+
+    let before = std::fs::read(&path).unwrap();
+    let (code, message) = refused(save(&ed, other, Some("p.clp")));
+    assert_eq!(code, ErrorCode::BadRequest);
+    assert!(message.contains("already exists"), "{message}");
+    assert!(info(&ed, other).file.is_none());
+    ok(save(&ed, other, Some("q.clp")));
+    ok(add_group(&ed, other, "new"));
+    ok(save(&ed, other, Some("q.clp")));
+    assert_eq!(in_file(&dir.path().join("q.clp")).concat(), ["new"]);
+
+    let reader = ClpFile::open_read_only(&path).unwrap();
+    assert_eq!(
+        refused(save(&ed, other, Some("p.clp"))).0,
+        ErrorCode::BadRequest
+    );
+    assert_eq!(info(&ed, other).file.as_deref(), Some("q.clp"));
+    drop(reader);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(in_file(&path).concat(), ["keep"]);
 }
 
 /// What a host that owns the store does with a plan.

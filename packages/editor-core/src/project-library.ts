@@ -16,7 +16,7 @@ export interface ProjectLibrary {
    * alongside it. A key nothing was saved under opens an empty store.
    */
   open(key: string, mode: "write" | "read" | "steal"): Promise<HeldProjectStore>;
-  /** A new, empty store under `key`, held to write, in place of any there. */
+  /** A new, empty store held to write. Rejects if `key` is already taken. */
   create(key: string): Promise<HeldProjectStore>;
   /** Every key a Project is kept under, sorted. */
   list(): Promise<string[]>;
@@ -40,18 +40,8 @@ export class IndexedDbProjectLibrary implements ProjectLibrary {
     return IndexedDbProjectStore.open(DATABASE + key, { factory: this.#factory, locks: this.#locks, mode });
   }
 
-  async create(key: string): Promise<HeldProjectStore> {
-    // Held before it is emptied, so that no other tab's Project is.
-    const held = await this.open(key, "write");
-    try {
-      if ((await held.read([])).revision === 0) return held;
-    } catch (cause) {
-      held.close();
-      throw cause;
-    }
-    held.close();
-    await this.delete(key);
-    return this.open(key, "write");
+  create(key: string): Promise<HeldProjectStore> {
+    return IndexedDbProjectStore.open(DATABASE + key, { factory: this.#factory, locks: this.#locks, mode: "create" });
   }
 
   async list(): Promise<string[]> {
@@ -87,7 +77,7 @@ export class MemoryProjectLibrary implements ProjectLibrary {
 
   async create(key: string): Promise<HeldProjectStore> {
     if (this.#writing.has(key)) throw new LockedError();
-    this.stores.delete(key);
+    if (this.stores.has(key)) throw new Error("That project already exists. Choose a new name.");
     return this.open(key, "write");
   }
 

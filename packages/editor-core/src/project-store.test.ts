@@ -3,7 +3,7 @@ import "fake-indexeddb/auto";
 import { describe, expect, test } from "bun:test";
 
 import cases from "../../../crates/catchlight-project/src/conformance/cases.json";
-import { MemoryProjectLibrary } from "./project-library.js";
+import { IndexedDbProjectLibrary, MemoryProjectLibrary } from "./project-library.js";
 import { runConformance } from "./project-conformance.js";
 import type { Change, LockRequests, ProjectStore } from "./project-store.js";
 import {
@@ -18,6 +18,26 @@ import {
 } from "./project-store.js";
 
 const text = (value: string) => new TextEncoder().encode(value);
+
+for (const library of [new MemoryProjectLibrary(), new IndexedDbProjectLibrary(indexedDB, null)]) {
+  test(`${library.constructor.name} reserves a new name once and never replaces a project`, async () => {
+    const key = "original.clp";
+    const results = await Promise.allSettled([library.create(key), library.create(key)]);
+    const writers = results.flatMap((r) => r.status === "fulfilled" ? [r.value] : []);
+    expect(writers).toHaveLength(1);
+    writers[0]!.close();
+    await expect(library.create(key)).rejects.toThrow("already exists");
+
+    const writer = await library.open(key, "write");
+    await writer.commit(0, [{ put: { collection: "a", key: "k", value: text("original") } }]);
+    writer.close();
+    await expect(library.create(key)).rejects.toThrow("already exists");
+    const reader = await library.open(key, "read");
+    expect((await reader.read([{ collection: "a" }])).records[0]?.value).toEqual(text("original"));
+    reader.close();
+    await library.delete(key);
+  });
+}
 
 test("only the current writer can change a memory project or release its lock", async () => {
   const library = new MemoryProjectLibrary();

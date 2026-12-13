@@ -531,7 +531,7 @@ impl Editor {
         }
         if !self.sessions_of_file(&key).is_empty() {
             return Err(EditorError::BadRequest(format!(
-                "{key} is open in this editor; close it before saving over it"
+                "{key} is open in this editor. Choose a new project name."
             )));
         }
         let moved = match held {

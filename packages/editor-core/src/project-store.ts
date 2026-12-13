@@ -325,8 +325,9 @@ export interface IndexedDbOpenOptions {
    * and refuses every change. `steal` takes the writing over: the handle
    * that had it reads from then on. No tab is ever locked out for good,
    * since the browser lets go of a lock with the page that held it.
+   * `create` writes only if this call created the database.
    */
-  mode?: "write" | "read" | "steal";
+  mode?: "write" | "read" | "steal" | "create";
   /** `navigator.locks` by default. `null`, or a browser without it, writes unlocked. */
   locks?: LockRequests | null | undefined;
 }
@@ -348,7 +349,8 @@ export class IndexedDbProjectStore implements ProjectStore {
   static async open(name: string, options: IndexedDbOpenOptions = {}): Promise<IndexedDbProjectStore> {
     const mode = options.mode ?? "write";
     const factory = options.factory ?? indexedDB;
-    const store = new IndexedDbProjectStore(name, await IndexedDbProjectStore.#database(name, factory), mode === "read");
+    const db = await IndexedDbProjectStore.#database(name, factory, mode === "create");
+    const store = new IndexedDbProjectStore(name, db, mode === "read");
     const locks = options.locks === undefined ? globalThis.navigator?.locks : options.locks;
     if (mode !== "read" && locks) {
       try {
@@ -395,9 +397,12 @@ export class IndexedDbProjectStore implements ProjectStore {
     return this.#readOnly;
   }
 
-  static async #database(name: string, factory: IDBFactory): Promise<IDBDatabase> {
+  static async #database(name: string, factory: IDBFactory, create: boolean): Promise<IDBDatabase> {
     const opening = factory.open(name, 1);
-    opening.onupgradeneeded = () => {
+    // Only the first opener sees oldVersion zero, even without Web Locks.
+    let created = false;
+    opening.onupgradeneeded = (event) => {
+      created = event.oldVersion === 0;
       const db = opening.result;
       db.createObjectStore(META);
       // Keyed `[collection, key]`.
@@ -407,7 +412,12 @@ export class IndexedDbProjectStore implements ProjectStore {
       // Keyed `[hash, index]`.
       db.createObjectStore(CHUNKS);
     };
-    return settled(opening);
+    const db = await settled(opening);
+    if (create && !created) {
+      db.close();
+      throw new Error("That project already exists. Choose a new name.");
+    }
+    return db;
   }
 
   close(): void {
