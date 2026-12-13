@@ -3,7 +3,7 @@
  * [`ProjectStore`] for each key a session is saved under.
  */
 
-import { IndexedDbProjectStore, LockedError, MemoryProjectStore, ReadOnlyError } from "./project-store.js";
+import { IndexedDbProjectStore, LockedError, MemoryProjectStore, ProjectExistsError, ReadOnlyError } from "./project-store.js";
 import type { LockRequests, ProjectStore } from "./project-store.js";
 
 /** A store the library opened, to be closed when no session is kept in it. */
@@ -16,7 +16,7 @@ export interface ProjectLibrary {
    * alongside it. A key nothing was saved under opens an empty store.
    */
   open(key: string, mode: "write" | "read" | "steal"): Promise<HeldProjectStore>;
-  /** A new, empty store held to write. Rejects if `key` is already taken. */
+  /** A new, empty store held to write. Rejects with ProjectExistsError if `key` is taken. */
   create(key: string): Promise<HeldProjectStore>;
   /** Every key a Project is kept under, sorted. */
   list(): Promise<string[]>;
@@ -76,8 +76,7 @@ export class MemoryProjectLibrary implements ProjectLibrary {
   }
 
   async create(key: string): Promise<HeldProjectStore> {
-    if (this.#writing.has(key)) throw new LockedError();
-    if (this.stores.has(key)) throw new Error("That project already exists. Choose a new name.");
+    if (this.stores.has(key)) throw new ProjectExistsError();
     return this.open(key, "write");
   }
 

@@ -28,7 +28,7 @@ import { IndexedDbProjectLibrary, isProjectKey, MemoryProjectLibrary } from "./p
 import type { HeldProjectStore, ProjectLibrary } from "./project-library.js";
 import { ClpProjectStore } from "./clp.js";
 import type { ClpModule } from "./clp.js";
-import { copyProject, LockedError } from "./project-store.js";
+import { copyProject, LockedError, ProjectExistsError } from "./project-store.js";
 import type { Change, ProjectStore, Query } from "./project-store.js";
 import type { Storage } from "./storage.js";
 import type { ArtRequests, StoredRecord, WasmEditor, WasmReplica } from "./wasm.js";
@@ -72,7 +72,7 @@ export class InTabBackend implements Backend {
    * Sessions made here that no Project holds yet: each is kept in the
    * library from its first edit, under a name made from its title.
    */
-  #unkept = new Set<number>();
+  #unkept = new Map<number, { rev: number; problem: string } | undefined>();
   #keeping: Promise<void> | undefined;
   #clp: (() => Promise<ClpModule>) | undefined;
 
@@ -112,10 +112,25 @@ export class InTabBackend implements Backend {
     }
     // The editor only says whether its Projects are saved: saving them is this tab's.
     if (command.cmd === "session_close" || (command.cmd === "session_save" && !command.path)) {
+      if (this.#unkept.get(command.session) && !(command.cmd === "session_close" && command.force)) {
+        await this.#keep(this.#live(), command.session);
+        const failure = this.#unkept.get(command.session);
+        if (failure) throw new ProtocolError({ code: "io", message: failure.problem });
+      }
       await this.flush();
     }
     if (command.cmd === "session_save" && command.path && isProjectKey(command.path)) {
-      if (!this.#kept.has(command.path)) return this.#place(command.session, command.path, attachments);
+      if (!this.#kept.has(command.path)) {
+        this.#live();
+        let store: HeldProjectStore;
+        try {
+          store = await this.#library.create(command.path);
+        } catch (cause) {
+          const message = cause instanceof Error ? cause.message : String(cause);
+          throw new ProtocolError({ code: "io", message: `could not keep ${command.path}: ${message}` });
+        }
+        return this.#place(command.session, command.path, store, attachments);
+      }
       await this.#save(command.path);
     }
 
@@ -134,39 +149,51 @@ export class InTabBackend implements Backend {
     this.#dispatch(editor);
 
     const reply = readReply(answer.reply, command.cmd);
+    if (reply.body.result === "sessions") {
+      for (const info of reply.body.sessions) {
+        const failure = this.#unkept.get(info.session);
+        if (failure) info.save_problem = failure.problem;
+      }
+    }
     if (written) await this.#drainBytes(editor, written, reply);
     const made = reply.body.result === "session" || reply.body.result === "session_fork";
     if (made && (command.cmd === "session_create" || command.cmd === "session_fork")) {
-      this.#unkept.add((reply.body as { session: number }).session);
+      this.#unkept.set((reply.body as { session: number }).session, undefined);
     }
-    if (this.#unkept.size > 0) {
-      const keeping = this.#keepWhatWasEdited(editor).finally(() => {
-        this.#keeping = undefined;
-      });
-      this.#keeping = keeping;
-      await keeping;
-    }
+    if (this.#unkept.size > 0) await this.#keep(editor);
     this.#release(editor);
     if (this.#kept.size > 0) this.#saveSoon();
     return answer.payload === undefined ? reply : { ...reply, payload: answer.payload };
   }
 
-  /** Gives each session made here a place in the library once it has an edit to lose. */
-  async #keepWhatWasEdited(editor: WasmEditor): Promise<void> {
+  #keep(editor: WasmEditor, retry?: number): Promise<void> {
+    // A listener may have started placement while the edit dispatched its events.
+    if (this.#keeping) return this.#keeping;
+    this.#keeping = this.#keepWhatWasEdited(editor, retry).finally(() => {
+      this.#keeping = undefined;
+    });
+    return this.#keeping;
+  }
+
+  /** Give each new session a place on its first edit. Retry on another edit or an explicit save. */
+  async #keepWhatWasEdited(editor: WasmEditor, retry?: number): Promise<void> {
     const open = new Map(this.#sessions(editor).map((info) => [info.session, info]));
-    for (const session of [...this.#unkept]) {
+    for (const [session, failure] of [...this.#unkept]) {
       const info = open.get(session);
       if (!info || info.file || info.read_only || info.viewing) {
         this.#unkept.delete(session);
         continue;
       }
-      if (!info.dirty) continue;
-      this.#unkept.delete(session);
+      if (!info.dirty || (failure?.rev === info.rev && session !== retry)) continue;
       try {
-        const key = await this.#freeKey(info.title);
-        await this.#place(session, key, []);
-      } catch {
-        // It stays where it was, kept nowhere, and says so.
+        const { key, store } = await this.#reserve(info.title);
+        await this.#place(session, key, store, []);
+      } catch (cause) {
+        // After placement the Project itself reports and retries a failed commit.
+        if (!this.#unkept.has(session)) continue;
+        const problem = cause instanceof Error ? cause.message : String(cause);
+        this.#unkept.set(session, { rev: info.rev, problem });
+        for (const listener of [...this.#listeners]) listener({ event: "sessions_changed" });
       }
     }
   }
@@ -177,13 +204,18 @@ export class InTabBackend implements Backend {
     return listed.body.result === "sessions" ? listed.body.sessions : [];
   }
 
-  /** A key no Project is kept under, named for `title`. */
-  async #freeKey(title: string): Promise<string> {
+  async #reserve(title: string): Promise<{ key: string; store: HeldProjectStore }> {
     const base = fileKey(title).replace(/\.cl[mp]$/i, "") || "untitled";
     const taken = new Set(await this.#library.list());
     for (let nth = 1; ; nth += 1) {
       const key = nth === 1 ? `${base}.clp` : `${base}-${nth}.clp`;
-      if (!taken.has(key) && !this.#kept.has(key)) return key;
+      if (taken.has(key) || this.#kept.has(key)) continue;
+      try {
+        return { key, store: await this.#library.create(key) };
+      } catch (cause) {
+        // Another tab may have taken the same name after we listed the library.
+        if (!(cause instanceof ProjectExistsError)) throw cause;
+      }
     }
   }
 
@@ -290,8 +322,7 @@ export class InTabBackend implements Backend {
   }
 
   async #copyIntoLibrary(from: ProjectStore, name: string): Promise<string> {
-    const key = await this.#freeKey(name);
-    const store = await this.#library.create(key);
+    const { key, store } = await this.#reserve(name);
     try {
       await copyProject(from, store);
     } catch (cause) {
@@ -368,15 +399,8 @@ export class InTabBackend implements Backend {
     return kept.saving;
   }
 
-  /** Reserve the name before the editor associates the session with that Project. */
-  async #place(session: number, key: string, attachments: readonly Attachment[]): Promise<OkReply> {
-    let store: HeldProjectStore;
-    try {
-      store = await this.#library.create(key);
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      throw new ProtocolError({ code: "io", message: `could not keep ${key}: ${message}` });
-    }
+  /** The name is reserved before the editor associates the session with its Project. */
+  async #place(session: number, key: string, store: HeldProjectStore, attachments: readonly Attachment[]): Promise<OkReply> {
     let reply: OkReply;
     try {
       const editor = this.#live();

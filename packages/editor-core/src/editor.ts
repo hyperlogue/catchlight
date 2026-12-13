@@ -205,9 +205,9 @@ export class Editor {
 
   /**
    * With a `.clp` key, keeps the session in a new Project there, saved from
-   * then on as it is edited. Without one, resolves once the session's
-   * Project holds every edit, and rejects if it has none or the save
-   * failed. Returns the Project's key.
+   * then on as it is edited. Without one, waits for every edit to be
+   * saved, retrying a failed first placement in the tab's library.
+   * Returns the Project's key.
    */
   async saveSession(session: Session, key?: string): Promise<string> {
     const body = await session.send({ cmd: "session_save", path: key ?? null });

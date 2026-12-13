@@ -484,6 +484,34 @@ describe("the assembled editor", () => {
     stop();
   });
 
+  test("a failed first save offers a retry without another edit", async () => {
+    const stop = stubObservers();
+    const projects = new MemoryProjectLibrary();
+    const create = projects.create.bind(projects);
+    projects.create = () => Promise.reject(new Error("storage full"));
+    const { editor } = await fakeStack({ projects });
+    const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
+    try {
+      const session = await run(() => editor.newSession("akari"));
+      await run(() => session.send({ cmd: "node_add", parent: "root", kind: "part", name: "hair" }));
+      await settle();
+      expect(text(view, "[data-catchlight-problem]")).toContain("storage full");
+      expect(text(view, "[data-catchlight-toast] button")).toBe("Retry save");
+      await run(() => button(view, "[data-catchlight-toast] button").click());
+      await settle();
+      expect(text(view, "[data-catchlight-toast] button")).toBe("Retry save");
+      projects.create = create;
+      await run(() => button(view, "[data-catchlight-toast] button").click());
+      await settle();
+      expect(view.querySelector("[data-catchlight-problem]")).toBeNull();
+      expect((await editor.listSessions())[0]).toMatchObject({ file: "akari.clp", dirty: false });
+    } finally {
+      await unmount();
+      editor.close();
+      stop();
+    }
+  });
+
   test("retry downloads the failed project from the palette or the project list", async () => {
     const stop = stubObservers();
     const download = stubDownload();

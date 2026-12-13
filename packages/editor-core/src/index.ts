@@ -67,6 +67,7 @@ export {
   LockedError,
   MemoryProjectStore,
   MissingBlobError,
+  ProjectExistsError,
   ReadOnlyError,
 } from "./project-store.js";
 export type {

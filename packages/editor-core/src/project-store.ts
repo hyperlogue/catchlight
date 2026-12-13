@@ -136,6 +136,13 @@ export async function copyProject(from: ProjectStore, to: ProjectStore): Promise
   }
 }
 
+export class ProjectExistsError extends Error {
+  constructor() {
+    super("That project already exists. Choose a new name.");
+    this.name = "ProjectExistsError";
+  }
+}
+
 /** A store opened to read refuses every change with this. */
 export class ReadOnlyError extends Error {
   constructor() {
@@ -431,7 +438,7 @@ export class IndexedDbProjectStore implements ProjectStore {
     const db = await settled(opening);
     if (create && !created) {
       db.close();
-      throw new Error("That project already exists. Choose a new name.");
+      throw new ProjectExistsError();
     }
     return db;
   }

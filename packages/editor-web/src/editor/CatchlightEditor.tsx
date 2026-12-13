@@ -1,5 +1,5 @@
 /** A close moves the screen to a live session before an effect frees the old replica. */
-import { opensLayers, opensModel } from "@catchlight/editor-core";
+import { opensLayers, opensModel, ProtocolError } from "@catchlight/editor-core";
 import type { Editor, ParamId, Session, SessionInfo } from "@catchlight/editor-core";
 import {
   AnimationsPanel,
@@ -134,8 +134,16 @@ function Shell({
   // A version open for viewing is shown in place of its model, never as a tab.
   const sessions = listed.filter((s) => !s.viewing);
   const [session, setSession] = useState<Session>();
-  const [problem, setProblem] = useState<{ message: string; download?: string }>();
-  const retry = problem?.download;
+  const current = sessions.find((s) => s.session === session?.id);
+  const [reported, setProblem] = useState<{ message: string; download?: string }>();
+  const retry = reported?.download;
+  const [dismissedSave, dismissSave] = useState<{ session: number; rev: number }>();
+  const unsaved = library.available && !reported && current?.save_problem &&
+    (dismissedSave?.session !== current.session || dismissedSave.rev !== current.rev);
+  const problem = reported?.message ?? (unsaved
+    ? `Could not save “${current.title}” (${current.save_problem}). Keep this tab open. ` +
+      (current.file ? "The editor will retry automatically." : "The editor will retry on your next edit.")
+    : undefined);
   const [notice, setNotice] = useState<string>();
   /** What opening an older file changed; stays until dismissed. */
   const [migration, setMigration] = useState<{ session: number; text: string }>();
@@ -172,6 +180,14 @@ function Shell({
     } catch (cause) {
       setNotice(undefined);
       setProblem({ message: cause instanceof Error ? cause.message : String(cause), download: key });
+    }
+  };
+  const retrySave = async (active: Session) => {
+    try {
+      setNotice(`Saved ${downloadName(await editor.saveSession(active))}`);
+    } catch (cause) {
+      // The session list keeps the current storage error and the retry button visible.
+      if (!(cause instanceof ProtocolError && cause.code === "io")) failed(cause);
     }
   };
   const opened = useCallback((next: Session) => {
@@ -308,7 +324,7 @@ function Shell({
           versionView={view}
           reviewer={reviewer}
           reviewAsked={reviewAsked}
-          info={sessions.find((s) => s.session === session?.id)}
+          info={current}
           onOpened={opened}
           onNew={create}
           onChoose={choose}
@@ -333,8 +349,8 @@ function Shell({
                 ? { "data-catchlight-problem": "" }
                 : { "data-catchlight-notice": "" })}
             >
-              {problem?.message ?? notice ?? migration?.text}
-              {retry && sessions.some((info) => info.session === session?.id && info.file === retry && info.save_problem)
+              {problem ?? notice ?? migration?.text}
+              {retry && current?.file === retry && current.save_problem
                 ? " Use Download model for a .clm copy of just this model and its artwork."
                 : null}
             </span>
@@ -343,10 +359,16 @@ function Shell({
                 Retry download
               </button>
             )}
+            {unsaved && session && (
+              <button type="button" onClick={() => void retrySave(session)}>
+                Retry save
+              </button>
+            )}
             <IconButton
               icon="close"
               label="Dismiss notification"
               onClick={() => {
+                if (unsaved) dismissSave({ session: current.session, rev: current.rev });
                 setProblem(undefined);
                 setNotice(undefined);
                 setMigration(undefined);

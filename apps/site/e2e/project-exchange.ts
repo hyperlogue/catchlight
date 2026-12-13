@@ -73,7 +73,7 @@ export async function projectExchange(page: Page, step: Step) {
       const commands = page.getByRole("dialog", { name: "Command palette", exact: true });
       await commands.getByRole("combobox", { name: "Search commands and nodes", exact: true }).fill("Download project");
       await page.keyboard.press("Enter");
-      const notice = page.getByRole("alert").filter({ hasText: "Storage is full" });
+      const notice = page.getByRole("alert").filter({ hasText: "Storage is full" }).filter({ hasText: "Retry download" });
       await notice.waitFor();
       assert((await notice.textContent())?.includes(key));
       assert.equal((await current()).info?.dirty, true);

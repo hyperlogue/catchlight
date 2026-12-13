@@ -143,6 +143,44 @@ test.skipIf(!built || !clpBuilt)(
   },
 );
 
+test.skipIf(!built)("a failed first placement recovers both edits under an unused name", async () => {
+  const { CatchlightEditor } = await load();
+  const projects = new MemoryProjectLibrary();
+  const tab = () => new InTabBackend(new CatchlightEditor(), new MemoryStorage(), { projects });
+  const first = tab();
+  const second = tab();
+  const reopened = tab();
+  const create = async (backend: InTabBackend) => {
+    const { body } = await backend.send({ cmd: "session_create", name: "draft" });
+    if (body.result !== "session") throw new Error("not a session");
+    return (name: string) =>
+      backend.send({ cmd: "node_add", session: body.session, parent: "root", kind: "group", node: null, name });
+  };
+  const info = async (backend: InTabBackend) => {
+    const { body } = await backend.send({ cmd: "session_list" });
+    if (body.result !== "sessions") throw new Error("not a session list");
+    return body.sessions[0]!;
+  };
+  try {
+    const edit = await create(first);
+    const add = await create(second);
+    const reserve = projects.create.bind(projects);
+    projects.create = () => Promise.reject(new Error("storage full"));
+    await edit("before");
+    expect(await info(first)).toMatchObject({ file: null, dirty: true, save_problem: "storage full" });
+    projects.create = reserve;
+    await add("another tab");
+    await edit("after");
+    expect(await info(first)).toMatchObject({ file: "draft-2.clp", dirty: false });
+    first.close();
+    await reopened.send({ cmd: "session_open", path: "draft-2.clp" });
+    expect(await info(reopened)).toMatchObject({ node_count: 3, dirty: false });
+    expect(await info(second)).toMatchObject({ file: "draft.clp", node_count: 2, dirty: false });
+  } finally {
+    for (const backend of [first, second, reopened]) backend.close();
+  }
+});
+
 test.skipIf(!built)(
   "the real editor's project is saved by the tab as it is edited, and opens again in another",
   async () => {

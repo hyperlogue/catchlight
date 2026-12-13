@@ -167,6 +167,46 @@ describe("in-tab", () => {
     backend.close();
   });
 
+  test("a failed first placement stays unsaved and retries only on an edit or explicit save", async () => {
+    for (const retry of ["edit", "save"]) {
+      const { backend, library } = kept();
+      const create = library.create.bind(library);
+      let attempts = 0;
+      library.create = () => {
+        attempts++;
+        return Promise.reject(new Error("storage full"));
+      };
+      await backend.send({ cmd: "session_create", name: "akari" });
+      await edit(backend);
+      expect((await listed(backend))[0]).toMatchObject({ dirty: true, file: null, save_problem: "storage full" });
+      await backend.flush();
+      expect(await library.list()).toEqual([]);
+      expect(attempts).toBe(1);
+      await expect(backend.send({ cmd: "session_close", session: 1 })).rejects.toThrow("storage full");
+      library.create = create;
+      if (retry === "edit") await edit(backend);
+      else await backend.send({ cmd: "session_save", session: 1, path: null });
+      const [info] = await listed(backend);
+      expect(info).toMatchObject({ file: "akari.clp", dirty: false, node_count: retry === "edit" ? 3 : 2 });
+      expect(info?.save_problem).toBeUndefined();
+      expect(await revision(library, "akari.clp")).toBe(1);
+      backend.close();
+    }
+  });
+
+  test("two tabs that see the same free name keep their edits in different projects", async () => {
+    const { backend: first, library } = kept();
+    const { backend: second } = kept(library);
+    for (const tab of [first, second]) await tab.send({ cmd: "session_create", name: "akari" });
+    await Promise.all([edit(first), edit(second)]);
+    expect(await library.list()).toEqual(["akari-2.clp", "akari.clp"]);
+    const sessions = [...await listed(first), ...await listed(second)];
+    expect(sessions.map((s) => s.file).sort()).toEqual(await library.list());
+    for (const info of sessions) expect(info).toMatchObject({ node_count: 2, dirty: false });
+    first.close();
+    second.close();
+  });
+
   test("a named save reports a refused first commit and can be retried", async () => {
     const { backend, library } = kept();
     const create = library.create.bind(library);
