@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{NodeIdx, Vec2};
+use crate::{NodeIdx, Vec2, meshgroup::GroupSample};
 use smallvec::SmallVec;
 
 // Process-global so a `clone_from`'d stack, whose counter rewinds, can never
@@ -44,6 +44,12 @@ struct SourceSlot {
 // Inline capacity 2: at most one Param plus one MeshGroup-parent source per node.
 type Sources = SmallVec<[SourceSlot; 2]>;
 
+#[derive(Clone)]
+struct GroupMemo {
+    sample: GroupSample,
+    active_mask: Option<u64>,
+}
+
 #[derive(Clone, Default)]
 pub struct DeformStack {
     vert_count: usize,
@@ -57,6 +63,7 @@ pub struct DeformStack {
     // a frame re-folds the same param values.
     last_combined_mask: Option<u64>,
     generation: u64,
+    group_sample: Option<Box<GroupMemo>>,
 }
 
 impl std::fmt::Debug for DeformStack {
@@ -81,6 +88,7 @@ impl DeformStack {
             dirty: false,
             last_combined_mask: Some(0),
             generation: 0,
+            group_sample: None,
         }
     }
 
@@ -114,6 +122,7 @@ impl DeformStack {
     }
 
     pub fn source_buf_mut(&mut self, source: DeformSource) -> &mut [Vec2] {
+        self.invalidate_group();
         self.dirty = true;
         let vert_count = self.vert_count;
         let pos = self.sources.iter().position(|s| s.source == source);
@@ -184,6 +193,7 @@ impl DeformStack {
         } else if slot.offsets.as_slice() != offsets {
             slot.offsets.clear();
             slot.offsets.extend_from_slice(offsets);
+            self.invalidate_group();
             self.dirty = true;
         }
         true
@@ -199,6 +209,55 @@ impl DeformStack {
         let buf = self.source_buf_mut(source);
         buf.copy_from_slice(&deform);
         Ok(())
+    }
+
+    fn invalidate_group(&mut self) {
+        if let Some(memo) = &mut self.group_sample {
+            memo.active_mask = None;
+        }
+    }
+
+    // The active mask is sampled after the previous parent source is cleared
+    // and before welds run. Changed inputs invalidate it even if still active.
+    pub(crate) fn reuse_group(&mut self, sample: GroupSample) -> bool {
+        let source = DeformSource::Node(sample.parent);
+        self.clear_source(source);
+        if let Some(memo) = &self.group_sample
+            && memo.sample == sample
+            && memo.active_mask.is_some()
+            && memo.active_mask == self.active_mask()
+        {
+            self.reactivate(source);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn write_group(&mut self, sample: GroupSample, offsets: &[Vec2]) -> bool {
+        let mask = self.active_mask();
+        if !self.write_source(DeformSource::Node(sample.parent), offsets) {
+            return false;
+        }
+        let memo = GroupMemo {
+            sample,
+            active_mask: mask,
+        };
+        if let Some(prev) = &mut self.group_sample {
+            **prev = memo;
+        } else {
+            self.group_sample = Some(Box::new(memo));
+        }
+        true
+    }
+
+    pub(crate) fn active_offsets<'a>(&'a self, scratch: &'a mut Vec<Vec2>) -> Option<&'a [Vec2]> {
+        let mut active = self.sources.iter().filter(|s| s.active);
+        let first = active.next()?;
+        if active.next().is_none() && first.offsets.len() == self.vert_count {
+            return Some(&first.offsets);
+        }
+        self.sum_active_into(scratch);
+        Some(scratch)
     }
 
     /// Set `source`'s offsets, marking the stack dirty only when they change, so

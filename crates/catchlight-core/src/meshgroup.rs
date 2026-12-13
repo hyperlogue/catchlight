@@ -11,13 +11,29 @@ use crate::{
 };
 use std::collections::HashMap;
 
-/// Per-vertex triangle hints baked at load time, `0` for an uncovered vertex.
-/// A hint is only a starting point, so a stale one costs a scan, never a
-/// wrong answer.
+/// At rest, reuse the baked weights. For a moving point the triangle is
+/// only a hint and the current position decides containment.
 #[derive(Debug, Clone)]
 pub struct ChildPins {
-    pub(crate) vertices: Vec<u32>,
+    vertices: Vec<Pin>,
+    child_to_group: Affine2,
     observed_vertices: Option<Box<[usize]>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Pin {
+    triangle: u32,
+    // NaN marks an uncovered point. Triangle zero is also a valid hint.
+    weights: [f32; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroupSample {
+    pub(crate) parent: NodeIdx,
+    generation: u64,
+    to_group: Affine2,
+    to_child: Affine2,
+    observed_only: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -114,27 +130,41 @@ impl MgTriangleBins {
     }
 
     fn find(&self, vertices: &[Vec2], indices: &MeshIndices, p: Vec2, hint: u32) -> Option<u32> {
-        let contains = |tri| {
-            triangle_vertices_raw(vertices, indices, tri)
-                .is_some_and(|(a, b, c)| contains_point(p, a, b, c))
-        };
-        if contains(hint) {
+        if let Some((a, b, c)) = triangle_vertices_raw(vertices, indices, hint)
+            && contains_point(p, a, b, c)
+        {
             return Some(hint);
         }
+        self.find_other(vertices, indices, p, hint)
+    }
+
+    fn find_other(
+        &self,
+        vertices: &[Vec2],
+        indices: &MeshIndices,
+        p: Vec2,
+        hint: u32,
+    ) -> Option<u32> {
         let (x, y) = Self::bin(p, self.bounds_min, self.extent);
+        let hit = |&id: &u32| {
+            id != hint
+                && triangle_vertices_raw(vertices, indices, id)
+                    .is_some_and(|(a, b, c)| contains_point(p, a, b, c))
+        };
         let nearby = self.candidates[y * TRIANGLE_BIN_SIDE + x]
             .iter()
             .copied()
-            .find(|&tri| tri != hint && contains(tri));
+            .find(hit);
         self.spanning
             .iter()
             .copied()
-            .take_while(|&tri| nearby.is_none_or(|found| tri < found))
-            .find(|&tri| tri != hint && contains(tri))
+            .take_while(|&id| nearby.is_none_or(|found| id < found))
+            .find(hit)
             .or(nearby)
     }
 }
 
+#[inline]
 pub fn barycentric(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> [f32; 3] {
     let (ab, ac, ap) = (b - a, c - a, p - a);
     let (xx, xy, yy) = (ab.dot(ab), ab.dot(ac), ac.dot(ac));
@@ -157,6 +187,7 @@ fn triangle_areas(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> [f64; 3] {
     [ab.perp_dot(ac), ap.perp_dot(ac), ab.perp_dot(ap)]
 }
 
+#[inline]
 fn contains_point(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     let [area, v, w] = triangle_areas(p, a, b, c);
     let edge = area.abs() * f64::from(CONTAINMENT_EPSILON);
@@ -181,16 +212,44 @@ fn inside(w: [f32; 3]) -> bool {
     w.iter().all(|&v| v >= -CONTAINMENT_EPSILON)
 }
 
+#[inline]
+fn triangle_indices(indices: &MeshIndices, tri: u32, count: usize) -> Option<[usize; 3]> {
+    let start = tri as usize * 3;
+    let [a, b, c] = match indices {
+        MeshIndices::U16(v) => v.get(start..)?.first_chunk::<3>()?.map(usize::from),
+        MeshIndices::U32(v) => v.get(start..)?.first_chunk::<3>()?.map(|i| i as usize),
+    };
+    (a.max(b).max(c) < count).then_some([a, b, c])
+}
+
+#[inline]
+fn locate_triangle(
+    bins: Option<&MgTriangleBins>,
+    vertices: &[Vec2],
+    indices: &MeshIndices,
+    p: Vec2,
+    hint: u32,
+) -> Option<[usize; 3]> {
+    let id = if let Some(bins) = bins {
+        if let Some(tri @ [a, b, c]) = triangle_indices(indices, hint, vertices.len())
+            && contains_point(p, vertices[a], vertices[b], vertices[c])
+        {
+            return Some(tri);
+        }
+        bins.find_other(vertices, indices, p, hint)?
+    } else {
+        find_triangle_strict_hint(vertices, indices, p, hint)?
+    };
+    triangle_indices(indices, id, vertices.len())
+}
+
 fn triangle_vertices_raw(
     vertices: &[Vec2],
     indices: &MeshIndices,
     tri_idx: u32,
 ) -> Option<(Vec2, Vec2, Vec2)> {
-    let base = tri_idx as usize * 3;
-    let i0 = indices.get(base)? as usize;
-    let i1 = indices.get(base + 1)? as usize;
-    let i2 = indices.get(base + 2)? as usize;
-    Some((*vertices.get(i0)?, *vertices.get(i1)?, *vertices.get(i2)?))
+    let [a, b, c] = triangle_indices(indices, tri_idx, vertices.len())?;
+    Some((vertices[a], vertices[b], vertices[c]))
 }
 
 const fn triangle_count(indices: &MeshIndices) -> u32 {
@@ -289,11 +348,6 @@ pub fn linear_mat2(m: Mat4) -> Mat2 {
     )
 }
 
-fn transform_point(m: Mat4, p: Vec2) -> Vec2 {
-    let r = m * Vec4::new(p.x, p.y, 0.0, 1.0);
-    Vec2::new(r.x, r.y)
-}
-
 /// Not `Mat3::from_mat4` + `Affine2::from_mat3`: that round-trip reads the
 /// translation from the Z column and drops it.
 pub fn affine2_from_mat4(m: Mat4) -> Affine2 {
@@ -336,20 +390,26 @@ pub fn bake_mesh_group_pins(
         let child_origin = drawable_mesh_origin(arena, child_id);
 
         let child_global = transforms.get(child_id);
-        let child_to_mg = mg_global_inv * child_global;
+        let child_to_group = affine2_from_mat4(mg_global_inv * child_global);
 
         // A closest-edge fallback smears edge deformation and drifts features at
         // extreme poses. GPU draws `v - origin`; lookups use the same space.
         let mut vertices = Vec::with_capacity(child_verts.len());
         for &v in child_verts {
-            let v_in_mg = transform_point(child_to_mg, v - child_origin);
-            vertices.push(rest_triangle(v_in_mg).unwrap_or(0));
+            let p = child_to_group.transform_point2(v - child_origin);
+            let hit = rest_triangle(p);
+            let triangle = hit.unwrap_or(0);
+            let weights = hit
+                .and_then(|id| triangle_vertices_raw(&mg_local, &mg_mesh.indices, id))
+                .map_or([f32::NAN; 3], |(a, b, c)| barycentric(p, a, b, c));
+            vertices.push(Pin { triangle, weights });
         }
         if !vertices.is_empty() {
             out.per_child.insert(
                 child_id,
                 ChildPins {
                     vertices,
+                    child_to_group,
                     observed_vertices: None,
                 },
             );
@@ -487,7 +547,6 @@ pub fn propagate_mesh_group_deforms(
     let mut cur_deform_scratch = std::mem::take(&mut arena.mg_cur_deform_scratch);
     let mut deformed_mg_vertices = std::mem::take(&mut arena.mg_deformed_vertices_scratch);
     let mut mg_local = std::mem::take(&mut arena.mg_local_scratch);
-    let mut child_ids: smallvec::SmallVec<[NodeIdx; 8]> = smallvec::SmallVec::new();
 
     // Ancestor-first, so an outer MG pushes into a nested MG's stack before
     // the inner combines.
@@ -511,7 +570,8 @@ pub fn propagate_mesh_group_deforms(
         }
 
         // Propagation still runs at zero MG deform: a child may have its own.
-        child_ids.clear();
+        let pins;
+        let generation;
         let mg_zero;
         {
             let Some(node) = arena.get(mg_id) else {
@@ -520,7 +580,8 @@ pub fn propagate_mesh_group_deforms(
             let NodeKind::MeshGroup(mg) = &node.kind else {
                 continue;
             };
-            child_ids.extend(mg.pins.per_child.keys().copied());
+            pins = std::sync::Arc::clone(&mg.pins);
+            generation = mg.deform_stack.generation();
 
             let mg_combined = mg.deform_stack.combined();
             mg_zero = mg_combined.iter().all(|v| *v == Vec2::ZERO);
@@ -544,7 +605,7 @@ pub fn propagate_mesh_group_deforms(
             continue;
         };
 
-        for &child_id in &child_ids {
+        for (&child_id, child_pins) in &pins.per_child {
             let child_global = transforms.get(child_id);
             let Some(child_global_inv) = checked_affine_inverse(child_global) else {
                 continue;
@@ -555,14 +616,19 @@ pub fn propagate_mesh_group_deforms(
             let mg_to_child_2d = affine2_from_mat4(mg_to_child_4);
             propagate_to_child(
                 arena,
-                mg_id,
+                GroupSample {
+                    parent: mg_id,
+                    generation,
+                    to_group: child_to_mg_2d,
+                    to_child: mg_to_child_2d,
+                    observed_only: child_pins.observed_vertices.is_some(),
+                },
                 child_id,
+                child_pins,
                 &mut scratch,
                 &mut cur_deform_scratch,
                 &mg_local,
                 &deformed_mg_vertices,
-                child_to_mg_2d,
-                mg_to_child_2d,
                 mg_zero,
             );
         }
@@ -676,27 +742,10 @@ fn warp_at(arena: &Arena, mg_id: NodeIdx, p: Vec2, mg_local: &[Vec2]) -> Option<
     };
     let mg_indices = &mg.mesh.indices;
     let combined = mg.deform_stack.combined();
-    let tri_idx = match &mg.bins {
-        Some(bins) => bins.find(mg_local, mg_indices, p, 0),
-        None => find_triangle_strict_hint(mg_local, mg_indices, p, 0),
-    }?;
-    let base_idx = tri_idx as usize * 3;
-    let i0 = mg_indices.get(base_idx).map(|i| i as usize);
-    let i1 = mg_indices.get(base_idx + 1).map(|i| i as usize);
-    let i2 = mg_indices.get(base_idx + 2).map(|i| i as usize);
-    let (a, b, c) = match (i0, i1, i2) {
-        (Some(a), Some(b), Some(c))
-            if a < mg_local.len()
-                && b < mg_local.len()
-                && c < mg_local.len()
-                && a < combined.len()
-                && b < combined.len()
-                && c < combined.len() =>
-        {
-            (a, b, c)
-        }
-        _ => return None,
-    };
+    let [a, b, c] = locate_triangle(mg.bins.as_deref(), mg_local, mg_indices, p, 0)?;
+    if a.max(b).max(c) >= combined.len() {
+        return None;
+    }
     let w = barycentric(p, mg_local[a], mg_local[b], mg_local[c]);
     if w[0].is_nan() {
         return None;
@@ -710,115 +759,79 @@ fn warp_at(arena: &Arena, mg_id: NodeIdx, p: Vec2, mg_local: &[Vec2]) -> Option<
 )]
 fn propagate_to_child(
     arena: &mut Arena,
-    mg_id: NodeIdx,
+    sample: GroupSample,
     child_id: NodeIdx,
+    pins: &ChildPins,
     scratch: &mut Vec<Vec2>,
     cur_deform_scratch: &mut Vec<Vec2>,
     mg_local: &[Vec2],
     deformed_mg_vertices: &[Vec2],
-    child_to_mg_2d: Affine2,
-    mg_to_child_2d: Affine2,
     mg_zero: bool,
 ) {
-    // Deactivate the prior Node(mg_id) source first, so every early return
-    // leaves it dropped, as if this MG never propagated.
-    let cur_len = {
-        let Some(child) = arena.get_mut(child_id) else {
-            return;
-        };
-        let stack = match &mut child.kind {
-            NodeKind::Part(p) => Some(&mut p.deform_stack),
-            NodeKind::MeshGroup(mg) => Some(&mut mg.deform_stack),
-            _ => None,
-        };
-        let Some(stack) = stack else { return };
-        stack.clear_source(DeformSource::Node(mg_id));
-        stack.sum_active_into(cur_deform_scratch);
-        cur_deform_scratch.len()
+    let mg_id = sample.parent;
+    let Some(child) = arena.get_mut(child_id) else {
+        return;
     };
-
+    let stack = match &mut child.kind {
+        NodeKind::Part(p) => &mut p.deform_stack,
+        NodeKind::MeshGroup(mg) => &mut mg.deform_stack,
+        _ => return,
+    };
+    if stack.reuse_group(sample) {
+        arena.mg_written_sources.push((child_id, mg_id));
+        return;
+    }
     {
-        let Some(mg_node) = arena.get(mg_id) else {
+        let Some(NodeKind::MeshGroup(mg)) = arena.get(mg_id).map(|n| &n.kind) else {
             return;
         };
-        let NodeKind::MeshGroup(mg) = &mg_node.kind else {
+        let Some(child) = arena.get(child_id) else {
             return;
         };
-        let Some(pins) = mg.pins.per_child.get(&child_id) else {
-            return;
-        };
-
-        let Some(child_node) = arena.get(child_id) else {
-            return;
-        };
-        let (child_verts, child_origin): (&[Vec2], Vec2) = match &child_node.kind {
-            NodeKind::Part(p) => (&p.mesh.vertices, p.mesh.origin),
-            NodeKind::MeshGroup(mg) => (&mg.mesh.vertices, mg.mesh.origin),
+        let (mesh, stack) = match &child.kind {
+            NodeKind::Part(p) => (&p.mesh, &p.deform_stack),
+            NodeKind::MeshGroup(mg) => (&mg.mesh, &mg.deform_stack),
             _ => return,
         };
-        if cur_len != child_verts.len() {
+        let n = mesh.vertices.len();
+        if stack.vert_count() != n || pins.vertices.len() != n {
+            return;
+        }
+        let current = stack.active_offsets(cur_deform_scratch);
+        let rest = current.is_none() && pins.child_to_group == sample.to_group;
+        if mg_zero && current.is_none_or(|offsets| offsets.iter().all(|d| *d == Vec2::ZERO)) {
             return;
         }
 
-        // Zero deform on both sides emits all-zero deltas; skipping saves ~1ms per
-        // frame on a complex model.
-        let child_zero = cur_deform_scratch.iter().all(|v| *v == Vec2::ZERO);
-        if mg_zero && child_zero {
-            scratch.clear();
-            return;
-        }
-
-        let mg_indices = &mg.mesh.indices;
-        let vert_count = mg_local.len().min(deformed_mg_vertices.len());
-        let bins = mg.bins.as_ref();
-        let n = child_verts.len();
+        let indices = &mg.mesh.indices;
         scratch.clear();
         let offset = |i: usize| {
-            let base_v = child_verts[i];
-            let cv_child_local = base_v - child_origin + cur_deform_scratch[i];
-            let cv_mg_local = child_to_mg_2d.transform_point2(cv_child_local);
-
-            // Only strict containment may decide to leave an outside vertex alone.
-            let hint = pins.vertices.get(i).copied().unwrap_or(0);
-            let tri_idx = match bins {
-                Some(bins) => bins.find(mg_local, mg_indices, cv_mg_local, hint),
-                None => find_triangle_strict_hint(mg_local, mg_indices, cv_mg_local, hint),
-            };
-            let Some(tri_idx) = tri_idx else {
-                return Vec2::ZERO;
-            };
-
-            let base_idx = tri_idx as usize * 3;
-            let i0 = mg_indices.get(base_idx).map(|i| i as usize);
-            let i1 = mg_indices.get(base_idx + 1).map(|i| i as usize);
-            let i2 = mg_indices.get(base_idx + 2).map(|i| i as usize);
-            let (a_idx, b_idx, c_idx) = match (i0, i1, i2) {
-                (Some(a), Some(b_), Some(c))
-                    if a < vert_count && b_ < vert_count && c < vert_count =>
-                {
-                    (a, b_, c)
-                }
-                _ => {
+            let base = mesh.vertices[i] - mesh.origin;
+            let delta = current.map_or(Vec2::ZERO, |d| d[i]);
+            let pin = pins.vertices[i];
+            let (triangle, weights) = if rest {
+                let Some(tri) = triangle_indices(indices, pin.triangle, mg_local.len()) else {
                     return Vec2::ZERO;
-                }
+                };
+                (tri, pin.weights)
+            } else {
+                let p = sample.to_group.transform_point2(base + delta);
+                let Some(tri) =
+                    locate_triangle(mg.bins.as_deref(), mg_local, indices, p, pin.triangle)
+                else {
+                    return Vec2::ZERO;
+                };
+                let [a, b, c] = tri;
+                (tri, barycentric(p, mg_local[a], mg_local[b], mg_local[c]))
             };
-
-            let weights = barycentric(
-                cv_mg_local,
-                mg_local[a_idx],
-                mg_local[b_idx],
-                mg_local[c_idx],
-            );
             if weights[0].is_nan() {
                 return Vec2::ZERO;
             }
-
-            let mg_local_pos = deformed_mg_vertices[a_idx] * weights[0]
-                + deformed_mg_vertices[b_idx] * weights[1]
-                + deformed_mg_vertices[c_idx] * weights[2];
-
-            let new_pos_child_local = mg_to_child_2d.transform_point2(mg_local_pos);
-            new_pos_child_local - (base_v - child_origin) - cur_deform_scratch[i]
+            let [a, b, c] = triangle;
+            let pos = deformed_mg_vertices[a] * weights[0]
+                + deformed_mg_vertices[b] * weights[1]
+                + deformed_mg_vertices[c] * weights[2];
+            sample.to_child.transform_point2(pos) - base - delta
         };
         if let Some(vertices) = &pins.observed_vertices {
             scratch.resize(n, Vec2::ZERO);
@@ -841,7 +854,7 @@ fn propagate_to_child(
         _ => None,
     };
     if let Some(stack) = stack
-        && stack.write_source(DeformSource::Node(mg_id), scratch)
+        && stack.write_group(sample, scratch)
     {
         arena.mg_written_sources.push((child_id, mg_id));
     }
@@ -1567,16 +1580,40 @@ mod tests {
         // (4.4,0). Sampling at the base would give (4.0,0).
         let (mut puppet, child_id) = build();
         let mut tx = GlobalTransforms::new();
-        puppet.compute_transforms(&mut tx);
-        propagate_mesh_group_deforms(&mut puppet, &mut tx, Mat4::IDENTITY);
-        puppet.combine_deforms();
-        let node = puppet.get(child_id).unwrap();
-        let NodeKind::Part(part) = &node.kind else {
-            panic!()
-        };
-        let c = part.deform_stack.combined()[0];
-        assert!((c.x - 4.4).abs() < 1e-4, "got {c:?}");
-        assert!(c.y.abs() < 1e-4, "got {c:?}");
+        for (delta, translation, expected) in [
+            (2., 0., 4.4),
+            (2., 0., 4.4),
+            (3., 0., 5.6),
+            (3., 1., 5.8),
+            (0., 0., 2.0),
+            (0., 1., 2.2),
+            (0., 8., 0.0),
+        ] {
+            let node = puppet.get_mut(child_id).unwrap();
+            node.transform.translation.x = translation;
+            let NodeKind::Part(part) = &mut node.kind else {
+                panic!()
+            };
+            let value = Vec2::new(delta, 0.);
+            let source = DeformSource::Param(1);
+            part.deform_stack.reset();
+            if !part.deform_stack.reuse_param(source, value) {
+                assert!(part.deform_stack.write_param(source, value, &[value]));
+            }
+            puppet.mark_transform_dirty(child_id);
+            puppet.compute_transforms(&mut tx);
+            propagate_mesh_group_deforms(&mut puppet, &mut tx, Mat4::IDENTITY);
+            puppet.combine_deforms();
+            let NodeKind::Part(part) = &puppet.get(child_id).unwrap().kind else {
+                panic!()
+            };
+            let c = part.deform_stack.combined()[0];
+            assert!(
+                (c.x - expected).abs() < 1e-4,
+                "expected {expected}, got {c:?}"
+            );
+            assert!(c.y.abs() < 1e-4, "got {c:?}");
+        }
     }
 
     #[test]
@@ -2050,7 +2087,10 @@ mod tests {
         arena.compute_transforms(&mut tx);
         let pins = bake_mesh_group_pins(&arena, &tx, mg_id);
         let child_pins = pins.per_child.get(&child_id).expect("child pins present");
-        assert_eq!(child_pins.vertices[0], 0, "should fall inside triangle 0");
+        assert_eq!(
+            child_pins.vertices[0].triangle, 0,
+            "should fall inside triangle 0"
+        );
         if let Some(node) = arena.get_mut(mg_id)
             && let NodeKind::MeshGroup(mg) = &mut node.kind
         {
