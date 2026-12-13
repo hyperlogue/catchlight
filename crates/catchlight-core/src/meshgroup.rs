@@ -742,10 +742,11 @@ fn warp_at(arena: &Arena, mg_id: NodeIdx, p: Vec2, mg_local: &[Vec2]) -> Option<
     };
     let mg_indices = &mg.mesh.indices;
     let combined = mg.deform_stack.combined();
-    let [a, b, c] = locate_triangle(mg.bins.as_deref(), mg_local, mg_indices, p, 0)?;
-    if a.max(b).max(c) >= combined.len() {
-        return None;
-    }
+    let tri = match &mg.bins {
+        Some(bins) => bins.find(mg_local, mg_indices, p, 0),
+        None => find_triangle_strict_hint(mg_local, mg_indices, p, 0),
+    }?;
+    let [a, b, c] = triangle_indices(mg_indices, tri, mg_local.len().min(combined.len()))?;
     let w = barycentric(p, mg_local[a], mg_local[b], mg_local[c]);
     if w[0].is_nan() {
         return None;
@@ -810,6 +811,9 @@ fn propagate_to_child(
             let delta = current.map_or(Vec2::ZERO, |d| d[i]);
             let pin = pins.vertices[i];
             let (triangle, weights) = if rest {
+                if pin.weights[0].is_nan() {
+                    return Vec2::ZERO;
+                }
                 let Some(tri) = triangle_indices(indices, pin.triangle, mg_local.len()) else {
                     return Vec2::ZERO;
                 };
@@ -822,11 +826,12 @@ fn propagate_to_child(
                     return Vec2::ZERO;
                 };
                 let [a, b, c] = tri;
-                (tri, barycentric(p, mg_local[a], mg_local[b], mg_local[c]))
+                let w = barycentric(p, mg_local[a], mg_local[b], mg_local[c]);
+                if w[0].is_nan() {
+                    return Vec2::ZERO;
+                }
+                (tri, w)
             };
-            if weights[0].is_nan() {
-                return Vec2::ZERO;
-            }
             let [a, b, c] = triangle;
             let pos = deformed_mg_vertices[a] * weights[0]
                 + deformed_mg_vertices[b] * weights[1]
