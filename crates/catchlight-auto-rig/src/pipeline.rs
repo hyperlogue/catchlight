@@ -9,6 +9,7 @@ use crate::grid::Rgb8;
 use crate::headgraph;
 use crate::repair::Options;
 use crate::rig::build::{Rig, document};
+use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::fields::{self, Override};
 use crate::rig::fits::{fit_hair, fit_mouth};
 use crate::rig::frame::{self, Anchors};
@@ -42,7 +43,7 @@ pub struct Character {
     picture: Rgb8,
     stack: Stack,
     anchors: Anchors,
-    options: Options,
+    tune_hair: bool,
     head: Option<FittedHead>,
     tuning: Vec<Override>,
 }
@@ -52,13 +53,24 @@ impl Character {
         let mut layers = source.layers()?;
         let picture = reference(&layers);
         crate::repair(&mut layers, options);
-        let stack = Stack::from_layers(&layers);
+        Self::from_stack(Stack::from_layers(&layers), picture, options.tune_hair)
+    }
+
+    /// Start from repaired paint, before the head, chest and neck joins.
+    /// The reference uses the same canvas as the stack.
+    pub fn from_stack(stack: Stack, picture: Rgb8, tune_hair: bool) -> Result<Self> {
+        let (height, width) = picture.shape();
+        if stack.world.x != width as f64 || stack.world.y != height as f64 {
+            return Err(RigError::Source(
+                "reference and stack canvases differ".into(),
+            ));
+        }
         let anchors = frame::measure(&stack)?;
         Ok(Self {
             picture,
             stack,
             anchors,
-            options,
+            tune_hair,
             head: None,
             tuning: Vec::new(),
         })
@@ -131,27 +143,38 @@ impl Character {
     }
 
     pub fn build(self, art: &ExpressionArt) -> Result<Model> {
-        let mut model = self.assemble(art)?;
-        crate::standard::move_to_controls(&mut model)?;
-        Ok(model)
+        let guides = self.guides(art)?;
+        self.build_with_guides(&guides)
     }
 
-    /// The model with its visemes still written as param settings.
-    fn assemble(self, art: &ExpressionArt) -> Result<Model> {
-        let guides = enhance(
+    /// Read the expression art once for a family of tuning variants.
+    pub fn guides(&self, art: &ExpressionArt) -> Result<ExpressionGuides> {
+        enhance(
             &self.stack,
             &self.anchors,
             &self.picture,
             art.mouth_sheet.as_deref(),
             art.closed_eyes.as_deref(),
-        )?;
+        )
+    }
+
+    /// Reuse guides measured against this character's original stack.
+    pub fn build_with_guides(self, guides: &ExpressionGuides) -> Result<Model> {
+        let mut model = self.assemble(guides)?;
+        crate::standard::move_to_controls(&mut model)?;
+        Ok(model)
+    }
+
+    /// The model with its visemes still written as param settings.
+    fn assemble(self, guides: &ExpressionGuides) -> Result<Model> {
+        guides.check()?;
         let rig = if let Some(head) = self.head {
             drop(self.stack);
             let mut rig = Rig::measured(
                 &head.stack,
                 head.anchors,
                 head.tuning,
-                Some(&guides),
+                Some(guides),
                 &self.tuning,
             )?
             .with_track(head.track);
@@ -160,11 +183,11 @@ impl Character {
             rig
         } else {
             let stack = prepare(self.stack, self.anchors, None);
-            Rig::tuned(&stack, Some(&guides), &self.tuning)?
+            Rig::tuned(&stack, Some(guides), &self.tuning)?
         };
         let mut model = Model::from_clm_file(&document(&rig)?)?;
         fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
-        if self.options.tune_hair {
+        if self.tune_hair {
             fit_hair(&mut model)?;
         }
         crate::standard::author(&mut model)?;
@@ -258,7 +281,12 @@ mod tests {
         assert!(value("uw", "mouth_funnel") > value("aa", "mouth_funnel"));
         assert!(value("ss", "teeth_upper_raise") < value("aa", "teeth_upper_raise"));
 
-        let again = build_model(&export(), &art, Options::default()).unwrap();
+        let mut layers = export().layers().unwrap();
+        let picture = reference(&layers);
+        crate::repair(&mut layers, Options::default());
+        let character = Character::from_stack(Stack::from_layers(&layers), picture, true).unwrap();
+        let guides = character.guides(&art).unwrap();
+        let again = character.build_with_guides(&guides).unwrap();
         assert_eq!(model.to_clm_bytes().unwrap(), again.to_clm_bytes().unwrap());
     }
 
@@ -387,10 +415,9 @@ mod tests {
             ..ExpressionArt::default()
         };
         let source = export();
-        let before = Character::new(&source, Options::default())
-            .unwrap()
-            .assemble(&art)
-            .unwrap();
+        let character = Character::new(&source, Options::default()).unwrap();
+        let guides = character.guides(&art).unwrap();
+        let before = character.assemble(&guides).unwrap();
         let after = build_model(&source, &art, Options::default()).unwrap();
 
         let data = after.extension::<Expressions>().unwrap();

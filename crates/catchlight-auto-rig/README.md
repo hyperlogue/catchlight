@@ -19,3 +19,9 @@ std::fs::write("portrait.clm", model.to_clm_bytes()?)?;
 # Ok(())
 # }
 ```
+
+For already repaired artwork, start with `Character::from_stack` before the
+head, chest and neck joins. Read the expression art once with
+`Character::guides` and reuse it with `build_with_guides` on clones of that
+character. To compare hair settings, disable `tune_hair` and call
+`rig::fits::fit_hair_with` on a fresh clone of the resulting model per variant.

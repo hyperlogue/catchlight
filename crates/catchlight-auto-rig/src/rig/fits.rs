@@ -21,17 +21,23 @@ pub fn fit_hair(model: &mut Model) -> Result<()> {
     fit_hair_with(model, DEFAULT_AMPLITUDE, DEFAULT_DAMPING)
 }
 
-fn fit_hair_with(model: &mut Model, amplitude: f64, damping: f64) -> Result<()> {
+/// Fit a fresh copy of the pre-fit model for each variation.
+pub fn fit_hair_with(model: &mut Model, amplitude: f64, damping: f64) -> Result<()> {
+    if !amplitude.is_finite() || amplitude < 0.0 || !damping.is_finite() || damping <= 0.0 {
+        return Err(crate::RigError::Rig(
+            "expected finite nonnegative amplitude and positive damping".into(),
+        ));
+    }
     let mut fitted = model.clone();
     if hair_sway::fit(&mut fitted, amplitude, damping)?.is_none() {
-        fit_spines(&mut fitted, amplitude)?;
+        fit_spines(&mut fitted, amplitude, damping)?;
     }
     motion_fit::fit_drive(&mut fitted)?;
     *model = fitted;
     Ok(())
 }
 
-fn fit_spines(model: &mut Model, amplitude: f64) -> Result<()> {
+fn fit_spines(model: &mut Model, amplitude: f64, damping: f64) -> Result<()> {
     let parts = hair_parts(model);
     if parts.is_empty() {
         return Ok(());
@@ -39,7 +45,7 @@ fn fit_spines(model: &mut Model, amplitude: f64) -> Result<()> {
     let folds = hair_folds(model, &parts, false)?;
     motion_fit::fit_compression(model, folds)?;
     let reference = motion_fit::calibration_amplitude(amplitude);
-    motion_fit::scale_responses(model, reference, 1.0)?;
+    motion_fit::scale_responses(model, reference, damping)?;
     let folds = hair_folds(model, &parts, false)?;
     let burst = motion_fit::fit_envelope(model, folds, false)?;
     let release = hair_folds(model, &parts, true)?;
@@ -80,6 +86,14 @@ mod tests {
             assert_eq!(hair_responses(&spines).len(), 2);
             assert!(!folds(&spines));
         }
+    }
+
+    #[test]
+    fn custom_damping_reaches_the_original_strands_without_painted_chains() {
+        let mut model = hair(0.1, 0.02).unwrap();
+        model.delete_node(&node("face").unwrap()).unwrap();
+        fit_hair_with(&mut model, DEFAULT_AMPLITUDE, 1.5).unwrap();
+        assert_eq!(hair_responses(&model)[1].2.damping_ratio, 0.75);
     }
 
     #[test]
