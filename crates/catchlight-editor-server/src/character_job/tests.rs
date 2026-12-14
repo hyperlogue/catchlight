@@ -904,12 +904,44 @@ fn a_rig_over_hand_edits_saves_a_version_that_brings_back_model_and_job() {
         let files = jobs.files(&id).held().unwrap();
         files
             .extension(
-                &catchlight_auto_rig::tuning::key().unwrap(),
+                &catchlight_project::tuning::key().unwrap(),
                 &catchlight_project::MemoryStore::new(),
             )
             .unwrap()
             .unwrap()
     };
+    // This face has no generated controls. Add an artist's own slider so a
+    // re-rig and restore must swap the catalog as well as the model.
+    use catchlight_project::tuning::{Control, Property, Sample, Target, TuningDefinition};
+    let model = jobs.editor.with_model(id, Clone::clone).unwrap();
+    let property = Property::Translation(model.root().unwrap().clone());
+    let start = property.capture(&model).unwrap();
+    let def = TuningDefinition {
+        id: "pose".into(),
+        name: "Pose".into(),
+        description: String::new(),
+        control: Control::Slider {
+            keys: vec![0., 1.],
+            default: 0.,
+        },
+        targets: vec![Target {
+            property,
+            samples: vec![start, Sample::Numbers(vec![15., 0.])],
+        }],
+    };
+    let mut custom = catchlight_project::ProjectModel {
+        name: "face".into(),
+        model,
+        files: Default::default(),
+    };
+    catchlight_project::tuning::install(&mut custom, vec![def], ().into()).unwrap();
+    jobs.editor
+        .with_session(id, |session| {
+            session.files.install_tuning(&custom.files)?;
+            session.hand_files_to_project();
+            Ok(())
+        })
+        .unwrap();
     let initial = tuning();
     jobs.hand_edit(&id, "by hand");
     assert!(jobs.jobs().hand_edited(id).unwrap());

@@ -23,12 +23,11 @@ std::fs::write("portrait.clm", portrait.model.to_clm_bytes()?)?;
 
 Save the result with `catchlight_project::Project::create` and a
 `catchlight_project_sqlite::ClpFile`, or run
-`catchlight-editor rig portrait.psd -o portrait.clp`. The Project keeps
-`catchlight.tuning` alongside each rig. Use `tuning::read` and `tuning::apply`
-with that model and its store to adjust hair swing, mouth lead and garment
-shading where available. Reset with `Settings::default()`. Tune before
-hand-editing the model. Applying stale settings fails to protect those edits.
-Only the result of tuning goes into a playback export.
+`catchlight-editor rig portrait.psd -o portrait.clp`. Project builds bake verified
+hair responses, calibrated mouth offsets and matched garment images into
+the model’s `catchlight.tuning` controls where available. Inspect them with
+`catchlight_project::tuning::read`, change one with `select`, or restore its
+default with `reset`. Playback exports contain only the resulting pose and art.
 
 For already repaired artwork, start with `Character::from_stack` before the
 head, chest and neck joins. Read the expression art once with

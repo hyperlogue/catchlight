@@ -260,11 +260,13 @@ mod tests {
                     .unwrap();
             let held = project.models.values_mut().next().unwrap();
             let store = catchlight_project::MemoryStore::new();
-            let settings = crate::tuning::Settings {
-                clothing_shading: crate::tuning::ClothingShading::Drawn,
-                ..Default::default()
-            };
-            crate::tuning::apply(held, &store, settings).unwrap();
+            catchlight_project::tuning::select(
+                held,
+                &store,
+                "clothing-shading",
+                catchlight_project::tuning::TuningValue::Choice("drawn".into()),
+            )
+            .unwrap();
             let model = &held.model;
             let ids = ["thigh-l", "shin-l", "fringe", "ponytail"].map(|key| node(key).unwrap());
             let rest = geometry(model, &[], &ids).unwrap();

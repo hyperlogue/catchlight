@@ -19,7 +19,7 @@ pub struct KeptFiles {
 }
 
 fn tuning_prefix() -> io::Result<String> {
-    let key = catchlight_auto_rig::tuning::key().map_err(io::Error::other)?;
+    let key = catchlight_project::tuning::key().map_err(io::Error::other)?;
     Ok(catchlight_project::extension_prefix(&key))
 }
 

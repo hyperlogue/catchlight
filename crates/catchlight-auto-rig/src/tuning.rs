@@ -1,36 +1,21 @@
-//! Reversible auto-rig adjustments kept with the model in a Project.
-//! A normal model export plays the selected settings without these files.
+//! Bake the rig-specific fits into ordinary project controls.
+use std::collections::HashMap;
 
-use std::collections::BTreeMap;
-use std::num::NonZeroU32;
-use std::sync::Arc;
-
-use catchlight_core::{ExtensionKey, Model, ModelNodeKind, TexId};
-use catchlight_project::{
-    BlobHash, Files, ProjectError, ProjectExtension, ProjectModel, ProjectStore,
+use catchlight_core::{Model, ModelNodeKind, TexId};
+use catchlight_project::tuning::{
+    self, Axis, Control, ModelPatch, Property, Sample, Target, TuningDefinition,
 };
-use serde::{Deserialize, Serialize};
+use catchlight_project::{BlobHash, Files, ProjectModel};
 
 use crate::error::{Result, RigError};
-use crate::ops::pil;
+use crate::ops::par;
 use crate::repair::Clothing;
 use crate::rig::{compact, motion_fit, mouth_follow};
 use crate::rigmeasure::hair_parts;
 use crate::standard;
 
-pub const KEY: &str = "catchlight.tuning";
-pub const SCHEMA: NonZeroU32 = NonZeroU32::MIN;
-const BEFORE: &str = "before-hair";
-const BUILT: &str = "as-built";
-
-pub fn key() -> Result<ExtensionKey> {
-    ExtensionKey::new(KEY).map_err(|e| RigError::Rig(e.to_string()))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy)]
 pub enum HairSwing {
-    #[default]
     AsBuilt,
     Looser,
     Calmer,
@@ -54,240 +39,228 @@ impl HairSwing {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClothingShading {
-    #[default]
-    Cleaned,
-    Drawn,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-pub struct Settings {
-    pub hair_swing: HairSwing,
-    /// None keeps the original calibration.
-    pub mouth_lead: Option<f64>,
-    pub clothing_shading: ClothingShading,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Controls {
-    pub active: Settings,
-    pub hair_swing: bool,
-    pub mouth_lead: Option<mouth_follow::LeadRange>,
-    pub garments: Vec<TexId>,
-    model_hash: String,
-}
-
-fn invalid(reason: &str) -> RigError {
-    RigError::Rig(format!("{KEY}: {reason}"))
-}
-
-impl Controls {
-    fn validate(&self, settings: Settings) -> Result<()> {
-        if !self.hair_swing && settings.hair_swing != HairSwing::AsBuilt {
-            return Err(invalid("hair swing unavailable"));
-        }
-        if let Some(value) = settings.mouth_lead
-            && !self
-                .mouth_lead
-                .is_some_and(|range| value.is_finite() && (range.min..=range.max).contains(&value))
-        {
-            return Err(invalid("mouth lead outside the calibrated range"));
-        }
-        if self.garments.is_empty() && settings.clothing_shading == ClothingShading::Drawn {
-            return Err(invalid("drawn clothing unavailable"));
-        }
-        Ok(())
-    }
-
-    fn save(&self, extension: &mut ProjectExtension, files: &mut Files) -> Result<()> {
-        extension
-            .info
-            .metadata
-            .insert("controls".into(), serde_json::to_value(self)?);
-        files.put_extension(extension)?;
-        Ok(())
-    }
-}
-
-fn hash(model: &Model) -> Result<String> {
-    Ok(BlobHash::of(&model.to_clm_bytes()?).to_string())
-}
-
-fn garments(model: &Model, clothing: Clothing, rows: &mut Files) -> Result<Vec<TexId>> {
-    let mut ids = Vec::new();
+fn clothes(model: &Model, clothing: Clothing) -> Result<Option<TuningDefinition>> {
+    let mut targets = Vec::new();
     for (name, (drawn, cleaned)) in clothing {
-        let Some(ModelNodeKind::Part(part)) = model
-            .node_ids()
-            .filter_map(|id| model.node(id))
-            .find(|node| node.properties.name.as_str() == name)
-            .map(|node| &node.kind)
-        else {
+        let Some(id) = model.node_ids().find(|id| {
+            model.node(id).is_some_and(|n| {
+                n.properties.name.as_str() == name && matches!(n.kind, ModelNodeKind::Part(_))
+            })
+        }) else {
             continue;
         };
-        let Some(albedo) = part.albedo() else {
-            continue;
-        };
-        let Some(texture) = model.texture(albedo) else {
+        let property = Property::Texture(id.clone());
+        let Ok(Sample::Texture(texture)) = property.capture(model) else {
             continue;
         };
         // A later repair or the body fit may have repainted this receiver.
-        if texture.data.as_ref() != compact::png(&cleaned)? || drawn.alpha() != cleaned.alpha() {
+        if texture.data != compact::png(&cleaned)? || drawn.alpha() != cleaned.alpha() {
             continue;
         }
-        let original = compact::png(&drawn)?;
-        if original == texture.data.as_ref() {
+        let data = compact::png(&drawn)?;
+        if data == texture.data {
             continue;
         }
-        let i = ids.len();
-        rows.put(format!("clothing/{i}/drawn.png"), original)?;
-        rows.put(format!("clothing/{i}/cleaned.png"), texture.data.clone())?;
-        ids.push(albedo.clone());
+        let mut original = texture.clone();
+        original.id = TexId::new(format!("drawn/{}", BlobHash::of(&data)))
+            .map_err(|e| RigError::Rig(e.to_string()))?;
+        original.data = data;
+        targets.push(Target {
+            property,
+            samples: vec![Sample::Texture(texture), Sample::Texture(original)],
+        });
     }
-    Ok(ids)
+    Ok((!targets.is_empty()).then(|| TuningDefinition {
+        id: "clothing-shading".into(),
+        name: "Clothing shading".into(),
+        description: "Switch the matched garments between repaired and drawn shading.".into(),
+        control: Control::Choice {
+            options: vec!["cleaned".into(), "drawn".into()],
+            default: "cleaned".into(),
+        },
+        targets,
+    }))
 }
 
-pub(crate) fn create(
+fn changes(model: &Model, other: &Model) -> Result<ModelPatch> {
+    let mut writes = Vec::new();
+    let mut capture = |p: Property| -> Result<()> {
+        let value = p.capture(other)?;
+        if p.capture(model)? != value {
+            writes.push((p, value));
+        }
+        Ok(())
+    };
+    for id in model.param_ids() {
+        capture(Property::ParamRange(id.clone()))?;
+    }
+    for id in model.nodes_in_order() {
+        if matches!(
+            model.node(&id).map(|n| &n.kind),
+            Some(ModelNodeKind::MotionResponse(_))
+        ) {
+            capture(Property::MotionResponse(id))?;
+        }
+    }
+    for binding in model.bindings() {
+        let Some(cells) = binding.values().deform_cells() else {
+            continue;
+        };
+        if other
+            .binding(binding.key())
+            .is_some_and(|b| b.values() == binding.values())
+        {
+            continue;
+        }
+        for cell in cells {
+            for axis in [Axis::X, Axis::Y] {
+                capture(Property::Deform {
+                    node: binding.node().clone(),
+                    params: binding.params().iter().cloned().collect(),
+                    cell: [cell.x, cell.y],
+                    axis,
+                })?;
+            }
+        }
+    }
+    let patch = ModelPatch { writes };
+    let mut check = model.clone();
+    patch.apply_to(&mut check)?;
+    // A fallback fitter can build a different response tree. Never offer
+    // a partial preset that cannot reproduce the validated fit.
+    if check.to_clm_structure()? != other.to_clm_structure()? {
+        return Err(RigError::Rig("the fit requires structural changes".into()));
+    }
+    Ok(patch)
+}
+
+fn samples(model: &Model, patches: Vec<ModelPatch>) -> Result<Vec<Target>> {
+    let count = patches.len();
+    let mut indices = HashMap::new();
+    let mut targets = Vec::<Target>::new();
+    for (index, patch) in patches.into_iter().enumerate() {
+        for (property, value) in patch.writes {
+            let slot = indices
+                .entry(property.clone())
+                .or_insert_with(|| targets.len());
+            if *slot == targets.len() {
+                let original = property.capture(model)?;
+                targets.push(Target {
+                    property,
+                    samples: vec![original; count],
+                });
+            }
+            targets[*slot].samples[index] = value;
+        }
+    }
+    Ok(targets)
+}
+
+fn hair_choices(base: &Model, model: &Model) -> Result<Option<TuningDefinition>> {
+    let parts = hair_parts(model);
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    let before = motion_fit::all_folds(model, &parts)?;
+    let fits = par::map(
+        &[
+            ("looser", HairSwing::Looser),
+            ("calmer", HairSwing::Calmer),
+            ("subtler", HairSwing::Subtler),
+            ("livelier", HairSwing::Livelier),
+        ],
+        |&(name, swing)| -> Result<_> {
+            let mut candidate = crate::pipeline::assemble(base.clone(), Some(swing))?;
+            standard::move_to_controls(&mut candidate)?;
+            for (part, folds) in motion_fit::all_folds(&candidate, &parts)? {
+                let old = before
+                    .get(&part)
+                    .ok_or_else(|| RigError::Rig(format!("no reference folds for {part}")))?;
+                if folds.flipped > old.flipped || folds.squeezed > old.squeezed {
+                    return Err(RigError::Rig(format!("{name} worsens folds in {part}")));
+                }
+            }
+            Ok((name, changes(model, &candidate)?))
+        },
+    );
+    let mut options = vec!["as-built".to_owned()];
+    let mut patches = vec![ModelPatch { writes: vec![] }];
+    for fit in fits {
+        match fit {
+            Ok((name, patch)) if !patch.writes.is_empty() => {
+                options.push(name.into());
+                patches.push(patch);
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!("omitting a hair preset: {error}"),
+        }
+    }
+    if options.len() == 1 {
+        return Ok(None);
+    }
+    Ok(Some(TuningDefinition {
+        id: "hair-swing".into(),
+        name: "Hair swing".into(),
+        description: "Choose a fitted hair response.".into(),
+        control: Control::Choice {
+            options,
+            default: "as-built".into(),
+        },
+        targets: samples(model, patches)?,
+    }))
+}
+
+fn mouth(model: &Model) -> Result<Option<TuningDefinition>> {
+    let Some(range) = mouth_follow::lead_range(model)? else {
+        return Ok(None);
+    };
+    let mut keys = vec![range.min, range.default, range.max];
+    keys.dedup();
+    let mut patches = Vec::new();
+    for &lead in &keys {
+        patches.push(if lead == range.default {
+            ModelPatch { writes: vec![] }
+        } else {
+            changes(model, &mouth_follow::with_lead(model, lead)?)?
+        });
+    }
+    let targets = samples(model, patches)?;
+    Ok((!targets.is_empty()).then(|| TuningDefinition {
+        id: "mouth-lead".into(),
+        name: "Mouth lead".into(),
+        description: "Adjust the mouth’s travel relative to the eyes during a turn.".into(),
+        control: Control::Slider {
+            keys,
+            default: range.default,
+        },
+        targets,
+    }))
+}
+
+pub fn create(
     name: String,
-    model: Model,
+    base: Model,
     tune_hair: bool,
     clothing: Clothing,
 ) -> Result<ProjectModel> {
-    let mut extension = ProjectExtension::new(key()?, SCHEMA);
-    extension.info.metadata.insert(
-        "generator".into(),
-        serde_json::json!({"name":env!("CARGO_PKG_NAME"),"version":env!("CARGO_PKG_VERSION")}),
-    );
-    let before = tune_hair.then(|| model.to_structure_bytes()).transpose()?;
-    let mut model = crate::pipeline::assemble(model, tune_hair.then_some(HairSwing::AsBuilt))?;
+    let mut model =
+        crate::pipeline::assemble(base.clone(), tune_hair.then_some(HairSwing::AsBuilt))?;
     standard::move_to_controls(&mut model)?;
-    let hair_swing = tune_hair && !hair_parts(&model).is_empty();
-    if hair_swing && let Some(before) = before {
-        extension.rows.put(BEFORE, before)?;
+    let mut definitions = Vec::new();
+    if tune_hair && let Some(hair) = hair_choices(&base, &model)? {
+        definitions.push(hair);
     }
-    let controls = Controls {
-        active: Settings::default(),
-        hair_swing,
-        mouth_lead: mouth_follow::lead_range(&model)?,
-        garments: garments(&model, clothing, &mut extension.rows)?,
-        model_hash: hash(&model)?,
+    definitions.extend(mouth(&model)?);
+    definitions.extend(clothes(&model, clothing)?);
+    let mut held = ProjectModel {
+        name,
+        model,
+        files: Files::default(),
     };
-    let mut files = Files::default();
-    controls.save(&mut extension, &mut files)?;
-    Ok(ProjectModel { name, model, files })
-}
-
-/// Reads only the tuning header, including the choices currently in effect.
-pub fn read(held: &ProjectModel, store: &dyn ProjectStore) -> Result<Option<Controls>> {
-    let Some(mut info) = held.files.extension_info(&key()?, store)? else {
-        return Ok(None);
-    };
-    if info.schema_version != SCHEMA {
-        return Err(invalid("unsupported tuning schema"));
-    }
-    let data = info
-        .metadata
-        .remove("controls")
-        .ok_or_else(|| invalid("missing controls"))?;
-    Ok(Some(serde_json::from_value(data)?))
-}
-
-fn row(rows: &Files, store: &dyn ProjectStore, name: &str) -> Result<Arc<[u8]>> {
-    let file = rows
-        .get(name)
-        .ok_or_else(|| invalid(&format!("missing {name}")))?;
-    Ok(file.bytes(store).map_err(ProjectError::from)?)
-}
-
-fn restore(model: &Model, bytes: &[u8], garments: &BTreeMap<TexId, Arc<[u8]>>) -> Result<Model> {
-    let mut next = Model::new();
-    next.replace_structure(
-        bytes,
-        |id| {
-            let mut texture = model.texture(id)?.clone();
-            if let Some(data) = garments.get(id) {
-                texture.data = data.clone();
-            }
-            Some(texture)
-        },
-        |key| model.extensions().get(key)?.bytes().cloned(),
-        None,
-    )?;
-    Ok(next)
-}
-
-fn refit(hair: HairSwing, built: &Model, bytes: &[u8]) -> Result<Model> {
-    let before = restore(built, bytes, &BTreeMap::new())?;
-    let mut model = crate::pipeline::assemble(before, Some(hair))?;
-    standard::move_to_controls(&mut model)?;
-    let parts = hair_parts(built);
-    let original = motion_fit::all_folds(built, &parts)?;
-    for (id, after) in motion_fit::all_folds(&model, &parts)? {
-        let before = original.get(&id).copied().unwrap_or_default();
-        if after.flipped > before.flipped || after.squeezed > before.squeezed {
-            return Err(invalid(&format!("this swing worsens folds in {id}")));
-        }
-    }
-    Ok(model)
-}
-
-/// Apply all choices together. Starting from the same rig avoids accumulating
-/// offsets. Refuse a stale rig instead of overwriting unrelated model edits.
-pub fn apply(held: &mut ProjectModel, store: &dyn ProjectStore, settings: Settings) -> Result<()> {
-    let mut controls = read(held, store)?.ok_or_else(|| invalid("no tuning data"))?;
-    controls.validate(settings)?;
-    if controls.model_hash != hash(&held.model)? {
-        return Err(invalid("model has changed since tuning"));
-    }
-    if settings == controls.active {
-        return Ok(());
-    }
-    let mut extension = held
-        .files
-        .extension(&key()?, store)?
-        .ok_or_else(|| invalid("no tuning data"))?;
-    let rows = &mut extension.rows;
-    // The Project already holds the original structure until the first edit.
-    if controls.active == Settings::default() && rows.get(BUILT).is_none() {
-        rows.put(BUILT, held.model.to_structure_bytes()?)?;
-    }
-    let mut garments = BTreeMap::new();
-    if settings.clothing_shading != controls.active.clothing_shading {
-        let kind = match settings.clothing_shading {
-            ClothingShading::Cleaned => "cleaned",
-            ClothingShading::Drawn => "drawn",
-        };
-        for (i, id) in controls.garments.iter().enumerate() {
-            let data = row(rows, store, &format!("clothing/{i}/{kind}.png"))?;
-            let texture = held
-                .model
-                .texture(id)
-                .ok_or_else(|| invalid("missing garment"))?;
-            if pil::shape(&data)? != pil::shape(&texture.data)?
-                || pil::decode_rgba(&data)?.alpha() != pil::decode_rgba(&texture.data)?.alpha()
-            {
-                return Err(invalid("garment silhouette has changed"));
-            }
-            garments.insert(id.clone(), data);
-        }
-    }
-    let built = restore(&held.model, &row(rows, store, BUILT)?, &garments)?;
-    let mut model = match settings.hair_swing {
-        HairSwing::AsBuilt => built,
-        hair => refit(hair, &built, &row(rows, store, BEFORE)?)?,
-    };
-    if let Some(lead) = settings.mouth_lead {
-        model = mouth_follow::with_lead(&model, lead)?;
-    }
-    if settings == Settings::default() {
-        rows.remove(BUILT);
-    }
-    controls.model_hash = hash(&model)?;
-    controls.active = settings;
-    controls.save(&mut extension, &mut held.files)?;
-    held.model = model;
-    Ok(())
+    let generator =
+        serde_json::json!({"name":env!("CARGO_PKG_NAME"),"version":env!("CARGO_PKG_VERSION")});
+    tuning::install(&mut held, definitions, generator)?;
+    Ok(held)
 }
 
 #[cfg(test)]
@@ -296,6 +269,7 @@ mod tests {
     use crate::grid::Rgba8;
     use crate::rig::fixture::{hair, head};
     use catchlight_project::{Contents, MemoryStore, Project};
+    use std::collections::BTreeMap;
 
     #[test]
     fn tuning_survives_saving_and_resets_to_the_same_export() {
@@ -306,21 +280,24 @@ mod tests {
         Project::create(&store, &Contents::from(model)).unwrap();
         let (mut project, mut contents) = Project::open(&store).unwrap();
         let held = contents.models.values_mut().next().unwrap();
-        let settings = Settings {
-            hair_swing: HairSwing::Calmer,
-            ..Settings::default()
-        };
-        apply(held, &store, settings).unwrap();
+        let settings = BTreeMap::from([(
+            "hair-swing".to_owned(),
+            tuning::TuningValue::Choice("calmer".into()),
+        )]);
+        tuning::apply(held, &store, settings.clone()).unwrap();
         assert!(held.model.to_clm_bytes().unwrap() != before);
         project.save(&store, &contents).unwrap();
         let (_, mut contents) = Project::open(&store).unwrap();
         let held = contents.models.values_mut().next().unwrap();
-        assert_eq!(read(held, &store).unwrap().unwrap().active, settings);
-        apply(held, &store, Settings::default()).unwrap();
+        assert_eq!(
+            tuning::read(held, &store).unwrap().unwrap().selections,
+            settings
+        );
+        tuning::apply(held, &store, BTreeMap::new()).unwrap();
         assert!(held.model.to_clm_bytes().unwrap() == before);
         let previous = held.files.clone();
         held.model = Model::new();
-        assert!(apply(held, &store, settings).is_err());
+        assert!(tuning::apply(held, &store, settings).is_err());
         assert_eq!(held.files, previous);
         assert_eq!(held.model.node_count(), 1);
     }
@@ -342,13 +319,13 @@ mod tests {
         )
         .unwrap();
         let before = held.model.to_clm_bytes().unwrap();
-        let settings = Settings {
-            clothing_shading: ClothingShading::Drawn,
-            ..Settings::default()
-        };
-        apply(&mut held, &store, settings).unwrap();
+        let settings = BTreeMap::from([(
+            "clothing-shading".to_owned(),
+            tuning::TuningValue::Choice("drawn".into()),
+        )]);
+        tuning::apply(&mut held, &store, settings.clone()).unwrap();
         assert_eq!(held.model.to_clm_file().unwrap().textures[0].data, expected);
-        apply(&mut held, &store, Settings::default()).unwrap();
+        tuning::apply(&mut held, &store, BTreeMap::new()).unwrap();
         assert!(held.model.to_clm_bytes().unwrap() == before);
         file.textures[0].data = compact::png(&Rgba8::new(24, 24, [1, 2, 3, 255])).unwrap();
         let mut changed = create(
@@ -358,6 +335,6 @@ mod tests {
             clothing,
         )
         .unwrap();
-        assert!(apply(&mut changed, &store, settings).is_err());
+        assert!(tuning::apply(&mut changed, &store, settings).is_err());
     }
 }

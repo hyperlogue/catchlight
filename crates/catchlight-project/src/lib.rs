@@ -14,6 +14,7 @@ mod memory;
 mod project;
 mod records;
 mod store;
+pub mod tuning;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use autosave::{Autosave, SaveState, Timing};

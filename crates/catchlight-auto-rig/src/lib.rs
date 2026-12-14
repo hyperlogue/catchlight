@@ -32,7 +32,7 @@ pub mod see_through;
 pub mod split;
 mod standard;
 pub mod tags;
-pub mod tuning;
+mod tuning;
 
 pub use error::{Result, RigError, ServiceFailure};
 pub use expressions::{ArtRequest, Drawing};

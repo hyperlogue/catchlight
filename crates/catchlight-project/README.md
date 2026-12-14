@@ -39,5 +39,17 @@ appending the feature name. For example, `example.org` could use
 `org.example.camera`. This is optional. Catchlight reserves `catchlight.`
 for its own extensions.
 
+Use `catchlight_project::tuning` to author a model’s choices, sliders and
+two-axis grids. `define` adds a control whose default matches the current
+model. `read` returns its catalog and sparse selections without loading
+sample data. `select` and `reset` affect one control. `apply` takes a full
+preset and resets omitted controls. Save the project to persist the edit.
+
+Each property has one owner. After a manual edit, `preview_rebase` lists
+conflicts. Pass reviewed numeric changes to `rebase` to keep them as offsets
+across the control’s range. For a replacement or a remesh, use `define`
+with new samples or `detach` to keep the current appearance without the
+control. Unrelated controls remain usable.
+
 Licensed under MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT) and
 [LICENSE-APACHE](LICENSE-APACHE).

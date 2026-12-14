@@ -409,31 +409,26 @@ mod tests {
 
     #[test]
     fn tuning_the_lead_changes_eye_relative_motion_within_the_calibrated_range() {
-        use crate::tuning::{self, Settings};
+        use catchlight_project::tuning::{self, TuningValue};
         let mut model = face(9.0).unwrap();
         calibrate(&mut model).unwrap();
         let mut held =
-            tuning::create("head".into(), model, false, crate::repair::Clothing::new()).unwrap();
+            crate::tuning::create("head".into(), model, false, crate::repair::Clothing::new())
+                .unwrap();
         let store = catchlight_project::MemoryStore::new();
-        let range = tuning::read(&held, &store)
-            .unwrap()
-            .unwrap()
-            .mouth_lead
-            .unwrap();
-        let at = |lead| Settings {
-            mouth_lead: Some(lead),
-            ..Settings::default()
-        };
+        let range = lead_range(&held.model).unwrap().unwrap();
         let mut positions = Vec::new();
         for lead in [range.min, range.max, range.default] {
-            tuning::apply(&mut held, &store, at(lead)).unwrap();
+            tuning::select(&mut held, &store, "mouth-lead", TuningValue::Slider(lead)).unwrap();
             let turn = measure(&held.model).unwrap().unwrap();
             assert!((turn.current() - lead).abs() < 1e-5);
             positions.push(turn.travel[0].1.ratio());
         }
         assert!(positions[0] < positions[2] && positions[2] < positions[1]);
         for lead in [f64::NAN, range.max + 0.1, range.min - 0.1] {
-            assert!(tuning::apply(&mut held, &store, at(lead)).is_err());
+            assert!(
+                tuning::select(&mut held, &store, "mouth-lead", TuningValue::Slider(lead)).is_err()
+            );
         }
     }
 
