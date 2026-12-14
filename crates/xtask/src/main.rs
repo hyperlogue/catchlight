@@ -9,6 +9,7 @@
 //! ```text
 //! cargo xtask gen-fixture <name>
 //! cargo xtask build-wasm [--debug]
+//! cargo xtask tyrano-model
 //! cargo xtask generate [typescript|python]
 //! cargo xtask obs-plugin [--install]
 //! ```
@@ -16,6 +17,7 @@
 mod fixtures;
 mod generate;
 mod obs;
+mod tyrano;
 mod wasm;
 
 use anyhow::{Context, Result, bail};
@@ -26,6 +28,7 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("gen-fixture") => gen_fixture(&args[1..]),
         Some("build-wasm") => wasm::run(&args[1..]),
+        Some("tyrano-model") if args.len() == 1 => tyrano::run(),
         Some("generate") => generate::run(&args[1..]),
         Some("obs-plugin") => obs::run(&args[1..]),
         _ => {
@@ -47,6 +50,8 @@ fn print_usage() {
     );
     eprintln!("  build-wasm [--debug]");
     eprintln!("      Build @catchlight/wasm into packages/wasm/ (generated, not committed).");
+    eprintln!("  tyrano-model");
+    eprintln!("      Build a smaller Lan for the Tyrano demo in packages/tyrano/dist/.");
     eprintln!("  generate [typescript|python]");
     eprintln!("      Write the editor protocol out in the languages that speak it:");
     eprintln!("      packages/editor-core/src/protocol.gen.ts and");

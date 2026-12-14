@@ -45,6 +45,7 @@ function install(kag: Kag) {
   if (tags.cl_show) return;
   const text = revealedText(kag);
   const actors = new Map<string, ReturnType<typeof actor>>();
+  const models = new Map<string, { data: Promise<ArrayBuffer>; users: number }>();
   let generation = 0;
   let restoring = Promise.resolve();
   const report = (error: unknown) => console.error("[Catchlight]", error);
@@ -60,10 +61,28 @@ function install(kag: Kag) {
         || state.storage.split("/").includes("..") || /[%?#]/.test(state.storage)) {
       throw Error("Provide a character id and a .clm path relative to data/others");
     }
-    const [memory, model] = await Promise.all([wasm(), bytes(state.storage)]);
-    if (current !== generation || !canvas.isConnected) return;
-    hide(state.id);
-    actors.set(state.id, actor(canvas, state, model, memory, kag, text, () => hide(state.id)));
+    // Count pending mounts too. A restore can start several instances of
+    // the same model before the first download has finished.
+    const source = models.get(state.storage) ?? { data: bytes(state.storage), users: 0 };
+    models.set(state.storage, source);
+    source.users++;
+    const release = () => {
+      if (--source.users === 0) models.delete(state.storage);
+    };
+    let mounted = false;
+    try {
+      const [memory, model] = await Promise.all([wasm(), source.data]);
+      if (current !== generation || !canvas.isConnected) return;
+      hide(state.id);
+      const instance = actor(canvas, state, model, memory, kag, text, () => hide(state.id));
+      actors.set(state.id, {
+        ...instance,
+        dispose() { release(); instance.dispose(); },
+      });
+      mounted = true;
+    } finally {
+      if (!mounted) release();
+    }
   }
 
   // Tyrano saves the layer DOM. Keep only the authored pose in the save and

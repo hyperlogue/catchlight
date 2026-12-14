@@ -20,6 +20,9 @@ try {
   await page.route("**/reference.js", async route => route.fulfill({
     contentType: "text/javascript", body: await bundle.outputs[0]!.text(),
   }));
+  await page.route("**/original.clm", route => route.fulfill({
+    path: join(import.meta.dir, "../../../assets/characters/lan-hero.clm"),
+  }));
   for (const file of ["player_bg.js", "player_bg.wasm"]) {
     await page.route("**/" + file, route => route.fulfill({ path: join(import.meta.dir, "../../wasm", file) }));
   }

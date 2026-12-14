@@ -32,6 +32,15 @@ try {
     };
   });
   await page.goto(server.url.href);
+  const transfers = () => page.evaluate(() => {
+    const entries = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+    const models = entries.filter(entry => entry.name.endsWith(".clm"));
+    return {
+      requests: models.length,
+      model: models.reduce((total, entry) => total + entry.encodedBodySize, 0),
+      scene: entries.reduce((total, entry) => total + entry.encodedBodySize, 0),
+    };
+  });
   const canvases = page.locator("#tyrano_base canvas[data-catchlight]");
   const line = (text: string) => page.waitForFunction(text =>
     document.querySelector(".message0_fore")?.textContent?.includes(text)
@@ -76,6 +85,8 @@ try {
   await mouth(true);
   await line("Listen.");
   await mouth(false);
+  const opening = await transfers();
+  assert.ok(opening.model > 0 && opening.model < 3_300_000, "Expected a compressed model download");
   assert.equal(await canvases.count(), 1);
   await voice("wind feels nice.", "1");
   await mouth(false);
@@ -92,6 +103,9 @@ try {
     TYRANO.kag.menu.setQuickSave();
   }));
   await voice("风也很舒服。", "2");
+  const scene = await transfers();
+  assert.equal(scene.requests, 1, "Lan and Echo should share one model request");
+  console.log("Encoded body bytes", { model: scene.model, opening: opening.scene, scene: scene.scene });
   await advance();
   await line("if I sing.");
   assert.equal(await canvases.count(), 1);

@@ -20,7 +20,8 @@ export async function compare() {
   };
   const standalone = canvas();
   document.body.append(standalone);
-  const player = await Player.create(wasm, standalone, model, { background: "transparent" });
+  const original = await (await fetch("/original.clm")).arrayBuffer();
+  const player = await Player.create(wasm, standalone, original, { background: "transparent" });
   player.frame(undefined, { padding: 0.03 });
   player.pause();
   const portrait = canvas();
@@ -28,7 +29,7 @@ export async function compare() {
   const mesh = new MeshPlayer(model, gl.getParameter(gl.MAX_TEXTURE_SIZE));
   const view = renderer(gl, mesh, memory);
   const image = canvas().getContext("2d")!;
-  const clip = await (await fetch("/data/sound/en.wav")).arrayBuffer();
+  const clip = await (await fetch("/data/sound/en.mp3")).arrayBuffer();
   const voice = await new OfflineAudioContext(1, 1, 24000).decodeAudioData(clip);
   const errors = [];
   for (const shape of ["pp", "ow", "iy", "voice"]) {
