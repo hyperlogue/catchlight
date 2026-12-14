@@ -81,7 +81,7 @@ export function actor(
   try {
     const puppet = new MeshPlayer(new Uint8Array(model), gl.getParameter(gl.MAX_TEXTURE_SIZE));
     player = puppet;
-    const view = renderer(gl, puppet, memory, state.zone);
+    let view = renderer(gl, puppet, memory, state.zone);
     const mouth = speech(puppet, kag, text, (kind, name) =>
       state.poses?.find(p => p.kind === kind && p.name === name)?.value);
     speaker = mouth;
@@ -135,6 +135,23 @@ export function actor(
       return view.world((e.clientX - box.left) * canvas.width / box.width, (e.clientY - box.top) * canvas.height / box.height);
     }
     const { signal } = events;
+    let lost = false;
+    canvas.addEventListener("webglcontextlost", event => {
+      event.preventDefault();
+      lost = true;
+      delete canvas.dataset.catchlightReady;
+    }, { signal });
+    canvas.addEventListener("webglcontextrestored", () => {
+      // Upload-only data was released after the original draw. Recreate
+      // those buffers from cached bytes without resetting playback or audio.
+      const resources = new MeshPlayer(new Uint8Array(model), gl.getParameter(gl.MAX_TEXTURE_SIZE));
+      try {
+        view = renderer(gl, puppet, memory, state.zone, resources);
+        lost = false;
+      } finally {
+        resources.free();
+      }
+    }, { signal });
     window.addEventListener("pointermove", e => {
       if (state.target !== "pointer") return;
       const at = point(e);
@@ -180,11 +197,13 @@ export function actor(
       if (reaction && now >= reaction) express(state.expression, state.weight);
       if (state.clip === "idle*" && !puppet.playing()) puppet.play(idles[next++ % idles.length]!);
       mouth.step(dt, state.talking, state.sebuf || kag.stat.map_vo.vochara[state.id]?.buf);
-      view.draw(view.upload(puppet.step(dt)));
+      if (!lost && !gl?.isContextLost()) {
+        view.draw(view.upload(puppet.step(dt)));
+        if (!canvas.dataset.catchlightReady) canvas.dataset.catchlightReady = "true";
+      }
       handle = requestAnimationFrame(tick);
     }
     tick(last);
-    canvas.dataset.catchlightReady = "true";
     return { express, talk, play, look, pose, dispose };
   } catch (error) {
     dispose();

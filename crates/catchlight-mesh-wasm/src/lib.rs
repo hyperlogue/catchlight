@@ -12,11 +12,31 @@ use catchlight_player::{DrawOrder, HitTester, Playback};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+fn linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum Surface {
+    Part {
+        texture: u32,
+        first: usize,
+        count: usize,
+    },
+    Composite {
+        mask_parts: Vec<u32>,
+    },
+}
+
 #[derive(Debug, Serialize)]
 struct Mesh {
-    texture: u32,
-    first: usize,
-    count: usize,
+    #[serde(flatten)]
+    surface: Surface,
     blend: BlendMode,
     masks: Vec<(u32, &'static str)>,
     threshold: f32,
@@ -43,7 +63,7 @@ pub struct MeshPlayer {
     indices: Vec<u32>,
     order: DrawOrder,
     positions: Vec<f32>,
-    draws: Vec<[f32; 8]>,
+    draws: Vec<[f32; 9]>,
 }
 
 #[wasm_bindgen]
@@ -66,7 +86,7 @@ impl MeshPlayer {
         let textures = prepare_textures(&encoded, 0, max_texture_size, &mut LoadBudget::default())
             .map_err(|e| e.to_string())?;
         let mut layout = Layout {
-            version: 1,
+            version: 2,
             bounds: [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y],
             textures: textures
                 .iter()
@@ -81,8 +101,20 @@ impl MeshPlayer {
                 .get(NodeIdx(slot as u32))
                 .ok_or("missing puppet node")?;
             let part = match &node.kind {
-                NodeKind::Composite(_) => {
-                    return Err("mesh playback does not support composites yet".into());
+                NodeKind::Composite(group) => {
+                    layout.meshes.push(Some(Mesh {
+                        surface: Surface::Composite {
+                            mask_parts: Vec::new(),
+                        },
+                        blend: group.blend_mode,
+                        masks: group
+                            .masks
+                            .iter()
+                            .map(|m| (m.source.0, m.mode.name()))
+                            .collect(),
+                        threshold: group.mask_threshold,
+                    }));
+                    continue;
                 }
                 NodeKind::Part(part) if part.albedo_texture.is_some() => part,
                 _ => {
@@ -108,9 +140,11 @@ impl MeshPlayer {
             }
             indices.extend(mesh.indices.iter_u32().map(|index| index + offset));
             layout.meshes.push(Some(Mesh {
-                texture,
-                first,
-                count: indices.len() - first,
+                surface: Surface::Part {
+                    texture,
+                    first,
+                    count: indices.len() - first,
+                },
                 blend: part.blend_mode,
                 masks: part
                     .masks
@@ -120,14 +154,34 @@ impl MeshPlayer {
                 threshold: part.mask_threshold,
             }));
         }
+        // Composite masks use the union of descendant silhouettes, including
+        // hidden children. Only mask sources need a second traversal.
+        let mut sources = vec![false; puppet.len()];
         for mesh in layout.meshes.iter().flatten() {
-            if mesh.masks.iter().any(|(slot, _)| {
-                layout
+            for &(slot, _) in &mesh.masks {
+                if !layout
                     .meshes
-                    .get(*slot as usize)
-                    .is_none_or(Option::is_none)
-            }) {
-                return Err("mask without a textured source".into());
+                    .get(slot as usize)
+                    .is_some_and(Option::is_some)
+                {
+                    return Err("mask without a drawable source".into());
+                }
+                sources[slot as usize] = true;
+            }
+        }
+        for (slot, mesh) in layout.meshes.iter_mut().enumerate() {
+            if sources[slot]
+                && let Some(Mesh {
+                    surface: Surface::Composite { mask_parts },
+                    ..
+                }) = mesh
+            {
+                for id in puppet.tree().descendants(NodeIdx(slot as u32)) {
+                    if matches!(puppet.get(id).map(|n| &n.kind), Some(NodeKind::Part(p)) if p.albedo_texture.is_some())
+                    {
+                        mask_parts.push(id.0);
+                    }
+                }
             }
         }
         Ok(Self {
@@ -293,6 +347,13 @@ impl MeshPlayer {
         self.playback.clear_voice();
     }
 
+    /// Mask sources can be hidden or pass through, so they may have no draw packet.
+    pub fn composite_mask_visible(&self, slot: u32) -> bool {
+        let (_, puppet) = self.playback.model_and_puppet();
+        matches!(puppet.get(NodeIdx(slot)).map(|n| &n.kind),
+            Some(NodeKind::Composite(group)) if group.opacity > group.mask_threshold)
+    }
+
     /// Number of back-to-front draw packets after advancing by dt seconds.
     pub fn step(&mut self, dt: f32) -> Result<usize, String> {
         if !dt.is_finite() || dt < 0.0 {
@@ -303,7 +364,13 @@ impl MeshPlayer {
         let frame = EvaluatedGeometry::new(model, puppet).map_err(|e| e.to_string())?;
         self.positions.clear();
         for (slot, mesh) in self.layout.meshes.iter().enumerate() {
-            if mesh.is_none() {
+            if !matches!(
+                mesh,
+                Some(Mesh {
+                    surface: Surface::Part { .. },
+                    ..
+                })
+            ) {
                 continue;
             }
             let id = puppet
@@ -314,14 +381,25 @@ impl MeshPlayer {
                 .extend(mesh.vertices().flat_map(|v| [v.world.x, v.world.y]));
         }
         self.draws.clear();
-        for (_, idx) in self.order.evaluate(&self.playback) {
-            let Some(NodeKind::Part(part)) = puppet.get(idx).map(|n| &n.kind) else {
-                continue;
+        for (scope, idx) in self.order.evaluate(&self.playback) {
+            let (opacity, tint, screen) = match puppet.get(idx).map(|n| &n.kind) {
+                Some(NodeKind::Part(p)) => (p.opacity, p.tint, p.screen_tint),
+                Some(NodeKind::Composite(c)) => (c.opacity, c.tint, c.screen_tint),
+                _ => continue,
             };
-            let [r, g, b] = part.tint.to_array();
-            let [sr, sg, sb] = part.screen_tint.to_array();
-            self.draws
-                .push([idx.0 as f32, part.opacity, r, g, b, sr, sg, sb]);
+            let [r, g, b] = tint.to_array().map(linear);
+            let [sr, sg, sb] = screen.to_array().map(linear);
+            self.draws.push([
+                idx.0 as f32,
+                opacity,
+                r,
+                g,
+                b,
+                sr,
+                sg,
+                sb,
+                scope.map_or(-1., |id| id.0 as f32),
+            ]);
         }
         Ok(self.draws.len())
     }
@@ -331,7 +409,7 @@ impl MeshPlayer {
         self.positions.as_ptr() as usize
     }
 
-    /// Eight f32s per packet: mesh slot, opacity, linear RGB tint and screen tint.
+    /// Nine f32s: slot, opacity, linear RGB tint and screen tint, then parent scope (-1 for root).
     pub fn draws(&self) -> usize {
         self.draws.as_ptr() as usize
     }
@@ -367,14 +445,14 @@ mod tests {
         assert_eq!(a.positions.len(), 16);
         assert_eq!(a.positions[8], 45.);
         assert_eq!(b.positions[8], 20.);
-        assert_eq!(a.draws[0], [1., 0.25, 1., 1., 1., 0., 0., 0.]);
+        assert_eq!(a.draws[0], [1., 0.25, 1., 1., 1., 0., 0., 0., -1.]);
         assert_eq!(b.draws[0][1], 1.);
         assert_eq!(a.draws[1][0], 2.);
         Ok(())
     }
 
     #[test]
-    fn mask_slots_resolve_and_unsupported_composites_fail_at_load()
+    fn mask_slots_resolve_and_composite_children_keep_their_scope()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut player = MeshPlayer::new(&fixture("disk_masked_by_disk")?, 4096)?;
         let masks = player
@@ -388,9 +466,17 @@ mod tests {
         assert_eq!(masks[0].1, "mask");
         assert!(player.layout.meshes[masks[0].0 as usize].is_some());
         assert!(player.step(f32::NAN).is_err());
-        assert!(
-            matches!(MeshPlayer::new(&fixture("nested_composite")?, 4096), Err(e) if e.contains("composites"))
-        );
+        let mut nested = MeshPlayer::new(&fixture("composite_blit_uniforms")?, 4096)?;
+        let vertices = nested.take_uvs().len();
+        nested.step(0.)?;
+        assert_eq!(nested.positions.len(), vertices);
+        assert!(nested.draws.iter().any(|d| d[8] >= 0. && d[1] == 0.7));
+        for packet in &nested.draws {
+            let parent = packet[8];
+            if parent >= 0. {
+                assert!(nested.draws.iter().any(|d| d[0] == parent));
+            }
+        }
         Ok(())
     }
 }

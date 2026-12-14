@@ -23,18 +23,24 @@ try {
   await page.route("**/original.clm", route => route.fulfill({
     path: join(import.meta.dir, "../../../assets/characters/lan-hero.clm"),
   }));
+  const groups = ["nested_composite", "composite_blit_uniforms", "composite_masks", "blend_modes_composite"];
+  for (const fixture of groups) {
+    await page.route("**/" + fixture + ".clm", route => route.fulfill({
+      path: join(import.meta.dir, "../../../tests/models", fixture + ".clm"),
+    }));
+  }
   for (const file of ["player_bg.js", "player_bg.wasm"]) {
     await page.route("**/" + file, route => route.fulfill({ path: join(import.meta.dir, "../../wasm", file) }));
   }
   await page.goto(server.url.href + "compare");
-  const report = await page.evaluate(async () => {
+  const report = await page.evaluate(async fixtures => {
     const path = "/reference.js";
     const test: typeof import("./reference") = await import(path);
-    return test.compare();
-  });
+    return test.compare(fixtures);
+  }, groups);
   console.log(JSON.stringify(report, null, 2));
   for (const error of report.errors) {
-    assert.ok(error.frame < 0.5 && error.mouth < 0.5, "Divergent pose " + error.shape);
+    assert.ok(error.frame < 0.5 && (error.mouth === undefined || error.mouth < 0.5), "Divergent pose " + error.shape);
   }
 } finally {
   server.stop(true);

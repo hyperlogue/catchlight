@@ -1,14 +1,17 @@
 import type { MeshPlayer } from "@catchlight/wasm/mesh.js";
 import { fitCamera, worldAt, type Bounds } from "@catchlight/player";
 
-interface Mesh {
+interface Part {
   texture: number;
   first: number;
   count: number;
-  blend: string;
-  masks: [number, "mask" | "dodge"][];
   threshold: number;
 }
+
+type Mesh = (Part | { mask_parts: number[] }) & {
+  blend: string;
+  masks: [number, "mask" | "dodge"][];
+};
 
 interface Layout {
   version: number;
@@ -38,8 +41,14 @@ const vertex = `
 layout(location=0) in vec2 position;
 layout(location=1) in vec2 uv;
 uniform vec4 camera;
+uniform bool blit;
 out vec2 tex;
 void main() {
+  if (blit) {
+    tex = vec2(gl_VertexID == 1 ? 2. : 0., gl_VertexID == 2 ? 2. : 0.);
+    gl_Position = vec4(tex * 2. - 1., 0., 1.);
+    return;
+  }
   gl_Position = vec4((position - camera.xy) * camera.zw, 0., 1.);
   tex = uv;
 }`;
@@ -103,9 +112,9 @@ function blendMode(gl: GL, mode: string) {
   }
 }
 
-export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory, zone?: string) {
-  const { version, bounds, textures, meshes }: Layout = JSON.parse(player.layout());
-  if (version !== 1) throw Error("Incompatible Catchlight mesh format");
+export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory, zone?: string, resources = player) {
+  const { version, bounds, textures, meshes }: Layout = JSON.parse(resources.layout());
+  if (version !== 2) throw Error("Incompatible Catchlight mesh format");
   const width = gl.drawingBufferWidth;
   const height = gl.drawingBufferHeight;
   const drawProgram = program(gl, vertex, fragment);
@@ -116,7 +125,7 @@ export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory,
   gl.useProgram(drawProgram);
   const uniform = (name: string) => gl.getUniformLocation(drawProgram, name);
   const opacity = uniform("opacity"), tint = uniform("tint"), screen = uniform("screen");
-  const mode = uniform("mode"), threshold = uniform("threshold");
+  const blit = uniform("blit"), mode = uniform("mode"), threshold = uniform("threshold");
   gl.uniform1i(uniform("backdrop"), 1);
   const area = zone ? player.zone_bounds(zone) : bounds;
   if (!area) throw Error("Unknown camera zone: " + zone);
@@ -124,9 +133,9 @@ export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory,
   const scale = 2 * height / camera.height;
   gl.uniform4f(uniform("camera"), ...camera.center, scale / width, scale / height);
 
-  const uv = player.take_uvs();
+  const uv = resources.take_uvs();
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, player.take_indices(), gl.STATIC_DRAW);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, resources.take_indices(), gl.STATIC_DRAW);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW);
   gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
@@ -154,28 +163,40 @@ export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory,
     return image;
   }
   const images = textures.map(([w, h], i) => {
-    const offset = player.texture(i);
+    const offset = resources.texture(i);
     return texture(w, h, new Uint8Array(memory.buffer, offset, w * h * 4));
   });
-  player.release_textures();
-  const frame = texture(width, height, null);
-  const target = gl.createFramebuffer();
-  gl.bindFramebuffer(gl.FRAMEBUFFER, target);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, frame, 0);
+  resources.release_textures();
+  // A group's children finish before masking the parent, so all nesting
+  // levels can share the stencil and one color target per depth suffices.
   const stencil = gl.createRenderbuffer();
   gl.bindRenderbuffer(gl.RENDERBUFFER, stencil);
   gl.renderbufferStorage(gl.RENDERBUFFER, gl.STENCIL_INDEX8, width, height);
-  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.STENCIL_ATTACHMENT, gl.RENDERBUFFER, stencil);
-  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-    throw Error("Cannot allocate character framebuffer");
+  function layer() {
+    const image = texture(width, height, null);
+    const buffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, buffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, image, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.STENCIL_ATTACHMENT, gl.RENDERBUFFER, stencil);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      throw Error("Cannot allocate character framebuffer");
+    }
+    return { image, buffer };
   }
+  const layers = [layer()];
   gl.activeTexture(gl.TEXTURE1);
   texture(width, height, null);
   gl.activeTexture(gl.TEXTURE0);
 
-  function paint(mesh: Mesh) {
+  function paint(mesh: Part) {
+    gl.uniform1i(blit, 0);
     gl.bindTexture(gl.TEXTURE_2D, images[mesh.texture]!);
     gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, mesh.first * 4);
+  }
+
+  function silhouette(part: Part) {
+    gl.uniform1f(threshold, part.threshold);
+    paint(part);
   }
 
   function mask(mesh: Mesh) {
@@ -192,8 +213,11 @@ export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory,
     for (const [slot, kind] of mesh.masks) {
       const source = meshes[slot]!;
       gl.stencilFunc(gl.ALWAYS, kind === "mask" ? 1 : 0, 255);
-      gl.uniform1f(threshold, source.threshold);
-      paint(source);
+      if ("mask_parts" in source) {
+        if (player.composite_mask_visible(slot)) {
+          for (const child of source.mask_parts) silhouette(meshes[child] as Part);
+        }
+      } else silhouette(source);
     }
     gl.colorMask(true, true, true, true);
     gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
@@ -202,18 +226,24 @@ export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory,
 
   function upload(count: number) {
     const xy = new Float32Array(memory.buffer, player.positions(), uv.length);
-    const packets = new Float32Array(memory.buffer, player.draws(), count * 8);
+    const packets = new Float32Array(memory.buffer, player.draws(), count * 9);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, xy);
     return packets;
   }
 
-  function draw(packets: Float32Array) {
-    gl.useProgram(drawProgram);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+  const first = new Int32Array(meshes.length + 1);
+  function scope(packets: Float32Array, parent: number, depth: number) {
+    const target = layers[depth] ??= layer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.buffer);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.enable(gl.BLEND);
-    for (let i = 0; i < packets.length; i += 8) {
-      const mesh = meshes[packets[i]!]!;
+    for (let i = first[parent + 1]!; i >= 0 && i < packets.length && packets[i + 8] === parent; i += 9) {
+      const slot = packets[i]!;
+      const mesh = meshes[slot]!;
+      if ("mask_parts" in mesh) {
+        if (first[slot + 1] === -1) continue;
+        scope(packets, slot, depth + 1);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.buffer);
+      }
       mask(mesh);
       const blend = mesh.blend;
       const effect = blend === "ColorBurn" ? 1 : blend === "LinearBurn" ? 2 : blend === "Overlay" ? 3 : 0;
@@ -227,13 +257,26 @@ export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory,
       gl.uniform3fv(tint, packets, i + 2, 3);
       gl.uniform3fv(screen, packets, i + 5, 3);
       blendMode(gl, blend);
-      paint(mesh);
+      if ("mask_parts" in mesh) {
+        gl.uniform1i(blit, 1);
+        gl.bindTexture(gl.TEXTURE_2D, layers[depth + 1]!.image);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      } else paint(mesh);
     }
+  }
+
+  function draw(packets: Float32Array) {
+    // DrawOrder puts each scope into a contiguous, back-to-front run.
+    first.fill(-1);
+    for (let i = packets.length - 9; i >= 0; i -= 9) first[packets[i + 8]! + 1] = i;
+    gl.useProgram(drawProgram);
+    gl.enable(gl.BLEND);
+    scope(packets, -1, 0);
     gl.disable(gl.STENCIL_TEST);
     gl.disable(gl.BLEND);
     gl.useProgram(finish);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.bindTexture(gl.TEXTURE_2D, frame);
+    gl.bindTexture(gl.TEXTURE_2D, layers[0]!.image);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   return {

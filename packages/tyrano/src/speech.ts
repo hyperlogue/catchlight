@@ -1,4 +1,5 @@
 import { startLipSync, type LipSync, type Voice } from "@catchlight/player";
+import pinyin from "tiny-pinyin";
 import type { MeshPlayer } from "@catchlight/wasm/mesh.js";
 
 export interface Dialogue {
@@ -20,11 +21,12 @@ export interface Dialogue {
 // children in sequence. Read only the new letters, including at custom speeds.
 export function revealedText(kag: Dialogue) {
   let letters: HTMLElement[] = [];
-  let next = 0, line = 0;
+  let next = 0, line = 0, kana = false;
   kag.on("tag-text-message", () => {
     queueMicrotask(() => {
       const span = kag.getMessageCurrentSpan()[0]?.lastElementChild;
       letters = Array.from(span?.querySelectorAll<HTMLElement>(".char") ?? []);
+      kana = /[ぁ-ゖァ-ヶ]/u.test(span?.textContent ?? "");
       next = 0;
       line++;
     });
@@ -39,7 +41,9 @@ export function revealedText(kag: Dialogue) {
       if (!visible(letter) && !(entity && visible(entity))) break;
       next++;
     }
-    return letters[next - 1]?.textContent?.toLowerCase();
+    const letter = letters[next - 1]?.textContent?.toLowerCase();
+    // Do not infer a Mandarin reading for kanji in mixed Japanese text.
+    return kana && letter && /\p{Script=Han}/u.test(letter) ? "d" : letter;
   }
   return { current, get line() { return line; } };
 }
@@ -47,7 +51,15 @@ export function revealedText(kag: Dialogue) {
 export type TextReveal = ReturnType<typeof revealedText>;
 type Held = (kind: string, name: string) => number | undefined;
 
-// Approximate silent dialogue from letters and kana. Voiced lines use audio.
+// Approximate a Mandarin syllable by its vowel nucleus. Keep closed lips
+// briefly for bilabial initials if the reveal speed allows two poses.
+function mandarin(letter: string) {
+  const syllable = pinyin.convertToPinyin(letter, "", true);
+  const vowel = syllable.includes("ong") ? "o"
+    : syllable.match(/[aoe]/)?.[0] ?? syllable.match(/[iuv]$/)?.[0] ?? syllable.match(/[iuv]/)?.[0];
+  return { closed: /^[bpm]/.test(syllable), vowel: vowel === "v" ? "u" : vowel ?? "d" };
+}
+
 function shape(letter?: string): [viseme: string, weight: number, jaw: number] {
   if (letter && /[ぁ-ゖァ-ヶ]/u.test(letter)) {
     const kana = letter >= "ァ" ? String.fromCharCode(letter.charCodeAt(0) - 0x60) : letter;
@@ -76,9 +88,19 @@ export function textMouth(player: Pick<MeshPlayer, "visemes" | "viseme" | "contr
   const available = new Set(player.visemes());
   const weights = new Map<string, number>();
   let jaw = 0;
+  let previous: string | undefined;
+  let syllable: ReturnType<typeof mandarin> | undefined;
+  let elapsed = 0;
   return (letter: string | undefined, dt: number) => {
+    if (previous !== letter) {
+      previous = letter;
+      syllable = letter && /\p{Script=Han}/u.test(letter) && pinyin.isSupported() ? mandarin(letter) : undefined;
+      elapsed = 0;
+    }
     if (!letter && !jaw && !weights.size) return;
-    const [name, weight, opening] = shape(letter);
+    elapsed += dt;
+    const sound = syllable ? (syllable.closed && elapsed < 0.03 ? "m" : syllable.vowel) : letter;
+    const [name, weight, opening] = shape(sound);
     const blend = 1 - Math.exp(-dt / (name === "pp" ? 0.02 : 0.045));
     if (available.has(name) && !weights.has(name)) weights.set(name, 0);
     for (const [key, current] of weights) {

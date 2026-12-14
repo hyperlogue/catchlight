@@ -52,3 +52,18 @@ test("a character without visemes uses its jaw and stops on a skipped line", () 
   for (let i = 0; i < 3; i++) step(undefined, 0.1);
   expect(live.size).toBe(0);
 });
+
+test("silent Mandarin moves from closed initials to different vowels", () => {
+  const { step, live } = mouth(["pp", "ae", "iy", "ow", "uw", "dd"]);
+  step("妈", 0.016);
+  expect(live.get("pp")).toBeGreaterThan(0.4);
+  step("妈", 0.08);
+  expect(live.get("ae")).toBeGreaterThan(0.4);
+  step("你", 0.1);
+  expect(live.get("iy")).toBeGreaterThan(0.5);
+  step("我", 0.1);
+  expect(live.get("ow")).toBeGreaterThan(0.5);
+  step("鱼", 0.1);
+  expect(live.get("uw")).toBeGreaterThan(0.5);
+  expect(live.has("dd")).toBeFalse();
+});

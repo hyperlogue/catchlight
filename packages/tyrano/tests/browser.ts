@@ -98,6 +98,23 @@ try {
   assert.deepEqual(saved.map(s => [s.id, s.talking, s.expression]), [
     ["lan", false, "relaxed"], ["echo", true, "happy"],
   ]);
+  await canvases.first().evaluate(async element => {
+    const gl = (element as HTMLCanvasElement).getContext("webgl2")!;
+    const extension = gl.getExtension("WEBGL_lose_context")!;
+    await new Promise<void>((resolve, reject) => {
+      element.addEventListener("webglcontextlost", event => {
+        if (!event.defaultPrevented || element.hasAttribute("data-catchlight-ready")) {
+          reject(Error("Lost context still ready"));
+          return;
+        }
+        setTimeout(() => { extension.restoreContext(); resolve(); }, 100);
+      }, { once: true });
+      extension.loseContext();
+    });
+  });
+  await checkPortraits();
+  assert.deepEqual(await states(), saved);
+  assert.equal((await transfers()).requests, 1);
   await page.evaluate(() => new Promise<void>(done => {
     TYRANO.kag.once("storage-quicksave", () => done());
     TYRANO.kag.menu.setQuickSave();

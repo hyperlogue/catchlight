@@ -21,6 +21,7 @@ try {
   for (const name of ["init.ks", "catchlight.builder.js"]) {
     await copyFile("plugin/" + name, out + "/" + name);
   }
+  await copyFile("node_modules/tiny-pinyin/LICENSE", out + "/LICENSE-tiny-pinyin");
   for (const name of ["LICENSE-APACHE", "LICENSE-MIT", "THIRD-PARTY-NOTICES.md"]) {
     await copyFile("../../" + name, out + "/" + name);
   }

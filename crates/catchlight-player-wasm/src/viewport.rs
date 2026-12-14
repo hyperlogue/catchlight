@@ -700,10 +700,10 @@ impl Inner {
                 return Ok(Drawn::NoTexture);
             }
         };
-        let target_view = match (&self.target, &self.offscreen) {
-            (Target::Extra(extra), _) => &extra.view,
-            (_, Some(offscreen)) => &offscreen.view,
-            _ => &view,
+        let target = match (&self.target, &self.offscreen) {
+            (Target::Extra(extra), _) => RenderTarget::copyable(&extra.view),
+            (_, Some(offscreen)) => RenderTarget::copyable(&offscreen.view),
+            _ => RenderTarget::new(&view),
         };
 
         let renderer = scene
@@ -717,7 +717,7 @@ impl Inner {
         renderer.update_camera(view_proj);
         let mut done = renderer.frame().render(
             &[&self.list],
-            RenderTarget::new(target_view),
+            target,
             &mut self.targets,
             Some(self.background),
         );
