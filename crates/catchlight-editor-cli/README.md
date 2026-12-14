@@ -15,7 +15,9 @@ catchlight-editor-cli node tree
 catchlight-editor-cli help
 ```
 
-`request` sends any protocol command as JSON, so every server command is
-reachable without a dedicated subcommand.
+Open a `.clp` project with `session open <path>` to edit it. For a
+read-only `.clm`, use `session fork` and then `save <new-path.clp>`.
+Use `export <path.clm>` for playback. `request` sends any protocol command
+as JSON.
 
 Licensed under MIT OR Apache-2.0.

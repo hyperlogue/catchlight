@@ -40,7 +40,7 @@
 | **面部捕捉** | 通过摄像头实时捕捉你的转头、眨眼和肩部动作，驱动模型同步运动。 | [试试面捕](https://catchlight.hyperlogue.tech/?demo=face) |
 | **口型同步** | 用示例语音、本地音频文件或麦克风，实时驱动她的口型。 | [试试口型同步](https://catchlight.hyperlogue.tech/?demo=lipsync) |
 
-所有处理都在本地完成，摄像头画面和麦克风音频不会离开你的浏览器。
+面部捕捉和口型同步在浏览器内处理摄像头画面和麦克风音频。
 
 ## 亮点
 
@@ -48,9 +48,10 @@
 
 把一张立绘拖进编辑器，或选择 **File › New Character from Drawing…**。Nano Banana 3 会自动拆分图层，并生成口型、闭眼和转头参考；随后 Catchlight 自动构建网格、头身转动、头发物理摆动、眨眼、眼神高光以及 21 种口型同步形态。调用前会先给出预估费用，生成后的每个图层依然可以自由编辑。如果你手头已有分层素材（例如 [See-through](https://github.com/shitagaki-lab/see-through) 导出的 PSD），也可以直接在同一个向导里导入。
 
-习惯用终端？也可以用你自己的 Gemini API key 运行同样的流程：
+使用自己的 Gemini API 密钥运行以下命令时，拆分图层会发出两次付费请求，生成参考图最多还会发出三次。输出为独立的 `.clm` 模型。
 
 ```sh
+catchlight-editor config set-key --gemini
 catchlight-editor split drawing.png -o layers/
 catchlight-editor rig layers/ -o character.clm --gemini
 ```
@@ -84,7 +85,7 @@ npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 
 ### 开源免费，放心商用
 
-软件代码采用 MIT / Apache-2.0 双许可；示例模型与仓库中的所有图片均为 CC0 协议，可直接用于你的产品、直播或游戏，无需额外授权。
+软件代码采用 MIT / Apache-2.0 双许可；除非另有标注，模型和图片均采用 CC0 协议。
 
 ## 快速开始
 
@@ -96,11 +97,18 @@ npm install @catchlight/player
 
 将模型放在网站的 `/models/character.clm` 路径下，或修改下面的 URL。
 
+```html
+<canvas style="width: 400px; height: 500px"></canvas>
+<button type="button" aria-pressed="false">麦克风</button>
+```
+
 ```ts
-import { Player, startLipSync } from '@catchlight/player';
+import { Player, startLipSync, type LipSync } from '@catchlight/player';
 import init, * as wasm from '@catchlight/player/wasm';
 
 await init();
+const canvas = document.querySelector('canvas')!;
+const button = document.querySelector('button')!;
 const file = await fetch('/models/character.clm');
 const player = await Player.create(wasm, canvas, await file.arrayBuffer(), {
   background: 'transparent',
@@ -110,7 +118,21 @@ addEventListener('pointermove', (event) => {
   const box = canvas.getBoundingClientRect();
   player.lookAt(event.clientX - box.left, event.clientY - box.top);
 });
-button.onclick = () => startLipSync(player); // 使用麦克风
+let sync: LipSync | undefined;
+button.onclick = async () => {
+  button.disabled = true;
+  try {
+    if (sync) {
+      sync.stop();
+      sync = undefined;
+    } else {
+      sync = await startLipSync(player);
+    }
+    button.setAttribute('aria-pressed', String(!!sync));
+  } finally {
+    button.disabled = false;
+  }
+};
 ```
 
 ### 安装编辑器
@@ -120,8 +142,10 @@ button.onclick = () => startLipSync(player); // 使用麦克风
 ```sh
 curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh  # macOS 和 Linux
 irm https://github.com/hyperlogue/catchlight/releases/latest/download/install.ps1 | iex       # Windows
-npm install -g @catchlight/editor @catchlight/editor-cli                                      # 任意系统
+npm install -g @catchlight/editor @catchlight/editor-cli                                      # macOS/Linux x64 或 arm64，Windows x64
 ```
+
+用 `catchlight-editor character.clp` 打开项目后，编辑器会自动保存修改。`.clm` 模型以只读方式打开。如需修改，请选择 **Edit a copy**，将副本保存为新的 `.clp` 文件，再导出供播放器使用的 `.clm` 模型。
 
 各 npm 包和 Rust crate 的详细分工见[英文 README](README.md#what-to-use)。
 
@@ -133,4 +157,4 @@ npm install -g @catchlight/editor @catchlight/editor-cli                        
 
 ## 许可
 
-模型与图片采用 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) 协议，软件采用 MIT / Apache-2.0 双许可。完整条款见[英文 README](README.md#license)。
+除非另有标注，模型与图片采用 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) 协议，软件采用 MIT / Apache-2.0 双许可。完整条款见[英文 README](README.md#license)。

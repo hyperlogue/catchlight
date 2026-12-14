@@ -1,5 +1,6 @@
 //! Saving in the background: an edit hands over the model it left and goes
-//! on, and one thread writes the newest model once edits pause.
+//! on, and one thread writes the newest model when edits pause or the
+//! deadline arrives.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, RecvTimeoutError};

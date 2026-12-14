@@ -13,9 +13,9 @@ usage: catchlight-editor rig <source> -o <model.clm> [options]
 Builds a rigged model from the layers See-through splits a character drawing
 into: its colour PSD or its layer directory. No editor needs to be running.
 
-To split a drawing, run See-through from its checkout, then rig its output:
-  python inference/scripts/inference_psd.py --srcp portrait.png --save_dir out
-  catchlight-editor rig out/portrait -o portrait.clm
+For an unlayered drawing, see `catchlight-editor split --help` (two paid
+Gemini requests). To rig the resulting folder without further requests:
+  catchlight-editor rig portrait-layers -o portrait.clm
 
   -o, --output <file>          the .clm to write
   --without <step>             skip blush, hair-shadow, clothing-shadows,
@@ -26,7 +26,7 @@ To split a drawing, run See-through from its checkout, then rig its output:
                                to replace more. An unknown name lists them
   --gpt                        draw the mouth shapes, the closed eyes and
                                the head graph with an OpenAI image model and
-                               keep them beside the output: three paid
+                               keep them beside the output: up to three paid
                                edits, one for each. See
                                `catchlight-editor config --help`
   --gpt-model <model>          use this model instead of the saved one

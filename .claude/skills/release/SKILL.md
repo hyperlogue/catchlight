@@ -13,7 +13,7 @@ description: Prepare or cut a Catchlight release with changelog review, a shared
    user-visible bullets with bold lead-ins, and only `New`, `Fixed`, and
    `Removed` sections (omit empty sections). Preserve existing changelog entries
    and include the version's compare link.
-2. Following the `allgather` skill, publish the draft as a files doc titled
+2. Run `allgather guide` and publish the draft as a files doc titled
    `Catchlight vX.Y.Z changelog` in the catchlight project, holding the
    complete proposed `CHANGELOG.md`. Share its link and revise that doc during
    review; keep repository release files unchanged until approval. The human
@@ -29,8 +29,9 @@ description: Prepare or cut a Catchlight release with changelog review, a shared
    `bun.lock` with Bun; private demo and generated npm package versions are
    outside the public release set. Set the `catchlight` install snippets in
    `README.md` and crate READMEs to the new `major.minor` (for example
-   `catchlight = "0.4"`). Run `python3 scripts/release/check.py`; it rejects
-   drift in all of these.
+   `catchlight = "0.4"`). Run `python3 scripts/release/check.py`; it checks
+   Cargo versions and lockfile entries, public npm manifest versions and
+   README dependency versions. Check the Bun lockfile separately.
 4. Commit the approved release as `release: catchlight X.Y.Z`. Fixes that the
    checks below require land as separate commits after it; the tag goes last.
 5. Verify on GitHub, not locally: do not run the CI suite, the WASM build, or
@@ -53,14 +54,15 @@ description: Prepare or cut a Catchlight release with changelog review, a shared
    runs' actual results, and rerun a failed one from the tag with dry-run off.
    Preserve the workflow name and `release` environment: trusted publisher
    registrations depend on them. The live run publishes the tag's GitHub
-   release (each target's archive of `catchlight-editor` and
-   `catchlight-editor-cli`, install scripts, `SHA256SUMS`, and the version's
-   changelog section as its body), then npm, then crates.io. Releases are immutable once published; recover an incomplete one
-   with a patch release. A crate or npm package publishing
-   for the first time, such as `@catchlight/editor-cli` and its platform
-   packages, cannot use trusted publishing yet; publish it once locally
-   (`npm login`, then `node scripts/npm/publish.mjs --publish`), then register
-   it as a trusted publisher for `hyperlogue/catchlight`, workflow
+   release (macOS disk images, Linux tarballs and a Windows zip containing
+   `catchlight-editor` and `catchlight-editor-cli`, install scripts,
+   `SHA256SUMS`, and the version's changelog section as its body), then
+   npm, then crates.io. Recover missing assets on an immutable GitHub
+   release with a patch release. For a first npm publication, the user
+   can run `npm login` and `node scripts/npm/publish.mjs --publish` for the
+   verified libraries. Adding `--with-app` includes the Editor, CLI and
+   their platform packages. Register the new package for trusted
+   publishing from `hyperlogue/catchlight`, workflow
    `release.yml`, environment `release`. A new crate cannot be uploaded ahead
    of the workspace crates it depends on; the user reserves its name with
    `bash scripts/release/reserve-crates.sh publish <crate>...`, which uploads

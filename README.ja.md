@@ -40,7 +40,7 @@
 | **フェイストラッキング** | Web カメラで頭の動き・まばたき・肩の傾きをリアルタイムに反映します。 | [フェイストラッキングを試す](https://catchlight.hyperlogue.tech/?demo=face) |
 | **リップシンク** | サンプル音声、手元の音声ファイル、マイク入力に合わせて口の動きを同期します。 | [リップシンクを試す](https://catchlight.hyperlogue.tech/?demo=lipsync) |
 
-処理はすべてローカルで完結します。カメラ映像や音声がブラウザの外に送信されることはありません。
+フェイストラッキングとリップシンクでは、カメラ映像やマイク音声をブラウザ内で処理します。
 
 ## 特長
 
@@ -48,9 +48,10 @@
 
 イラストをエディターにドラッグ＆ドロップするか、**File › New Character from Drawing…** を選びます。Nano Banana 3 がレイヤー分けと口の形・閉じた目・顔の向きの参考画を生成し、Catchlight がメッシュ、頭や体の回転、髪の揺れ、まばたき、瞳のハイライト、21 種類の口形素を自動で組み上げます。実行前に費用の目安を確認でき、生成後もすべてのレイヤーを自由に編集できます。[See-through](https://github.com/shitagaki-lab/see-through) の PSD など、すでにレイヤー分けされた素材も同じウィザードから読み込めます。
 
-コマンドライン派の方は、ご自身の Gemini API キーを使って同じ手順をターミナルから実行できます。
+以下のコマンドはご自身の Gemini API キーを使い、レイヤー分けに 2 回、参考画の生成に最大 3 回の有料リクエストを送信します。出力は単体の `.clm` モデルです。
 
 ```sh
+catchlight-editor config set-key --gemini
 catchlight-editor split drawing.png -o layers/
 catchlight-editor rig layers/ -o character.clm --gemini
 ```
@@ -84,7 +85,7 @@ npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 
 ### 商用利用も安心
 
-ソフトウェアは MIT / Apache-2.0 のデュアルライセンスです。サンプルモデルや同梱の画像はすべて CC0 のため、製品・配信・ゲームなどに許可なく自由にご利用いただけます。
+ソフトウェアは MIT / Apache-2.0 のデュアルライセンスです。モデルと画像は個別の指定がない限り CC0 です。
 
 ## クイックスタート
 
@@ -96,11 +97,18 @@ npm install @catchlight/player
 
 モデルを `/models/character.clm` に配置するか、以下の URL を変更してください。
 
+```html
+<canvas style="width: 400px; height: 500px"></canvas>
+<button type="button" aria-pressed="false">マイク</button>
+```
+
 ```ts
-import { Player, startLipSync } from '@catchlight/player';
+import { Player, startLipSync, type LipSync } from '@catchlight/player';
 import init, * as wasm from '@catchlight/player/wasm';
 
 await init();
+const canvas = document.querySelector('canvas')!;
+const button = document.querySelector('button')!;
 const file = await fetch('/models/character.clm');
 const player = await Player.create(wasm, canvas, await file.arrayBuffer(), {
   background: 'transparent',
@@ -110,7 +118,21 @@ addEventListener('pointermove', (event) => {
   const box = canvas.getBoundingClientRect();
   player.lookAt(event.clientX - box.left, event.clientY - box.top);
 });
-button.onclick = () => startLipSync(player); // マイク入力を使う場合
+let sync: LipSync | undefined;
+button.onclick = async () => {
+  button.disabled = true;
+  try {
+    if (sync) {
+      sync.stop();
+      sync = undefined;
+    } else {
+      sync = await startLipSync(player);
+    }
+    button.setAttribute('aria-pressed', String(!!sync));
+  } finally {
+    button.disabled = false;
+  }
+};
 ```
 
 ### エディターを入手する
@@ -120,8 +142,10 @@ button.onclick = () => startLipSync(player); // マイク入力を使う場合
 ```sh
 curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh  # macOS と Linux
 irm https://github.com/hyperlogue/catchlight/releases/latest/download/install.ps1 | iex       # Windows
-npm install -g @catchlight/editor @catchlight/editor-cli                                      # すべての OS 対応
+npm install -g @catchlight/editor @catchlight/editor-cli                                      # macOS/Linux は x64・arm64、Windows は x64
 ```
+
+`catchlight-editor character.clp` でプロジェクトを開くと、変更が自動保存されます。`.clm` モデルは読み取り専用で開きます。編集するには **Edit a copy** を選び、新しい `.clp` ファイルに保存します。再生用には `.clm` を書き出します。
 
 各 npm パッケージと Rust クレートの使い分けは[英語版 README](README.md#what-to-use)をご覧ください。
 
@@ -133,4 +157,4 @@ npm install -g @catchlight/editor @catchlight/editor-cli                        
 
 ## ライセンス
 
-モデルと画像は [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)、ソフトウェアは MIT / Apache-2.0 のデュアルライセンスです。全文は[英語版 README](README.md#license)をご覧ください。
+モデルと画像は個別の指定がない限り [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)、ソフトウェアは MIT / Apache-2.0 のデュアルライセンスです。全文は[英語版 README](README.md#license)をご覧ください。

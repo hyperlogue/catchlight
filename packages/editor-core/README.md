@@ -23,9 +23,19 @@ import init, * as wasm from '@catchlight/editor-core/wasm';
 await init();
 const editor = await Editor.create(
   wasm,
-  new InTabBackend(new wasm.CatchlightEditor(), new MemoryStorage()),
+  new InTabBackend(new wasm.CatchlightEditor(), new MemoryStorage(), {
+    clp: async () => {
+      const clp = await import('@catchlight/editor-core/clp');
+      await clp.default();
+      return clp;
+    },
+  }),
 );
 ```
+
+Projects autosave to IndexedDB by default, falling back to memory when
+IndexedDB is unavailable. The `clp` loader initializes SQLite on demand
+for `.clp` import and export. Omit it if you only use the browser library.
 
 The default initializer loads the adjacent `catchlight_bg.wasm` asset. Bundlers
 such as Vite emit that asset with the JavaScript. Serve it as `application/wasm`

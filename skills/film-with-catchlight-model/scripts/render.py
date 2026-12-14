@@ -5,7 +5,7 @@
 
 Each <spec-dir>/<name>.spec.json renders into <out-dir>/<name>/, replacing
 what was there, with the CLI's output in <out-dir>/<name>.log. --pack folds
-the per-frame geometry and trace sidecars into one .npz per request (numpy).
+geometry and trace data into separate .npz files per request (numpy).
 
 The CLI is $CATCHLIGHT_CLI, else catchlight-cli on PATH, else, inside a
 Catchlight checkout, its release build or `cargo run --release`. It encodes video with $CATCHLIGHT_FFMPEG, else ffmpeg

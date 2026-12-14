@@ -5,9 +5,9 @@ and native headless previews. Embed `Editor` in an application or run the
 server for editor clients.
 
 The session core also supports in-browser wasm execution. The binary serves
-HTTP on every platform and a Unix socket as Linux development tooling;
-`catchlight-editor-cli` connects to either. The `catchlight-editor` app
-serves agents through it.
+HTTP with `--http <addr>` on every platform. On Unix it also listens on a
+local socket for development. `catchlight-editor-cli` connects to either.
+The desktop Editor exposes its sessions over HTTP.
 
 ```sh
 cargo add catchlight-editor-server

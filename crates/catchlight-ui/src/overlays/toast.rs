@@ -33,7 +33,7 @@ pub struct Toast {
 }
 
 impl Toast {
-    /// Something that went right, as "Saved lan.clm".
+    /// Something that went right, as "Saved lan.clp".
     pub fn notice(id: impl Into<ElementId>, message: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),

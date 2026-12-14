@@ -1058,7 +1058,7 @@ pub enum CommandKind {
     Version,
     /// A pure function of the model, so a replica answers it locally.
     ReplicaQuery,
-    /// Needs the editor's sessions, store or renderer. `export_manifest` is here
+    /// Needs the editor's sessions, store or renderer. `manifest_export` is here
     /// because what it writes lands in the store, not the session.
     ServerQuery,
 }

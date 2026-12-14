@@ -47,7 +47,7 @@ Every demo runs in your browser without installation.
 | **Face tracking** | Mirror your head movements, blinks, and shoulder tilt using your webcam. | [Try face tracking](https://catchlight.hyperlogue.tech/?demo=face) |
 | **Lip sync** | Sync her mouth to a sample voice, your own audio file, or your microphone. | [Try lip sync](https://catchlight.hyperlogue.tech/?demo=lipsync) |
 
-Everything runs locally—your camera and microphone never leave your browser.
+Face tracking and lip sync process camera and microphone input in your browser.
 
 ## Highlights
 
@@ -62,9 +62,12 @@ and every layer stays editable afterward. Already have layered art, like a
 [See-through](https://github.com/shitagaki-lab/see-through) PSD? You can open it
 in the same wizard.
 
-Prefer the command line? Run the same pipeline with your own Gemini API key:
+Prefer the command line? With your own Gemini API key, the following
+commands send two paid image requests to split the drawing and up to three more
+to generate the reference art. The result is a standalone `.clm` model.
 
 ```sh
+catchlight-editor config set-key --gemini
 catchlight-editor split drawing.png -o layers/
 catchlight-editor rig layers/ -o character.clm --gemini
 ```
@@ -114,9 +117,8 @@ npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
 
 ### Open source and ready to ship
 
-The code is dual-licensed under MIT and Apache-2.0. The sample model and all bundled artwork
-are CC0, so you can use them freely in your product, stream, or game—no
-permission needed.
+The software is available under MIT or Apache-2.0. Models and images are
+CC0 unless marked otherwise. See the [license](#license) for details.
 
 ## Quick start
 
@@ -128,11 +130,18 @@ npm install @catchlight/player
 
 Serve your model at `/models/character.clm` or update the URL below.
 
+```html
+<canvas style="width: 400px; height: 500px"></canvas>
+<button type="button" aria-pressed="false">Microphone</button>
+```
+
 ```ts
-import { Player, startLipSync } from '@catchlight/player';
+import { Player, startLipSync, type LipSync } from '@catchlight/player';
 import init, * as wasm from '@catchlight/player/wasm';
 
 await init();
+const canvas = document.querySelector('canvas')!;
+const button = document.querySelector('button')!;
 const file = await fetch('/models/character.clm');
 const player = await Player.create(wasm, canvas, await file.arrayBuffer(), {
   background: 'transparent',
@@ -142,7 +151,21 @@ addEventListener('pointermove', (event) => {
   const box = canvas.getBoundingClientRect();
   player.lookAt(event.clientX - box.left, event.clientY - box.top);
 });
-button.onclick = () => startLipSync(player); // uses the microphone
+let sync: LipSync | undefined;
+button.onclick = async () => {
+  button.disabled = true;
+  try {
+    if (sync) {
+      sync.stop();
+      sync = undefined;
+    } else {
+      sync = await startLipSync(player);
+    }
+    button.setAttribute('aria-pressed', String(!!sync));
+  } finally {
+    button.disabled = false;
+  }
+};
 ```
 
 ### Get the Editor
@@ -153,12 +176,16 @@ Windows, or Linux, or install it from the terminal:
 ```sh
 curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh  # macOS and Linux
 irm https://github.com/hyperlogue/catchlight/releases/latest/download/install.ps1 | iex       # Windows
-npm install -g @catchlight/editor @catchlight/editor-cli                                      # any OS
+npm install -g @catchlight/editor @catchlight/editor-cli                                      # macOS/Linux x64 or arm64, Windows x64
 ```
 
 ```sh
-catchlight-editor character.clp  # a .clm opens read-only
+catchlight-editor character.clp
 ```
+
+The Editor autosaves changes to the `.clp` project. A `.clm` model opens
+read-only. Choose **Edit a copy** to make changes, then save the copy to a
+new `.clp` path. Export a `.clm` for playback.
 
 ## What to use
 
@@ -173,7 +200,8 @@ catchlight-editor character.clp  # a .clm opens read-only
 | Play characters in a Rust app | [`catchlight`](crates/catchlight/README.md), with the `wgpu` feature to draw them |
 | Play characters in a Bevy game | [`catchlight`](crates/catchlight/README.md) with the `bevy` feature |
 | Rig See-through layers from Rust | [`catchlight-auto-rig`](crates/catchlight-auto-rig/README.md) |
-| Inspect, edit, or render `.clm` files from scripts | [`catchlight-cli`](crates/catchlight-cli/README.md) |
+| Inspect, edit or render `.clm` models and manage `.clp` projects | [`catchlight-cli`](crates/catchlight-cli/README.md) |
+| Stream a character to OBS on Linux or macOS | `cargo run -p catchlight-stage` with the [OBS plugin](crates/catchlight-obs/README.md) |
 | Control an editor server from Python | The [Python client](python/README.md) |
 
 <details>
@@ -188,8 +216,8 @@ Each library builds on the previous one:
 - **`@catchlight/player`** loads and plays characters, including lip sync and
   camera framing, with no editing code.
 - **`@catchlight/editor-core`** adds editor sessions, backends, and storage. Its
-  WASM bundle already includes the player, so you only need this package when
-  editing.
+  WASM bundle includes the player runtime. Install `@catchlight/player` as
+  a peer dependency and initialize just the editor runtime.
 - **`@catchlight/editor-web`** provides the React editor, its default theme, and
   the hooks and unstyled primitives to build your own UI. Install it alongside
   `editor-core`, `player`, `react`, and `react-dom`.
@@ -225,7 +253,7 @@ the `bevy` feature instead (it includes `wgpu`).
 | `catchlight-extension-animations`, `-expressions`, `-humanoid` | Animation clips, expressions and lip sync, and standard humanoid controls. |
 | `catchlight-wgpu`, `catchlight-bevy` | Rendering with wgpu, and the Bevy plugin. |
 | `catchlight-auto-rig` | Turns See-through layers into a rigged model. |
-| `catchlight-cli` | Command-line tool for `.clm` files—no editor required. |
+| `catchlight-cli` | Offline commands for `.clm` models and `.clp` projects. |
 | `catchlight-project`, `-sqlite` | The authoring Project, its storage interface, and the `.clp` file. |
 | `catchlight-editor-core`, `-protocol`, `-server`, `-cli` | Editing engine, wire protocol, server, and CLI for building custom editor tooling. |
 
@@ -249,7 +277,8 @@ Catchlight is heavily inspired by
 [inochi2d](https://github.com/Inochi2D/inochi2d) and
 [inox2d](https://github.com/Inochi2D/inox2d). It started as an effort to render
 inochi2d models on WebGPU and has since grown its own model format and
-semantics; `catchlight-importer` can still convert inochi2d models.
+semantics. The `catchlight-importer` crate can convert both inochi2d and
+LivLiv models.
 
 See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for attribution and
 upstream licenses.

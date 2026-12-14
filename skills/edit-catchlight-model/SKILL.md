@@ -1,6 +1,6 @@
 ---
 name: edit-catchlight-model
-description: Open, inspect, edit, rig or preview Catchlight `.clm` character models in the Catchlight Editor, sharing the session with the user's Editor window. Use when the user mentions Catchlight, a `.clm` file, or asks you to work on a character in the editor.
+description: Edit and rig characters in Catchlight `.clp` projects, or inspect and preview `.clm` models in the Catchlight Editor, sharing the session with the user's Editor window. Use when the user mentions Catchlight, a `.clp` or `.clm` file, or asks you to work on a character in the editor.
 ---
 
 Run `catchlight-editor-cli guide` once per session and follow it: it covers
@@ -28,6 +28,11 @@ the same release with `irm … | iex`):
 ```sh
 curl -fsSL https://github.com/hyperlogue/catchlight/releases/latest/download/install.sh | sh
 ```
+
+Open a `.clp` project to edit it. A `.clm` opens read-only. To edit one,
+run `catchlight-editor-cli session fork` and save the copy to an unused
+project path with `catchlight-editor-cli save /absolute/path/character.clp`.
+Use `export` to produce a playable `.clm`.
 
 Once you are on a session, run `catchlight-editor-cli review listen`. It
 returns at once; each time the user sends comments from their Editor, a notice

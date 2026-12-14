@@ -15,8 +15,8 @@ cut is approved.
 The scripts in this skill's `scripts/` are film-agnostic; a film's own code
 (timeline, scenes, graphics, audio) lives in the film's working directory and
 imports them. They need `catchlight-cli` (`cargo install catchlight-cli`, or
-set `CATCHLIGHT_CLI` to its path), a GPU it can render on, ffmpeg, and Python
-with numpy.
+set `CATCHLIGHT_CLI` to its path), a GPU it can render on, ffmpeg, ffprobe and
+Python with numpy.
 
 `scripts/example.py <model.clm> --param <id>` is the smallest whole film and
 the skeleton to copy.
@@ -62,14 +62,15 @@ the skeleton to copy.
 - `split=True` gives each pass its own CLI run. Use it when a shot exceeds the
   CLI's pixel budget, which `--validate` reports by name.
 - Each pass is one lossless FFV1 video, `<pass>.mkv`: bit-exact RGBA, far
-  faster to write than PNG frames. Geometry and trace sidecars are per frame;
-  `--pack` folds them into one `.npz` per request.
+  faster to write than PNG frames. Geometry uses one JSON file per frame.
+  Traces use a JSONL file per request. `--pack` writes separate
+  `<request>--geometry.npz` and `<request>--trace.npz` files when present.
 - The CLI encodes with `CATCHLIGHT_FFMPEG`, else `ffmpeg` on PATH, and fails
   before rendering when neither runs.
 
 ## Compositing
 
-- `passes.Shots.frame(shot, pass, t)` returns straight-alpha RGBA at film time
+- `passes.Shots.frame(shot, pas, t)` returns straight-alpha RGBA at film time
   `t`; `passes.premultiply` and `passes.over` blend it onto an RGB canvas.
 - Each worker process holds one ffmpeg decoder per pass of the scene it is
   compositing, a few hundred MB each at film resolution, plus its own caches.

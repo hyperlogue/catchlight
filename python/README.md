@@ -3,17 +3,20 @@
 A blocking, dependency-free Python client for `catchlight-editor-server`.
 
 ```sh
-python -m pip install catchlight
+python -m pip install ./python  # from the repository root
 ```
 
-Linux x86-64 and AArch64 wheels (Python 3.11+, `manylinux_2_28`) bundle the
-matching server. Elsewhere, install the server separately and pass `binary=`
-to `launch()`, or attach to a running one with `catchlight.connect(url, token)`.
+Python 3.11 or later is required. The source install includes the client
+only. On Unix, build the server with `cargo build -p catchlight-editor-server`
+and pass its path to `catchlight.launch(binary=...)`. The Linux x86-64 and
+AArch64 wheels built by the Python wheels workflow bundle the matching
+server. On any platform, including Windows, use
+`catchlight.connect(url, token)` to attach over HTTP.
 
 ```python
 import catchlight
 
-with catchlight.launch() as server:
+with catchlight.launch(binary="target/debug/catchlight-editor-server") as server:
     client = server.client()
     built = catchlight.Builder.new(client, "Doll")
     face = built.part("Face", "face.png")

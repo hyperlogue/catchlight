@@ -14,8 +14,12 @@ npm install -g @catchlight/editor @catchlight/editor-cli
 ```
 
 ```sh
-catchlight-editor character.clp   # open a project; with one running, open it there
+catchlight-editor character.clp
 ```
+
+Projects autosave as you edit. A `.clm` model opens read-only. Choose
+**Edit a copy** to make changes and save to a new `.clp` project. Export
+a `.clm` for playback.
 
 `catchlight-editor split`, `rig` and `config` work without a window; see
 `catchlight-editor --help`.

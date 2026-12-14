@@ -9,16 +9,20 @@ npm install @catchlight/editor-web @catchlight/editor-core @catchlight/player re
 ```
 
 ```tsx
+import type { Editor } from '@catchlight/editor-core';
 import { CatchlightEditor } from '@catchlight/editor-web';
 import '@catchlight/editor-web/theme.css';
 
-<CatchlightEditor editor={editor} />;
+export function App({ editor }: { editor: Editor }) {
+  return <CatchlightEditor editor={editor} />;
+}
 ```
 
 The host makes `editor`, choosing its backend and initializing the WASM runtime
-in `@catchlight/editor-core/wasm`; see that package's example. To build your
-own editor, pass it to `EditorProvider` and compose the parts. They have no
-styles, so they need no theme.
+in `@catchlight/editor-core/wasm` as in the
+[editor-core example](https://github.com/hyperlogue/catchlight/blob/main/packages/editor-core/README.md).
+To build your own editor, pass `editor` to `EditorProvider` and compose the
+unstyled parts without the theme.
 
 This package has no native server or application launcher; those are in
 `@catchlight/editor`.

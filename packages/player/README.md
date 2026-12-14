@@ -7,21 +7,46 @@ It has no editor; for that, use `@catchlight/editor-web`.
 npm install @catchlight/player
 ```
 
+```html
+<canvas style="width: 400px; height: 500px"></canvas>
+<button type="button" aria-pressed="false">Microphone</button>
+```
+
 ```ts
-import { Player, startLipSync } from '@catchlight/player';
+import { Player, startLipSync, type LipSync } from '@catchlight/player';
 import init, * as wasm from '@catchlight/player/wasm';
 
 await init();
+const canvas = document.querySelector('canvas')!;
+const button = document.querySelector('button')!;
 const file = await fetch('/character.clm');
 const player = await Player.create(wasm, canvas, await file.arrayBuffer(), {
   background: [1, 1, 1],
 });
-player.play(player.clips()[0]);
+const [clip] = player.clips();
+if (clip) player.play(clip);
 player.frame('head');
-button.onclick = () => startLipSync(player); // the microphone
+let sync: LipSync | undefined;
+button.onclick = async () => {
+  button.disabled = true;
+  try {
+    if (sync) {
+      sync.stop();
+      sync = undefined;
+    } else {
+      sync = await startLipSync(player);
+    }
+    button.setAttribute('aria-pressed', String(!!sync));
+  } finally {
+    button.disabled = false;
+  }
+};
 ```
 
-Give the canvas a CSS size; the player matches its resolution to the screen.
+Serve the model at `/character.clm` and run the script after the HTML loads.
+The button toggles the microphone. Call `sync?.stop()` before disposing of
+the player to release an active microphone. The player matches the canvas
+resolution to the screen.
 The background is an opaque color, or `'transparent'` to show the page behind
 the character. `await player.hitTester()` gives a `hit(x, y)` that tells a
 pointer on the character from one beside it, and a `touch(x, y)` that names

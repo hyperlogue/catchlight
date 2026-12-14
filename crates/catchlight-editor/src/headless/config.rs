@@ -8,10 +8,10 @@ use catchlight_editor_server::{ImageModel, ImageModelChange, ImageService, Image
 const USAGE: &str = "\
 usage: catchlight-editor config [set-key | remove-key | set-model <model>] [--gemini]
 
-Shows or changes the image-model settings that draw expression art: OpenAI's,
-used by the editor and `rig --gpt`, or with --gemini Google's, used by
-`rig --gemini`. They are kept in your per-user configuration directory, in a
-file only you can read. No editor needs to be running.
+Shows or changes the Editor's image-model settings. The default is OpenAI
+for `rig --gpt`. Use --gemini for Google's settings, used by `split` and
+`rig --gemini`. Settings are kept in your per-user configuration directory,
+in a file only you can read. No editor needs to be running.
 
   set-key            save an API key, typed at a hidden prompt or piped in;
                      OPENAI_API_KEY or GEMINI_API_KEY wins over it

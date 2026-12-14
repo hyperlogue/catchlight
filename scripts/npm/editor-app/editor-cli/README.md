@@ -13,9 +13,9 @@ npx @catchlight/editor-cli node tree
 
 Install it globally (`npm install -g @catchlight/editor-cli`) to get a
 `catchlight-editor-cli` command. npm installs only the build for your platform
-(Linux x64/arm64, macOS arm64/x64, Windows x64); the same binaries are on the
-[GitHub releases](https://github.com/hyperlogue/catchlight/releases) and on
-crates.io as `catchlight-editor-cli`.
+(Linux x64/arm64, macOS arm64/x64, Windows x64); prebuilt binaries are also on
+[GitHub releases](https://github.com/hyperlogue/catchlight/releases).
+To build from source, run `cargo install catchlight-editor-cli`.
 
-Licensed under MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT),
-[LICENSE-APACHE](LICENSE-APACHE), and [third-party notices](THIRD-PARTY-NOTICES.md).
+Licensed under MIT OR Apache-2.0. See [LICENSE-MIT](https://github.com/hyperlogue/catchlight/blob/main/LICENSE-MIT),
+[LICENSE-APACHE](https://github.com/hyperlogue/catchlight/blob/main/LICENSE-APACHE), and [third-party notices](https://github.com/hyperlogue/catchlight/blob/main/THIRD-PARTY-NOTICES.md).

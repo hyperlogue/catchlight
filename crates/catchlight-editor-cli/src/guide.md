@@ -35,13 +35,12 @@ To start from a character drawing that
 build a rigged model first. This needs no running editor and opens no window;
 `catchlight-editor rig --help` lists the steps it can skip and the mouth,
 closed-eye and head-graph art it also takes. `--gpt` (OpenAI) or `--gemini`
-(Gemini) draws that art with three paid image edits, so ask the user first.
+(Gemini) draws that art with up to three paid image edits. Ask the user first.
 Reading a head graph fetches a 39 MB face landmark network once. Only the
 user sets the key, with `catchlight-editor config set-key [--gemini]` or in
-the Editor's Characters panel (File > New Character from Drawing…), where a
-person also creates a character from a drawing or layers, kept with all it
-paid for in the `.clp` the Editor asks for first; never ask for the key
-itself:
+the Editor under **File › New Character from Drawing…**. Never ask for the
+key itself. The Editor keeps the drawing, layers and paid responses in the
+character's `.clp` project. The command below writes a standalone model.
 
 ```sh
 catchlight-editor rig portrait.psd -o portrait.clm
@@ -156,9 +155,10 @@ Never retry a refused edit blindly.
 - `undo` / `redo` step through history, the user's edits included.
 - `presence get` shows the pose and selection the user's Editor last published:
   how to tell which part they mean by "this one".
-- Edits to a session kept in a project are saved within a second. `save`
-  with no path waits for that and reports a save that failed; `session
-  list` shows `*` while edits are unsaved and `not saved: <why>` after a
+- The editor schedules an autosave after 200 ms without edits or after
+  one second of continuous editing. Writing can take longer. Run `save`
+  without a path to wait for completion or see a failure. `session list`
+  shows `*` while edits are unsaved and `not saved: <why>` after a
   failure. Use an unused path for `save <path.clp>`. This creates a project
   for a session without one, or moves all sessions of an existing project
   to a copy at the new path. The current path works like `save`.

@@ -1,8 +1,8 @@
 # catchlight-editor-protocol
 
 Transport-independent request, reply, and event types for the Catchlight
-editor. Messages use JSON and carry the same model identifiers across native
-Unix-socket and browser WebSocket clients.
+editor. Messages use JSON and carry the same model identifiers across HTTP,
+Unix socket and browser WebSocket clients.
 
 Use this crate to build editor clients. The optional `ts` feature enables
 TypeScript declaration generation; ordinary clients do not need it.

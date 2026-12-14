@@ -3,7 +3,7 @@
 //! catchlight-editor --check <project.clp | model.clm>
 //! catchlight-editor split <drawing> -o <folder> [options]
 //! catchlight-editor rig <source> -o <model.clm> [options]
-//! catchlight-editor config [set-key | remove-key | set-model <model>]
+//! catchlight-editor config [set-key | remove-key | set-model <model>] [--gemini]
 //! ```
 //!
 //! `--check` opens the model, presents one viewport frame of it and exits:
@@ -25,7 +25,7 @@ usage:
   catchlight-editor --check <project.clp | model.clm>
   catchlight-editor split <drawing> -o <folder> [options]
   catchlight-editor rig <source> -o <model.clm> [options]
-  catchlight-editor config [set-key | remove-key | set-model <model>]
+  catchlight-editor config [set-key | remove-key | set-model <model>] [--gemini]
 
 With no subcommand it opens the Editor's window, with the project to edit,
 the model to look at, or a drawing or See-through layers to make a
@@ -41,8 +41,8 @@ Gemini image model; see `catchlight-editor split --help`.
 rig builds a rigged model from See-through's layers; see
 `catchlight-editor rig --help`.
 
-config saves the OpenAI or Gemini API key and model that draw a rig's mouth
-shapes, closed eyes and head graph; see `catchlight-editor config --help`.
+config manages API keys and image models for split and rig.
+See `catchlight-editor config --help`.
 
 split, rig and config open no window. Agents drive a running Editor with
 `catchlight-editor-cli`; run `catchlight-editor-cli guide` first.";

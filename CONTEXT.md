@@ -23,8 +23,8 @@ _Avoid_: document
 **Project**:
 What an author works in: one or more models and whatever is kept with their
 authoring. It is saved as it is edited, and one program writes it at a time
-while others may read it. A model file is exported from a Project; a player
-never reads one.
+while others may read it. A player loads the model file exported from a Project.
+Only authoring tools read the Project itself.
 _Avoid_: document, workspace
 
 **Project store**:
@@ -299,8 +299,8 @@ order.
 **Pin**:
 A mesh group's hold on one vertex beneath it — the triangle it is followed
 from — found from rest geometry once per bake. A mesh group's pin is only a
-starting point: each pass searches from it for the triangle the vertex
-currently sits in. Never authored.
+starting point for a moving vertex. At rest the evaluator reuses the
+baked weights. Never authored.
 _Avoid_: attachment (that's bytes beside a command), child binding
 
 **Scratch**:
@@ -540,9 +540,10 @@ exact frame by frame. It films a model and never authors one.
 _Avoid_: editor (that's authoring), stage (that's live)
 
 **Stage**:
-Catchlight's planned live-streaming application, not yet built: it animates
-a puppet from a performer's tracking and hands its frames to streaming
-software as they happen. It performs a model and never authors one.
+Catchlight's live-streaming application (`catchlight-stage`). It animates a
+puppet from webcam or phone tracking and can send transparent frames to
+OBS through the [Catchlight Stage source](crates/catchlight-obs/README.md).
+It performs a model and never authors one.
 _Avoid_: studio (that's filming)
 
 ### Editing
@@ -581,7 +582,7 @@ _Avoid_: revision (that's the session's edit counter), snapshot, checkpoint
 
 **Fork**:
 A new session started from another session's model at a given revision,
-with a history of its own.
+with a history of its own. It has no Project until first saved.
 
 **Store**:
 Where the editor host's own files live. A path on the wire names a file in
@@ -590,12 +591,16 @@ _Avoid_: filesystem
 
 **Open**:
 Reading a file from the store into sessions: a project file opens each of
-its models to edit, a model file opens read-only.
+its models in a session. A Project held by another writer normally opens
+read-only. Opening a model file by path is read-only. Importing its bytes
+into a new session creates an editable copy.
 _Avoid_: load (that's the runtime reading a file), import
 
 **Save**:
-Giving a session a Project, which saves it from then on as it is edited, or
-waiting until its Project holds every edit. Moves no revision.
+Giving a session a Project that saves edits automatically. Saving an
+existing Project to a new, unused path switches its sessions to the copy.
+Saving with the current path or no path waits for pending edits to reach
+the Project. None of these operations advances the session revision.
 
 **Export**:
 Handing a session's model out as a payload — a model file, or a manifest
@@ -619,9 +624,11 @@ and never go backwards.
 _Avoid_: sync, push
 
 **Command**:
-One request to the editor host. An **edit** changes a model or which sessions
-exist, and is the only kind that moves a revision; **presence** shares view
-state; a **query** changes no session. Replica queries are pure functions of
+One request to the editor host. Only an **edit** can advance a session's
+revision. Edits also cover opening, saving and closing sessions.
+**Presence** shares view state. **Review** and **version** commands update
+threads and saved versions without changing the model. A **query** changes
+no session. Replica queries are pure functions of
 the model and can be answered locally; server queries need the editor host's
 sessions, store or renderer.
 _Avoid_: request (that's the envelope), action, document command
