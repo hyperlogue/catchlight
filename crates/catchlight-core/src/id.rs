@@ -325,7 +325,9 @@ impl SlotId {
     }
 }
 
-/// An extension key: the Id charset plus a required interior dot, vendor first (`acme.camera`).
+/// An extension key uses the Id charset and requires an interior dot.
+/// For vendor keys, prefer a reverse-domain prefix such as `org.example`
+/// in `org.example.camera`. This convention is optional.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(type = "string"))]
 pub struct ExtensionKey(Arc<str>);

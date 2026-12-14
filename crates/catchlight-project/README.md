@@ -34,5 +34,10 @@ by `File::bytes` on demand. `put_extension` replaces one table.
 and installs the result only if every step succeeds. Save the Project to
 persist it. Unknown tables travel with the Project and stay out of `.clm`.
 
+For a vendor extension, we recommend reversing the owner's domain and
+appending the feature name. For example, `example.org` could use
+`org.example.camera`. This is optional. Catchlight reserves `catchlight.`
+for its own extensions.
+
 Licensed under MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT) and
 [LICENSE-APACHE](LICENSE-APACHE).

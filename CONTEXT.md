@@ -433,6 +433,9 @@ draws. Extensions stay behind.
 Data on a whole model, filed under a key that is its owner first, then a dot
 — `acme.camera` — with a JSON or byte value. An **official extension** is one
 under `catchlight.`, the format's own; any other is a **vendor extension**.
+For vendor keys, prefer a reverse-domain prefix such as `org.example` in
+`org.example.camera`. This convention is optional for both model and Project
+extensions.
 A **plain** extension is only carried. A **maintained** one also has a
 version and a reference table: a program that has its module reads it as
 typed data, and the module keeps it consistent with the model. One the
