@@ -13,10 +13,11 @@ const FACING: &str = "collar-back";
 pub(super) fn with_facing(mut stack: Stack, centre_x: f64) -> Stack {
     if let Some(neck) = stack.position("neck")
         && !stack.layers.iter().any(|l| {
-            matches!(
-                l.tag.as_str(),
-                FACING | "collar back" | "back collar" | "collar lining"
-            )
+            l.name == FACING
+                || matches!(
+                    l.tag.as_str(),
+                    FACING | "collar back" | "back collar" | "collar lining"
+                )
         })
         && let Some(shirt) = stack.get("topwear")
         && let Some(back) = facing(&stack.layers[neck], shirt, centre_x)

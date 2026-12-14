@@ -3,8 +3,8 @@
 use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
 use catchlight_auto_rig::face_landmarks::FaceLandmarker;
 use catchlight_auto_rig::{
-    ArtRequest, Character, Drawing, Export, ExpressionArt, HeadFit, Options, Override, RigError,
-    SeeThrough, ServiceFailure,
+    ArtRequest, Character, Drawing, Export, ExpressionArt, ExpressionPictures, HeadFit, Options,
+    Override, RigError, SeeThrough, ServiceFailure,
 };
 use catchlight_core::Model;
 use catchlight_editor_protocol::*;
@@ -79,20 +79,51 @@ fn rig_see_through_with(
     landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
 ) -> Result<(Model, Vec<String>), EditorError> {
     let source = layers(attachments)?;
+    let options = options.map_or_else(Options::default, rig_options);
+    let character = Character::new(&source, options).map_err(|error| refused(&error))?;
+    rig_attachments(character, attachments, landmarker)
+}
+
+pub fn rig_layer_stack(
+    tune_hair: bool,
+    attachments: &mut Attachments,
+) -> Result<(Model, Vec<String>), EditorError> {
+    let character = Character::from_layer_stack(
+        &required_attachment(attachments, "layers")?,
+        &attachments.take_family("texture").into_iter().collect(),
+        &required_attachment(attachments, "drawing")?,
+        tune_hair,
+    )
+    .map_err(|error| refused(&error))?;
+    rig_attachments(character, attachments, user_face_landmarker)
+}
+
+fn rig_attachments(
+    character: Character,
+    attachments: &mut Attachments,
+    landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
+) -> Result<(Model, Vec<String>), EditorError> {
     let art = ExpressionArt {
         mouth_sheet: attachments.take("mouth_sheet"),
         closed_eyes: attachments.take("closed_eyes"),
     };
     let graph = attachments.take("head_graph");
-    let options = options.map_or_else(Options::default, rig_options);
-    rig_source(
-        &source,
-        &art,
-        graph.as_deref(),
-        options,
-        Vec::new(),
-        landmarker,
-    )
+    let mut pictures = ExpressionPictures::default();
+    for (name, bytes) in attachments.take_family("mouth") {
+        let shape = serde_json::from_value(serde_json::Value::String(name.clone()))
+            .map_err(|_| EditorError::BadRequest(format!("unknown mouth shape {name}")))?;
+        pictures.mouths.insert(shape, bytes);
+    }
+    pictures.blinks = match (attachments.take("blink:l"), attachments.take("blink:r")) {
+        (Some(l), Some(r)) => Some([l, r]),
+        (None, None) => None,
+        _ => {
+            return Err(EditorError::BadRequest(
+                "separate blinks need both eyes".into(),
+            ));
+        }
+    };
+    rig_character(character, &art, &pictures, graph.as_deref(), landmarker)
 }
 
 pub const fn rig_options(options: RigOptions) -> Options {
@@ -114,7 +145,22 @@ pub fn rig_source(
     landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
 ) -> Result<(Model, Vec<String>), EditorError> {
     let character = Character::new(source, options).map_err(|error| refused(&error))?;
-    let mut character = character.with_tuning(tuning);
+    rig_character(
+        character.with_tuning(tuning),
+        art,
+        &ExpressionPictures::default(),
+        graph,
+        landmarker,
+    )
+}
+
+fn rig_character(
+    mut character: Character,
+    art: &ExpressionArt,
+    pictures: &ExpressionPictures,
+    graph: Option<&[u8]>,
+    landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
+) -> Result<(Model, Vec<String>), EditorError> {
     let mut warnings = Vec::new();
     if let Some(graph) = graph
         && let Err(error) = fit_head(&mut character, graph, landmarker)
@@ -123,7 +169,12 @@ pub fn rig_source(
             "The head graph was not used, so the head keeps its usual motion: {error}"
         ));
     }
-    let model = character.build(art).map_err(|error| refused(&error))?;
+    let guides = character
+        .guides_with_pictures(art, pictures)
+        .map_err(|error| refused(&error))?;
+    let model = character
+        .build_with_guides(&guides)
+        .map_err(|error| refused(&error))?;
     Ok((model, warnings))
 }
 

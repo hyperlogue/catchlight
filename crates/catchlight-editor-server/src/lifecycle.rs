@@ -140,6 +140,12 @@ impl Editor {
                 let name = (!manifest.name.is_empty()).then_some(manifest.name);
                 (model, name)
             }
+            Some(SessionSource::LayerStack { tune_hair }) => {
+                let (model, unused) =
+                    crate::see_through::rig_layer_stack(tune_hair.unwrap_or(true), attachments)?;
+                warnings = unused;
+                (model, None)
+            }
             Some(SessionSource::SeeThrough { options }) => {
                 let (model, unused) = rig_see_through(options, attachments)?;
                 warnings = unused;
@@ -701,6 +707,11 @@ pub fn check_source_attachments(
         Some(SessionSource::Clm {}) => (Some("model"), &[], false),
         Some(SessionSource::Json { .. }) => (Some("structure"), &[], true),
         Some(SessionSource::Manifest {}) => (Some("manifest"), &[], true),
+        Some(SessionSource::LayerStack { .. }) => (
+            Some("layers"),
+            &["drawing", "mouth_sheet", "closed_eyes", "head_graph"],
+            true,
+        ),
         Some(SessionSource::SeeThrough { .. }) => (
             Some(if layered { "info" } else { "psd" }),
             &[
@@ -720,11 +731,18 @@ pub fn check_source_attachments(
             "missing attachment {required}"
         )));
     }
+    let rig = matches!(
+        source,
+        Some(SessionSource::LayerStack { .. } | SessionSource::SeeThrough { .. })
+    );
     for name in attachments.names() {
         if Some(name) != required
             && !optional.contains(&name)
             && !(textures && name.starts_with("texture:"))
             && !(json && name.starts_with("extension:"))
+            && !(rig
+                && (name.starts_with("mouth:") && name.len() > 6
+                    || matches!(name, "blink:l" | "blink:r")))
         {
             return Err(EditorError::BadRequest(format!(
                 "this session source does not use attachment {name}"

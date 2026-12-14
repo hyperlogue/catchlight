@@ -579,7 +579,10 @@ export class InTabBackend implements Backend {
 }
 
 function rigs(command: Command): boolean {
-  return command.cmd === "session_create" && command.source?.format === "see_through";
+  return (
+    command.cmd === "session_create" &&
+    (command.source?.format === "see_through" || command.source?.format === "layer_stack")
+  );
 }
 
 /** Rigging blocks this thread, so the page first shows that it has started. */

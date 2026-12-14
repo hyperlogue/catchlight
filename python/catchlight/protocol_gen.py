@@ -2501,6 +2501,9 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
             Attachment(AttachmentKind.OPTIONAL, "info"),
             Attachment(AttachmentKind.OPTIONAL, "drawing"),
             Attachment(AttachmentKind.OPTIONAL, "head"),
+            Attachment(AttachmentKind.OPTIONAL, "layers"),
+            Attachment(AttachmentKind.FAMILY, "mouth"),
+            Attachment(AttachmentKind.FAMILY, "blink"),
             Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
             Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
             Attachment(AttachmentKind.OPTIONAL, "head_graph"),
@@ -3557,9 +3560,32 @@ class SessionSourceManifest:
 
 
 @dataclass(frozen=True, kw_only=True)
+class SessionSourceLayerStack:
+    """Repaired layers in paint order. Attach `layers` (JSON with world
+    `[width,height]` and layers with name, file, place `[x,y,w,h]`, optional
+    tag, opacity, blend and masks), `texture:<file>` and `drawing`.
+    Optional `mouth:<shape>`, `blink:l` and `blink:r` are transparent PNGs.
+    Supply `mouth:open` to fit speech. `mouth:closed` defaults to the mouth
+    layer. Optional shapes include `half`, `round`, `wide`, `closed_happy`,
+    `closed_sad`, `half_happy` and `half_sad`.
+    """
+
+    TAG_FIELD: ClassVar[str] = "format"
+    TAG: ClassVar[str] = "layer_stack"
+
+    # Fit hair physics by default.
+    tune_hair: bool | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class SessionSourceSeeThrough:
     """Rigs the layers See-through split a drawing into: `psd`, or `info` with
     each layer as `texture:<name>`. The other pictures are optional. The
+    separate mouth and blink pictures work as for `LayerStack`. The
     head's turn and nod are fitted to `head_graph` where the editor can
     read one; where it cannot, the head keeps its usual motion and the
     reply's warnings say why.
@@ -3581,6 +3607,7 @@ SessionSource = (
     SessionSourceClm
     | SessionSourceJson
     | SessionSourceManifest
+    | SessionSourceLayerStack
     | SessionSourceSeeThrough
 )
 
@@ -3588,6 +3615,7 @@ SESSION_SOURCE_VARIANTS: dict[str, type[SessionSource]] = {
     "clm": SessionSourceClm,
     "json": SessionSourceJson,
     "manifest": SessionSourceManifest,
+    "layer_stack": SessionSourceLayerStack,
     "see_through": SessionSourceSeeThrough,
 }
 
@@ -5981,6 +6009,7 @@ __all__ = [
     "SessionSourceClm",
     "SessionSourceJson",
     "SessionSourceManifest",
+    "SessionSourceLayerStack",
     "SessionSourceSeeThrough",
     "SessionSource",
     "SESSION_SOURCE_VARIANTS",

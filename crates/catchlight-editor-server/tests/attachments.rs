@@ -883,3 +883,48 @@ fn a_preview_is_still_a_read() {
     assert_eq!(rev_of(&reply), rev, "a preview moves no revision");
     ok(reply);
 }
+
+#[test]
+fn a_layer_stack_takes_its_closed_mouth_from_the_neutral_art() {
+    let ed = editor();
+    let command = Command::SessionNew {
+        name: None,
+        source: Some(SessionSource::LayerStack { tune_hair: None }),
+    };
+    let mut source = with(see_through_export());
+    let face = source.take("texture:face").unwrap();
+    let mouth = source.take("texture:mouth").unwrap();
+    let layers = serde_json::json!({
+        "world":[300,260],
+        "layers":[
+            {"name":"face","place":[0,0,300,260],"file":"face.png"},
+            {"name":"mouth","place":[0,0,300,260],"file":"neutral.png"}
+        ]
+    });
+    let opened = image::RgbaImage::from_fn(51, 31, |x, y| {
+        let a = (x as f32 - 25.0) / 22.0;
+        let b = (y as f32 - 15.0) / 13.0;
+        image::Rgba([70u8, 30, 30, if a * a + b * b <= 1.0 { 255 } else { 0 }])
+    });
+    let mut png = io::Cursor::new(Vec::new());
+    opened.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let attachments = with(vec![
+        ("layers", layers.to_string().into_bytes()),
+        ("drawing", face.clone()),
+        ("texture:face.png", face),
+        ("texture:neutral.png", mouth),
+        ("mouth:open", png.into_inner()),
+    ]);
+    let (reply, _) = send(&ed, 1, command, attachments);
+    ed.with_model(session_of(reply), |model| {
+        use catchlight_extension_expressions::{Expressions, Group};
+        assert_eq!(
+            model
+                .extension::<Expressions>()
+                .unwrap()
+                .count(Group::Viseme),
+            21
+        );
+    })
+    .unwrap();
+}

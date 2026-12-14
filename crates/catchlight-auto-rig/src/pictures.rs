@@ -1,0 +1,300 @@
+//! Guides from isolated, transparent drawings at a shared pixel scale.
+
+use std::collections::BTreeMap;
+
+use glam::{DVec2, dvec2};
+
+use crate::expressions::{decode, small_enough};
+use crate::grid::Rgba8;
+use crate::mouthsheet::teeth_share;
+use crate::ops::filter::{Edge, gaussian_1d};
+use crate::ops::math::{interp, linspace};
+use crate::ops::pil;
+use crate::rig::expression_guides::{
+    ClosedEye, Contour, ExpressionGuides, MouthArtwork, MouthGuide, MouthName, MouthShape,
+};
+use crate::rig::frame::SIDES;
+use crate::rig::layers::Stack;
+use crate::{Result, RigError};
+
+#[derive(Debug, Clone, Default)]
+pub struct ExpressionPictures {
+    /// Transparent PNGs. Supply Open and either Closed or a closed mouth
+    /// layer. All other shapes are optional and override the inferred poses.
+    pub mouths: BTreeMap<MouthName, Vec<u8>>,
+    /// Isolated closed lashes in character left, right order. Each shares
+    /// its open aperture's pixel scale.
+    pub blinks: Option<[Vec<u8>; 2]>,
+}
+
+fn refused(message: impl Into<String>) -> RigError {
+    RigError::Expression(message.into())
+}
+
+fn image(bytes: &[u8], name: &str) -> Result<Rgba8> {
+    decode(bytes, name, small_enough, pil::decode_rgba)
+}
+
+struct Stroke {
+    corners: [DVec2; 2],
+    upper: Contour,
+    lower: Contour,
+}
+
+impl Stroke {
+    fn measure(image: &Rgba8, name: &str) -> Result<Self> {
+        let (h, w) = image.shape();
+        let mut xs = Vec::new();
+        let mut top = Vec::new();
+        let mut bottom = Vec::new();
+        for x in 0..w {
+            let mut rows = (0..h).filter(|&y| image[(y, x)][3] > 100);
+            if let Some(first) = rows.next() {
+                xs.push(x as f64);
+                top.push(first as f64);
+                bottom.push(rows.next_back().unwrap_or(first) as f64);
+            }
+        }
+        if xs.len() < 4 || image.data().iter().all(|p| p[3] > 100) {
+            return Err(refused(format!(
+                "{name} needs an isolated stroke on transparency"
+            )));
+        }
+        let grid = linspace(xs[0], xs[xs.len() - 1], 33);
+        let sample = |ys: &[f64]| {
+            let values: Vec<_> = grid.iter().map(|&x| interp(x, &xs, ys)).collect();
+            gaussian_1d(&values, 0.8, Edge::Reflect)
+        };
+        let (top, bottom) = (sample(&top), sample(&bottom));
+        let corners = [0, 32].map(|i| dvec2(grid[i], f64::midpoint(top[i], bottom[i])));
+        let chord = linspace(corners[0].y, corners[1].y, 33);
+        let relative = |ys: &[f64]| std::array::from_fn(|i| ys[i] - chord[i]);
+        Ok(Self {
+            corners,
+            upper: relative(&top),
+            lower: relative(&bottom),
+        })
+    }
+
+    fn width(&self) -> f64 {
+        self.corners[1].x - self.corners[0].x
+    }
+
+    fn seam(&self, scale: f64) -> Contour {
+        std::array::from_fn(|i| f64::midpoint(self.upper[i], self.lower[i]) / scale)
+    }
+
+    fn shape(&self, image: &Rgba8, name: MouthName, scale: f64) -> MouthShape {
+        let width = self.width() / scale;
+        if name.is_closed() {
+            let seam = self.seam(scale);
+            return MouthShape {
+                width,
+                upper: seam,
+                lower: seam,
+                teeth_fraction: 0.0,
+            };
+        }
+        let keep = image.map(|p| p[3] > 100);
+        let pale = image.map(|p| p[3] > 100 && p[..3].iter().all(|&v| v >= 210));
+        MouthShape {
+            width,
+            upper: self.upper.map(|y| y / scale),
+            lower: self.lower.map(|y| y / scale),
+            teeth_fraction: teeth_share(&keep, &pale, self.corners[0].x, self.width()),
+        }
+    }
+}
+
+fn between(closed: &MouthShape, open: &MouthShape, amount: f64, stretch: f64) -> MouthShape {
+    let mix = |a, b| (1.0 - amount) * a + amount * b;
+    let curve = |edge: &Contour| std::array::from_fn(|i| mix(closed.upper[i], edge[i]));
+    MouthShape {
+        width: mix(closed.width, open.width) * stretch,
+        upper: curve(&open.upper),
+        lower: curve(&open.lower),
+        teeth_fraction: amount * open.teeth_fraction,
+    }
+}
+
+// Keep a smile and frown available even when only the neutral lips were drawn.
+fn expressive(base: &MouthShape, form: f64, height: f64) -> MouthShape {
+    let bend = |edge: Contour| {
+        std::array::from_fn(|i| {
+            let x = i as f64 / 16.0 - 1.0;
+            edge[i] + form * height * 0.25 * (1.0 - x * x)
+        })
+    };
+    MouthShape {
+        width: base.width * (1.0 + 0.05 * form),
+        upper: bend(base.upper),
+        lower: bend(base.lower),
+        teeth_fraction: base.teeth_fraction,
+    }
+}
+
+impl ExpressionPictures {
+    fn mouth(&self, stack: &Stack) -> Result<MouthGuide> {
+        use MouthName::{
+            Closed, ClosedHappy, ClosedSad, Half, HalfHappy, HalfSad, Open, Round, Wide,
+        };
+        let open_image = image(
+            self.mouths
+                .get(&Open)
+                .ok_or_else(|| refused("mouth pictures need an open mouth"))?,
+            "open mouth",
+        )?;
+        let closed_image = match self.mouths.get(&Closed) {
+            Some(bytes) => image(bytes, "closed mouth")?,
+            None => stack
+                .get("mouth")
+                .ok_or_else(|| refused("missing closed mouth"))?
+                .image
+                .clone(),
+        };
+        let seam = Stroke::measure(&closed_image, "closed mouth")?;
+        let aperture = Stroke::measure(&open_image, "open mouth")?;
+        let reference_width = seam.width();
+        let closed = seam.shape(&closed_image, Closed, reference_width);
+        let open = aperture.shape(&open_image, Open, reference_width);
+        let height = open
+            .lower
+            .iter()
+            .zip(&open.upper)
+            .map(|(a, b)| a - b)
+            .fold(0.0, f64::max);
+        let read = |name, fallback| -> Result<MouthShape> {
+            let Some(bytes) = self.mouths.get(&name) else {
+                return Ok(fallback);
+            };
+            let label = format!("{name:?} mouth");
+            let picture = image(bytes, &label)?;
+            Ok(Stroke::measure(&picture, &label)?.shape(&picture, name, reference_width))
+        };
+        let half = read(Half, between(&closed, &open, 0.5, 1.0))?;
+        let mut guide = MouthGuide {
+            shapes: std::array::from_fn(|_| closed.clone()),
+            art: MouthArtwork {
+                open_image,
+                closed_image,
+                open_corners: aperture.corners,
+                closed_corners: seam.corners,
+                reference_width,
+                line_width: (reference_width * 0.018).max(1.0),
+            },
+        };
+        guide[Round] = read(Round, between(&closed, &open, 0.85, 0.68))?;
+        guide[Wide] = read(Wide, between(&closed, &open, 0.32, 1.18))?;
+        guide[ClosedHappy] = read(ClosedHappy, expressive(&closed, 1.0, height))?;
+        guide[ClosedSad] = read(ClosedSad, expressive(&closed, -1.0, height))?;
+        guide[HalfHappy] = read(HalfHappy, expressive(&half, 1.0, height))?;
+        guide[HalfSad] = read(HalfSad, expressive(&half, -1.0, height))?;
+        guide[Half] = half;
+        guide[Open] = open;
+        Ok(guide)
+    }
+
+    pub(crate) fn apply(&self, stack: &Stack, guides: &mut ExpressionGuides) -> Result<()> {
+        if !self.mouths.is_empty() {
+            if guides.mouth.is_some() {
+                return Err(refused("choose either mouth pictures or a mouth sheet"));
+            }
+            guides.mouth = Some(self.mouth(stack)?);
+        }
+        if let Some(blinks) = &self.blinks {
+            if guides.closed_eyes.is_some() {
+                return Err(refused(
+                    "choose either separate blinks or a closed-eye picture",
+                ));
+            }
+            let mut eyes = BTreeMap::new();
+            for (side, bytes) in SIDES.into_iter().zip(blinks) {
+                let name = format!("blink-{side}");
+                let lash_image = image(bytes, &name)?;
+                let stroke = Stroke::measure(&lash_image, &name)?;
+                let reference_height = stack
+                    .get(&format!("eye-aperture-{side}"))
+                    .ok_or_else(|| refused(format!("{name} needs its eye aperture")))?
+                    .image
+                    .h() as f64;
+                eyes.insert(
+                    side,
+                    ClosedEye {
+                        samples: stroke.seam(reference_height),
+                        lash_image,
+                        fold_image: None,
+                        corners: stroke.corners,
+                        reference_height,
+                    },
+                );
+            }
+            guides.closed_eyes = Some(eyes);
+        }
+        guides.check()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expressions::tests::character;
+    use crate::grid::Rgb8;
+    use crate::{Character, ExpressionArt};
+    use catchlight_extension_expressions::{Expressions, Group};
+
+    fn drawing(width: usize, height: usize) -> Rgba8 {
+        Rgba8::from_fn(height + 4, width + 4, |y, x| {
+            let dx = (x as f64 - 2.0) * 2.0 / (width - 1) as f64 - 1.0;
+            let dy = (y as f64 - 2.0) * 2.0 / (height - 1) as f64 - 1.0;
+            [60, 20, 20, if dx * dx + dy * dy <= 1.0 { 255 } else { 0 }]
+        })
+    }
+
+    #[test]
+    fn separate_pictures_supply_blinks_visemes_and_optional_overrides() {
+        use MouthName::{Closed, Half, Open, Round, Wide};
+        let mut stack = character();
+        let index = stack.position("mouth").unwrap();
+        stack.layers[index] =
+            crate::rig::layers::Layer::new("mouth", [140.0, 130.0, 20.0, 4.0], drawing(101, 5));
+        let character = Character::from_stack(stack, Rgb8::new(400, 300, [255; 3]), false).unwrap();
+        let png = |w, h| pil::encode_png(&drawing(w, h)).unwrap();
+        let mut pictures = ExpressionPictures::default();
+        pictures.mouths.insert(Open, png(91, 51));
+        pictures.blinks = Some([png(25, 3), png(27, 3)]);
+        let read = |pictures: &ExpressionPictures| {
+            character
+                .guides_with_pictures(&ExpressionArt::default(), pictures)
+                .unwrap()
+        };
+        let guides = read(&pictures);
+        let mouth = guides.mouth.as_ref().unwrap();
+        assert_eq!(mouth[Open].width, 0.9);
+        assert_eq!(mouth[Half].width, 0.95);
+        assert!(mouth[Round].width < mouth[Open].width && mouth[Wide].width > 1.0);
+        let eyes = guides.closed_eyes.as_ref().unwrap();
+        assert_eq!(eyes["l"].lash_image.w(), 29);
+        assert_eq!(eyes["r"].lash_image.w(), 31);
+
+        pictures.mouths.insert(Closed, png(81, 5));
+        pictures.mouths.insert(Round, png(41, 37));
+        let changed = read(&pictures).mouth.unwrap();
+        assert_eq!(changed[Open].width, 1.125);
+        assert_eq!(changed[Round].width, 0.5);
+
+        pictures.mouths.remove(&Open);
+        assert!(
+            character
+                .guides_with_pictures(&ExpressionArt::default(), &pictures)
+                .is_err()
+        );
+        let model = character.build_with_guides(&guides).unwrap();
+        assert_eq!(
+            model
+                .extension::<Expressions>()
+                .unwrap()
+                .count(Group::Viseme),
+            21
+        );
+    }
+}

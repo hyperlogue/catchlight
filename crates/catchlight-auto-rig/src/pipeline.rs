@@ -158,6 +158,18 @@ impl Character {
         )
     }
 
+    /// Read separate mouth or blink images. For each feature, supply
+    /// either the original sheet or the isolated drawings.
+    pub fn guides_with_pictures(
+        &self,
+        art: &ExpressionArt,
+        pictures: &crate::ExpressionPictures,
+    ) -> Result<ExpressionGuides> {
+        let mut guides = self.guides(art)?;
+        pictures.apply(&self.stack, &mut guides)?;
+        Ok(guides)
+    }
+
     /// Reuse guides measured against this character's original stack.
     pub fn build_with_guides(self, guides: &ExpressionGuides) -> Result<Model> {
         let mut model = self.assemble(guides)?;

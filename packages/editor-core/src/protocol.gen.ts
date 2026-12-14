@@ -1222,6 +1222,13 @@ export type SessionSource =
     "format": "manifest",
   }
   | {
+    "format": "layer_stack",
+    /**
+     * Fit hair physics by default.
+     */
+    tune_hair?: boolean | null,
+  }
+  | {
     "format": "see_through",
     /**
      * Every step runs when absent.
@@ -2640,6 +2647,9 @@ export const COMMAND_BYTES: Record<
       { kind: "optional", name: "info" },
       { kind: "optional", name: "drawing" },
       { kind: "optional", name: "head" },
+      { kind: "optional", name: "layers" },
+      { kind: "family", name: "mouth" },
+      { kind: "family", name: "blink" },
       { kind: "optional", name: "mouth_sheet" },
       { kind: "optional", name: "closed_eyes" },
       { kind: "optional", name: "head_graph" },

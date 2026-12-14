@@ -11,7 +11,8 @@ use crate::ops::math::{interp, smoothstep};
 
 pub type Contour = [f64; 33];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MouthName {
     Closed,
     ClosedHappy,

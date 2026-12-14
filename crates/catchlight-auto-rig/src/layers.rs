@@ -5,7 +5,7 @@ use crate::ops::color::{linear, srgb};
 use crate::ops::filter::Edge;
 use crate::ops::{pil, sample};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 pub enum Blend {
     Normal,
     Multiply,

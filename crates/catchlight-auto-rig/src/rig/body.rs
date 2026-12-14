@@ -154,10 +154,12 @@ impl Body {
         let mut inner = Vec::new();
         let mut arms = BTreeMap::new();
         for side in SIDES {
-            let Some(layer) = stack.get(&format!("handwear-{side}")) else {
-                continue;
-            };
-            let points = layer.solid_points(SOLID);
+            let points: Vec<_> = stack
+                .layers
+                .iter()
+                .filter(|layer| layer.arm_side() == Some(side) && layer.tag == layer.motion_tag())
+                .flat_map(|layer| layer.solid_points(SOLID))
+                .collect();
             if points.is_empty() {
                 continue;
             }
@@ -383,6 +385,32 @@ mod tests {
         }
         let a = measure(&stack).unwrap();
         Body::measure(&a, &stack, &Tuning::default())
+    }
+
+    #[test]
+    fn split_sleeves_hang_from_the_shoulder_and_leave_the_torso_in_place() {
+        let mut parts = portrait().layers;
+        parts.iter_mut().find(|p| p.name == "topwear").unwrap().name = "torso".into();
+        for (name, tag, x, y, h) in [
+            ("collar-back", "topwear", 135.0, 164.0, 10),
+            ("hand-r", "handwear-r", 70.0, 290.0, 20),
+            ("forearm-r", "topwear", 70.0, 240.0, 50),
+            ("upper-arm-r", "topwear", 70.0, 190.0, 50),
+        ] {
+            let mut piece = Layer::new(
+                name,
+                [x, y, 24.0, h as f64],
+                Rgba8::new(h, 24, [9, 9, 9, 255]),
+            );
+            piece.tag = tag.into();
+            parts.insert(0, piece);
+        }
+        let stack = Stack::new(dvec2(300.0, 400.0), parts);
+        let anchors = measure(&stack).unwrap();
+        let split = Body::measure(&anchors, &stack, &Tuning::default());
+        assert_eq!(split.centre, 150.0);
+        assert_eq!(anchors.shoulder_y, 180.0);
+        assert_eq!(split.arms["r"], body().arms["r"]);
     }
 
     fn close(a: DVec2, b: DVec2) {

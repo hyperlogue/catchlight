@@ -701,7 +701,7 @@ pub fn unmixed(seen: [f32; 3], under: [f32; 3], alpha: f64, least: f64) -> [u8; 
     [r, g, b, alpha * 255.0].map(|v| v.round_ties_even() as u8)
 }
 
-fn teeth_share(keep: &Mask, pale: &Mask, lo: f64, span: f64) -> f64 {
+pub fn teeth_share(keep: &Mask, pale: &Mask, lo: f64, span: f64) -> f64 {
     let columns = (lo + 0.4 * span) as usize..=(lo + 0.6 * span) as usize;
     let rows = |mask: &Mask, x: usize| {
         let mut rows = (0..mask.h()).filter(|&y| mask[(y, x)]);

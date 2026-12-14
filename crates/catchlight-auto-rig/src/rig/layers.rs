@@ -122,6 +122,17 @@ impl Layer {
         tags::garment_shadow(&self.tag).unwrap_or(&self.tag)
     }
 
+    pub(crate) fn arm_side(&self) -> Option<&str> {
+        let tag = self.motion_tag();
+        if tag == "topwear" {
+            return self
+                .name
+                .strip_prefix("upper-arm-")
+                .or_else(|| self.name.strip_prefix("forearm-"));
+        }
+        tag.strip_prefix("handwear-")
+    }
+
     #[must_use]
     pub const fn size(&self) -> DVec2 {
         dvec2(self.alpha.w() as f64, self.alpha.h() as f64)
@@ -220,12 +231,21 @@ impl Stack {
 
     #[must_use]
     pub fn position(&self, tag: &str) -> Option<usize> {
+        // A collar and both sleeves can precede the torso in paint order.
+        if tag == "topwear"
+            && let Some(at) = self
+                .layers
+                .iter()
+                .position(|l| l.tag == tag && l.name == "torso")
+        {
+            return Some(at);
+        }
         self.layers.iter().position(|layer| layer.tag == tag)
     }
 
     #[must_use]
     pub fn get(&self, tag: &str) -> Option<&Layer> {
-        self.layers.iter().find(|layer| layer.tag == tag)
+        self.position(tag).map(|at| &self.layers[at])
     }
 
     #[must_use]

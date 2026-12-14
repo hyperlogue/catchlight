@@ -1420,7 +1420,7 @@ impl<'a> Builder<'a> {
                 part.deforms.push(neck_roll.clone());
                 part.deforms.push(neck_follow.clone());
             }
-            let side = part.layer.motion_tag().strip_prefix("handwear-");
+            let side = part.layer.arm_side();
             match side.filter(|side| motion.arms.contains_key(side)) {
                 Some(side) => arms.entry(side).or_default().push(part.into()),
                 None => torso.push(part.into()),
@@ -1552,7 +1552,9 @@ fn swing_legs(rest: &mut [Part<'_>], stack: &Stack) {
         let tag = &*part.layer.tag;
         let kinds = ["legwear", "footwear", "trouser-"];
         if tag == part.layer.motion_tag() && kinds.iter().any(|kind| tag.starts_with(kind)) {
-            boxes.insert(tag, part.layer.bbox(SOLID));
+            let bounds =
+                Rect::union_all([boxes.get(tag).copied().flatten(), part.layer.bbox(SOLID)]);
+            boxes.insert(tag, bounds);
         }
     }
     let union = |feet: bool| {
