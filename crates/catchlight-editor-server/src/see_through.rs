@@ -1,10 +1,11 @@
 //! Rigging See-through layers, and drawing their expression art.
 
+use crate::split::{Export, SeeThrough};
 use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
 use catchlight_auto_rig::face_landmarks::FaceLandmarker;
 use catchlight_auto_rig::{
-    ArtRequest, Character, Drawing, Export, ExpressionArt, ExpressionPictures, HeadFit, Options,
-    Override, RigError, SeeThrough, ServiceFailure,
+    ArtRequest, Character, Drawing, ExpressionArt, ExpressionPictures, HeadFit, Options, Override,
+    RigError, ServiceFailure,
 };
 use catchlight_editor_protocol::*;
 use catchlight_project::ProjectModel;
@@ -80,7 +81,7 @@ fn rig_see_through_with(
 ) -> Result<(ProjectModel, Vec<String>), EditorError> {
     let source = layers(attachments)?;
     let options = options.map_or_else(Options::default, rig_options);
-    let character = Character::new(&source, options).map_err(|error| refused(&error))?;
+    let character = source.character(options).map_err(|error| refused(&error))?;
     rig_attachments(character, attachments, landmarker)
 }
 
@@ -144,7 +145,7 @@ pub fn rig_source(
     tuning: Vec<Override>,
     landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
 ) -> Result<(ProjectModel, Vec<String>), EditorError> {
-    let character = Character::new(source, options).map_err(|error| refused(&error))?;
+    let character = source.character(options).map_err(|error| refused(&error))?;
     rig_character(
         character.with_tuning(tuning),
         art,
@@ -192,7 +193,9 @@ pub fn expression_art_requests(mut attachments: Attachments) -> Result<ArtReques
 
 /// What an image model is asked for to draw each kind of art from `source`.
 pub fn art_requests_of(source: &SeeThrough) -> Result<ArtRequests, EditorError> {
-    let character = Character::new(source, Options::default()).map_err(|error| refused(&error))?;
+    let character = source
+        .character(Options::default())
+        .map_err(|error| refused(&error))?;
     let request = |drawing, missing: &str| {
         let found = character
             .request(drawing)
@@ -259,7 +262,7 @@ pub fn split_drawing_with(
     kept: &mut Option<SplitBody>,
     step: &mut dyn FnMut(SplitStep) -> bool,
 ) -> Result<Option<NamedBytes>, EditorError> {
-    use catchlight_auto_rig::split;
+    use crate::split;
     let drawing = decode(drawing, "drawing", small_enough, on_white).map_err(|e| refused(&e))?;
     let body = match kept.take() {
         Some(body) => body,
@@ -403,9 +406,9 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Mutex;
 
+    use crate::split::LAYERS;
     use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
     use catchlight_auto_rig::image_edit::{LayerSplitter, Reply};
-    use catchlight_auto_rig::split::LAYERS;
 
     use super::*;
 

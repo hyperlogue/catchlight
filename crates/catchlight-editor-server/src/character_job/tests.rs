@@ -2,14 +2,14 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::split::LAYERS as SPLIT_LAYERS;
 use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
 use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter, Reply};
 use catchlight_auto_rig::ops::pil;
-use catchlight_auto_rig::split::LAYERS as SPLIT_LAYERS;
 use catchlight_auto_rig::{RigError, ServiceFailure};
 use std::path::Path;
 
-use catchlight_auto_rig::SeeThrough;
+use crate::split::SeeThrough;
 use catchlight_editor_protocol::{
     Command, ErrorCode, ImageService, NodeKindArg, Reply as Answer, Request, ResponseBody,
 };

@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Builds a rigged catchlight model from See-through layers"
+description = "Builds a rigged Catchlight project from segmented character artwork"
 
 [features]
 gpt = ["dep:base64", "dep:ureq"]
@@ -18,7 +18,6 @@ catchlight-core.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
 catchlight-project.workspace = true
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 glam.workspace = true
 image = { workspace = true, features = ["jpeg"] }
 serde.workspace = true

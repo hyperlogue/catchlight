@@ -20,10 +20,11 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::split;
+use catchlight_auto_rig::Drawing;
 use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
 use catchlight_auto_rig::face_landmarks::FaceLandmarker;
 use catchlight_auto_rig::ops::pil;
-use catchlight_auto_rig::{Drawing, split};
 use catchlight_auto_rig::{Override, RigError, Tuning, TuningKey};
 use catchlight_core::Model;
 use catchlight_editor_protocol::{
@@ -246,7 +247,7 @@ pub struct Rigged {
 }
 
 /// Layers the person gives, named as
-/// [`catchlight_auto_rig::see_through::attachments`] names them: `psd`, or
+/// [`crate::split::attachments`] names them: `psd`, or
 /// `info` and each `texture:<layer>`, then any of `drawing`, `head`,
 /// `mouth_sheet`, `closed_eyes` and `head_graph`.
 #[derive(Debug, Clone, Default)]

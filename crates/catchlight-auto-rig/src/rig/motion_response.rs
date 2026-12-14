@@ -3,7 +3,7 @@ use catchlight_core::{
     ModelError, MotionResponse, NodeId, ParamId, ResponseInput, ResponseSource, SlotId,
 };
 
-use super::layers::Stack;
+use super::layers::{HairPiece, Stack};
 use super::tree::{Model, Param, Sensor, param_id, to_world};
 use crate::clm::NodeKind;
 use crate::error::{Result, RigError};
@@ -97,14 +97,15 @@ pub fn install(doc: &mut ClmStructure, model: &Model, stack: &Stack, ppm: f64) -
 
 fn nearest_hair(model: &Model, stack: &Stack, sensor: &Sensor) -> Option<(usize, usize)> {
     let root = to_world(sensor.joints[0], stack.world);
-    let tag = format!("{} hair", sensor.layer);
     let mut best: Option<(f64, usize, usize)> = None;
     for (index, node) in model.nodes.iter().enumerate() {
         let named = stack.layers.iter().find(|layer| layer.name == node.name);
         let NodeKind::Part(part) = &node.kind else {
             continue;
         };
-        if named.is_none_or(|layer| layer.tag != tag) {
+        if named.is_none_or(|layer| {
+            layer.tag == "hair-shadow" || HairPiece::of(layer) != Some(sensor.layer)
+        }) {
             continue;
         }
         for (vertex, p) in part.mesh.verts.iter().enumerate() {
@@ -124,7 +125,7 @@ fn drive(
     source: ResponseSource,
     metres: f64,
 ) -> Result<()> {
-    let front = sensor.layer == "front";
+    let front = sensor.layer.front();
     if sensor.lift {
         let period = if front { 0.29 } else { 0.37 };
         let inputs = vec![input(source, 0.58)];

@@ -251,6 +251,51 @@ mod tests {
     }
 
     #[test]
+    fn embedded_pictures_supply_eyes_and_mouth_without_new_requests() {
+        let drawing_png = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
+        let mut textures = BTreeMap::new();
+        let mut layers = Vec::new();
+        for layer in character().layers {
+            layers
+                .push(serde_json::json!({"name":layer.name,"file":layer.name,"place":layer.place}));
+            textures.insert(layer.name, pil::encode_png(&layer.image).unwrap());
+        }
+        for (name, w, h) in [
+            ("mouth", 101, 5),
+            ("open", 91, 51),
+            ("l", 25, 3),
+            ("r", 27, 3),
+        ] {
+            textures.insert(name.to_owned(), pil::encode_png(&drawing(w, h)).unwrap());
+        }
+        let doc = serde_json::json!({"world":[300,400],"layers":layers,"mouths":{"open":"open"},"blinks":["l","r"]});
+        let c = Character::from_layer_stack(
+            &serde_json::to_vec(&doc).unwrap(),
+            &textures,
+            &drawing_png,
+            false,
+        )
+        .unwrap();
+        assert!(c.request(crate::Drawing::MouthSheet).unwrap().is_none());
+        assert!(c.request(crate::Drawing::ClosedEyes).unwrap().is_none());
+        let guides = c.guides(&ExpressionArt::default()).unwrap();
+        assert_eq!(guides.mouth.unwrap()[MouthName::Open].width, 0.9);
+        let eyes = guides.closed_eyes.unwrap();
+        assert_eq!(
+            [eyes["l"].lash_image.w(), eyes["r"].lash_image.w()],
+            [29, 31]
+        );
+        let mut extra = ExpressionPictures::default();
+        extra
+            .mouths
+            .insert(MouthName::Round, pil::encode_png(&drawing(41, 37)).unwrap());
+        let merged = c
+            .guides_with_pictures(&ExpressionArt::default(), &extra)
+            .unwrap();
+        assert_eq!(merged.mouth.unwrap()[MouthName::Round].width, 0.4);
+    }
+
+    #[test]
     fn separate_pictures_supply_blinks_visemes_and_optional_overrides() {
         use MouthName::{Closed, Half, Open, Round, Wide};
         let mut stack = character();

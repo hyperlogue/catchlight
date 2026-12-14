@@ -7,10 +7,10 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::split::{self, Export};
 use catchlight_auto_rig::expressions::{decode, on_white, read_drawn, small_enough};
 use catchlight_auto_rig::grid::{Rgb8, Rgba8};
 use catchlight_auto_rig::image_edit::Reply;
-use catchlight_auto_rig::{Export, split};
 use catchlight_editor_protocol::{ErrorCode, ImageService, SessionId};
 
 use super::record::{Fingerprint, Layer, MadeFrom, Origin, Record, Response, Set, Track, Version};
@@ -195,7 +195,7 @@ impl Running<'_> {
     /// Keeps an assembled split as a layer set, made current.
     fn assemble(
         &self,
-        assembled: catchlight_auto_rig::SeeThrough,
+        assembled: split::SeeThrough,
         from: u32,
         body_id: u32,
         face_id: u32,

@@ -5,13 +5,13 @@ use anyhow::{Context, Result, anyhow, bail};
 use catchlight_auto_rig::expressions::{decode, on_white, small_enough};
 use catchlight_auto_rig::grid::Rgba8;
 use catchlight_auto_rig::ops::pil;
-use catchlight_auto_rig::split;
 use catchlight_editor_server::ImageModel;
+use catchlight_editor_server::split;
 
 const USAGE: &str = "\
 usage: catchlight-editor split <drawing> -o <folder> [options]
 
-Splits a character drawing into See-through's layers with a Gemini image
+Splits a character drawing into a layer directory with a Gemini image
 model (Nano Banana): two paid requests, the body and then the face from the
 body's head layer. The folder it writes is a source for
 `catchlight-editor rig`. The layers each request returned are kept in the
@@ -132,7 +132,7 @@ impl Split {
         })?;
         let source = split::assemble(&drawing, &body, &face, self.enlarge)?;
         source
-            .write(&self.output)
+            .write_stack(&self.output)
             .with_context(|| format!("writing {}", self.output.display()))
     }
 }

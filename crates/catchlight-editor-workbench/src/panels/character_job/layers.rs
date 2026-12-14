@@ -61,7 +61,7 @@ pub fn read(paths: &[PathBuf]) -> Result<Found, String> {
         }
     }
     let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
-    let found = catchlight_auto_rig::see_through::attachments(&names).map_err(|e| e.to_string())?;
+    let found = catchlight_editor_server::split::attachments(&names).map_err(|e| e.to_string())?;
     let mut layers = Layers {
         artwork: Vec::new(),
     };

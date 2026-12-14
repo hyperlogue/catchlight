@@ -23,7 +23,6 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use catchlight_auto_rig::grid::{Grid, Rgb8, Rgba8};
 use catchlight_auto_rig::image_edit::{ImageEditor, LayerSplitter, Reply};
-use catchlight_auto_rig::split::LAYERS as SPLIT_LAYERS;
 use catchlight_auto_rig::{RigError, ServiceFailure};
 use catchlight_editor_protocol::{
     Command, ErrorCode, ImageService, ResponseBody, ReviewAuthor, SessionId, VersionInfo,
@@ -32,6 +31,7 @@ use catchlight_editor_server::character_job::{
     CharacterJob, DRAWING, FileState, Hired, ImageServices, MOUTH_SHEET,
 };
 use catchlight_editor_server::recent::RecentProjects;
+use catchlight_editor_server::split::LAYERS as SPLIT_LAYERS;
 use catchlight_editor_server::{Editor, EditorError, ImageModel, Unit};
 use catchlight_editor_workbench::panels::character_job::{
     CharacterJobId, Content, Dropped, FileRow, FooterAction, GenerateView, JobPanelView, JobStep,

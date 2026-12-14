@@ -2,25 +2,19 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use catchlight_auto_rig::{
-    ArtRequest, Character, Drawing, ExpressionArt, Options, Override, SeeThrough,
-};
+use catchlight_auto_rig::{ArtRequest, Character, Drawing, ExpressionArt, Override};
 use catchlight_editor_server::{FileStorage, ImageModel, ImageService, Storage, face_landmarker};
 
 const USAGE: &str = "\
 usage: catchlight-editor rig <source> -o <project.clp> [options]
 
-Builds a rigged model from the layers See-through splits a character drawing
-into: its colour PSD or its layer directory. No editor needs to be running.
-
-For an unlayered drawing, see `catchlight-editor split --help` (two paid
-Gemini requests). To rig the resulting folder without further requests:
+Builds a rig from a directory containing layers.json, drawing.png and
+the named textures. The manifest can also supply joints and expression art.
+Use `catchlight-editor split --help` to prepare an unlayered drawing.
   catchlight-editor rig portrait-layers -o portrait.clp
 
   -o, --output <file>          a new .clp Project with tuning, or a .clm export
-  --without <step>             skip blush, hair-shadow, clothing-shadows,
-                               hair-tuning or head-graph; repeat it to skip
-                               more
+  --without <step>             skip hair-tuning or head-graph (repeatable)
   --tune <name=value>          replace one value of the rig's tuning, such as
                                gaze_x=0.3 or headwear_follow=0.8; repeat it
                                to replace more. An unknown name lists them
@@ -65,7 +59,7 @@ fn draw_with(draw: &mut Option<Draw>, service: ImageService) -> Result<&mut Draw
 struct Rig {
     source: PathBuf,
     output: PathBuf,
-    options: Options,
+    no_hair_tuning: bool,
     draw: Option<Draw>,
     mouth_sheet: Option<PathBuf>,
     closed_eyes: Option<PathBuf>,
@@ -92,17 +86,11 @@ fn parse(args: &[OsString]) -> Result<Rig> {
             "-o" | "--output" => output = Some(PathBuf::from(value()?)),
             "--without" => {
                 let step = text(value()?)?;
-                let mut head_graph = true;
-                let on = match step.as_str() {
-                    "blush" => &mut rig.options.blush,
-                    "hair-shadow" => &mut rig.options.hair_shadow,
-                    "clothing-shadows" => &mut rig.options.clothing_shadows,
-                    "hair-tuning" => &mut rig.options.tune_hair,
-                    "head-graph" => &mut head_graph,
+                match step.as_str() {
+                    "hair-tuning" => rig.no_hair_tuning = true,
+                    "head-graph" => rig.no_head_graph = true,
                     _ => bail!("there is no step {step:?}\n\n{USAGE}"),
-                };
-                *on = false;
-                rig.no_head_graph |= !head_graph;
+                }
             }
             "--gpt" => drop(draw_with(&mut rig.draw, ImageService::OpenAi)?),
             "--gemini" => drop(draw_with(&mut rig.draw, ImageService::Gemini)?),
@@ -159,8 +147,12 @@ impl Rig {
         };
         let mut head_graph = read(self.head_graph.as_ref())?;
         let given = head_graph.is_some();
-        let supplied =
-            art.mouth_sheet.is_some() && art.closed_eyes.is_some() && (given || self.no_head_graph);
+        let mut character = Character::read_layer_stack(&self.source, !self.no_hair_tuning)
+            .with_context(|| self.source.display().to_string())?
+            .with_tuning(self.tuning.clone());
+        let supplied = (art.mouth_sheet.is_some() || character.has_picture(Drawing::MouthSheet))
+            && (art.closed_eyes.is_some() || character.has_picture(Drawing::ClosedEyes))
+            && (given || self.no_head_graph);
         let editor = match &self.draw {
             Some(draw) if !supplied => {
                 let image_model = ImageModel::for_user()
@@ -169,9 +161,6 @@ impl Rig {
             }
             _ => None,
         };
-        let source =
-            SeeThrough::read(&self.source).with_context(|| self.source.display().to_string())?;
-        let mut character = Character::new(&source, self.options)?.with_tuning(self.tuning.clone());
         if let Some(parent) = self.output.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -213,7 +202,9 @@ impl Rig {
             std::thread::scope(|scope| -> Result<()> {
                 let drawing: Vec<_> = wanted
                     .into_iter()
-                    .filter(|(.., slot)| slot.is_none())
+                    .filter(|(drawing, .., slot)| {
+                        slot.is_none() && !character.has_picture(*drawing)
+                    })
                     .map(|(drawing, name, ending, slot)| {
                         (name, slot, scope.spawn(move || draw(drawing, name, ending)))
                     })
@@ -294,15 +285,9 @@ mod tests {
     #[test]
     fn every_option_is_read() {
         let rig = parsed(&[
-            "girl.psd",
+            "girl.layers",
             "-o",
             "out/girl.clp",
-            "--without",
-            "blush",
-            "--without",
-            "hair-shadow",
-            "--without",
-            "clothing-shadows",
             "--without",
             "hair-tuning",
             "--gpt",
@@ -318,14 +303,9 @@ mod tests {
             "gaze-x=0.3",
         ]);
         let wanted = Rig {
-            source: "girl.psd".into(),
+            source: "girl.layers".into(),
             output: "out/girl.clp".into(),
-            options: Options {
-                blush: false,
-                hair_shadow: false,
-                clothing_shadows: false,
-                tune_hair: false,
-            },
+            no_hair_tuning: true,
             draw: Some(Draw {
                 service: ImageService::OpenAi,
                 model: Some("image-model".to_owned()),
@@ -342,9 +322,9 @@ mod tests {
     #[test]
     fn a_gemini_drawing_is_read() {
         for list in [
-            &["girl.psd", "-o", "girl.clm", "--gemini"] as &[_],
+            &["girl.layers", "-o", "girl.clm", "--gemini"] as &[_],
             &[
-                "girl.psd",
+                "girl.layers",
                 "-o",
                 "girl.clm",
                 "--gemini-model",
@@ -362,17 +342,17 @@ mod tests {
     fn unclear_arguments_are_refused() {
         for (list, wanted) in [
             (&["-o", "girl.clm"] as &[_], "needs a source"),
-            (&["girl.psd"], "needs -o"),
-            (&["girl.psd", "-o"], "needs a value"),
-            (&["girl.psd", "-o", "girl.json"], ".clm extension"),
-            (&["girl.psd", "other.psd"], "unexpected argument"),
-            (&["girl.psd", "--fast"], "unknown flag"),
-            (&["girl.psd", "--without", "face"], "no step \"face\""),
-            (&["girl.psd", "--tune", "nope=1"], "no tuning \"nope\""),
-            (&["girl.psd", "--gpt", "--gemini"], "choose one of"),
+            (&["girl.layers"], "needs -o"),
+            (&["girl.layers", "-o"], "needs a value"),
+            (&["girl.layers", "-o", "girl.json"], ".clm extension"),
+            (&["girl.layers", "other.layers"], "unexpected argument"),
+            (&["girl.layers", "--fast"], "unknown flag"),
+            (&["girl.layers", "--without", "face"], "no step \"face\""),
+            (&["girl.layers", "--tune", "nope=1"], "no tuning \"nope\""),
+            (&["girl.layers", "--gpt", "--gemini"], "choose one of"),
             (
                 &[
-                    "girl.psd",
+                    "girl.layers",
                     "-o",
                     "girl.clm",
                     "--head-graph",
@@ -383,7 +363,7 @@ mod tests {
                 "given and skipped",
             ),
             (
-                &["girl.psd", "--gemini", "--gpt-model", "m"],
+                &["girl.layers", "--gemini", "--gpt-model", "m"],
                 "choose one of",
             ),
         ] {

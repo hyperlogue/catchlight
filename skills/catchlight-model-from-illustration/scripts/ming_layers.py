@@ -5,11 +5,9 @@
         --layers outputs/layers --out portrait-layers
 
 Ming writes `layer_01.png`, `layer_02.png`, ... front to back, one per
-`Layer N: <name>. <description>` line of the prompt. A name the rig knows
-(`crates/catchlight-auto-rig/src/tags.rs`) gets the handling the rig has for
-it; any other name is kept as its own part. The Background layer is dropped.
-Layers are scaled to the drawing's size, cropped to their alpha, and written
-to `<out>/optimized/` with an `info.json`; the drawing goes beside it as `src_img.png`.
+`Layer N: <name>. <description>` line of the prompt. Each unique name identifies a piece. The Background layer
+is dropped. Layers are scaled to the drawing, cropped to their alpha and
+listed in paint order in layers.json beside drawing.png.
 
 Needs Pillow, which the Ming environment has.
 """
@@ -21,22 +19,7 @@ from pathlib import Path
 
 from PIL import Image
 
-TAGS = {
-    "back hair", "front hair", "side hair", "hair", "head", "face", "neck",
-    "neckwear", "topwear", "handwear", "bottomwear", "legwear", "footwear",
-    "tail", "wings", "objects", "headwear", "eyewear", "earwear", "nose",
-    "mouth", "eyewhite", "irides", "eyelash", "eyebrow", "ears",
-}
-SIDED = ("eyewhite", "irides", "eyelash", "eyebrow", "ears", "handwear",
-         "legwear", "footwear")
 LINE = re.compile(r"^\s*Layer\s+(\d+)\s*:\s*([^.]+)\.", re.IGNORECASE)
-
-
-def tag(name):
-    name = name.strip().lower()
-    if name in TAGS or any(name in (f"{s}-l", f"{s}-r") for s in SIDED):
-        return name
-    return None
 
 
 def main():
@@ -56,19 +39,14 @@ def main():
 
     drawing = Image.open(args.drawing).convert("RGBA")
     width, height = drawing.size
-    optimized = args.out / "optimized"
-    optimized.mkdir(parents=True, exist_ok=True)
-    drawing.save(args.out / "src_img.png")
+    args.out.mkdir(parents=True, exist_ok=True)
+    drawing.save(args.out / "drawing.png")
 
     parts = {}
-    count = max(names)
-    for index, name in sorted(names.items()):
+    for index, name in sorted(names.items(), reverse=True):
         if name.lower() == "background":
             continue
-        part = tag(name)
-        if part is None:
-            part = name.strip().lower()
-            print(f"layer {index} {part!r} is not a See-through tag; kept as its own part")
+        part = name.lower()
         if part in parts:
             raise SystemExit(f"layer {index} repeats {part!r}")
         source = args.layers / f"layer_{index:02d}.png"
@@ -79,13 +57,17 @@ def main():
         if box is None:
             print(f"skipping empty layer {index} {part!r}")
             continue
-        layer.crop(box).save(optimized / f"{part}.png")
-        # Larger depth is farther; layer 1 is frontmost.
-        parts[part] = {"xyxy": list(box), "depth_median": index / count}
+        file = f"part-{index:02d}.png"
+        layer.crop(box).save(args.out / file)
+        left, top, right, bottom = box
+        parts[part] = {"name": part, "file": file,
+                       "place": [left, top, right - left, bottom - top]}
+        if part in ("eye-aperture-l", "eye-aperture-r"):
+            parts[part]["opacity"] = 0
 
-    info = {"parts": parts, "frame_size": [height, width]}
-    (optimized / "info.json").write_text(json.dumps(info, indent=2))
-    print(f"wrote {len(parts)} layers to {optimized}")
+    manifest = {"world": [width, height], "drawing": "drawing.png", "layers": list(parts.values())}
+    (args.out / "layers.json").write_text(json.dumps(manifest, indent=2))
+    print(f"wrote {len(parts)} layers to {args.out}")
 
 
 if __name__ == "__main__":

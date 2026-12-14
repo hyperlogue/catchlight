@@ -14,8 +14,8 @@ use super::frame::{self, Anchors, Roll, SIDES};
 use super::gaze_rotation::{self, Gaze, Travel};
 use super::head_track::{Follow, Track};
 use super::layers::{
-    FACE_COVER, FACE_LINE, FACE_OUT, FEATURES, HEADBACK, Layer, REST_BLUSH, Rect, SOLID, Stack,
-    rest_blush,
+    FACE_COVER, FACE_LINE, FACE_OUT, FEATURES, HEADBACK, HairPiece, Layer, REST_BLUSH, Rect, SOLID,
+    Stack, rest_blush,
 };
 use super::mouth::{self, Mouth};
 use super::mouth_art::is_mouth;
@@ -25,7 +25,7 @@ use super::parts::{
 use super::pitch::CONTROL as BODY_PITCH;
 use super::sheet::Blend;
 use super::tree::{Axis, Deform, Fade, Group, Model, Node, Param, Part, Sensor, flatten};
-use super::{compact, expression_art, eyelid, legs, motion_response, mouth_draw, sheet, strand};
+use super::{compact, expression_art, eyelid, limbs, motion_response, mouth_draw, sheet, strand};
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
 use crate::grid::Mask;
@@ -58,9 +58,6 @@ const LIFT_SENSOR_LENGTH: f64 = 100.0;
 const STRAND_CELLS: f64 = 3.0;
 
 const FACE_TAGS: [&str; 3] = ["face", "face-shadow", "head"];
-const FRONT_HAIR_TAGS: [&str; 2] = ["front hair", "hair-shadow"];
-const BACK_HAIR_TAGS: [&str; 1] = ["back hair"];
-const HEAD_TAGS: [&str; 2] = ["hair", "side hair"];
 const FEATURE_TAGS: [&str; 8] = [
     "irides", "eye-", "eyewhite", "eyelash", "eyelid", "eyebrow", "mouth", "nose",
 ];
@@ -171,7 +168,7 @@ impl Rig {
         if eyes.is_some() && anchors.eyes.len() < 2 {
             return refused("closed-eye guidance requires both eye apertures");
         }
-        let stack = with_eye_art(legs::separate(&stack), &anchors, guides)?;
+        let stack = with_eye_art(stack, &anchors, guides)?;
         let chin = anchors.roll.to_canvas(dvec2(anchors.cx, anchors.chin_y));
         let stack = super::collar::with_facing(stack, chin.x);
         tuning.apply(overrides);
@@ -1193,24 +1190,30 @@ impl<'a> Builder<'a> {
         out
     }
 
-    fn hair(&mut self, front: bool) -> Option<Group<'a>> {
-        let (name, tags, cells) = if front {
-            ("Front Hair", &FRONT_HAIR_TAGS[..], (32, 36))
-        } else {
-            ("Back Hair", &BACK_HAIR_TAGS[..], (24, 36))
-        };
-        let members = self.take(Detail::Hair, tags);
+    fn hair(&mut self, piece: HairPiece) -> Option<Group<'a>> {
+        let front = piece.front();
+        let name = piece.label();
+        let cells = if front { (32, 36) } else { (24, 36) };
+        let members = self.take_where(Detail::Hair, |layer| HairPiece::of(layer) == Some(piece));
         let layers = members.iter().map(|part| part.layer);
         let hanging: Vec<&Layer> = layers.filter(|l| !l.tag.contains("shadow")).collect();
-        if hanging.is_empty() {
+        if members.is_empty() {
             return None;
         }
         let follow = self.tracked(Follow::Hair, move |a, p, yaw, pitch, tuning| {
             fields::hair(a, p, yaw, pitch, front, tuning)
         });
-        let (sensor, lift) = self.lift(front);
         let mut children = nodes(members);
-        if let Some(strands) = self.strands(name, front, &hanging) {
+        if hanging.is_empty() {
+            return Some(Group::new(
+                format!("{name} Follow"),
+                [follow],
+                cells,
+                children,
+            ));
+        }
+        let (sensor, lift) = self.lift(piece);
+        if let Some(strands) = self.strands(piece, &hanging) {
             let cells = (cells.0.max(strands.cells.0), cells.1.max(strands.cells.1));
             let name = format!("{name} Strands");
             children = vec![Group::new(name, strands.turns, cells, children).into()];
@@ -1221,7 +1224,9 @@ impl<'a> Builder<'a> {
         Some(Group::new(name, [follow, lift], cells, children))
     }
 
-    fn strands(&self, name: &str, front: bool, hanging: &[&Layer]) -> Option<Strands<'a>> {
+    fn strands(&self, piece: HairPiece, hanging: &[&Layer]) -> Option<Strands<'a>> {
+        let front = piece.front();
+        let name = piece.label();
         let a = self.a;
         let roll = a.roll;
         let top = a.face.y0 - LIFT_SENSOR * a.rx;
@@ -1237,7 +1242,7 @@ impl<'a> Builder<'a> {
         }
         let blend = Rc::new(Blend::new(&paint, &strands, step));
         let shares = blend.weights(&paint);
-        let key = name.to_lowercase().replace(' ', "_");
+        let key = piece.key();
         let (mut sensors, mut turns) = (Vec::new(), Vec::new());
         for (k, strand) in strands.iter().enumerate() {
             let mut bends = Vec::new();
@@ -1265,7 +1270,7 @@ impl<'a> Builder<'a> {
                 name: format!("{name} Strand {}", k + 1),
                 joints: strand.joints.iter().map(|&p| roll.to_canvas(p)).collect(),
                 bends,
-                layer: layer_name(front),
+                layer: piece,
                 reach: 0.0,
                 lift: false,
             });
@@ -1319,18 +1324,23 @@ impl<'a> Builder<'a> {
         })
     }
 
-    fn lift(&self, front: bool) -> (Sensor, Deform<'a>) {
+    fn lift(&self, layer: HairPiece) -> (Sensor, Deform<'a>) {
         let (rx, top) = (self.a.rx, self.a.face.y0 - LIFT_SENSOR * self.a.rx);
         let root = self.a.roll.to_canvas(dvec2(self.a.cx, top));
-        let layer = layer_name(front);
         let limit = strand::LIFT_LIMIT;
-        let param = param(format!("{layer}_hair_lift"), -limit, limit, 0.0);
-        let (name, shape) = if front {
-            let (run, height, slope) = (1.36, 0.094, 0.018);
-            ("Front Hair Lift", Lift { run, height, slope })
+        let param = param(format!("{}_lift", layer.key()), -limit, limit, 0.0);
+        let shape = if layer.front() {
+            Lift {
+                run: 1.36,
+                height: 0.094,
+                slope: 0.018,
+            }
         } else {
-            let (run, height, slope) = (1.56, 0.0, 0.016);
-            ("Back Hair Lift", Lift { run, height, slope })
+            Lift {
+                run: 1.56,
+                height: 0.0,
+                slope: 0.016,
+            }
         };
         let deform = self.aligned([Axis::new(&param, [-limit, 0.0, limit])], move |p, v| {
             let (d, run) = (p.y - top, shape.run * rx);
@@ -1338,7 +1348,7 @@ impl<'a> Builder<'a> {
             dvec2(p.x, p.y - amount * v[0] / limit)
         });
         let sensor = Sensor {
-            name: name.to_owned(),
+            name: format!("{} Lift", layer.label()),
             joints: vec![root, root + dvec2(LIFT_SENSOR_LENGTH, 0.0)],
             bends: vec![param],
             layer,
@@ -1362,14 +1372,15 @@ impl<'a> Builder<'a> {
     fn head(&mut self) -> Result<Group<'a>> {
         let mut children: Vec<Node<'a>> = Vec::new();
         children.extend(self.headback().map(Node::from));
-        children.extend(self.hair(false).map(Node::from));
+        for piece in HairPiece::ALL {
+            children.extend(self.hair(piece).map(Node::from));
+        }
         children.extend(self.jaw_shadow().map(Node::from));
         let mut face = self.face();
         let features = self.features(&mut face.children)?;
         children.push(face.into());
         children.extend(self.ears().into_iter().map(Node::from));
         children.extend(features.into_iter().map(Node::from));
-        children.extend(self.hair(true).map(Node::from));
         let headwear = nodes(self.take(Detail::Hair, &["headwear"]));
         if !headwear.is_empty() {
             let turned = self.turned(|rig, p, yaw, pitch| {
@@ -1378,13 +1389,6 @@ impl<'a> Builder<'a> {
                 hair + (fields::face(a, p, yaw, pitch, t) - hair) * t.headwear_follow
             });
             children.push(Group::new("Headwear", [turned], (8, 10), headwear).into());
-        }
-        let worn = nodes(self.take(Detail::Hair, &HEAD_TAGS));
-        if !worn.is_empty() {
-            let turned = self.tracked(Follow::Hair, |a, p, yaw, pitch, tuning| {
-                fields::hair(a, p, yaw, pitch, true, tuning)
-            });
-            children.push(Group::new("Head Hair", [turned], (8, 10), worn).into());
         }
         let placed = self.turned(|rig, p, yaw, pitch| {
             fields::head_placement(&rig.anchors, p, yaw, pitch, &rig.tuning)
@@ -1409,12 +1413,16 @@ impl<'a> Builder<'a> {
     fn body(mut self) -> Result<Group<'a>> {
         let head = self.head()?;
         let mut rest = self.take_where(Detail::Body, |_| true);
-        swing_legs(&mut rest, self.stack);
+        let mut torso = limbs::legs(&mut rest, self.stack);
         let neck_roll = self.rig.neck_roll();
         let neck_follow = self.rig.neck_follow();
         let motion = &self.rig.body;
-        let mut torso = Vec::new();
-        let mut arms: BTreeMap<&str, Vec<Node<'a>>> = BTreeMap::new();
+        let mut arms = BTreeMap::new();
+        for side in SIDES {
+            if motion.arms.contains_key(side) {
+                arms.insert(side, limbs::arm(&mut rest, self.stack, side));
+            }
+        }
         for mut part in rest {
             if part.layer.tag == "neck" {
                 part.deforms.push(neck_roll.clone());
@@ -1515,10 +1523,6 @@ struct Strands<'a> {
     cells: (usize, usize),
 }
 
-const fn layer_name(front: bool) -> &'static str {
-    if front { "front" } else { "back" }
-}
-
 fn nodes(parts: Vec<Part<'_>>) -> Vec<Node<'_>> {
     parts.into_iter().map(Node::from).collect()
 }
@@ -1542,80 +1546,6 @@ fn split_at_waist(node: &mut Node<'_>, waist: f64) -> bool {
             }
             group.guide_rows.extend(below.then_some(waist));
             below
-        }
-    }
-}
-
-fn swing_legs(rest: &mut [Part<'_>], stack: &Stack) {
-    let mut boxes: BTreeMap<&str, Option<Rect>> = BTreeMap::new();
-    for part in rest.iter() {
-        let tag = &*part.layer.tag;
-        let kinds = ["legwear", "footwear", "trouser-"];
-        if tag == part.layer.motion_tag() && kinds.iter().any(|kind| tag.starts_with(kind)) {
-            let bounds =
-                Rect::union_all([boxes.get(tag).copied().flatten(), part.layer.bbox(SOLID)]);
-            boxes.insert(tag, bounds);
-        }
-    }
-    let union = |feet: bool| {
-        let boxes = boxes.iter();
-        let chosen = boxes.filter(|(tag, _)| tag.starts_with("footwear") == feet);
-        Rect::union_all(chosen.map(|(_, bounds)| *bounds))
-    };
-    let Some(legs) = union(false) else {
-        return;
-    };
-    let ankle_x = union(true).map_or_else(|| legs.cx(), |feet| feet.cx());
-    let roots = SIDES.map(|side| {
-        ["trouser", "legwear"]
-            .into_iter()
-            .find_map(|kind| boxes.get(&*format!("{kind}-{side}")).copied().flatten())
-            .unwrap_or(legs)
-    });
-    let stance = legs::Stance::measure(stack, roots);
-    let controls = SIDES.map(|side| param(format!("leg_{}_swing", long(side)), -1.0, 1.0, 0.0));
-    let trousers = SIDES.map(|side| boxes.contains_key(&*format!("trouser-{side}")));
-    for part in rest {
-        let tag = part.layer.motion_tag();
-        let garment = matches!(tag, "bottomwear" | "bottomwear-shadow");
-        let shared = garment || matches!(tag, "legwear" | "footwear");
-        let sides = [0, 1].map(|i| {
-            let kind = tag.strip_suffix(SIDES[i]).and_then(|t| t.strip_suffix('-'));
-            matches!(kind, Some("trouser" | "legwear" | "footwear"))
-                || (shared && !(garment && trousers[i]))
-        });
-        if !sides.contains(&true) {
-            continue;
-        }
-        let distance = move |p: DVec2, i: usize| {
-            if !sides[i] {
-                return 0.0;
-            }
-            let reach = legs::swing_distance(p.y, roots[i]);
-            if !shared {
-                return reach;
-            }
-            let height = ((p.y - legs.y0) / legs.h().max(1.0)).clamp(0.0, 1.0);
-            let centre = legs.cx() + (ankle_x - legs.cx()) * height;
-            let left = smoothstep(0.5 + (p.x - centre) / (0.14 * legs.w()).max(1.0));
-            reach * if i == 0 { left } else { 1.0 - left }
-        };
-        if let Some(stance) = stance {
-            let axes = controls
-                .each_ref()
-                .map(|param| Axis::new(param, stance.keys()));
-            part.deforms.push(Deform::each(axes, move |p, v| {
-                let [l, r] = stance.swing([v[0], v[1]]);
-                let dx = distance(p, 0) * l + distance(p, 1) * r;
-                p + dvec2(dx, 0.0)
-            }));
-        } else {
-            for (i, param) in controls.iter().enumerate().filter(|(i, _)| sides[*i]) {
-                let axis = [Axis::new(param, ENDS)];
-                part.deforms.push(Deform::each(axis, move |p, v| {
-                    p + dvec2(distance(p, i) * v[0], 0.0)
-                }));
-            }
         }
     }
 }
@@ -1808,7 +1738,8 @@ mod tests {
             solid("eyebrow-l", [164.0, 78.0, 24.0, 3.0]),
             solid("front hair", [95.0, 25.0, 110.0, 45.0]),
             solid("neck", [138.0, 150.0, 24.0, 40.0]),
-            solid("legwear", [110.0, 320.0, 80.0, 70.0]),
+            solid("thigh-l", [150.0, 320.0, 40.0, 70.0]),
+            solid("thigh-r", [110.0, 320.0, 40.0, 70.0]),
         ]);
         Stack::new(portrait().world, layers)
     }

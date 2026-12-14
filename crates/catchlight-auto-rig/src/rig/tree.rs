@@ -9,7 +9,7 @@ use catchlight_core::{InterpolateMode, ModelError, NodeId, ParamId};
 use glam::{DVec2, dvec2};
 
 use super::frame::Roll;
-use super::layers::{Layer, Rect, Stack};
+use super::layers::{HairPiece, Layer, Rect, Stack};
 use super::parts::{PartMesh, guided_lattice, lattice};
 use super::{compact, meshing, sampling};
 use crate::clm::{self, NodeKind};
@@ -238,7 +238,7 @@ pub struct Sensor {
     pub name: String,
     pub joints: Vec<DVec2>,
     pub bends: Vec<Param>,
-    pub layer: &'static str,
+    pub layer: HairPiece,
     pub reach: f64,
     pub lift: bool,
 }
@@ -634,7 +634,7 @@ mod tests {
             name: "Strand".to_owned(),
             joints: vec![dvec2(12.0, 10.0), dvec2(12.0, 30.0)],
             bends: vec![Param::new("bend", -1.0, 1.0, 0.0)],
-            layer: "front",
+            layer: HairPiece::Front,
             reach: 0.0,
             lift: false,
         };
@@ -726,7 +726,7 @@ mod tests {
             name: String::new(),
             joints: vec![DVec2::ZERO, dvec2(100.0, 0.0)],
             bends: Vec::new(),
-            layer: "front",
+            layer: HairPiece::Front,
             reach: 90.0,
             lift: true,
         };

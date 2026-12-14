@@ -6,11 +6,16 @@ use std::collections::BTreeMap;
 
 use serde_json::json;
 
-use crate::error::{Result, RigError};
-use crate::grid::{Rgb8, Rgba8, Window};
-use crate::image_edit::{LayerSplitter, Reply};
-use crate::ops::{par, pil};
-use crate::see_through::{Export, SeeThrough};
+use catchlight_auto_rig::grid::{Rgb8, Rgba8, Window};
+use catchlight_auto_rig::image_edit::{LayerSplitter, Reply};
+use catchlight_auto_rig::ops::{par, pil};
+use catchlight_auto_rig::{Result, RigError};
+mod garments;
+mod psd;
+mod see_through;
+mod stack;
+
+pub use see_through::{Export, SeeThrough, attachments};
 
 /// Layers each request returns, its background first.
 pub const LAYERS: usize = 10;
@@ -388,7 +393,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::grid::Grid;
+    use catchlight_auto_rig::grid::Grid;
 
     const CANVAS: (usize, usize) = (300, 200);
     const HEAD_AT: Window = Window {
@@ -587,12 +592,12 @@ mod tests {
     #[test]
     fn a_split_is_written_as_the_folder_the_rig_reads() {
         let source = split(&model(64), &drawing()).unwrap();
-        let folder = std::env::temp_dir().join(format!("catchlight-split-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        source.write(&folder).unwrap();
-        let read = SeeThrough::read(&folder).unwrap();
-        assert_eq!(parts(&read), parts(&source));
-        assert_eq!(read.drawing, source.drawing);
-        std::fs::remove_dir_all(folder).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        source.write_stack(folder.path()).unwrap();
+        let rig = catchlight_auto_rig::Character::read_layer_stack(folder.path(), false).unwrap();
+        let model = rig
+            .build(&catchlight_auto_rig::ExpressionArt::default())
+            .unwrap();
+        assert!(model.node_ids().any(|id| id.as_str() == "torso"));
     }
 }

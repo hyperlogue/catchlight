@@ -87,11 +87,87 @@ impl Rect {
 
 pub const SOLID: f64 = 0.35;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HairPiece {
+    Front,
+    Fringe,
+    Back,
+    Ponytail,
+    Left,
+    Right,
+}
+
+impl HairPiece {
+    pub const ALL: [Self; 6] = [
+        Self::Back,
+        Self::Ponytail,
+        Self::Right,
+        Self::Left,
+        Self::Front,
+        Self::Fringe,
+    ];
+
+    #[must_use]
+    pub fn of(layer: &Layer) -> Option<Self> {
+        match layer.name.as_str() {
+            "fringe" => Some(Self::Fringe),
+            "ponytail" => Some(Self::Ponytail),
+            "side-hair-l" => Some(Self::Left),
+            "side-hair-r" => Some(Self::Right),
+            _ => match layer.tag.as_str() {
+                "front hair" | "hair-shadow" => Some(Self::Front),
+                "back hair" => Some(Self::Back),
+                _ => None,
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Front => "front_hair",
+            Self::Back => "back_hair",
+            Self::Fringe => "fringe",
+            Self::Ponytail => "ponytail",
+            Self::Left => "side_hair_left",
+            Self::Right => "side_hair_right",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Front => "Front Hair",
+            Self::Back => "Back Hair",
+            Self::Fringe => "Fringe",
+            Self::Ponytail => "Ponytail",
+            Self::Left => "Left Side Hair",
+            Self::Right => "Right Side Hair",
+        }
+    }
+
+    #[must_use]
+    pub const fn front(self) -> bool {
+        !matches!(self, Self::Back | Self::Ponytail)
+    }
+
+    #[must_use]
+    pub fn output(param: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|piece| {
+            param.strip_prefix(piece.key()).is_some_and(|tail| {
+                tail == "_lift" || tail.starts_with("_strand") || tail.starts_with("_chain_")
+            })
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layer {
     pub name: String,
     pub tag: String,
     pub rank: usize,
+    /// Proximal joint in drawing pixels, when measured.
+    pub pivot: Option<DVec2>,
     pub place: Place,
     pub opacity: f64,
     pub blend: Blend,
@@ -105,9 +181,25 @@ impl Layer {
     pub fn new(name: impl Into<String>, place: Place, image: Rgba8) -> Self {
         let name = name.into();
         Self {
-            tag: name.clone(),
+            tag: match name.as_str() {
+                "fringe" | "front-hair" => "front hair",
+                "ponytail" | "back-hair" => "back hair",
+                "side-hair-l" | "side-hair-r" => "side hair",
+                "torso" | "upper-arm-r" | "upper-arm-l" | "forearm-l" | "forearm-r" => "topwear",
+                "pelvis" => "bottomwear",
+                "neck-shadow" => "face-shadow",
+                "hand-l" => "handwear-l",
+                "hand-r" => "handwear-r",
+                "thigh-l" | "shin-l" => "trouser-l",
+                "thigh-r" | "shin-r" => "trouser-r",
+                "foot-l" => "footwear-l",
+                "foot-r" => "footwear-r",
+                _ => &name,
+            }
+            .to_owned(),
             name,
             rank: 0,
+            pivot: None,
             place,
             opacity: 1.0,
             blend: Blend::Normal,
@@ -227,6 +319,11 @@ impl Stack {
             })
             .collect();
         Self::new(dvec2(layers.width as f64, layers.height as f64), painted)
+    }
+
+    #[must_use]
+    pub(crate) fn piece(&self, name: &str) -> Option<&Layer> {
+        self.layers.iter().find(|layer| layer.name == name)
     }
 
     #[must_use]

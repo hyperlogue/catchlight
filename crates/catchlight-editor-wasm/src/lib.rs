@@ -34,7 +34,7 @@ use wasm_bindgen::prelude::*;
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(js_name = seeThroughAttachments)]
 pub fn see_through_attachments_js(names: Vec<String>) -> Result<Vec<String>, JsValue> {
-    let found = catchlight_auto_rig::see_through::attachments(&names)
+    let found = catchlight_editor_server::split::attachments(&names)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
     Ok(found
         .into_iter()

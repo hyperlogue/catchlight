@@ -1,13 +1,11 @@
 use catchlight_core::Model;
 
+use crate::ExpressionPictures;
 use crate::error::{Result, RigError};
-use crate::expressions::{
-    self, ArtRequest, Drawing, decode, enhance, on_white, reference, small_enough,
-};
+use crate::expressions::{self, ArtRequest, Drawing, decode, enhance, on_white, small_enough};
 use crate::face_landmarks::FaceLandmarker;
 use crate::grid::Rgb8;
 use crate::headgraph;
-use crate::repair::Options;
 use crate::rig::build::{Rig, document};
 use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::fields::{self, Override};
@@ -16,7 +14,6 @@ use crate::rig::frame::{self, Anchors};
 use crate::rig::head_fit::{self, HeadFit};
 use crate::rig::head_track::{self, Track};
 use crate::rig::layers::{Stack, with_chest_shadow_join, with_head_guide, with_neck_under_face};
-use crate::see_through::SeeThrough;
 
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionArt {
@@ -46,20 +43,11 @@ pub struct Character {
     tune_hair: bool,
     head: Option<FittedHead>,
     tuning: Vec<Override>,
-    pub(crate) clothing: crate::repair::Clothing,
+    pub(crate) pictures: ExpressionPictures,
+    clothing: crate::Clothing,
 }
 
 impl Character {
-    pub fn new(source: &SeeThrough, options: Options) -> Result<Self> {
-        let mut layers = source.layers()?;
-        let picture = reference(&layers);
-        let clothing = crate::repair::with_clothing(&mut layers, options);
-        let mut character =
-            Self::from_stack(Stack::from_layers(&layers), picture, options.tune_hair)?;
-        character.clothing = clothing;
-        Ok(character)
-    }
-
     /// Start from repaired paint, before the head, chest and neck joins.
     /// The reference uses the same canvas as the stack.
     pub fn from_stack(stack: Stack, picture: Rgb8, tune_hair: bool) -> Result<Self> {
@@ -69,6 +57,29 @@ impl Character {
                 "reference and stack canvases differ".into(),
             ));
         }
+        if let Some(layer) = stack.layers.iter().find(|l| {
+            matches!(
+                l.name.as_str(),
+                "topwear"
+                    | "bottomwear"
+                    | "legwear"
+                    | "footwear"
+                    | "handwear"
+                    | "legwear-l"
+                    | "legwear-r"
+                    | "handwear-l"
+                    | "handwear-r"
+                    | "footwear-l"
+                    | "footwear-r"
+                    | "trouser-l"
+                    | "trouser-r"
+            )
+        }) {
+            return Err(RigError::Source(format!(
+                "{} is a garment tag, supply named torso, pelvis and limb pieces",
+                layer.name
+            )));
+        }
         let anchors = frame::measure(&stack)?;
         Ok(Self {
             picture,
@@ -77,8 +88,16 @@ impl Character {
             tune_hair,
             head: None,
             tuning: Vec::new(),
-            clothing: crate::repair::Clothing::new(),
+            pictures: ExpressionPictures::default(),
+            clothing: crate::Clothing::new(),
         })
+    }
+
+    /// Original and cleaned textures keyed by the receiving layer's name.
+    #[must_use]
+    pub fn with_clothing(mut self, clothing: crate::Clothing) -> Self {
+        self.clothing = clothing;
+        self
     }
 
     /// Values that replace the rig's measured tuning, and what
@@ -144,7 +163,19 @@ impl Character {
     }
 
     pub fn request(&self, drawing: Drawing) -> Result<Option<ArtRequest>> {
+        if self.has_picture(drawing) {
+            return Ok(None);
+        }
         expressions::request(drawing, &self.picture, &self.anchors)
+    }
+
+    #[must_use]
+    pub fn has_picture(&self, drawing: Drawing) -> bool {
+        match drawing {
+            Drawing::MouthSheet => !self.pictures.mouths.is_empty(),
+            Drawing::ClosedEyes => self.pictures.blinks.is_some(),
+            Drawing::HeadGraph => false,
+        }
     }
 
     pub fn build(self, art: &ExpressionArt) -> Result<Model> {
@@ -154,13 +185,7 @@ impl Character {
 
     /// Read the expression art once for a family of tuning variants.
     pub fn guides(&self, art: &ExpressionArt) -> Result<ExpressionGuides> {
-        enhance(
-            &self.stack,
-            &self.anchors,
-            &self.picture,
-            art.mouth_sheet.as_deref(),
-            art.closed_eyes.as_deref(),
-        )
+        self.guides_with_pictures(art, &ExpressionPictures::default())
     }
 
     /// Read separate mouth or blink images. For each feature, supply
@@ -168,10 +193,27 @@ impl Character {
     pub fn guides_with_pictures(
         &self,
         art: &ExpressionArt,
-        pictures: &crate::ExpressionPictures,
+        pictures: &ExpressionPictures,
     ) -> Result<ExpressionGuides> {
-        let mut guides = self.guides(art)?;
-        pictures.apply(&self.stack, &mut guides)?;
+        let mut guides = enhance(
+            &self.stack,
+            &self.anchors,
+            &self.picture,
+            art.mouth_sheet.as_deref(),
+            art.closed_eyes.as_deref(),
+        )?;
+        if self.pictures.mouths.is_empty() && self.pictures.blinks.is_none() {
+            pictures.apply(&self.stack, &mut guides)?;
+        } else if pictures.mouths.is_empty() && pictures.blinks.is_none() {
+            self.pictures.apply(&self.stack, &mut guides)?;
+        } else {
+            let mut merged = self.pictures.clone();
+            merged.mouths.extend(pictures.mouths.clone());
+            if pictures.blinks.is_some() {
+                merged.blinks.clone_from(&pictures.blinks);
+            }
+            merged.apply(&self.stack, &mut guides)?;
+        }
         Ok(guides)
     }
 
@@ -241,19 +283,6 @@ pub fn assemble(mut model: Model, tune_hair: bool) -> Result<Model> {
     Ok(model)
 }
 
-pub fn build_project(
-    name: impl Into<String>,
-    source: &SeeThrough,
-    art: &ExpressionArt,
-    options: Options,
-) -> Result<catchlight_project::Contents> {
-    Character::new(source, options)?.build_project(name, art)
-}
-
-pub fn build_model(source: &SeeThrough, art: &ExpressionArt, options: Options) -> Result<Model> {
-    Character::new(source, options)?.build(art)
-}
-
 #[cfg(test)]
 mod tests {
     use catchlight_core::ParamId;
@@ -263,37 +292,22 @@ mod tests {
     use crate::expressions::tests::character;
     use crate::mouthsheet::tests::atlas;
     use crate::ops::pil;
-    use crate::see_through::Export;
-
-    fn export() -> SeeThrough {
+    fn portrait() -> Character {
         let mut stack = character();
         stack.layers.retain(|layer| !layer.name.contains("hair"));
-        let mut parts = serde_json::Map::new();
-        let mut images = std::collections::BTreeMap::new();
-        let count = stack.layers.len() as f64;
-        for (index, layer) in stack.layers.iter().enumerate() {
-            let [x, y, w, h] = layer.place.map(|v| v as i32);
-            let depth = 1.0 - index as f64 / count;
-            let info = serde_json::json!({ "xyxy": [x, y, x + w, y + h], "depth_median": depth });
-            parts.insert(layer.name.clone(), info);
-            images.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
-        }
-        let size = [stack.world.y as usize, stack.world.x as usize];
-        let info = serde_json::json!({ "parts": parts, "frame_size": size });
-        SeeThrough {
-            export: Export::Optimized {
-                info: info.to_string().into_bytes(),
-                images,
-            },
-            drawing: None,
-            head: None,
-        }
+        stack.layers.push(crate::rig::layers::Layer::new(
+            "blush-l",
+            [166., 103., 26., 9.],
+            crate::grid::Rgba8::new(9, 26, [215, 125, 105, 110]),
+        ));
+        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        Character::from_stack(stack, reference, true).unwrap()
     }
 
     #[test]
     fn an_exact_guide_keeps_its_calibration_even_if_a_later_guide_fails() {
         use crate::rig::head_fit::tests::{rest, views};
-        let mut character = Character::new(&export(), Options::default()).unwrap();
+        let mut character = portrait();
         let stack = prepare(character.stack.clone(), character.anchors.clone(), None);
         let anchors = frame::measure(&stack).unwrap();
         let expected = fields::Tuning {
@@ -324,7 +338,7 @@ mod tests {
             mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
             ..ExpressionArt::default()
         };
-        let model = build_model(&export(), &art, Options::default()).unwrap();
+        let model = portrait().build(&art).unwrap();
         let expressions = model.extension::<Expressions>().unwrap();
         assert_eq!(expressions.count(Group::Viseme), 21);
         let value = |viseme: &str, param: &str| {
@@ -336,10 +350,7 @@ mod tests {
         assert!(value("uw", "mouth_funnel") > value("aa", "mouth_funnel"));
         assert!(value("ss", "teeth_upper_raise") < value("aa", "teeth_upper_raise"));
 
-        let mut layers = export().layers().unwrap();
-        let picture = reference(&layers);
-        crate::repair(&mut layers, Options::default());
-        let character = Character::from_stack(Stack::from_layers(&layers), picture, true).unwrap();
+        let character = portrait();
         let guides = character.guides(&art).unwrap();
         let again = character.build_with_guides(&guides).unwrap();
         assert_eq!(model.to_clm_bytes().unwrap(), again.to_clm_bytes().unwrap());
@@ -378,7 +389,7 @@ mod tests {
             mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
             ..ExpressionArt::default()
         };
-        let model = build_model(&export(), &art, Options::default()).unwrap();
+        let model = portrait().build(&art).unwrap();
         let humanoid = model.extension::<Humanoid>().unwrap();
         let mut mapped: Vec<&str> = Vec::new();
         for (control, mapping) in humanoid.mappings() {
@@ -469,11 +480,10 @@ mod tests {
             mouth_sheet: Some(pil::encode_rgb_png(&atlas()).unwrap()),
             ..ExpressionArt::default()
         };
-        let source = export();
-        let character = Character::new(&source, Options::default()).unwrap();
+        let character = portrait();
         let guides = character.guides(&art).unwrap();
         let before = character.assemble(&guides).unwrap();
-        let after = build_model(&source, &art, Options::default()).unwrap();
+        let after = portrait().build(&art).unwrap();
 
         let data = after.extension::<Expressions>().unwrap();
         let targets = |kind: fn(&Target) -> Option<String>| {
@@ -546,7 +556,7 @@ mod tests {
 
     #[test]
     fn a_model_without_art_has_no_visemes() {
-        let model = build_model(&export(), &ExpressionArt::default(), Options::default()).unwrap();
+        let model = portrait().build(&ExpressionArt::default()).unwrap();
         let expressions = model.extension::<Expressions>().unwrap();
         assert_eq!(expressions.count(Group::Viseme), 0);
         let names: Vec<String> = expressions.all(Group::Expression).map(|e| e.name).collect();

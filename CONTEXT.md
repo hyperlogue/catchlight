@@ -367,11 +367,10 @@ version unless it is still empty; a version holds the job's record too.
 _Avoid_: job (alone — that's background work in the Editor), wizard
 
 **Layer set**:
-A character's See-through layers as the rig reads them: one canvas, an info
-giving each layer's box and depth, and a picture per layer. A set is
-assembled from a body response and the face response framed on it, or comes
-from a PSD or layer folder the person gives; its layers can each be replaced
-and reverted on their own.
+The editor keeps the character job’s layer images, canvas, placement and
+depth together. Each image can be replaced or reverted independently.
+Before rigging, the editor converts the set to a segmented stack in paint
+order, with a name, texture and placement per piece.
 _Avoid_: split (that's making one), export
 
 **Job unit**:

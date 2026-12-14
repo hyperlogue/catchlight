@@ -30,9 +30,10 @@ set `CATCHLIGHT_EDITOR_URL` and `CATCHLIGHT_EDITOR_TOKEN` once. The URL must be
 on loopback (`http://127.0.0.1:<port>`); reach another machine's editor
 through a tunnel to a local port.
 
-To start from a character drawing that
-[See-through](https://github.com/shitagaki-lab/see-through) split into layers,
-build a rigged model first. This needs no running editor and opens no window;
+To rig segmented artwork, use the directory containing `layers.json`,
+`drawing.png` and the named textures. Include joint coordinates, individual
+mouth pictures and left and right blinks in the manifest when available.
+This command runs without a window.
 `catchlight-editor rig --help` lists the steps it can skip and the mouth,
 closed-eye and head-graph art it also takes. `--gpt` (OpenAI) or `--gemini`
 (Gemini) draws that art with up to three paid image edits. Ask the user first.
@@ -43,7 +44,7 @@ key itself. The Editor keeps the drawing, layers and paid responses in the
 character's `.clp` project. The command below writes a standalone model.
 
 ```sh
-catchlight-editor rig portrait.psd -o portrait.clm
+catchlight-editor rig portrait.layers -o portrait.clm
 ```
 
 A drawing with no layers is split first, with two paid Gemini requests that

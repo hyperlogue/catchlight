@@ -1,21 +1,29 @@
 //! Already separated artwork. Texture keys are opaque, never filesystem paths.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use glam::dvec2;
 use serde::Deserialize;
 
 use crate::expressions::{decode, on_white, small_enough};
 use crate::layers::{Blend, Place};
+use crate::layers::{MAX_PIXELS, MAX_SIDE};
 use crate::ops::pil;
-use crate::psd::{MAX_PIXELS, MAX_SIDE};
 use crate::rig::layers::{Layer, Stack};
-use crate::{Character, Result, RigError};
+use crate::{Character, ExpressionPictures, MouthName, Result, RigError};
 
 #[derive(Deserialize)]
 struct Layout {
     world: [usize; 2],
     layers: Vec<Piece>,
+    drawing: Option<String>,
+    #[serde(default)]
+    joints: BTreeMap<String, [f64; 2]>,
+    #[serde(default)]
+    mouths: BTreeMap<MouthName, String>,
+    blinks: Option<[String; 2]>,
 }
 
 #[derive(Deserialize)]
@@ -41,7 +49,43 @@ impl Character {
         drawing: &[u8],
         tune_hair: bool,
     ) -> Result<Self> {
-        let layout: Layout = serde_json::from_slice(manifest)?;
+        Self::import(
+            serde_json::from_slice(manifest)?,
+            drawing,
+            tune_hair,
+            |key| {
+                textures
+                    .get(key)
+                    .map(|v| Cow::Borrowed(v.as_slice()))
+                    .ok_or_else(|| RigError::Source(format!("missing texture {key}")))
+            },
+        )
+    }
+
+    /// Read layers.json and its named PNGs from one directory.
+    pub fn read_layer_stack(dir: &Path, tune_hair: bool) -> Result<Self> {
+        let dir = dir.canonicalize()?;
+        let read = |name: &str| -> Result<Cow<'static, [u8]>> {
+            let path = dir.join(name).canonicalize()?;
+            if Path::new(name).file_name() != Some(name.as_ref())
+                || path.parent() != Some(dir.as_path())
+                || !path.is_file()
+            {
+                return Err(RigError::Source(format!("invalid layer file {name:?}")));
+            }
+            Ok(Cow::Owned(std::fs::read(path)?))
+        };
+        let layout: Layout = serde_json::from_slice(&read("layers.json")?)?;
+        let drawing = read(layout.drawing.as_deref().unwrap_or("drawing.png"))?;
+        Self::import(layout, &drawing, tune_hair, read)
+    }
+
+    fn import<'a>(
+        layout: Layout,
+        drawing: &[u8],
+        tune_hair: bool,
+        read: impl Fn(&str) -> Result<Cow<'a, [u8]>>,
+    ) -> Result<Self> {
         let [w, h] = layout.world;
         let picture = decode(drawing, "drawing", small_enough, on_white)?;
         if picture.shape() != (h, w) {
@@ -52,15 +96,13 @@ impl Character {
         let mut layers = Vec::new();
         let mut originals = BTreeMap::new();
         let mut texture = |key: &str| {
-            let data = textures
-                .get(key)
-                .ok_or_else(|| RigError::Source(format!("missing texture {key}")))?;
-            let (rows, cols) = pil::shape(data)?;
+            let data = read(key)?;
+            let (rows, cols) = pil::shape(&data)?;
             if rows > MAX_SIDE || cols > MAX_SIDE || pixels + rows * cols > MAX_PIXELS {
                 return Err(RigError::Source("the layers are too large".into()));
             }
             pixels += rows * cols;
-            pil::decode_rgba(data)
+            pil::decode_rgba(&data)
         };
         for piece in layout.layers {
             let name = piece.name;
@@ -104,6 +146,15 @@ impl Character {
             }
             layers.push(layer);
         }
+        for (joint, [x, y]) in layout.joints {
+            let layer = crate::rig::limbs::piece(&joint)
+                .and_then(|name| layers.iter_mut().find(|l| l.name == name))
+                .ok_or_else(|| RigError::Source(format!("no matching layer for joint {joint}")))?;
+            if !(0.0..=w as f64).contains(&x) || !(0.0..=h as f64).contains(&y) {
+                return Err(RigError::Source(format!("joint {joint} outside drawing")));
+            }
+            layer.pivot = Some(dvec2(x, y));
+        }
         join_segments(&mut layers, &mut originals);
         let clothing = layers
             .iter()
@@ -117,8 +168,18 @@ impl Character {
             picture,
             tune_hair,
         )?;
-        character.clothing = clothing;
-        Ok(character)
+        character.pictures = ExpressionPictures {
+            mouths: layout
+                .mouths
+                .into_iter()
+                .map(|(shape, key)| Ok((shape, read(&key)?.into_owned())))
+                .collect::<Result<_>>()?,
+            blinks: match layout.blinks {
+                Some([l, r]) => Some([read(&l)?.into_owned(), read(&r)?.into_owned()]),
+                None => None,
+            },
+        };
+        Ok(character.with_clothing(clothing))
     }
 }
 
@@ -183,13 +244,31 @@ fn under_shirt(sleeve: &mut Layer, shirt: &Layer) {
     sleeve.image = padded;
 }
 
-fn join_segments(layers: &mut [Layer], originals: &mut BTreeMap<String, Layer>) {
-    let Some(at) = layers
-        .iter()
-        .position(|l| l.name == "torso" && l.tag == "topwear")
-    else {
+// Filtering two abutting textures mixes the background into the seam.
+// Extend the hidden piece only where the upper one is opaque.
+fn under_joint(lower: &mut Layer, upper: &Layer) {
+    if !plain(lower) || !plain(upper) {
         return;
-    };
+    }
+    let rows = (lower.place[2] * 0.025 * lower.texels_per_unit().y)
+        .ceil()
+        .min(0.1 * lower.image.h() as f64) as usize;
+    for x in 0..lower.image.w() {
+        let Some(start) = (0..lower.image.h()).find(|&y| lower.image[(y, x)][3] == 255) else {
+            continue;
+        };
+        for y in (start.saturating_sub(rows)..start).rev() {
+            let at = lower.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+            if upper.sample(at) < 0.99 {
+                break;
+            }
+            lower.image[(y, x)] = lower.image[(start, x)];
+            lower.alpha[(y, x)] = 1.0;
+        }
+    }
+}
+
+fn join_segments(layers: &mut [Layer], originals: &mut BTreeMap<String, Layer>) {
     for layer in layers.iter_mut().chain(originals.values_mut()) {
         if matches!(layer.name.as_str(), "torso" | "pelvis" | "collar-back")
             || layer.name.rsplit_once('-').is_some_and(|(piece, side)| {
@@ -203,6 +282,36 @@ fn join_segments(layers: &mut [Layer], originals: &mut BTreeMap<String, Layer>) 
             solidify(layer);
         }
     }
+    for side in crate::rig::frame::SIDES {
+        for (lower, upper) in [
+            ("shin", "thigh"),
+            ("forearm", "upper-arm"),
+            ("thigh", "pelvis"),
+        ] {
+            let upper = if upper == "pelvis" {
+                upper.to_owned()
+            } else {
+                format!("{upper}-{side}")
+            };
+            let Some(at) = layers.iter().position(|layer| layer.name == upper) else {
+                continue;
+            };
+            let (behind, front) = layers.split_at_mut(at);
+            let name = format!("{lower}-{side}");
+            if let Some(piece) = behind.iter_mut().find(|layer| layer.name == name) {
+                under_joint(piece, &front[0]);
+                if let Some(original) = originals.get_mut(&name) {
+                    under_joint(original, &front[0]);
+                }
+            }
+        }
+    }
+    let Some(at) = layers
+        .iter()
+        .position(|l| l.name == "torso" && l.tag == "topwear")
+    else {
+        return;
+    };
     let (behind, front) = layers.split_at_mut(at);
     for sleeve in behind
         .iter_mut()
@@ -225,12 +334,45 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn joint_pieces_keep_their_paint_and_swing_together_regardless_of_order() {
+    fn rejects_combined_garments_and_misplaced_joints() {
+        let drawing = pil::encode_rgb_png(&Rgb8::new(40, 30, [255; 3])).unwrap();
+        let textures = BTreeMap::from([(
+            "piece".to_owned(),
+            pil::encode_png(&Rgba8::new(20, 10, [255; 4])).unwrap(),
+        )]);
+        for (name, joints, problem) in [
+            ("legwear", json!({}), "legwear"),
+            ("topwear", json!({}), "topwear"),
+            ("thigh-r", json!({"elbow-r":[2,7]}), "elbow-r"),
+            ("thigh-r", json!({"hip-r":[31,7]}), "hip-r"),
+        ] {
+            let doc = json!({"world":[30,40],"layers":[{"name":name,"file":"piece","place":[0,0,10,20]}],"joints":joints});
+            let err = Character::from_layer_stack(
+                &serde_json::to_vec(&doc).unwrap(),
+                &textures,
+                &drawing,
+                false,
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains(problem), "{err}");
+        }
+    }
+
+    #[test]
+    fn joints_carry_their_children_and_each_hair_piece_has_its_own_response() {
         let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
         let cloth = pil::encode_png(&Rgba8::new(50, 20, [35, 30, 50, 250])).unwrap();
         let drawn = pil::encode_png(&Rgba8::new(50, 20, [15, 10, 30, 250])).unwrap();
         let mut textures =
             BTreeMap::from([("cloth".to_owned(), cloth), ("drawn".to_owned(), drawn)]);
+        let shin = Rgba8::from_fn(55, 32, |y, x| {
+            if y >= 6 || x < 3 {
+                [35, 30, 50, 255]
+            } else {
+                [0; 4]
+            }
+        });
+        textures.insert("shin".into(), pil::encode_png(&shin).unwrap());
         let mut layers = Vec::new();
         for layer in crate::rig::frame::tests::portrait().layers {
             if layer.tag == "topwear" {
@@ -242,17 +384,25 @@ mod tests {
         for (name, tag, place) in [
             ("upper-arm-r", "topwear", [70, 180, 20, 50]),
             ("torso", "topwear", [90, 180, 120, 100]),
+            ("forearm-r", "topwear", [69, 222, 19, 52]),
+            ("hand-r", "handwear-r", [67, 269, 20, 24]),
+            ("front hair", "front hair", [90, 10, 120, 55]),
+            ("side-hair-l", "side hair", [198, 65, 20, 100]),
+            ("side-hair-r", "side hair", [84, 65, 20, 100]),
+            ("foot-l", "footwear-l", [155, 375, 38, 22]),
             ("fringe", "front hair", [110, 40, 80, 30]),
             ("ponytail", "back hair", [65, 40, 20, 110]),
             ("thigh-l", "trouser-l", [155, 285, 32, 60]),
             ("shin-l", "trouser-l", [155, 330, 32, 55]),
         ] {
             let original = (name == "upper-arm-r").then_some("drawn");
-            layers
-                .push(json!({"name":name,"file":"cloth","drawn":original,"place":place,"tag":tag}));
+            let file = if name == "shin-l" { "shin" } else { "cloth" };
+            layers.push(json!({"name":name,"file":file,"drawn":original,"place":place,"tag":tag}));
         }
-        for _ in 0..2 {
-            let layout = json!({"world":[300,400],"layers":layers}).to_string();
+        let joints = json!({"shoulder-r":[83,190],"elbow-r":[72,231],"wrist-r":[80,271],
+            "hip-l":[167,292],"knee-l":[173,339],"ankle-l":[170,379]});
+        for shin_behind in [false, true] {
+            let layout = json!({"world":[300,400],"layers":layers,"joints":joints}).to_string();
             let mut project =
                 Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
                     .unwrap()
@@ -268,25 +418,84 @@ mod tests {
             )
             .unwrap();
             let model = &held.model;
-            let ids = ["thigh-l", "shin-l", "fringe", "ponytail"].map(|key| node(key).unwrap());
+            let names = [
+                "upper-arm-r",
+                "forearm-r",
+                "hand-r",
+                "thigh-l",
+                "shin-l",
+                "foot-l",
+                "torso",
+                "front-hair",
+                "fringe",
+                "back-hair",
+                "ponytail",
+                "side-hair-l",
+                "side-hair-r",
+            ];
+            let ids = names.map(|name| node(name).unwrap());
             let rest = geometry(model, &[], &ids).unwrap();
-            let swung = geometry(model, &[(&param("leg_left_swing").unwrap(), 1.0)], &ids).unwrap();
-            for id in &ids[..2] {
-                assert!(
-                    rest[id]
+            for (control, moving) in [
+                ("shoulder_right_swing", 0..3),
+                ("elbow_right_bend", 1..3),
+                ("wrist_right_bend", 2..3),
+                ("leg_left_swing", 3..6),
+                ("knee_left_bend", 4..6),
+                ("ankle_left_bend", 5..6),
+                ("front_hair_lift", 7..8),
+                ("fringe_lift", 8..9),
+                ("back_hair_lift", 9..10),
+                ("ponytail_lift", 10..11),
+                ("side_hair_left_lift", 11..12),
+                ("side_hair_right_lift", 12..13),
+            ] {
+                let pose = geometry(model, &[(&param(control).unwrap(), 1.0)], &ids).unwrap();
+                for (i, id) in ids.iter().enumerate() {
+                    let moved = rest[id]
                         .iter()
-                        .zip(&swung[id])
-                        .any(|(p, q)| q.x - p.x > 2.0),
-                    "{id}"
+                        .zip(&pose[id])
+                        .any(|(p, q)| p.distance(*q) > 0.01);
+                    assert_eq!(moved, moving.contains(&i), "{control} on {id}");
+                }
+            }
+            let shin = &ids[4];
+            let (_, alpha) = textured(model, shin).unwrap();
+            assert_eq!(alpha[(5, 15)], if shin_behind { 255 } else { 0 });
+            let bent = geometry(model, &[(&param("knee_left_bend").unwrap(), 1.)], [shin]).unwrap();
+            let cap = rest[shin]
+                .iter()
+                .zip(&bent[shin])
+                .filter(|(p, _)| p.y > -139.)
+                .collect::<Vec<_>>();
+            assert!(!cap.is_empty() && cap.iter().all(|(p, q)| p.distance(**q) < 0.01));
+            let arm = geometry(
+                model,
+                &[
+                    (&param("elbow_right_bend").unwrap(), 1.),
+                    (&param("wrist_right_bend").unwrap(), 1.),
+                ],
+                &ids[..3],
+            )
+            .unwrap();
+            // The model is centred and Y-up. Both off-centre pivots must travel with the arm.
+            let turn = |p: glam::DVec2, anchor: glam::DVec2, degrees: f64| {
+                anchor + glam::DVec2::from_angle(degrees.to_radians()).rotate(p - anchor)
+            };
+            let hand = &ids[2];
+            for (&p, &q) in rest[hand].iter().zip(&arm[hand]) {
+                let expected = turn(turn(p, dvec2(-70., -71.), 18.), dvec2(-78., -31.), 35.);
+                assert!(
+                    q.distance(expected) < 0.1,
+                    "{p} moved to {q} instead of {expected}"
                 );
             }
-            for id in &ids[2..] {
-                assert_eq!(rest[id], swung[id]);
-            }
+            let springs = crate::rigmeasure::hair_parts(model);
+            assert!(ids[7..].iter().all(|id| springs.contains(id)));
             let (_, alpha) = textured(model, &node("upper-arm-r").unwrap()).unwrap();
             assert!(alpha.w() > 20 && alpha.row(25).iter().all(|&a| a == 255));
             let end = layers.len();
             layers.swap(end - 1, end - 2);
+            layers.swap(end - 10, end - 9);
         }
     }
 }

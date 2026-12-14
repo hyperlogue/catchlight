@@ -165,8 +165,11 @@ impl Body {
             }
             let Rect { y0, y1, .. } = Rect::of(&points);
             let shoulder = points.iter().filter(|p| p.y <= y0 + 0.05 * (y1 - y0));
-            let root = mean(shoulder.copied());
-            let length = y1 - root.y;
+            let root = stack
+                .piece(&format!("upper-arm-{side}"))
+                .and_then(|l| l.pivot)
+                .unwrap_or_else(|| mean(shoulder.copied()));
+            let length = (y1 - root.y).max(1.0);
             arms.insert(side, Arm { root, length });
             let chest: Vec<f64> = points
                 .iter()
@@ -189,9 +192,17 @@ impl Body {
             average(&roots)
         };
         let shoulder_y = shoulder.min(a.waist_y - (a.face.h() * 0.2).max(1.0));
-        let ankle_y = stack
-            .bbox(&["footwear", "footwear-r", "footwear-l"])
-            .map_or(a.waist_y + 1.5 * (a.waist_y - shoulder_y), |feet| feet.y0);
+        let ankles: Vec<_> = SIDES
+            .iter()
+            .filter_map(|side| Some(stack.piece(&format!("foot-{side}"))?.pivot?.y))
+            .collect();
+        let ankle_y = if ankles.is_empty() {
+            stack
+                .bbox(&["footwear-r", "footwear-l"])
+                .map_or(a.waist_y + 1.5 * (a.waist_y - shoulder_y), |feet| feet.y0)
+        } else {
+            average(&ankles)
+        };
         Self {
             a: a.clone(),
             centre,
@@ -390,7 +401,6 @@ mod tests {
     #[test]
     fn split_sleeves_hang_from_the_shoulder_and_leave_the_torso_in_place() {
         let mut parts = portrait().layers;
-        parts.iter_mut().find(|p| p.name == "topwear").unwrap().name = "torso".into();
         for (name, tag, x, y, h) in [
             ("collar-back", "topwear", 135.0, 164.0, 10),
             ("hand-r", "handwear-r", 70.0, 290.0, 20),

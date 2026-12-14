@@ -5,7 +5,7 @@ use crate::ops::color::{linear, srgb};
 use crate::ops::filter::Edge;
 use crate::ops::{pil, sample};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub enum Blend {
     Normal,
     Multiply,
@@ -19,6 +19,9 @@ pub enum Region {
     Hair,
     Body,
 }
+
+pub const MAX_SIDE: usize = 16384;
+pub const MAX_PIXELS: usize = 1 << 28;
 
 pub type Place = [f64; 4];
 

@@ -1,17 +1,16 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::error::{Result, RigError};
-use crate::grid::{Rgb, Rgba8, Window};
-use crate::layers::{Cover, Layers, Part, Region};
-use crate::ops::filter::gaussian;
-use crate::ops::label::label;
-use crate::ops::{pil, sample};
-use crate::psd::{self, MAX_PIXELS, MAX_SIDE};
-use crate::tags;
+use super::psd;
+use catchlight_auto_rig::grid::{Rgb, Rgba8, Window};
+use catchlight_auto_rig::layers::{Cover, Layers, Part, Region};
+use catchlight_auto_rig::layers::{MAX_PIXELS, MAX_SIDE};
+use catchlight_auto_rig::ops::filter::gaussian;
+use catchlight_auto_rig::ops::label::label;
+use catchlight_auto_rig::ops::{pil, sample};
+use catchlight_auto_rig::tags;
+use catchlight_auto_rig::{Result, RigError};
 
 const TUCK_BLUR: f64 = 0.0015;
 const PAIRED: [&str; 6] = [
@@ -69,61 +68,6 @@ fn source(message: impl Into<String>) -> RigError {
 }
 
 impl SeeThrough {
-    pub fn read(path: &Path) -> Result<Self> {
-        let path = locate(path)?;
-        let mut layers = BTreeSet::new();
-        let (export, beside) = if path.is_dir() {
-            let info = fs::read(path.join("info.json"))?;
-            let mut images = BTreeMap::new();
-            for name in Self::image_names(&info)? {
-                let bytes = fs::read(path.join(format!("{name}.png")))
-                    .map_err(|error| source(format!("{name}.png: {error}")))?;
-                images.insert(name, bytes);
-            }
-            let beside = match path.parent() {
-                Some(parent) if path.ends_with("optimized") => parent.to_path_buf(),
-                _ => {
-                    layers.extend(images.keys().map(|name| format!("{name}.png")));
-                    path
-                }
-            };
-            (Export::Optimized { info, images }, beside)
-        } else {
-            (Export::Psd(fs::read(&path)?), path.with_extension(""))
-        };
-        let optional = |name: &str| {
-            let file = beside.join(name);
-            (!layers.contains(name) && file.is_file())
-                .then(|| fs::read(file))
-                .transpose()
-        };
-        Ok(Self {
-            export,
-            drawing: optional("src_img.png")?,
-            head: optional("head.png")?,
-        })
-    }
-
-    /// Writes a layer folder as [`Self::read`] takes it: the layers under
-    /// `optimized`, the pictures that go with them beside it.
-    pub fn write(&self, folder: &Path) -> Result<()> {
-        let Export::Optimized { info, images } = &self.export else {
-            return Err(source("only a layer folder can be written"));
-        };
-        let layers = folder.join("optimized");
-        fs::create_dir_all(&layers)?;
-        fs::write(layers.join("info.json"), info)?;
-        for (name, bytes) in images {
-            fs::write(layers.join(format!("{name}.png")), bytes)?;
-        }
-        for (name, bytes) in [("src_img.png", &self.drawing), ("head.png", &self.head)] {
-            if let Some(bytes) = bytes {
-                fs::write(folder.join(name), bytes)?;
-            }
-        }
-        Ok(())
-    }
-
     /// The export as a layer folder's `info.json` and its images. A PSD's
     /// layers are cropped to what they draw, and its empty ones left out.
     pub fn optimized(&self) -> Result<(Vec<u8>, LayerImages)> {
@@ -305,44 +249,6 @@ pub fn attachments(names: &[String]) -> Result<Vec<(String, usize)>> {
         }
     }
     Ok(out)
-}
-
-fn locate(path: &Path) -> Result<PathBuf> {
-    if !path.is_dir() {
-        let psd = path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("psd"));
-        return if psd {
-            Ok(path.to_path_buf())
-        } else {
-            Err(source(format!(
-                "{}: expected an optimized directory or a colour PSD",
-                path.display()
-            )))
-        };
-    }
-    let nested = path.join("optimized");
-    if nested.join("info.json").is_file() {
-        return Ok(nested);
-    }
-    let manifest = path.join("info.json");
-    let named = path.file_name().is_some_and(|name| name == "optimized");
-    if named && manifest.is_file() {
-        return Ok(path.to_path_buf());
-    }
-    let mut sibling = path.as_os_str().to_owned();
-    sibling.push(".psd");
-    let sibling = PathBuf::from(sibling);
-    if sibling.is_file() {
-        return Ok(sibling);
-    }
-    if manifest.is_file() && serde_json::from_slice::<Info>(&fs::read(&manifest)?).is_ok() {
-        return Ok(path.to_path_buf());
-    }
-    Err(source(format!(
-        "{}: expected a completed optimized/info.json or a colour PSD",
-        path.display()
-    )))
 }
 
 fn optimized(info: &[u8], images: &BTreeMap<String, Vec<u8>>) -> Result<(usize, usize, Vec<Raw>)> {
@@ -614,35 +520,6 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_is_read_with_its_own_pictures() {
-        let root = std::env::temp_dir().join(format!("catchlight-layers-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let info = r#"{"parts": {"face": {}, "head": {}}, "frame_size": [8, 8]}"#;
-        for folder in ["flat", "nested/optimized"] {
-            let folder = root.join(folder);
-            fs::create_dir_all(&folder).unwrap();
-            for (name, text) in [("info.json", info), ("face.png", ""), ("head.png", "")] {
-                fs::write(folder.join(name), text).unwrap();
-            }
-        }
-        for folder in ["", "flat", "nested"] {
-            fs::write(root.join(folder).join("src_img.png"), folder).unwrap();
-        }
-        fs::write(root.join("nested/head.png"), "cut-out").unwrap();
-
-        let pictures = |folder: &str| {
-            let read = SeeThrough::read(&root.join(folder)).unwrap();
-            let text = |bytes: Option<Vec<u8>>| bytes.map(|b| String::from_utf8(b).unwrap());
-            (text(read.drawing), text(read.head))
-        };
-        let nested = (Some("nested".to_owned()), Some("cut-out".to_owned()));
-        assert_eq!(pictures("flat"), (Some("flat".to_owned()), None));
-        assert_eq!(pictures("nested"), nested);
-        assert_eq!(pictures("nested/optimized"), nested);
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
     fn unclear_picks_are_refused() {
         let pick =
             |names: &[&str]| attachments(&names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>());
@@ -686,7 +563,7 @@ mod tests {
         ];
         let garments = raise_front_hair(&mut parts);
         assert_eq!(garments, ["topwear"]);
-        let drawing = crate::grid::Rgb8::from_fn(40, 60, |_, x| {
+        let drawing = catchlight_auto_rig::grid::Rgb8::from_fn(40, 60, |_, x| {
             let [r, g, b, _] = if x < 30 { hair } else { coat };
             [r, g, b]
         });

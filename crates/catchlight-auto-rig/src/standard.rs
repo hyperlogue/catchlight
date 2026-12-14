@@ -37,6 +37,19 @@ pub fn author(model: &mut Model) -> Result<()> {
             mapped.insert(control.name);
         }
     }
+    for control in crate::rig::limbs::controls() {
+        let param = ParamId::new(&control).map_err(authoring)?;
+        if model.param(&param).is_some() {
+            humanoid::map(
+                model,
+                &control,
+                &param,
+                None,
+                ControlNames::AllowNonstandard,
+            )
+            .map_err(authoring)?;
+        }
+    }
     for emotion in standard_emotions() {
         let settings: Vec<_> = emotion
             .settings

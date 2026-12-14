@@ -1,20 +1,19 @@
 # catchlight-auto-rig
 
-Builds a Catchlight Project or playback model from the layers
-[See-through](https://github.com/shitagaki-lab/see-through) V3 splits a
-character drawing into: it repairs the paint, meshes the parts and fits the
-face, body and hair motion.
+Builds a Catchlight project or playback model from segmented artwork.
+Each named piece keeps its texture and paint order. The rig fits the
+face, body, articulated limbs and independent hair motion.
 
 ```sh
 cargo add catchlight-auto-rig
 ```
 
 ```rust,no_run
-use catchlight_auto_rig::{ExpressionArt, Options, SeeThrough, build_project};
+use catchlight_auto_rig::{Character, ExpressionArt};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let source = SeeThrough::read("portrait.psd".as_ref())?;
-let project = build_project("Portrait", &source, &ExpressionArt::default(), Options::default())?;
+let character = Character::read_layer_stack("portrait.layers".as_ref(), true)?;
+let project = character.build_project("Portrait", &ExpressionArt::default())?;
 let portrait = project.models.values().next().unwrap();
 std::fs::write("portrait.clm", portrait.model.to_clm_bytes()?)?;
 # Ok(())
@@ -23,7 +22,8 @@ std::fs::write("portrait.clm", portrait.model.to_clm_bytes()?)?;
 
 Save the result with `catchlight_project::Project::create` and a
 `catchlight_project_sqlite::ClpFile`, or run
-`catchlight-editor rig portrait.psd -o portrait.clp`. Project builds bake verified
+`catchlight-editor rig portrait.layers -o portrait.clp`. Project builds bake
+verified
 hair responses, calibrated mouth offsets and matched garment images into
 the model’s `catchlight.tuning` controls where available. Inspect them with
 `catchlight_project::tuning::read`, change one with `select`, or restore its
@@ -35,21 +35,34 @@ head, chest and neck joins. Read the expression art once with
 character. To compare hair settings, disable `tune_hair` and call
 `rig::fits::fit_hair_with` on a fresh clone of the resulting model per variant.
 
-`Character::from_layer_stack` reads a JSON manifest and a map of PNGs. The
+`Character::read_layer_stack` reads `layers.json` and `drawing.png` from a
+directory. `Character::from_layer_stack` takes the manifest, a map of PNGs and
+the drawing bytes directly. The
 manifest gives `world` as the drawing's width and height and `layers` in
 paint order. Each layer has a unique `name`, a `file` key, `place` in drawing
 pixels (left, top, width, height), and optional `tag`, `opacity`, `blend` and
 `masks` naming other layers. A cleaned garment may supply `drawn`, the key of
-its original PNG with the same dimensions and alpha. Several pieces can share a rig tag. For example,
-`fringe` uses `front hair`, `ponytail` uses `back hair`, and both side locks use
+its original PNG with the same dimensions and alpha. Several pieces can share a
+rig tag. For example,
+`fringe` uses `front hair`, `ponytail` uses `back hair`, and `side-hair-l` and
+`side-hair-r` use
 `side hair`. On each side (`l` or `r`), `upper-arm-l` and `forearm-l` use
 `topwear` alongside `torso`, `hand-l` uses `handwear-l`, `thigh-l` and `shin-l`
 use `trouser-l`, and `foot-l` uses `footwear-l`. For these joint pieces the
 importer makes near-opaque interiors solid and extends touching sleeves
 slightly under the torso to keep seams closed when scaled down.
 
-Use `guides_with_pictures` for individual transparent PNGs at a shared pixel
-scale. Supply an open mouth and either a closed mouth or a neutral closed
-`mouth` layer. Other poses are inferred unless supplied. Blinks take one
-drawing per eye. The editor accepts these as `mouth:open`, `mouth:half`, etc.
-and `blink:l`, `blink:r` with either a layer stack or a See-through export.
+`joints` maps names such as `elbow-l` to `[x, y]` in drawing pixels. For each
+side, `shoulder`, `elbow`, `wrist`, `hip`, `knee` and `ankle` rotate the
+corresponding segment and its children. Missing pivots are estimated from the
+painted pieces. The normalized controls are `shoulder_left_swing`,
+`elbow_left_bend`, `wrist_left_bend`, `leg_left_swing`, `knee_left_bend` and
+`ankle_left_bend`, with matching right controls. Omit absent parts and their
+joints. Reserve garment tags such as `topwear` for the `tag` field.
+
+Supply individual transparent PNGs at a shared pixel scale through the manifest
+or `guides_with_pictures`. For example, `"mouths": {"open": "open.png",
+"round": "round.png"}` uses the neutral `mouth` layer as the closed shape and
+infers the remaining poses. `"blinks": ["left.png", "right.png"]` gives the
+closed lashes in character left, right order. The editor also accepts
+`mouth:open`, `mouth:half`, `blink:l` and `blink:r` attachments.

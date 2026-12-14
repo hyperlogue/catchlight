@@ -32,6 +32,7 @@ pub mod recent;
 mod review;
 mod see_through;
 mod session;
+pub mod split;
 #[cfg(not(target_arch = "wasm32"))]
 mod state_dir;
 mod storage;

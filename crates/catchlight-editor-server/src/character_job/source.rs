@@ -1,12 +1,11 @@
-//! A job's layers as the See-through export the rig reads, and the checks
-//! on layers the person gives.
+//! Source artwork kept by the editor before conversion to a rigging stack.
 
 use std::collections::BTreeMap;
 
+use crate::split::{self, Export, SeeThrough};
 use catchlight_auto_rig::expressions::{decode, small_enough};
 use catchlight_auto_rig::grid::{Grid, Rgba8, Window};
 use catchlight_auto_rig::ops::pil;
-use catchlight_auto_rig::{Export, SeeThrough, split};
 use serde::Deserialize;
 
 use super::record::{Record, Set};

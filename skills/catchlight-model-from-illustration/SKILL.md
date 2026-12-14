@@ -1,22 +1,25 @@
 ---
 name: catchlight-model-from-illustration
-description: Build a rigged Catchlight model from a single character illustration by splitting it with a layer-separation model (Nano Banana through the Gemini API, See-through, Ming-Image-0.2-Design-Layer) and rigging the layers with catchlight-auto-rig, or by rigging layered art directly. Use when asked to make, rig or import a model from a drawing, illustration or layered PSD.
+description: Build a Catchlight character project or model from an illustration or a segmented layer directory. Use when asked to split, rig or import character artwork.
 ---
 
 # Model from an illustration
 
-One drawing becomes a `.clm` in two stages: a **split** into semantic,
-inpainted RGBA layers, then the **rig** (`catchlight-editor rig`, the command
-over `catchlight-auto-rig`), which repairs the paint, meshes the parts and
-fits face, body and hair motion. The rig reads See-through's layer format: a
-colour PSD, or a directory holding `optimized/info.json` with one PNG per part
-and `src_img.png` beside it. The rig's source is the authority on that format
-and on which layer names get dedicated handling:
-[`see_through.rs`](https://github.com/hyperlogue/catchlight/blob/main/crates/catchlight-auto-rig/src/see_through.rs)
-and [`tags.rs`](https://github.com/hyperlogue/catchlight/blob/main/crates/catchlight-auto-rig/src/tags.rs).
-A name the rig does not know is kept as its own part. This skill's
-`scripts/ming_layers.py` packages numbered front-to-back layers into the
-format, whichever model made them.
+Start with one straight-alpha PNG per moving piece and a reference
+`drawing.png` at canvas resolution. The rig reads `layers.json` in the
+same directory. Its `world` is [width, height]. List `layers` back to front,
+each with a unique `name`, a `file` and a `place` of [left, top, width, height]
+in drawing pixels. See the
+[auto-rig README](../../crates/catchlight-auto-rig/README.md) for the full format.
+
+Use `torso` and `pelvis`. Separate `upper-arm`, `forearm`, `hand`, `thigh`,
+`shin` and `foot` with the character's `-l` and `-r` suffixes. When available,
+include `joints` keyed by `shoulder-l`, `elbow-l`, `wrist-l`, `hip-l`,
+`knee-l`, `ankle-l` and their right equivalents, each with an [x, y] pivot.
+Keep `front hair`, `back hair`, `fringe`, `ponytail`, `side-hair-l` and
+`side-hair-r` distinct. A neutral `mouth` layer plus a `mouths` map with an
+`open` PNG suffices for lip sync. Supply `blinks` as a pair of closed-eye
+PNGs, character left first.
 
 The rig needs `catchlight-editor`; the checks need `catchlight-cli` and a GPU
 it can render on. If `catchlight-editor` is not on `PATH`, run the latest
@@ -33,19 +36,16 @@ Keep the drawing, the split and the model together in one working directory.
 
 ## Steps
 
-1. **Split.** When the user provides layered art (a PSD or one image per
-   part), skip the split: name the layers by the rig's tags where they match,
-   package them in the rig's format, and go to step 2.
+1. **Split.** If the user has layered artwork, export its pieces in the
+   directory format above and go to step 2.
 
    Otherwise split with a layer-separation model. It inpaints what each part
    hides, such as the face under the fringe or the body under an arm, so
    parts can move without opening holes. Layers cut by masks or segmentation
    alone carry no hidden paint, and the rigged model will most likely look
-   weird as soon as it moves. Any layer-separation model can work; these
-   three are tested with good results, each with its section below:
+   weird as soon as it moves. Choose a splitter according to the hardware available.
    - **Nano Banana** through the Gemini API needs no GPU: `catchlight-editor
      split` makes two paid requests and writes the rig's format.
-   - **See-through** emits the rig's tags directly and runs on a consumer GPU.
    - **Ming-Image-0.2-Design-Layer** takes a prompt naming each layer, so
      you choose the parts; its validated configuration is one 80 GB GPU.
 
@@ -56,7 +56,7 @@ Keep the drawing, the split and the model together in one working directory.
 2. **Rig.**
 
    ```sh
-   catchlight-editor rig <psd-or-layer-dir> -o model.clm
+   catchlight-editor rig portrait-layers -o model.clm
    ```
 
    `catchlight-editor rig --help` lists its options: steps it can skip and
@@ -110,20 +110,6 @@ other is not, pass the good one back with `--body` or `--face` and only the
 other is requested again. `catchlight-editor split --help` lists the rest.
 Then rig `portrait-layers`.
 
-## See-through
-
-[See-through](https://github.com/shitagaki-lab/see-through) runs from its own
-checkout and Python environment; its README covers setup, scripts and
-models, and the first run downloads the weights. For example, from the
-checkout's root:
-
-```sh
-python inference/scripts/inference_psd_quantized.py --srcp portrait.png --save_dir out
-```
-
-That NF4 path fits in about 4 GB of VRAM. Rig `out/portrait`: the rig reads
-its `optimized/` layers and picks up `src_img.png` and `head.png` beside them.
-
 ## Ming-Image-0.2-Design-Layer
 
 The [Ming-Image](https://github.com/inclusionAI/Ming-Image) repository and
@@ -133,9 +119,7 @@ cover installation, inference and serving options.
 1. **Prompt.** Ming decomposes into the layers a prompt names. Write it
    yourself from the drawing, starting from the character-rigging rewriter
    system prompt in the Ming-Image repository
-   (`assets/layer_rigging_rewriter_system_prompt.txt`). Name each layer by
-   the rig's tag when one fits, so the rig gives it that tag's handling; a
-   tag may carry `-l` or `-r` for the viewer's left or right. Split parts
+   (`assets/layer_rigging_rewriter_system_prompt.txt`). Use the piece names above. Split parts
    the motion needs apart, such as eye whites, irises and lashes for blinks
    and gaze, as far as the drawing's size allows. Keep the format
    `Layer N: <name>. <one sentence>`, front to back; a layer named

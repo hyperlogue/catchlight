@@ -35,10 +35,10 @@ With an Editor already running, it opens the model there instead.
   --check <file>       open the model, present one frame of it and exit:
                        zero if it did, non-zero with the reason
 
-split takes a character drawing apart into See-through's layers with a
-Gemini image model; see `catchlight-editor split --help`.
+split creates a layers.json directory from a drawing using a Gemini
+image model. See `catchlight-editor split --help`.
 
-rig creates a Project with tuning or exports a model. See
+rig reads a layers.json directory and writes a Project or model. See
 `catchlight-editor rig --help`.
 
 config manages API keys and image models for split and rig.

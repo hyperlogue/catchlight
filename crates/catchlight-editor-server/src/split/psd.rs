@@ -1,10 +1,9 @@
 use std::io::Read as _;
 
-use crate::error::{Result, RigError};
-use crate::grid::Rgba8;
+use catchlight_auto_rig::grid::Rgba8;
+use catchlight_auto_rig::{Result, RigError};
 
-pub const MAX_SIDE: usize = 16384;
-pub const MAX_PIXELS: usize = 1 << 28;
+use catchlight_auto_rig::layers::{MAX_PIXELS, MAX_SIDE};
 
 #[derive(Debug)]
 pub struct Psd {

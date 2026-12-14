@@ -118,7 +118,6 @@ pub struct Fingerprint {
     pub layers: BTreeMap<String, u32>,
 }
 
-/// One layer set: the See-through layers the rig reads.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Set {
     pub id: u32,

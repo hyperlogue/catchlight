@@ -199,7 +199,7 @@ new `.clp` path. Export a `.clm` for playback.
 | Build your own web editor without React | [`@catchlight/editor-core`](packages/editor-core/README.md) |
 | Play characters in a Rust app | [`catchlight`](crates/catchlight/README.md), with the `wgpu` feature to draw them |
 | Play characters in a Bevy game | [`catchlight`](crates/catchlight/README.md) with the `bevy` feature |
-| Rig See-through layers from Rust | [`catchlight-auto-rig`](crates/catchlight-auto-rig/README.md) |
+| Rig segmented artwork from Rust | [`catchlight-auto-rig`](crates/catchlight-auto-rig/README.md) |
 | Inspect, edit or render `.clm` models and manage `.clp` projects | [`catchlight-cli`](crates/catchlight-cli/README.md) |
 | Stream a character to OBS on Linux or macOS | `cargo run -p catchlight-stage` with the [OBS plugin](crates/catchlight-obs/README.md) |
 | Control an editor server from Python | The [Python client](python/README.md) |
@@ -252,7 +252,7 @@ the `bevy` feature instead (it includes `wgpu`).
 | `catchlight-core` | Loads, poses, and animates models. |
 | `catchlight-extension-animations`, `-expressions`, `-humanoid` | Animation clips, expressions and lip sync, and standard humanoid controls. |
 | `catchlight-wgpu`, `catchlight-bevy` | Rendering with wgpu, and the Bevy plugin. |
-| `catchlight-auto-rig` | Turns See-through layers into a rigged model. |
+| `catchlight-auto-rig` | Turns a segmented layer stack into a rigged project or model. |
 | `catchlight-cli` | Offline commands for `.clm` models and `.clp` projects. |
 | `catchlight-project`, `-sqlite` | The authoring Project, its storage interface, and the `.clp` file. |
 | `catchlight-editor-core`, `-protocol`, `-server`, `-cli` | Editing engine, wire protocol, server, and CLI for building custom editor tooling. |

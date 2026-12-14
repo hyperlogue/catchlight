@@ -338,9 +338,8 @@ pub fn hair_responses(model: &Model) -> Vec<(NodeId, ParamId, MotionResponse)> {
     let response = |id: NodeId| match &model.node(&id)?.kind {
         ModelNodeKind::MotionResponse(response) => {
             let output = response.output_param.clone()?;
-            let hair = ["front_hair_", "back_hair_"];
-            let hair = hair.iter().any(|name| output.as_str().starts_with(name));
-            hair.then(|| (id, output, response.clone()))
+            crate::rig::layers::HairPiece::output(output.as_str())?;
+            Some((id, output, response.clone()))
         }
         _ => None,
     };

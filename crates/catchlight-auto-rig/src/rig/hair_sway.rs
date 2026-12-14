@@ -8,7 +8,7 @@ use catchlight_core::{
 use glam::{DMat2, DVec2, dvec2};
 
 use super::hair_regions::{self, Chain, Guide, Layer, Link, Section};
-use super::layers::Rect;
+use super::layers::{HairPiece, Rect};
 use super::motion_fit;
 use super::parts::PartMesh;
 use crate::error::{Result, RigError};
@@ -127,7 +127,7 @@ struct Paint {
 
 #[derive(Debug)]
 pub struct Hair {
-    name: &'static str,
+    piece: HairPiece,
     group: NodeId,
     parts: Vec<NodeId>,
     paint: Vec<Paint>,
@@ -141,7 +141,7 @@ pub struct Hair {
 impl Hair {
     fn painted(
         model: &Model,
-        name: &'static str,
+        piece: HairPiece,
         group: &NodeId,
         face: &NodeId,
     ) -> Result<Option<Self>> {
@@ -189,10 +189,10 @@ impl Hair {
                 ink,
             });
         }
-        let front = name == "front";
+        let front = piece.front();
         let layout = hair_regions::layout(&mask, origin, step, face.cx(), face.w(), front);
         Ok(layout.map(|layout| Self {
-            name,
+            piece,
             group: group.clone(),
             paint,
             layout,
@@ -266,7 +266,7 @@ impl Hair {
         damping: f64,
     ) -> Result<Chain> {
         let guide = &self.layout.guides[column];
-        let prefix = format!("{}_hair_chain_{}", self.name, column + 1);
+        let prefix = format!("{}_chain_{}", self.piece.key(), column + 1);
         let root = self.root(model, &prefix, guide)?;
         let gain = amplitude * (0.40 / guide.period).powf(0.65);
         let input = |source, gain: f64| ResponseInput {
@@ -336,7 +336,7 @@ impl Hair {
         Ok(Chain {
             column,
             guide: guide.clone(),
-            section: Section::of(guide, &self.face, self.name == "front"),
+            section: Section::of(guide, &self.face, self.piece.front()),
             links,
         })
     }
@@ -350,36 +350,36 @@ fn flat(offsets: impl Iterator<Item = DVec2>) -> Vec<f32> {
     offsets.flat_map(|v| v.as_vec2().to_array()).collect()
 }
 
-fn lift(binding: &ModelBinding) -> Option<(&'static str, &NodeId)> {
+fn lift(binding: &ModelBinding) -> Option<(HairPiece, &NodeId)> {
     let BindingParams::One(param) = binding.params() else {
         return None;
     };
-    let layer = param.as_str().strip_suffix("_hair_lift")?;
-    let name = ["front", "back"].into_iter().find(|name| *name == layer)?;
-    Some((name, binding.node()))
+    let name = param.as_str().strip_suffix("_lift")?;
+    let piece = HairPiece::ALL
+        .into_iter()
+        .find(|piece| piece.key() == name)?;
+    Some((piece, binding.node()))
 }
 
 pub fn install(model: &mut Model, amplitude: f64, damping: f64) -> Result<Vec<Hair>> {
-    let mut groups: Vec<(&'static str, NodeId)> = Vec::new();
-    for (name, group) in model.bindings().filter_map(lift) {
-        match groups.iter_mut().find(|(other, _)| *other == name) {
-            Some((_, found)) => *found = group.clone(),
-            None => groups.push((name, group.clone())),
-        }
-    }
+    let groups: BTreeMap<_, _> = model
+        .bindings()
+        .filter_map(lift)
+        .map(|(piece, id)| (piece, id.clone()))
+        .collect();
     let face = NodeId::new("face").map_err(ModelError::from)?;
     if model.node(&face).is_none() {
         return Ok(Vec::new());
     }
     let old = hair_responses(model);
     let mut installed = Vec::new();
-    for (name, group) in groups {
-        let Some(mut hair) = Hair::painted(model, name, &group, &face)? else {
+    for (piece, group) in groups {
+        let Some(mut hair) = Hair::painted(model, piece, &group, &face)? else {
             continue;
         };
         for (id, output, _) in &old {
             let output = output.as_str();
-            let obsolete = output.starts_with(name) && !output.ends_with("_lift");
+            let obsolete = HairPiece::output(output) == Some(piece) && !output.ends_with("_lift");
             if obsolete && model.node(id).is_some() {
                 model.delete_node(id)?;
             }
@@ -448,7 +448,7 @@ pub fn tune_sections(model: &Model, hair: &[Hair]) -> Result<Model> {
         let group = &hair.group;
         let links = hair.chains.iter().flat_map(|chain| &chain.links);
         let links: BTreeSet<&ParamId> = links.flat_map(|link| [&link.xy, &link.z]).collect();
-        let lifts = |binding: &ModelBinding| lift(binding) == Some((hair.name, group));
+        let lifts = |binding: &ModelBinding| lift(binding) == Some((hair.piece, group));
         let driven = |binding: &&ModelBinding| match binding.params() {
             BindingParams::One(param) => links.contains(param) || lifts(binding),
             BindingParams::Two(..) => false,
