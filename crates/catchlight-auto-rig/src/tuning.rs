@@ -14,31 +14,6 @@ use crate::rig::{compact, motion_fit, mouth_follow};
 use crate::rigmeasure::hair_parts;
 use crate::standard;
 
-#[derive(Clone, Copy)]
-pub enum HairSwing {
-    AsBuilt,
-    Looser,
-    Calmer,
-    Subtler,
-    Livelier,
-}
-
-impl HairSwing {
-    pub(crate) const fn fit(self) -> (f64, f64) {
-        let (amplitude, damping) = match self {
-            Self::AsBuilt => (1.0, 1.0),
-            Self::Looser => (1.0, 0.7),
-            Self::Calmer => (1.0, 1.6),
-            Self::Subtler => (0.6, 1.0),
-            Self::Livelier => (1.5, 1.0),
-        };
-        (
-            amplitude * motion_fit::DEFAULT_AMPLITUDE,
-            damping * motion_fit::DEFAULT_DAMPING,
-        )
-    }
-}
-
 fn clothes(model: &Model, clothing: Clothing) -> Result<Option<TuningDefinition>> {
     let mut targets = Vec::new();
     for (name, (drawn, cleaned)) in clothing {
@@ -61,10 +36,12 @@ fn clothes(model: &Model, clothing: Clothing) -> Result<Option<TuningDefinition>
         if data == texture.data {
             continue;
         }
-        let mut original = texture.clone();
-        original.id = TexId::new(format!("drawn/{}", BlobHash::of(&data)))
-            .map_err(|e| RigError::Rig(e.to_string()))?;
-        original.data = data;
+        let original = catchlight_core::formats::clm::ClmTexture {
+            id: TexId::new(format!("drawn/{}", BlobHash::of(&data)))
+                .map_err(|e| RigError::Rig(e.to_string()))?,
+            data,
+            ..texture
+        };
         targets.push(Target {
             property,
             samples: vec![Sample::Texture(texture), Sample::Texture(original)],
@@ -124,8 +101,7 @@ fn changes(model: &Model, other: &Model) -> Result<ModelPatch> {
         }
     }
     let patch = ModelPatch { writes };
-    let mut check = model.clone();
-    patch.apply_to(&mut check)?;
+    let check = patch.applied_to(model)?;
     // A fallback fitter can build a different response tree. Never offer
     // a partial preset that cannot reproduce the validated fit.
     if check.to_clm_structure()? != other.to_clm_structure()? {
@@ -164,13 +140,19 @@ fn hair_choices(base: &Model, model: &Model) -> Result<Option<TuningDefinition>>
     let before = motion_fit::all_folds(model, &parts)?;
     let fits = par::map(
         &[
-            ("looser", HairSwing::Looser),
-            ("calmer", HairSwing::Calmer),
-            ("subtler", HairSwing::Subtler),
-            ("livelier", HairSwing::Livelier),
+            ("looser", 1.0, 0.7),
+            ("calmer", 1.0, 1.6),
+            ("subtler", 0.6, 1.0),
+            ("livelier", 1.5, 1.0),
         ],
-        |&(name, swing)| -> Result<_> {
-            let mut candidate = crate::pipeline::assemble(base.clone(), Some(swing))?;
+        |&(name, amplitude, damping)| -> Result<_> {
+            let mut candidate = base.clone();
+            crate::rig::fits::fit_hair_with(
+                &mut candidate,
+                amplitude * motion_fit::DEFAULT_AMPLITUDE,
+                damping * motion_fit::DEFAULT_DAMPING,
+            )?;
+            standard::author(&mut candidate)?;
             standard::move_to_controls(&mut candidate)?;
             for (part, folds) in motion_fit::all_folds(&candidate, &parts)? {
                 let old = before
@@ -184,7 +166,7 @@ fn hair_choices(base: &Model, model: &Model) -> Result<Option<TuningDefinition>>
         },
     );
     let mut options = vec!["as-built".to_owned()];
-    let mut patches = vec![ModelPatch { writes: vec![] }];
+    let mut patches = vec![ModelPatch::default()];
     for fit in fits {
         match fit {
             Ok((name, patch)) if !patch.writes.is_empty() => {
@@ -219,7 +201,7 @@ fn mouth(model: &Model) -> Result<Option<TuningDefinition>> {
     let mut patches = Vec::new();
     for &lead in &keys {
         patches.push(if lead == range.default {
-            ModelPatch { writes: vec![] }
+            ModelPatch::default()
         } else {
             changes(model, &mouth_follow::with_lead(model, lead)?)?
         });
@@ -243,12 +225,12 @@ pub fn create(
     tune_hair: bool,
     clothing: Clothing,
 ) -> Result<ProjectModel> {
-    let mut model =
-        crate::pipeline::assemble(base.clone(), tune_hair.then_some(HairSwing::AsBuilt))?;
+    let hair_source = tune_hair.then(|| base.clone());
+    let mut model = crate::pipeline::assemble(base, tune_hair)?;
     standard::move_to_controls(&mut model)?;
     let mut definitions = Vec::new();
-    if tune_hair && let Some(hair) = hair_choices(&base, &model)? {
-        definitions.push(hair);
+    if let Some(source) = hair_source {
+        definitions.extend(hair_choices(&source, &model)?);
     }
     definitions.extend(mouth(&model)?);
     definitions.extend(clothes(&model, clothing)?);

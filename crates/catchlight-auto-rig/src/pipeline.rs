@@ -11,13 +11,12 @@ use crate::repair::Options;
 use crate::rig::build::{Rig, document};
 use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::fields::{self, Override};
-use crate::rig::fits::{fit_hair_with, fit_mouth};
+use crate::rig::fits::{fit_hair, fit_mouth};
 use crate::rig::frame::{self, Anchors};
 use crate::rig::head_fit::{self, HeadFit};
 use crate::rig::head_track::{self, Track};
 use crate::rig::layers::{Stack, with_chest_shadow_join, with_head_guide, with_neck_under_face};
 use crate::see_through::SeeThrough;
-use crate::tuning::HairSwing;
 
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionArt {
@@ -206,7 +205,7 @@ impl Character {
     /// The model with its visemes still written as param settings.
     fn assemble(self, guides: &ExpressionGuides) -> Result<Model> {
         let tune_hair = self.tune_hair;
-        assemble(self.base(guides)?, tune_hair.then_some(HairSwing::AsBuilt))
+        assemble(self.base(guides)?, tune_hair)
     }
 
     fn base(self, guides: &ExpressionGuides) -> Result<Model> {
@@ -234,10 +233,9 @@ impl Character {
     }
 }
 
-pub fn assemble(mut model: Model, hair: Option<HairSwing>) -> Result<Model> {
-    if let Some(swing) = hair {
-        let (amplitude, damping) = swing.fit();
-        fit_hair_with(&mut model, amplitude, damping)?;
+pub fn assemble(mut model: Model, tune_hair: bool) -> Result<Model> {
+    if tune_hair {
+        fit_hair(&mut model)?;
     }
     crate::standard::author(&mut model)?;
     Ok(model)
