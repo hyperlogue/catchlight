@@ -7,6 +7,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod autosave;
 pub mod conformance;
+mod extension;
 mod files;
 mod maintain;
 mod memory;
@@ -16,6 +17,7 @@ mod store;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use autosave::{Autosave, SaveState, Timing};
+pub use extension::{ExtensionInfo, ProjectExtension, prefix as extension_prefix};
 pub use files::{File, Files};
 pub use maintain::{Checked, check, collect_garbage};
 pub use memory::MemoryStore;

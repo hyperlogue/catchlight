@@ -29,6 +29,8 @@ pub enum ProjectError {
     BadModelId(String),
     #[error("{0:?} cannot name a file: use /-separated parts, none empty, . or ..")]
     BadFileName(String),
+    #[error("project extension: {0}")]
+    Extension(String),
     #[error("the thread that saves this project has stopped")]
     SavingStopped,
     #[error("there is no project here")]
@@ -55,6 +57,14 @@ pub struct ProjectModel {
 #[derive(Debug, Clone, Default)]
 pub struct Contents {
     pub models: BTreeMap<ModelId, ProjectModel>,
+}
+
+impl From<ProjectModel> for Contents {
+    fn from(held: ProjectModel) -> Self {
+        Self {
+            models: BTreeMap::from([(ModelId::unchecked("m1".to_owned()), held)]),
+        }
+    }
 }
 
 impl Contents {

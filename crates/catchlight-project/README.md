@@ -26,5 +26,13 @@ fn main() -> Result<(), catchlight_project::StoreError> {
 }
 ```
 
+Each model's `Files` can hold named `ProjectExtension` tables. Use
+`extensions` to discover keys, schema versions and JSON metadata without
+reading rows. `extension` returns the named rows, with large payloads loaded
+by `File::bytes` on demand. `put_extension` replaces one table.
+`migrate_extension` runs the owner's migration one schema version at a time
+and installs the result only if every step succeeds. Save the Project to
+persist it. Unknown tables travel with the Project and stay out of `.clm`.
+
 Licensed under MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT) and
 [LICENSE-APACHE](LICENSE-APACHE).

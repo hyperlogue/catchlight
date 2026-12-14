@@ -106,6 +106,11 @@ fn the_editor_client_never_depends_on_a_window_a_gpu_or_the_host() {
 }
 
 #[test]
+fn core_never_depends_on_authoring_or_project_storage() {
+    never_depends("catchlight-core", &NEVER_IN_THE_PLAYER);
+}
+
+#[test]
 fn the_player_never_depends_on_anything_that_edits() {
     for player in PLAYERS {
         never_depends(player, &NEVER_IN_THE_PLAYER);

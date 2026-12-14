@@ -109,9 +109,20 @@ impl Files {
         name: impl Into<String>,
         bytes: impl Into<Arc<[u8]>>,
     ) -> Result<(), ProjectError> {
-        let name = name.into();
+        self.insert_file(name.into(), File::Held(bytes.into()))
+    }
+
+    pub(crate) fn remove_prefix(&mut self, prefix: &str) {
+        if self.held.keys().any(|key| key.starts_with(prefix)) {
+            Arc::make_mut(&mut self.held).retain(|name, _| !name.starts_with(prefix));
+            self.touch();
+        }
+    }
+
+    /// A stored file must belong to the same store.
+    pub fn insert_file(&mut self, name: String, file: File) -> Result<(), ProjectError> {
         check_name(&name)?;
-        Arc::make_mut(&mut self.held).insert(name, File::Held(bytes.into()));
+        Arc::make_mut(&mut self.held).insert(name, file);
         self.touch();
         Ok(())
     }
