@@ -6,7 +6,8 @@ use catchlight_core::{
     ModelTexture, Name, NodeId, ParamId, TexId,
 };
 use catchlight_project::tuning::{
-    self, Axis, ConflictKind, Control, Property, Sample, Target, TuningDefinition, TuningValue,
+    self, Axis, ConflictKind, Control, Property, Sample, Target, TuningDefinition, TuningEdit,
+    TuningValue,
 };
 use catchlight_project::{Contents, Files, MemoryStore, Project, ProjectModel};
 
@@ -358,4 +359,63 @@ fn adding_and_detaching_controls_keeps_other_selections_and_the_visible_result()
     assert_eq!(summary.selections["pose"], TuningValue::Grid([0., 1.]));
     assert!(!summary.selections.contains_key("fade"));
     assert!(tuning::definition(&held, &store, "fade").is_err());
+}
+
+#[test]
+fn a_late_selection_error_rolls_back_edits_definitions_and_offsets() {
+    let store = MemoryStore::new();
+    let mut held = character();
+    tuning::define(&mut held, &store, grid()).unwrap();
+    let before = held.model.to_clm_bytes().unwrap();
+    let files = held.files.clone();
+    let edit = |value| TuningEdit {
+        edits: vec![(Property::Translation(id()), Sample::Numbers(vec![1., -2.]))],
+        definitions: vec![opacity()],
+        keep_offsets: vec!["pose".into()],
+        selections: [
+            ("fade".into(), Some(TuningValue::Slider(0.25))),
+            ("pose".into(), Some(value)),
+        ]
+        .into(),
+        ..TuningEdit::default()
+    };
+    assert!(tuning::update(&mut held, &store, edit(TuningValue::Slider(1.))).is_err());
+    assert_eq!(held.model.to_clm_bytes().unwrap(), before);
+    assert_eq!(held.files, files);
+
+    tuning::update(&mut held, &store, edit(TuningValue::Grid([0., 1.]))).unwrap();
+    assert_eq!(
+        Property::Translation(id()).capture(&held.model).unwrap(),
+        Sample::Numbers(vec![3., 3.])
+    );
+    assert_eq!(
+        Property::Opacity(id()).capture(&held.model).unwrap(),
+        Sample::Numbers(vec![0.5])
+    );
+    tuning::apply(
+        &mut held,
+        &store,
+        [("fade".into(), TuningValue::Slider(0.25))].into(),
+    )
+    .unwrap();
+    assert_eq!(
+        Property::Translation(id()).capture(&held.model).unwrap(),
+        Sample::Numbers(vec![1., -2.])
+    );
+}
+
+#[test]
+fn a_new_control_cannot_take_a_property_from_an_existing_control() {
+    let mut held = character();
+    let store = MemoryStore::new();
+    tuning::define(&mut held, &store, opacity()).unwrap();
+    let mut replacement = opacity();
+    replacement.id = "other".into();
+    assert!(tuning::define(&mut held, &store, replacement).is_err());
+    assert!(tuning::reset(&mut held, &store, "other").is_err());
+    tuning::select(&mut held, &store, "fade", TuningValue::Slider(0.25)).unwrap();
+    assert_eq!(
+        Property::Opacity(id()).capture(&held.model).unwrap(),
+        Sample::Numbers(vec![0.5])
+    );
 }

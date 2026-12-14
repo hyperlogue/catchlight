@@ -167,19 +167,8 @@ pub fn gc(project: &Path) -> Result<Collected, Error> {
 #[serde(deny_unknown_fields)]
 struct Update {
     if_revision: u64,
-    #[serde(default)]
-    definitions: Vec<catchlight_project::tuning::TuningDefinition>,
-    #[serde(default)]
-    detach: Vec<String>,
-    #[serde(default)]
-    edits: Vec<(
-        catchlight_project::tuning::Property,
-        catchlight_project::tuning::Sample,
-    )>,
-    #[serde(default)]
-    keep_offsets: Vec<String>,
-    #[serde(default)]
-    selections: std::collections::BTreeMap<String, Option<catchlight_project::tuning::TuningValue>>,
+    #[serde(flatten)]
+    edit: catchlight_project::tuning::TuningEdit,
 }
 
 pub fn tuning(
@@ -189,7 +178,7 @@ pub fn tuning(
     update: Option<&Path>,
     preview: bool,
 ) -> Result<serde_json::Value, Error> {
-    use catchlight_project::{ProjectError, Revision, StoreError, tuning};
+    use catchlight_project::{Revision, StoreError, tuning};
     let write = update.is_some() && !preview;
     let store = if write {
         ClpFile::open(path).map_err(|e| failed(path)(e.into()))?
@@ -199,13 +188,9 @@ pub fn tuning(
     let (mut project, mut contents) = Project::open(&store).map_err(failed(path))?;
     let mut candidates = contents
         .models
-        .keys()
-        .filter(|id| model.is_none_or(|m| m == id.as_str()));
-    let Some(id) = candidates
-        .next()
-        .cloned()
-        .filter(|_| candidates.next().is_none())
-    else {
+        .iter_mut()
+        .filter(|(id, _)| model.is_none_or(|m| m == id.as_str()));
+    let (Some((id, held)), None) = (candidates.next(), candidates.next()) else {
         return Err(Error::ProjectModel {
             path: path.into(),
             asked: model.map(str::to_owned),
@@ -218,84 +203,28 @@ pub fn tuning(
         });
     };
     let mut current = project.revision();
-    let mut report = {
-        let held = contents
-            .models
-            .get_mut(&id)
-            .ok_or_else(|| failed(path)(ProjectError::NoProject))?;
-        if let Some(file) = update {
-            let bytes = std::fs::read(file).map_err(|source| Error::Io {
-                path: file.into(),
-                source,
-            })?;
-            let update: Update = serde_json::from_slice(&bytes)?;
-            let expected = Revision(update.if_revision);
-            if expected != current {
-                return Err(failed(path)(
-                    StoreError::Conflict {
-                        expected,
-                        actual: current,
-                    }
-                    .into(),
-                ));
-            }
-            tuning::ModelPatch {
-                writes: update.edits,
-            }
-            .apply_to(&mut held.model)
-            .map_err(failed(path))?;
-            for name in update.detach {
-                tuning::detach(held, &store, &name).map_err(failed(path))?;
-            }
-            for def in update.definitions {
-                tuning::define(held, &store, def).map_err(failed(path))?;
-            }
-            let mut selections = tuning::read(held, &store)
-                .map_err(failed(path))?
-                .ok_or_else(|| {
-                    failed(path)(ProjectError::Extension("no tuning controls".into()))
-                })?;
-            if !update.keep_offsets.is_empty() {
-                let conflicts = tuning::preview_rebase(held, &store).map_err(failed(path))?;
-                for name in &update.keep_offsets {
-                    if !conflicts.iter().any(|c| &c.id == name) {
-                        return Err(failed(path)(ProjectError::Extension(format!(
-                            "no manual edit to {name}"
-                        ))));
-                    }
+    if let Some(file) = update {
+        let bytes = std::fs::read(file).map_err(|source| Error::Io {
+            path: file.into(),
+            source,
+        })?;
+        let update: Update = serde_json::from_slice(&bytes)?;
+        let expected = Revision(update.if_revision);
+        if expected != current {
+            return Err(failed(path)(
+                StoreError::Conflict {
+                    expected,
+                    actual: current,
                 }
-                let reviewed = conflicts
-                    .into_iter()
-                    .filter(|c| update.keep_offsets.contains(&c.id))
-                    .collect::<Vec<_>>();
-                tuning::rebase(held, &store, &reviewed).map_err(failed(path))?;
-            }
-            for (name, value) in update.selections {
-                if !selections.controls.contains_key(&name) {
-                    return Err(failed(path)(ProjectError::Extension(format!(
-                        "unknown tuning {name}"
-                    ))));
-                }
-                if let Some(value) = value {
-                    selections.selections.insert(name, value);
-                } else {
-                    selections.selections.remove(&name);
-                }
-            }
-            tuning::apply(held, &store, selections.selections).map_err(failed(path))?;
+                .into(),
+            ));
         }
-        let mut report = serde_json::json!({
-            "model": id.as_str(),
-            "preview": preview,
-            "tuning":tuning::read(held,&store).map_err(failed(path))?,
-            "conflicts":tuning::preview_rebase(held,&store).map_err(failed(path))?,
-        });
-        if let Some(name) = definition {
-            let def = tuning::definition(held, &store, name).map_err(failed(path))?;
-            report["definition"] = serde_json::to_value(def)?;
-        }
-        report
-    };
+        tuning::update(held, &store, update.edit).map_err(failed(path))?;
+    }
+    let mut report =
+        serde_json::to_value(tuning::inspect(held, &store, definition).map_err(failed(path))?)?;
+    report["model"] = id.as_str().into();
+    report["preview"] = preview.into();
     if write {
         current = project
             .save(&store, &contents)

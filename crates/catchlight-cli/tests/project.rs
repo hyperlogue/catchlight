@@ -288,6 +288,10 @@ fn tuning_edits_and_rebases_share_one_guarded_project_revision() {
         preview["tuning"]["selections"]["move"],
         json!({"slider":0.5})
     );
+    assert_ne!(
+        update(&json!({"if_revision":revision, "selection":{"move":null}})).0,
+        0
+    );
     let (code, stdout, stderr) = update(&request);
     assert_eq!(code, 0, "{stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();

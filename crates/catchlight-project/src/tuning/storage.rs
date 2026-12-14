@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -8,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use super::evaluate::check_id;
 use super::property::digest;
 use super::{
-    Control, Property, Result, Sample, TuningDefinition, TuningSelections, TuningValue, encode,
-    evaluate, invalid,
+    Control, ModelPatch, Property, Result, Sample, TuningDefinition, TuningSelections, TuningValue,
+    encode, evaluate, invalid,
 };
-use crate::{ProjectExtension, ProjectModel, ProjectStore};
+use crate::{Files, ProjectExtension, ProjectModel, ProjectStore};
 
 pub const KEY: &str = "catchlight.tuning";
 pub const SCHEMA: NonZeroU32 = NonZeroU32::MIN.saturating_add(1);
@@ -108,23 +109,380 @@ impl Applied {
             for (v, delta) in values.iter_mut().zip(&self.correction) {
                 *v = (f64::from(*v) + delta) as f32;
             }
+            self.property.validate(&sample)?;
         }
-        self.property.validate(&sample)?;
         Ok(sample)
     }
 }
 
-fn extension(held: &ProjectModel, store: &dyn ProjectStore) -> Result<Option<ProjectExtension>> {
-    let extension = held.files.extension(&key()?, store)?;
-    if let Some(ext) = &extension
-        && ext.info.schema_version != SCHEMA
-    {
-        return Err(invalid(format!(
-            "unsupported schema {}",
-            ext.info.schema_version
-        )));
+/// A sparse edit on one character. Omitted selections survive, null resets.
+/// Offsets are accepted against the model after the manual writes.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TuningEdit {
+    pub edits: Vec<(Property, Sample)>,
+    pub detach: Vec<String>,
+    pub definitions: Vec<TuningDefinition>,
+    pub keep_offsets: Vec<String>,
+    pub selections: BTreeMap<String, Option<TuningValue>>,
+}
+
+struct Catalog {
+    ext: ProjectExtension,
+    summary: TuningSummary,
+    states: BTreeMap<String, Vec<Applied>>,
+}
+
+impl Catalog {
+    fn new(generator: serde_json::Value) -> Result<Self> {
+        let mut ext = ProjectExtension::new(key()?, SCHEMA);
+        ext.info.metadata.insert("generator".into(), generator);
+        Ok(Self {
+            ext,
+            summary: TuningSummary::default(),
+            states: BTreeMap::new(),
+        })
     }
-    Ok(extension)
+
+    fn open(held: &ProjectModel, store: &dyn ProjectStore) -> Result<Option<Self>> {
+        let Some(ext) = held.files.extension(&key()?, store)? else {
+            return Ok(None);
+        };
+        if ext.info.schema_version != SCHEMA {
+            return Err(invalid(format!(
+                "unsupported schema {}",
+                ext.info.schema_version
+            )));
+        }
+        let controls: BTreeMap<String, Descriptor> = Deserialize::deserialize(
+            ext.info
+                .metadata
+                .get("controls")
+                .ok_or_else(|| invalid("missing controls"))?,
+        )
+        .map_err(invalid)?;
+        let selections: TuningSelections =
+            serde_json::from_slice(&row(&ext, store, SELECTIONS)?).map_err(invalid)?;
+        for (id, descriptor) in &controls {
+            check_id(id)?;
+            descriptor.control.validate()?;
+            if let Some(value) = selections.get(id) {
+                descriptor.control.weights(value)?;
+            }
+        }
+        if selections.keys().any(|id| !controls.contains_key(id)) {
+            return Err(invalid("unknown selection"));
+        }
+        Ok(Some(Self {
+            ext,
+            summary: TuningSummary {
+                controls,
+                selections,
+            },
+            states: BTreeMap::new(),
+        }))
+    }
+
+    fn required(held: &ProjectModel, store: &dyn ProjectStore) -> Result<Self> {
+        Self::open(held, store)?.ok_or_else(|| invalid("no tunings"))
+    }
+
+    fn descriptor(&self, id: &str) -> Result<&Descriptor> {
+        self.summary
+            .controls
+            .get(id)
+            .ok_or_else(|| invalid(format!("unknown tuning {id}")))
+    }
+
+    fn definition(&self, store: &dyn ProjectStore, id: &str) -> Result<TuningDefinition> {
+        let descriptor = self.descriptor(id)?;
+        let bytes = row(&self.ext, store, &format!("targets/{id}.cbor"))?;
+        let def = TuningDefinition {
+            id: id.to_owned(),
+            name: descriptor.name.clone(),
+            description: descriptor.description.clone(),
+            control: descriptor.control.clone(),
+            targets: ciborium::from_reader(&*bytes).map_err(invalid)?,
+        };
+        def.validate_targets()?;
+        Ok(def)
+    }
+
+    fn load_states(&mut self, store: &dyn ProjectStore) -> Result<()> {
+        for id in self.summary.controls.keys() {
+            if !self.states.contains_key(id) {
+                let bytes = row(&self.ext, store, &format!("applications/{id}.cbor"))?;
+                self.states
+                    .insert(id.clone(), ciborium::from_reader(&*bytes).map_err(invalid)?);
+            }
+        }
+        self.check_ownership()
+    }
+
+    fn check_ownership(&self) -> Result<()> {
+        let mut used = HashMap::new();
+        for (id, states) in &self.states {
+            for state in states {
+                let property = &state.property;
+                if let Some(other) = used.insert(property, id) {
+                    return Err(invalid(format!("{other} and {id} both write {property:?}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn author(&mut self, model: &Model, def: TuningDefinition) -> Result<()> {
+        let id = &def.id;
+        if self.states.contains_key(id) {
+            return Err(invalid(format!("duplicate tuning {id}")));
+        }
+        let patch = evaluate(&def, &def.control.default_value())?;
+        let mut states = Vec::new();
+        for (property, sample) in patch.writes {
+            if property.capture(model)? != sample {
+                return Err(invalid(format!(
+                    "{id}: default differs from live {property:?}"
+                )));
+            }
+            states.push(Applied {
+                structure: property.structure(model)?,
+                property,
+                last: Last::of(&sample)?,
+                correction: vec![],
+            });
+        }
+        self.ext
+            .rows
+            .put(format!("targets/{id}.cbor"), encode(&def.targets)?)?;
+        self.ext
+            .rows
+            .put(format!("applications/{id}.cbor"), encode(&states)?)?;
+        self.states.insert(id.clone(), states);
+        self.summary.selections.remove(id);
+        self.summary.controls.insert(
+            def.id,
+            Descriptor {
+                name: def.name,
+                description: def.description,
+                control: def.control,
+            },
+        );
+        Ok(())
+    }
+
+    fn detach(&mut self, id: &str) -> Result<()> {
+        if self.summary.controls.remove(id).is_none() {
+            return Err(invalid(format!("unknown tuning {id}")));
+        }
+        self.summary.selections.remove(id);
+        self.ext.rows.remove(&format!("applications/{id}.cbor"));
+        self.ext.rows.remove(&format!("targets/{id}.cbor"));
+        Ok(())
+    }
+
+    fn save(mut self, files: &mut Files, definitions_changed: bool) -> Result<()> {
+        if definitions_changed {
+            self.ext.info.metadata.insert(
+                "controls".into(),
+                serde_json::to_value(self.summary.controls).map_err(invalid)?,
+            );
+        }
+        self.ext.rows.put(
+            SELECTIONS,
+            serde_json::to_vec(&self.summary.selections).map_err(invalid)?,
+        )?;
+        files.put_extension(&self.ext)
+    }
+
+    fn conflicts(&self, model: &Model) -> Result<Vec<Conflict>> {
+        let mut out = Vec::new();
+        for (id, states) in &self.states {
+            for state in states {
+                if let Some(kind) = state.conflict(model)? {
+                    out.push(Conflict {
+                        id: id.clone(),
+                        property: state.property.clone(),
+                        kind,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn rebase(
+        &mut self,
+        store: &dyn ProjectStore,
+        model: &Model,
+        reviewed: &[Conflict],
+    ) -> Result<()> {
+        let mut groups = BTreeMap::<&str, HashMap<&Property, &ConflictKind>>::new();
+        for conflict in reviewed {
+            if groups
+                .entry(&conflict.id)
+                .or_default()
+                .insert(&conflict.property, &conflict.kind)
+                .is_some()
+            {
+                return Err(invalid("duplicate rebase target"));
+            }
+        }
+        for (id, mut changes) in groups {
+            let def = self.definition(store, id)?;
+            let default = def.control.default_value();
+            let patch = def.patch(self.summary.selections.get(id).unwrap_or(&default))?;
+            let states = self
+                .states
+                .get_mut(id)
+                .ok_or_else(|| invalid("missing application"))?;
+            for ((state, (property, raw)), target) in
+                states.iter_mut().zip(patch.writes).zip(&def.targets)
+            {
+                let Some(kind) = changes.remove(&property) else {
+                    continue;
+                };
+                let (ConflictKind::Numeric { live, .. }, Sample::Numbers(raw)) = (kind, raw) else {
+                    return Err(invalid(
+                        "cannot offset a structural change or a replacement",
+                    ));
+                };
+                if state.property != property || state.conflict(model)?.as_ref() != Some(kind) {
+                    return Err(invalid("stale rebase preview"));
+                }
+                if raw.len() != live.len() {
+                    return Err(invalid("changed target shape"));
+                }
+                // The raw sample excludes all previous offsets. One difference
+                // from it captures the cumulative edit without double counting.
+                state.correction = live
+                    .iter()
+                    .zip(&raw)
+                    .map(|(a, b)| f64::from(*a) - f64::from(*b))
+                    .collect();
+                state.last = Last::Numeric(live.clone());
+                if state.corrected(Sample::Numbers(raw))? != Sample::Numbers(live.clone()) {
+                    return Err(invalid("correction cannot reproduce the current pose"));
+                }
+                for sample in &target.samples {
+                    state.corrected(sample.clone())?;
+                }
+            }
+            if !changes.is_empty() {
+                return Err(invalid("unknown rebase target"));
+            }
+            self.ext
+                .rows
+                .put(format!("applications/{id}.cbor"), encode(states)?)?;
+        }
+        Ok(())
+    }
+
+    fn select(
+        &mut self,
+        store: &dyn ProjectStore,
+        model: &mut Model,
+        changes: BTreeMap<String, Option<TuningValue>>,
+    ) -> Result<()> {
+        for id in changes.keys() {
+            let states = self
+                .states
+                .get(id)
+                .ok_or_else(|| invalid("missing application"))?;
+            for state in states {
+                if state.conflict(model)?.is_some() {
+                    return Err(invalid(format!(
+                        "{id}: manual edit to {:?} needs review",
+                        state.property
+                    )));
+                }
+            }
+        }
+        for (id, value) in changes {
+            let def = self.definition(store, &id)?;
+            let default = def.control.default_value();
+            let patch = def.patch(value.as_ref().unwrap_or(&default))?;
+            if let Some(value) = value {
+                self.summary.selections.insert(id.clone(), value);
+            } else {
+                self.summary.selections.remove(&id);
+            }
+            let states = self
+                .states
+                .get_mut(&id)
+                .ok_or_else(|| invalid("missing application"))?;
+            if states.len() != patch.writes.len() {
+                return Err(invalid("target count changed"));
+            }
+            for (state, (property, sample)) in states.iter_mut().zip(patch.writes) {
+                if state.property != property {
+                    return Err(invalid("target changed"));
+                }
+                let corrected = state.corrected(sample)?;
+                property.write(model, &corrected)?;
+                state.last = Last::of(&corrected)?;
+            }
+            for state in states.iter_mut() {
+                state.structure = state.property.structure(model)?;
+            }
+            self.ext
+                .rows
+                .put(format!("applications/{id}.cbor"), encode(states)?)?;
+        }
+        Ok(())
+    }
+
+    fn edit(
+        mut self,
+        held: &mut ProjectModel,
+        store: &dyn ProjectStore,
+        edit: TuningEdit,
+    ) -> Result<()> {
+        let mut next = if edit.edits.is_empty() {
+            Cow::Borrowed(&held.model)
+        } else {
+            Cow::Owned(ModelPatch { writes: edit.edits }.applied_to(&held.model)?)
+        };
+        let changed_definitions = !edit.detach.is_empty() || !edit.definitions.is_empty();
+        for id in edit.detach {
+            self.detach(&id)?;
+        }
+        for def in edit.definitions {
+            self.author(&next, def)?;
+        }
+        let mut changes = edit.selections;
+        for (id, value) in &mut changes {
+            let control = &self.descriptor(id)?.control;
+            if value
+                .as_ref()
+                .is_some_and(|v| *v == control.default_value())
+            {
+                *value = None;
+            }
+        }
+        changes.retain(|id, value| value.as_ref() != self.summary.selections.get(id));
+        if changed_definitions || !edit.keep_offsets.is_empty() || !changes.is_empty() {
+            self.load_states(store)?;
+            if !edit.keep_offsets.is_empty() {
+                let mut reviewed = self.conflicts(&next)?;
+                for id in &edit.keep_offsets {
+                    if !reviewed.iter().any(|c| &c.id == id) {
+                        return Err(invalid(format!("no manual edit to {id}")));
+                    }
+                }
+                reviewed.retain(|c| edit.keep_offsets.contains(&c.id));
+                self.rebase(store, &next, &reviewed)?;
+            }
+            if !changes.is_empty() {
+                self.select(store, next.to_mut(), changes)?;
+            }
+            self.save(&mut held.files, changed_definitions)?;
+        }
+        if let Cow::Owned(model) = next {
+            held.model = model;
+        }
+        Ok(())
+    }
 }
 
 fn row(ext: &ProjectExtension, store: &dyn ProjectStore, name: &str) -> Result<Arc<[u8]>> {
@@ -135,54 +493,9 @@ fn row(ext: &ProjectExtension, store: &dyn ProjectStore, name: &str) -> Result<A
         .bytes(store)?)
 }
 
-fn summary(ext: &ProjectExtension, store: &dyn ProjectStore) -> Result<TuningSummary> {
-    let controls: BTreeMap<String, Descriptor> = serde_json::from_value(
-        ext.info
-            .metadata
-            .get("controls")
-            .ok_or_else(|| invalid("missing controls"))?
-            .clone(),
-    )
-    .map_err(invalid)?;
-    let selections: TuningSelections =
-        serde_json::from_slice(&row(ext, store, SELECTIONS)?).map_err(invalid)?;
-    for (id, descriptor) in &controls {
-        check_id(id)?;
-        let control = &descriptor.control;
-        let default = control.default_value();
-        control.check(selections.get(id).unwrap_or(&default))?;
-    }
-    if selections.keys().any(|id| !controls.contains_key(id)) {
-        return Err(invalid("unknown selection"));
-    }
-    Ok(TuningSummary {
-        controls,
-        selections,
-    })
-}
-
 /// Read the catalog and sparse selections without fetching any samples.
 pub fn read(held: &ProjectModel, store: &dyn ProjectStore) -> Result<Option<TuningSummary>> {
-    extension(held, store)?
-        .map(|ext| summary(&ext, store))
-        .transpose()
-}
-
-fn load(
-    ext: &ProjectExtension,
-    store: &dyn ProjectStore,
-    id: &str,
-    descriptor: &Descriptor,
-) -> Result<TuningDefinition> {
-    let bytes = row(ext, store, &format!("targets/{id}.cbor"))?;
-    let targets = ciborium::from_reader(&*bytes).map_err(invalid)?;
-    Ok(TuningDefinition {
-        id: id.to_owned(),
-        name: descriptor.name.clone(),
-        description: descriptor.description.clone(),
-        control: descriptor.control.clone(),
-        targets,
-    })
+    Ok(Catalog::open(held, store)?.map(|catalog| catalog.summary))
 }
 
 pub fn definition(
@@ -190,95 +503,7 @@ pub fn definition(
     store: &dyn ProjectStore,
     id: &str,
 ) -> Result<TuningDefinition> {
-    let ext = extension(held, store)?.ok_or_else(|| invalid("no tunings"))?;
-    let catalog = summary(&ext, store)?;
-    let descriptor = catalog
-        .controls
-        .get(id)
-        .ok_or_else(|| invalid(format!("unknown tuning {id}")))?;
-    let def = load(&ext, store, id, descriptor)?;
-    evaluate(&def, &def.control.default_value())?;
-    Ok(def)
-}
-
-fn applications(
-    ext: &ProjectExtension,
-    store: &dyn ProjectStore,
-    catalog: &TuningSummary,
-) -> Result<BTreeMap<String, Vec<Applied>>> {
-    let mut used = HashMap::new();
-    let mut all = BTreeMap::new();
-    for id in catalog.controls.keys() {
-        let bytes = row(ext, store, &format!("applications/{id}.cbor"))?;
-        let states: Vec<Applied> = ciborium::from_reader(&*bytes).map_err(invalid)?;
-        for state in &states {
-            own(&mut used, &state.property, id)?;
-        }
-        all.insert(id.clone(), states);
-    }
-    Ok(all)
-}
-
-fn own(used: &mut HashMap<Property, String>, p: &Property, id: &str) -> Result<()> {
-    if let Some(other) = used.insert(p.clone(), id.to_owned()) {
-        return Err(invalid(format!("{other} and {id} both write {p:?}")));
-    }
-    Ok(())
-}
-
-fn author(
-    ext: &mut ProjectExtension,
-    model: &Model,
-    def: TuningDefinition,
-    catalog: &mut TuningSummary,
-    used: &mut HashMap<Property, String>,
-) -> Result<()> {
-    let id = &def.id;
-    if catalog.controls.contains_key(id) {
-        return Err(invalid(format!("duplicate tuning {id}")));
-    }
-    let patch = evaluate(&def, &def.control.default_value())?;
-    let mut states = Vec::new();
-    for (property, sample) in patch.writes {
-        own(used, &property, id)?;
-        if property.capture(model)? != sample {
-            return Err(invalid(format!(
-                "{id}: default differs from live {property:?}"
-            )));
-        }
-        let structure = property.structure(model)?;
-        states.push(Applied {
-            property,
-            structure,
-            last: Last::of(&sample)?,
-            correction: vec![],
-        });
-    }
-    ext.rows
-        .put(format!("targets/{id}.cbor"), encode(&def.targets)?)?;
-    ext.rows
-        .put(format!("applications/{id}.cbor"), encode(&states)?)?;
-    catalog.controls.insert(
-        def.id,
-        Descriptor {
-            name: def.name,
-            description: def.description,
-            control: def.control,
-        },
-    );
-    Ok(())
-}
-
-fn save(held: &mut ProjectModel, mut ext: ProjectExtension, catalog: TuningSummary) -> Result<()> {
-    ext.info.metadata.insert(
-        "controls".into(),
-        serde_json::to_value(catalog.controls).map_err(invalid)?,
-    );
-    ext.rows.put(
-        SELECTIONS,
-        serde_json::to_vec(&catalog.selections).map_err(invalid)?,
-    )?;
-    held.files.put_extension(&ext)
+    Catalog::required(held, store)?.definition(store, id)
 }
 
 /// Replace the tuning catalog on a newly authored model. Each default must
@@ -288,14 +513,23 @@ pub fn install(
     definitions: Vec<TuningDefinition>,
     generator: serde_json::Value,
 ) -> Result<()> {
-    let mut ext = ProjectExtension::new(key()?, SCHEMA);
-    let mut catalog = TuningSummary::default();
-    let mut used = HashMap::new();
+    let mut catalog = Catalog::new(generator)?;
     for def in definitions {
-        author(&mut ext, &held.model, def, &mut catalog, &mut used)?;
+        catalog.author(&held.model, def)?;
     }
-    ext.info.metadata.insert("generator".into(), generator);
-    save(held, ext, catalog)
+    catalog.check_ownership()?;
+    catalog.save(&mut held.files, true)
+}
+
+/// Apply manual edits, detachments, definitions, reviewed offsets and
+/// selections in order. A failure leaves both the model and its files intact.
+pub fn update(held: &mut ProjectModel, store: &dyn ProjectStore, edit: TuningEdit) -> Result<()> {
+    let catalog = match Catalog::open(held, store)? {
+        Some(catalog) => catalog,
+        None if !edit.definitions.is_empty() => Catalog::new(serde_json::Value::Null)?,
+        None => return Err(invalid("no tunings")),
+    };
+    catalog.edit(held, store, edit)
 }
 
 /// Add one control, or explicitly adopt the current model as the new
@@ -305,53 +539,52 @@ pub fn define(
     store: &dyn ProjectStore,
     def: TuningDefinition,
 ) -> Result<()> {
-    let Some(mut ext) = extension(held, store)? else {
-        return install(held, vec![def], serde_json::Value::Null);
-    };
-    let mut catalog = summary(&ext, store)?;
-    catalog.controls.remove(&def.id);
-    catalog.selections.remove(&def.id);
-    let mut used = HashMap::new();
-    for (id, states) in applications(&ext, store, &catalog)? {
-        for state in states {
-            own(&mut used, &state.property, &id)?;
-        }
-    }
-    author(&mut ext, &held.model, def, &mut catalog, &mut used)?;
-    save(held, ext, catalog)
+    let mut edit = TuningEdit::default();
+    edit.definitions.push(def);
+    update(held, store, edit)
 }
 
 /// Remove the control while keeping its current appearance in the model.
 pub fn detach(held: &mut ProjectModel, store: &dyn ProjectStore, id: &str) -> Result<()> {
-    let mut ext = extension(held, store)?.ok_or_else(|| invalid("no tunings"))?;
-    let mut catalog = summary(&ext, store)?;
-    if catalog.controls.remove(id).is_none() {
-        return Err(invalid(format!("unknown tuning {id}")));
-    }
-    catalog.selections.remove(id);
-    ext.rows.remove(&format!("applications/{id}.cbor"));
-    ext.rows.remove(&format!("targets/{id}.cbor"));
-    save(held, ext, catalog)
+    let mut catalog = Catalog::required(held, store)?;
+    catalog.detach(id)?;
+    catalog.save(&mut held.files, true)
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Inspection {
+    pub tuning: Option<TuningSummary>,
+    pub conflicts: Vec<Conflict>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub definition: Option<TuningDefinition>,
+}
+
+/// Compare the catalog with the live model, loading samples only for the requested definition.
+pub fn inspect(
+    held: &ProjectModel,
+    store: &dyn ProjectStore,
+    definition: Option<&str>,
+) -> Result<Inspection> {
+    let Some(mut catalog) = Catalog::open(held, store)? else {
+        return if definition.is_some() {
+            Err(invalid("no tunings"))
+        } else {
+            Ok(Inspection::default())
+        };
+    };
+    catalog.load_states(store)?;
+    Ok(Inspection {
+        conflicts: catalog.conflicts(&held.model)?,
+        definition: definition
+            .map(|id| catalog.definition(store, id))
+            .transpose()?,
+        tuning: Some(catalog.summary),
+    })
 }
 
 /// A conflict pauses only its own control. Call again after any manual edit.
 pub fn preview_rebase(held: &ProjectModel, store: &dyn ProjectStore) -> Result<Vec<Conflict>> {
-    let Some(ext) = extension(held, store)? else {
-        return Ok(vec![]);
-    };
-    let mut out = Vec::new();
-    for (id, states) in applications(&ext, store, &summary(&ext, store)?)? {
-        for state in states {
-            if let Some(kind) = state.conflict(&held.model)? {
-                out.push(Conflict {
-                    id: id.clone(),
-                    property: state.property,
-                    kind,
-                });
-            }
-        }
-    }
-    Ok(out)
+    Ok(inspect(held, store, None)?.conflicts)
 }
 
 /// Accept only the reviewed numeric edits as offsets at every control position.
@@ -361,73 +594,13 @@ pub fn rebase(
     store: &dyn ProjectStore,
     reviewed: &[Conflict],
 ) -> Result<()> {
-    let mut ext = extension(held, store)?.ok_or_else(|| invalid("no tunings"))?;
-    let catalog = summary(&ext, store)?;
-    let mut all = applications(&ext, store, &catalog)?;
+    let mut catalog = Catalog::required(held, store)?;
     if reviewed.is_empty() {
         return Ok(());
     }
-    let mut groups = BTreeMap::<&str, HashMap<&Property, &ConflictKind>>::new();
-    for conflict in reviewed {
-        if groups
-            .entry(&conflict.id)
-            .or_default()
-            .insert(&conflict.property, &conflict.kind)
-            .is_some()
-        {
-            return Err(invalid("duplicate rebase target"));
-        }
-    }
-    for (id, mut changes) in groups {
-        let descriptor = catalog
-            .controls
-            .get(id)
-            .ok_or_else(|| invalid("unknown tuning"))?;
-        let states = all
-            .get_mut(id)
-            .ok_or_else(|| invalid("missing application"))?;
-        let def = load(&ext, store, id, descriptor)?;
-        let default = descriptor.control.default_value();
-        let patch = evaluate(&def, catalog.selections.get(id).unwrap_or(&default))?;
-        for ((state, (property, raw)), target) in
-            states.iter_mut().zip(patch.writes).zip(&def.targets)
-        {
-            let Some(kind) = changes.remove(&property) else {
-                continue;
-            };
-            let (ConflictKind::Numeric { live, .. }, Sample::Numbers(raw)) = (kind, raw) else {
-                return Err(invalid(
-                    "cannot offset a structural change or a replacement",
-                ));
-            };
-            if state.property != property || state.conflict(&held.model)?.as_ref() != Some(kind) {
-                return Err(invalid("stale rebase preview"));
-            }
-            if raw.len() != live.len() {
-                return Err(invalid("changed target shape"));
-            }
-            // The raw sample excludes all previous offsets. One difference
-            // from it captures the cumulative edit without double counting.
-            state.correction = live
-                .iter()
-                .zip(&raw)
-                .map(|(a, b)| f64::from(*a) - f64::from(*b))
-                .collect();
-            state.last = Last::Numeric(live.clone());
-            if state.corrected(Sample::Numbers(raw))? != Sample::Numbers(live.clone()) {
-                return Err(invalid("correction cannot reproduce the current pose"));
-            }
-            for sample in &target.samples {
-                state.corrected(sample.clone())?;
-            }
-        }
-        if !changes.is_empty() {
-            return Err(invalid("unknown rebase target"));
-        }
-        ext.rows
-            .put(format!("applications/{id}.cbor"), encode(states)?)?;
-    }
-    held.files.put_extension(&ext)
+    catalog.load_states(store)?;
+    catalog.rebase(store, &held.model, reviewed)?;
+    held.files.put_extension(&catalog.ext)
 }
 
 pub fn select(
@@ -436,79 +609,29 @@ pub fn select(
     id: &str,
     value: TuningValue,
 ) -> Result<()> {
-    let mut values = read(held, store)?
-        .ok_or_else(|| invalid("no tunings"))?
-        .selections;
-    values.insert(id.to_owned(), value);
-    apply(held, store, values)
+    let mut edit = TuningEdit::default();
+    edit.selections.insert(id.to_owned(), Some(value));
+    update(held, store, edit)
 }
 
 pub fn reset(held: &mut ProjectModel, store: &dyn ProjectStore, id: &str) -> Result<()> {
-    let catalog = read(held, store)?.ok_or_else(|| invalid("no tunings"))?;
-    let mut values = catalog.selections;
-    if !catalog.controls.contains_key(id) {
-        return Err(invalid(format!("unknown tuning {id}")));
-    }
-    values.remove(id);
-    apply(held, store, values)
+    let mut edit = TuningEdit::default();
+    edit.selections.insert(id.to_owned(), None);
+    update(held, store, edit)
 }
 
 /// Apply a complete preset atomically. Missing entries take their default.
 pub fn apply(
     held: &mut ProjectModel,
     store: &dyn ProjectStore,
-    mut values: TuningSelections,
+    values: TuningSelections,
 ) -> Result<()> {
-    let mut ext = extension(held, store)?.ok_or_else(|| invalid("no tunings"))?;
-    let catalog = summary(&ext, store)?;
-    for (id, value) in &values {
-        let descriptor = catalog
-            .controls
-            .get(id)
-            .ok_or_else(|| invalid(format!("unknown tuning {id}")))?;
-        descriptor.control.check(value)?;
+    let catalog = Catalog::required(held, store)?;
+    let mut edit = TuningEdit::default();
+    for id in catalog.summary.selections.keys() {
+        edit.selections.insert(id.clone(), None);
     }
-    values.retain(|id, v| *v != catalog.controls[id].control.default_value());
-    if values == catalog.selections {
-        return Ok(());
-    }
-    let mut all = applications(&ext, store, &catalog)?;
-    let mut next = held.model.clone();
-    for (id, descriptor) in &catalog.controls {
-        if values.get(id) == catalog.selections.get(id) {
-            continue;
-        }
-        let def = load(&ext, store, id, descriptor)?;
-        let default = descriptor.control.default_value();
-        let patch = evaluate(&def, values.get(id).unwrap_or(&default))?;
-        let states = all
-            .get_mut(id)
-            .ok_or_else(|| invalid("missing application"))?;
-        if states.len() != patch.writes.len() {
-            return Err(invalid("target count changed"));
-        }
-        for (state, (property, sample)) in states.iter_mut().zip(patch.writes) {
-            if state.property != property {
-                return Err(invalid("target changed"));
-            }
-            if state.conflict(&held.model)?.is_some() {
-                return Err(invalid(format!(
-                    "{id}: manual edit to {property:?} needs review"
-                )));
-            }
-            let corrected = state.corrected(sample)?;
-            property.write(&mut next, &corrected)?;
-            state.last = Last::of(&corrected)?;
-        }
-        for state in states.iter_mut() {
-            state.structure = state.property.structure(&next)?;
-        }
-        ext.rows
-            .put(format!("applications/{id}.cbor"), encode(states)?)?;
-    }
-    ext.rows
-        .put(SELECTIONS, serde_json::to_vec(&values).map_err(invalid)?)?;
-    held.files.put_extension(&ext)?;
-    held.model = next;
-    Ok(())
+    edit.selections
+        .extend(values.into_iter().map(|(id, v)| (id, Some(v))));
+    catalog.edit(held, store, edit)
 }

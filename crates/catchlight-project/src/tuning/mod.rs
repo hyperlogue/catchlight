@@ -13,8 +13,9 @@ use crate::ProjectError;
 pub use evaluate::{ModelPatch, evaluate};
 pub use property::{Axis, Property, Sample, Target};
 pub use storage::{
-    Conflict, ConflictKind, Descriptor, KEY, SCHEMA, TuningSummary, apply, define, definition,
-    detach, install, key, preview_rebase, read, rebase, reset, select,
+    Conflict, ConflictKind, Descriptor, Inspection, KEY, SCHEMA, TuningEdit, TuningSummary, apply,
+    define, definition, detach, inspect, install, key, preview_rebase, read, rebase, reset, select,
+    update,
 };
 
 pub type TuningSelections = BTreeMap<String, TuningValue>;
