@@ -1,0 +1,90 @@
+import { strict as assert } from "node:assert";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright-core";
+import { prepare, serve } from "../demo";
+
+const root = resolve(import.meta.dir, "..");
+const tmp = mkdtempSync(join(tmpdir(), "catchlight-tyrano-"));
+const executablePath = process.env.CHROMIUM || Bun.which("chromium");
+if (!executablePath) throw Error("Chromium required");
+const browser = await chromium.launch({
+  executablePath,
+  args: ["--enable-unsafe-swiftshader", "--use-angle=swiftshader"],
+});
+
+const server = serve(await prepare(tmp));
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors: string[] = [];
+  page.on("pageerror", e => { console.error(e); errors.push(e.message); });
+  page.on("console", msg => {
+    if (msg.type() === "error" || msg.type() === "warning") console.log(msg.text());
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+  await page.goto(server.url.href);
+  const canvases = page.locator("#tyrano_base canvas[data-catchlight]");
+  const line = (text: string) => page.waitForFunction(text =>
+    document.querySelector(".message0_fore")?.textContent?.includes(text)
+    && !TYRANO.kag.stat.is_adding_text && !!document.querySelector(".img_next"), text);
+  const checkPortraits = () => page.waitForFunction(() => {
+    const portraits = document.querySelectorAll<HTMLCanvasElement>("canvas[data-catchlight-ready]");
+    return portraits.length === 2 && Array.from(portraits).every(canvas => {
+      const gl = canvas.getContext("webgl2")!;
+      if (!gl.getParameter(gl.CURRENT_PROGRAM)) return false;
+      const pixel = new Uint8Array(4);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      if (pixel[3] !== 0) throw Error("Opaque portrait background");
+      gl.readPixels(canvas.width / 2, canvas.height * 0.7, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      const error = gl.getError();
+      if (error !== gl.NO_ERROR) throw Error("Character WebGL error " + error);
+      if (pixel[3]! <= 200) throw Error("Missing face at center of portrait");
+      return true;
+    });
+  });
+  await line("my name.");
+  assert.equal(await canvases.count(), 1);
+  await page.mouse.click(650, 600);
+  await line("your own head?");
+  await checkPortraits();
+  await page.screenshot({ path: join(root, "dist/dialogue.png") });
+  const states = () => canvases.evaluateAll(list => list.map(c => JSON.parse(c.getAttribute("data-catchlight")!)));
+  const saved = await states();
+  assert.deepEqual(saved.map(s => [s.id, s.talking, s.expression]), [
+    ["lan", false, "surprised"], ["echo", true, "happy"],
+  ]);
+  await page.evaluate(() => new Promise<void>(done => {
+    TYRANO.kag.once("storage-quicksave", () => done());
+    TYRANO.kag.menu.setQuickSave();
+  }));
+  await page.mouse.click(650, 600);
+  await line("deeper.");
+  assert.equal(await canvases.count(), 1);
+  await page.evaluate(() => TYRANO.kag.menu.loadQuickSave());
+  await line("your own head?");
+  await checkPortraits();
+  assert.deepEqual(await states(), saved);
+  await page.evaluate(() => TYRANO.kag.ftag.startTag("skipstart", {}));
+  const replay = page.getByText("Play again", { exact: true });
+  await replay.waitFor();
+  assert.equal(await canvases.count(), 0);
+  await replay.click();
+  await line("my name.");
+  assert.equal(await canvases.count(), 1);
+  assert.deepEqual(errors, []);
+  console.log("TyranoScript 6.03b: dialogue, two characters, save/load, skip, hide and replay passed");
+} finally {
+  server.stop(true);
+  await browser.close();
+  rmSync(tmp, { recursive: true, force: true });
+}
+
+declare const TYRANO: {
+  kag: {
+    once(event: string, listener: () => void): void;
+    menu: { setQuickSave(): void; loadQuickSave(): void };
+    ftag: { startTag(name: string, params: object): void };
+    stat: { is_adding_text: boolean };
+  };
+};

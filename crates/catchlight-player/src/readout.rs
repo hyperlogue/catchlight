@@ -67,6 +67,49 @@ struct Drawn {
     node: NodeIdx,
 }
 
+/// A reusable list of visible nodes sorted back to front within each composite.
+#[derive(Debug, Default)]
+pub struct DrawOrder {
+    drawn: Vec<Drawn>,
+    ancestry: Vec<Ancestor>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Ancestor {
+    enabled: bool,
+    scope: Option<NodeIdx>,
+}
+
+impl DrawOrder {
+    /// Each pair is (containing composite, drawable). The root scope comes first.
+    pub fn evaluate(
+        &mut self,
+        playback: &crate::Playback,
+    ) -> impl Iterator<Item = (Option<NodeIdx>, NodeIdx)> {
+        let (model, puppet) = playback.model_and_puppet();
+        self.collect(model, puppet);
+        self.drawn.iter().map(|d| (d.scope.map(NodeIdx), d.node))
+    }
+
+    fn collect(&mut self, model: &Model, puppet: &Puppet) {
+        let drawn = &mut self.drawn;
+        drawn.clear();
+        collect_drawables(model, puppet, &mut self.ancestry, |scope, node, _| {
+            drawn.push(Drawn {
+                scope: scope.map(|scope| scope.0),
+                z: puppet.accumulated_z(node),
+                node,
+            });
+        });
+        drawn.sort_unstable_by(|a, b| {
+            a.scope
+                .cmp(&b.scope)
+                .then(a.z.total_cmp(&b.z))
+                .then(a.node.0.cmp(&b.node.0))
+        });
+    }
+}
+
 /// What is kept between readouts.
 #[derive(Debug, Default)]
 pub struct Readout {
@@ -76,7 +119,7 @@ pub struct Readout {
     /// first, and both within the mesh's vertices.
     edges: Vec<Option<Vec<[u32; 2]>>>,
     responses: Option<Vec<Response>>,
-    drawn: Vec<Drawn>,
+    order: DrawOrder,
     vertices: Vec<Vec2>,
 }
 
@@ -94,25 +137,15 @@ impl Readout {
         self.renew(model);
         let Self {
             edges,
-            drawn,
+            order,
             vertices,
             ..
         } = self;
         edges.resize_with(puppet.len(), || None);
-        drawn.clear();
-        drawables(model, puppet, |scope, node, _| {
-            drawn.push(Drawn {
-                scope: scope.map(|scope| scope.0),
-                z: puppet.accumulated_z(node),
-                node,
-            });
-        });
-        // Stable, so equal z orders keep the tree's order, as the renderer's do.
-        drawn.sort_by(|a, b| a.scope.cmp(&b.scope).then(a.z.total_cmp(&b.z)));
-
+        order.collect(model, puppet);
         let transforms = puppet.transforms();
         let mut out = Vec::new();
-        back_to_front(drawn, None, puppet, &mut |node, part| {
+        back_to_front(&order.drawn, None, puppet, &mut |node, part| {
             let Some(kept) = edges.get_mut(node.0 as usize) else {
                 return;
             };
@@ -187,44 +220,56 @@ impl Readout {
 pub fn drawables(
     model: &Model,
     puppet: &Puppet,
+    visit: impl FnMut(Option<NodeIdx>, NodeIdx, Option<&PartData>),
+) {
+    collect_drawables(model, puppet, &mut Vec::new(), visit);
+}
+
+fn collect_drawables(
+    model: &Model,
+    puppet: &Puppet,
+    ancestry: &mut Vec<Ancestor>,
     mut visit: impl FnMut(Option<NodeIdx>, NodeIdx, Option<&PartData>),
 ) {
     let tree = puppet.tree();
     let count = puppet.len();
     // Slots run depth-first, so a parent is decided before its children.
-    let mut enabled = vec![true; count];
-    let mut scope = vec![None; count];
-    let mut isolates = vec![false; count];
+    ancestry.clear();
+    ancestry.resize(
+        count,
+        Ancestor {
+            enabled: false,
+            scope: None,
+        },
+    );
     for slot in 0..count {
         let idx = NodeIdx(slot as u32);
         let Some(node) = puppet.get(idx) else {
             continue;
         };
-        let parent = tree.get_parent(idx).map(|parent| parent.0 as usize);
-        enabled[slot] = node.enabled && parent.is_none_or(|parent| enabled[parent]);
-        let within = parent.and_then(|parent| {
-            if isolates[parent] {
-                Some(NodeIdx(parent as u32))
-            } else {
-                scope[parent]
-            }
-        });
-        scope[slot] = within;
-        if !enabled[slot] {
+        let parent = tree
+            .get_parent(idx)
+            .map(|parent| ancestry[parent.0 as usize]);
+        if !node.enabled || parent.is_some_and(|p| !p.enabled) {
             continue;
         }
+        let within = parent.and_then(|p| p.scope);
+        ancestry[slot] = Ancestor {
+            enabled: true,
+            scope: within,
+        };
         match &node.kind {
             NodeKind::Composite(composite) => {
-                isolates[slot] = within.is_none() || !passes_through(puppet, idx, composite);
-                if !isolates[slot] {
+                if within.is_some() && passes_through(puppet, idx, composite) {
                     continue;
                 }
                 // A hidden composite hides its subtree, as the collector
                 // decides it.
                 if composite.blend_mode.hides_at(composite.opacity) {
-                    enabled[slot] = false;
+                    ancestry[slot].enabled = false;
                     continue;
                 }
+                ancestry[slot].scope = Some(idx);
                 visit(within, idx, None);
             }
             NodeKind::Part(part) => {

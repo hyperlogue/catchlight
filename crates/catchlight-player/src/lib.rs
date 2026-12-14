@@ -6,7 +6,7 @@ mod playback;
 mod readout;
 pub use hit::{HitArea, HitTester, Touch, TouchedPart};
 pub use playback::{HeardVoice, LiveInputValues, ParamInfo, Playback, Playing};
-pub use readout::MotionResponseSample;
+pub use readout::{DrawOrder, MotionResponseSample};
 
 // A native host shares a playback between its UI and render threads.
 const _: () = {

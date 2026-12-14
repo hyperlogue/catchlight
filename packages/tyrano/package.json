@@ -1,0 +1,18 @@
+{
+  "name": "@catchlight/tyrano",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.ts",
+    "demo": "bun build.ts && bun demo.ts",
+    "typecheck": "tsc --project tsconfig.json",
+    "e2e": "bun tests/browser.ts"
+  },
+  "dependencies": {
+    "@catchlight/wasm": "workspace:*"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

@@ -65,6 +65,16 @@
       "name": "@catchlight/player",
       "version": "0.12.0",
     },
+    "packages/tyrano": {
+      "name": "@catchlight/tyrano",
+      "version": "0.1.0",
+      "dependencies": {
+        "@catchlight/wasm": "workspace:*",
+      },
+      "devDependencies": {
+        "playwright-core": "1.65.1",
+      },
+    },
     "packages/wasm": {
       "name": "@catchlight/wasm",
       "version": "0.1.0",
@@ -76,6 +86,8 @@
     "@catchlight/editor-web": ["@catchlight/editor-web@workspace:packages/editor-web"],
 
     "@catchlight/player": ["@catchlight/player@workspace:packages/player"],
+
+    "@catchlight/tyrano": ["@catchlight/tyrano@workspace:packages/tyrano"],
 
     "@catchlight/wasm": ["@catchlight/wasm@workspace:packages/wasm"],
 

@@ -20,6 +20,7 @@ members = [
     "crates/catchlight-editor-wasm",
     "crates/catchlight-player",
     "crates/catchlight-player-wasm",
+    "crates/catchlight-mesh-wasm",
     "crates/catchlight-editor-view",
     "crates/catchlight-editor-workbench",
     "crates/catchlight-editor-frame",

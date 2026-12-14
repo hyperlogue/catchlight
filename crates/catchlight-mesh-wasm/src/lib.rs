@@ -1,0 +1,291 @@
+//! Renderer-independent playback. Hosts upload topology and textures once and
+//! borrow the two frame buffers from WASM memory after each step.
+
+use catchlight_core::{
+    BlendMode, Mask, NodeIdx, NodeKind,
+    geometry::EvaluatedGeometry,
+    load_budget::LoadBudget,
+    texture::{EncodedTexture, PreppedTexture, prepare_textures},
+};
+use catchlight_player::{DrawOrder, Playback};
+use serde::Serialize;
+use wasm_bindgen::prelude::*;
+
+#[derive(Debug, Serialize)]
+struct Mesh {
+    texture: u32,
+    first: usize,
+    count: usize,
+    blend: BlendMode,
+    masks: Vec<(u32, &'static str)>,
+    threshold: f32,
+}
+
+#[derive(Debug, Serialize)]
+struct Layout {
+    version: u32,
+    bounds: [f32; 4],
+    textures: Vec<[u32; 2]>,
+    meshes: Vec<Option<Mesh>>,
+}
+
+/// One model and one independently controlled instance. Byte offsets are valid
+/// until the next mutation or free. Reacquire memory.buffer after WASM calls.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct MeshPlayer {
+    playback: Playback,
+    layout: Layout,
+    textures: Vec<PreppedTexture>,
+    uvs: Vec<f32>,
+    indices: Vec<u32>,
+    order: DrawOrder,
+    positions: Vec<f32>,
+    draws: Vec<[f32; 8]>,
+}
+
+#[wasm_bindgen]
+impl MeshPlayer {
+    #[wasm_bindgen(constructor)]
+    pub fn new(bytes: &[u8], max_texture_size: u32) -> Result<Self, String> {
+        let playback = Playback::from_clm(bytes).map_err(|e| e.to_string())?;
+        let bounds = playback.bounds().ok_or("no visible geometry")?;
+        let (model, puppet) = playback.model_and_puppet();
+        let encoded = model
+            .texture_ids()
+            .iter()
+            .map(|id| {
+                model
+                    .texture(id)
+                    .map(EncodedTexture::from)
+                    .ok_or("missing model texture")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let textures = prepare_textures(&encoded, 0, max_texture_size, &mut LoadBudget::default())
+            .map_err(|e| e.to_string())?;
+        let mut layout = Layout {
+            version: 1,
+            bounds: [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y],
+            textures: textures
+                .iter()
+                .map(|t| [t.texture.width, t.texture.height])
+                .collect(),
+            meshes: Vec::with_capacity(puppet.len()),
+        };
+        let mut uvs = Vec::new();
+        let mut indices = Vec::new();
+        for slot in 0..puppet.len() {
+            let node = puppet
+                .get(NodeIdx(slot as u32))
+                .ok_or("missing puppet node")?;
+            let part = match &node.kind {
+                NodeKind::Composite(_) => {
+                    return Err("mesh playback does not support composites yet".into());
+                }
+                NodeKind::Part(part) if part.albedo_texture.is_some() => part,
+                _ => {
+                    layout.meshes.push(None);
+                    continue;
+                }
+            };
+            let texture = part.albedo_texture.ok_or("missing texture")?.0;
+            let image = textures
+                .get(texture as usize)
+                .ok_or("invalid texture index")?;
+            if image.texture.width.max(image.texture.height) > max_texture_size {
+                return Err("model texture exceeds device limit".into());
+            }
+            let mesh = &part.mesh;
+            let offset = u32::try_from(uvs.len() / 2).map_err(|_| "too many vertices")?;
+            let first = indices.len();
+            if mesh.uvs.len() != mesh.vertices.len() {
+                return Err("incomplete mesh UVs".into());
+            }
+            for &uv in &mesh.uvs {
+                uvs.extend(image.uv_crop.map_or(uv, |crop| crop.map(uv)).to_array());
+            }
+            indices.extend(mesh.indices.iter_u32().map(|index| index + offset));
+            layout.meshes.push(Some(Mesh {
+                texture,
+                first,
+                count: indices.len() - first,
+                blend: part.blend_mode,
+                masks: part
+                    .masks
+                    .iter()
+                    .map(|Mask { source, mode }| (source.0, mode.name()))
+                    .collect(),
+                threshold: part.mask_threshold,
+            }));
+        }
+        for mesh in layout.meshes.iter().flatten() {
+            if mesh.masks.iter().any(|(slot, _)| {
+                layout
+                    .meshes
+                    .get(*slot as usize)
+                    .is_none_or(Option::is_none)
+            }) {
+                return Err("mask without a textured source".into());
+            }
+        }
+        Ok(Self {
+            draws: Vec::with_capacity(puppet.len()),
+            positions: Vec::with_capacity(uvs.len()),
+            playback,
+            layout,
+            textures,
+            uvs,
+            indices,
+            order: DrawOrder::default(),
+        })
+    }
+
+    pub fn layout(&self) -> Result<String, String> {
+        serde_json::to_string(&self.layout).map_err(|e| e.to_string())
+    }
+
+    pub fn take_uvs(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.uvs)
+    }
+
+    pub fn take_indices(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.indices)
+    }
+
+    /// Premultiplied linear RGBA encoded for an sRGB texture.
+    pub fn texture(&self, index: usize) -> Result<usize, String> {
+        self.textures
+            .get(index)
+            .map(|t| t.texture.rgba.as_ptr() as usize)
+            .ok_or_else(|| "unknown texture".into())
+    }
+
+    pub fn release_textures(&mut self) {
+        self.textures.clear();
+    }
+
+    pub fn play(&mut self, clip: &str) -> bool {
+        self.playback.play(clip)
+    }
+
+    pub fn blink(&mut self, enabled: bool) {
+        self.playback.set_blinking(enabled);
+    }
+
+    pub fn express(&mut self, name: &str, seconds: f32) -> bool {
+        self.playback
+            .express((!name.is_empty()).then_some(name), 1.0, seconds, None)
+    }
+
+    pub fn set_param(&mut self, id: &str, value: f32) -> bool {
+        value.is_finite()
+            && id
+                .parse()
+                .is_ok_and(|id| self.playback.set_param(&id, value))
+    }
+
+    pub fn control(&mut self, name: &str, value: Option<f32>) {
+        self.playback.set_control(name, value);
+    }
+
+    /// Number of back-to-front draw packets after advancing by dt seconds.
+    pub fn step(&mut self, dt: f32) -> Result<usize, String> {
+        if !dt.is_finite() || dt < 0.0 {
+            return Err("invalid frame duration".into());
+        }
+        self.playback.tick(dt);
+        let (model, puppet) = self.playback.model_and_puppet();
+        let frame = EvaluatedGeometry::new(model, puppet).map_err(|e| e.to_string())?;
+        self.positions.clear();
+        for (slot, mesh) in self.layout.meshes.iter().enumerate() {
+            if mesh.is_none() {
+                continue;
+            }
+            let id = puppet
+                .node_id(NodeIdx(slot as u32))
+                .ok_or("missing mesh node")?;
+            let mesh = frame.mesh(id).map_err(|e| e.to_string())?;
+            self.positions
+                .extend(mesh.vertices().flat_map(|v| [v.world.x, v.world.y]));
+        }
+        self.draws.clear();
+        for (_, idx) in self.order.evaluate(&self.playback) {
+            let Some(NodeKind::Part(part)) = puppet.get(idx).map(|n| &n.kind) else {
+                continue;
+            };
+            let [r, g, b] = part.tint.to_array();
+            let [sr, sg, sb] = part.screen_tint.to_array();
+            self.draws
+                .push([idx.0 as f32, part.opacity, r, g, b, sr, sg, sb]);
+        }
+        Ok(self.draws.len())
+    }
+
+    /// Interleaved f32 world XY (Y up) in the same order as `take_uvs`.
+    pub fn positions(&self) -> usize {
+        self.positions.as_ptr() as usize
+    }
+
+    /// Eight f32s per packet: mesh slot, opacity, linear RGB tint and screen tint.
+    pub fn draws(&self) -> usize {
+        self.draws.as_ptr() as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> std::io::Result<Vec<u8>> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/models");
+        std::fs::read(root.join(format!("{name}.clm")))
+    }
+
+    #[test]
+    fn independent_instances_reuse_buffers_while_pose_and_opacity_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = fixture("two_param_grid")?;
+        let mut a = MeshPlayer::new(&bytes, 4096)?;
+        let mut b = MeshPlayer::new(&bytes, 4096)?;
+        assert_eq!(a.take_uvs().len(), 16);
+        let indices = a.take_indices();
+        assert_eq!(indices.len(), 12);
+        assert!(indices[6..].iter().all(|i| (4..8).contains(i)));
+        a.release_textures();
+        assert!(a.texture(0).is_err());
+        assert_eq!(a.step(0.)?, 2);
+        let pointers = (a.positions(), a.draws());
+        assert!(a.set_param("param-2", 10.));
+        assert_eq!(a.step(0.016)?, 2);
+        assert_eq!(b.step(0.016)?, 2);
+        assert_eq!((a.positions(), a.draws()), pointers);
+        assert_eq!(a.positions.len(), 16);
+        assert_eq!(a.positions[8], 45.);
+        assert_eq!(b.positions[8], 20.);
+        assert_eq!(a.draws[0], [1., 0.25, 1., 1., 1., 0., 0., 0.]);
+        assert_eq!(b.draws[0][1], 1.);
+        assert_eq!(a.draws[1][0], 2.);
+        Ok(())
+    }
+
+    #[test]
+    fn mask_slots_resolve_and_unsupported_composites_fail_at_load()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut player = MeshPlayer::new(&fixture("disk_masked_by_disk")?, 4096)?;
+        let masks = player
+            .layout
+            .meshes
+            .iter()
+            .flatten()
+            .flat_map(|m| &m.masks)
+            .collect::<Vec<_>>();
+        assert_eq!(masks.len(), 1);
+        assert_eq!(masks[0].1, "mask");
+        assert!(player.layout.meshes[masks[0].0 as usize].is_some());
+        assert!(player.step(f32::NAN).is_err());
+        assert!(
+            matches!(MeshPlayer::new(&fixture("nested_composite")?, 4096), Err(e) if e.contains("composites"))
+        );
+        Ok(())
+    }
+}

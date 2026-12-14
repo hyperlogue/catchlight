@@ -14,6 +14,7 @@ const EDITOR: &str = "catchlight-editor-wasm";
 const PLAYER: &str = "catchlight-player-wasm";
 /// Loaded only to read or write a `.clp`, so SQLite stays out of the others.
 const CLP: &str = "catchlight-project-wasm";
+const MESH: &str = "catchlight-mesh-wasm";
 const TARGET: &str = "wasm32-unknown-unknown";
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -34,7 +35,12 @@ pub fn run(args: &[String]) -> Result<()> {
     let out = root.join(OUT_DIR);
     std::fs::create_dir_all(&out)?;
     // Build separately so editor-only dependency features stay out of the player.
-    for (crate_name, name) in [(EDITOR, "catchlight"), (PLAYER, "player"), (CLP, "clp")] {
+    for (crate_name, name) in [
+        (EDITOR, "catchlight"),
+        (PLAYER, "player"),
+        (CLP, "clp"),
+        (MESH, "mesh"),
+    ] {
         build_module(&cargo, &root, &target_dir, profile, crate_name, name)?;
     }
     std::fs::write(out.join("package.json"), PACKAGE_JSON)?;
@@ -75,10 +81,12 @@ fn build_module(
     let out = root.join(OUT_DIR);
     // `--target bundler` is what Vite consumes: ESM with a `.wasm` import the
     // bundler resolves, rather than a fetch the page has to sequence itself.
+    // Game plugins load the module themselves, including in desktop WebViews.
+    let target = if crate_name == MESH { "web" } else { "bundler" };
     let mut bindgen = Command::new("wasm-bindgen");
     bindgen
         .current_dir(root)
-        .args(["--target", "bundler", "--out-name", name, "--out-dir"])
+        .args(["--target", target, "--out-name", name, "--out-dir"])
         .arg(&out)
         .arg(&wasm);
     if profile != "debug" {
