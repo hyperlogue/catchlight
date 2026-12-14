@@ -187,6 +187,24 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ProjectCmd {
+    /// Inspect controls, selections and manual edits, or apply a guarded JSON update.
+    Tuning {
+        /// The .clp to inspect or edit.
+        project: PathBuf,
+        /// Model ID. Required for a multi-model project.
+        #[arg(long)]
+        model: Option<String>,
+        /// Include the targets and all samples of one control.
+        #[arg(long)]
+        definition: Option<String>,
+        /// JSON file with `if_revision`, optional edits, `keep_offsets` and selections.
+        /// A null selection resets that tuning. Other controls stay as they are.
+        #[arg(long)]
+        update: Option<PathBuf>,
+        /// Preview the update and its conflicts without saving it.
+        #[arg(long, requires = "update")]
+        preview: bool,
+    },
     /// Make a new Project holding one or more models.
     Create {
         /// The .clm files to start from, each named after its file.
@@ -850,6 +868,22 @@ fn run(stdout: &mut dyn Write) -> Result<u8, Error> {
         }) => {
             project::export(&project, model.as_deref(), &out)?;
             say!(stdout, "{}", out.display());
+        }
+        Cmd::Project(ProjectCmd::Tuning {
+            project,
+            model,
+            definition,
+            update,
+            preview,
+        }) => {
+            let report = project::tuning(
+                &project,
+                model.as_deref(),
+                definition.as_deref(),
+                update.as_deref(),
+                preview,
+            )?;
+            print_json(stdout, &report)?;
         }
         Cmd::Project(ProjectCmd::Check { project }) => {
             let report = project::check(&project)?;
