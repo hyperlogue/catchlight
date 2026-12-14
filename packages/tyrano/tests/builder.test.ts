@@ -11,7 +11,9 @@ test("Builder exposes all scenario commands and writes text inputs to their own 
     },
   });
   const components = plugin.defineComponents();
-  expect(Object.keys(components).sort()).toEqual(["cl_expression", "cl_hide", "cl_show", "cl_talk"]);
+  expect(Object.keys(components).sort()).toEqual([
+    "cl_clip", "cl_expression", "cl_hide", "cl_look", "cl_pose", "cl_show", "cl_talk",
+  ]);
   for (const name of Object.keys(components)) {
     const { param } = components[name].component;
     expect(param.id.default_val).toBe("lead");

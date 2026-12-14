@@ -1,24 +1,16 @@
-import init, { MeshPlayer } from "@catchlight/wasm/mesh.js";
-import { renderer } from "./renderer";
+import init from "@catchlight/wasm/mesh.js";
+import { actor, type State } from "./actor";
+import { revealedText, type Dialogue } from "./speech";
 
 type Params = Record<string, string>;
 
-interface Kag {
+interface Kag extends Dialogue {
   array_white_attr: string[];
   ftag: {
     master_tag: Record<string, { pm: Params; start(pm: Params): void }>;
     nextOrder(): void;
   };
   layer: { getLayer(layer: string, page: "fore"): { 0: HTMLElement } | undefined };
-  on(event: string, fn: () => void): void;
-}
-
-interface State {
-  id: string;
-  storage: string;
-  clip: string;
-  expression: string;
-  talking: boolean;
 }
 
 declare const TYRANO: { kag: Kag };
@@ -48,70 +40,10 @@ function wasm() {
     .catch(error => { runtime = undefined; throw error; });
 }
 
-function actor(
-  canvas: HTMLCanvasElement,
-  state: State,
-  model: ArrayBuffer,
-  memory: WebAssembly.Memory,
-  detach: () => void,
-) {
-  // Tyrano captures the canvas between animation frames for save thumbnails.
-  const gl = canvas.getContext("webgl2", { antialias: false, depth: false, preserveDrawingBuffer: true });
-  if (!gl) throw Error("Catchlight requires WebGL 2");
-  let handle = 0;
-  let player: MeshPlayer | undefined;
-  function dispose() {
-    cancelAnimationFrame(handle);
-    player?.free();
-    player = undefined;
-    gl?.getExtension("WEBGL_lose_context")?.loseContext();
-    canvas.remove();
-  }
-  try {
-    const puppet = new MeshPlayer(new Uint8Array(model), gl.getParameter(gl.MAX_TEXTURE_SIZE));
-    player = puppet;
-    const draw = renderer(gl, puppet, memory);
-    const save = () => { canvas.dataset.catchlight = JSON.stringify(state); };
-    function express(name: string, seconds = 0.18) {
-      if (!puppet.express(name, seconds)) throw Error("Unknown expression: " + name);
-      state.expression = name;
-      save();
-    }
-    function talk(enabled: boolean) {
-      state.talking = enabled;
-      if (!enabled) puppet.control("mouth_open");
-      save();
-    }
-    if (state.clip && !puppet.play(state.clip)) throw Error("Unknown clip: " + state.clip);
-    puppet.blink(true);
-    express(state.expression, 0);
-    let last = performance.now();
-    function tick(now: number) {
-      if (!canvas.isConnected) {
-        detach();
-        return;
-      }
-      const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
-      last = now;
-      if (state.talking) {
-        const open = 0.4 + 0.32 * Math.sin(now * 0.035) + 0.18 * Math.sin(now * 0.019);
-        puppet.control("mouth_open", Math.max(0, open));
-      }
-      draw(dt);
-      handle = requestAnimationFrame(tick);
-    }
-    tick(last);
-    canvas.dataset.catchlightReady = "true";
-    return { express, talk, dispose };
-  } catch (error) {
-    dispose();
-    throw error;
-  }
-}
-
 function install(kag: Kag) {
   const { master_tag: tags } = kag.ftag;
   if (tags.cl_show) return;
+  const text = revealedText(kag);
   const actors = new Map<string, ReturnType<typeof actor>>();
   let generation = 0;
   let restoring = Promise.resolve();
@@ -131,7 +63,7 @@ function install(kag: Kag) {
     const [memory, model] = await Promise.all([wasm(), bytes(state.storage)]);
     if (current !== generation || !canvas.isConnected) return;
     hide(state.id);
-    actors.set(state.id, actor(canvas, state, model, memory, () => hide(state.id)));
+    actors.set(state.id, actor(canvas, state, model, memory, kag, text, () => hide(state.id)));
   }
 
   // Tyrano saves the layer DOM. Keep only the authored pose in the save and
@@ -186,7 +118,10 @@ function install(kag: Kag) {
     canvas.style.top = Number(pm.y || 0) + "px";
     parent.append(canvas);
     try {
-      await mount(canvas, { id, storage: pm.storage || "", clip: pm.clip || "", expression: "", talking: false });
+      await mount(canvas, {
+        id, storage: pm.storage || "", clip: pm.clip || "", expression: "", talking: false,
+        zone: pm.zone || "", blink: pm.blink !== "false", motion: pm.motion !== "false", reaction: pm.reaction || "",
+      });
       parent.style.display = "";
       parent.setAttribute("l_visible", "true");
     } catch (error) {
@@ -199,8 +134,11 @@ function install(kag: Kag) {
     if (!instance) throw Error("Unknown character: " + id);
     return instance;
   }
-  tag("cl_expression", (pm, id) => character(id).express(pm.expression || ""));
-  tag("cl_talk", (pm, id) => character(id).talk(pm.talking !== "false"));
+  tag("cl_expression", (pm, id) => character(id).express(pm.expression || "", Number(pm.weight || 1), Number(pm.fade || 0.25)));
+  tag("cl_clip", (pm, id) => character(id).play(pm.clip || ""));
+  tag("cl_look", (pm, id) => character(id).look(pm.target || "", Number(pm.turn || 1)));
+  tag("cl_pose", (pm, id) => character(id).pose(pm.kind || "control", pm.name || "", pm.value ? Number(pm.value) : undefined));
+  tag("cl_talk", (pm, id) => character(id).talk(pm.talking !== "false", pm.sebuf || ""));
   tag("cl_hide", (_, id) => hide(id));
 }
 

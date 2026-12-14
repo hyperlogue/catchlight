@@ -2186,6 +2186,7 @@ name = "catchlight-mesh-wasm"
 version = "0.12.0"
 dependencies = [
  "catchlight-core",
+ "catchlight-extension-expressions",
  "catchlight-player",
  "serde",
  "serde_json",

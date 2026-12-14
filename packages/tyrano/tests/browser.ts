@@ -23,6 +23,14 @@ try {
     if (msg.type() === "error" || msg.type() === "warning") console.log(msg.text());
     if (msg.type() === "error") errors.push(msg.text());
   });
+  await page.addInitScript(() => {
+    const read = AnalyserNode.prototype.getFloatTimeDomainData;
+    window.voicedFrames = 0;
+    AnalyserNode.prototype.getFloatTimeDomainData = function (buffer) {
+      read.call(this, buffer);
+      if (buffer.some(sample => Math.abs(sample) > 0.02)) window.voicedFrames++;
+    };
+  });
   await page.goto(server.url.href);
   const canvases = page.locator("#tyrano_base canvas[data-catchlight]");
   const line = (text: string) => page.waitForFunction(text =>
@@ -43,26 +51,52 @@ try {
       return true;
     });
   });
-  await line("my name.");
+  const advance = () => page.mouse.click(650, 600);
+  const voice = async (text: string, buf: string) => {
+    await page.evaluate(() => { window.voicedFrames = 0; });
+    await advance();
+    if (buf === "1") await mouth(true);
+    await line(text);
+    await page.waitForFunction(buf => !TYRANO.kag.tmp.map_se[buf]?.playing(), buf);
+    assert.ok(await page.evaluate(() => window.voicedFrames >= 3), "Missing speech for " + text);
+  };
+  // The dark interior of Lan's mouth is visible only when her lips part.
+  const mouth = (open: boolean) => page.waitForFunction(open => {
+    const canvas = document.querySelector<HTMLCanvasElement>("canvas[data-catchlight-ready]");
+    if (!canvas) return false;
+    const gl = canvas.getContext("webgl2")!;
+    const area = new Uint8Array(110 * 60 * 4);
+    gl.readPixels(240, canvas.height - 383, 110, 60, gl.RGBA, gl.UNSIGNED_BYTE, area);
+    let dark = 0;
+    for (let i = 0; i < area.length; i += 4) {
+      if (area[i + 1]! < 115 && area[i]! > area[i + 1]! + 35) dark++;
+    }
+    return open ? dark > 80 : dark < 15;
+  }, open);
+  await mouth(true);
+  await line("Listen.");
+  await mouth(false);
   assert.equal(await canvases.count(), 1);
-  await page.mouse.click(650, 600);
-  await line("your own head?");
+  await voice("wind feels nice.", "1");
+  await mouth(false);
+  await voice("気持ちいいですね。", "2");
   await checkPortraits();
   await page.screenshot({ path: join(root, "dist/dialogue.png") });
   const states = () => canvases.evaluateAll(list => list.map(c => JSON.parse(c.getAttribute("data-catchlight")!)));
   const saved = await states();
   assert.deepEqual(saved.map(s => [s.id, s.talking, s.expression]), [
-    ["lan", false, "surprised"], ["echo", true, "happy"],
+    ["lan", false, "relaxed"], ["echo", true, "happy"],
   ]);
   await page.evaluate(() => new Promise<void>(done => {
     TYRANO.kag.once("storage-quicksave", () => done());
     TYRANO.kag.menu.setQuickSave();
   }));
-  await page.mouse.click(650, 600);
-  await line("deeper.");
+  await voice("风也很舒服。", "2");
+  await advance();
+  await line("if I sing.");
   assert.equal(await canvases.count(), 1);
   await page.evaluate(() => TYRANO.kag.menu.loadQuickSave());
-  await line("your own head?");
+  await line("気持ちいいですね。");
   await checkPortraits();
   assert.deepEqual(await states(), saved);
   await page.evaluate(() => TYRANO.kag.ftag.startTag("skipstart", {}));
@@ -70,14 +104,45 @@ try {
   await replay.waitFor();
   assert.equal(await canvases.count(), 0);
   await replay.click();
-  await line("my name.");
+  await line("Listen.");
+  await page.evaluate(() => {
+    window.voicedFrames = 0;
+    document.addEventListener("catchlight-touch", event => {
+      window.touched = (event as CustomEvent).detail;
+    }, { once: true });
+  });
+  await page.mouse.click(350, 270);
+  await page.waitForFunction(() => window.touched?.id === "lan" && window.touched.parts.some(p => p.zones.includes("head")));
+  await page.waitForFunction(() => window.voicedFrames >= 2);
+  await advance();
+  await line("wind feels nice.");
+  await advance();
+  // Tyrano's skip button sets the flag during text. The skipstart tag
+  // only advances a scene that's already waiting for a click.
+  await page.waitForFunction(() => {
+    const { kag } = TYRANO;
+    if (kag.tmp.map_se["1"] || !kag.tmp.map_se["2"]?.playing() || !kag.stat.is_adding_text) return false;
+    kag.setSkip(true);
+    return true;
+  });
+  await replay.waitFor();
+  assert.equal(await canvases.count(), 0);
+  await replay.click();
+  await line("Listen.");
   assert.equal(await canvases.count(), 1);
   assert.deepEqual(errors, []);
-  console.log("TyranoScript 6.03b: dialogue, two characters, save/load, skip, hide and replay passed");
+  console.log("TyranoScript 6.03b: mouth movement, three voices, touch, save/load, skip, hide and replay passed");
 } finally {
   server.stop(true);
   await browser.close();
   rmSync(tmp, { recursive: true, force: true });
+}
+
+declare global {
+  interface Window {
+    voicedFrames: number;
+    touched?: { id: string; parts: { zones: string[] }[] };
+  }
 }
 
 declare const TYRANO: {
@@ -85,6 +150,8 @@ declare const TYRANO: {
     once(event: string, listener: () => void): void;
     menu: { setQuickSave(): void; loadQuickSave(): void };
     ftag: { startTag(name: string, params: object): void };
+    setSkip(enabled: boolean): void;
     stat: { is_adding_text: boolean };
+    tmp: { map_se: Record<string, { playing(): boolean }> };
   };
 };

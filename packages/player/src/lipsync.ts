@@ -149,7 +149,7 @@ function isNode(source: VoiceSource): source is AudioNode {
  * resume and close, and its other connections are left as they were.
  */
 export async function startLipSync(
-  playback: Playback,
+  playback: Pick<Playback, "closed" | "pushVoice" | "clearVoice" | "voiceLatency" | "voice">,
   source?: VoiceSource,
   { reader, delaySound = false }: LipSyncOptions = {},
 ): Promise<LipSync> {

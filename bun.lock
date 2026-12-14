@@ -69,6 +69,7 @@
       "name": "@catchlight/tyrano",
       "version": "0.1.0",
       "dependencies": {
+        "@catchlight/player": "workspace:*",
         "@catchlight/wasm": "workspace:*",
       },
       "devDependencies": {

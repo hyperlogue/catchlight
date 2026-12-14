@@ -7,9 +7,11 @@
     "build": "bun build.ts",
     "demo": "bun build.ts && bun demo.ts",
     "typecheck": "tsc --project tsconfig.json",
-    "e2e": "bun tests/browser.ts"
+    "e2e": "bun tests/browser.ts",
+    "compare": "bun tests/compare.ts"
   },
   "dependencies": {
+    "@catchlight/player": "workspace:*",
     "@catchlight/wasm": "workspace:*"
   },
   "devDependencies": {

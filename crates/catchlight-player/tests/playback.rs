@@ -90,6 +90,30 @@ fn settle(playback: &mut Playback) -> f32 {
 }
 
 #[test]
+fn queued_speech_blends_over_the_expression_on_the_next_tick() {
+    let mut playback = lan();
+    playback.set_motion_paused(true);
+    assert!(playback.express(Some("surprised"), 1.0, 0.0, None));
+    playback.tick(0.0);
+    let opening = |pose: &Playback| mapped(pose, "mouth_open");
+    let surprised = opening(&playback);
+    playback.queue_viseme_weight("pp", Some(1.0));
+    assert_eq!(opening(&playback), surprised);
+    playback.tick(0.016);
+    let closed = opening(&playback);
+    assert!(closed < surprised);
+    playback.queue_viseme_weight("pp", Some(0.5));
+    playback.queue_viseme_weight("ae", Some(0.5));
+    assert_eq!(opening(&playback), closed);
+    playback.tick(0.016);
+    assert!(opening(&playback) > closed);
+    playback.queue_viseme_weight("ae", None);
+    playback.queue_viseme_weight("pp", None);
+    playback.tick(0.016);
+    assert_eq!(opening(&playback), surprised);
+}
+
+#[test]
 fn an_expression_is_shown_by_easing_into_it_and_out_of_the_last() {
     let mut playback = lan();
     playback.set_motion_paused(true);

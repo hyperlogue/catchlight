@@ -288,13 +288,19 @@ impl Playback {
 
     /// Sets or clears one viseme's live weight, clamped to 0..1.
     pub fn set_viseme_weight(&mut self, name: &str, weight: Option<f32>) {
+        self.queue_viseme_weight(name, weight);
+        self.tick(0.0);
+    }
+
+    /// Like [`Self::set_viseme_weight`], applied on the next tick so a host
+    /// can crossfade several mouth shapes in one puppet evaluation.
+    pub fn queue_viseme_weight(&mut self, name: &str, weight: Option<f32>) {
         match weight {
             Some(weight) => self.inputs.visemes.set(name, weight),
             None => {
                 self.inputs.visemes.remove(name);
             }
         }
-        self.tick(0.0);
     }
 
     pub fn clear_inputs(&mut self) {

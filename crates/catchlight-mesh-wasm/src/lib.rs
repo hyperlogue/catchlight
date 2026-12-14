@@ -2,12 +2,13 @@
 //! borrow the two frame buffers from WASM memory after each step.
 
 use catchlight_core::{
-    BlendMode, Mask, NodeIdx, NodeKind,
+    BlendMode, Mask, NodeIdx, NodeKind, Vec2,
     geometry::EvaluatedGeometry,
     load_budget::LoadBudget,
     texture::{EncodedTexture, PreppedTexture, prepare_textures},
 };
-use catchlight_player::{DrawOrder, Playback};
+use catchlight_extension_expressions::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
+use catchlight_player::{DrawOrder, HitTester, Playback};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -35,6 +36,7 @@ struct Layout {
 #[derive(Debug)]
 pub struct MeshPlayer {
     playback: Playback,
+    hits: Option<HitTester>,
     layout: Layout,
     textures: Vec<PreppedTexture>,
     uvs: Vec<f32>,
@@ -132,6 +134,7 @@ impl MeshPlayer {
             draws: Vec::with_capacity(puppet.len()),
             positions: Vec::with_capacity(uvs.len()),
             playback,
+            hits: None,
             layout,
             textures,
             uvs,
@@ -168,13 +171,61 @@ impl MeshPlayer {
         self.playback.play(clip)
     }
 
+    pub fn clips(&self) -> Vec<String> {
+        self.playback.clips()
+    }
+
+    pub fn playing(&self) -> bool {
+        self.playback.playing().is_some()
+    }
+
+    pub fn stop(&mut self) {
+        self.playback.stop();
+    }
+
     pub fn blink(&mut self, enabled: bool) {
         self.playback.set_blinking(enabled);
     }
 
-    pub fn express(&mut self, name: &str, seconds: f32) -> bool {
+    pub fn motion(&mut self, enabled: bool) {
+        self.playback.set_motion_paused(!enabled);
+    }
+
+    pub fn express(&mut self, name: &str, seconds: f32, weight: Option<f32>) -> bool {
+        self.playback.express(
+            (!name.is_empty()).then_some(name),
+            weight.unwrap_or(1.0),
+            seconds,
+            None,
+        )
+    }
+
+    pub fn look_at(&mut self, x: Option<f32>, y: Option<f32>) {
         self.playback
-            .express((!name.is_empty()).then_some(name), 1.0, seconds, None)
+            .look_at(x.zip(y).map(|(x, y)| Vec2::new(x, y)));
+    }
+
+    pub fn head_turn(&mut self, amount: f32) {
+        self.playback.set_head_turn(amount);
+    }
+
+    pub fn zone_bounds(&self, zone: &str) -> Option<Vec<f32>> {
+        let bounds = self.playback.zone_bounds(zone)?;
+        Some(vec![bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y])
+    }
+
+    /// Parts and body zones under a press, in model coordinates.
+    pub fn touch(&mut self, x: f32, y: f32) -> Option<String> {
+        let (model, puppet) = self.playback.model_and_puppet();
+        let hits = self.hits.get_or_insert_with(|| {
+            let mut hits = HitTester::new(10, 4);
+            for index in 0..model.texture_ids().len() {
+                hits.prepare(model, index);
+            }
+            hits
+        });
+        let touch = hits.touch(model, puppet, Vec2::new(x, y))?;
+        serde_json::to_string(&touch).ok()
     }
 
     pub fn set_param(&mut self, id: &str, value: f32) -> bool {
@@ -186,6 +237,60 @@ impl MeshPlayer {
 
     pub fn control(&mut self, name: &str, value: Option<f32>) {
         self.playback.set_control(name, value);
+    }
+
+    pub fn controls(&self) -> Vec<String> {
+        self.playback.controls()
+    }
+
+    pub fn expressions(&self) -> Vec<String> {
+        self.playback.expressions()
+    }
+
+    pub fn expression_weight(&mut self, name: &str, weight: Option<f32>) {
+        self.playback.set_expression_weight(name, weight);
+    }
+
+    pub fn params(&self) -> Result<String, String> {
+        serde_json::to_string(&self.playback.params()).map_err(|e| e.to_string())
+    }
+
+    pub fn visemes(&self) -> Vec<String> {
+        self.playback.visemes()
+    }
+
+    #[wasm_bindgen(js_name = lipSyncVisemes)]
+    pub fn lip_sync_visemes(&self) -> Vec<String> {
+        LIP_SYNC_VISEMES.map(String::from).to_vec()
+    }
+
+    /// Sets or releases one mouth shape for the next step.
+    pub fn viseme(&mut self, name: &str, weight: Option<f32>) {
+        self.playback.queue_viseme_weight(name, weight);
+    }
+
+    #[wasm_bindgen(js_name = pushVoice)]
+    pub fn push_voice(&mut self, samples: &[f32], sample_rate: f32, reader: Option<String>) {
+        let reader = match reader.as_deref() {
+            None | Some("fitted") => ShapeReader::Fitted,
+            Some("formants") => ShapeReader::Formants,
+            Some(_) => return,
+        };
+        self.playback.push_voice(samples, sample_rate, reader);
+    }
+
+    #[wasm_bindgen(js_name = voiceLatency)]
+    pub fn voice_latency(&self, sample_rate: f32) -> f32 {
+        LipSync::latency(sample_rate.round().clamp(1.0, u32::MAX as f32) as u32)
+    }
+
+    pub fn voice(&self) -> Option<String> {
+        serde_json::to_string(&self.playback.voice()?).ok()
+    }
+
+    #[wasm_bindgen(js_name = clearVoice)]
+    pub fn clear_voice(&mut self) {
+        self.playback.clear_voice();
     }
 
     /// Number of back-to-front draw packets after advancing by dt seconds.

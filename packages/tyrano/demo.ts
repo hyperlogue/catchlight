@@ -23,6 +23,14 @@ export async function prepare(directory: string) {
   extract(join(root, "dist/catchlight.tbp"), join(game, "data/others/plugin"));
   copyFileSync(join(root, "examples/first.ks"), join(game, "data/scenario/first.ks"));
   copyFileSync(join(root, "../../assets/characters/lan-hero.clm"), join(game, "data/others/lan-hero.clm"));
+  // The first sentence of each site sample, cut in the silence before the
+  // next. PCM also works in desktop builds without an AAC decoder.
+  for (const [language, duration] of [["en", "3.6"], ["ja", "3.9"], ["zh", "3.2"]] as const) {
+    execFileSync("ffmpeg", [
+      "-v", "error", "-y", "-i", join(root, "../../apps/site/src/voices", language + ".m4a"),
+      "-t", duration, "-ar", "24000", join(game, "data/sound", language + ".wav"),
+    ]);
+  }
   return game;
 }
 

@@ -1,4 +1,5 @@
 import type { MeshPlayer } from "@catchlight/wasm/mesh.js";
+import { fitCamera, worldAt, type Bounds } from "@catchlight/player";
 
 interface Mesh {
   texture: number;
@@ -102,24 +103,26 @@ function blendMode(gl: GL, mode: string) {
   }
 }
 
-export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory) {
+export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory, zone?: string) {
   const { version, bounds, textures, meshes }: Layout = JSON.parse(player.layout());
   if (version !== 1) throw Error("Incompatible Catchlight mesh format");
   const width = gl.drawingBufferWidth;
   const height = gl.drawingBufferHeight;
-  const draw = program(gl, vertex, fragment);
+  const drawProgram = program(gl, vertex, fragment);
   const finish = program(gl, `
     void main() {
       gl_Position = vec4(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1., 0., 1.);
     }`, present);
-  gl.useProgram(draw);
-  const uniform = (name: string) => gl.getUniformLocation(draw, name);
+  gl.useProgram(drawProgram);
+  const uniform = (name: string) => gl.getUniformLocation(drawProgram, name);
   const opacity = uniform("opacity"), tint = uniform("tint"), screen = uniform("screen");
   const mode = uniform("mode"), threshold = uniform("threshold");
   gl.uniform1i(uniform("backdrop"), 1);
-  const [left, bottom, right, top] = bounds;
-  const scale = 1.94 * Math.min(width / (right - left), height / (top - bottom));
-  gl.uniform4f(uniform("camera"), (left + right) / 2, (top + bottom) / 2, scale / width, scale / height);
+  const area = zone ? player.zone_bounds(zone) : bounds;
+  if (!area) throw Error("Unknown camera zone: " + zone);
+  const camera = fitCamera(Array.from(area) as Bounds, { width, height }, zone ? 0.32 : 0.03)!;
+  const scale = 2 * height / camera.height;
+  gl.uniform4f(uniform("camera"), ...camera.center, scale / width, scale / height);
 
   const uv = player.take_uvs();
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
@@ -133,6 +136,10 @@ export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory)
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   gl.enableVertexAttribArray(0);
 
+  // A pinched lip corner can compress many texels along just one axis.
+  // Isotropic mip filtering smears the outline into a vertical streak.
+  const anisotropy = gl.getExtension("EXT_texture_filter_anisotropic");
+  const samples = anisotropy ? Math.min(8, gl.getParameter(anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) : 1;
   function texture(w: number, h: number, pixels: Uint8Array | null) {
     const image = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, image);
@@ -140,7 +147,10 @@ export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-    if (pixels) gl.generateMipmap(gl.TEXTURE_2D);
+    if (pixels) {
+      if (anisotropy) gl.texParameterf(gl.TEXTURE_2D, anisotropy.TEXTURE_MAX_ANISOTROPY_EXT, samples);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
     return image;
   }
   const images = textures.map(([w, h], i) => {
@@ -190,12 +200,15 @@ export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory)
     gl.stencilFunc(gl.EQUAL, 1, 255);
   }
 
-  return (dt: number) => {
-    const count = player.step(dt);
+  function upload(count: number) {
     const xy = new Float32Array(memory.buffer, player.positions(), uv.length);
     const packets = new Float32Array(memory.buffer, player.draws(), count * 8);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, xy);
-    gl.useProgram(draw);
+    return packets;
+  }
+
+  function draw(packets: Float32Array) {
+    gl.useProgram(drawProgram);
     gl.bindFramebuffer(gl.FRAMEBUFFER, target);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.enable(gl.BLEND);
@@ -222,5 +235,9 @@ export function renderer(gl: GL, player: MeshPlayer, memory: WebAssembly.Memory)
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.bindTexture(gl.TEXTURE_2D, frame);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  return {
+    upload, draw,
+    world(x: number, y: number) { return worldAt(camera, { width, height }, [x, y]); },
   };
 }
