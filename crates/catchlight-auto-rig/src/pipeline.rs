@@ -11,12 +11,13 @@ use crate::repair::Options;
 use crate::rig::build::{Rig, document};
 use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::fields::{self, Override};
-use crate::rig::fits::{fit_hair, fit_mouth};
+use crate::rig::fits::{fit_hair_with, fit_mouth};
 use crate::rig::frame::{self, Anchors};
 use crate::rig::head_fit::{self, HeadFit};
 use crate::rig::head_track::{self, Track};
 use crate::rig::layers::{Stack, with_chest_shadow_join, with_head_guide, with_neck_under_face};
 use crate::see_through::SeeThrough;
+use crate::tuning::HairSwing;
 
 #[derive(Debug, Clone, Default)]
 pub struct ExpressionArt {
@@ -46,14 +47,18 @@ pub struct Character {
     tune_hair: bool,
     head: Option<FittedHead>,
     tuning: Vec<Override>,
+    pub(crate) clothing: crate::repair::Clothing,
 }
 
 impl Character {
     pub fn new(source: &SeeThrough, options: Options) -> Result<Self> {
         let mut layers = source.layers()?;
         let picture = reference(&layers);
-        crate::repair(&mut layers, options);
-        Self::from_stack(Stack::from_layers(&layers), picture, options.tune_hair)
+        let clothing = crate::repair::with_clothing(&mut layers, options);
+        let mut character =
+            Self::from_stack(Stack::from_layers(&layers), picture, options.tune_hair)?;
+        character.clothing = clothing;
+        Ok(character)
     }
 
     /// Start from repaired paint, before the head, chest and neck joins.
@@ -73,6 +78,7 @@ impl Character {
             tune_hair,
             head: None,
             tuning: Vec::new(),
+            clothing: crate::repair::Clothing::new(),
         })
     }
 
@@ -177,8 +183,33 @@ impl Character {
         Ok(model)
     }
 
+    pub fn build_project(
+        self,
+        name: impl Into<String>,
+        art: &ExpressionArt,
+    ) -> Result<catchlight_project::Contents> {
+        let guides = self.guides(art)?;
+        Ok(self.build_project_with_guides(name, &guides)?.into())
+    }
+
+    /// A single entry ready to insert into an existing or a new Project.
+    pub fn build_project_with_guides(
+        mut self,
+        name: impl Into<String>,
+        guides: &ExpressionGuides,
+    ) -> Result<catchlight_project::ProjectModel> {
+        let clothing = std::mem::take(&mut self.clothing);
+        let tune_hair = self.tune_hair;
+        crate::tuning::create(name.into(), self.base(guides)?, tune_hair, clothing)
+    }
+
     /// The model with its visemes still written as param settings.
     fn assemble(self, guides: &ExpressionGuides) -> Result<Model> {
+        let tune_hair = self.tune_hair;
+        assemble(self.base(guides)?, tune_hair.then_some(HairSwing::AsBuilt))
+    }
+
+    fn base(self, guides: &ExpressionGuides) -> Result<Model> {
         guides.check()?;
         let rig = if let Some(head) = self.head {
             drop(self.stack);
@@ -199,12 +230,26 @@ impl Character {
         };
         let mut model = Model::from_clm_file(&document(&rig)?)?;
         fit_mouth(&mut model, guides.mouth.as_ref().zip(rig.mouth_hole()))?;
-        if self.tune_hair {
-            fit_hair(&mut model)?;
-        }
-        crate::standard::author(&mut model)?;
         Ok(model)
     }
+}
+
+pub fn assemble(mut model: Model, hair: Option<HairSwing>) -> Result<Model> {
+    if let Some(swing) = hair {
+        let (amplitude, damping) = swing.fit();
+        fit_hair_with(&mut model, amplitude, damping)?;
+    }
+    crate::standard::author(&mut model)?;
+    Ok(model)
+}
+
+pub fn build_project(
+    name: impl Into<String>,
+    source: &SeeThrough,
+    art: &ExpressionArt,
+    options: Options,
+) -> Result<catchlight_project::Contents> {
+    Character::new(source, options)?.build_project(name, art)
 }
 
 pub fn build_model(source: &SeeThrough, art: &ExpressionArt, options: Options) -> Result<Model> {

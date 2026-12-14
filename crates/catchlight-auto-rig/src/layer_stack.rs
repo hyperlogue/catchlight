@@ -22,6 +22,7 @@ struct Layout {
 struct Piece {
     name: String,
     file: String,
+    drawn: Option<String>,
     tag: Option<String>,
     place: Place,
     opacity: Option<f64>,
@@ -49,6 +50,18 @@ impl Character {
         let mut names = BTreeSet::new();
         let mut pixels = 0;
         let mut layers = Vec::new();
+        let mut originals = BTreeMap::new();
+        let mut texture = |key: &str| {
+            let data = textures
+                .get(key)
+                .ok_or_else(|| RigError::Source(format!("missing texture {key}")))?;
+            let (rows, cols) = pil::shape(data)?;
+            if rows > MAX_SIDE || cols > MAX_SIDE || pixels + rows * cols > MAX_PIXELS {
+                return Err(RigError::Source("the layers are too large".into()));
+            }
+            pixels += rows * cols;
+            pil::decode_rgba(data)
+        };
         for piece in layout.layers {
             let name = piece.name;
             if name.trim().is_empty() || !names.insert(name.clone()) {
@@ -67,15 +80,7 @@ impl Character {
                     "invalid placement or opacity for {name}"
                 )));
             }
-            let data = textures
-                .get(&piece.file)
-                .ok_or_else(|| RigError::Source(format!("missing texture {}", piece.file)))?;
-            let (rows, cols) = pil::shape(data)?;
-            if rows > MAX_SIDE || cols > MAX_SIDE || pixels + rows * cols > MAX_PIXELS {
-                return Err(RigError::Source("the layers are too large".into()));
-            }
-            pixels += rows * cols;
-            let image = pil::decode_rgba(data)?;
+            let image = texture(&piece.file)?;
             let mut layer = Layer::new(name, piece.place, image);
             if let Some(tag) = piece.tag {
                 layer.tag = tag;
@@ -83,14 +88,37 @@ impl Character {
             layer.opacity = opacity;
             layer.blend = piece.blend.unwrap_or(Blend::Normal);
             layer.masks = piece.masks;
+            if let Some(key) = piece.drawn {
+                let drawn = texture(&key)?;
+                if drawn.alpha() != layer.image.alpha() {
+                    return Err(RigError::Source(format!(
+                        "drawn texture {key} must keep the silhouette of {}",
+                        layer.name
+                    )));
+                }
+                let original = Layer {
+                    image: drawn,
+                    ..layer.clone()
+                };
+                originals.insert(layer.name.clone(), original);
+            }
             layers.push(layer);
         }
-        join_segments(&mut layers);
-        Self::from_stack(
+        join_segments(&mut layers, &mut originals);
+        let clothing = layers
+            .iter()
+            .filter_map(|layer| {
+                let original = originals.remove(&layer.name)?;
+                Some((layer.name.clone(), (original.image, layer.image.clone())))
+            })
+            .collect();
+        let mut character = Self::from_stack(
             Stack::new(dvec2(w as f64, h as f64), layers),
             picture,
             tune_hair,
-        )
+        )?;
+        character.clothing = clothing;
+        Ok(character)
     }
 }
 
@@ -155,14 +183,14 @@ fn under_shirt(sleeve: &mut Layer, shirt: &Layer) {
     sleeve.image = padded;
 }
 
-fn join_segments(layers: &mut [Layer]) {
+fn join_segments(layers: &mut [Layer], originals: &mut BTreeMap<String, Layer>) {
     let Some(at) = layers
         .iter()
         .position(|l| l.name == "torso" && l.tag == "topwear")
     else {
         return;
     };
-    for layer in layers.iter_mut() {
+    for layer in layers.iter_mut().chain(originals.values_mut()) {
         if matches!(layer.name.as_str(), "torso" | "pelvis" | "collar-back")
             || layer.name.rsplit_once('-').is_some_and(|(piece, side)| {
                 matches!(side, "l" | "r")
@@ -181,6 +209,9 @@ fn join_segments(layers: &mut [Layer]) {
         .filter(|l| l.tag == "topwear" && l.arm_side().is_some())
     {
         under_shirt(sleeve, &front[0]);
+        if let Some(original) = originals.get_mut(&sleeve.name) {
+            under_shirt(original, &front[0]);
+        }
     }
 }
 
@@ -197,7 +228,9 @@ mod tests {
     fn joint_pieces_keep_their_paint_and_swing_together_regardless_of_order() {
         let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
         let cloth = pil::encode_png(&Rgba8::new(50, 20, [35, 30, 50, 250])).unwrap();
-        let mut textures = BTreeMap::from([("cloth".to_owned(), cloth)]);
+        let drawn = pil::encode_png(&Rgba8::new(50, 20, [15, 10, 30, 250])).unwrap();
+        let mut textures =
+            BTreeMap::from([("cloth".to_owned(), cloth), ("drawn".to_owned(), drawn)]);
         let mut layers = Vec::new();
         for layer in crate::rig::frame::tests::portrait().layers {
             if layer.tag == "topwear" {
@@ -214,18 +247,28 @@ mod tests {
             ("thigh-l", "trouser-l", [155, 285, 32, 60]),
             ("shin-l", "trouser-l", [155, 330, 32, 55]),
         ] {
-            layers.push(json!({"name":name,"file":"cloth","place":place,"tag":tag}));
+            let original = (name == "upper-arm-r").then_some("drawn");
+            layers
+                .push(json!({"name":name,"file":"cloth","drawn":original,"place":place,"tag":tag}));
         }
         for _ in 0..2 {
             let layout = json!({"world":[300,400],"layers":layers}).to_string();
-            let model = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
-                .unwrap()
-                .build(&ExpressionArt::default())
-                .unwrap();
+            let mut project =
+                Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
+                    .unwrap()
+                    .build_project("test", &ExpressionArt::default())
+                    .unwrap();
+            let held = project.models.values_mut().next().unwrap();
+            let store = catchlight_project::MemoryStore::new();
+            let settings = crate::tuning::Settings {
+                clothing_shading: crate::tuning::ClothingShading::Drawn,
+                ..Default::default()
+            };
+            crate::tuning::apply(held, &store, settings).unwrap();
+            let model = &held.model;
             let ids = ["thigh-l", "shin-l", "fringe", "ponytail"].map(|key| node(key).unwrap());
-            let rest = geometry(&model, &[], &ids).unwrap();
-            let swung =
-                geometry(&model, &[(&param("leg_left_swing").unwrap(), 1.0)], &ids).unwrap();
+            let rest = geometry(model, &[], &ids).unwrap();
+            let swung = geometry(model, &[(&param("leg_left_swing").unwrap(), 1.0)], &ids).unwrap();
             for id in &ids[..2] {
                 assert!(
                     rest[id]
@@ -238,7 +281,7 @@ mod tests {
             for id in &ids[2..] {
                 assert_eq!(rest[id], swung[id]);
             }
-            let (_, alpha) = textured(&model, &node("upper-arm-r").unwrap()).unwrap();
+            let (_, alpha) = textured(model, &node("upper-arm-r").unwrap()).unwrap();
             assert!(alpha.w() > 20 && alpha.row(25).iter().all(|&a| a == 255));
             let end = layers.len();
             layers.swap(end - 1, end - 2);

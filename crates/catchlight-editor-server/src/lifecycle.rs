@@ -69,6 +69,7 @@ impl Editor {
         }
         check_source_attachments(source.as_ref(), attachments)?;
         let mut warnings = Vec::new();
+        let mut files = catchlight_project::Files::default();
         let (model, derived_name) = match source {
             None => (Model::new(), None),
             Some(SessionSource::Clm {}) => {
@@ -144,15 +145,20 @@ impl Editor {
                 let (model, unused) =
                     crate::see_through::rig_layer_stack(tune_hair.unwrap_or(true), attachments)?;
                 warnings = unused;
-                (model, None)
+                files = model.files;
+                (model.model, None)
             }
             Some(SessionSource::SeeThrough { options }) => {
                 let (model, unused) = rig_see_through(options, attachments)?;
                 warnings = unused;
-                (model, None)
+                files = model.files;
+                (model.model, None)
             }
         };
-        let mut created = self.publish_session(model, name.or(derived_name), None, None)?;
+        let mut created =
+            self.publish_session_with(model, name.or(derived_name), None, None, |s| {
+                s.files = KeptFiles::new(files, None);
+            })?;
         if let ResponseBody::Session { warnings: told, .. } = &mut created.value {
             told.extend(warnings);
         }

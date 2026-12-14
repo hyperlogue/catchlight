@@ -2,7 +2,7 @@
 //! catchlight-editor [<project.clp> | <model.clm> | <layers>...]
 //! catchlight-editor --check <project.clp | model.clm>
 //! catchlight-editor split <drawing> -o <folder> [options]
-//! catchlight-editor rig <source> -o <model.clm> [options]
+//! catchlight-editor rig <source> -o <project.clp | model.clm> [options]
 //! catchlight-editor config [set-key | remove-key | set-model <model>] [--gemini]
 //! ```
 //!
@@ -24,7 +24,7 @@ usage:
   catchlight-editor [<project.clp> | <model.clm> | <layers>...]
   catchlight-editor --check <project.clp | model.clm>
   catchlight-editor split <drawing> -o <folder> [options]
-  catchlight-editor rig <source> -o <model.clm> [options]
+  catchlight-editor rig <source> -o <project.clp | model.clm> [options]
   catchlight-editor config [set-key | remove-key | set-model <model>] [--gemini]
 
 With no subcommand it opens the Editor's window, with the project to edit,
@@ -38,7 +38,7 @@ With an Editor already running, it opens the model there instead.
 split takes a character drawing apart into See-through's layers with a
 Gemini image model; see `catchlight-editor split --help`.
 
-rig builds a rigged model from See-through's layers; see
+rig creates a Project with tuning or exports a model. See
 `catchlight-editor rig --help`.
 
 config manages API keys and image models for split and rig.

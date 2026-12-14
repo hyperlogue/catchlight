@@ -32,10 +32,11 @@ pub mod see_through;
 pub mod split;
 mod standard;
 pub mod tags;
+pub mod tuning;
 
 pub use error::{Result, RigError, ServiceFailure};
 pub use expressions::{ArtRequest, Drawing};
-pub use pipeline::{Character, ExpressionArt, build_model};
+pub use pipeline::{Character, ExpressionArt, build_model, build_project};
 pub use repair::{Options, repair};
 pub use rig::fields::{Override, Tuning, TuningKey};
 pub use rig::head_fit::HeadFit;

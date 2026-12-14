@@ -6,8 +6,8 @@ use catchlight_auto_rig::{
     ArtRequest, Character, Drawing, Export, ExpressionArt, ExpressionPictures, HeadFit, Options,
     Override, RigError, SeeThrough, ServiceFailure,
 };
-use catchlight_core::Model;
 use catchlight_editor_protocol::*;
+use catchlight_project::ProjectModel;
 
 use crate::lifecycle::{check_source_attachments, required_attachment};
 use crate::{Attachments, EditorError};
@@ -69,7 +69,7 @@ pub fn user_face_landmarker() -> Result<FaceLandmarker, RigError> {
 pub fn rig_see_through(
     options: Option<RigOptions>,
     attachments: &mut Attachments,
-) -> Result<(Model, Vec<String>), EditorError> {
+) -> Result<(ProjectModel, Vec<String>), EditorError> {
     rig_see_through_with(options, attachments, user_face_landmarker)
 }
 
@@ -77,7 +77,7 @@ fn rig_see_through_with(
     options: Option<RigOptions>,
     attachments: &mut Attachments,
     landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-) -> Result<(Model, Vec<String>), EditorError> {
+) -> Result<(ProjectModel, Vec<String>), EditorError> {
     let source = layers(attachments)?;
     let options = options.map_or_else(Options::default, rig_options);
     let character = Character::new(&source, options).map_err(|error| refused(&error))?;
@@ -87,7 +87,7 @@ fn rig_see_through_with(
 pub fn rig_layer_stack(
     tune_hair: bool,
     attachments: &mut Attachments,
-) -> Result<(Model, Vec<String>), EditorError> {
+) -> Result<(ProjectModel, Vec<String>), EditorError> {
     let character = Character::from_layer_stack(
         &required_attachment(attachments, "layers")?,
         &attachments.take_family("texture").into_iter().collect(),
@@ -102,7 +102,7 @@ fn rig_attachments(
     character: Character,
     attachments: &mut Attachments,
     landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-) -> Result<(Model, Vec<String>), EditorError> {
+) -> Result<(ProjectModel, Vec<String>), EditorError> {
     let art = ExpressionArt {
         mouth_sheet: attachments.take("mouth_sheet"),
         closed_eyes: attachments.take("closed_eyes"),
@@ -143,7 +143,7 @@ pub fn rig_source(
     options: Options,
     tuning: Vec<Override>,
     landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-) -> Result<(Model, Vec<String>), EditorError> {
+) -> Result<(ProjectModel, Vec<String>), EditorError> {
     let character = Character::new(source, options).map_err(|error| refused(&error))?;
     rig_character(
         character.with_tuning(tuning),
@@ -160,7 +160,7 @@ fn rig_character(
     pictures: &ExpressionPictures,
     graph: Option<&[u8]>,
     landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
-) -> Result<(Model, Vec<String>), EditorError> {
+) -> Result<(ProjectModel, Vec<String>), EditorError> {
     let mut warnings = Vec::new();
     if let Some(graph) = graph
         && let Err(error) = fit_head(&mut character, graph, landmarker)
@@ -173,7 +173,7 @@ fn rig_character(
         .guides_with_pictures(art, pictures)
         .map_err(|error| refused(&error))?;
     let model = character
-        .build_with_guides(&guides)
+        .build_project_with_guides("Character", &guides)
         .map_err(|error| refused(&error))?;
     Ok((model, warnings))
 }

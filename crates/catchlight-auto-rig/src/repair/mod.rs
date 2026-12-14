@@ -103,6 +103,13 @@ impl Default for Options {
 }
 
 pub fn repair(layers: &mut Layers, options: Options) {
+    with_clothing(layers, options);
+}
+
+use crate::grid::Rgba8;
+pub type Clothing = std::collections::BTreeMap<String, (Rgba8, Rgba8)>;
+
+pub fn with_clothing(layers: &mut Layers, options: Options) -> Clothing {
     let openings = hair_openings::Openings::read(layers);
     let blush: &[Repair] = if options.blush {
         &[blush_split::blush_split]
@@ -120,14 +127,17 @@ pub fn repair(layers: &mut Layers, options: Options) {
     if options.hair_shadow {
         fringe_shadow::fringe_shadow(layers);
     }
-    if options.clothing_shadows {
-        clothing_shadows::clothing_shadows(layers);
-    }
+    let clothing = if options.clothing_shadows {
+        clothing_shadows::clothing_shadows(layers)
+    } else {
+        Clothing::new()
+    };
     hair_under::paint_under_front_hair(layers);
     hair_outline::restore(layers);
     if let Some(openings) = openings {
         openings.restore(layers);
     }
+    clothing
 }
 
 #[cfg(test)]

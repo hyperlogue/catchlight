@@ -8,16 +8,16 @@ use catchlight_auto_rig::{
 use catchlight_editor_server::{FileStorage, ImageModel, ImageService, Storage, face_landmarker};
 
 const USAGE: &str = "\
-usage: catchlight-editor rig <source> -o <model.clm> [options]
+usage: catchlight-editor rig <source> -o <project.clp> [options]
 
 Builds a rigged model from the layers See-through splits a character drawing
 into: its colour PSD or its layer directory. No editor needs to be running.
 
 For an unlayered drawing, see `catchlight-editor split --help` (two paid
 Gemini requests). To rig the resulting folder without further requests:
-  catchlight-editor rig portrait-layers -o portrait.clm
+  catchlight-editor rig portrait-layers -o portrait.clp
 
-  -o, --output <file>          the .clm to write
+  -o, --output <file>          a new .clp Project with tuning, or a .clm export
   --without <step>             skip blush, hair-shadow, clothing-shadows,
                                hair-tuning or head-graph; repeat it to skip
                                more
@@ -126,13 +126,13 @@ fn parse(args: &[OsString]) -> Result<Rig> {
         }
     }
     rig.source = source.ok_or_else(|| anyhow!("rig needs a source\n\n{USAGE}"))?;
-    rig.output = output.ok_or_else(|| anyhow!("rig needs -o <model.clm>\n\n{USAGE}"))?;
+    rig.output = output.ok_or_else(|| anyhow!("rig needs -o <project.clp>\n\n{USAGE}"))?;
     if !rig
         .output
         .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("clm"))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("clp") || ext.eq_ignore_ascii_case("clm"))
     {
-        bail!("the output must have the .clm extension");
+        bail!("the output must have a .clp or .clm extension");
     }
     if rig.no_head_graph && rig.head_graph.is_some() {
         bail!("--head-graph is given and skipped\n\n{USAGE}");
@@ -244,6 +244,21 @@ impl Rig {
                 ),
             }
         }
+        if self
+            .output
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("clp"))
+        {
+            let name = self
+                .output
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| anyhow!("the output name must be UTF-8"))?;
+            let contents = character.build_project(name, &art)?;
+            let store = catchlight_project_sqlite::ClpFile::create(&self.output)?;
+            catchlight_project::Project::create(&store, &contents)?;
+            return Ok(());
+        }
         let model = character.build(&art)?.to_clm_bytes()?;
         let directory = match self.output.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -281,7 +296,7 @@ mod tests {
         let rig = parsed(&[
             "girl.psd",
             "-o",
-            "out/girl.clm",
+            "out/girl.clp",
             "--without",
             "blush",
             "--without",
@@ -304,7 +319,7 @@ mod tests {
         ]);
         let wanted = Rig {
             source: "girl.psd".into(),
-            output: "out/girl.clm".into(),
+            output: "out/girl.clp".into(),
             options: Options {
                 blush: false,
                 hair_shadow: false,

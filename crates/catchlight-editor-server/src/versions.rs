@@ -506,6 +506,7 @@ impl Editor {
             Prepared::New(adding) => {
                 let info = adding.record.info.clone();
                 s.versions.add(&mut s.files, adding)?;
+                s.files.save_tuning(info.version)?;
                 s.hand_files_to_project();
                 Ok((info, true))
             }
@@ -579,6 +580,7 @@ impl Editor {
                 let model = Model::from_clm_bytes(&bytes)?;
                 self.edit_session_captured(session, |s| {
                     s.check_revision(if_rev)?;
+                    s.files.restore_tuning(version)?;
                     s.model.replace_from(&model);
                     if let Some(job) = &job {
                         crate::character_job::restore_record(&mut s.files, job)?;

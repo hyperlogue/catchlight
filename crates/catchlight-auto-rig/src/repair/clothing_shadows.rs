@@ -363,7 +363,7 @@ impl Band<'_> {
     }
 }
 
-pub fn clothing_shadows(layers: &mut Layers) {
+pub fn clothing_shadows(layers: &mut Layers) -> super::Clothing {
     let length = garmentshadow::throw(layers);
     let mut gains: BTreeMap<usize, Rgb> = BTreeMap::new();
     let mut targets: Vec<Vec<String>> = vec![Vec::new(); layers.parts.len()];
@@ -393,7 +393,9 @@ pub fn clothing_shadows(layers: &mut Layers) {
             held.zip_apply(&native, |held, &value| held[c] = held[c].max(value));
         }
     });
+    let mut clothing = BTreeMap::new();
     for (index, gain) in gains {
+        let drawn = layers.parts[index].image.clone();
         layers.parts[index].image.zip_apply(&gain, |pixel, &gain| {
             if pixel[3] > 128 && highest(gain) > 0.0 {
                 for c in 0..3 {
@@ -402,6 +404,10 @@ pub fn clothing_shadows(layers: &mut Layers) {
                 }
             }
         });
+        let part = &layers.parts[index];
+        if drawn != part.image {
+            clothing.insert(part.name.clone(), (drawn, part.image.clone()));
+        }
     }
     let shadows: Vec<Option<Part>> = layers
         .parts
@@ -430,4 +436,5 @@ pub fn clothing_shadows(layers: &mut Layers) {
         })
         .flat_map(|(part, shadow)| shadow.into_iter().chain([part]))
         .collect();
+    clothing
 }

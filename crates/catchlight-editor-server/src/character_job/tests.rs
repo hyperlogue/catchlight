@@ -900,6 +900,17 @@ fn a_rig_over_hand_edits_saves_a_version_that_brings_back_model_and_job() {
     assert!(first.saved.is_none());
     assert!(jobs.versions(&id).is_empty());
 
+    let tuning = || {
+        let files = jobs.files(&id).held().unwrap();
+        files
+            .extension(
+                &catchlight_auto_rig::tuning::key().unwrap(),
+                &catchlight_project::MemoryStore::new(),
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let initial = tuning();
     jobs.hand_edit(&id, "by hand");
     assert!(jobs.jobs().hand_edited(id).unwrap());
     let edited = jobs.model(&id);
@@ -917,7 +928,9 @@ fn a_rig_over_hand_edits_saves_a_version_that_brings_back_model_and_job() {
     assert!(!jobs.jobs().hand_edited(id).unwrap());
     assert_ne!(jobs.model(&id), edited);
 
+    assert_ne!(tuning(), initial);
     jobs.restore(&id, saved.version);
+    assert_eq!(tuning(), initial);
     assert_eq!(jobs.model(&id), edited);
     let restored: serde_json::Value = serde_json::from_slice(&jobs.file(&id, RECORD)).unwrap();
     let mut was: serde_json::Value = serde_json::from_slice(&kept_settings).unwrap();

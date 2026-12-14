@@ -17,6 +17,7 @@ gemini = ["dep:base64", "dep:ureq"]
 catchlight-core.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
+catchlight-project.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 glam.workspace = true
 image = { workspace = true, features = ["jpeg"] }

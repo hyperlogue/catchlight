@@ -18,6 +18,11 @@ pub struct KeptFiles {
     changed: bool,
 }
 
+fn tuning_prefix() -> io::Result<String> {
+    let key = catchlight_auto_rig::tuning::key().map_err(io::Error::other)?;
+    Ok(catchlight_project::extension_prefix(&key))
+}
+
 impl KeptFiles {
     pub(crate) fn new(files: Files, store: Option<Arc<dyn ProjectStore>>) -> Self {
         Self {
@@ -29,6 +34,47 @@ impl KeptFiles {
 
     pub(crate) const fn files(&self) -> &Files {
         &self.files
+    }
+
+    pub(crate) fn install_tuning(&mut self, incoming: &Files) -> io::Result<()> {
+        let prefix = tuning_prefix()?;
+        self.copy_tuning(incoming, &prefix, &prefix)
+    }
+
+    pub(crate) fn save_tuning(&mut self, version: u64) -> io::Result<()> {
+        self.copy_tuning(
+            &self.files.clone(),
+            &tuning_prefix()?,
+            &format!("versions/tuning/{version}/"),
+        )
+    }
+
+    pub(crate) fn restore_tuning(&mut self, version: u64) -> io::Result<()> {
+        self.copy_tuning(
+            &self.files.clone(),
+            &format!("versions/tuning/{version}/"),
+            &tuning_prefix()?,
+        )
+    }
+
+    // Copy references within the same Project without reading large rows.
+    fn copy_tuning(&mut self, source: &Files, from: &str, to: &str) -> io::Result<()> {
+        let mut files = self.files.clone();
+        for name in self.files.names().filter(|name| name.starts_with(to)) {
+            files.remove(name);
+        }
+        for (name, file) in source.iter() {
+            if let Some(tail) = name.strip_prefix(from) {
+                files
+                    .insert_file(format!("{to}{tail}"), file.clone())
+                    .map_err(io::Error::other)?;
+            }
+        }
+        if files != self.files {
+            self.files = files;
+            self.changed = true;
+        }
+        Ok(())
     }
 
     /// The files as they are now, to read once the session is unlocked.

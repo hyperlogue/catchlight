@@ -86,9 +86,7 @@ struct Turn {
 
 impl Turn {
     fn target(&self) -> f64 {
-        let relief = self.lead * self.lip_height;
-        let reference = relief.clamp(REVIEWED_LEAD.0, REVIEWED_LEAD.1);
-        1.0 + PREFERRED_MOUTH_LEAD * relief / reference
+        1.0 + PREFERRED_MOUTH_LEAD * self.unit()
     }
 }
 
@@ -266,6 +264,92 @@ pub fn calibrate(model: &mut Model) -> Result<Calibration> {
     Ok(Calibration::Applied)
 }
 
+/// Lead is the extra share of eye travel before the rig scales it by face relief.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LeadRange {
+    pub min: f64,
+    pub default: f64,
+    pub max: f64,
+}
+
+impl Turn {
+    fn unit(&self) -> f64 {
+        let relief = self.lead * self.lip_height;
+        relief / relief.clamp(REVIEWED_LEAD.0, REVIEWED_LEAD.1)
+    }
+
+    fn current(&self) -> f64 {
+        self.travel
+            .iter()
+            .map(|(_, t)| t.ratio() - 1.0)
+            .sum::<f64>()
+            / (self.travel.len() as f64 * self.unit())
+    }
+
+    fn at(&self, model: &Model, lead: f64) -> Result<Option<Model>> {
+        let per = (lead - self.current()) * self.unit();
+        let shifts: Vec<_> = self
+            .travel
+            .iter()
+            .map(|(yaw, t)| yaw.signum() * t.eye() * per)
+            .collect();
+        if shifts
+            .iter()
+            .any(|d| !d.is_finite() || d.abs() > MAX_FACE_SHARE * self.width)
+        {
+            return Ok(None);
+        }
+        let mut candidate = model.clone();
+        shift(&mut candidate, self, &shifts)?;
+        Ok(check(&candidate, self, 1.0 + lead * self.unit())?
+            .is_none()
+            .then_some(candidate))
+    }
+}
+
+pub fn lead_range(model: &Model) -> Result<Option<LeadRange>> {
+    let Ok(turn) = measure(model)? else {
+        return Ok(None);
+    };
+    if turn.unit() <= 0.0 {
+        return Ok(None);
+    }
+    let default = turn.current();
+    if !default.is_finite() || check(model, &turn, 1.0 + default * turn.unit())?.is_some() {
+        return Ok(None);
+    }
+    let end = |mut limit: f64| -> Result<f64> {
+        if turn.at(model, limit)?.is_some() {
+            return Ok(limit);
+        }
+        let mut held = default;
+        for _ in 0..6 {
+            let mid = f64::midpoint(limit, held);
+            if turn.at(model, mid)?.is_some() {
+                held = mid;
+            } else {
+                limit = mid;
+            }
+        }
+        Ok(held)
+    };
+    let min = end(default.min(0.0))?;
+    let max = end(default.max(2.0 * PREFERRED_MOUTH_LEAD))?;
+    Ok((max > min).then_some(LeadRange { min, max, default }))
+}
+
+pub(crate) fn with_lead(model: &Model, lead: f64) -> Result<Model> {
+    if let Ok(turn) = measure(model)?
+        && turn.unit() > 0.0
+        && let Some(candidate) = turn.at(model, lead)?
+    {
+        return Ok(candidate);
+    }
+    Err(crate::RigError::Rig(
+        "mouth lead fails the face travel checks".into(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use catchlight_core::formats::clm::{ClmMesh, TextureAlpha, TextureEncoding};
@@ -321,6 +405,36 @@ mod tests {
             }
         }
         Ok(model)
+    }
+
+    #[test]
+    fn tuning_the_lead_changes_eye_relative_motion_within_the_calibrated_range() {
+        use crate::tuning::{self, Settings};
+        let mut model = face(9.0).unwrap();
+        calibrate(&mut model).unwrap();
+        let mut held =
+            tuning::create("head".into(), model, false, crate::repair::Clothing::new()).unwrap();
+        let store = catchlight_project::MemoryStore::new();
+        let range = tuning::read(&held, &store)
+            .unwrap()
+            .unwrap()
+            .mouth_lead
+            .unwrap();
+        let at = |lead| Settings {
+            mouth_lead: Some(lead),
+            ..Settings::default()
+        };
+        let mut positions = Vec::new();
+        for lead in [range.min, range.max, range.default] {
+            tuning::apply(&mut held, &store, at(lead)).unwrap();
+            let turn = measure(&held.model).unwrap().unwrap();
+            assert!((turn.current() - lead).abs() < 1e-5);
+            positions.push(turn.travel[0].1.ratio());
+        }
+        assert!(positions[0] < positions[2] && positions[2] < positions[1]);
+        for lead in [f64::NAN, range.max + 0.1, range.min - 0.1] {
+            assert!(tuning::apply(&mut held, &store, at(lead)).is_err());
+        }
     }
 
     #[test]

@@ -1181,7 +1181,7 @@ impl<'a> CharacterJobs<'a> {
     fn install(
         &self,
         session: SessionId,
-        model: &Model,
+        model: &catchlight_project::ProjectModel,
         mut rigging: Rigging,
     ) -> Result<Option<VersionInfo>, EditorError> {
         let editor = self.editor;
@@ -1202,7 +1202,8 @@ impl<'a> CharacterJobs<'a> {
                 };
                 Some(editor.save_version_in(s, draft, now)?)
             };
-            s.model.replace_from(model);
+            s.files.install_tuning(&model.files)?;
+            s.model.replace_from(&model.model);
             rigging.model = crate::lifecycle::sha256(&s.model.to_clm_bytes()?);
             record.rigged = Some(rigging);
             record.changed = now.max(record.changed);

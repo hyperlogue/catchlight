@@ -9,6 +9,8 @@ pub enum RigError {
     Rig(String),
     #[error("image: {0}")]
     Image(#[from] image::ImageError),
+    #[error(transparent)]
+    Project(#[from] catchlight_project::ProjectError),
     #[error("manifest: {0}")]
     Json(#[from] serde_json::Error),
     #[error("model: {0}")]

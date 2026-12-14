@@ -34,6 +34,8 @@ tracing.workspace = true
 # `tracing-log` carries gpui's `log` records into the same log.
 tracing-subscriber = { workspace = true, features = ["tracing-log"] }
 wgpu.workspace = true
+catchlight-project.workspace = true
+catchlight-project-sqlite.workspace = true
 
 [lints]
 workspace = true
