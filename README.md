@@ -240,7 +240,7 @@ Most Rust apps only need the top-level `catchlight` crate:
 
 ```toml
 [dependencies]
-catchlight = { version = "0.12", features = ["wgpu"] }
+catchlight = { version = "0.13", features = ["wgpu"] }
 ```
 
 Omit `wgpu` if you want to evaluate animations without rendering. For Bevy, use

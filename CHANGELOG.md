@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.13.0] - 2026-12-14
+
+### New
+
+- **Keep several models in one project.** A `.clp` file holds each model’s
+  saved versions, reviews and character jobs. The Editor saves edits in
+  the background. Reopen projects from the browser library or download a
+  copy to work on from the command line.
+- **Tune a rig without starting over.** Build an articulated character
+  from segmented layers and individual expression images. Preview hair,
+  mouth and clothing changes with `catchlight-cli project tuning`, then
+  apply them to the project or revert them later.
+- **Bring characters into TyranoBuilder.** Build the plugin and sample
+  scene from `packages/tyrano`. Characters can follow the pointer and
+  move their mouths in time with voice playback or text as it appears.
+
+### Fixed
+
+- **Protect saved work.** Save As requires an unused destination, and
+  the CLI rejects exports that would overwrite the source. The web
+  editor offers a retry if a save fails before a download.
+- **Keep the drawing together in motion.** Sleeves stay attached to the
+  torso, chin shadows stay on the neck and smiling eyes keep their
+  shape through blinks.
+- **Release the camera and microphone after setup errors.** If face
+  tracking or lip sync fails to start, the browser stops the capture.
+
+### Removed
+
+- **Browser storage and manifest APIs.** `@catchlight/editor-core`
+  drops `OpfsStorage` and `Editor.importManifest`. The in-tab editor
+  stores projects in IndexedDB. Use `Editor.importProject` to open
+  a `.clp` file.
+
 ## [0.12.0] - 2026-12-11
 
 ### New
@@ -605,6 +639,7 @@ Removed below).
   (e.g., `import { CatchlightEditor } from "@catchlight/editor-ui"` and
   `@catchlight/editor-ui/theme.css`).
 
+[0.13.0]: https://github.com/hyperlogue/catchlight/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/hyperlogue/catchlight/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/hyperlogue/catchlight/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/hyperlogue/catchlight/compare/v0.9.0...v0.10.0
