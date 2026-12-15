@@ -1,5 +1,14 @@
 use super::*;
 
+impl crate::collect::RenderList {
+    /// Whether any blend needs a [copyable target](RenderTarget::copyable)
+    /// to read the pixels behind it.
+    #[must_use]
+    pub fn needs_copyable_target(&self) -> bool {
+        self.drawables().any(|d| is_dst_in_shader(d.blend_mode()))
+    }
+}
+
 /// Views past the last are refused rather than wrapping onto a slot an
 /// already-recorded command buffer still reads.
 #[doc(hidden)]
@@ -227,8 +236,7 @@ impl WgpuRenderer {
             .map(|p| p.begin_query("render_list", encoder));
 
         // Keeps frames without shader-math modes on the plain render path.
-        let drawables = || lists.iter().flat_map(|list| list.drawables());
-        let dst_in_shader_present = drawables().any(|d| is_dst_in_shader(d.blend_mode()));
+        let dst_in_shader_present = lists.iter().any(|list| list.needs_copyable_target());
         let dst_in_shader_active = dst_in_shader_present && target.texture.is_some();
         if dst_in_shader_present && !dst_in_shader_active {
             // Once per process: the plain render path hits this every frame.
@@ -249,7 +257,9 @@ impl WgpuRenderer {
         // One slot per drawable, composite child and mask source, plus one per
         // dst-in-shader part and masked dst-in-shader composite.
         let dst_in_shader_extra = if dst_in_shader_active {
-            drawables()
+            lists
+                .iter()
+                .flat_map(|list| list.drawables())
                 .filter(|d| match d {
                     DrawableInfo::Part { .. } => is_dst_in_shader(d.blend_mode()),
                     DrawableInfo::Composite { mask_sources, .. } => {

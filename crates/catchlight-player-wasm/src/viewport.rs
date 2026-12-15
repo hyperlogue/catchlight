@@ -473,8 +473,8 @@ struct Inner {
     format: wgpu::TextureFormat,
     /// What the surface was configured with, for leaving transparency.
     opaque_alpha: wgpu::CompositeAlphaMode,
-    /// Where a transparent frame is rendered when the target is a surface; an
-    /// extra has its own texture either way.
+    /// Transparent frames need alpha conversion. WebGL2 surfaces also lack
+    /// COPY_SRC for blends that read the destination.
     offscreen: Option<Offscreen>,
 }
 
@@ -646,11 +646,24 @@ impl Inner {
         let view_proj =
             create_orthographic_camera_at(self.camera.height, aspect, self.camera.center);
 
+        let mut scene = self
+            .scene
+            .try_borrow_mut()
+            .map_err(|_| "the scene is already borrowed on this frame".to_string())?;
+        // The timestamp, not a `dt`: the scene derives the step, so a second canvas
+        // in this animation frame advances nothing. Stale again while the puppet is
+        // still moving.
+        if scene.frame(now_ms, &mut self.list)? {
+            self.dirty = true;
+        }
+
+        let needs_copy =
+            matches!(self.target, Target::Main(_)) && self.list.needs_copyable_target();
         match &mut self.target {
             Target::Extra(extra) => {
                 extra.ensure(&self.device, rendered);
             }
-            _ if transparent => {
+            _ if transparent || needs_copy => {
                 if self
                     .offscreen
                     .as_ref()
@@ -667,17 +680,6 @@ impl Inner {
                 }
             }
             _ => self.offscreen = None,
-        }
-
-        let mut scene = self
-            .scene
-            .try_borrow_mut()
-            .map_err(|_| "the scene is already borrowed on this frame".to_string())?;
-        // The timestamp, not a `dt`: the scene derives the step, so a second canvas
-        // in this animation frame advances nothing. Stale again while the puppet is
-        // still moving.
-        if scene.frame(now_ms, &mut self.list)? {
-            self.dirty = true;
         }
 
         let borrowed = match &self.target {
@@ -703,7 +705,8 @@ impl Inner {
         let target = match (&self.target, &self.offscreen) {
             (Target::Extra(extra), _) => RenderTarget::copyable(&extra.view),
             (_, Some(offscreen)) => RenderTarget::copyable(&offscreen.view),
-            _ => RenderTarget::new(&view),
+            (Target::Own(_), None) => RenderTarget::copyable(&view),
+            (Target::Main(_), None) => RenderTarget::new(&view),
         };
 
         let renderer = scene
@@ -743,7 +746,7 @@ impl Inner {
                     &view,
                     &offscreen.bind,
                     rendered,
-                    true,
+                    transparent,
                     wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 );
             }
@@ -756,7 +759,7 @@ impl Inner {
         let source = match (copy, &self.target, &self.offscreen) {
             (Copy::No, ..) => None,
             (_, Target::Extra(extra), _) if transparent => Some((&extra.texture, true)),
-            (_, _, Some(offscreen)) => Some((&offscreen.texture, true)),
+            (_, _, Some(offscreen)) if transparent => Some((&offscreen.texture, true)),
             (_, Target::Own(_), None) => Some((&frame.texture, false)),
             _ => None,
         };
