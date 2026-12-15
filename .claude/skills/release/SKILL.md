@@ -13,9 +13,10 @@ description: Prepare or cut a Catchlight release with changelog review, a shared
    user-visible bullets with bold lead-ins, and only `New`, `Fixed`, and
    `Removed` sections (omit empty sections). Preserve existing changelog entries
    and include the version's compare link.
-2. Run `allgather guide` and publish the draft as a files doc titled
-   `Catchlight vX.Y.Z changelog` in the catchlight project, holding the
-   complete proposed `CHANGELOG.md`. Share its link and revise that doc during
+2. Run `allgather guide`, then use `allgather doc create --request-review`
+   to publish the complete proposed `CHANGELOG.md` as a files doc titled
+   `Catchlight vX.Y.Z changelog` in the catchlight project and assign the
+   owner a review task. Share its link and revise that doc during
    review; keep repository release files unchanged until approval. The human
    approves in chat or in a comment on the doc. Read the doc's comments once
    more, then proceed without asking for a second confirmation. If allgather
