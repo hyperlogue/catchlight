@@ -3,6 +3,7 @@ use glam::{DVec2, dvec2};
 use super::frame::SIDES;
 use super::layers::{SOLID, Stack};
 use super::legs::{HIP_SWING, Stance};
+use super::seam::Seam;
 use super::tree::{Axis, Deform, Group, Node, Param, Part};
 
 #[derive(Clone, Copy)]
@@ -73,6 +74,25 @@ pub fn piece(joint: &str) -> Option<String> {
         .then(|| format!("{}-{side}", segment.name))
 }
 
+const KEYS: [f64; 5] = [-1., -0.5, 0., 0.5, 1.];
+
+fn turn(p: DVec2, pivot: DVec2, radians: f64) -> DVec2 {
+    pivot + DVec2::from_angle(radians).rotate(p - pivot)
+}
+
+fn travel(segment: Segment, side: &str) -> f64 {
+    segment.degrees.to_radians() * if side == "l" { 1. } else { -1. }
+}
+
+/// The shoulder group turns the whole arm. Turn the sewn part of the sleeve
+/// back, so it stays on the body and the cloth between stretches.
+fn sewn<'a>(segment: Segment, side: &str, pivot: DVec2, seam: &'a Seam) -> Deform<'a> {
+    let angle = travel(segment, side);
+    Deform::each([axis(segment, side, KEYS)], move |p, v| {
+        turn(p, pivot, angle * v[0] * (seam.free(p) - 1.0))
+    })
+}
+
 fn axis(segment: Segment, side: &str, keys: [f64; 5]) -> Axis {
     let param = Param {
         id: segment.control(side).into(),
@@ -90,7 +110,7 @@ fn joint<'a>(
     blend: f64,
     stance: Option<Stance>,
 ) -> Deform<'a> {
-    let turn = move |p: DVec2, radians: f64| pivot + DVec2::from_angle(radians).rotate(p - pivot);
+    let turn = move |p: DVec2, radians: f64| turn(p, pivot, radians);
     if segment.joint == "hip"
         && let Some(stance) = stance
     {
@@ -103,19 +123,16 @@ fn joint<'a>(
     let angle = if segment.joint == "hip" {
         -HIP_SWING
     } else {
-        segment.degrees.to_radians() * if side == "l" { 1. } else { -1. }
+        travel(segment, side)
     };
-    Deform::each(
-        [axis(segment, side, [-1., -0.5, 0., 0.5, 1.])],
-        move |p, v| {
-            let weight = if blend > 0.0 {
-                crate::ops::math::smoothstep((p.y - pivot.y) / blend)
-            } else {
-                1.0
-            };
-            turn(p, angle * v[0] * weight)
-        },
-    )
+    Deform::each([axis(segment, side, KEYS)], move |p, v| {
+        let weight = if blend > 0.0 {
+            crate::ops::math::smoothstep((p.y - pivot.y) / blend)
+        } else {
+            1.0
+        };
+        turn(p, angle * v[0] * weight)
+    })
 }
 
 // Work from the tip inward so a proximal joint carries all distal bends.
@@ -126,6 +143,7 @@ fn chain<'a>(
     side: &str,
     segments: [Segment; 3],
     stance: Option<Stance>,
+    seam: Option<&'a Seam>,
 ) -> Vec<Node<'a>> {
     let mut children = Vec::new();
     for (i, segment) in segments.iter().enumerate().rev() {
@@ -133,9 +151,8 @@ fn chain<'a>(
         let Some(at) = rest.iter().position(|p| p.layer.name == name) else {
             continue;
         };
-        let part = rest.remove(at);
+        let mut part = rest.remove(at);
         let layer = part.layer;
-        children.push(part.into());
         let pivot = layer.pivot.or_else(|| {
             let bounds = layer.bbox(SOLID)?;
             let previous = i.checked_sub(1).and_then(|j| {
@@ -153,6 +170,12 @@ fn chain<'a>(
                 },
             ))
         });
+        if i == 0
+            && let (Some(pivot), Some(seam)) = (pivot, seam)
+        {
+            part.deforms.push(sewn(*segment, side, pivot, seam));
+        }
+        children.push(part.into());
         if let Some(pivot) = pivot {
             // Keep the buried cap in the upper piece. Rotating it past
             // the outline exposes the straight edge of the cut.
@@ -166,10 +189,17 @@ fn chain<'a>(
                 0.0
             };
             let bend = joint(*segment, side, pivot, blend, stance);
+            // The body reaches a sewn sleeve through this lattice. Any
+            // coarser than the body's own, and the hold on the seam is lost.
+            let cells = if i == 0 && seam.is_some() {
+                (16, 36)
+            } else {
+                (2, 2)
+            };
             let mut group = Group::new(
                 format!("{} {side} pivot", segment.joint),
                 [bend],
-                (2, 2),
+                cells,
                 children,
             );
             if blend > 0.0 {
@@ -181,8 +211,13 @@ fn chain<'a>(
     children
 }
 
-pub(super) fn arm<'a>(rest: &mut Vec<Part<'a>>, stack: &Stack, side: &str) -> Vec<Node<'a>> {
-    chain(rest, stack, side, ARM, None)
+pub(super) fn arm<'a>(
+    rest: &mut Vec<Part<'a>>,
+    stack: &Stack,
+    side: &str,
+    seam: Option<&'a Seam>,
+) -> Vec<Node<'a>> {
+    chain(rest, stack, side, ARM, None, seam)
 }
 
 pub(super) fn legs<'a>(rest: &mut Vec<Part<'a>>, stack: &Stack) -> Vec<Node<'a>> {
@@ -199,6 +234,6 @@ pub(super) fn legs<'a>(rest: &mut Vec<Part<'a>>, stack: &Stack) -> Vec<Node<'a>>
     };
     SIDES
         .into_iter()
-        .flat_map(|side| chain(rest, stack, side, LEG, stance))
+        .flat_map(|side| chain(rest, stack, side, LEG, stance, None))
         .collect()
 }

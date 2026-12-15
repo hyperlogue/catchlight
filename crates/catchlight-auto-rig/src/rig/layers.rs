@@ -667,8 +667,7 @@ fn joined_chest(stack: &Stack) -> Option<(usize, Rgba8)> {
     let chest = &stack.layers[index];
     let (neck, shadow) = (stack.get("neck")?, stack.get("face-shadow")?);
     let plain = |p: &Layer| p.opacity == 1.0 && p.masks.is_empty() && p.blend == Blend::Normal;
-    if shadow.blend != Blend::Multiply
-        || !shadow.masks.contains(&neck.name)
+    if !shadow.masks.contains(&neck.name)
         || !(neck.rank < shadow.rank && shadow.rank < chest.rank)
         || !plain(neck)
         || !plain(chest)

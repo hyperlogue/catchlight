@@ -3,9 +3,10 @@ use std::fmt;
 use std::rc::Rc;
 
 use catchlight_core::formats::clm::{
-    ClmBinding, ClmBindingValues, ClmCell, ClmCells, ClmParam, ClmStructure,
+    ClmBinding, ClmBindingValues, ClmCell, ClmCells, ClmNode, ClmNodeKind, ClmParam, ClmSlot,
+    ClmSlotPair, ClmStructure, ClmWeld,
 };
-use catchlight_core::{InterpolateMode, ModelError, NodeId, ParamId};
+use catchlight_core::{InterpolateMode, ModelError, NodeId, ParamId, SlotId};
 use glam::{DVec2, dvec2};
 
 use super::frame::Roll;
@@ -396,12 +397,21 @@ pub struct Binding {
     pub values: ClmBindingValues,
 }
 
+/// Vertices of two parts, by name, that meet at rest and stay together.
+/// The second part follows the first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Weld {
+    pub parts: [String; 2],
+    pub pairs: Vec<[usize; 2]>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Model {
     pub nodes: Vec<clm::Node>,
     pub params: Vec<Param>,
     pub bindings: Vec<Binding>,
     pub sensors: Vec<(usize, Sensor)>,
+    pub welds: Vec<Weld>,
 }
 
 #[must_use]
@@ -562,7 +572,44 @@ impl Model {
             ..ClmStructure::default()
         };
         compact::bindings(&mut doc.bindings);
+        for weld in &self.welds {
+            doc.welds.push(self.weld(weld, &mut doc.nodes)?);
+        }
         Ok(doc)
+    }
+
+    fn weld(&self, weld: &Weld, rows: &mut [ClmNode]) -> Result<ClmWeld> {
+        let mut ends = Vec::with_capacity(2);
+        for name in &weld.parts {
+            let found = self
+                .nodes
+                .iter()
+                .position(|node| node.name == *name && matches!(node.kind, NodeKind::Part(_)));
+            ends.push(found.ok_or_else(|| RigError::Rig(format!("no part {name} to weld")))?);
+        }
+        let mut pairs = Vec::with_capacity(weld.pairs.len());
+        for (count, vertices) in weld.pairs.iter().enumerate() {
+            let slot =
+                SlotId::new(format!("{}-seam-{count}", weld.parts[1])).map_err(ModelError::from)?;
+            for (&end, &vertex) in ends.iter().zip(vertices) {
+                if let ClmNodeKind::Part(part) = &mut rows[end].kind {
+                    part.slots.push(ClmSlot {
+                        id: slot.clone(),
+                        vertex: Some(vertex as u32),
+                    });
+                }
+            }
+            pairs.push(ClmSlotPair {
+                a: slot.clone(),
+                b: slot,
+                weight: 1.0,
+            });
+        }
+        Ok(ClmWeld {
+            a: rows[ends[0]].id.clone(),
+            b: rows[ends[1]].id.clone(),
+            pairs,
+        })
     }
 }
 

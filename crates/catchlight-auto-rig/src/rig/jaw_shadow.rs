@@ -1,9 +1,92 @@
 use glam::{DVec2, dvec2};
 
 use super::frame::Anchors;
-use super::layers::Layer;
+use super::layers::{Layer, Rect, SOLID, Stack};
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{interp, linspace};
+
+/// A cast cut to the neck's width uncovers one side of the neck once it
+/// slides after the chin. Continue both sides, at their depth below the jaw.
+pub fn with_wide_cast(mut stack: Stack) -> Stack {
+    let wide = stack.position("face-shadow").and_then(|at| {
+        let (neck, face) = (stack.get("neck")?, stack.get("face")?);
+        let cast = &stack.layers[at];
+        let masked = cast.masks.contains(&neck.name);
+        Some((
+            at,
+            widened(cast, &neck.bbox(SOLID)?, face).filter(|_| masked)?,
+        ))
+    });
+    if let Some((at, wide)) = wide {
+        stack.layers[at] = wide;
+    }
+    stack
+}
+
+fn widened(cast: &Layer, neck: &Rect, face: &Layer) -> Option<Layer> {
+    let scale = cast.texels_per_unit();
+    let [x, y, w, h] = cast.place;
+    let reach = 0.5 * neck.w();
+    let texels = |gap: f64| (gap * scale.x).ceil().max(0.0) as usize;
+    let (left, right) = (
+        texels(x - (neck.x0 - reach)),
+        texels(neck.x1 + reach - (x + w)),
+    );
+    let (rows, cols) = cast.image.shape();
+    let painted = |c: &usize| (0..rows).any(|r| cast.image[(r, *c)][3] > 0);
+    let (first, last) = ((0..cols).find(painted)?, (0..cols).rfind(painted)?);
+    // Step in from the cut, whose texels thin out.
+    let inset = (cols / 20).max(1);
+    let (first, last) = (first + inset, last.checked_sub(inset)?);
+    if left + right == 0 || first >= last {
+        return None;
+    }
+    let bounds = face.bbox(SOLID)?;
+    let jaw = |column: f64| {
+        let x = column.clamp(bounds.x0 + 1.0, bounds.x1 - 1.0);
+        let step = 1.0 / face.texels_per_unit().y;
+        let mut at = bounds.y1;
+        while at > bounds.y0 && face.sample(dvec2(x, at)) < SOLID {
+            at -= step;
+        }
+        at
+    };
+    let canvas = |column: usize| x + (column as f64 + 0.5 - left as f64) / scale.x;
+    let lift =
+        |column: usize, edge: usize| (jaw(canvas(left + edge)) - jaw(canvas(column))) * scale.y;
+    let outside = (0..left + first).map(|c| (c, first));
+    let outside = outside.chain((left + last + 1..left + cols + right).map(|c| (c, last)));
+    let lifts: Vec<(usize, usize, f64)> =
+        outside.map(|(c, edge)| (c, edge, lift(c, edge))).collect();
+    let top = lifts
+        .iter()
+        .fold(0.0, |top, lift| lift.2.max(top))
+        .ceil()
+        .min(rows as f64) as usize;
+    let mut image = cast.image.pad(top, 0, left, right, [0; 4]);
+    for (column, edge, lift) in lifts {
+        for row in 0..rows + top {
+            let from = row as f64 - top as f64 + lift;
+            let inside = from >= 0.0 && from < rows as f64;
+            image[(row, column)] = if inside {
+                cast.image[(from as usize, edge)]
+            } else {
+                [0; 4]
+            };
+        }
+    }
+    Some(Layer {
+        place: [
+            x - left as f64 / scale.x,
+            y - top as f64 / scale.y,
+            w + (left + right) as f64 / scale.x,
+            h + top as f64 / scale.y,
+        ],
+        alpha: image.alpha_unit(),
+        image,
+        ..cast.clone()
+    })
+}
 
 /// Lower envelope of the face in the head's aligned frame, with the shadow
 /// evaluated at the neck's columns. A rotated V-shaped chin slides across the

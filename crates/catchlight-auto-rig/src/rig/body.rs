@@ -6,6 +6,7 @@ use super::fields::{self, Tuning};
 use super::frame::{Anchors, SIDES, mean};
 use super::layers::{Rect, SOLID, Stack};
 use super::pitch::Fit;
+use super::seam::Seam;
 use crate::ops::math::{interp, linspace, percentile, smoothstep};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -28,10 +29,11 @@ impl Lean {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Arm {
     pub root: DVec2,
     pub length: f64,
+    pub seam: Option<Seam>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -170,7 +172,17 @@ impl Body {
                 .and_then(|l| l.pivot)
                 .unwrap_or_else(|| mean(shoulder.copied()));
             let length = (y1 - root.y).max(1.0);
-            arms.insert(side, Arm { root, length });
+            let seam = stack
+                .piece(&format!("upper-arm-{side}"))
+                .and_then(|sleeve| {
+                    let elbow = stack
+                        .piece(&format!("forearm-{side}"))
+                        .and_then(|l| l.pivot);
+                    let elbow =
+                        elbow.or_else(|| sleeve.bbox(SOLID).map(|b| dvec2(b.cx(), b.y1)))?;
+                    Seam::measure(sleeve, stack.piece("torso")?, sleeve.pivot?, elbow)
+                });
+            arms.insert(side, Arm { root, length, seam });
             let chest: Vec<f64> = points
                 .iter()
                 .filter(|p| low < p.y && p.y < high)
@@ -309,7 +321,7 @@ impl Body {
                     ..bent.rigid(arm.root, 0.18)
                 };
                 points
-                    .map(|p| torso(p).lerp(hanging.at(p), arm.attach(p, 0.18)))
+                    .map(|p| torso(p).lerp(hanging.at(p), arm.free(p, 0.18)))
                     .collect()
             }
         }
@@ -333,7 +345,7 @@ impl Body {
                 .zip(posed)
                 .map(|(p, q)| {
                     let local = smoothstep((waist - p.y) / reach);
-                    p.lerp(q, local + arm.attach(*p, 0.18) * (shoulder - local))
+                    p.lerp(q, local + arm.free(*p, 0.18) * (shoulder - local))
                 })
                 .collect();
         }
@@ -356,7 +368,7 @@ impl Body {
             Role::Torso => torso(*p),
             Role::Arm(arm) => {
                 let hanging = *p + torso(arm.root) - arm.root;
-                torso(*p).lerp(hanging, arm.attach(*p, 0.18))
+                torso(*p).lerp(hanging, arm.free(*p, 0.18))
             }
         };
         points.iter().map(breathe).collect()
@@ -374,9 +386,14 @@ impl Body {
 }
 
 impl Arm {
+    /// 0 where the arm moves with the torso, 1 where it hangs from the
+    /// shoulder. Without a seam the first `share` of the arm blends.
     #[must_use]
-    pub fn attach(&self, p: DVec2, share: f64) -> f64 {
-        smoothstep((p.y - self.root.y) / (self.length * share).max(1.0))
+    pub fn free(&self, p: DVec2, share: f64) -> f64 {
+        match &self.seam {
+            Some(seam) => seam.free(p),
+            None => smoothstep((p.y - self.root.y) / (self.length * share).max(1.0)),
+        }
     }
 }
 

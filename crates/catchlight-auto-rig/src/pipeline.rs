@@ -13,6 +13,7 @@ use crate::rig::fits::{fit_hair, fit_mouth};
 use crate::rig::frame::{self, Anchors};
 use crate::rig::head_fit::{self, HeadFit};
 use crate::rig::head_track::{self, Track};
+use crate::rig::jaw_shadow::with_wide_cast;
 use crate::rig::layers::{Stack, with_chest_shadow_join, with_head_guide, with_neck_under_face};
 
 #[derive(Debug, Clone, Default)]
@@ -32,7 +33,7 @@ struct FittedHead {
 
 fn prepare(stack: Stack, anchors: Anchors, middle: Option<&headgraph::Front>) -> Stack {
     let stack = with_head_guide(stack, Some(anchors), middle);
-    with_neck_under_face(with_chest_shadow_join(stack))
+    with_neck_under_face(with_chest_shadow_join(with_wide_cast(stack)))
 }
 
 #[derive(Debug, Clone)]

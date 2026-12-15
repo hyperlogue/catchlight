@@ -39,6 +39,49 @@ impl PartMesh {
             tris,
         }
     }
+
+    /// The vertex at `p`, added by splitting the triangle that holds it.
+    /// None outside the mesh, or on an edge, where a split would leave a
+    /// flat triangle.
+    pub fn insert(&mut self, p: DVec2) -> Option<usize> {
+        const EDGE: f64 = 1e-6;
+        for at in 0..self.tris.len() {
+            let corners = self.tris[at];
+            let [a, b, c] = corners.map(|i| self.verts[i]);
+            let area = (b - a).perp_dot(c - a);
+            if area.abs() < 1e-12 {
+                continue;
+            }
+            let weights = [
+                (b - p).perp_dot(c - p),
+                (c - p).perp_dot(a - p),
+                (a - p).perp_dot(b - p),
+            ]
+            .map(|part| part / area);
+            if weights.iter().any(|&w| w < -EDGE) {
+                continue;
+            }
+            if let Some(corner) = weights.iter().position(|&w| w > 1.0 - EDGE) {
+                return Some(corners[corner]);
+            }
+            if weights.iter().any(|&w| w < EDGE) {
+                return None;
+            }
+            let uv = corners
+                .iter()
+                .zip(weights)
+                .map(|(&i, w)| self.uvs[i] * w)
+                .sum();
+            let [i, j, k] = corners;
+            let new = self.verts.len();
+            self.verts.push(p);
+            self.uvs.push(uv);
+            self.tris[at] = [i, j, new];
+            self.tris.extend([[j, k, new], [k, i, new]]);
+            return Some(new);
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,6 +699,19 @@ mod tests {
         let grid = cut_mesh(&disc);
         assert!(covers(&disc, &grid));
         assert!(area(&grid) < 1100.0);
+    }
+
+    #[test]
+    fn an_inserted_vertex_keeps_the_paint_where_it_was() {
+        let disc = disc();
+        let mut mesh = mesh(&disc, Detail::Body, None);
+        let (before, at) = (area(&mesh), dvec2(31.3, 36.7));
+        let new = mesh.insert(at).unwrap();
+        assert_eq!((new, mesh.verts[new]), (mesh.verts.len() - 1, at));
+        assert!((disc.uv(at) - mesh.uvs[new]).length() < 1e-9);
+        assert!((area(&mesh) - before).abs() < 1e-9);
+        assert_eq!(mesh.insert(at), Some(new));
+        assert_eq!(mesh.insert(dvec2(5.0, 5.0)), None);
     }
 
     #[test]

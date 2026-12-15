@@ -10,6 +10,7 @@ use serde::Deserialize;
 use crate::expressions::{decode, on_white, small_enough};
 use crate::layers::{Blend, Place};
 use crate::layers::{MAX_PIXELS, MAX_SIDE};
+use crate::ops::label::label;
 use crate::ops::pil;
 use crate::rig::layers::{Layer, Stack};
 use crate::{Character, ExpressionPictures, MouthName, Result, RigError};
@@ -155,6 +156,13 @@ impl Character {
             }
             layer.pivot = Some(dvec2(x, y));
         }
+        // The head's cast never shows past the neck that receives it.
+        if layers.iter().any(|layer| layer.name == "neck")
+            && let Some(cast) = layers.iter_mut().find(|layer| layer.name == "neck-shadow")
+            && cast.masks.is_empty()
+        {
+            cast.masks.push("neck".to_owned());
+        }
         join_segments(&mut layers, &mut originals);
         let clothing = layers
             .iter()
@@ -199,6 +207,33 @@ fn solidify(layer: &mut Layer) {
         }
     }
     layer.alpha = layer.image.alpha_unit();
+}
+
+// A scrap cut off from the rest of the torso and lying wholly on the neck
+// hides the head's cast there.
+fn drop_scraps(torso: &mut Layer, neck: &Layer) {
+    if !plain(torso) {
+        return;
+    }
+    let labels = label(&torso.image.map(|pixel| pixel[3] > 0), true);
+    let mut area = vec![0_usize; labels.count + 1];
+    let mut on_neck = vec![true; labels.count + 1];
+    for (y, x, &id) in labels.map.cells() {
+        let at = torso.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+        area[id as usize] += 1;
+        on_neck[id as usize] &= neck.sample(at) >= 0.5;
+    }
+    let largest = area[1..].iter().copied().max().unwrap_or(0);
+    let scrap = |id: u32| id > 0 && on_neck[id as usize] && area[id as usize] < largest;
+    if !(1..=labels.count as u32).any(scrap) {
+        return;
+    }
+    for (y, x, &id) in labels.map.cells() {
+        if scrap(id) {
+            torso.image[(y, x)] = [0; 4];
+        }
+    }
+    torso.alpha = torso.image.alpha_unit();
 }
 
 // Two edges meeting exactly expose the background when filtered down.
@@ -313,6 +348,12 @@ fn join_segments(layers: &mut [Layer], originals: &mut BTreeMap<String, Layer>) 
         return;
     };
     let (behind, front) = layers.split_at_mut(at);
+    if let Some(neck) = behind.iter().find(|l| l.name == "neck") {
+        drop_scraps(&mut front[0], neck);
+        if let Some(original) = originals.get_mut("torso") {
+            drop_scraps(original, neck);
+        }
+    }
     for sleeve in behind
         .iter_mut()
         .filter(|l| l.tag == "topwear" && l.arm_side().is_some())
@@ -356,6 +397,56 @@ mod tests {
             .unwrap_err();
             assert!(err.to_string().contains(problem), "{err}");
         }
+    }
+
+    #[test]
+    fn the_cast_is_kept_to_the_neck_and_a_torso_scrap_on_it_is_dropped() {
+        let drawing = pil::encode_rgb_png(&Rgb8::new(400, 300, [255; 3])).unwrap();
+        let mut textures = BTreeMap::new();
+        let mut layers = Vec::new();
+        let skin = |h, w, alpha| Rgba8::new(h, w, [230, 190, 170, alpha]);
+        // The first rows of the torso float on the neck, apart from the rest.
+        let torso = Rgba8::from_fn(110, 120, |y, x| match y {
+            0..4 if (50..70).contains(&x) => [230, 190, 170, 255],
+            0..10 => [0; 4],
+            _ => [90, 80, 70, 255],
+        });
+        let mut portrait = crate::rig::frame::tests::portrait().layers;
+        portrait.retain(|layer| layer.name != "torso");
+        portrait.insert(
+            1,
+            Layer::new("neck", [135., 150., 30., 40.], skin(40, 30, 255)),
+        );
+        portrait.insert(
+            2,
+            Layer::new("neck-shadow", [137., 158., 26., 14.], skin(14, 26, 120)),
+        );
+        portrait.push(Layer::new("torso", [90., 170., 120., 110.], torso));
+        for layer in portrait {
+            textures.insert(layer.name.clone(), pil::encode_png(&layer.image).unwrap());
+            layers.push(json!({"name":layer.name,"file":layer.name,"place":layer.place}));
+        }
+        let layout = json!({"world":[300,400],"layers":layers}).to_string();
+        let project = Character::from_layer_stack(layout.as_bytes(), &textures, &drawing, false)
+            .unwrap()
+            .build_project("test", &ExpressionArt::default())
+            .unwrap();
+        let model = &project.models.values().next().unwrap().model;
+        let cast = node("neck-shadow").unwrap();
+        let catchlight_core::ModelNodeKind::Part(part) = &model.node(&cast).unwrap().kind else {
+            panic!("the cast is a part");
+        };
+        let sources: Vec<_> = part
+            .masks()
+            .iter()
+            .map(|mask| mask.source().as_str())
+            .collect();
+        assert_eq!(sources, ["neck"]);
+        // Wide enough to cover the neck after sliding half its width either way.
+        let (_, alpha) = textured(model, &cast).unwrap();
+        assert!(alpha.w() >= 56, "{}", alpha.w());
+        let (_, alpha) = textured(model, &node("torso").unwrap()).unwrap();
+        assert_eq!((alpha[(2, 60)], alpha[(12, 60)]), (0, 255));
     }
 
     #[test]
@@ -491,6 +582,26 @@ mod tests {
             }
             let springs = crate::rigmeasure::hair_parts(model);
             assert!(ids[7..].iter().all(|id| springs.contains(id)));
+            let (sleeve, torso) = (&ids[0], &ids[6]);
+            let weld = &model.welds()[0];
+            assert_eq!((weld.a(), weld.b()), (torso, sleeve));
+            let stitches = weld.resolve(model);
+            assert!(stitches.len() >= 3, "{stitches:?}");
+            let mut unwelded = model.clone();
+            unwelded.set_welds(Vec::new()).unwrap();
+            for (control, value) in [("shoulder_right_swing", 1.), ("body_roll", 10.)] {
+                let pose = [(&param(control).unwrap(), value)];
+                let gap = |model| {
+                    let posed = geometry(model, &pose, [sleeve, torso]).unwrap();
+                    let apart = stitches.iter().map(|s| {
+                        posed[torso][s.a_vert as usize].distance(posed[sleeve][s.b_vert as usize])
+                    });
+                    apart.fold(0., f64::max)
+                };
+                // The seam holds the sleeve; the weld closes what is left.
+                assert!(gap(&unwelded) < 1.5, "{control}: {}", gap(&unwelded));
+                assert!(gap(model) < 1e-3, "{control}: {}", gap(model));
+            }
             let (_, alpha) = textured(model, &node("upper-arm-r").unwrap()).unwrap();
             assert!(alpha.w() > 20 && alpha.row(25).iter().all(|&a| a == 255));
             let end = layers.len();

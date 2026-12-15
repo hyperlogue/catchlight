@@ -256,7 +256,7 @@ impl Fit {
             Role::Torso => torso(p),
             Role::Arm(arm) => {
                 let hanging = moved(arm.root) + (p - arm.root) * (0.18 * scale);
-                torso(p).lerp(hanging, arm.attach(p, 0.16))
+                torso(p).lerp(hanging, arm.free(p, 0.16))
             }
         };
         points.iter().map(|&p| p + amount * delta(p)).collect()
@@ -395,6 +395,7 @@ mod tests {
         let arm = crate::rig::body::Arm {
             root: dvec2(600.0, 240.0),
             length: 200.0,
+            seam: None,
         };
         let points = [arm.root, dvec2(600.0, 300.0), dvec2(610.0, 400.0)];
         let posed = fit().posed(&points, CONTROL.max, Role::Arm(&arm));

@@ -24,7 +24,7 @@ use super::parts::{
 };
 use super::pitch::CONTROL as BODY_PITCH;
 use super::sheet::Blend;
-use super::tree::{Axis, Deform, Fade, Group, Model, Node, Param, Part, Sensor, flatten};
+use super::tree::{Axis, Deform, Fade, Group, Model, Node, Param, Part, Sensor, Weld, flatten};
 use super::{compact, expression_art, eyelid, limbs, motion_response, mouth_draw, sheet, strand};
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
@@ -1075,10 +1075,7 @@ impl<'a> Builder<'a> {
 
     fn jaw_shadow(&mut self) -> Option<Group<'a>> {
         let layer = self.stack.get("face-shadow")?;
-        if layer.blend != crate::layers::Blend::Multiply
-            || !layer.masks.iter().any(|name| name == "neck")
-            || self.stack.get("neck").is_none()
-        {
+        if !layer.masks.iter().any(|name| name == "neck") || self.stack.get("neck").is_none() {
             return None;
         }
         let jaw = super::jaw_shadow::Jaw::measure(self.stack.get("face")?, self.a)?;
@@ -1410,17 +1407,49 @@ impl<'a> Builder<'a> {
         ))
     }
 
-    fn body(mut self) -> Result<Group<'a>> {
+    /// Give each sleeve and the torso a shared vertex at every stitch of the seam.
+    fn welds(&self, parts: &mut [Part<'a>]) -> Vec<Weld> {
+        let Some(torso) = parts.iter().position(|part| part.layer.name == "torso") else {
+            return Vec::new();
+        };
+        let mut welds = Vec::new();
+        for (side, arm) in &self.rig.body.arms {
+            let name = format!("upper-arm-{side}");
+            let sleeve = parts.iter().position(|part| part.layer.name == name);
+            let (Some(seam), Some(sleeve)) = (&arm.seam, sleeve) else {
+                continue;
+            };
+            let mut pairs = Vec::new();
+            for &stitch in &seam.stitches {
+                if let Some(held) = parts[torso].mesh.insert(stitch)
+                    && let Some(follows) = parts[sleeve].mesh.insert(stitch)
+                {
+                    pairs.push([held, follows]);
+                }
+            }
+            if !pairs.is_empty() {
+                welds.push(Weld {
+                    parts: ["torso".to_owned(), name],
+                    pairs,
+                });
+            }
+        }
+        welds
+    }
+
+    fn body(mut self) -> Result<(Group<'a>, Vec<Weld>)> {
         let head = self.head()?;
         let mut rest = self.take_where(Detail::Body, |_| true);
+        let welds = self.welds(&mut rest);
         let mut torso = limbs::legs(&mut rest, self.stack);
         let neck_roll = self.rig.neck_roll();
         let neck_follow = self.rig.neck_follow();
         let motion = &self.rig.body;
         let mut arms = BTreeMap::new();
         for side in SIDES {
-            if motion.arms.contains_key(side) {
-                arms.insert(side, limbs::arm(&mut rest, self.stack, side));
+            if let Some(arm) = motion.arms.get(side) {
+                let seam = arm.seam.as_ref();
+                arms.insert(side, limbs::arm(&mut rest, self.stack, side, seam));
             }
         }
         for mut part in rest {
@@ -1446,7 +1475,7 @@ impl<'a> Builder<'a> {
             p + motion.translation(v[0] / 10.0)
         });
         let groups = groups.into_iter().flatten().map(Node::from);
-        Ok(Group::new("Body", [moved], (2, 2), groups.collect()))
+        Ok((Group::new("Body", [moved], (2, 2), groups.collect()), welds))
     }
 
     fn carried(
@@ -1643,7 +1672,9 @@ pub fn document(rig: &Rig) -> Result<ClmFile> {
         stack,
         claimed: BTreeSet::new(),
     };
-    let mut model = flatten(&builder.body()?, stack)?;
+    let (body, welds) = builder.body()?;
+    let mut model = flatten(&body, stack)?;
+    model.welds = welds;
     if model.sensors.iter().any(|(_, sensor)| !sensor.lift) {
         model.params.push(motion_response::ROOT_Z);
     }
