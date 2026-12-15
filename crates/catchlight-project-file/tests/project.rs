@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use catchlight_core::Model;
 use catchlight_project::{Contents, File, Project, ProjectStore, Query, Revision};
-use catchlight_project_sqlite::ClpFile;
+use catchlight_project_file::ClpFile;
 
 fn model(path: &str) -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

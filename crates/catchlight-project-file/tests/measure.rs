@@ -17,7 +17,7 @@ use catchlight_project::{
     Autosave, BlobHash, Change, Contents, Files, Project, ProjectModel, ProjectStore, Record,
     Timing,
 };
-use catchlight_project_sqlite::ClpFile;
+use catchlight_project_file::ClpFile;
 
 const BLOBS: usize = 48;
 const BLOB_BYTES: usize = 4 << 20;

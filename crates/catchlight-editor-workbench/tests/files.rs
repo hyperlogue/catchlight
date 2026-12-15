@@ -10,7 +10,7 @@ use catchlight_editor_protocol::{Command, ErrorCode, ReadOnly, Reply};
 use catchlight_editor_workbench::chrome::WindowAction;
 use catchlight_editor_workbench::{Answer, NoticeLevel, PromptKind, Workbench};
 use catchlight_project::{Change, Contents, Project, ProjectStore, Record};
-use catchlight_project_sqlite::ClpFile;
+use catchlight_project_file::ClpFile;
 
 use common::{Bench, add_group, granted, groups_in, model_file, open_copy, root, until};
 

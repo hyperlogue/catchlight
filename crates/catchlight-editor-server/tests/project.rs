@@ -18,7 +18,7 @@ use catchlight_editor_server::{Editor, FileStorage};
 use catchlight_project::{
     Change, Contents, MemoryStore, Project, ProjectStore, Query, Revision, StoreError,
 };
-use catchlight_project_sqlite::ClpFile;
+use catchlight_project_file::ClpFile;
 
 fn editor(dir: &Path) -> Editor {
     Editor::with_storage(Arc::new(FileStorage::new(dir).unwrap()))

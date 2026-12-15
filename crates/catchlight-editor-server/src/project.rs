@@ -250,7 +250,7 @@ impl Editor {
     fn new_project_store(
         &self,
         key: &str,
-    ) -> Result<(std::path::PathBuf, catchlight_project_sqlite::ClpFile), EditorError> {
+    ) -> Result<(std::path::PathBuf, catchlight_project_file::ClpFile), EditorError> {
         let path = self.storage.path(key)?;
         if path.exists() {
             return Err(EditorError::BadRequest(format!(
@@ -259,7 +259,7 @@ impl Editor {
         }
         // ClpFile uses create_new, so a competing save cannot be overwritten.
         let store =
-            catchlight_project_sqlite::ClpFile::create(&path).map_err(ProjectError::from)?;
+            catchlight_project_file::ClpFile::create(&path).map_err(ProjectError::from)?;
         Ok((path, store))
     }
 
@@ -364,7 +364,7 @@ impl Editor {
         unlocked: bool,
     ) -> Result<OpenedProject, EditorError> {
         use catchlight_project::StoreError;
-        use catchlight_project_sqlite::ClpFile;
+        use catchlight_project_file::ClpFile;
 
         let path = self.storage.path(key)?;
         let opened = if unlocked {

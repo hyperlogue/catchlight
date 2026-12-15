@@ -1311,7 +1311,7 @@ mod tests {
                 .any(|f| f.starts_with("versions/chunks/"))
         );
         // Every chunk is named, so none is garbage.
-        let store = catchlight_project_sqlite::ClpFile::open(&path).unwrap();
+        let store = catchlight_project_file::ClpFile::open(&path).unwrap();
         assert_eq!(catchlight_project::collect_garbage(&store).unwrap(), []);
         drop(store);
         assert!(

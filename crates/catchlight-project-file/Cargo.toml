@@ -1,5 +1,5 @@
 [package]
-name = "catchlight-project-sqlite"
+name = "catchlight-project-file"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

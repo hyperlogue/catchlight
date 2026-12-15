@@ -35,7 +35,7 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["tracing-log"] }
 wgpu.workspace = true
 catchlight-project.workspace = true
-catchlight-project-sqlite.workspace = true
+catchlight-project-file.workspace = true
 
 [lints]
 workspace = true

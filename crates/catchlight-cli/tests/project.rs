@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command;
 
 use catchlight_project::{BlobHash, Project, ProjectStore};
-use catchlight_project_sqlite::ClpFile;
+use catchlight_project_file::ClpFile;
 
 use common::{bin, fixture, tmp};
 

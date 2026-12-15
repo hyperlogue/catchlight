@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 catchlight-project.workspace = true
-catchlight-project-sqlite.workspace = true
+catchlight-project-file.workspace = true
 wasm-bindgen.workspace = true
 console_error_panic_hook = "0.1"
 js-sys.workspace = true

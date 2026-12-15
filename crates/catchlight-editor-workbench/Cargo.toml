@@ -27,7 +27,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 catchlight-project.workspace = true
-catchlight-project-sqlite.workspace = true
+catchlight-project-file.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -1,15 +1,15 @@
-# catchlight-project-sqlite
+# catchlight-project-file
 
 The `.clp` file: a Catchlight Project kept in one SQLite database, as a
 `catchlight_project::ProjectStore`.
 
 ```sh
-cargo add catchlight-project catchlight-project-sqlite
+cargo add catchlight-project catchlight-project-file
 ```
 
 ```rust,no_run
 use catchlight_project::{ProjectStore, Query};
-use catchlight_project_sqlite::ClpFile;
+use catchlight_project_file::ClpFile;
 
 fn main() -> Result<(), catchlight_project::StoreError> {
     let project = ClpFile::open_read_only("character.clp")?;

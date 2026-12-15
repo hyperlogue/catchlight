@@ -1896,7 +1896,7 @@ dependencies = [
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
  "catchlight-project",
- "catchlight-project-sqlite",
+ "catchlight-project-file",
  "catchlight-wgpu",
  "ciborium",
  "clap",
@@ -1948,7 +1948,7 @@ dependencies = [
  "catchlight-editor-server",
  "catchlight-editor-workbench",
  "catchlight-project",
- "catchlight-project-sqlite",
+ "catchlight-project-file",
  "catchlight-ui",
  "catchlight-wgpu",
  "pollster 1.0.3",
@@ -2028,7 +2028,7 @@ dependencies = [
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
  "catchlight-project",
- "catchlight-project-sqlite",
+ "catchlight-project-file",
  "catchlight-wgpu",
  "ciborium",
  "ctrlc",
@@ -2101,7 +2101,7 @@ dependencies = [
  "catchlight-extension-humanoid",
  "catchlight-player",
  "catchlight-project",
- "catchlight-project-sqlite",
+ "catchlight-project-file",
  "image",
  "serde_json",
  "tempfile",
@@ -2246,7 +2246,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "catchlight-project-sqlite"
+name = "catchlight-project-file"
 version = "0.13.0"
 dependencies = [
  "catchlight-core",
@@ -2260,7 +2260,7 @@ name = "catchlight-project-wasm"
 version = "0.13.0"
 dependencies = [
  "catchlight-project",
- "catchlight-project-sqlite",
+ "catchlight-project-file",
  "console_error_panic_hook",
  "js-sys",
  "sqlite-wasm-rs",

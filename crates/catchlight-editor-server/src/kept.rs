@@ -149,7 +149,7 @@ pub mod on_disk {
     use std::path::Path;
 
     use catchlight_project::{Project, ProjectStore, Query, Revision};
-    use catchlight_project_sqlite::ClpFile;
+    use catchlight_project_file::ClpFile;
 
     /// The files of each model, `<model>/<name>`, sorted.
     pub fn names(path: &Path) -> Vec<String> {

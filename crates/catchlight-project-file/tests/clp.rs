@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use catchlight_project::conformance::{self, Harness};
 use catchlight_project::{BlobHash, Change, ProjectStore, Query, Record, Revision, StoreError};
-use catchlight_project_sqlite::ClpFile;
+use catchlight_project_file::ClpFile;
 
 struct Files {
     dir: tempfile::TempDir,

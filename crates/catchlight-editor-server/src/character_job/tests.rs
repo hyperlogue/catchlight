@@ -1028,7 +1028,7 @@ fn an_exported_model_holds_nothing_of_its_job_and_the_project_stays_whole() {
     drop(jobs);
 
     let path = dir.path().join(&key);
-    let store = catchlight_project_sqlite::ClpFile::open(&path).unwrap();
+    let store = catchlight_project_file::ClpFile::open(&path).unwrap();
     catchlight_project::collect_garbage(&store).unwrap();
     let checked = catchlight_project::check(&store).unwrap();
     assert!(checked.problems.is_empty(), "{:?}", checked.problems);
@@ -1044,7 +1044,7 @@ fn two_models_of_one_project_keep_their_jobs_apart() {
     contents.add("ana", Model::new());
     contents.add("bea", Model::new());
     let path = dir.path().join("two.clp");
-    let store = catchlight_project_sqlite::ClpFile::create(&path).unwrap();
+    let store = catchlight_project_file::ClpFile::create(&path).unwrap();
     Project::create(&store, &contents).unwrap();
     drop(store);
     drop(jobs);

@@ -8,7 +8,7 @@ use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::chrome::Choice;
 use catchlight_editor_workbench::{Answer, NoticeLevel, PromptId, PromptKind, Workbench};
 use catchlight_project::{Change, ProjectStore, Record};
-use catchlight_project_sqlite::ClpFile;
+use catchlight_project_file::ClpFile;
 
 use common::{Bench, add_group, granted, groups_in, root};
 

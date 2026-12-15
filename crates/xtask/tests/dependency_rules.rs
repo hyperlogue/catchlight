@@ -17,7 +17,7 @@ const PLAYERS: [&str; 2] = ["catchlight-player", "catchlight-player-wasm"];
 const NEVER_IN_THE_PLAYER: [&str; 9] = [
     "catchlight-auto-rig",
     "catchlight-project",
-    "catchlight-project-sqlite",
+    "catchlight-project-file",
     "catchlight-editor-core",
     "catchlight-editor-protocol",
     "catchlight-editor-server",
