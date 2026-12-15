@@ -16,7 +16,6 @@ export type {
   ExpressOptions,
   LiveInputs,
   Param,
-  PartSample,
   Playing,
   ShapeReader,
   Unsubscribe,

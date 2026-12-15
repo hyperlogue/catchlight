@@ -3,15 +3,13 @@
 use std::collections::BTreeMap;
 
 use catchlight_core::geometry::{Bounds2, EvaluatedGeometry};
-use catchlight_core::{
-    LoadError, Model, ModelFormat, ModelNodeKind, NodeId, ParamId, Puppet, Vec2, load_model,
-};
+use catchlight_core::{LoadError, Model, ModelFormat, ParamId, Puppet, Vec2, load_model};
 use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
 use catchlight_extension_expressions::{Expressions, Fades, Group, LipSync, ShapeReader};
 use catchlight_extension_humanoid::{Blink, Body, Gaze, Humanoid};
 use serde::{Deserialize, Serialize};
 
-use crate::readout::{MotionResponseSample, PartSample, Readout, drawables, parts, posed};
+use crate::readout::{MotionResponseSample, Readout, drawables, posed};
 
 /// The clip that plays and where it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -590,21 +588,6 @@ impl Playback {
     /// edge, in world units. Drawn as [`Self::bounds`] counts it.
     pub fn mesh_edges(&mut self) -> Vec<f32> {
         self.readout.mesh_edges(&self.model, &self.puppet)
-    }
-
-    /// Every part as the last tick left it: those drawn back to front, then
-    /// the rest in tree order.
-    pub fn parts(&self) -> Vec<PartSample> {
-        parts(&self.model, &self.puppet)
-    }
-
-    /// The encoded image, as the model stores it, of the texture `part`
-    /// draws; `None` for a node that is not a part or draws no texture.
-    pub fn part_texture(&self, part: &NodeId) -> Option<&[u8]> {
-        let ModelNodeKind::Part(part) = &self.model.node(part)?.kind else {
-            return None;
-        };
-        Some(&self.model.texture(part.albedo()?)?.data)
     }
 
     /// The model's motion responses as the last tick left them, in the order

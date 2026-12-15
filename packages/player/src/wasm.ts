@@ -95,12 +95,6 @@ export interface WasmPlayer extends WasmOwned {
    * canvas; `undefined` while a frame is being drawn.
    */
   motionResponses(viewport: WasmViewport): string | undefined;
-  /** JSON `PartSample[]`: the drawn parts back to front, then the rest. */
-  parts(): string;
-  /** Leaves these parts' colour out of the picture; they still clip what they mask. */
-  setHiddenParts(ids: string[]): void;
-  /** The encoded image a part draws; `undefined` for anything else. */
-  partTexture(id: string): Uint8Array | undefined;
 }
 
 export interface WasmFrame {

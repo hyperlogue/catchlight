@@ -1,6 +1,5 @@
-//! What a page draws over the picture to show how it moves and what it is
-//! made of: the posed meshes, the parts and the motion responses, read from
-//! the puppet as the last tick left it.
+//! What a page draws over the picture to show how it moves: the posed meshes
+//! and the motion responses, read from the puppet as the last tick left it.
 
 use catchlight_core::geometry::{EvaluatedGeometry, EvaluatedMesh};
 use catchlight_core::model::DenseGrid;
@@ -33,25 +32,6 @@ pub struct MotionResponseSample {
     /// nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Vec2>,
-}
-
-/// A part of the model as the last tick left it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct PartSample {
-    pub id: NodeId,
-    pub name: String,
-    /// Its posed mesh's box `[min_x, min_y, max_x, max_y]` in world units,
-    /// Y-up; `None` for a mesh with no vertices.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bounds: Option<[f32; 4]>,
-    /// The nodes whose coverage clips it, in the order they are applied.
-    pub masks: Vec<NodeId>,
-    /// Whether the render list counts it, ignoring upload state.
-    pub drawn: bool,
-    /// Its depth summed with its ancestors', which orders it within the
-    /// isolating composite it is drawn into.
-    pub z: f32,
-    pub opacity: f32,
 }
 
 /// What of a motion response holds for one generation of the model.
@@ -232,61 +212,6 @@ impl Readout {
             })
             .collect()
     }
-}
-
-/// Every part of the model as posed now: those drawn back to front, as the
-/// render list layers them, then the rest in tree order.
-pub fn parts(model: &Model, puppet: &Puppet) -> Vec<PartSample> {
-    let mut order = DrawOrder::default();
-    order.collect(model, puppet);
-    let mut nodes = Vec::new();
-    back_to_front(&order.drawn, None, puppet, &mut |node, _| nodes.push(node));
-    let drawn = nodes.len();
-    let mut listed = vec![false; puppet.len()];
-    for node in &nodes {
-        listed[node.0 as usize] = true;
-    }
-    for (slot, listed) in listed.iter().enumerate() {
-        let node = NodeIdx(slot as u32);
-        let is_part = puppet
-            .get(node)
-            .is_some_and(|n| matches!(n.kind, NodeKind::Part(_)));
-        if is_part && !listed {
-            nodes.push(node);
-        }
-    }
-
-    let transforms = puppet.transforms();
-    let mut samples = Vec::with_capacity(nodes.len());
-    for (at, node) in nodes.into_iter().enumerate() {
-        let Some(NodeKind::Part(part)) = puppet.get(node).map(|n| &n.kind) else {
-            continue;
-        };
-        let Some(id) = puppet.node_id(node) else {
-            continue;
-        };
-        let bounds = posed(part, transforms.get(node))
-            .map(|point| (point, point))
-            .reduce(|(min, max), (point, _)| (min.min(point), max.max(point)))
-            .map(|(min, max)| [min.x, min.y, max.x, max.y]);
-        let masks = part
-            .masks
-            .iter()
-            .filter_map(|mask| puppet.node_id(mask.source).cloned())
-            .collect();
-        samples.push(PartSample {
-            id: id.clone(),
-            name: model
-                .node(id)
-                .map_or_default(|node| node.properties.name.to_string()),
-            bounds,
-            masks,
-            drawn: at < drawn,
-            z: puppet.accumulated_z(node),
-            opacity: part.opacity,
-        });
-    }
-    samples
 }
 
 /// Calls `visit` with each part the render list counts and each isolating
@@ -576,8 +501,8 @@ fn reach(model: &Model, binding: &ModelBinding, param: &ParamId) -> Option<Vec<f
 mod tests {
     use catchlight_core::formats::clm::{ClmIndices, ClmMesh, TextureAlpha, TextureEncoding};
     use catchlight_core::{
-        BindingKey, MaskMode, ModelComposite, ModelNode, ModelParam, ModelPart, ModelTexture,
-        MotionResponse, Name, ResponseInput, SeededHex, SlotId,
+        BindingKey, ModelComposite, ModelNode, ModelParam, ModelPart, ModelTexture, MotionResponse,
+        Name, ResponseInput, SeededHex, SlotId,
     };
 
     use super::*;
@@ -811,63 +736,6 @@ mod tests {
             }
         });
         assert_eq!(parts_by_x(&playback.mesh_edges()), [20.0, 10.0, 0.0]);
-    }
-
-    #[test]
-    fn every_part_is_listed_with_what_is_drawn_back_to_front_first() {
-        let playback = played(|model| {
-            unit(model, "front", "", 0.0);
-            unit(model, "back", "", 10.0);
-            unit(model, "off", "", 20.0);
-            model
-                .update_node(&nid("front"), |node| node.z_order = 1.0)
-                .expect("order a node");
-            model
-                .update_node(&nid("off"), |node| node.enabled = false)
-                .expect("disable a node");
-            model
-                .mask_add(&nid("front"), &nid("back"), MaskMode::Mask)
-                .expect("mask a part");
-        });
-        let listed: Vec<_> = playback
-            .parts()
-            .into_iter()
-            .map(|part| (part.id.to_string(), part.drawn, part.bounds, part.masks))
-            .collect();
-        assert_eq!(
-            listed,
-            [
-                (
-                    "back".to_owned(),
-                    true,
-                    Some([10.0, 0.0, 11.0, 1.0]),
-                    vec![]
-                ),
-                (
-                    "front".to_owned(),
-                    true,
-                    Some([0.0, 0.0, 1.0, 1.0]),
-                    vec![nid("back")]
-                ),
-                (
-                    "off".to_owned(),
-                    false,
-                    Some([20.0, 0.0, 21.0, 1.0]),
-                    vec![]
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_part_gives_the_texture_it_draws() {
-        let playback = played(|model| {
-            unit(model, "part", "", 0.0);
-            node(model, "group", "", ModelNodeKind::Group);
-        });
-        assert_eq!(playback.part_texture(&nid("part")), Some(&*texture().data));
-        assert_eq!(playback.part_texture(&nid("group")), None);
-        assert_eq!(playback.part_texture(&nid("nothing")), None);
     }
 
     #[test]
