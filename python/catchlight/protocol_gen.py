@@ -4070,7 +4070,9 @@ class Camera:
     center: tuple[float, float]
     height: float
 
-# An extension key: the Id charset plus a required interior dot, vendor first (`acme.camera`).
+# An extension key uses the Id charset and requires an interior dot.
+# For vendor keys, prefer a reverse-domain prefix such as `org.example`
+# in `org.example.camera`. This convention is optional.
 ExtensionKey = str
 
 
