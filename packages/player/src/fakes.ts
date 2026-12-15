@@ -1,7 +1,7 @@
 /** Hand-written stand-ins for the wasm module, for tests. */
 
 import { Playback } from "./playback.js";
-import type { LiveInputs, Param, Playing, ShapeReader } from "./playback.js";
+import type { LiveInputs, Param, PartSample, Playing, ShapeReader } from "./playback.js";
 import type { MotionResponseSample } from "./player.js";
 import type {
   PlayerModule,
@@ -224,6 +224,19 @@ export class FakePlayer implements WasmPlayer {
       drawn.push(sample);
     }
     return JSON.stringify(drawn);
+  }
+
+  partList: PartSample[] = [];
+  hidden: string[] = [];
+  textures = new Map<string, Uint8Array>();
+  parts(): string {
+    return JSON.stringify(this.partList);
+  }
+  setHiddenParts(ids: string[]): void {
+    this.hidden = ids;
+  }
+  partTexture(id: string): Uint8Array | undefined {
+    return this.textures.get(id);
   }
 
   free(): void {

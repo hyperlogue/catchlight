@@ -283,6 +283,22 @@ describe("a player", () => {
     expect(fake.headTurn).toBe(1.5);
   });
 
+  test("hides parts and repaints, and shows them all again", async () => {
+    const { player, fake, view } = await open();
+    const before = view.invalidated;
+    player.setHiddenParts(["torso", "hat"]);
+    expect(fake.hidden).toEqual(["torso", "hat"]);
+    expect(view.invalidated).toBeGreaterThan(before);
+    player.setHiddenParts([]);
+    expect(fake.hidden).toEqual([]);
+
+    player.setHiddenParts(["torso"]);
+    player.dispose();
+    player.setHiddenParts([]);
+    expect(fake.hidden).toEqual(["torso"]);
+    expect(player.parts()).toEqual([]);
+  });
+
   test("tells where a zone is drawn on the canvas", async () => {
     const { player, canvas, view } = await open();
     player.setCamera({ center: [0, 4], height: 4 });

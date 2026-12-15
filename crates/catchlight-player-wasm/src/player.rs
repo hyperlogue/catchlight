@@ -1,11 +1,12 @@
 //! What JavaScript plays and a viewport draws: [`Player`].
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use catchlight_core::ParamId;
 use catchlight_core::geometry::Bounds2;
+use catchlight_core::{NodeId, ParamId};
 use catchlight_extension_expressions::{LIP_SYNC_VISEMES, LipSync, ShapeReader};
 use catchlight_wgpu::{Pipelines, PrepareOptions, RenderCache, RenderList, WgpuRenderer};
 use wasm_bindgen::prelude::*;
@@ -43,6 +44,9 @@ pub type SharedScene = Rc<RefCell<Drawn<dyn Scene>>>;
 /// `Viewport::new` hands it the device, and the first frame builds the cache.
 pub struct Drawn<S: ?Sized> {
     render: Option<Render>,
+    /// Parts whose colour is left out of the picture; they still clip the
+    /// parts they mask.
+    hidden: BTreeSet<NodeId>,
     pub scene: S,
 }
 
@@ -50,6 +54,7 @@ impl<S: Scene> Drawn<S> {
     pub const fn new(scene: S) -> Self {
         Self {
             render: None,
+            hidden: BTreeSet::new(),
             scene,
         }
     }
@@ -138,6 +143,9 @@ impl<S: Scene + ?Sized> Drawn<S> {
             .refresh(&mut render.renderer, model, puppet)
             .map_err(|e| e.to_string())?;
         cache.collect_into(puppet, list);
+        if !self.hidden.is_empty() {
+            cache.retain_part_colors(list, |id| !self.hidden.contains(id));
+        }
         Ok(moving)
     }
 }
@@ -455,6 +463,34 @@ impl Player {
             .playback()
             .bounds()
             .map(flat_bounds)
+    }
+
+    /// Every part as posed now: those drawn back to front, then the rest in
+    /// tree order. As JSON `[{ id, name, bounds, masks, drawn, z, opacity }]`,
+    /// as [`catchlight_player::PartSample`] has them, `bounds` in world units
+    /// as [`Self::bounds`] gives them.
+    #[must_use]
+    pub fn parts(&self) -> String {
+        let parts = self.scene.borrow().scene.playback().parts();
+        serde_json::to_string(&parts).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Leaves the colour of the parts `ids` out of the picture, and of no
+    /// other; each still clips the parts it masks. Ids of nothing are kept
+    /// and hide nothing. The viewport draws it on its next frame.
+    #[wasm_bindgen(js_name = setHiddenParts)]
+    pub fn set_hidden_parts(&self, ids: Vec<String>) {
+        self.scene.borrow_mut().hidden = ids.iter().filter_map(|id| id.parse().ok()).collect();
+    }
+
+    /// The encoded image, PNG or TGA as the model stores it, that part `id`
+    /// draws; `undefined` for a node that is not a part or draws no texture.
+    #[must_use]
+    #[wasm_bindgen(js_name = partTexture)]
+    pub fn part_texture(&self, id: &str) -> Option<Vec<u8>> {
+        let id = id.parse::<NodeId>().ok()?;
+        let scene = self.scene.borrow();
+        scene.scene.playback().part_texture(&id).map(<[u8]>::to_vec)
     }
 
     /// The edges of every drawn part's mesh as posed now, the parts back to

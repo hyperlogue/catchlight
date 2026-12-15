@@ -46,6 +46,21 @@ export interface ExpressOptions {
   hold?: number;
 }
 
+/** A part of the model as posed now. */
+export interface PartSample {
+  id: string;
+  name: string;
+  /** Its posed mesh's world box, Y-up; unset for a mesh with no vertices. */
+  bounds?: Bounds;
+  /** The nodes whose coverage clips it. */
+  masks: string[];
+  /** Whether the picture counts it: enabled, textured and not transparent. */
+  drawn: boolean;
+  /** Its depth summed with its ancestors'. */
+  z: number;
+  opacity: number;
+}
+
 export interface Param {
   id: string;
   name: string;
@@ -254,6 +269,30 @@ export abstract class Playback {
   /** A zone's box in the last pose; `undefined` when unmarked or undrawn. */
   zoneBounds(zone: string): Bounds | undefined {
     return this.closed ? undefined : boundsOf(this.player.zoneBounds(zone));
+  }
+
+  /**
+   * Every part as posed now: the drawn ones back to front, as they are
+   * layered, then the rest in the model's order.
+   */
+  parts(): PartSample[] {
+    return this.closed ? [] : (JSON.parse(this.player.parts()) as PartSample[]);
+  }
+
+  /**
+   * Leaves the colour of the parts `ids`, and of no others, out of the
+   * picture; each still clips the parts it masks. Empty shows every part.
+   * Authors nothing.
+   */
+  setHiddenParts(ids: readonly string[]): void {
+    if (this.closed) return;
+    this.player.setHiddenParts([...ids]);
+    this.invalidate();
+  }
+
+  /** The encoded image, as the model stores it, that a part draws; `undefined` for anything else. */
+  partTexture(id: string): Uint8Array | undefined {
+    return this.closed ? undefined : this.player.partTexture(id);
   }
 
   invalidate(): void {
