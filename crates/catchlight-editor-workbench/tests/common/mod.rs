@@ -150,7 +150,7 @@ pub fn until(bench: &mut Bench, what: &str, done: impl Fn(&Workbench) -> bool) {
 /// The groups under each model's root in the Project at `path`, as the
 /// file holds them.
 pub fn groups_in(path: &Path) -> Vec<Vec<String>> {
-    let file = catchlight_project_sqlite::ClpFile::open_read_only(path).unwrap();
+    let file = catchlight_project_file::ClpFile::open_read_only(path).unwrap();
     let (_, contents) = catchlight_project::Project::open(&file).unwrap();
     contents
         .models

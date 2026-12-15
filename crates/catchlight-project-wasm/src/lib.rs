@@ -9,7 +9,7 @@
 //! itself from what [`Clp::revision`] and [`Clp::blob_len`] say.
 
 use catchlight_project::{BlobHash, Change, ProjectStore, Query, Record, Revision, Select};
-use catchlight_project_sqlite::ClpFile;
+use catchlight_project_file::ClpFile;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]

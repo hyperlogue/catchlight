@@ -6,7 +6,7 @@ set -euo pipefail
 crates=(
   catchlight
   catchlight-core catchlight-extension-humanoid catchlight-extension-expressions catchlight-extension-animations catchlight-wgpu catchlight-bevy
-  catchlight-project catchlight-project-sqlite catchlight-cli
+  catchlight-project catchlight-project-file catchlight-cli
   catchlight-auto-rig
   catchlight-editor-core catchlight-editor-protocol catchlight-editor-server catchlight-editor-cli
 )

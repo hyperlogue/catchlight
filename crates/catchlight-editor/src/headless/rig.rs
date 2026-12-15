@@ -246,7 +246,7 @@ impl Rig {
                 .and_then(|s| s.to_str())
                 .ok_or_else(|| anyhow!("the output name must be UTF-8"))?;
             let contents = character.build_project(name, &art)?;
-            let store = catchlight_project_sqlite::ClpFile::create(&self.output)?;
+            let store = catchlight_project_file::ClpFile::create(&self.output)?;
             catchlight_project::Project::create(&store, &contents)?;
             return Ok(());
         }

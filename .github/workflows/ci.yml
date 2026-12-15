@@ -126,7 +126,7 @@ jobs:
       # The HTTP door, connection file and cli transport differ per OS.
       - run: cargo test --locked -p catchlight-editor-cli
       # So does the lock that keeps a .clp to one writer.
-      - run: cargo test --locked -p catchlight-project-sqlite --test clp
+      - run: cargo test --locked -p catchlight-project-file --test clp
       - run: cargo test --locked -p catchlight-project --lib --test autosave
       - run: cargo test --locked -p catchlight-editor-server --test project
       # Previews need a GPU adapter, which these runners do not promise.

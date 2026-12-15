@@ -21,7 +21,7 @@ std::fs::write("portrait.clm", portrait.model.to_clm_bytes()?)?;
 ```
 
 Save the result with `catchlight_project::Project::create` and a
-`catchlight_project_sqlite::ClpFile`, or run
+`catchlight_project_file::ClpFile`, or run
 `catchlight-editor rig portrait.layers -o portrait.clp`. Project builds bake
 verified
 hair responses, calibrated mouth offsets and matched garment images into

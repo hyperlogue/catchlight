@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use catchlight_project::{Checked, Contents, Project};
-use catchlight_project_sqlite::ClpFile;
+use catchlight_project_file::ClpFile;
 
 use crate::{Error, file};
 
