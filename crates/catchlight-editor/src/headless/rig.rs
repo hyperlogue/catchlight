@@ -34,9 +34,10 @@ Use `catchlight-editor split --help` to prepare an unlayered drawing.
                                by three: turned left, ahead and right across,
                                looking up, level and down, every cell seen by
                                one fixed camera. The head's turn and nod are
-                               fitted to it, and --tune still wins. Reading one fetches a 39 MB face
-                               landmark network once and keeps it;
-                               CATCHLIGHT_HRNETV2 names a local copy instead";
+                               fitted to it, and --tune still wins. Reading
+                               one fetches a 39 MB face landmark network
+                               once and keeps it; CATCHLIGHT_HRNETV2 names a
+                               local copy instead";
 
 #[derive(Debug, PartialEq)]
 struct Draw {
