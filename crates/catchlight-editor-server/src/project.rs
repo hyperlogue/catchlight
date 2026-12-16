@@ -258,8 +258,7 @@ impl Editor {
             )));
         }
         // ClpFile uses create_new, so a competing save cannot be overwritten.
-        let store =
-            catchlight_project_file::ClpFile::create(&path).map_err(ProjectError::from)?;
+        let store = catchlight_project_file::ClpFile::create(&path).map_err(ProjectError::from)?;
         Ok((path, store))
     }
 
