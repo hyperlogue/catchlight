@@ -117,6 +117,12 @@ fn blush_fade<'a>(layer: &Layer) -> Fade<'a> {
     }
 }
 
+/// How much of the head's turn or nod the slider plays, for a share tuning
+/// where 0 is unset.
+fn played(share: f64) -> f64 {
+    if share == 0.0 { 1.0 } else { share }
+}
+
 #[derive(Debug, Clone)]
 pub struct Rig {
     pub stack: Stack,
@@ -176,6 +182,7 @@ impl Rig {
         let figure = Rect::union_all(shown.map(|layer| layer.bbox(SOLID)))
             .ok_or_else(|| RigError::Rig("the rig needs a visible layer".to_owned()))?;
         let roll = anchors.roll;
+        let travel = dvec2(played(tuning.turn_share), played(tuning.nod_share));
         Ok(Self {
             hair_unit: strand::length_unit(anchors.face.h(), figure.h()),
             body: Body::measure(&anchors, &stack, &tuning),
@@ -190,7 +197,7 @@ impl Rig {
             tuning,
             figure,
             track: None,
-            travel: DVec2::ONE,
+            travel,
             neck_lean_override: overrides.iter().any(|v| v.key() == "neck_follow_degrees"),
             cast: crate::headgraph::shadow::Cast::default(),
         })
@@ -205,15 +212,16 @@ impl Rig {
     }
 
     /// Sample the fitted keyforms within the single-image rig's playback
-    /// angles. Calibration still covers the full poses in the guide.
+    /// angles, where no share is set. Calibration still covers the full
+    /// poses in the guide.
     pub(crate) fn limit_fitted_travel(&mut self, overrides: &[Override]) {
         let limit = Tuning::default();
         let custom = |key| overrides.iter().any(|v| v.key() == key);
-        if !custom("turn_degrees") {
+        if self.tuning.turn_share == 0.0 && !custom("turn_degrees") {
             self.travel.x =
                 limit.turn_degrees / self.tuning.turn_degrees.abs().max(limit.turn_degrees);
         }
-        if !custom("nod_degrees") && !custom("nod_down") {
+        if self.tuning.nod_share == 0.0 && !custom("nod_degrees") && !custom("nod_down") {
             let ratio = self.tuning.nod_down;
             let degrees = self.tuning.nod_degrees.abs();
             let steep = f64::midpoint(1.0, ratio).abs() * degrees;
@@ -1737,6 +1745,30 @@ mod tests {
         let mut rig = Rig::tuned(&character(), None, &fit).unwrap();
         rig.limit_fitted_travel(&[custom("nod_degrees", 25.0)]);
         assert_eq!(rig.travel, dvec2(scale.x, 1.0));
+    }
+
+    #[test]
+    fn a_set_share_is_the_playback_whatever_else_is_set() {
+        let custom = |key, value| Override::of(key, value).unwrap();
+        let travel = |tuning: &[Override], given: &[Override]| {
+            let mut rig = Rig::tuned(&character(), None, tuning).unwrap();
+            rig.limit_fitted_travel(given);
+            rig.travel
+        };
+        let fit = [
+            custom("turn_degrees", 40.0),
+            custom("nod_degrees", 25.0),
+            custom("nod_down", 1.6),
+        ];
+        let capped = travel(&fit, &[]);
+        let turn = custom("turn_share", 0.6);
+        let shares = [turn, custom("nod_share", 0.7)];
+        let fitted = |given: &[Override]| [&fit[..], given].concat();
+        assert_eq!(travel(&fitted(&[turn]), &[turn]), dvec2(0.6, capped.y));
+        assert_eq!(travel(&fitted(&shares), &fitted(&shares)), dvec2(0.6, 0.7));
+        let unfitted = Rig::tuned(&character(), None, &shares).unwrap();
+        assert_eq!(unfitted.travel, dvec2(0.6, 0.7));
+        assert!(Override::of("nod_share", 1.5).is_err());
     }
 
     fn ellipse(name: &str, place: Place, colour: [u8; 3]) -> Layer {

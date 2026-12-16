@@ -52,11 +52,21 @@ macro_rules! tuning {
 }
 
 tuning! {
-    /// Head turn in degrees at full yaw. Also limits guided playback unless overridden.
+    /// Head turn in degrees at full yaw. Also limits guided playback unless
+    /// overridden or a turn share is set.
     turn_degrees: 21.6,
-    /// Head nod in degrees at full pitch. Also limits guided playback unless overridden.
+    /// Head nod in degrees at full pitch. Also limits guided playback unless
+    /// it or nod down is overridden or a nod share is set.
     nod_degrees: 9.0,
     nod_down: 1.0,
+    /// The share of the head turn that full yaw plays, 0..1. At 0, the
+    /// default, a turn fitted to a head graph plays up to 21.6 degrees
+    /// unless turn degrees is set, and any other turn plays whole.
+    turn_share: 0.0,
+    /// The share of the head nod that full pitch plays, 0..1. At 0, the
+    /// default, a nod fitted to a head graph plays up to 9 degrees unless
+    /// nod degrees or nod down is set, and any other nod plays whole.
+    nod_share: 0.0,
     shift_x: 17.0,
     shift_y: 0.0,
     turn_lift: 0.0,
@@ -141,7 +151,8 @@ pub struct TuningKey {
 
 fn range(key: &str) -> (f64, f64) {
     match key {
-        "gaze_x" | "gaze_y" | "headwear_follow" | "brow_keep" | "head_track" => (0.0, 1.0),
+        "gaze_x" | "gaze_y" | "headwear_follow" | "brow_keep" | "head_track" | "turn_share"
+        | "nod_share" => (0.0, 1.0),
         "brow_scale" => (0.0, 4.0),
         _ => (f64::MIN, f64::MAX),
     }
