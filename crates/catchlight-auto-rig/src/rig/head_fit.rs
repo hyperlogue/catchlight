@@ -16,7 +16,7 @@ const KNOBS: [(&str, f64, f64); 23] = [
     ("nod_degrees", 2.0, 25.0),
     ("nod_down", 0.2, 1.0),
     ("shift_x", -10.0, 60.0),
-    ("shift_y", -10.0, 10.0),
+    ("shift_y", -20.0, 10.0),
     ("turn_lift", -20.0, 20.0),
     ("skin_depth", 0.05, 1.2),
     ("feature_depth", 0.05, 1.4),
