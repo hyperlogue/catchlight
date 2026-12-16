@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use catchlight_auto_rig::{ArtRequest, Character, Drawing, ExpressionArt, Override};
+use catchlight_auto_rig::{ArtRequest, Character, Drawing, ExpressionArt, Override, Placement};
 use catchlight_editor_server::{FileStorage, ImageModel, ImageService, Storage, face_landmarker};
 
 const USAGE: &str = "\
@@ -32,7 +32,9 @@ Use `catchlight-editor split --help` to prepare an unlayered drawing.
   --closed-eyes <file>         use this closed-eye picture; not drawn again
   --head-graph <file>          use this head graph, the bald head drawn three
                                by three: turned left, ahead and right across,
-                               looking up, level and down. The head's turn
+                               looking up, level and down, every cell seen by
+                               one camera. Drawn neck and shoulders, where
+                               they match, place each view. The head's turn
                                and nod are fitted to it, and --tune still
                                wins. Reading one fetches a 39 MB face
                                landmark network once and keeps it;
@@ -223,11 +225,15 @@ impl Rig {
             .and_then(|landmarker| character.fit_head(graph, &landmarker));
             match fitted {
                 Ok(fit) => eprintln!(
-                    "head graph: face points {:.1} px off, from {:.1}{}",
+                    "head graph: face points {:.1} px off, from {:.1}{}; views placed {}",
                     fit.after,
                     fit.before,
                     fit.tracked
-                        .map_or_else(String::new, |miss| format!(", {miss:.1} once tracked"))
+                        .map_or_else(String::new, |miss| format!(", {miss:.1} once tracked")),
+                    match fit.placement {
+                        Placement::Shoulders => "by their shoulders",
+                        Placement::Camera => "by one camera, as no shoulders match",
+                    }
                 ),
                 Err(error) if given => return Err(error).context("--head-graph"),
                 Err(error) => eprintln!(

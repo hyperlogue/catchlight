@@ -33,7 +33,7 @@ mod tuning;
 
 pub use error::{Result, RigError, ServiceFailure};
 pub use expressions::{ArtRequest, Drawing};
-pub use pipeline::{Character, ExpressionArt};
+pub use headgraph::Placement;
+pub use pipeline::{Character, ExpressionArt, HeadFit};
 pub use repair::{Clothing, Options, repair, with_clothing};
 pub use rig::fields::{Override, Tuning, TuningKey};
-pub use rig::head_fit::HeadFit;

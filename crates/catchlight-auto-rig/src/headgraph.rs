@@ -181,11 +181,23 @@ pub fn frame(reference: &Rgb8, a: &Anchors) -> Result<Frame> {
     })
 }
 
+/// What carries the turned views onto the middle one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Each view's drawn shoulders, matched to the middle cell's. A view
+    /// whose shoulders do not match is not placed.
+    Shoulders,
+    /// The cells alone, taken to share one camera, since no view's
+    /// shoulders matched.
+    Camera,
+}
+
 #[derive(Debug, Clone)]
 pub struct Reading {
     /// The head's landmarks at rest, on the canvas.
     pub rest: [DVec2; POINTS],
     pub views: Vec<View>,
+    pub placement: Placement,
     /// Where the middle view draws the bald head.
     pub middle: Option<Silhouette>,
     pub cast: shadow::Cast,
@@ -397,18 +409,25 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
         })
     };
     let middle_outline = outline(1, 1, middle, DVec2::ZERO);
+    let home = cell(1, 1);
     let mut casts = [None; 9];
-    casts[4] = shadow::measure(graph, &cell(1, 1), middle, middle, DVec2::ZERO);
+    casts[4] = shadow::measure(graph, &home, middle, middle, DVec2::ZERO);
+    let shown: Vec<(usize, Option<DVec2>)> = (0..9)
+        .filter(|&at| at != 4 && mean_score(&found[at]) >= VIEW)
+        .map(|at| (at, slid(graph, &cell(at / 3, at % 3), &home)))
+        .collect();
+    let placement = if shown.iter().any(|(_, slide)| slide.is_some()) {
+        Placement::Shoulders
+    } else {
+        Placement::Camera
+    };
     let mut views = Vec::new();
-    for (at, seen) in found.iter().enumerate() {
-        let (row, column) = (at / 3, at % 3);
-        if at == 4 || mean_score(seen) < VIEW {
-            continue;
-        }
-        let (here, home) = (cell(row, column), cell(1, 1));
-        let slide = slid(graph, &here, &home);
+    for (at, slide) in shown {
+        let (row, column, seen) = (at / 3, at % 3, &found[at]);
+        let here = cell(row, column);
+        let placed = slide.is_some() || placement == Placement::Camera;
         let offset = dvec2(here.x0 - home.x0, here.y0 - home.y0) + slide.unwrap_or(DVec2::ZERO);
-        if slide.is_some() {
+        if placed {
             casts[at] = shadow::measure(graph, &here, middle, seen, offset);
         }
         let points = std::array::from_fn(|point| {
@@ -429,7 +448,7 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
             yaw: column as f64 - 1.0,
             pitch: 1.0 - row as f64,
             points,
-            placed: slide.is_some(),
+            placed,
             silhouette,
         });
     }
@@ -464,6 +483,7 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
     Reading {
         rest: rest.map(|point| point.at),
         views,
+        placement,
         middle: middle_outline,
         cast: shadow::Cast::fit(&casts),
         doubts,
@@ -536,12 +556,17 @@ mod tests {
     }
 
     fn located(swap: bool) -> impl Fn(&Rgb8, &Rect) -> Landmarks {
-        drawn(swap, dvec2(1.0, 1.0), 2.0)
+        drawn(swap, dvec2(1.0, 1.0), 2.0, slide)
     }
 
     /// A graph whose views lead by `nod` times the usual, the nose `nose`
-    /// times as far down as the rest.
-    fn drawn(swap: bool, nod: DVec2, nose: f64) -> impl Fn(&Rgb8, &Rect) -> Landmarks {
+    /// times as far down as the rest, each face slid as `slide` says.
+    fn drawn(
+        swap: bool,
+        nod: DVec2,
+        nose: f64,
+        slide: fn(usize, usize) -> DVec2,
+    ) -> impl Fn(&Rgb8, &Rect) -> Landmarks {
         move |picture, region| {
             if picture.w() == 200 {
                 return face(dvec2(100.0, 90.0), 40.0, DVec2::ZERO);
@@ -555,9 +580,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn views_are_carried_to_the_canvas_against_their_shoulders() {
-        let read = read(&graph(), &sent(), located(false));
+    /// Every turned view is placed and carries the rest face by its lead.
+    fn carried_by_their_leads(read: &Reading) {
         assert_eq!((read.doubts.as_slice(), read.views.len()), (&[][..], 8));
         let rest = face(dvec2(300.0, 230.0), 80.0, DVec2::ZERO);
         for (point, at) in read.rest.iter().enumerate() {
@@ -579,6 +603,22 @@ mod tests {
     }
 
     #[test]
+    fn views_are_carried_to_the_canvas_against_their_shoulders() {
+        let read = read(&graph(), &sent(), located(false));
+        assert_eq!(read.placement, Placement::Shoulders);
+        carried_by_their_leads(&read);
+    }
+
+    #[test]
+    fn views_without_shoulders_are_carried_by_one_camera() {
+        let bare = Rgb8::new(3 * CELL, 3 * CELL, [255; 3]);
+        let still = drawn(false, dvec2(1.0, 1.0), 2.0, |_, _| DVec2::ZERO);
+        let read = read(&bare, &sent(), still);
+        assert_eq!(read.placement, Placement::Camera);
+        carried_by_their_leads(&read);
+    }
+
+    #[test]
     fn a_graph_laid_out_the_other_way_round_is_doubted() {
         let read = read(&graph(), &sent(), located(true));
         assert!(read.doubts[0].contains("columns"), "{:?}", read.doubts);
@@ -586,9 +626,9 @@ mod tests {
 
     #[test]
     fn a_nod_may_slide_the_features_over_the_skull() {
-        let slid = read(&graph(), &sent(), drawn(false, dvec2(1.0, 1.0), 1.0));
+        let slid = read(&graph(), &sent(), drawn(false, dvec2(1.0, 1.0), 1.0, slide));
         assert_eq!((slid.doubts.as_slice(), slid.views.len()), (&[][..], 8));
-        let level = read(&graph(), &sent(), drawn(false, dvec2(1.0, 0.0), 2.0));
+        let level = read(&graph(), &sent(), drawn(false, dvec2(1.0, 0.0), 2.0, slide));
         assert_eq!(level.doubts, ["the rows do not nod from up to down"]);
     }
 

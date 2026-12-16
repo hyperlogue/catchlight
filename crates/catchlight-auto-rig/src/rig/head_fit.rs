@@ -49,13 +49,11 @@ const STEP: f64 = 1e-4;
 const ROUNDS: usize = 60;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct HeadFit {
+pub struct Fit {
     pub tuning: Vec<Override>,
     /// The landmarks' RMS miss on the canvas before and after.
     pub before: f64,
     pub after: f64,
-    /// The miss once the face's tracked motion is added, where it is.
-    pub tracked: Option<f64>,
 }
 
 fn posed(
@@ -242,7 +240,7 @@ fn minimise(residual: impl Fn(&[f64]) -> Vec<f64>, start: &[f64], soft: f64) -> 
 /// The tuning that best carries `rest`, the head's landmarks on the canvas,
 /// to where each of `views` draws them, starting from `start`.
 #[must_use]
-pub fn fit(a: &Anchors, rest: &[DVec2; POINTS], views: &[View], start: &Tuning) -> HeadFit {
+pub fn fit(a: &Anchors, rest: &[DVec2; POINTS], views: &[View], start: &Tuning) -> Fit {
     let placed = views.iter().any(|view| view.placed);
     let knobs = KNOBS
         .into_iter()
@@ -265,22 +263,20 @@ pub fn fit(a: &Anchors, rest: &[DVec2; POINTS], views: &[View], start: &Tuning) 
     let fitted = problem.tuning(&found);
     let (before, after) = (problem.rms(start), problem.rms(&fitted));
     if after >= before {
-        return HeadFit {
+        return Fit {
             tuning: Vec::new(),
             before,
             after: before,
-            tracked: None,
         };
     }
     let changed = problem.knobs.iter().filter_map(|&(key, ..)| {
         let value = fitted.value(key)?;
         (Some(value) != start.value(key)).then(|| Override::new(key, value))
     });
-    HeadFit {
+    Fit {
         tuning: changed.collect(),
         before,
         after,
-        tracked: None,
     }
 }
 
@@ -371,7 +367,7 @@ pub(crate) mod tests {
         views
     }
 
-    fn fitted(start: &Tuning, fit: &HeadFit) -> Tuning {
+    fn fitted(start: &Tuning, fit: &Fit) -> Tuning {
         let mut tuning = start.clone();
         tuning.apply(&fit.tuning);
         tuning
