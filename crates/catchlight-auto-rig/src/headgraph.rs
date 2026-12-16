@@ -7,8 +7,8 @@ use glam::{DVec2, dvec2};
 
 use crate::error::{Result, RigError};
 use crate::face_landmarks::{Landmarks, POINTS};
-use crate::grid::{Gray, Grid, Mask, Rgb8, Window};
-use crate::ops::{morph, par, pil};
+use crate::grid::{Grid, Mask, Rgb8, Window};
+use crate::ops::{morph, pil};
 use crate::rig::frame::Anchors;
 use crate::rig::layers::Rect;
 
@@ -20,9 +20,6 @@ pub struct View {
     /// Where each rest landmark is drawn, on the canvas, and how far to
     /// trust it; `None` where the view does not show it.
     pub points: [Option<(DVec2, f64)>; POINTS],
-    /// Whether the view is registered to the rest picture. One that is not
-    /// tells the head's shape but not its place.
-    pub placed: bool,
     pub silhouette: Option<Silhouette>,
 }
 
@@ -94,7 +91,7 @@ impl Front {
 
 pub const SIZE: (usize, usize) = (2048, 2048);
 pub const PROMPT: &str = "\
-    Use the supplied picture only as the identity and drawing-style reference for this \
+    Use the supplied picture as the identity, drawing-style and framing reference for this \
     character. Draw ONE head-turn chart: exactly THREE COLUMNS by THREE ROWS, nine views of \
     this character's head, neck and shoulders, and nothing else. No labels, text, numbers, \
     arrows or borders.\n\
@@ -102,8 +99,10 @@ pub const PROMPT: &str = "\
     headwear, no glasses, so the whole smooth skull, both ears, the eyebrows and the full \
     outline of the face show. Keep the face exactly this character's: the same eyes, eyebrows, \
     nose, mouth, skin colour, line work and shading, and the same clothes at the neckline.\n\
-    The centre cell shows the head exactly as in the reference: facing the viewer squarely, \
-    level.\n\
+    One fixed camera films all nine cells: every cell has the reference's framing, scale and \
+    place, with no zoom, pan, crop or re-centring from one cell to another. The centre cell \
+    shows the head exactly as in the reference, in the same place and at the same size: facing \
+    the viewer squarely, level.\n\
     Columns: in the LEFT column the head is turned about 30 degrees toward the viewer's left, \
     so the face points to the left side of the image; in the MIDDLE column it is not turned; \
     in the RIGHT column it is turned about 30 degrees toward the viewer's right.\n\
@@ -112,10 +111,10 @@ pub const PROMPT: &str = "\
     25 degrees, chin lowered toward the chest, so more of the top of the skull shows.\n\
     The four corner cells combine their column's turn with their row's tilt.\n\
     Only the head moves, turning on the neck like a person turning their head while the chest \
-    keeps facing the camera. In every cell the shoulders, the collar and the base of the neck \
-    are identical: the same place, the same size, level and symmetric. The head is the same \
-    size in every cell: one common scale, no zoom. The eyes are open and look the way the face \
-    points; the expression is neutral with the mouth closed.\n\
+    keeps facing the camera. As the camera stays put, the shoulders, the collar and the base of \
+    the neck stay where the reference has them in every cell, and the head keeps its size. The \
+    eyes are open and look the way the face points; the expression is neutral with the mouth \
+    closed.\n\
     Each cell has a plain white background. Equal square cells, thin even white gutters, every \
     cell used once.";
 
@@ -128,15 +127,9 @@ const VIEW: f64 = 0.5;
 const POINT: f64 = 0.4;
 /// The fewest views a fit is worth making from.
 const VIEWS: usize = 4;
-/// Shares of a cell: the shoulders' band, and how far it is looked for.
-const BAND: [f64; 4] = [0.1, 0.72, 0.9, 0.96];
-const REACH: f64 = 0.12;
-const SAME_BODY: f64 = 0.4;
-/// Eyes that rise and drop this far apart against the shoulders, in eye
-/// spans, are a nod.
+/// Eyes that rise and drop this far apart in the frame, in eye spans, are a
+/// nod.
 const SLIDE: f64 = 0.16;
-/// The band's longer side while it is looked for, in pixels.
-const COARSE: f64 = 96.0;
 
 fn refused(message: impl Into<String>) -> RigError {
     RigError::Expression(message.into())
@@ -181,23 +174,11 @@ pub fn frame(reference: &Rgb8, a: &Anchors) -> Result<Frame> {
     })
 }
 
-/// What carries the turned views onto the middle one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Placement {
-    /// Each view's drawn shoulders, matched to the middle cell's. A view
-    /// whose shoulders do not match is not placed.
-    Shoulders,
-    /// The cells alone, taken to share one camera, since no view's
-    /// shoulders matched.
-    Camera,
-}
-
 #[derive(Debug, Clone)]
 pub struct Reading {
     /// The head's landmarks at rest, on the canvas.
     pub rest: [DVec2; POINTS],
     pub views: Vec<View>,
-    pub placement: Placement,
     /// Where the middle view draws the bald head.
     pub middle: Option<Silhouette>,
     pub cast: shadow::Cast,
@@ -229,85 +210,6 @@ fn lean(found: &Landmarks) -> DVec2 {
     };
     let (left, right) = (at(11..17), at(17..23));
     (found[23].at - left.midpoint(right)) / left.distance(right).max(1e-6)
-}
-
-fn gray(picture: &Rgb8, window: Window, step: usize) -> Gray {
-    let (h, w) = (window.h() / step, window.w() / step);
-    Grid::from_fn(h, w, |y, x| {
-        let mut sum = 0.0;
-        for dy in 0..step {
-            for dx in 0..step {
-                let [r, g, b] = picture[(window.y0 + y * step + dy, window.x0 + x * step + dx)];
-                sum += 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
-            }
-        }
-        sum / (step * step) as f32
-    })
-}
-
-/// Where `band` lies in `field`, as its top left corner there, with how
-/// alike the two are, -1..1.
-fn find(field: &Gray, band: &Gray) -> Option<(DVec2, f64)> {
-    let (h, w) = band.shape();
-    if h == 0 || w == 0 || field.h() < h || field.w() < w {
-        return None;
-    }
-    let count = (h * w) as f64;
-    let mean = band.data().iter().map(|&v| f64::from(v)).sum::<f64>() / count;
-    let spread: f64 = band
-        .data()
-        .iter()
-        .map(|&v| (f64::from(v) - mean).powi(2))
-        .sum();
-    if spread / count < 4.0 {
-        return None;
-    }
-    let places: Vec<(usize, usize)> = (0..=field.h() - h)
-        .flat_map(|y| (0..=field.w() - w).map(move |x| (y, x)))
-        .collect();
-    let alike = par::map(&places, |&(top, left)| {
-        let (mut sum, mut squares, mut cross) = (0.0, 0.0, 0.0);
-        for y in 0..h {
-            let row = &field.row(top + y)[left..left + w];
-            for (&seen, &wanted) in row.iter().zip(band.row(y)) {
-                let (seen, wanted) = (f64::from(seen), f64::from(wanted));
-                sum += seen;
-                squares += seen * seen;
-                cross += seen * (wanted - mean);
-            }
-        }
-        let seen_spread = squares - sum * sum / count;
-        if seen_spread <= 0.0 {
-            return -1.0;
-        }
-        cross / (seen_spread * spread).sqrt()
-    });
-    let best = (0..places.len()).max_by(|&a, &b| alike[a].total_cmp(&alike[b]))?;
-    let (top, left) = places[best];
-    Some((dvec2(left as f64, top as f64), alike[best]))
-}
-
-/// How far `cell`'s shoulders lie from where the middle cell has them.
-fn slid(graph: &Rgb8, cell: &Rect, middle: &Rect) -> Option<DVec2> {
-    let side = cell.w().min(cell.h());
-    let step = ((BAND[2] - BAND[0]) * side / COARSE).floor().max(1.0) as usize;
-    let edge = |at: f64, most: usize| at.round().clamp(0.0, most as f64) as usize;
-    let window = |from: DVec2, grow: f64| Window {
-        y0: edge(from.y + BAND[1] * side - grow, graph.h()),
-        y1: edge(from.y + BAND[3] * side + grow, graph.h()),
-        x0: edge(from.x + BAND[0] * side - grow, graph.w()),
-        x1: edge(from.x + BAND[2] * side + grow, graph.w()),
-    };
-    let wanted = window(dvec2(middle.x0, middle.y0), 0.0);
-    let corner = |window: Window| dvec2(window.x0 as f64, window.y0 as f64);
-    let look = |from: DVec2, grow: f64, step: usize| {
-        let searched = window(from, grow);
-        let (at, alike) = find(&gray(graph, searched, step), &gray(graph, wanted, step))?;
-        Some((corner(searched) + at * step as f64 - corner(wanted), alike))
-    };
-    let (rough, _) = look(dvec2(cell.x0, cell.y0), REACH * side, step)?;
-    let (moved, alike) = look(dvec2(middle.x0, middle.y0) + rough, step as f64, 1)?;
-    (alike >= SAME_BODY).then(|| moved - dvec2(cell.x0 - middle.x0, cell.y0 - middle.y0))
 }
 
 fn features(found: &Landmarks) -> DVec2 {
@@ -412,24 +314,16 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
     let home = cell(1, 1);
     let mut casts = [None; 9];
     casts[4] = shadow::measure(graph, &home, middle, middle, DVec2::ZERO);
-    let shown: Vec<(usize, Option<DVec2>)> = (0..9)
-        .filter(|&at| at != 4 && mean_score(&found[at]) >= VIEW)
-        .map(|at| (at, slid(graph, &cell(at / 3, at % 3), &home)))
-        .collect();
-    let placement = if shown.iter().any(|(_, slide)| slide.is_some()) {
-        Placement::Shoulders
-    } else {
-        Placement::Camera
-    };
     let mut views = Vec::new();
-    for (at, slide) in shown {
-        let (row, column, seen) = (at / 3, at % 3, &found[at]);
-        let here = cell(row, column);
-        let placed = slide.is_some() || placement == Placement::Camera;
-        let offset = dvec2(here.x0 - home.x0, here.y0 - home.y0) + slide.unwrap_or(DVec2::ZERO);
-        if placed {
-            casts[at] = shadow::measure(graph, &here, middle, seen, offset);
+    for (at, seen) in found.iter().enumerate() {
+        if at == 4 || mean_score(seen) < VIEW {
+            continue;
         }
+        let (row, column) = (at / 3, at % 3);
+        let here = cell(row, column);
+        // One camera films every cell, so a view lies where its cell does.
+        let offset = dvec2(here.x0 - home.x0, here.y0 - home.y0);
+        casts[at] = shadow::measure(graph, &here, middle, seen, offset);
         let points = std::array::from_fn(|point| {
             let (seen, middle, rest) = (seen[point], middle[point], rest[point]);
             if seen.score.min(middle.score).min(rest.score) < POINT {
@@ -448,7 +342,6 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
             yaw: column as f64 - 1.0,
             pitch: 1.0 - row as f64,
             points,
-            placed,
             silhouette,
         });
     }
@@ -460,7 +353,7 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
     let dropped = |pitch: f64| {
         let view = views
             .iter()
-            .find(|view| view.yaw == 0.0 && view.pitch == pitch && view.placed)?;
+            .find(|view| view.yaw == 0.0 && view.pitch == pitch)?;
         let drops: Vec<f64> = eyes
             .clone()
             .filter_map(|point| Some(view.points[point]?.0.y - rest[point].at.y))
@@ -483,7 +376,6 @@ pub fn read(graph: &Rgb8, frame: &Frame, locate: impl Fn(&Rgb8, &Rect) -> Landma
     Reading {
         rest: rest.map(|point| point.at),
         views,
-        placement,
         middle: middle_outline,
         cast: shadow::Cast::fit(&casts),
         doubts,
@@ -527,24 +419,12 @@ mod tests {
         })
     }
 
-    fn slide(row: usize, column: usize) -> DVec2 {
-        dvec2(column as f64 * 5.0 - 3.0, 4.0 - row as f64 * 3.0)
-            * f64::from(u8::from(row != 1 || column != 1))
-    }
-
     fn lead(row: usize, column: usize) -> DVec2 {
         dvec2((column as f64 - 1.0) * 10.0, (row as f64 - 1.0) * 8.0)
     }
 
     fn graph() -> Rgb8 {
-        Grid::from_fn(3 * CELL, 3 * CELL, |y, x| {
-            let at = dvec2((x % CELL) as f64, (y % CELL) as f64) - slide(y / CELL, x / CELL);
-            if at.y < 0.6 * CELL as f64 {
-                return [255; 3];
-            }
-            let shade = 128.0 + 100.0 * (0.0005 * at.x * at.x).sin() * (0.0008 * at.y * at.y).cos();
-            [shade as u8; 3]
-        })
+        Rgb8::new(3 * CELL, 3 * CELL, [255; 3])
     }
 
     fn sent() -> Frame {
@@ -556,39 +436,33 @@ mod tests {
     }
 
     fn located(swap: bool) -> impl Fn(&Rgb8, &Rect) -> Landmarks {
-        drawn(swap, dvec2(1.0, 1.0), 2.0, slide)
+        drawn(swap, dvec2(1.0, 1.0), 2.0)
     }
 
     /// A graph whose views lead by `nod` times the usual, the nose `nose`
-    /// times as far down as the rest, each face slid as `slide` says.
-    fn drawn(
-        swap: bool,
-        nod: DVec2,
-        nose: f64,
-        slide: fn(usize, usize) -> DVec2,
-    ) -> impl Fn(&Rgb8, &Rect) -> Landmarks {
+    /// times as far down as the rest.
+    fn drawn(swap: bool, nod: DVec2, nose: f64) -> impl Fn(&Rgb8, &Rect) -> Landmarks {
         move |picture, region| {
             if picture.w() == 200 {
                 return face(dvec2(100.0, 90.0), 40.0, DVec2::ZERO);
             }
             let (row, column) = ((region.cy() as usize) / CELL, (region.cx() as usize) / CELL);
             let drawn = if swap { 2 - column } else { column };
-            let corner = dvec2((column * CELL) as f64, (row * CELL) as f64);
-            let middle = corner + dvec2(120.0, 90.0) + slide(row, column);
+            let middle = dvec2((column * CELL) as f64, (row * CELL) as f64) + dvec2(120.0, 90.0);
             let lead = lead(row, drawn) * nod;
             leading(middle, 20.0, lead, lead * dvec2(2.0, nose))
         }
     }
 
-    /// Every turned view is placed and carries the rest face by its lead.
-    fn carried_by_their_leads(read: &Reading) {
+    #[test]
+    fn views_are_carried_to_the_canvas_from_their_cells() {
+        let read = read(&graph(), &sent(), located(false));
         assert_eq!((read.doubts.as_slice(), read.views.len()), (&[][..], 8));
         let rest = face(dvec2(300.0, 230.0), 80.0, DVec2::ZERO);
         for (point, at) in read.rest.iter().enumerate() {
             assert!(at.distance(rest[point].at) < 1e-9, "{point}");
         }
         for view in &read.views {
-            assert!(view.placed);
             let (row, column) = ((1.0 - view.pitch) as usize, (view.yaw + 1.0) as usize);
             for (point, seen) in view.points.iter().enumerate() {
                 let lead = lead(row, column) * if point == 23 { 8.0 } else { 4.0 };
@@ -603,22 +477,6 @@ mod tests {
     }
 
     #[test]
-    fn views_are_carried_to_the_canvas_against_their_shoulders() {
-        let read = read(&graph(), &sent(), located(false));
-        assert_eq!(read.placement, Placement::Shoulders);
-        carried_by_their_leads(&read);
-    }
-
-    #[test]
-    fn views_without_shoulders_are_carried_by_one_camera() {
-        let bare = Rgb8::new(3 * CELL, 3 * CELL, [255; 3]);
-        let still = drawn(false, dvec2(1.0, 1.0), 2.0, |_, _| DVec2::ZERO);
-        let read = read(&bare, &sent(), still);
-        assert_eq!(read.placement, Placement::Camera);
-        carried_by_their_leads(&read);
-    }
-
-    #[test]
     fn a_graph_laid_out_the_other_way_round_is_doubted() {
         let read = read(&graph(), &sent(), located(true));
         assert!(read.doubts[0].contains("columns"), "{:?}", read.doubts);
@@ -626,23 +484,10 @@ mod tests {
 
     #[test]
     fn a_nod_may_slide_the_features_over_the_skull() {
-        let slid = read(&graph(), &sent(), drawn(false, dvec2(1.0, 1.0), 1.0, slide));
+        let slid = read(&graph(), &sent(), drawn(false, dvec2(1.0, 1.0), 1.0));
         assert_eq!((slid.doubts.as_slice(), slid.views.len()), (&[][..], 8));
-        let level = read(&graph(), &sent(), drawn(false, dvec2(1.0, 0.0), 2.0, slide));
+        let level = read(&graph(), &sent(), drawn(false, dvec2(1.0, 0.0), 2.0));
         assert_eq!(level.doubts, ["the rows do not nod from up to down"]);
-    }
-
-    #[test]
-    fn a_view_without_shoulders_is_not_placed() {
-        let mut bare = graph();
-        for y in 0..CELL {
-            for x in 0..CELL {
-                bare[(y, x)] = [255; 3];
-            }
-        }
-        let read = read(&bare, &sent(), located(false));
-        let placed: Vec<bool> = read.views.iter().map(|view| view.placed).collect();
-        assert_eq!(placed, [false, true, true, true, true, true, true, true]);
     }
 
     #[test]

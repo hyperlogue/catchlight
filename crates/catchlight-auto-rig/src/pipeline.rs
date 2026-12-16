@@ -5,13 +5,13 @@ use crate::error::{Result, RigError};
 use crate::expressions::{self, ArtRequest, Drawing, decode, enhance, on_white, small_enough};
 use crate::face_landmarks::FaceLandmarker;
 use crate::grid::Rgb8;
-use crate::headgraph::{self, Placement};
+use crate::headgraph;
 use crate::rig::build::{Rig, document};
 use crate::rig::expression_guides::ExpressionGuides;
 use crate::rig::fields::{self, Override};
 use crate::rig::fits::{fit_hair, fit_mouth};
 use crate::rig::frame::{self, Anchors};
-use crate::rig::head_fit;
+use crate::rig::head_fit::{self, HeadFit};
 use crate::rig::head_track::{self, Track};
 use crate::rig::jaw_shadow::with_wide_cast;
 use crate::rig::layers::{Stack, with_chest_shadow_join, with_head_guide, with_neck_under_face};
@@ -20,18 +20,6 @@ use crate::rig::layers::{Stack, with_chest_shadow_join, with_head_guide, with_ne
 pub struct ExpressionArt {
     pub mouth_sheet: Option<Vec<u8>>,
     pub closed_eyes: Option<Vec<u8>>,
-}
-
-/// What [`Character::fit_head`] found.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HeadFit {
-    pub tuning: Vec<Override>,
-    /// The landmarks' RMS miss on the canvas before and after.
-    pub before: f64,
-    pub after: f64,
-    /// The miss once the face's tracked motion is added, where it is.
-    pub tracked: Option<f64>,
-    pub placement: Placement,
 }
 
 #[derive(Debug, Clone)]
@@ -152,7 +140,7 @@ impl Character {
             nod_degrees: 4.5,
             ..fields::single_image_tuning(&anchors)
         };
-        let fit = head_fit::fit(&anchors, &read.rest, &read.views, &start);
+        let mut fit = head_fit::fit(&anchors, &read.rest, &read.views, &start);
         let mut fitted = start;
         fitted.apply(&fit.tuning);
         let track = head_track::track(
@@ -162,7 +150,7 @@ impl Character {
             middle.as_ref().map(|front| &front.silhouette),
             &fitted,
         );
-        let tracked = track
+        fit.tracked = track
             .as_ref()
             .map(|track| head_fit::tracked_miss(&anchors, &read.rest, &read.views, &fitted, track));
         self.head = Some(FittedHead {
@@ -172,13 +160,7 @@ impl Character {
             track,
             cast: read.cast,
         });
-        Ok(HeadFit {
-            tuning: fit.tuning,
-            before: fit.before,
-            after: fit.after,
-            tracked,
-            placement: read.placement,
-        })
+        Ok(fit)
     }
 
     pub fn request(&self, drawing: Drawing) -> Result<Option<ArtRequest>> {
@@ -336,8 +318,7 @@ mod tests {
         let marks = rest(&anchors);
         let mut read = headgraph::Reading {
             rest: marks,
-            views: views(&anchors, &marks, &expected, true),
-            placement: Placement::Shoulders,
+            views: views(&anchors, &marks, &expected),
             middle: None,
             cast: headgraph::shadow::Cast::default(),
             doubts: Vec::new(),

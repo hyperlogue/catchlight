@@ -237,11 +237,10 @@ struct Seen {
 
 type Marks = [Option<Seen>; POINTS];
 
-/// The landmarks of `view` as corrections, before the head's placement, and
-/// how far an unplaced view is taken to be drawn off its place.
-fn seen(a: &Anchors, rest: &[DVec2], view: &View, t: &Tuning) -> (Marks, DVec2) {
+/// The landmarks of `view` as corrections, before the head's placement.
+fn seen(a: &Anchors, rest: &[DVec2], view: &View, t: &Tuning) -> Marks {
     let (yaw, pitch) = (view.yaw, view.pitch);
-    let mut out: Marks = std::array::from_fn(|point| {
+    std::array::from_fn(|point| {
         let (at, trust) = view.points[point]?;
         let wanted = a.roll.to_aligned(at);
         let mut q = wanted;
@@ -257,20 +256,7 @@ fn seen(a: &Anchors, rest: &[DVec2], view: &View, t: &Tuning) -> (Marks, DVec2) 
             miss: q - p - field,
             trust,
         })
-    });
-    if view.placed {
-        return (out, DVec2::ZERO);
-    }
-    let (mut sum, mut total) = (DVec2::ZERO, 0.0);
-    for s in out.iter().flatten() {
-        sum += s.miss * s.trust;
-        total += s.trust;
-    }
-    let mean = sum / total.max(f64::MIN_POSITIVE);
-    for s in out.iter_mut().flatten() {
-        s.miss -= mean;
-    }
-    (out, mean)
+    })
 }
 
 /// The motion that best carries a piece's places, given as their offset from
@@ -444,16 +430,10 @@ fn reference(rims: &[Rim], rim: usize) -> usize {
 }
 
 /// How far out along `out` from `from` the drawn head ends, nearest `from`.
-fn drawn_edge(
-    a: &Anchors,
-    silhouette: &Silhouette,
-    from: DVec2,
-    out: DVec2,
-    offset: DVec2,
-) -> Option<f64> {
+fn drawn_edge(a: &Anchors, silhouette: &Silhouette, from: DVec2, out: DVec2) -> Option<f64> {
     let step = 0.01 * a.rx;
     let steps = (RIM_LOOK * a.rx / step) as i32;
-    let covers = |t: f64| silhouette.covers(a.roll.to_canvas(from + out * t + offset));
+    let covers = |t: f64| silhouette.covers(a.roll.to_canvas(from + out * t));
     (-steps..steps)
         .map(|i| f64::from(i) * step)
         .filter(|&t| covers(t) && !covers(t + step))
@@ -625,31 +605,26 @@ pub fn track(
     // rim, as the rim's offset, the rest picture's own rim for the middle.
     // A view's outline is read where `ahead`, the ball's motion so far,
     // carries each rim.
-    let past = |silhouette: &Silhouette,
-                offset: DVec2,
-                yaw: f64,
-                pitch: f64,
-                ahead: Motion|
-     -> Vec<Option<DVec2>> {
-        rims.iter()
-            .map(|rim| {
-                let turned_from = rim.side == Some(yaw > 0.0) && yaw != 0.0;
-                if rim.low && !turned_from && (yaw, pitch) != (0.0, 0.0) {
-                    return None;
-                }
-                let base = rim.at + fields::ball(a, rim.at, yaw, pitch, t);
-                let placed = base + fields::head_placement(a, base, yaw, pitch, t);
-                let ahead = ahead.at(rim.at - ball_centre);
-                let edge = drawn_edge(a, silhouette, placed + ahead, rim.out, offset)?;
-                Some(rim.out * (edge + rim.out.dot(ahead)))
-            })
-            .collect()
-    };
-    let middle = middle.map(|s| past(s, DVec2::ZERO, 0.0, 0.0, Motion::default()));
+    let past =
+        |silhouette: &Silhouette, yaw: f64, pitch: f64, ahead: Motion| -> Vec<Option<DVec2>> {
+            rims.iter()
+                .map(|rim| {
+                    let turned_from = rim.side == Some(yaw > 0.0) && yaw != 0.0;
+                    if rim.low && !turned_from && (yaw, pitch) != (0.0, 0.0) {
+                        return None;
+                    }
+                    let base = rim.at + fields::ball(a, rim.at, yaw, pitch, t);
+                    let placed = base + fields::head_placement(a, base, yaw, pitch, t);
+                    let ahead = ahead.at(rim.at - ball_centre);
+                    let edge = drawn_edge(a, silhouette, placed + ahead, rim.out)?;
+                    Some(rim.out * (edge + rim.out.dot(ahead)))
+                })
+                .collect()
+        };
+    let middle = middle.map(|s| past(s, 0.0, 0.0, Motion::default()));
     let mut moves: [[Option<Moves>; 3]; 3] = Default::default();
-    let mut placed = [[false; 3]; 3];
     for view in views {
-        let (marks, offset) = seen(a, &rest, view, t);
+        let marks = seen(a, &rest, view, t);
         let index = |v: f64| (v.round().clamp(-1.0, 1.0) + 1.0) as usize;
         let parts = std::array::from_fn(|index| {
             let (part, _) = &PARTS[index];
@@ -683,23 +658,21 @@ pub fn track(
             .and_then(|(s, middle)| {
                 let mut ball = None;
                 for _ in 0..3 {
-                    let seen: Vec<_> =
-                        past(s, offset, view.yaw, view.pitch, ball.unwrap_or_default())
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(rim, own)| {
-                                let reference = reference(&rims, rim);
-                                let middle =
-                                    rims[rim].out * middle[reference]?.dot(rims[reference].out);
-                                let moved =
-                                    (own.as_ref()? - middle).clamp_length_max(RIM_MOST * span);
-                                Some((
-                                    rims[rim].at - ball_centre,
-                                    rims[rim].out,
-                                    moved.dot(rims[rim].out),
-                                ))
-                            })
-                            .collect();
+                    let seen: Vec<_> = past(s, view.yaw, view.pitch, ball.unwrap_or_default())
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(rim, own)| {
+                            let reference = reference(&rims, rim);
+                            let middle =
+                                rims[rim].out * middle[reference]?.dot(rims[reference].out);
+                            let moved = (own.as_ref()? - middle).clamp_length_max(RIM_MOST * span);
+                            Some((
+                                rims[rim].at - ball_centre,
+                                rims[rim].out,
+                                moved.dot(rims[rim].out),
+                            ))
+                        })
+                        .collect();
                     if seen.is_empty() {
                         return None;
                     }
@@ -708,7 +681,6 @@ pub fn track(
                 ball
             });
         moves[index(view.yaw)][index(view.pitch)] = Some(Moves { parts, jaw, ball });
-        placed[index(view.yaw)][index(view.pitch)] = view.placed;
     }
     let mut mirrored = moves;
     for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
@@ -716,8 +688,8 @@ pub fn track(
         mirrored[column][row] = match (moves[column][row], mirror) {
             // A head's outline is symmetric and one reading of it is noisy,
             // so the jaw and the ball move as the mean of a view and its
-            // mirror, when both are registered to the rest picture alike.
-            (Some(own), Some(mirror)) if placed[column][row] == placed[2 - column][row] => {
+            // mirror.
+            (Some(own), Some(mirror)) => {
                 let mean = |a: Option<Motion>, b: Option<Motion>| match (a, b) {
                     (Some(a), Some(b)) => Some(a.mean(b)),
                     (a, b) => a.or(b),
@@ -802,7 +774,7 @@ mod tests {
             let a = frame::measure(&portrait()).unwrap();
             let t = fields::single_image_tuning(&a);
             let rest = rest(&a);
-            let views = views(&a, &rest, &t, true);
+            let views = views(&a, &rest, &t);
             Self { a, rest, views, t }
         }
 
@@ -953,22 +925,6 @@ mod tests {
             dvec2(-by.x, by.y),
             0.05,
         );
-    }
-
-    #[test]
-    fn views_that_are_not_placed_keep_the_head_where_the_fields_put_it() {
-        let mut case = Case::new().moved(1.0, 0.0, 0..POINTS, dvec2(6.0, 0.0));
-        for view in &mut case.views {
-            view.placed = false;
-        }
-        let track = case.track();
-        for point in 0..POINTS {
-            close(
-                track.at(Follow::Skin, case.aligned(point), 1.0, 0.0),
-                DVec2::ZERO,
-                1e-6,
-            );
-        }
     }
 
     /// A head drawn as an oval about the face, `wider` further out on the
@@ -1137,7 +1093,7 @@ mod tests {
         }
     }
 
-    /// The graph's views spoilt in one of five ways, by `seed`.
+    /// The graph's views spoilt in one of four ways, by `seed`.
     fn spoilt(kind: usize, seed: u64) -> Case {
         // A graph the fields alone do not match, turned and nodded further.
         let mut case = Case::new();
@@ -1146,7 +1102,7 @@ mod tests {
             nod_degrees: 2.0 * case.t.nod_degrees,
             ..case.t.clone()
         };
-        case.views = views(&case.a, &case.rest, &drawn, true);
+        case.views = views(&case.a, &case.rest, &drawn);
         let mut random = Seeded(seed);
         let span = case.span();
         let roll = case.a.roll;
@@ -1172,14 +1128,6 @@ mod tests {
                 let gone = ((random.next() + 1.0) * 4.0) as usize % case.views.len();
                 case.views.remove(gone);
             }
-            3 => {
-                let one = ((random.next() + 1.0) * 4.0) as usize % case.views.len();
-                let view = &mut case.views[one];
-                view.placed = false;
-                for (at, _) in view.points.iter_mut().flatten() {
-                    *at += dvec2(9.0, -4.0);
-                }
-            }
             _ => {
                 let one = ((random.next() + 1.0) * 4.0) as usize % case.views.len();
                 let point = ((random.next() + 1.0) * 14.0) as usize % POINTS;
@@ -1193,13 +1141,13 @@ mod tests {
         case
     }
 
-    /// How many of fifty spoilt graphs, over a grid of face points at 25
+    /// How many of forty spoilt graphs, over a grid of face points at 25
     /// keys, move the rest, correct past the cap, or squash the face below
     /// a tenth of its area.
     fn stress() -> [usize; 3] {
         let mut failed = [0; 3];
         let keys = [-1.0, -0.5, 0.0, 0.5, 1.0];
-        for (kind, seed) in (0..5).flat_map(|kind| (1..=10).map(move |seed| (kind, seed))) {
+        for (kind, seed) in (0..4).flat_map(|kind| (1..=10).map(move |seed| (kind, seed))) {
             let case = spoilt(kind, seed);
             let track = case.track();
             let (a, t, span) = (&case.a, &case.t, track.span);

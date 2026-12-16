@@ -36,8 +36,6 @@ const KNOBS: [(&str, f64, f64); 23] = [
     ("cheek_bulge", 0.0, 0.6),
     ("chin_relief", 0.0, 1.0),
 ];
-/// The tunings that only move the whole head.
-const PLACING: [&str; 3] = ["shift_x", "shift_y", "turn_lift"];
 /// A face outline point slides along the outline, so it counts for less.
 const OUTLINE_WEIGHT: f64 = 0.5;
 /// A tuning moved across its whole range costs this share of the eye-to-chin
@@ -49,11 +47,13 @@ const STEP: f64 = 1e-4;
 const ROUNDS: usize = 60;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Fit {
+pub struct HeadFit {
     pub tuning: Vec<Override>,
     /// The landmarks' RMS miss on the canvas before and after.
     pub before: f64,
     pub after: f64,
+    /// The miss once the face's tracked motion is added, where it is.
+    pub tracked: Option<f64>,
 }
 
 fn posed(
@@ -110,33 +110,17 @@ impl Problem<'_> {
     fn misses(&self, tuning: &Tuning, weighted: bool) -> Vec<f64> {
         let mut out = Vec::new();
         for view in self.views {
-            let seen = view.points.iter().zip(&self.rest).enumerate();
-            let mut misses: Vec<(DVec2, f64)> = seen
-                .filter_map(|(point, (seen, &rest))| {
-                    let (at, trust) = (*seen)?;
-                    let weight = if feature(point).is_some() {
-                        trust
-                    } else {
-                        trust * OUTLINE_WEIGHT
-                    };
-                    let miss = posed(self.a, point, rest, view, tuning, self.track)
-                        - self.a.roll.to_aligned(at);
-                    Some((miss, weight))
-                })
-                .collect();
-            if !view.placed {
-                let total: f64 = misses.iter().map(|(_, weight)| weight).sum();
-                let mean = misses
-                    .iter()
-                    .map(|(miss, weight)| *miss * *weight)
-                    .sum::<DVec2>()
-                    / total.max(f64::MIN_POSITIVE);
-                for (miss, _) in &mut misses {
-                    *miss -= mean;
-                }
-            }
-            for (miss, weight) in misses {
-                let weight = if weighted { weight } else { 1.0 };
+            for (point, (seen, &rest)) in view.points.iter().zip(&self.rest).enumerate() {
+                let Some((at, trust)) = *seen else {
+                    continue;
+                };
+                let weight = match (weighted, feature(point)) {
+                    (false, _) => 1.0,
+                    (true, Some(_)) => trust,
+                    (true, None) => trust * OUTLINE_WEIGHT,
+                };
+                let miss = posed(self.a, point, rest, view, tuning, self.track)
+                    - self.a.roll.to_aligned(at);
                 out.extend([miss.x * weight, miss.y * weight]);
             }
         }
@@ -240,11 +224,9 @@ fn minimise(residual: impl Fn(&[f64]) -> Vec<f64>, start: &[f64], soft: f64) -> 
 /// The tuning that best carries `rest`, the head's landmarks on the canvas,
 /// to where each of `views` draws them, starting from `start`.
 #[must_use]
-pub fn fit(a: &Anchors, rest: &[DVec2; POINTS], views: &[View], start: &Tuning) -> Fit {
-    let placed = views.iter().any(|view| view.placed);
+pub fn fit(a: &Anchors, rest: &[DVec2; POINTS], views: &[View], start: &Tuning) -> HeadFit {
     let knobs = KNOBS
         .into_iter()
-        .filter(|(key, ..)| placed || !PLACING.contains(key))
         .map(|(key, low, high)| {
             let value = start.value(key).unwrap_or(low);
             (key, low.min(value), high.max(value))
@@ -263,20 +245,22 @@ pub fn fit(a: &Anchors, rest: &[DVec2; POINTS], views: &[View], start: &Tuning) 
     let fitted = problem.tuning(&found);
     let (before, after) = (problem.rms(start), problem.rms(&fitted));
     if after >= before {
-        return Fit {
+        return HeadFit {
             tuning: Vec::new(),
             before,
             after: before,
+            tracked: None,
         };
     }
     let changed = problem.knobs.iter().filter_map(|&(key, ..)| {
         let value = fitted.value(key)?;
         (Some(value) != start.value(key)).then(|| Override::new(key, value))
     });
-    Fit {
+    HeadFit {
         tuning: changed.collect(),
         before,
         after,
+        tracked: None,
     }
 }
 
@@ -338,7 +322,7 @@ pub(crate) mod tests {
         points
     }
 
-    pub fn views(a: &Anchors, rest: &[DVec2; POINTS], drawn: &Tuning, placed: bool) -> Vec<View> {
+    pub fn views(a: &Anchors, rest: &[DVec2; POINTS], drawn: &Tuning) -> Vec<View> {
         let mut views = Vec::new();
         for yaw in [-1.0, 0.0, 1.0] {
             for pitch in [-1.0, 0.0, 1.0] {
@@ -349,16 +333,10 @@ pub(crate) mod tests {
                     yaw,
                     pitch,
                     points: [None; POINTS],
-                    placed,
                     silhouette: None,
                 };
-                let slide = if placed {
-                    DVec2::ZERO
-                } else {
-                    DVec2::new(7.0, -3.0)
-                };
                 view.points = std::array::from_fn(|point| {
-                    let at = posed(a, point, rest[point], &view, drawn, None) + slide;
+                    let at = posed(a, point, rest[point], &view, drawn, None);
                     Some((a.roll.to_canvas(at), 1.0))
                 });
                 views.push(view);
@@ -367,7 +345,7 @@ pub(crate) mod tests {
         views
     }
 
-    fn fitted(start: &Tuning, fit: &Fit) -> Tuning {
+    fn fitted(start: &Tuning, fit: &HeadFit) -> Tuning {
         let mut tuning = start.clone();
         tuning.apply(&fit.tuning);
         tuning
@@ -384,7 +362,7 @@ pub(crate) mod tests {
             ..start
         };
         let rest = rest(&a);
-        let fit = fit(&a, &rest, &views(&a, &rest, &drawn, true), &start);
+        let fit = fit(&a, &rest, &views(&a, &rest, &drawn), &start);
         assert!(fit.after < 0.1 * fit.before, "{fit:?}");
         let found = fitted(&start, &fit);
         assert!(
@@ -395,30 +373,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn views_that_are_not_placed_leave_the_head_where_it_is() {
-        let a = frame::measure(&portrait()).unwrap();
-        let start = fields::single_image_tuning(&a);
-        let drawn = Tuning {
-            turn_degrees: 32.0,
-            ..start
-        };
-        let rest = rest(&a);
-        let fit = fit(&a, &rest, &views(&a, &rest, &drawn, false), &start);
-        assert!(fit.after < 0.2 * fit.before, "{fit:?}");
-        let found = fitted(&start, &fit);
-        assert!(found.turn_degrees > 26.0, "{found:?}");
-        assert_eq!(
-            (found.shift_x, found.shift_y, found.turn_lift),
-            (start.shift_x, start.shift_y, start.turn_lift)
-        );
-    }
-
-    #[test]
     fn views_the_rig_already_matches_change_nothing() {
         let a = frame::measure(&portrait()).unwrap();
         let start = fields::single_image_tuning(&a);
         let rest = rest(&a);
-        let fit = fit(&a, &rest, &views(&a, &rest, &start, true), &start);
+        let fit = fit(&a, &rest, &views(&a, &rest, &start), &start);
         assert_eq!((fit.tuning.len(), fit.after), (0, fit.before));
     }
 }

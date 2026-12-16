@@ -83,7 +83,7 @@ impl Cast {
     }
 }
 
-/// Sample down the neck at stationary, shoulder-registered columns. In a
+/// Sample down the neck at columns the fixed camera keeps still. In a
 /// chin-up view the centre landmark can double back onto a jaw corner. The
 /// two corners still bracket the actual boundary in the painted image.
 pub fn measure(
