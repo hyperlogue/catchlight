@@ -223,13 +223,18 @@ impl Rig {
             })
             .and_then(|landmarker| character.fit_head(graph, &landmarker));
             match fitted {
-                Ok(fit) => eprintln!(
-                    "head graph: face points {:.1} px off, from {:.1}{}",
-                    fit.after,
-                    fit.before,
-                    fit.tracked
-                        .map_or_else(String::new, |miss| format!(", {miss:.1} once tracked"))
-                ),
+                Ok(fit) => {
+                    eprintln!(
+                        "head graph: face points {:.1} px off, from {:.1}{}",
+                        fit.after,
+                        fit.before,
+                        fit.tracked
+                            .map_or_else(String::new, |miss| format!(", {miss:.1} once tracked"))
+                    );
+                    for line in fit.misdrawn() {
+                        eprintln!("head graph {line}");
+                    }
+                }
                 Err(error) if given => return Err(error).context("--head-graph"),
                 Err(error) => eprintln!(
                     "the drawn head graph is not used, and the head keeps its usual motion: {error}"

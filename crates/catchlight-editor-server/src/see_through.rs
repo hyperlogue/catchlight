@@ -163,12 +163,17 @@ fn rig_character(
     landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
 ) -> Result<(ProjectModel, Vec<String>), EditorError> {
     let mut warnings = Vec::new();
-    if let Some(graph) = graph
-        && let Err(error) = fit_head(&mut character, graph, landmarker)
-    {
-        warnings.push(format!(
-            "The head graph was not used, so the head keeps its usual motion: {error}"
-        ));
+    if let Some(graph) = graph {
+        match fit_head(&mut character, graph, landmarker) {
+            Ok(fit) => warnings.extend(
+                fit.misdrawn()
+                    .into_iter()
+                    .map(|line| format!("The head graph's {line}.")),
+            ),
+            Err(error) => warnings.push(format!(
+                "The head graph was not used, so the head keeps its usual motion: {error}"
+            )),
+        }
     }
     let guides = character
         .guides_with_pictures(art, pictures)
