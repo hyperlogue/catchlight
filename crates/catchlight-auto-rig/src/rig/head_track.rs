@@ -11,7 +11,7 @@ use glam::{DMat2, DMat3, DVec2, DVec3, dvec2};
 use super::fields::{self, Feature, Tuning};
 use super::frame::Anchors;
 use crate::face_landmarks::POINTS;
-use crate::headgraph::{Silhouette, View};
+use crate::headgraph::{Pose, Silhouette, View};
 use crate::ops::math::{least_squares, smoothstep};
 
 /// The landmarks of the jaw line, and of each part that moves as one with
@@ -237,9 +237,10 @@ struct Seen {
 
 type Marks = [Option<Seen>; POINTS];
 
-/// The landmarks of `view` as corrections, before the head's placement.
+/// The landmarks of `view` as corrections at its cell's pose, before the
+/// head's placement.
 fn seen(a: &Anchors, rest: &[DVec2], view: &View, t: &Tuning) -> Marks {
-    let (yaw, pitch) = (view.yaw, view.pitch);
+    let Pose { yaw, pitch } = view.cell;
     std::array::from_fn(|point| {
         let (at, trust) = view.points[point]?;
         let wanted = a.roll.to_aligned(at);
@@ -581,14 +582,16 @@ impl Track {
     }
 }
 
-/// How the face's pieces move in `views` beyond what `t` carries them, from
-/// `rest`, the head's landmarks on the canvas, and how the skull's outline
-/// moves from where `middle` draws it; `None` without the eyes.
+/// How the face's pieces move in `views` beyond what `t` carries them at
+/// their cells' poses, from `rest`, the head's landmarks on the canvas, and
+/// how the skull's outline moves from where `middle` draws it; `None` without
+/// the eyes. A view `misdrawn` is left out.
 #[must_use]
 pub fn track(
     a: &Anchors,
     rest: &[DVec2; POINTS],
     views: &[View],
+    misdrawn: &[bool],
     middle: Option<&Silhouette>,
     t: &Tuning,
 ) -> Option<Track> {
@@ -623,7 +626,11 @@ pub fn track(
         };
     let middle = middle.map(|s| past(s, 0.0, 0.0, Motion::default()));
     let mut moves: [[Option<Moves>; 3]; 3] = Default::default();
-    for view in views {
+    for (view, _) in views
+        .iter()
+        .zip(misdrawn)
+        .filter(|(_, misdrawn)| !**misdrawn)
+    {
         let marks = seen(a, &rest, view, t);
         let index = |v: f64| (v.round().clamp(-1.0, 1.0) + 1.0) as usize;
         let parts = std::array::from_fn(|index| {
@@ -658,21 +665,23 @@ pub fn track(
             .and_then(|(s, middle)| {
                 let mut ball = None;
                 for _ in 0..3 {
-                    let seen: Vec<_> = past(s, view.yaw, view.pitch, ball.unwrap_or_default())
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(rim, own)| {
-                            let reference = reference(&rims, rim);
-                            let middle =
-                                rims[rim].out * middle[reference]?.dot(rims[reference].out);
-                            let moved = (own.as_ref()? - middle).clamp_length_max(RIM_MOST * span);
-                            Some((
-                                rims[rim].at - ball_centre,
-                                rims[rim].out,
-                                moved.dot(rims[rim].out),
-                            ))
-                        })
-                        .collect();
+                    let seen: Vec<_> =
+                        past(s, view.cell.yaw, view.cell.pitch, ball.unwrap_or_default())
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(rim, own)| {
+                                let reference = reference(&rims, rim);
+                                let middle =
+                                    rims[rim].out * middle[reference]?.dot(rims[reference].out);
+                                let moved =
+                                    (own.as_ref()? - middle).clamp_length_max(RIM_MOST * span);
+                                Some((
+                                    rims[rim].at - ball_centre,
+                                    rims[rim].out,
+                                    moved.dot(rims[rim].out),
+                                ))
+                            })
+                            .collect();
                     if seen.is_empty() {
                         return None;
                     }
@@ -680,7 +689,7 @@ pub fn track(
                 }
                 ball
             });
-        moves[index(view.yaw)][index(view.pitch)] = Some(Moves { parts, jaw, ball });
+        moves[index(view.cell.yaw)][index(view.cell.pitch)] = Some(Moves { parts, jaw, ball });
     }
     let mut mirrored = moves;
     for (column, row) in (0..3).flat_map(|c| (0..3).map(move |r| (c, r))) {
@@ -785,7 +794,7 @@ mod tests {
             let view = self
                 .views
                 .iter_mut()
-                .find(|v| (v.yaw, v.pitch) == (yaw, pitch))
+                .find(|v| v.cell == Pose { yaw, pitch })
                 .unwrap();
             for point in points {
                 if let Some((at, _)) = &mut view.points[point] {
@@ -796,7 +805,12 @@ mod tests {
         }
 
         fn track(&self) -> Track {
-            track(&self.a, &self.rest, &self.views, None, &self.t).unwrap()
+            self.track_with(None)
+        }
+
+        fn track_with(&self, middle: Option<&Silhouette>) -> Track {
+            let kept = vec![false; self.views.len()];
+            track(&self.a, &self.rest, &self.views, &kept, middle, &self.t).unwrap()
         }
 
         fn aligned(&self, point: usize) -> DVec2 {
@@ -859,7 +873,13 @@ mod tests {
         let view = case
             .views
             .iter_mut()
-            .find(|v| (v.yaw, v.pitch) == (1.0, 0.0))
+            .find(|v| {
+                v.cell
+                    == Pose {
+                        yaw: 1.0,
+                        pitch: 0.0,
+                    }
+            })
             .unwrap();
         let drawn: Vec<DVec2> = (11..17)
             .map(|p| roll.to_aligned(view.points[p].unwrap().0))
@@ -912,7 +932,13 @@ mod tests {
     fn a_missing_view_takes_its_mirror() {
         let by = dvec2(3.0, 1.0);
         let mut case = Case::new().moved(-1.0, 0.0, 23..24, by);
-        case.views.retain(|v| (v.yaw, v.pitch) != (1.0, 0.0));
+        case.views.retain(|v| {
+            v.cell
+                != Pose {
+                    yaw: 1.0,
+                    pitch: 0.0,
+                }
+        });
         let track = case.track();
         let nose = case.aligned(23);
         close(
@@ -922,6 +948,23 @@ mod tests {
         );
         close(
             track.at(Follow::Feature(Feature::Nose), nose, 1.0, 0.0),
+            dvec2(-by.x, by.y),
+            0.05,
+        );
+    }
+
+    #[test]
+    fn a_misdrawn_view_gives_way_to_its_mirror() {
+        let by = dvec2(3.0, 1.0);
+        let case = Case::new().moved(-1.0, 0.0, 23..24, by);
+        let right = Pose {
+            yaw: 1.0,
+            pitch: 0.0,
+        };
+        let misdrawn: Vec<bool> = case.views.iter().map(|view| view.cell == right).collect();
+        let track = track(&case.a, &case.rest, &case.views, &misdrawn, None, &case.t).unwrap();
+        close(
+            track.at(Follow::Feature(Feature::Nose), case.aligned(23), 1.0, 0.0),
             dvec2(-by.x, by.y),
             0.05,
         );
@@ -951,7 +994,7 @@ mod tests {
         let view = case
             .views
             .iter_mut()
-            .find(|v| (v.yaw, v.pitch) == (yaw, 0.0))
+            .find(|v| v.cell == Pose { yaw, pitch: 0.0 })
             .unwrap();
         view.silhouette = Some(oval(&case.a, wider, taller));
         oval(&case.a, 0.0, 0.0)
@@ -965,7 +1008,7 @@ mod tests {
         let by = 0.2 * wide.a.rx;
         drawn(&mut wide, -1.0, by, 0.0);
         let at = |case: &Case, middle: &Silhouette, left: bool| {
-            let track = track(&case.a, &case.rest, &case.views, Some(middle), &case.t).unwrap();
+            let track = case.track_with(Some(middle));
             let a = &case.a;
             let y = a.eye_y;
             let half = a.head_outline.half(left, y);
@@ -1018,7 +1061,7 @@ mod tests {
         let mut case = Case::new();
         let by = 0.2 * case.a.rx;
         let middle = drawn(&mut case, 1.0, 0.0, -by);
-        let track = track(&case.a, &case.rest, &case.views, Some(&middle), &case.t).unwrap();
+        let track = case.track_with(Some(&middle));
         let crown = dvec2(case.a.cx, case.a.face.y0);
         let lowered = track.at(Follow::Ball, crown, 1.0, 0.0).y;
         assert!(lowered > 0.7 * by, "{lowered} of {by}");
@@ -1062,7 +1105,7 @@ mod tests {
         case.a.crown_y = case.a.face.y0 - 3.0;
         let taller = 0.4 * case.a.rx;
         let middle = drawn(&mut case, 1.0, 0.0, taller);
-        let track = track(&case.a, &case.rest, &case.views, Some(&middle), &case.t).unwrap();
+        let track = case.track_with(Some(&middle));
         let crown = dvec2(case.a.cx, case.a.face.y0);
         let pushed = track.at(Follow::Hair, crown, 1.0, 0.0);
         assert!(pushed.y < -0.05 * case.a.ry, "{pushed}");

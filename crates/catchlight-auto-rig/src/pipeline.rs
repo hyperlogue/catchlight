@@ -141,24 +141,38 @@ impl Character {
             ..fields::single_image_tuning(&anchors)
         };
         let mut fit = head_fit::fit(&anchors, &read.rest, &read.views, &start);
+        let uncovered = fit.uncovered();
+        if !uncovered.is_empty() {
+            return Err(RigError::Expression(format!(
+                "unreadable head graph: {}",
+                uncovered.join(", ")
+            )));
+        }
         let mut fitted = start;
         fitted.apply(&fit.tuning);
+        let misdrawn: Vec<bool> = fit.views.iter().map(head_fit::ViewPose::misdrawn).collect();
+        let shown: Vec<headgraph::Pose> = fit.views.iter().map(head_fit::ViewPose::shown).collect();
         let track = head_track::track(
             &anchors,
             &read.rest,
             &read.views,
+            &misdrawn,
             middle.as_ref().map(|front| &front.silhouette),
             &fitted,
         );
-        fit.tracked = track
-            .as_ref()
-            .map(|track| head_fit::tracked_miss(&anchors, &read.rest, &read.views, &fitted, track));
+        fit.tracked = track.as_ref().map(|track| {
+            head_fit::tracked_miss(&anchors, &read.rest, &read.views, &shown, &fitted, track)
+        });
+        let mut casts = read.casts;
+        for view in fit.views.iter().filter(|view| view.misdrawn()) {
+            casts[view.cell.cell()] = None;
+        }
         self.head = Some(FittedHead {
             stack,
             anchors,
             tuning: fitted,
             track,
-            cast: read.cast,
+            cast: headgraph::shadow::Cast::fit(&casts),
         });
         Ok(fit)
     }
@@ -320,7 +334,7 @@ mod tests {
             rest: marks,
             views: views(&anchors, &marks, &expected),
             middle: None,
-            cast: headgraph::shadow::Cast::default(),
+            casts: [None; 9],
             doubts: Vec::new(),
         };
         let graph = Rgb8::new(3, 3, [255; 3]);
@@ -331,6 +345,37 @@ mod tests {
         let head = character.head.unwrap();
         assert_eq!(head.tuning, expected);
         assert_eq!(head.anchors, anchors);
+    }
+
+    #[test]
+    fn a_graph_with_no_head_turned_one_way_is_refused() {
+        use crate::rig::head_fit::tests::{drawn_at, rest};
+        let mut character = portrait();
+        let stack = prepare(character.stack.clone(), character.anchors.clone(), None);
+        let anchors = frame::measure(&stack).unwrap();
+        let drawn = fields::Tuning {
+            turn_degrees: 30.0,
+            nod_degrees: 12.0,
+            ..fields::single_image_tuning(&anchors)
+        };
+        let marks = rest(&anchors);
+        let leftward = |cell: headgraph::Pose| headgraph::Pose {
+            yaw: -cell.yaw.abs(),
+            ..cell
+        };
+        let read = headgraph::Reading {
+            rest: marks,
+            views: drawn_at(&anchors, &marks, &drawn, leftward),
+            middle: None,
+            casts: [None; 9],
+            doubts: Vec::new(),
+        };
+        let refused = character.apply_guide(&Rgb8::new(3, 3, [255; 3]), read);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "unreadable head graph: no view turns to the viewer's right"
+        );
+        assert!(character.head.is_none());
     }
 
     #[test]
