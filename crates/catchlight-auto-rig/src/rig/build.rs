@@ -43,7 +43,9 @@ const BODY_YAW: Param = Param::new("body_yaw", -7.5, 7.5, 0.0);
 const BODY_MOVE_Y: Param = Param::new("body_move_y", 0.0, 1.0, 0.0);
 const FACE_BLUSH: Param = Param::new("blush", 0.0, 1.0, REST_BLUSH);
 
-const TURN_KEYS: [f64; 5] = [-30.0, -15.0, 0.0, 15.0, 30.0];
+/// The inner keys sit nearer the front, where the far ear's path bends most.
+const YAW_KEYS: [f64; 5] = [-30.0, -13.0, 0.0, 13.0, 30.0];
+const PITCH_KEYS: [f64; 5] = [-30.0, -15.0, 0.0, 15.0, 30.0];
 const NECK_RESPONSE: f64 = 0.5;
 /// How much more the neck leans after a turn with the head lowered, and
 /// less with it raised, at a full nod.
@@ -80,7 +82,10 @@ fn cheek_raise(side: &str) -> Param {
 }
 
 fn turn_axes() -> [Axis; 2] {
-    [&HEAD_YAW, &HEAD_PITCH].map(|param| Axis::new(param, TURN_KEYS))
+    [
+        Axis::new(&HEAD_YAW, YAW_KEYS),
+        Axis::new(&HEAD_PITCH, PITCH_KEYS),
+    ]
 }
 
 fn halves(param: &Param) -> Axis {
@@ -1116,7 +1121,7 @@ impl<'a> Builder<'a> {
         part.deforms.extend(opening);
         if cast_at(1.0).opacity < 0.999 || cast_at(-1.0).opacity < 0.999 {
             part.fades
-                .push(Fade::new([Axis::new(&HEAD_PITCH, TURN_KEYS)], move |v| {
+                .push(Fade::new([Axis::new(&HEAD_PITCH, PITCH_KEYS)], move |v| {
                     cast_at(rig.travel.y * v[0] / HEAD_PITCH.max).opacity
                 }));
         }
@@ -1148,12 +1153,11 @@ impl<'a> Builder<'a> {
         for mut mask in self.take(Detail::Skin, &[FACE_OUT]) {
             // Clip just inside the stroke so the sclera cannot erase its ink.
             let rig = self.rig;
-            mask.deforms.push(
-                self.aligned([Axis::new(&HEAD_YAW, TURN_KEYS)], move |p, v| {
+            mask.deforms
+                .push(self.aligned([Axis::new(&HEAD_YAW, YAW_KEYS)], move |p, v| {
                     let yaw = rig.travel.x * v[0] / HEAD_YAW.max;
                     p + dvec2(rig.temple(p, yaw) / 3.0, 0.0)
-                }),
-            );
+                }));
             members.push(mask);
         }
         let carried = self.on_skin();
@@ -2112,7 +2116,7 @@ mod tests {
         let rest = rigmeasure::geometry(&model, &[], &parts).unwrap();
         let yaw = ParamId::new("head_yaw").unwrap();
         let pitch = ParamId::new("head_pitch").unwrap();
-        for x in [-30.0, -15.0, 15.0, 30.0] {
+        for x in YAW_KEYS.into_iter().filter(|&x| x != 0.0) {
             for y in [-30.0, 30.0] {
                 let pose = [(&yaw, x), (&pitch, y)];
                 let turned = rigmeasure::geometry(&model, &pose, &parts).unwrap();
