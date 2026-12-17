@@ -25,6 +25,7 @@ use crate::modes::mesh::Sync;
 use crate::modes::record::{RecordChoices, RecordTool};
 use crate::{Mode, Replica, Workbench};
 
+pub use arrange::{Change as GizmoChange, gizmo_change};
 pub use navigate::Fitting;
 
 pub use input::{Button, Cursor, Key, KeyEvent, Modifiers, PointerEvent, WheelEvent, WheelUnit};
@@ -69,6 +70,11 @@ pub struct ToolState {
     pub(crate) fitting: Fitting,
     /// Outside manual mode: a press selects and pans, and never moves.
     pub(crate) looks_only: bool,
+    /// The person's nudge on this view, held as scratch.
+    pub(crate) nudge: Option<crate::room::nudge::Nudging>,
+    /// Nudge's Move shows the gizmo's corners and its turning handle
+    /// outside manual mode.
+    pub(crate) nudge_handles: bool,
 }
 
 /// At most one gesture runs at a time, from press to release or cancel.
@@ -211,7 +217,7 @@ impl Replica {
 
     /// Whether the selection gizmo is shown: the Select tool has a
     /// selection, in arrange mode or while recording.
-    fn gizmo_node(&self) -> Option<&NodeId> {
+    pub(crate) fn gizmo_node(&self) -> Option<&NodeId> {
         let shown = match self.mode() {
             Mode::Arrange => true,
             Mode::Mesh => false,
@@ -251,7 +257,7 @@ impl Replica {
             },
             recording: self.recording(),
             vertices,
-            box_only: self.tools.looks_only,
+            box_only: self.tools.looks_only && !self.tools.nudge_handles,
         };
         let scene = self.scene().clone();
         if scene.change(|scene| scene.set_gizmo(shown)) {
@@ -262,6 +268,7 @@ impl Replica {
     /// Ends the gesture, dropping its scratch or restoring the mesh draft.
     /// The model and its revision are untouched.
     pub(crate) fn cancel_gesture(&mut self) {
+        self.cancel_nudge_stroke();
         let gesture = std::mem::take(&mut self.tools.gesture);
         if gesture.node().is_some() {
             self.with_scene(|scene| gesture.clear_scratch(scene.view_mut()));

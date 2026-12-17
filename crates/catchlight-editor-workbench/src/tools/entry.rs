@@ -44,6 +44,9 @@ impl Workbench {
     /// gesture while recording.
     pub fn pointer_down(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
         self.no_prompt(Some(session))?;
+        if let Some(pressed) = self.nudge_press(session, event) {
+            return pressed;
+        }
         if let Some(pressed) = self.side_press(session, event) {
             return pressed;
         }
@@ -120,6 +123,9 @@ impl Workbench {
 
     pub fn pointer_move(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
         self.no_prompt(Some(session))?;
+        if self.nudge_move(session, &event) {
+            return Ok(());
+        }
         if let Some(moved) = self.side_move(session, &event) {
             return moved;
         }
@@ -141,6 +147,9 @@ impl Workbench {
     /// nothing.
     pub fn pointer_up(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
         self.no_prompt(Some(session))?;
+        if event.button == Button::Primary && self.nudge_release(session) {
+            return Ok(());
+        }
         if let Some(released) = self.side_release(session, &event) {
             return released;
         }
@@ -180,6 +189,7 @@ impl Workbench {
     /// hovered. A gesture carries on, as under pointer capture.
     pub fn pointer_leave(&mut self, session: SessionId) -> Result<(), Refusal> {
         self.no_prompt(Some(session))?;
+        self.nudge_leave(session);
         if self.side_leave(session) {
             return Ok(());
         }
@@ -399,6 +409,10 @@ impl Workbench {
             self.space_everywhere(session, true);
             return Ok(true);
         }
+        if key == Key::Escape && self.cancel_nudge(session) {
+            return Ok(true);
+        }
+        let nudging = self.room.look == crate::room::LookTool::Nudge;
         let flips = self
             .comparing_state(session)
             .is_some_and(|compare| compare.layout == crate::room::view::CompareLayout::Flip);
@@ -445,9 +459,18 @@ impl Workbench {
                 self.step_clip(session, 1)?;
                 Ok(true)
             }
+            Key::Char('[') if nudging => {
+                self.size_nudge_brush(1.0 / crate::room::nudge::BRUSH_STEP);
+                Ok(true)
+            }
+            Key::Char(']') if nudging => {
+                self.size_nudge_brush(crate::room::nudge::BRUSH_STEP);
+                Ok(true)
+            }
             Key::Char(c) => {
                 match c.to_ascii_lowercase() {
                     'v' => self.choose_look_tool(crate::room::LookTool::Look),
+                    'n' => self.choose_look_tool(crate::room::LookTool::Nudge),
                     'i' => self.choose_look_tool(crate::room::LookTool::Inspect),
                     'h' => self.set_tool(Tool::Hand),
                     'g' => self.toggle_grid(),

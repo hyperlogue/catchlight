@@ -338,6 +338,13 @@ impl Workbench {
                         open,
                     ),
                     command(
+                        WindowAction::Nudge,
+                        "Nudge",
+                        "Drag the art into the shape you want, for a comment",
+                        "arrow",
+                        open,
+                    ),
+                    command(
                         WindowAction::Inspect,
                         "Inspect",
                         "The model's tree and properties, read-only",

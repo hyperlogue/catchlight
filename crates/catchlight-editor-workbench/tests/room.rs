@@ -135,10 +135,10 @@ fn manual_mode_brings_the_authoring_chrome_back_and_takes_it_away() {
     assert_eq!(workspace.dock, DockPanel::Timeline, "Clip first");
     assert_eq!(
         layout.rail.map(|b| b.label),
-        ["Look", "Inspect"],
-        "no Markup, Nudge or Compare yet"
+        ["Look", "Nudge", "Inspect"],
+        "no Markup or Compare yet"
     );
-    assert!(layout.rail[0].active && !layout.inspect);
+    assert!(layout.rail[0].active && !layout.inspect && layout.nudge.is_none());
     assert_eq!(
         layout
             .instruments

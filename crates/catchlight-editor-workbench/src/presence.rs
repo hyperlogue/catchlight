@@ -137,6 +137,7 @@ impl Replica {
     /// default, and its camera unless mesh mode holds the camera. Not
     /// published back.
     fn show(&mut self, presence: &Presence) {
+        self.drop_nudge();
         let camera = presence.camera.filter(|_| self.mesh().is_none());
         self.with_scene(|scene| {
             let view = scene.view_mut();

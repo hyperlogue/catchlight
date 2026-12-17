@@ -42,6 +42,7 @@ impl Replica {
             param: param.id.clone(),
         });
         self.presence.pose_changed(self.now());
+        self.drop_nudge();
         self.with_scene(|scene| scene.start_sweep(param.id, param.min, param.max));
     }
 

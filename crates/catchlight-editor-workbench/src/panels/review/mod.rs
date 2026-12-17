@@ -491,7 +491,12 @@ impl Workbench {
             .replica(session)
             .and_then(|r| r.panels.review.draft(at))
             .is_some_and(|d| !d.attachments.is_empty());
-        if body.trim().is_empty() && !images {
+        let nudged = at == DraftAt::Composer
+            && self
+                .replica(session)
+                .and_then(|r| r.panels.review.placing.as_ref())
+                .is_some_and(|place| place.nudge.is_some());
+        if body.trim().is_empty() && !images && !nudged {
             return Err(self.refuse(session, "Write a comment or attach an image."));
         }
         Ok(())
@@ -530,6 +535,16 @@ impl Workbench {
         let ResponseBody::ReviewThread { thread } = done.body else {
             return Err(self.refuse(session, "the host did not answer with a thread"));
         };
+        if thread
+            .comments
+            .first()
+            .and_then(|c| c.place.as_ref())
+            .is_some_and(|place| place.nudge.is_some())
+            && let Some(shown) = self.shown_mut(session)
+        {
+            // The thread holds it now.
+            shown.drop_nudge();
+        }
         let state = self.review_state(session)?;
         state.close(DraftAt::Composer);
         state.focused = Some(thread.thread);

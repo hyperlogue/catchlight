@@ -145,6 +145,9 @@ pub enum WindowAction {
     ToggleManual,
     /// The review room's Look tool: camera and selection.
     Look,
+    /// The review room's Nudge tool: the art dragged into shape as
+    /// scratch, for a comment.
+    Nudge,
     /// The review room's Inspect tool: the tree and properties, read-only.
     Inspect,
     /// Opens the connect card ([`Workbench::connect_card`]).
@@ -159,7 +162,7 @@ pub enum WindowAction {
 /// Every action's shortcut, fixed for the life of the program. Command
 /// shortcuts are the window's key bindings; plain keys reach
 /// [`Workbench::key_down`], which uses them by mode and gesture.
-pub const SHORTCUTS: [(WindowAction, Shortcut); 22] = [
+pub const SHORTCUTS: [(WindowAction, Shortcut); 23] = [
     (WindowAction::OpenModel, Shortcut::command("O")),
     (WindowAction::Save, Shortcut::command("S")),
     (WindowAction::SaveAs, Shortcut::command("S").shift()),
@@ -173,6 +176,7 @@ pub const SHORTCUTS: [(WindowAction, Shortcut); 22] = [
     (WindowAction::SetMode(Mode::Record), Shortcut::key("R")),
     (WindowAction::SelectTool, Shortcut::key("V")),
     (WindowAction::HandTool, Shortcut::key("H")),
+    (WindowAction::Nudge, Shortcut::key("N")),
     (WindowAction::Inspect, Shortcut::key("I")),
     (WindowAction::Fit, Shortcut::key("F")),
     (WindowAction::FocusMode, Shortcut::key("F").shift()),
@@ -255,6 +259,11 @@ fn help_rows() -> Vec<HelpRow> {
         ),
         keys(modes, "Leave mesh mode / stop recording", &["Escape"]),
         row(review, "Comment for your agent", &[WindowAction::Comment]),
+        row(
+            review,
+            "Nudge the art into shape for a comment",
+            &[WindowAction::Nudge],
+        ),
         row(
             review,
             "Inspect the model, read-only",
@@ -950,6 +959,9 @@ impl Workbench {
                     Control::new(WindowAction::Look, "Look", "select")
                         .pressed(look == LookTool::Look)
                         .enabled(open),
+                    Control::new(WindowAction::Nudge, "Nudge", "arrow")
+                        .pressed(look == LookTool::Nudge)
+                        .enabled(open),
                     Control::new(WindowAction::Inspect, "Inspect", "search")
                         .pressed(look == LookTool::Inspect)
                         .enabled(open),
@@ -1373,6 +1385,10 @@ impl Workbench {
                 }),
             WindowAction::Look => {
                 self.choose_look_tool(LookTool::Look);
+                Ok(Ran::Done)
+            }
+            WindowAction::Nudge => {
+                self.choose_look_tool(LookTool::Nudge);
                 Ok(Ran::Done)
             }
             WindowAction::Inspect => {

@@ -143,7 +143,7 @@ impl Replica {
 
     /// A press that pans: the middle button, or the primary one with Space
     /// held or the Hand tool.
-    pub(super) const fn pans(&self, event: &PointerEvent, tool: Tool) -> bool {
+    pub(crate) const fn pans(&self, event: &PointerEvent, tool: Tool) -> bool {
         match event.button {
             Button::Middle => true,
             Button::Primary => self.tools.space || matches!(tool, Tool::Hand),

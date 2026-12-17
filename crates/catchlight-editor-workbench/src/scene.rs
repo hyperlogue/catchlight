@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use catchlight_core::Vec2;
 use catchlight_editor_protocol::Camera;
-use catchlight_editor_protocol::ParamId;
+use catchlight_editor_protocol::{NodeId, ParamId};
 use catchlight_editor_view::EditorView;
 use catchlight_player::{LiveInputValues, Playing};
 
@@ -47,6 +47,18 @@ pub struct Scene {
     spots: Vec<Vec2>,
     /// Boxes round problems a check found, in world units.
     marks: Vec<[Vec2; 2]>,
+    nudge: NudgeMarks,
+}
+
+/// What the overlay draws of a nudge.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NudgeMarks {
+    /// Each nudged part with the vertices the nudge moved, which take a
+    /// dot; the part takes a box.
+    pub parts: Vec<(NodeId, Vec<u32>)>,
+    /// The brush's ring: its centre in world units, its radius in logical
+    /// pixels.
+    pub brush: Option<(Vec2, f32)>,
 }
 
 /// A param swept through its range, never authored (`usePoseSweep` in
@@ -119,6 +131,7 @@ impl Scene {
             clip: None,
             spots: Vec::new(),
             marks: Vec::new(),
+            nudge: NudgeMarks::default(),
         }
     }
 
@@ -401,6 +414,17 @@ impl Scene {
     pub(crate) fn set_spots(&mut self, spots: Vec<Vec2>) {
         if self.spots != spots {
             self.spots = spots;
+            self.frame_wanted = true;
+        }
+    }
+
+    pub const fn nudge_marks(&self) -> &NudgeMarks {
+        &self.nudge
+    }
+
+    pub(crate) fn set_nudge_marks(&mut self, marks: NudgeMarks) {
+        if self.nudge != marks {
+            self.nudge = marks;
             self.frame_wanted = true;
         }
     }

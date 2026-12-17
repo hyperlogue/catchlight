@@ -275,6 +275,8 @@ impl Replica {
     }
 
     fn pose(&mut self, change: impl FnOnce(&mut EditorView) -> bool) -> bool {
+        // A nudge holds only on the pose it was made on.
+        self.drop_nudge();
         // Posing takes the puppet back from a clip holding it.
         let posed = self.change_scene(|scene| {
             scene.release_clip();

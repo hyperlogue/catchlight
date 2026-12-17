@@ -21,6 +21,60 @@ pub fn overlay(scene: &Scene, out: &mut Vec<Primitive>) {
     gizmo(scene, out);
     spots(scene, out);
     marks(scene, out);
+    nudge(scene, out);
+}
+
+/// A nudge: a box round each part it moved with a dot on each vertex it
+/// moved, and the brush's ring.
+fn nudge(scene: &Scene, out: &mut Vec<Primitive>) {
+    let style = scene.style();
+    let (camera, size) = (scene.camera(), scene.logical_size());
+    let marks = scene.nudge_marks();
+    for (node, moved) in &marks.parts {
+        let Some(vertices) = scene.view().node_vertices(node) else {
+            continue;
+        };
+        let screen: Vec<Vec2> = vertices
+            .iter()
+            .map(|&world| crate::camera::screen_at(camera, size, world))
+            .collect();
+        let Some(first) = screen.first().copied() else {
+            continue;
+        };
+        let (min, max) = screen
+            .iter()
+            .fold((first, first), |(min, max), &p| (min.min(p), max.max(p)));
+        out.push(Primitive::Rect {
+            min,
+            max,
+            fill: None,
+            stroke: Some(Stroke {
+                width: 1.5,
+                color: faded(style.accent, 0.7),
+            }),
+        });
+        for &index in moved {
+            if let Some(&center) = screen.get(index as usize) {
+                out.push(Primitive::Circle {
+                    center,
+                    radius: 2.5,
+                    fill: Some(style.accent),
+                    stroke: None,
+                });
+            }
+        }
+    }
+    if let Some((world, radius)) = marks.brush {
+        out.push(Primitive::Circle {
+            center: crate::camera::screen_at(camera, size, world),
+            radius,
+            fill: Some(faded(style.accent, 0.08)),
+            stroke: Some(Stroke {
+                width: 1.5,
+                color: style.accent,
+            }),
+        });
+    }
 }
 
 /// A box round each problem a check found.

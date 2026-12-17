@@ -12,6 +12,7 @@ mod drafts;
 pub mod history;
 pub mod inspect;
 mod memory;
+pub mod nudge;
 pub mod places;
 pub mod pose;
 pub mod round;
@@ -46,6 +47,9 @@ pub enum LookTool {
     /// Camera navigation and selection.
     #[default]
     Look,
+    /// Drags the art into the shape it should take at a paused moment or
+    /// a pose, as scratch a comment carries ([`nudge`]).
+    Nudge,
     /// The model's tree and the selection's properties, read-only.
     Inspect,
 }
@@ -100,6 +104,7 @@ pub(crate) struct Room {
     pub setup: connect::Environment,
     /// What the connect card found installed as it last opened.
     pub found: Option<connect::Found>,
+    pub nudge: nudge::NudgeChoices,
 }
 
 /// The Manual mode switch in the top bar.
@@ -125,7 +130,7 @@ pub struct RailButton {
 /// What the review room lays out around the viewport, outside manual mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomLayout {
-    pub rail: [RailButton; 2],
+    pub rail: [RailButton; 3],
     /// Inspect shows beside the rail.
     pub inspect: bool,
     /// Inspect's Model and History tabs.
@@ -133,6 +138,8 @@ pub struct RoomLayout {
     pub inspect_tab: InspectTab,
     pub instruments: Vec<crate::modes::workspace::TabButton<Instrument>>,
     pub instrument: Instrument,
+    /// Over the viewport while Nudge is the look tool.
+    pub nudge: Option<nudge::NudgeBar>,
 }
 
 /// The window actions only manual mode takes: they change the model by
@@ -185,6 +192,13 @@ impl Room {
                     "Look: move the camera and pick parts (V)",
                 ),
                 rail(
+                    LookTool::Nudge,
+                    WindowAction::Nudge,
+                    "Nudge",
+                    "arrow",
+                    "Nudge: drag the art into the shape you want, for a comment (N)",
+                ),
+                rail(
                     LookTool::Inspect,
                     WindowAction::Inspect,
                     "Inspect",
@@ -203,6 +217,7 @@ impl Room {
                 instrument(Instrument::Pose, "Pose"),
             ],
             instrument: self.instrument,
+            nudge: None,
         }
     }
 }
@@ -302,6 +317,7 @@ impl Workbench {
         }
         self.room.manual = on;
         self.looks_only_everywhere();
+        self.follow_nudge();
         self.remember_window();
         self.manual_switched(on, by_person);
         self.changes.bump();
@@ -320,6 +336,7 @@ impl Workbench {
     pub fn choose_look_tool(&mut self, tool: LookTool) {
         self.room.look = tool;
         self.chosen.focus = false;
+        self.follow_nudge();
         self.changes.bump();
     }
 
@@ -350,6 +367,9 @@ impl Workbench {
     /// The review room's layout, outside manual mode; `None` in manual mode.
     #[must_use]
     pub fn room_layout(&self) -> Option<RoomLayout> {
-        (!self.room.manual).then(|| self.room.layout())
+        (!self.room.manual).then(|| RoomLayout {
+            nudge: self.nudge_bar(),
+            ..self.room.layout()
+        })
     }
 }

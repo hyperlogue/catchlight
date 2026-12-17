@@ -1,9 +1,10 @@
 //! The review room's own chrome: the rounds strip and the Manual mode
-//! switch in the top bar, the look rail at the left, the connect card and
-//! the settings.
+//! switch in the top bar, the look rail at the left, Nudge's bar over the
+//! viewport, the connect card and the settings.
 
 use catchlight_editor_workbench::chrome::WindowAction;
 use catchlight_editor_workbench::room::connect::{CopyBlock, InstallStep};
+use catchlight_editor_workbench::room::nudge::{BRUSH_STEP, NudgeBar};
 use catchlight_editor_workbench::room::rounds::{RoundsStrip, SavedBy};
 use catchlight_editor_workbench::room::view::{Side, Which};
 use catchlight_editor_workbench::room::{ConnectCard, ManualSwitch, RoomLayout, SettingsView};
@@ -112,7 +113,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Look and Inspect, the review room's tools, as the left rail.
+    /// Look, Nudge and Inspect, the review room's tools, as the left rail.
     pub(crate) fn rail(&self, room: &RoomLayout, cx: &mut Context<Self>) -> AnyElement {
         let mut rail = column()
             .flex_none()
@@ -138,6 +139,94 @@ impl Shell {
             );
         }
         rail.into_any_element()
+    }
+
+    /// Nudge's tools, what is nudged, Reset, and the button that opens a
+    /// comment carrying the nudge.
+    pub(crate) fn nudge_bar(&self, bar: &NudgeBar, cx: &mut Context<Self>) -> AnyElement {
+        let t = &TOKENS;
+        let mut tools = row().flex_none().gap(px(2.0));
+        for button in &bar.tools {
+            let tool = button.tab;
+            tools = tools.child(
+                Button::new(
+                    SharedString::from(format!("nudge-{}", button.label)),
+                    button.label,
+                )
+                .compact(true)
+                .selected(button.active)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(cx, |workbench| workbench.choose_nudge_tool(tool));
+                })),
+            );
+        }
+        let brush = bar.brush.map(|radius| {
+            row()
+                .flex_none()
+                .items_center()
+                .gap(px(2.0))
+                .child(
+                    IconButton::new("nudge-smaller", Icon::Minus, "Smaller brush ([)").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.act(cx, |workbench| workbench.size_nudge_brush(1.0 / BRUSH_STEP));
+                        }),
+                    ),
+                )
+                .child(
+                    Label::new(format!("{radius} px"))
+                        .small(true)
+                        .color(t.text_dim),
+                )
+                .child(
+                    IconButton::new("nudge-larger", Icon::Plus, "Larger brush (])").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.act(cx, |workbench| workbench.size_nudge_brush(BRUSH_STEP));
+                        }),
+                    ),
+                )
+        });
+        row()
+            .w_full()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .child(tools)
+            .children(brush)
+            .child(
+                div().flex_1().min_w_0().overflow_hidden().child(
+                    Label::new(bar.status.clone())
+                        .small(true)
+                        .color(if bar.nudged { t.text } else { t.text_dim }),
+                ),
+            )
+            .child(
+                Button::new("nudge-reset", "Reset")
+                    .compact(true)
+                    .icon(Icon::Reset)
+                    .disabled(!bar.nudged)
+                    .tooltip("Drop the nudge")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.on_active(cx, |workbench, session| {
+                            workbench.reset_nudge(session).ok();
+                        });
+                    })),
+            )
+            .child(
+                Button::new("nudge-comment", "Comment with this nudge")
+                    .compact(true)
+                    .icon(Icon::Comment)
+                    .variant(ButtonVariant::Primary)
+                    .disabled(!bar.nudged)
+                    .tooltip(bar.comment_title)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.on_active(cx, |workbench, session| {
+                            // A refusal is said as a notice.
+                            workbench.comment_with_nudge(session).ok();
+                        });
+                    })),
+            )
+            .into_any_element()
     }
 
     /// How to attach an agent: the CLI and the skill, each found or with the

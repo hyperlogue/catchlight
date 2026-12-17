@@ -534,6 +534,13 @@ impl Playback {
         self.tick(0.0);
     }
 
+    /// Folds the puppet's own pose again, no time passing and no input
+    /// applied, so scratch set on a puppet nothing ticks shows, such as a
+    /// paused clip's frame put on it.
+    pub fn refold(&mut self) {
+        self.puppet.tick(&self.model, 0.0);
+    }
+
     /// Evaluate one step of `dt` seconds: the voice, the shown expression,
     /// the gaze and the blink over the live inputs, and the playing clip,
     /// then the puppet. Returns whether the puppet is still moving: a voice

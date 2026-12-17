@@ -352,6 +352,7 @@ impl Workbench {
         self.publish_due_presence();
         self.poll_review();
         self.follow_clips();
+        self.follow_nudge();
         self.follow_spots();
         self.follow_history();
         self.follow_mode();

@@ -786,6 +786,14 @@ _Avoid_: range, region (that's a loop region)
 A point or a box on a frame, in world units, with the parts under it.
 _Avoid_: anchor, pin (that's a mesh group's hold on a vertex)
 
+**Nudge**:
+The shape the person dragged the art into at a moment, or at a thread's
+pose, held as scratch and carried by a comment: each part's vertex offsets
+in its own frame and its transform's change. The agent builds it into the
+model; the person's drag never reaches it. Arrange mode's arrow-key nudge
+is a different thing: an edit.
+_Avoid_: attachment (that's bytes beside a command), preview, suggestion
+
 **Preview**:
 A rendered image of a session's model at a given pose, through a camera.
 _Avoid_: scratch (that's the live edit)

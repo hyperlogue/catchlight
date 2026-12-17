@@ -68,8 +68,9 @@ pub(super) struct HandleDrag {
     change: Option<Change>,
 }
 
+/// What a gizmo handle's drag does to a node.
 #[derive(Debug, Clone, Copy)]
-enum Change {
+pub enum Change {
     Scale(f32),
     /// Radians about Z, counter-clockwise.
     Rotate(f32),
@@ -116,7 +117,7 @@ impl Replica {
     /// The node a press at `world` selects: the front-most hit, except that
     /// a selected group stays selected when the hit is inside it, so a
     /// group is a move tool too. `None` clears the selection.
-    pub(super) fn press_target(&self, world: Vec2) -> Option<NodeId> {
+    pub(crate) fn press_target(&self, world: Vec2) -> Option<NodeId> {
         let picked = self.scene().lock().view().pick_node(world)?;
         let model = self.model();
         if let Some(selected) = self.selection()
@@ -153,7 +154,7 @@ impl Replica {
 
     /// The gizmo handle at a viewport position, if the gizmo is shown with
     /// its corners and rotation.
-    pub(super) fn handle_at(&self, position: Vec2) -> Option<Handle> {
+    pub(crate) fn handle_at(&self, position: Vec2) -> Option<Handle> {
         let scene = self.scene().lock();
         if scene.gizmo().vertices.is_some() || scene.gizmo().box_only {
             return None;
@@ -396,9 +397,21 @@ impl Replica {
 
 /// What a handle drag at `world` changes; `None` when it cannot measure.
 fn handle_change(drag: &HandleDrag, world: Vec2, snap: bool) -> Option<Change> {
-    let from = drag.from - drag.pivot;
-    let to = world - drag.pivot;
-    match drag.handle {
+    gizmo_change(drag.handle, drag.from, drag.pivot, world, snap)
+}
+
+/// What dragging `handle` from `from` to `to` about `pivot`, all in world
+/// units, changes; Shift's `snap` rounds it. `None` when it cannot measure.
+pub fn gizmo_change(
+    handle: Handle,
+    from: Vec2,
+    pivot: Vec2,
+    to: Vec2,
+    snap: bool,
+) -> Option<Change> {
+    let from = from - pivot;
+    let to = to - pivot;
+    match handle {
         Handle::Corner(_) => {
             let before = from.length();
             if before < MIN_PIVOT_DISTANCE {

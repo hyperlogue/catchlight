@@ -192,7 +192,7 @@ impl Workbench {
         self.open_placed(session, target, place)
     }
 
-    fn open_placed(
+    pub(super) fn open_placed(
         &mut self,
         session: SessionId,
         target: ReviewTarget,
@@ -264,7 +264,8 @@ impl Workbench {
     /// looping its span, through its camera, with its spot drawn; and
     /// opens its thread. One naming a version to compare opens Compare
     /// first, that version as A against the comment's own, or Live, as B,
-    /// so the clip plays on both at one time.
+    /// so the clip plays on both at one time. One carrying a nudge puts it
+    /// back on its frame, or on the thread's pose, under Nudge.
     pub fn show_place(
         &mut self,
         session: SessionId,
@@ -297,7 +298,22 @@ impl Workbench {
                 self.compare(session, a, b, layout)?;
             }
         }
-        self.play_place(session, &place)?;
+        if let Some(nudge) = &place.nudge
+            && place.compare.is_none()
+            && !self.room.manual
+        {
+            if place.moment.is_some() {
+                self.play_place(session, &place)?;
+            } else {
+                self.restore_thread_pose(session, thread)?;
+                if let Some(camera) = place.camera {
+                    self.put_view_camera(session, camera);
+                }
+            }
+            self.show_nudge(session, nudge);
+        } else {
+            self.play_place(session, &place)?;
+        }
         self.focus_thread(session, Some(thread))
     }
 
@@ -435,17 +451,30 @@ impl Workbench {
             }
             label.push_str(&format!("{title} · {when}"));
         }
+        if let Some(nudge) = &place.nudge {
+            let said = match nudge.nodes.as_slice() {
+                [one] => format!("nudged {}", name(&one.node)),
+                many => format!("nudged {} parts", many.len()),
+            };
+            if label.is_empty() {
+                label = format!("N{}", &said[1..]);
+            } else {
+                label.push_str(&format!(" · {said}"));
+            }
+        }
         if label.is_empty() {
             return None;
         }
-        if let Some(spot) = &place.spot {
+        // A nudge's parts are the ones it nudged, named already.
+        let spot = place.spot.as_ref().filter(|_| place.nudge.is_none());
+        if let Some(spot) = spot {
             let parts: Vec<String> = spot.parts.iter().take(2).map(&name).collect();
             if parts.is_empty() {
                 label.push_str(" · spot");
             } else {
                 label.push_str(&format!(" · spot on {}", parts.join(", ")));
             }
-        } else if !place.parts.is_empty() {
+        } else if !place.parts.is_empty() && place.nudge.is_none() {
             let parts: Vec<String> = place.parts.iter().take(2).map(&name).collect();
             label.push_str(&format!(" · on {}", parts.join(", ")));
         }
@@ -453,6 +482,8 @@ impl Workbench {
             label,
             title: if place.compare.is_some() {
                 "Play this place on both versions, side by side"
+            } else if place.nudge.is_some() {
+                "Show this nudge where it was made"
             } else {
                 "Play this place in the clip"
             },

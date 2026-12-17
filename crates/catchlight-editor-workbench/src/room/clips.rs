@@ -595,6 +595,8 @@ impl Workbench {
         let mut on = Vec::new();
         self.each_clip_side(session, |replica| {
             on.push(replica.scene().clone());
+            // Before the hold keeps the puppet, scratch and all.
+            replica.drop_nudge();
             replica.with_scene(|scene| {
                 scene.hold_clip(held, played.clone(), 0.0);
                 scene.change_clip(|c| {
@@ -1184,6 +1186,7 @@ impl Workbench {
             let mut on = Vec::new();
             let followed = self.each_clip_side(session, |replica| {
                 on.push(replica.scene().clone());
+                replica.drop_nudge();
                 replica.with_scene(|scene| {
                     scene.hold_clip(held.held, held.played.clone(), time);
                     scene.change_clip(|c| {
