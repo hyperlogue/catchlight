@@ -397,8 +397,81 @@ impl SceneHandle {
     }
 }
 
+/// The same scene, not an equal one.
+impl PartialEq for SceneHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Joins the scenes of a compare in time. The UI thread holds it while it
+/// changes every side, and the render thread while it advances them, so a
+/// clip started on both sides starts between the same two frames.
+#[derive(Debug, Clone, Default)]
+pub struct TimeLink(Arc<Mutex<()>>);
+
+impl TimeLink {
+    /// Taken before any scene's own lock, never while holding one.
+    pub fn hold(&self) -> MutexGuard<'_, ()> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl PartialEq for TimeLink {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Part of the viewport, in physical pixels from its top-left corner.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PixelRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl PixelRect {
+    #[must_use]
+    pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+}
+
+/// One scene drawn into the viewport.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pane {
+    pub scene: SceneHandle,
+    /// Where the scene's frame sits, the size its viewport is told.
+    pub frame: PixelRect,
+    /// What of the viewport it draws on: all of its frame, part of it for
+    /// a wipe, or nothing for the side a flip hides, which still advances
+    /// with the shown one.
+    pub shows: PixelRect,
+}
+
+/// What the viewport draws, in order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Panes {
+    pub panes: Vec<Pane>,
+    /// A compare's link, held while its scenes advance.
+    pub link: Option<TimeLink>,
+}
+
 // The UI thread and a render thread both hold a handle.
 const _: () = {
     const fn shared<T: Send + Sync>() {}
     shared::<SceneHandle>();
+    shared::<TimeLink>();
 };

@@ -80,6 +80,8 @@ pub struct Banner {
     /// Marks it accepted, or clears the mark when it is.
     pub accept: AcceptButton,
     pub back: &'static str,
+    /// Opens the choices [`Workbench::compare_choices`] lists.
+    pub compare_with: &'static str,
     /// The status bar's save state while viewing.
     pub save_state: &'static str,
 }
@@ -266,6 +268,7 @@ impl Workbench {
                     }
                 },
                 back: "Back to current",
+                compare_with: "Compare with…",
                 save_state: super::VIEWING_STATE,
             }),
         })

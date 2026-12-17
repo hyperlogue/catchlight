@@ -1266,6 +1266,7 @@ impl Workbench {
             if let Some(replica) = wb.shown_mut(session) {
                 change(replica);
             }
+            wb.camera_moved(session);
             Ok(Ran::Done)
         };
         let window = |wb: &mut Self, change: fn(&mut Self)| -> Result<Ran, Refusal> {
@@ -1322,7 +1323,11 @@ impl Workbench {
             WindowAction::HandTool => window(self, |wb| wb.set_tool(Tool::Hand)),
             WindowAction::ShowReview => window(self, Self::show_review),
             WindowAction::FocusMode => window(self, Self::toggle_focus),
-            WindowAction::ResetPose => live(self, Replica::reset_pose),
+            WindowAction::ResetPose if self.manual_mode() => live(self, Replica::reset_pose),
+            WindowAction::ResetPose => {
+                self.reset_shown_pose(session?);
+                Ok(Ran::Done)
+            }
             WindowAction::Comment => {
                 let session = session?;
                 self.comment_on_selection(session)?;

@@ -16,6 +16,7 @@ mod input;
 mod mesh;
 mod navigate;
 mod record;
+mod sides;
 pub mod vertices;
 
 use catchlight_editor_protocol::{NodeId, SessionId};
@@ -337,8 +338,8 @@ impl Workbench {
         self.tool = tool;
         for replica in self.replicas.values_mut() {
             replica.set_tool(tool);
-            if let Some(viewing) = replica.panels.versions.viewing.as_mut() {
-                viewing.replica.set_tool(tool);
+            for shown in replica.version_replicas_mut() {
+                shown.set_tool(tool);
             }
         }
         self.changes.bump();
@@ -348,8 +349,8 @@ impl Workbench {
         self.grid = !self.grid;
         for replica in self.replicas.values_mut() {
             replica.set_grid(self.grid);
-            if let Some(viewing) = replica.panels.versions.viewing.as_mut() {
-                viewing.replica.set_grid(self.grid);
+            for shown in replica.version_replicas_mut() {
+                shown.set_grid(self.grid);
             }
         }
         self.changes.bump();
@@ -369,8 +370,8 @@ impl Workbench {
         let looks = !self.room.manual;
         for replica in self.replicas.values_mut() {
             replica.set_looks_only(looks);
-            if let Some(viewing) = replica.panels.versions.viewing.as_mut() {
-                viewing.replica.set_looks_only(looks);
+            for shown in replica.version_replicas_mut() {
+                shown.set_looks_only(looks);
             }
         }
     }

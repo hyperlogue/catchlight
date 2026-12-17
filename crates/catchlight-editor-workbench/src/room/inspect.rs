@@ -331,12 +331,6 @@ impl Workbench {
 
     /// Selects a node from Inspect's tree in the model on show.
     pub fn inspect_select(&mut self, session: SessionId, node: &NodeId) -> Result<(), Refusal> {
-        if self.viewing(session).is_some() {
-            if let Some(shown) = self.shown_mut(session) {
-                shown.set_selection(Some(node.clone()));
-            }
-            return Ok(());
-        }
-        self.select(session, Some(node.clone()))
+        self.select_shown(session, Some(node.clone()))
     }
 }

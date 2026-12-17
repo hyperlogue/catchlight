@@ -27,6 +27,17 @@ pub struct Fitting {
     last: Option<(Camera, Bounds2)>,
 }
 
+impl Fitting {
+    pub(crate) const fn auto_done(&self) -> bool {
+        self.auto_done
+    }
+
+    /// The camera the last fit chose.
+    pub(crate) fn fitted(&self) -> Option<Camera> {
+        self.last.map(|(camera, _)| camera)
+    }
+}
+
 impl Replica {
     /// The world point under a viewport position, through the camera now.
     #[must_use]

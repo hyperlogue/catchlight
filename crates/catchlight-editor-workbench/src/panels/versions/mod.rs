@@ -21,6 +21,7 @@ use crate::jobs::JobId;
 use crate::modes::Guarded;
 use crate::notices::NoticeLevel;
 use crate::replica::Replica;
+use crate::room::view::Which;
 use crate::workbench::{Refusal, Workbench};
 
 pub use view::{
@@ -79,8 +80,17 @@ pub struct State {
     saving: usize,
     restoring: bool,
     pub(crate) viewing: Option<Viewing>,
-    /// Counts the versions asked to be shown, so an older answer is dropped.
-    asked: u64,
+    /// Counts the versions asked to be held, so an older answer is dropped.
+    pub(crate) asked: u64,
+}
+
+/// Where a version opened read-only goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Opening {
+    /// Held in place of the live model.
+    Hold,
+    /// One side of a compare.
+    Side(Which),
 }
 
 impl State {
@@ -104,34 +114,50 @@ impl Replica {
 }
 
 impl Workbench {
-    /// What the viewport and the panels show for the tab: the saved version
-    /// on show, else the live replica. Edits name the live session; the
-    /// workspace says what the version holds back.
+    /// What the panels show for the tab: the saved version held, else the
+    /// side of a compare last pressed or flipped to, else the live
+    /// replica. Edits name the live session; the workspace says what the
+    /// version holds back.
     #[must_use]
     pub fn shown(&self, session: SessionId) -> Option<&Replica> {
         let replica = self.replica(session)?;
-        Some(
-            replica
-                .panels
-                .versions
-                .viewing
-                .as_ref()
-                .map_or(replica, |viewing| &*viewing.replica),
-        )
+        if let Some(viewing) = &replica.panels.versions.viewing {
+            return Some(&viewing.replica);
+        }
+        if let Some(compare) = &replica.panels.view.compare {
+            let focus = compare.focus;
+            return self
+                .side_replica(session, focus)
+                .or_else(|| self.side_replica(session, focus.other()))
+                .or(Some(replica));
+        }
+        Some(replica)
     }
 
     /// [`Self::shown`] for posing.
     pub fn shown_mut(&mut self, session: SessionId) -> Option<&mut Replica> {
-        let replica = self.replica_mut(session)?;
+        let replica = self.replica(session)?;
         if replica.panels.versions.viewing.is_some() {
-            return replica
+            return self
+                .replica_mut(session)?
                 .panels
                 .versions
                 .viewing
                 .as_mut()
                 .map(|viewing| &mut *viewing.replica);
         }
-        Some(replica)
+        if let Some(compare) = &replica.panels.view.compare {
+            let focus = compare.focus;
+            let which = if self.side_replica(session, focus).is_some() {
+                focus
+            } else {
+                focus.other()
+            };
+            if self.side_replica(session, which).is_some() {
+                return self.side_replica_mut(session, which);
+            }
+        }
+        self.replica_mut(session)
     }
 
     pub(crate) fn not_viewing(&self, session: SessionId) -> Result<(), Refusal> {
@@ -228,9 +254,14 @@ impl Workbench {
         ))
     }
 
-    /// Shows a saved version read-only in place of the live model, opening
-    /// it on a job. Showing another, or the same again, replaces it.
-    pub fn open_version(&mut self, session: SessionId, version: u64) -> Result<JobId, Refusal> {
+    /// Holds a saved version read-only in place of the live model, opening
+    /// it on a job; a compare showing it hands its session over instead.
+    /// Holding another, or the same again, replaces it.
+    pub fn open_version(
+        &mut self,
+        session: SessionId,
+        version: u64,
+    ) -> Result<Option<JobId>, Refusal> {
         if !self
             .versions_of(session)
             .versions
@@ -240,10 +271,37 @@ impl Workbench {
             let text = format!("Version {version} is not among this model's versions.");
             return Err(self.refuse(session, &text));
         }
+        if let Some(viewing) = self.end_compare(session, Some(version)) {
+            let state = self.versions_state(session)?;
+            state.asked += 1;
+            if let Some(was) = state.viewing.replace(viewing) {
+                self.close_viewer(was.session);
+            }
+            self.lay_out_view(session);
+            return Ok(None);
+        }
+        self.lay_out_view(session);
+        self.open_version_for(session, version, Opening::Hold)
+            .map(Some)
+    }
 
-        let state = self.versions_state(session)?;
-        state.asked += 1;
-        let asked = state.asked;
+    /// Opens `version` read-only on a job, for `opening`.
+    pub(crate) fn open_version_for(
+        &mut self,
+        session: SessionId,
+        version: u64,
+        opening: Opening,
+    ) -> Result<JobId, Refusal> {
+        let asked = match opening {
+            Opening::Hold => {
+                let state = self.versions_state(session)?;
+                state.asked += 1;
+                state.asked
+            }
+            Opening::Side(which) => self
+                .ask_side(session, which)
+                .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, "nothing is being compared"))?,
+        };
         Ok(self.spawn_job(
             crate::JobKind::OpenVersion,
             format!("Opening version {version}"),
@@ -254,11 +312,20 @@ impl Workbench {
                     Command::VersionOpen { session, version },
                 ))
             },
-            move |workbench, reply| workbench.version_opened(session, version, asked, reply),
+            move |workbench, reply| {
+                workbench.version_opened(session, version, opening, asked, reply);
+            },
         ))
     }
 
-    fn version_opened(&mut self, session: SessionId, version: u64, asked: u64, reply: Reply) {
+    fn version_opened(
+        &mut self,
+        session: SessionId,
+        version: u64,
+        opening: Opening,
+        asked: u64,
+        reply: Reply,
+    ) {
         let opened = match reply {
             Reply::Ok {
                 body:
@@ -282,10 +349,13 @@ impl Workbench {
             .iter()
             .find(|v| v.version == version)
             .cloned();
-        let current = self
-            .replica(session)
-            .map(|r| r.panels.versions.asked == asked);
-        let (Some(true), Some(info)) = (current, info) else {
+        let current = match opening {
+            Opening::Hold => self
+                .replica(session)
+                .is_some_and(|r| r.panels.versions.asked == asked),
+            Opening::Side(which) => self.side_wants(session, which, version, asked),
+        };
+        let (true, Some(info)) = (current, info) else {
             // Asked again meanwhile, or the tab closed.
             self.close_viewer(opened);
             return;
@@ -303,22 +373,28 @@ impl Workbench {
             }
         };
         self.show_view_on(&mut replica);
-        let Ok(state) = self.versions_state(session) else {
-            return;
-        };
-        let was = state.viewing.replace(Viewing {
+        let viewing = Viewing {
             version: info,
             session: opened,
             replica: Box::new(replica),
-        });
+        };
+        if let Opening::Side(which) = opening {
+            self.side_opened(session, which, viewing);
+            return;
+        }
+        let Ok(state) = self.versions_state(session) else {
+            return;
+        };
+        let was = state.viewing.replace(viewing);
         if let Some(was) = was
             && was.session != opened
         {
             self.close_viewer(was.session);
         }
+        self.lay_out_view(session);
     }
 
-    fn close_viewer(&mut self, viewer: SessionId) {
+    pub(crate) fn close_viewer(&mut self, viewer: SessionId) {
         // The host closes it with its live session anyway.
         if let Err(refusal) = self.send_quiet(Command::SessionClose {
             session: viewer,
@@ -328,13 +404,16 @@ impl Workbench {
         }
     }
 
-    /// Shows the live model again and closes the version's session.
+    /// Shows the live model again, closing the sessions of a held version
+    /// or a compare.
     pub fn back_to_current(&mut self, session: SessionId) -> Result<(), Refusal> {
         let state = self.versions_state(session)?;
         state.asked += 1;
         if let Some(was) = state.viewing.take() {
             self.close_viewer(was.session);
         }
+        self.end_compare(session, None);
+        self.lay_out_view(session);
         Ok(())
     }
 

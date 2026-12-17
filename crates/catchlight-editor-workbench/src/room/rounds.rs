@@ -1,6 +1,7 @@
 //! The rounds strip: every saved version in order, marked by who saved it,
 //! the accepted one ticked, and the live session last. Clicking a version
-//! holds the view on it read-only; "Go back to vN" restores it, and stands
+//! holds the view on it read-only; dragging one onto another, or onto
+//! Live, compares the two. "Go back to vN" restores a version, and stands
 //! in for undo outside manual mode so the person never undoes half of an
 //! agent's round. Export writes the accepted version when there is one.
 
@@ -15,6 +16,7 @@ use crate::modes::Guarded;
 use crate::notices::NoticeLevel;
 use crate::panels::review::is_viewer;
 use crate::panels::versions::version_name;
+use crate::room::view::{Side, Which};
 use crate::workbench::{Refusal, Workbench};
 
 /// Who saved a version.
@@ -35,14 +37,18 @@ pub struct RoundChip {
     pub accepted: bool,
     /// The view is held on it.
     pub selected: bool,
+    /// The compare side showing it.
+    pub side: Option<Which>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveChip {
     pub label: &'static str,
     pub title: &'static str,
-    /// The view shows the live session.
+    /// The view shows the live session alone.
     pub selected: bool,
+    /// The compare side showing it.
+    pub side: Option<Which>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +78,17 @@ impl Workbench {
         }
         let list = self.versions_of(session);
         let shown = self.viewing(session).map(|v| v.version.version);
+        let comparing = self.comparing(session);
+        let side_of = |side: Side| {
+            let (a, b) = comparing?;
+            if a == side {
+                Some(Which::A)
+            } else if b == side {
+                Some(Which::B)
+            } else {
+                None
+            }
+        };
         let reviewer = self.reviewer();
         Some(RoundsStrip {
             chips: list
@@ -100,13 +117,16 @@ impl Workbench {
                         by,
                         accepted,
                         selected: shown == Some(v.version),
+                        side: side_of(Side::Version(v.version)),
                     }
                 })
                 .collect(),
             live: LiveChip {
                 label: "Live",
-                title: "The model as it is now, as your agent edits it",
-                selected: shown.is_none(),
+                title: "The model as it is now, as your agent edits it. Drag a version here \
+                        to compare it with Live.",
+                selected: shown.is_none() && comparing.is_none(),
+                side: side_of(Side::Live),
             },
             empty: list.versions.is_empty().then_some("No rounds yet"),
         })

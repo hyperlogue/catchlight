@@ -10,6 +10,7 @@ pub mod inspect;
 mod memory;
 pub mod pose;
 pub mod rounds;
+pub mod view;
 
 use catchlight_editor_protocol::{ErrorCode, SessionId};
 
@@ -61,6 +62,8 @@ pub(crate) struct Room {
     pub door: Option<DoorAddress>,
     pub memory: Option<WindowMemory>,
     pub drafts: drafts::Drafted,
+    /// Where the app last placed the viewport.
+    pub placed: Option<view::Placed>,
 }
 
 /// The Manual mode switch in the top bar.
@@ -195,7 +198,19 @@ impl Workbench {
         if on == self.room.manual {
             return Ok(());
         }
-        if !on {
+        if on {
+            // Manual edits go to the live model, so it is what shows.
+            let comparing: Vec<SessionId> = self
+                .replicas
+                .iter()
+                .filter(|(_, replica)| replica.panels.view.compare.is_some())
+                .map(|(&session, _)| session)
+                .collect();
+            for session in comparing {
+                self.end_compare(session, None);
+                self.lay_out_view(session);
+            }
+        } else {
             let drafted = self
                 .replicas
                 .values()

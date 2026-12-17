@@ -175,17 +175,26 @@ impl Replica {
 }
 
 impl Workbench {
-    /// Stops the clip if it plays, else plays it from its start. Posing,
-    /// never an edit. Returns whether it plays now.
+    /// Stops the clip if it plays, else plays it from its start, on the
+    /// model on show, or on both sides of a compare at once while their
+    /// time is linked. Posing, never an edit. Returns whether it plays now.
     pub fn toggle_clip(&mut self, session: SessionId, name: &str) -> bool {
-        let Some(replica) = self.replica_mut(session) else {
+        let Some(replica) = self.shown(session) else {
             return false;
         };
-        if replica.playing().is_some_and(|p| p.name == name) {
-            replica.stop();
+        let stop = replica.playing().is_some_and(|p| p.name == name);
+        let mut played = false;
+        let stepped = self.in_step(session, |replica| {
+            if stop {
+                replica.stop();
+            } else {
+                played |= replica.play(name);
+            }
+        });
+        if stop || stepped.is_err() {
             return false;
         }
-        if replica.play(name) {
+        if played {
             return true;
         }
         self.notify(

@@ -378,10 +378,8 @@ impl Workbench {
                 let session = self
                     .active()
                     .ok_or_else(|| Refusal::new(ErrorCode::NoSession, "no model is open"))?;
-                if self.viewing(session).is_some() {
-                    if let Some(shown) = self.shown_mut(session) {
-                        shown.set_selection(Some(node.clone()));
-                    }
+                if self.viewing(session).is_some() || self.comparing(session).is_some() {
+                    self.select_shown(session, Some(node.clone()))?;
                     return Ok(Ran::Done);
                 }
                 self.no_prompt(Some(session))?;

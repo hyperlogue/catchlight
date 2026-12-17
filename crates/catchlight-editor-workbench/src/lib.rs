@@ -53,7 +53,7 @@ pub use overlay::{
 pub use presence::POSE_INTERVAL;
 pub use prompts::{Answer, AnswerError, Prompt, PromptId, PromptKind};
 pub use replica::Replica;
-pub use scene::{FrameResults, Scene, SceneHandle};
+pub use scene::{FrameResults, Pane, Panes, PixelRect, Scene, SceneHandle, TimeLink};
 pub use tools::camera;
 pub use tools::gizmo::{self, Corner, Gizmo, GizmoLayout, Handle, VertexHandles, VertexLayout};
 pub use tools::vertices::{self, Dot, MeshLayout, MeshOverlay};

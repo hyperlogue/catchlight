@@ -39,7 +39,7 @@ impl Refusal {
         }
     }
 
-    fn no_replica(session: SessionId) -> Self {
+    pub(crate) fn no_replica(session: SessionId) -> Self {
         Self::new(
             ErrorCode::NoSession,
             format!("session {} is not open in the workbench", session.0),
@@ -327,8 +327,8 @@ impl Workbench {
         self.apply(&mut heard);
         for replica in self.replicas.values_mut() {
             replica.hear_frame();
-            if let Some(viewing) = replica.panels.versions.viewing.as_mut() {
-                viewing.replica.hear_frame();
+            for shown in replica.version_replicas_mut() {
+                shown.hear_frame();
             }
             replica.check_sweep();
         }

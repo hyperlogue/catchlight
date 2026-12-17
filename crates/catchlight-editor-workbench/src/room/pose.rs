@@ -263,16 +263,18 @@ impl Workbench {
         self.shown(session).map(Replica::pose_view)
     }
 
-    /// Poses the model on show; never an edit.
+    /// Poses the model on show, or both sides of a compare while the pose
+    /// is linked; never an edit.
     pub fn pose(
         &mut self,
         session: SessionId,
         input: &PoseInput,
         value: Option<f32>,
     ) -> Result<(), Refusal> {
-        self.shown_mut(session)
-            .ok_or_else(|| crate::panels::official::no_session(session))?
-            .pose_input(input, value);
+        if self.replica(session).is_none() {
+            return Err(crate::panels::official::no_session(session));
+        }
+        self.each_posed(session, |replica| replica.pose_input(input, value));
         Ok(())
     }
 }

@@ -44,6 +44,9 @@ impl Workbench {
     /// gesture while recording.
     pub fn pointer_down(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
         self.no_prompt(Some(session))?;
+        if let Some(pressed) = self.side_press(session, event) {
+            return pressed;
+        }
         let tool = self.tool;
         let replica = self.viewport(session)?;
         if !matches!(replica.tools.gesture, Gesture::Idle) {
@@ -109,6 +112,9 @@ impl Workbench {
 
     pub fn pointer_move(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
         self.no_prompt(Some(session))?;
+        if let Some(moved) = self.side_move(session, &event) {
+            return moved;
+        }
         let replica = self.viewport(session)?;
         match &replica.tools.gesture {
             Gesture::Idle if replica.mesh().is_some() => replica.mesh_hover(event.position),
@@ -127,6 +133,9 @@ impl Workbench {
     /// nothing.
     pub fn pointer_up(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
         self.no_prompt(Some(session))?;
+        if let Some(released) = self.side_release(session, &event) {
+            return released;
+        }
         let replica = self.viewport(session)?;
         if replica.tools.gesture.button() != Some(event.button) {
             return Ok(());
@@ -163,6 +172,9 @@ impl Workbench {
     /// hovered. A gesture carries on, as under pointer capture.
     pub fn pointer_leave(&mut self, session: SessionId) -> Result<(), Refusal> {
         self.no_prompt(Some(session))?;
+        if self.side_leave(session) {
+            return Ok(());
+        }
         let replica = self.viewport(session)?;
         if !matches!(replica.tools.gesture, Gesture::Idle) {
             return Ok(());
@@ -180,6 +192,9 @@ impl Workbench {
     /// The wheel zooms about the pointer.
     pub fn wheel(&mut self, session: SessionId, event: WheelEvent) -> Result<(), Refusal> {
         self.no_prompt(Some(session))?;
+        if let Some(zoomed) = self.side_wheel(session, &event) {
+            return zoomed;
+        }
         self.viewport(session)?.wheel_zoom(&event);
         Ok(())
     }
@@ -372,19 +387,24 @@ impl Workbench {
                 _ => false,
             });
         }
-        let replica = self.viewport(session)?;
+        if key == Key::Space {
+            self.space_everywhere(session, true);
+            return Ok(true);
+        }
+        let flips = self
+            .comparing_state(session)
+            .is_some_and(|compare| compare.layout == crate::room::view::CompareLayout::Flip);
+        let replica = self
+            .shown_mut(session)
+            .ok_or_else(|| Refusal::no_replica(session))?;
         let panning = !matches!(replica.tools.gesture, Gesture::Idle);
         match key {
-            Key::Space => {
-                replica.set_space(true);
-                Ok(true)
-            }
             Key::Escape if panning => {
                 replica.cancel_gesture();
                 Ok(true)
             }
             Key::Escape if replica.selection().is_some() => {
-                self.select(session, None)?;
+                self.select_shown(session, None)?;
                 Ok(true)
             }
             Key::Char('f' | 'F') if modifiers.shift => {
@@ -400,6 +420,10 @@ impl Workbench {
                 self.ask(session, Question::Shortcuts);
                 Ok(true)
             }
+            Key::Char('f' | 'F') if flips => {
+                self.flip(session)?;
+                Ok(true)
+            }
             Key::Char(c) => {
                 match c.to_ascii_lowercase() {
                     'v' => self.choose_look_tool(crate::room::LookTool::Look),
@@ -408,9 +432,16 @@ impl Workbench {
                     'g' => self.toggle_grid(),
                     'f' => {
                         replica.fit_view();
+                        self.camera_moved(session);
                     }
-                    '+' | '=' => replica.zoom_in(),
-                    '-' => replica.zoom_out(),
+                    '+' | '=' => {
+                        replica.zoom_in();
+                        self.camera_moved(session);
+                    }
+                    '-' => {
+                        replica.zoom_out();
+                        self.camera_moved(session);
+                    }
                     _ => return Ok(false),
                 }
                 Ok(true)
@@ -421,9 +452,8 @@ impl Workbench {
 
     pub fn key_up(&mut self, session: SessionId, event: KeyEvent) -> Result<bool, Refusal> {
         self.no_prompt(Some(session))?;
-        let replica = self.viewport(session)?;
         if event.key == Key::Space {
-            replica.set_space(false);
+            self.space_everywhere(session, false);
             return Ok(true);
         }
         Ok(false)
