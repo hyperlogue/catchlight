@@ -309,29 +309,6 @@ pub fn delete(path: &Path, key: &str) -> Result<Changed, Error> {
     })
 }
 
-#[must_use]
-pub(crate) fn render(value: &ClmExtension) -> String {
-    match value {
-        ClmExtension::Json(json) => render_json(json),
-        ClmExtension::Bytes(marker) => {
-            format!("{} bytes, blake3 {}", marker.size, marker.hash)
-        }
-        ClmExtension::Maintained {
-            version,
-            refs,
-            payload,
-        } => {
-            let payload = match payload {
-                ClmPayload::Json(json) => render_json(json),
-                ClmPayload::Bytes(marker) => {
-                    format!("{} bytes, blake3 {}", marker.size, marker.hash)
-                }
-            };
-            format!("version {version}, {} reference(s), {payload}", refs.len())
-        }
-    }
-}
-
 /// The maintained extension `T` as `file` stores it, decoded the way a
 /// model's typed read decodes it. `None` when the file has none, or a plain
 /// value under the key.

@@ -8,6 +8,7 @@ members = [
     "crates/catchlight-extension-expressions",
     "crates/catchlight-importer",
     "crates/catchlight-auto-rig",
+    "crates/catchlight-diff",
     "crates/catchlight-cli",
     "crates/catchlight-project",
     "crates/catchlight-project-file",
@@ -56,6 +57,7 @@ catchlight-auto-rig = { path = "crates/catchlight-auto-rig", version = "0.13.0" 
 catchlight-player = { path = "crates/catchlight-player", version = "0.13.0" }
 catchlight-player-wasm = { path = "crates/catchlight-player-wasm", version = "0.13.0" }
 catchlight-project = { path = "crates/catchlight-project", version = "0.13.0" }
+catchlight-diff = { path = "crates/catchlight-diff", version = "0.13.0" }
 catchlight-project-file = { path = "crates/catchlight-project-file", version = "0.13.0" }
 catchlight-editor-core = { path = "crates/catchlight-editor-core", version = "0.13.0" }
 catchlight-editor-view = { path = "crates/catchlight-editor-view", version = "0.13.0" }

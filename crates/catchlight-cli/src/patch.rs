@@ -422,7 +422,7 @@ fn one_of(names: &[&str]) -> String {
 mod tests {
 
     use super::*;
-    use crate::diff::enum_name;
+    use catchlight_diff::enum_name;
 
     #[test]
     fn a_blend_mode_is_parsed_by_the_name_it_serializes_as() {

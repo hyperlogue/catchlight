@@ -11,6 +11,7 @@ description = "The catchlight command line over .clm model files and .clp projec
 
 [dependencies]
 catchlight-core = { workspace = true, features = ["schema"] }
+catchlight-diff.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true

@@ -1,0 +1,285 @@
+#![expect(clippy::unwrap_used, reason = "a test aborts on a broken model")]
+//! The kinds a model diff names beyond `catchlight-cli diff`'s own tests,
+//! and the summary it reads as.
+
+use std::collections::BTreeMap;
+
+use catchlight_core::formats::clm::{ClmFile, ClmMesh, ClmNodeKind};
+use catchlight_core::{
+    Model, ModelNode, ModelNodeKind, ModelParam, ModelPart, MotionResponse, Name, NodeId, ParamId,
+};
+use catchlight_diff::{Change, Field, Kind, What, files, tuning};
+use catchlight_extension_expressions::{Expression, Expressions, Group, Setting};
+use catchlight_project::tuning::{Control, Descriptor, TuningSummary, TuningValue};
+
+fn node(id: &str) -> NodeId {
+    NodeId::new(id).unwrap()
+}
+
+/// A part `body`, a motion response `hair` and a param `head.x`.
+fn model() -> Model {
+    let mut model = Model::new();
+    let root = model.root().unwrap().clone();
+    model
+        .add_node_with_id(
+            node("body"),
+            &root,
+            ModelNode::new(
+                "Body",
+                ModelNodeKind::Part(ModelPart::new(ClmMesh::default())),
+            ),
+        )
+        .unwrap();
+    model
+        .add_node_with_id(
+            node("hair"),
+            &root,
+            ModelNode::new(
+                "Hair",
+                ModelNodeKind::MotionResponse(MotionResponse::default()),
+            ),
+        )
+        .unwrap();
+    model
+        .add_param_with_id(
+            ParamId::new("head.x").unwrap(),
+            ModelParam {
+                name: Name::truncated("Head X"),
+                min: -1.0,
+                max: 1.0,
+                default: 0.0,
+            },
+        )
+        .unwrap();
+    model
+}
+
+fn file(model: &Model) -> ClmFile {
+    model.to_clm_file().unwrap()
+}
+
+fn field(name: &str, before: &str, after: &str) -> Field {
+    Field {
+        name: name.to_owned(),
+        before: Some(before.to_owned()),
+        after: Some(after.to_owned()),
+    }
+}
+
+#[test]
+fn a_motion_response_is_its_own_kind_and_still_a_node_in_a_line() {
+    let base = model();
+    let mut changed = base.clone();
+    changed
+        .set_motion_response(
+            &node("hair"),
+            MotionResponse {
+                period_s: 0.25,
+                ..MotionResponse::default()
+            },
+        )
+        .unwrap();
+
+    let diff = files(&file(&base), &file(&changed));
+    assert_eq!(
+        diff.changes,
+        [Change {
+            kind: Kind::MotionResponse,
+            item: Some("hair".into()),
+            what: What::Changed,
+            fields: vec![field("period_s", "0.4", "0.25")],
+        }]
+    );
+    assert_eq!(diff.lines(), ["~ node hair period_s: 0.4 -> 0.25"]);
+    assert_eq!(
+        diff.summary(),
+        ["hair: motion response period_s 0.4 → 0.25"]
+    );
+}
+
+#[test]
+fn a_mesh_is_its_own_change_and_its_node_s_fields_in_a_line() {
+    let base = file(&model());
+    let mut changed = base.clone();
+    let body = changed
+        .doc
+        .nodes
+        .iter_mut()
+        .find(|n| n.id.as_str() == "body")
+        .unwrap();
+    body.z_order = 2.0;
+    let ClmNodeKind::Part(part) = &mut body.kind else {
+        panic!("body is a part");
+    };
+    part.mesh.verts = vec![0.0; 8];
+
+    let diff = files(&base, &changed);
+    let kinds: Vec<(Kind, Vec<&str>)> = diff
+        .changes
+        .iter()
+        .map(|c| (c.kind, c.fields.iter().map(|f| f.name.as_str()).collect()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [(Kind::Node, vec!["z_order"]), (Kind::Mesh, vec!["verts"])]
+    );
+    let lines = diff.lines();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].starts_with("~ node body mesh.verts: 0 values"),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1], "~ node body z_order: 0 -> 2");
+    assert_eq!(
+        diff.summary(),
+        [
+            "body: node z_order 0 → 2",
+            "body: mesh verts 0 values → 8 values"
+        ]
+    );
+}
+
+#[test]
+fn expressions_and_visemes_are_named_and_their_extension_left_out_of_the_summary() {
+    let base = model();
+    let mut changed = base.clone();
+    let expressions = changed.extension_or_default::<Expressions>().unwrap();
+    expressions.insert(
+        Group::Expression,
+        Expression::new("smile", vec![Setting::control("mouth.smile", 0.5)]),
+    );
+    expressions.insert(
+        Group::Viseme,
+        Expression::new("aa", vec![Setting::control("mouth.open", 1.0)]),
+    );
+
+    let added = files(&file(&base), &file(&changed));
+    let lines = added.lines();
+    assert!(
+        lines.contains(&"+ expression \"smile\"".to_owned()),
+        "{lines:?}"
+    );
+    assert!(lines.contains(&"+ viseme \"aa\"".to_owned()), "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("+ extension catchlight.expressions")),
+        "{lines:?}"
+    );
+    assert_eq!(
+        added.summary(),
+        ["added expression \"smile\"", "added viseme \"aa\""]
+    );
+
+    let mut again = changed.clone();
+    again.extension_mut::<Expressions>().unwrap().insert(
+        Group::Expression,
+        Expression::new("smile", vec![Setting::control("mouth.smile", 1.0)]),
+    );
+    let edited = files(&file(&changed), &file(&again));
+    assert_eq!(
+        edited.changes[0],
+        Change {
+            kind: Kind::Expression,
+            item: Some("\"smile\"".into()),
+            what: What::Changed,
+            fields: vec![field("control mouth.smile", "0.5", "1")],
+        }
+    );
+    assert_eq!(
+        edited.summary(),
+        ["\"smile\": expression control mouth.smile 0.5 → 1"]
+    );
+}
+
+#[test]
+fn an_added_item_carries_its_fields_as_they_are() {
+    let base = model();
+    let mut changed = base.clone();
+    changed
+        .add_param_with_id(
+            ParamId::new("brow").unwrap(),
+            ModelParam {
+                name: Name::truncated("Brow"),
+                min: 0.0,
+                max: 1.0,
+                default: 0.0,
+            },
+        )
+        .unwrap();
+    let diff = files(&file(&base), &file(&changed));
+    assert_eq!(diff.changes.len(), 1, "{:?}", diff.changes);
+    let added = &diff.changes[0];
+    assert_eq!((added.kind, added.what), (Kind::Param, What::Added));
+    assert!(added.fields.contains(&Field {
+        name: "max".into(),
+        before: None,
+        after: Some("1".into()),
+    }));
+    assert_eq!(diff.lines(), ["+ param brow"]);
+    assert_eq!(diff.summary(), ["added param brow"]);
+}
+
+fn sway(selected: Option<f64>) -> TuningSummary {
+    TuningSummary {
+        controls: BTreeMap::from([(
+            "hair_sway".to_owned(),
+            Descriptor {
+                name: "Hair sway".into(),
+                description: "How far the hair swings".into(),
+                control: Control::Slider {
+                    keys: vec![0.0, 1.0],
+                    default: 0.4,
+                },
+            },
+        )]),
+        selections: selected
+            .map(|at| ("hair_sway".to_owned(), TuningValue::Slider(at)))
+            .into_iter()
+            .collect(),
+    }
+}
+
+#[test]
+fn a_tuning_value_is_its_selection_else_its_default() {
+    let diff = tuning(Some(&sway(None)), Some(&sway(Some(0.25))));
+    assert_eq!(
+        diff.changes,
+        [Change {
+            kind: Kind::Tuning,
+            item: Some("hair_sway".into()),
+            what: What::Changed,
+            fields: vec![field("value", "0.4", "0.25")],
+        }]
+    );
+    assert_eq!(diff.lines(), ["~ tuning hair_sway value: 0.4 -> 0.25"]);
+    assert_eq!(diff.summary(), ["hair_sway: tuning value 0.4 → 0.25"]);
+
+    assert!(tuning(Some(&sway(None)), Some(&sway(Some(0.4)))).is_empty());
+    assert!(tuning(None, None).is_empty());
+    let added = tuning(None, Some(&sway(None)));
+    assert_eq!(added.summary(), ["added tuning hair_sway"]);
+}
+
+#[test]
+fn a_long_summary_says_how_much_it_left_out() {
+    let base = model();
+    let mut changed = base.clone();
+    for i in 0..30 {
+        changed
+            .add_param_with_id(
+                ParamId::new(format!("p{i:02}")).unwrap(),
+                ModelParam {
+                    name: Name::truncated("P"),
+                    min: 0.0,
+                    max: 1.0,
+                    default: 0.0,
+                },
+            )
+            .unwrap();
+    }
+    let summary = files(&file(&base), &file(&changed)).summary();
+    assert_eq!(summary.len(), 20);
+    assert_eq!(summary[0], "added param p00");
+    assert_eq!(summary[19], "and 11 more changes");
+}

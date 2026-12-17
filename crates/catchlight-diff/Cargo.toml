@@ -1,0 +1,21 @@
+[package]
+name = "catchlight-diff"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "What changed between two catchlight models, item by item and keyed by Id"
+
+[dependencies]
+catchlight-core.workspace = true
+catchlight-extension-animations.workspace = true
+catchlight-extension-expressions.workspace = true
+catchlight-project.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

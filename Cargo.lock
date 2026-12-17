@@ -1892,6 +1892,7 @@ version = "0.13.0"
 dependencies = [
  "base64 0.23.1",
  "catchlight-core",
+ "catchlight-diff",
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
@@ -1933,6 +1934,18 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "ts-rs",
+]
+
+[[package]]
+name = "catchlight-diff"
+version = "0.13.0"
+dependencies = [
+ "catchlight-core",
+ "catchlight-extension-animations",
+ "catchlight-extension-expressions",
+ "catchlight-project",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
