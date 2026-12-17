@@ -19,8 +19,9 @@ image.workspace = true
 # Writes the format-5 fixture, whose spines the current types cannot hold.
 ciborium.workspace = true
 # The Python generator parses Rust source because `ts-rs` output loses the
-# `u32`/`f32` distinction.
-syn = { version = "3.0", features = ["full", "extra-traits"] }
+# `u32`/`f32` distinction. The parity tests walk the CLI's and the
+# workbench's source with `visit`.
+syn = { version = "3.0", features = ["full", "extra-traits", "visit"] }
 # Reads `cargo metadata` for the target directory.
 serde_json.workspace = true
 

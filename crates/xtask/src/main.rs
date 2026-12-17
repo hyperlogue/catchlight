@@ -17,6 +17,8 @@
 mod fixtures;
 mod generate;
 mod obs;
+#[cfg(test)]
+mod parity;
 mod tyrano;
 mod wasm;
 
