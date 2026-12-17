@@ -763,6 +763,122 @@ fn a_frame_smaller_than_its_view_leaves_the_rest_alone() {
     assert_eq!(drawn.at(9, 6), [255, 0, 255, 255]);
 }
 
+/// One frame of `scene` placed at `origin` in `target`, `size` big and cut
+/// to `clip`.
+#[expect(clippy::unwrap_used, reason = "a test aborts on a failed frame")]
+fn placed(
+    renderer: &mut FrameRenderer,
+    scene: &SceneHandle,
+    target: &Offscreen,
+    size: [u32; 2],
+    origin: [u32; 2],
+    clip: Option<[u32; 4]>,
+) {
+    {
+        let mut scene = scene.lock();
+        renderer.prepare(&mut scene, Duration::ZERO).unwrap();
+    }
+    let mut at = target.target(1.0);
+    at.size = size;
+    at.origin = origin;
+    at.clip = clip;
+    renderer.draw(&at).unwrap();
+}
+
+/// A model framed whole, told its viewport is `size`.
+fn framed(bench: &mut Bench, name: &str, size: [u32; 2]) -> SceneHandle {
+    let (_, scene) = bench.open(name);
+    scene.lock().set_viewport(size);
+    scene
+}
+
+#[test]
+fn a_frame_placed_in_its_view_draws_there_as_it_would_alone() {
+    let mut bench = Bench::new();
+    let scene = framed(&mut bench, "tests/models/quad_over_bg.clm", [40, 30]);
+    scene.lock().set_background(Background::Checker);
+    let mut renderer = renderer();
+    let alone = Offscreen::new([40, 30]);
+    placed(&mut renderer, &scene, &alone, [40, 30], [0, 0], None);
+    placed(&mut renderer, &scene, &alone, [40, 30], [0, 0], None);
+    let alone = alone.read();
+
+    let target = Offscreen::new([64, 48]);
+    placed(&mut renderer, &scene, &target, [40, 30], [13, 7], None);
+    let drawn = target.read();
+    for y in 0..30 {
+        for x in 0..40 {
+            assert_eq!(drawn.at(x + 13, y + 7), alone.at(x, y), "at ({x}, {y})");
+        }
+    }
+    assert_eq!(drawn.at(12, 7), [255, 0, 255, 255], "left of the frame");
+    assert_eq!(drawn.at(53, 36), [255, 0, 255, 255], "past its corner");
+}
+
+#[test]
+fn two_scenes_share_one_view_each_in_its_part() {
+    let mut bench = Bench::new();
+    let a = framed(&mut bench, "tests/models/quad_over_bg.clm", [40, 30]);
+    let b = framed(&mut bench, "assets/characters/lan.clm", [40, 30]);
+    let mut renderer = renderer();
+    let alone = |renderer: &mut FrameRenderer, scene: &SceneHandle| {
+        let target = Offscreen::new([40, 30]);
+        placed(renderer, scene, &target, [40, 30], [0, 0], None);
+        placed(renderer, scene, &target, [40, 30], [0, 0], None);
+        target.read()
+    };
+    let (a_alone, b_alone) = (alone(&mut renderer, &a), alone(&mut renderer, &b));
+    assert_ne!(a_alone, b_alone);
+
+    // A wipe: both frames whole, A left of x = 15 and B right of it.
+    let target = Offscreen::new([40, 30]);
+    placed(
+        &mut renderer,
+        &a,
+        &target,
+        [40, 30],
+        [0, 0],
+        Some([0, 0, 15, 30]),
+    );
+    placed(
+        &mut renderer,
+        &b,
+        &target,
+        [40, 30],
+        [0, 0],
+        Some([15, 0, 25, 30]),
+    );
+    let wiped = target.read();
+    for y in 0..30 {
+        for x in 0..40 {
+            let expected = if x < 15 {
+                a_alone.at(x, y)
+            } else {
+                b_alone.at(x, y)
+            };
+            assert_eq!(wiped.at(x, y), expected, "at ({x}, {y})");
+        }
+    }
+
+    // An empty clip draws nothing.
+    let untouched = Offscreen::new([40, 30]);
+    placed(
+        &mut renderer,
+        &a,
+        &untouched,
+        [40, 30],
+        [0, 0],
+        Some([0, 0, 0, 30]),
+    );
+    assert!(
+        untouched
+            .read()
+            .rgba
+            .chunks(4)
+            .all(|p| p == [255, 0, 255, 255])
+    );
+}
+
 const PICTURE: Look = Look {
     backdrop: Backdrop::Canvas,
     content: Content::Model,

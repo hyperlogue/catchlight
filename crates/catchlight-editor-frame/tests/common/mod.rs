@@ -142,12 +142,7 @@ impl Offscreen {
     }
 
     pub const fn target(&self, scale: f32) -> Target<'_> {
-        Target {
-            view: &self.view,
-            format: FORMAT,
-            size: self.size,
-            scale,
-        }
+        Target::new(&self.view, FORMAT, self.size, scale)
     }
 
     pub fn read(&self) -> Pixels {

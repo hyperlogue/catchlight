@@ -375,12 +375,7 @@ fn run(
             if scene.is_none() {
                 clear(&context, &view, background);
             } else {
-                let drawn = renderer.draw(&Target {
-                    view: &view,
-                    format,
-                    size: [width, height],
-                    scale,
-                });
+                let drawn = renderer.draw(&Target::new(&view, format, [width, height], scale));
                 if let Err(error) = drawn {
                     failure.get_or_insert_with(|| format!("drawing a frame: {error}"));
                 }

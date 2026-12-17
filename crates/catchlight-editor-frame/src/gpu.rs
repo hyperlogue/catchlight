@@ -24,12 +24,22 @@ pub struct FrameUniform {
     dots: [f32; 4],
     checker: [f32; 4],
     checker_alt: [f32; 4],
+    origin: [f32; 2],
+    padding: [f32; 2],
 }
 
 impl FrameUniform {
-    pub fn new(size: [u32; 2], scale: f32, background: Background, style: &OverlayStyle) -> Self {
+    pub fn new(
+        size: [u32; 2],
+        origin: [u32; 2],
+        scale: f32,
+        background: Background,
+        style: &OverlayStyle,
+    ) -> Self {
         Self {
             size: [size[0] as f32, size[1] as f32],
+            origin: [origin[0] as f32, origin[1] as f32],
+            padding: [0.0; 2],
             scale,
             background: match background {
                 Background::Plain => 0,

@@ -1,5 +1,7 @@
 //! Draws one native Editor [`Scene`] into a wgpu texture: its background,
 //! the posed model through its camera, and its overlay primitives above.
+//! A frame may sit anywhere in the texture and be cut to part of it, so
+//! a compare draws its two scenes into one viewport, one after the other.
 //!
 //! A frame is two calls. [`FrameRenderer::prepare`] runs with the scene
 //! locked: it advances the puppet, reports whether it is still moving,
@@ -55,11 +57,47 @@ pub struct Target<'a> {
     /// The view's format, which may differ from its texture's in
     /// sRGB-ness.
     pub format: wgpu::TextureFormat,
-    /// The frame's size in pixels. It fills this much of the view from its
-    /// top-left corner, cut to the view's texture.
+    /// The frame's size in pixels. It fills this much of the view from
+    /// [`Self::origin`], cut to the view's texture.
     pub size: [u32; 2],
+    /// Where the frame's top-left corner sits in the view, in pixels.
+    pub origin: [u32; 2],
+    /// The part of the view the frame draws on, `[x, y, width, height]` in
+    /// the view's pixels; `None` for all of it. Nothing outside it is
+    /// touched, and an empty one draws nothing.
+    pub clip: Option<[u32; 4]>,
     /// Target pixels per logical pixel: the display's scale factor.
     pub scale: f32,
+}
+
+impl<'a> Target<'a> {
+    /// A frame filling `size` pixels of `view` from its top-left corner.
+    #[must_use]
+    pub const fn new(
+        view: &'a wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        size: [u32; 2],
+        scale: f32,
+    ) -> Self {
+        Self {
+            view,
+            format,
+            size,
+            origin: [0, 0],
+            clip: None,
+            scale,
+        }
+    }
+}
+
+/// The overlap of two `[x, y, width, height]` rectangles; empty when they
+/// do not meet.
+fn overlap(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    let x = a[0].max(b[0]);
+    let y = a[1].max(b[1]);
+    let right = (a[0] + a[2]).min(b[0] + b[2]);
+    let bottom = (a[1] + a[3]).min(b[1] + b[3]);
+    [x, y, right.saturating_sub(x), bottom.saturating_sub(y)]
 }
 
 /// What a renderer has done.
@@ -89,6 +127,10 @@ pub struct FrameRenderer {
     pipelines: Vec<Pipelines>,
     uniform: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
+    /// The frame's uniform for the model's stage, whose pixels start at
+    /// the frame's corner wherever the frame sits.
+    stage_uniform: wgpu::Buffer,
+    stage_bind_group: wgpu::BindGroup,
     shape_buffer: Growing,
     image_buffer: Growing,
     stage: Option<Stage>,
@@ -198,6 +240,13 @@ impl FrameRenderer {
             mapped_at_creation: false,
         });
         let frame_bind_group = shared.frame_bind_group(device, &uniform);
+        let stage_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("editor frame stage"),
+            size: size_of::<FrameUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let stage_bind_group = shared.frame_bind_group(device, &stage_uniform);
         Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -206,6 +255,8 @@ impl FrameRenderer {
             pipelines: Vec::new(),
             uniform,
             frame_bind_group,
+            stage_uniform,
+            stage_bind_group,
             shape_buffer: Growing::new("editor frame shapes"),
             image_buffer: Growing::new("editor frame images"),
             stage: None,
@@ -377,7 +428,9 @@ impl FrameRenderer {
 
     /// Phase two, with the scene unlocked: draws the frame last prepared
     /// into `target` and submits it. Nothing is drawn into a zero-sized
-    /// target, or before any frame was prepared; then this returns `None`.
+    /// or wholly clipped target, or before any frame was prepared; then
+    /// this returns `None`, though a model's first frame still builds its
+    /// GPU copy.
     pub fn draw(
         &mut self,
         target: &Target<'_>,
@@ -399,11 +452,14 @@ impl FrameRenderer {
             Ok(())
         });
         let texture = target.view.texture();
+        let origin = target.origin;
         let size = [
-            target.size[0].min(texture.width()),
-            target.size[1].min(texture.height()),
+            target.size[0].min(texture.width().saturating_sub(origin[0])),
+            target.size[1].min(texture.height().saturating_sub(origin[1])),
         ];
-        if size[0] == 0 || size[1] == 0 {
+        let frame = [origin[0], origin[1], size[0], size[1]];
+        let clip = target.clip.map_or(frame, |clip| overlap(frame, clip));
+        if size[0] == 0 || size[1] == 0 || clip[2] == 0 || clip[3] == 0 {
             return built.map(|()| None);
         }
         let scale = if target.scale.is_finite() && target.scale > 0.0 {
@@ -418,6 +474,8 @@ impl FrameRenderer {
             pipelines,
             uniform,
             frame_bind_group,
+            stage_uniform,
+            stage_bind_group,
             shape_buffer,
             image_buffer,
             stage,
@@ -457,8 +515,10 @@ impl FrameRenderer {
         stats.primitive_draws = batches.batches.len() as u32;
 
         let style = prepared.style.unwrap_or_default();
-        let frame = FrameUniform::new(size, scale, prepared.background, &style);
-        queue.write_buffer(uniform, 0, bytemuck::bytes_of(&frame));
+        let placed = FrameUniform::new(size, origin, scale, prepared.background, &style);
+        queue.write_buffer(uniform, 0, bytemuck::bytes_of(&placed));
+        let unplaced = FrameUniform::new(size, [0, 0], scale, prepared.background, &style);
+        queue.write_buffer(stage_uniform, 0, bytemuck::bytes_of(&unplaced));
         let shapes = shape_buffer.write(device, queue, bytemuck::cast_slice(&batches.shapes));
         let images = image_buffer.write(device, queue, bytemuck::cast_slice(&batches.images));
 
@@ -472,7 +532,7 @@ impl FrameRenderer {
                 &mut encoder,
                 &stage.view,
                 &for_stage.background,
-                frame_bind_group,
+                stage_bind_group,
             );
             state.renderer.update_camera(create_orthographic_camera_at(
                 prepared.camera_height,
@@ -496,8 +556,15 @@ impl FrameRenderer {
         let for_target = pipelines_for(pipelines, device, shared, target.format);
         {
             let mut pass = begin(&mut encoder, target.view, "editor frame");
-            pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, 0.0, 1.0);
-            pass.set_scissor_rect(0, 0, size[0], size[1]);
+            pass.set_viewport(
+                origin[0] as f32,
+                origin[1] as f32,
+                size[0] as f32,
+                size[1] as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_scissor_rect(clip[0], clip[1], clip[2], clip[3]);
             pass.set_bind_group(0, &*frame_bind_group, &[]);
             match staged {
                 Some(stage) => {

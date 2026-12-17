@@ -58,12 +58,7 @@ pub fn render(
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     renderer
-        .draw(&Target {
-            view: &view,
-            format,
-            size: wanted.size,
-            scale,
-        })
+        .draw(&Target::new(&view, format, wanted.size, scale))
         .map_err(|error| error.to_string())?;
 
     let row = padded_row(width);

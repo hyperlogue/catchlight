@@ -16,6 +16,10 @@ struct Frame {
     dots: vec4f,
     checker: vec4f,
     checker_alt: vec4f,
+    // Where the frame's top-left sits in the target, in target pixels;
+    // fragment positions are the target's, so patterns and the stage are
+    // read from it.
+    origin: vec2f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -72,7 +76,7 @@ const CHECKER_TILE: f32 = 20.0;
 
 @fragment
 fn background(in: Full) -> @location(0) vec4f {
-    let logical = in.position.xy / frame.scale;
+    let logical = (in.position.xy - frame.origin) / frame.scale;
     var color = frame.canvas.rgb;
     switch frame.background {
         case 1u: {
@@ -98,7 +102,7 @@ fn background(in: Full) -> @location(0) vec4f {
 // The stage is opaque: the background was drawn into it under the model.
 @fragment
 fn model(in: Full) -> @location(0) vec4f {
-    let color = textureLoad(picture, vec2i(in.position.xy), 0);
+    let color = textureLoad(picture, vec2i(in.position.xy - frame.origin), 0);
     if (srgb_target) {
         return vec4f(color.rgb, 1.0);
     }
