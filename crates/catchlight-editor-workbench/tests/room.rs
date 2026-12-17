@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use catchlight_core::Vec2;
 use catchlight_editor_protocol::{
     Camera, Command, MeshSetArgs, NodeId, NodeKindArg, NodePatch, Request, ResponseBody,
-    ReviewTarget, SessionId, TextureEncoding, ThreadStatus,
+    ReviewAuthor, ReviewTarget, SessionId, TextureEncoding, ThreadStatus,
 };
 use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::chrome::{Control, WindowAction};
@@ -88,15 +88,15 @@ fn paint(bench: &mut Bench, session: SessionId, part: &NodeId) {
     let mut attachments = Attachments::none();
     attachments.insert("texture", artwork);
     let (reply, _) = bench.host.handle_with(
-        Request {
-            id: 7000,
-            command: Command::TextureAdd {
+        Request::new(
+            7000,
+            Command::TextureAdd {
                 session,
                 node: part.clone(),
                 encoding: TextureEncoding::Tga,
                 texture: None,
             },
-        },
+        ),
         attachments,
     );
     common::body(reply);
@@ -334,6 +334,23 @@ fn a_manual_edit_drafts_a_thread_the_person_can_reword_or_delete() {
 
     wb.set_manual_mode(true).unwrap();
     opacity(wb, session, &shirt, 0.5);
+    let ResponseBody::EditHistory {
+        entries, current, ..
+    } = wb
+        .send(Command::EditHistoryGet {
+            session,
+            if_rev: None,
+        })
+        .unwrap()
+        .body
+    else {
+        panic!("expected EditHistory");
+    };
+    let newest = entries.iter().find(|e| e.revision == current).unwrap();
+    assert!(
+        matches!(newest.author, Some(ReviewAuthor::Human { .. })),
+        "history names the person: {newest:?}"
+    );
     let panel = wb.review_panel(session).unwrap();
     let [card] = &panel.threads[..] else {
         panic!("one draft: {:?}", panel.threads);

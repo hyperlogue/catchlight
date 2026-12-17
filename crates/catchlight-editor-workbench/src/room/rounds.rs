@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, Reply, Request, ResponseBody, ReviewAuthor, SessionId,
+    Command, ErrorCode, Reply, ResponseBody, ReviewAuthor, SessionId,
 };
 
 use crate::jobs::{JobId, JobKind};
@@ -199,10 +199,7 @@ impl Workbench {
             Some(session),
             move |host| {
                 let (reply, payload) = host.handle_with(
-                    Request {
-                        id: 0,
-                        command: Command::VersionGet { session, version },
-                    },
+                    crate::host::by_person(0, Command::VersionGet { session, version }),
                     catchlight_editor_server::Attachments::none(),
                 );
                 match (reply, payload) {
