@@ -526,6 +526,9 @@ pub enum ResponseBody {
         /// Why, when `kept` is `unreadable`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kept_problem: Option<String>,
+        /// The version the person accepted, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        accepted: Option<u64>,
     },
     ModelDiff {
         /// By kind, and within a kind added items first, then the rest by

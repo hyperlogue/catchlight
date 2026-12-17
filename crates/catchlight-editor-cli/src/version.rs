@@ -49,6 +49,16 @@ enum VersionCmd {
     /// Open a version as a read-only session, to inspect or preview it with
     /// `--session <id>`; it closes with this session.
     Open { version: u64 },
+    /// Mark a version as the one the person accepts, or clear the mark.
+    /// Accepting is the person's call: run it only when the person asks you
+    /// to. Moves no revision.
+    Accept {
+        #[arg(required_unless_present = "clear")]
+        version: Option<u64>,
+        /// Clear the mark, so no version is accepted.
+        #[arg(long, conflicts_with = "version")]
+        clear: bool,
+    },
 }
 
 /// Who saves: the agent `review` would write as, or the person.
@@ -100,6 +110,10 @@ pub fn run(cli: &Cli, args: &VersionArgs, stream: &mut transport::Transport) -> 
             }
         }
         VersionCmd::Open { version } => Command::VersionOpen {
+            session,
+            version: *version,
+        },
+        VersionCmd::Accept { version, .. } => Command::VersionAccept {
             session,
             version: *version,
         },
@@ -176,12 +190,19 @@ fn describe(action: &VersionCmd, body: &ResponseBody, rev: Option<u64>) -> Strin
                 session.0, session.0
             );
         }
+        (VersionCmd::Accept { .. }, ResponseBody::Versions { accepted, .. }) => {
+            let _ = match accepted {
+                Some(version) => writeln!(out, "version {version} is accepted"),
+                None => writeln!(out, "no version is accepted"),
+            };
+        }
         (
             _,
             ResponseBody::Versions {
                 versions,
                 kept,
                 kept_problem,
+                accepted,
             },
         ) => {
             match kept {
@@ -204,7 +225,12 @@ fn describe(action: &VersionCmd, body: &ResponseBody, rev: Option<u64>) -> Strin
                 let _ = writeln!(out, "(no versions)");
             }
             for version in versions.iter().rev() {
-                let _ = writeln!(out, "{}", line(version));
+                let mark = if *accepted == Some(version.version) {
+                    "  (accepted)"
+                } else {
+                    ""
+                };
+                let _ = writeln!(out, "{}{mark}", line(version));
                 if let Some(summary) = &version.summary {
                     let _ = writeln!(out, "  {summary}");
                 }
@@ -291,11 +317,14 @@ mod tests {
                 versions: vec![version(1, Some("baseline")), version(2, None)],
                 kept: Kept::Unsaved,
                 kept_problem: None,
+                accepted: Some(1),
             },
             None,
         );
         let lines: Vec<&str> = listed.lines().collect();
         assert_eq!(lines.len(), 5, "{listed}");
+        assert!(lines[3].ends_with("  (accepted)"), "{listed}");
+        assert!(!lines[1].contains("accepted"), "{listed}");
         assert!(
             !lines[0].starts_with("version"),
             "an unsaved model says so first"

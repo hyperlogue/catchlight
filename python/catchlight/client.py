@@ -148,6 +148,7 @@ from .protocol_gen import (
     TextureAdd,
     TextureAlpha,
     TextureEncoding,
+    VersionAccept,
     VersionGet,
     VersionInfo,
     VersionList,
@@ -1019,6 +1020,17 @@ class Client:
     def version_open(self, session: SessionId, version: int) -> SessionId:
         """A read-only session showing the version; it refuses every edit."""
         return _session(self.send(VersionOpen(session=session, version=version)))
+
+    def version_accept(self, session: SessionId, version: int | None) -> int | None:
+        """Mark `version` as the one the person accepts, or with `None` clear
+        the mark; the version accepted now.
+
+        Accepting is the person's call: run it only when they ask.
+        """
+        body = self.send(VersionAccept(session=session, version=version))
+        if not isinstance(body, ResponseBodyVersions):
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"version_accept answered {body!r}")
+        return body.accepted
 
 
 ReviewAttachment = bytes | bytearray | str | os.PathLike[str]

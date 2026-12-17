@@ -2684,6 +2684,26 @@ class ModelDiff:
         return _wire_fields(self)
 
 
+@dataclass(frozen=True, kw_only=True)
+class VersionAccept:
+    """Mark `version` as the one the person accepts, or with none clear the
+    mark. Accepting is the person's call: an agent runs it only when the
+    person asks. Kept with the versions; moves no revision.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "version_accept"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.VERSION
+
+    session: SessionId
+    version: int | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
 Command = (
     SessionNew
     | ExpressionArtDraw
@@ -2809,6 +2829,7 @@ Command = (
     | VersionRestore
     | VersionOpen
     | ModelDiff
+    | VersionAccept
 )
 
 COMMAND_VARIANTS: dict[str, type[Command]] = {
@@ -2936,6 +2957,7 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "version_restore": VersionRestore,
     "version_open": VersionOpen,
     "model_diff": ModelDiff,
+    "version_accept": VersionAccept,
 }
 
 
@@ -3076,6 +3098,7 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "version_restore": CommandKind.EDIT,
     "version_open": CommandKind.EDIT,
     "model_diff": CommandKind.SERVER_QUERY,
+    "version_accept": CommandKind.VERSION,
 }
 
 
@@ -3320,7 +3343,10 @@ ReviewCommand = (
 #
 # Like review it goes to the editor and changes no model: no revision, no
 # undo entry. Other clients learn of it from `versions_changed`.
-VersionCommand = VersionSave
+VersionCommand = (
+    VersionSave
+    | VersionAccept
+)
 
 # A read that is a pure function of the model.
 #
@@ -6676,6 +6702,8 @@ class ResponseBodyVersions:
     kept: Kept
     # Why, when `kept` is `unreadable`.
     kept_problem: str | None = None
+    # The version the person accepted, if any.
+    accepted: int | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -7812,6 +7840,7 @@ __all__ = [
     "VersionRestore",
     "VersionOpen",
     "ModelDiff",
+    "VersionAccept",
     "Command",
     "COMMAND_VARIANTS",
     "parse_command",

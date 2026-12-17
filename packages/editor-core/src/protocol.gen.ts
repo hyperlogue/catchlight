@@ -966,6 +966,11 @@ export type Command =
      * The live model when absent.
      */
     to?: ModelAt | null,
+  }
+  | {
+    "cmd": "version_accept",
+    session: SessionId,
+    version?: number | null,
   };
 
 export type NodeKindArg =
@@ -2935,6 +2940,10 @@ export type ResponseBody =
      * Why, when `kept` is `unreadable`.
      */
     kept_problem?: string | null,
+    /**
+     * The version the person accepted, if any.
+     */
+    accepted?: number | null,
   }
   | {
     "result": "model_diff",
@@ -3724,7 +3733,8 @@ export type ReviewCommand = Extract<Command, { cmd: ReviewCommandTag }>;
  * undo entry. Other clients learn of it from `versions_changed`.
  */
 export type VersionCommandTag =
-  | "version_save";
+  | "version_save"
+  | "version_accept";
 export type VersionCommand = Extract<Command, { cmd: VersionCommandTag }>;
 
 /**

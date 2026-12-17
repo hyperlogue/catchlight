@@ -57,6 +57,17 @@ fn job_name(hash: &str) -> String {
     format!("versions/jobs/{hash}")
 }
 
+/// Which version the person accepted; rewritten whenever that changes.
+const ACCEPTED: &str = "versions/accepted.json";
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+struct Accepted {
+    format: u32,
+    version: u64,
+    /// Milliseconds since the Unix epoch; 0 where the editor has no clock.
+    time: u64,
+}
+
 /// Content-defined chunking with a gear hash, as `FastCDC` does without its
 /// normalisation: a cut lands where the hash of the last 64 bytes has its
 /// top 16 bits clear, so about every 64 KiB past the minimum.
@@ -140,6 +151,7 @@ pub struct Versions {
     /// Set when the kept versions could not be read. Nothing is written
     /// while it stands, so files a person may still want are never replaced.
     unreadable: Option<String>,
+    accepted: Option<u64>,
 }
 
 fn bad(why: impl std::fmt::Display) -> io::Error {
@@ -282,6 +294,14 @@ impl Versions {
                 }
             }
         }
+        versions.accepted = files
+            .read(ACCEPTED)
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Accepted>(&bytes).ok())
+            .filter(|accepted| accepted.format == RECORD_FORMAT)
+            .map(|accepted| accepted.version)
+            .filter(|&version| versions.has(version));
         versions
     }
 
@@ -294,7 +314,40 @@ impl Versions {
             versions: self.records.iter().map(|r| r.info.clone()).collect(),
             kept,
             kept_problem: self.unreadable.clone(),
+            accepted: self.accepted,
         }
+    }
+
+    /// Marks `version` accepted, or with none clears the mark; whether that
+    /// changed anything.
+    fn accept(
+        &mut self,
+        files: &mut KeptFiles,
+        version: Option<u64>,
+        time: u64,
+    ) -> Result<bool, EditorError> {
+        if let Some(version) = version {
+            self.record(version)?;
+        }
+        if self.accepted == version {
+            return Ok(false);
+        }
+        if self.unreadable.is_none() {
+            match version {
+                Some(version) => {
+                    let record = Accepted {
+                        format: RECORD_FORMAT,
+                        version,
+                        time,
+                    };
+                    let document = serde_json::to_vec(&record).map_err(bad)?;
+                    files.write(ACCEPTED, document.as_slice())?;
+                }
+                None => files.delete(ACCEPTED),
+            }
+        }
+        self.accepted = version;
+        Ok(true)
     }
 
     pub(crate) fn has(&self, version: u64) -> bool {
@@ -560,6 +613,24 @@ impl Editor {
             Command::VersionList { session } => self.with_session_captured(session, |s| {
                 Ok(s.versions.list(s.kept(s.versions.unreadable().is_some())))
             }),
+            Command::VersionAccept { session, version } => {
+                let time = (self.clock)();
+                let captured = self.with_session_captured(session, |s| {
+                    s.writable()?;
+                    let changed = s.versions.accept(&mut s.files, version, time)?;
+                    s.hand_files_to_project();
+                    let list = s.versions.list(s.kept(s.versions.unreadable().is_some()));
+                    Ok((list, changed))
+                })?;
+                let (list, changed) = captured.value;
+                if changed {
+                    self.notify(Event::VersionsChanged { session });
+                }
+                Ok(Captured {
+                    value: list,
+                    rev: captured.rev,
+                })
+            }
             Command::VersionGet { session, version } => {
                 let captured = self.versions_of(session, version)?;
                 let (version, bytes, _) = captured.value;
@@ -725,6 +796,19 @@ mod tests {
                 ResponseBody::Versions { versions, kept, .. } => (versions, kept),
                 other => panic!("{other:?}"),
             }
+        }
+
+        fn accepted(&mut self) -> Option<u64> {
+            let session = self.session;
+            match self.ok(Command::VersionList { session }) {
+                ResponseBody::Versions { accepted, .. } => accepted,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn accept(&mut self, version: Option<u64>) -> Reply {
+            let session = self.session;
+            self.send(Command::VersionAccept { session, version })
         }
 
         fn bytes(&mut self, version: u64) -> Vec<u8> {
@@ -1021,6 +1105,10 @@ mod tests {
                 summary: None,
                 author: agent("claude"),
                 key: None,
+            },
+            Command::VersionAccept {
+                session: opened,
+                version: Some(1),
             },
             Command::ReviewThreadAdd {
                 session: opened,
@@ -1351,6 +1439,7 @@ mod tests {
                 versions,
                 kept,
                 kept_problem,
+                ..
             } => {
                 assert!(versions.is_empty());
                 assert_eq!(kept, Kept::Unreadable);
@@ -1362,6 +1451,85 @@ mod tests {
         assert_eq!(g.bytes(saved.version).len() as u64, saved.byte_length);
         g.close();
         assert_eq!(on_disk::read(&path, "versions/1.json"), b"torn");
+    }
+
+    #[test]
+    fn the_accepted_version_is_kept_with_the_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let path = dir.join("m.clp");
+        let mut f = Fixture::new(editor(dir));
+        let session = f.session;
+        f.ok(Command::Save {
+            session,
+            path: Some("m.clp".into()),
+        });
+        f.saved(Some("first"));
+        f.saved(None);
+        assert_eq!(f.accepted(), None);
+        let rev = f.status().rev;
+        let events = f.version_events();
+        match f.accept(Some(1)) {
+            Reply::Ok {
+                body: ResponseBody::Versions {
+                    versions, accepted, ..
+                },
+                ..
+            } => {
+                assert_eq!(accepted, Some(1));
+                assert_eq!(versions.len(), 2);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(f.version_events(), events + 1);
+        assert_eq!(f.status().rev, rev, "accepting moves no revision");
+        assert!(matches!(f.accept(Some(1)), Reply::Ok { .. }));
+        assert_eq!(f.version_events(), events + 1, "accepted already");
+        assert!(matches!(
+            f.accept(Some(9)),
+            Reply::Err {
+                code: ErrorCode::NoVersion,
+                ..
+            }
+        ));
+        assert_eq!(f.accepted(), Some(1));
+        f.close();
+
+        let mut g = opened(dir, "m.clp");
+        assert_eq!(g.accepted(), Some(1));
+        assert!(matches!(g.accept(Some(2)), Reply::Ok { .. }));
+        g.close();
+        let mut h = opened(dir, "m.clp");
+        assert_eq!(h.accepted(), Some(2));
+        assert!(matches!(h.accept(None), Reply::Ok { .. }));
+        assert_eq!(h.accepted(), None);
+        h.close();
+        assert!(!names(&path).contains(&"versions/accepted.json".to_owned()));
+        assert_eq!(opened(dir, "m.clp").accepted(), None);
+    }
+
+    #[test]
+    fn an_accepted_record_that_cannot_be_read_or_names_no_version_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let path = dir.join("m.clp");
+        let mut f = Fixture::new(editor(dir));
+        let session = f.session;
+        f.ok(Command::Save {
+            session,
+            path: Some("m.clp".into()),
+        });
+        f.saved(None);
+        assert!(matches!(f.accept(Some(1)), Reply::Ok { .. }));
+        f.close();
+        for torn in [&b"torn"[..], br#"{"format":1,"version":7,"time":0}"#] {
+            on_disk::replace(&path, "versions/accepted.json", torn);
+            let mut g = opened(dir, "m.clp");
+            assert_eq!(g.accepted(), None);
+            let (versions, kept) = g.list();
+            assert_eq!((versions.len(), kept), (1, Kept::Stored));
+            g.close();
+        }
     }
 
     #[test]

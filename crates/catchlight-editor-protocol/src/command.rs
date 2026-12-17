@@ -1349,6 +1349,16 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<ModelAt>,
     },
+    /// Mark `version` as the one the person accepts, or with none clear the
+    /// mark. Accepting is the person's call: an agent runs it only when the
+    /// person asks. Kept with the versions; moves no revision.
+    #[serde(rename = "version_accept")]
+    #[command(Version)]
+    VersionAccept {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+    },
 }
 }
 
@@ -1543,7 +1553,8 @@ impl Command {
             | Self::VersionGet { session, .. }
             | Self::VersionRestore { session, .. }
             | Self::VersionOpen { session, .. }
-            | Self::ModelDiff { session, .. } => Some(*session),
+            | Self::ModelDiff { session, .. }
+            | Self::VersionAccept { session, .. } => Some(*session),
         }
     }
 }

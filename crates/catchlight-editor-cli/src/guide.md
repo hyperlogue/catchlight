@@ -375,7 +375,9 @@ catchlight-editor-cli version open 3            # a read-only session to inspect
 catchlight-editor-cli version restore 3         # one undoable edit
 ```
 
-Restore only when the user asks; `undo` takes a restore back.
+Restore only when the user asks; `undo` takes a restore back. Accepting a
+version is the user's call: `version list` marks the accepted one, and run
+`version accept <n>` (or `--clear`) only when the user asks you to.
 
 `diff` says what changed between two of the session's models: a version
 (`v3`), a revision `history` lists (`r12`), or `live`, the default `--to`.

@@ -50,6 +50,18 @@ def test_a_version_keeps_the_model_as_it_was_and_restores_as_one_edit(either: Cl
     assert raised.value.code is ErrorCode.NO_VERSION
 
 
+def test_the_person_accepts_a_version(either: Client) -> None:
+    session = either.new()
+    either.version_save(session)
+    assert either.versions(session).accepted is None
+    assert either.version_accept(session, 1) == 1
+    assert either.versions(session).accepted == 1
+    assert either.version_accept(session, None) is None
+    with pytest.raises(ProtocolError) as raised:
+        either.version_accept(session, 9)
+    assert raised.value.code is ErrorCode.NO_VERSION
+
+
 def test_a_version_opens_read_only(either: Client) -> None:
     session = either.new()
     either.version_save(session)
