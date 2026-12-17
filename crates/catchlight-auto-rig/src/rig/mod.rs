@@ -1,3 +1,4 @@
+pub(crate) mod arm_front;
 pub mod body;
 pub mod build;
 mod collar;

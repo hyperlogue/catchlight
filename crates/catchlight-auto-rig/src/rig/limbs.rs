@@ -1,10 +1,12 @@
 use glam::{DVec2, dvec2};
 
+use super::arm_front;
 use super::frame::SIDES;
 use super::layers::{SOLID, Stack};
 use super::legs::{HIP_SWING, Stance};
 use super::seam::Seam;
-use super::tree::{Axis, Deform, Group, Node, Param, Part};
+use super::tree::{Axis, Deform, Fade, Group, Node, Param, Part};
+use crate::ops::math::smoothstep;
 
 #[derive(Clone, Copy)]
 struct Segment {
@@ -66,6 +68,18 @@ pub fn controls() -> impl Iterator<Item = String> {
         .flat_map(|s| SIDES.map(|side| s.control(side)))
 }
 
+/// Every arm piece's side and layer name.
+pub fn arm_pieces() -> impl Iterator<Item = (&'static str, String)> {
+    SIDES
+        .into_iter()
+        .flat_map(|side| ARM.map(|segment| (side, format!("{}-{side}", segment.name))))
+}
+
+#[must_use]
+pub fn is_upper_arm(piece: &str) -> bool {
+    piece.starts_with(ARM[0].name)
+}
+
 pub fn piece(joint: &str) -> Option<String> {
     let (name, side) = joint.rsplit_once('-')?;
     let segment = ARM.into_iter().chain(LEG).find(|s| s.joint == name)?;
@@ -93,7 +107,7 @@ fn sewn<'a>(segment: Segment, side: &str, pivot: DVec2, seam: &'a Seam) -> Defor
     })
 }
 
-fn axis(segment: Segment, side: &str, keys: [f64; 5]) -> Axis {
+fn axis(segment: Segment, side: &str, keys: impl Into<Vec<f64>>) -> Axis {
     let param = Param {
         id: segment.control(side).into(),
         min: -1.,
@@ -101,6 +115,38 @@ fn axis(segment: Segment, side: &str, keys: [f64; 5]) -> Axis {
         default: 0.,
     };
     Axis::new(&param, keys)
+}
+
+/// How far inward the shoulder and elbow together carry an arm before the
+/// part of it the body hid is wholly in front.
+const REACH: f64 = 0.25;
+
+/// The fade of a hidden part's copy in front of the body: in as `joints`
+/// turn the arm inward, gradually so it never pops.
+fn reach<'a>(joints: &[Segment], side: &str) -> Fade<'a> {
+    let keys = [
+        -1.0,
+        0.0,
+        0.25 * REACH,
+        0.5 * REACH,
+        0.75 * REACH,
+        REACH,
+        1.0,
+    ];
+    let axes: Vec<Axis> = joints
+        .iter()
+        .map(|&joint| axis(joint, side, keys))
+        .collect();
+    Fade::new(axes, |v| {
+        smoothstep(v.iter().map(|v| v.max(0.0)).sum::<f64>() / REACH)
+    })
+}
+
+/// The fade of the body's shadow on a side's visible arm: out as the arm
+/// reaches in front of the body.
+pub(super) fn tucked<'a>(side: &str) -> Fade<'a> {
+    let Fade { axes, value } = reach(&ARM[..2], side);
+    Fade::new(axes, move |v| 1.0 - value(v))
 }
 
 fn joint<'a>(
@@ -127,7 +173,7 @@ fn joint<'a>(
     };
     Deform::each([axis(segment, side, KEYS)], move |p, v| {
         let weight = if blend > 0.0 {
-            crate::ops::math::smoothstep((p.y - pivot.y) / blend)
+            smoothstep((p.y - pivot.y) / blend)
         } else {
             1.0
         };
@@ -175,7 +221,17 @@ fn chain<'a>(
         {
             part.deforms.push(sewn(*segment, side, pivot, seam));
         }
+        let copies = arm_front::copies(&name).map(|copy| {
+            let at = rest.iter().position(|p| p.layer.name == copy)?;
+            let mut copy = rest.remove(at);
+            copy.deforms.clone_from(&part.deforms);
+            if arm_front::reaches(&copy.layer.name) {
+                copy.fades.push(reach(&segments[..=i.min(1)], side));
+            }
+            Some(copy)
+        });
         children.push(part.into());
+        children.extend(copies.into_iter().flatten().map(Node::from));
         if let Some(pivot) = pivot {
             // Keep the buried cap in the upper piece. Rotating it past
             // the outline exposes the straight edge of the cut.

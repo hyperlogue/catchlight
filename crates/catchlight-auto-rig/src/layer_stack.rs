@@ -602,8 +602,12 @@ mod tests {
                 assert!(gap(&unwelded) < 1.5, "{control}: {}", gap(&unwelded));
                 assert!(gap(model) < 1e-3, "{control}: {}", gap(model));
             }
-            let (_, alpha) = textured(model, &node("upper-arm-r").unwrap()).unwrap();
-            assert!(alpha.w() > 20 && alpha.row(25).iter().all(|&a| a == 255));
+            // The sleeve is split around the torso, and its parts together
+            // paint all of it.
+            let alpha = |name| textured(model, &node(name).unwrap()).unwrap().1;
+            let (behind, front) = (alpha("upper-arm-r"), alpha("upper-arm-r-front"));
+            let row = behind.row(25).iter().zip(front.row(25));
+            assert!(behind.w() > 20 && row.into_iter().all(|(&a, &b)| a.max(b) == 255));
             let end = layers.len();
             layers.swap(end - 1, end - 2);
             layers.swap(end - 10, end - 9);

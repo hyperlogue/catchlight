@@ -8,44 +8,52 @@ use catchlight_project::tuning::{
 use catchlight_project::{BlobHash, Files, ProjectModel};
 
 use crate::error::{Result, RigError};
-use crate::ops::par;
+use crate::grid::Rgba8;
+use crate::ops::{par, pil};
 use crate::repair::Clothing;
-use crate::rig::{compact, motion_fit, mouth_follow};
+use crate::rig::{arm_front, compact, motion_fit, mouth_follow};
 use crate::rigmeasure::hair_parts;
 use crate::standard;
 
 fn clothes(model: &Model, clothing: Clothing) -> Result<Option<TuningDefinition>> {
     let mut targets = Vec::new();
-    for (name, (drawn, cleaned)) in clothing {
-        let Some(id) = model.node_ids().find(|id| {
-            model.node(id).is_some_and(|n| {
-                n.properties.name.as_str() == name && matches!(n.kind, ModelNodeKind::Part(_))
-            })
-        }) else {
-            continue;
-        };
-        let property = Property::Texture(id.clone());
-        let Ok(Sample::Texture(texture)) = property.capture(model) else {
-            continue;
-        };
-        // A later repair or the body fit may have repainted this receiver.
-        if texture.data != compact::png(&cleaned)? || drawn.alpha() != cleaned.alpha() {
+    for (piece, (drawn, cleaned)) in clothing {
+        if drawn.alpha() != cleaned.alpha() {
             continue;
         }
-        let data = compact::png(&drawn)?;
-        if data == texture.data {
-            continue;
+        let names = std::iter::once(piece.clone()).chain(arm_front::copies(&piece));
+        for name in names {
+            let Some(id) = model.node_ids().find(|id| {
+                model.node(id).is_some_and(|n| {
+                    n.properties.name.as_str() == name && matches!(n.kind, ModelNodeKind::Part(_))
+                })
+            }) else {
+                continue;
+            };
+            let property = Property::Texture(id.clone());
+            let Ok(Sample::Texture(texture)) = property.capture(model) else {
+                continue;
+            };
+            // A later repair or the body fit may have repainted this
+            // receiver. A split arm draws it with a share of its alpha.
+            let Some(drawn) = cut_like(&texture.data, &cleaned, &drawn)? else {
+                continue;
+            };
+            let data = compact::png(&drawn)?;
+            if data == texture.data {
+                continue;
+            }
+            let original = catchlight_core::formats::clm::ClmTexture {
+                id: TexId::new(format!("drawn/{}", BlobHash::of(&data)))
+                    .map_err(|e| RigError::Rig(e.to_string()))?,
+                data,
+                ..texture
+            };
+            targets.push(Target {
+                property,
+                samples: vec![Sample::Texture(texture), Sample::Texture(original)],
+            });
         }
-        let original = catchlight_core::formats::clm::ClmTexture {
-            id: TexId::new(format!("drawn/{}", BlobHash::of(&data)))
-                .map_err(|e| RigError::Rig(e.to_string()))?,
-            data,
-            ..texture
-        };
-        targets.push(Target {
-            property,
-            samples: vec![Sample::Texture(texture), Sample::Texture(original)],
-        });
     }
     Ok((!targets.is_empty()).then(|| TuningDefinition {
         id: "clothing-shading".into(),
@@ -57,6 +65,27 @@ fn clothes(model: &Model, clothing: Clothing) -> Result<Option<TuningDefinition>
         },
         targets,
     }))
+}
+
+/// `drawn` with the alpha of the encoded texture `data`, when `data` is
+/// `cleaned`'s paint under some of its alpha.
+fn cut_like(data: &[u8], cleaned: &Rgba8, drawn: &Rgba8) -> Result<Option<Rgba8>> {
+    if data == compact::png(cleaned)? {
+        return Ok(Some(drawn.clone()));
+    }
+    let texture = pil::decode_rgba(data)?;
+    if texture.shape() != cleaned.shape() {
+        return Ok(None);
+    }
+    let pairs = || texture.data().iter().zip(cleaned.data());
+    let cut =
+        pairs().all(|(cut, whole)| cut[3] == 0 || (cut[..3] == whole[..3] && cut[3] <= whole[3]));
+    if !cut {
+        return Ok(None);
+    }
+    let mut out = drawn.clone();
+    out.zip_apply(&texture, |pixel, cut| pixel[3] = cut[3]);
+    Ok(Some(out))
 }
 
 fn changes(model: &Model, other: &Model) -> Result<ModelPatch> {
@@ -282,6 +311,23 @@ mod tests {
         assert!(tuning::apply(held, &store, settings).is_err());
         assert_eq!(held.files, previous);
         assert_eq!(held.model.node_count(), 1);
+    }
+
+    #[test]
+    fn a_receiver_split_by_alpha_swaps_to_the_drawn_paint_under_the_same_alpha() {
+        let cleaned = Rgba8::new(2, 2, [90, 60, 40, 255]);
+        let drawn = Rgba8::new(2, 2, [80, 50, 30, 255]);
+        let mut cut = cleaned.clone();
+        cut[(0, 1)][3] = 0;
+        cut[(1, 1)][3] = 100;
+        let data = compact::png(&cut).unwrap();
+        let swapped = cut_like(&data, &cleaned, &drawn).unwrap().unwrap();
+        let alpha = |image: &Rgba8| image.data().iter().map(|p| p[3]).collect::<Vec<_>>();
+        assert_eq!(alpha(&swapped), alpha(&cut));
+        assert_eq!(swapped[(1, 1)][..3], drawn[(1, 1)][..3]);
+        cut[(0, 0)][0] = 91;
+        let repainted = compact::png(&cut).unwrap();
+        assert!(cut_like(&repainted, &cleaned, &drawn).unwrap().is_none());
     }
 
     #[test]

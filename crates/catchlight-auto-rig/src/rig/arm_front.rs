@@ -1,0 +1,256 @@
+//! Arms drawn in front of the body they cross.
+//!
+//! A drawing paints the arms behind the torso, the legs and their garments,
+//! and hides part of each arm under them. Each arm piece is split by what
+//! covers it at rest. The hidden part keeps the piece's place in paint order.
+//! The visible part is drawn above the body, and a copy of the hidden part
+//! above the body fades in as the arm swings or bends inward. All three
+//! share the piece's mesh and motion. The cast shadows that fell on the arm
+//! are cast again over its visible part, so at rest the split draws the
+//! original.
+
+use glam::dvec2;
+
+use super::layers::{Layer, Stack};
+use super::limbs;
+use super::seam::Seam;
+use crate::grid::Mask;
+use crate::layers::Blend;
+use crate::ops::cv;
+
+const FRONT: &str = "-front";
+const REACH: &str = "-reach";
+/// A texel is hidden once the body above it covers more than this.
+const COVERED: f64 = 0.02;
+/// The window, in texels, that keeps paint under the visible part away from
+/// the arm's outline.
+const INSET: usize = 5;
+
+/// Tags of the body an arm can pass in front of.
+const TRUNK: [&str; 12] = [
+    "neck",
+    "neckwear",
+    "topwear",
+    "bottomwear",
+    "legwear",
+    "legwear-l",
+    "legwear-r",
+    "trouser-l",
+    "trouser-r",
+    "footwear",
+    "footwear-l",
+    "footwear-r",
+];
+
+/// The layers an arm piece is split into above the body: its visible part,
+/// then the copy of its hidden part that fades in as the arm reaches.
+#[must_use]
+pub fn copies(piece: &str) -> [String; 2] {
+    [format!("{piece}{FRONT}"), format!("{piece}{REACH}")]
+}
+
+/// Whether `name` is the copy of a hidden part that fades in on a reach.
+#[must_use]
+pub fn reaches(name: &str) -> bool {
+    name.ends_with(REACH)
+}
+
+/// A stack whose arms are split around the body.
+#[derive(Debug, Clone, Default)]
+pub struct Split {
+    /// Each shadow cast again over one side's visible arm, by name. The body
+    /// casts it only while the arm is where the drawing put it, so it fades
+    /// as the arm reaches in front.
+    pub recast: Vec<(String, &'static str)>,
+}
+
+/// `stack` with each arm piece split around the body above it. `seam` gives
+/// a side's sewn sleeve, whose sewn part stays behind the body.
+#[must_use]
+pub fn split<'s>(stack: Stack, seam: impl Fn(&str) -> Option<&'s Seam>) -> (Stack, Split) {
+    let trunk = stack.layers.iter().filter(|layer| is_trunk(layer));
+    let Some(top) = trunk.map(|layer| layer.rank).max() else {
+        return (stack, Split::default());
+    };
+    let mut layers = stack.layers.clone();
+    let mut above = Vec::new();
+    // Each shadow between an arm and the top of the body, with the visible
+    // parts it falls on, by side.
+    let mut shades: Vec<(usize, &'static str, Vec<String>)> = Vec::new();
+    for (side, piece) in limbs::arm_pieces() {
+        let Some(layer) = stack.piece(&piece) else {
+            continue;
+        };
+        if layer.rank > top || layer.blend != Blend::Normal {
+            continue;
+        }
+        let between = &stack.layers[layer.rank + 1..=top];
+        let sewn = seam(side).filter(|_| limbs::is_upper_arm(&piece));
+        let [behind, front, reach] = parts(layer, between, sewn);
+        for shade in between.iter().filter(|shade| shades_piece(shade, &piece)) {
+            let same = |(rank, on, _): &&mut (usize, &str, _)| *rank == shade.rank && *on == side;
+            match shades.iter_mut().find(same) {
+                Some((_, _, fronts)) => fronts.push(front.name.clone()),
+                None => shades.push((shade.rank, side, vec![front.name.clone()])),
+            }
+        }
+        layers[layer.rank] = behind;
+        above.push((layer.rank, [reach, front]));
+    }
+    if above.is_empty() {
+        return (stack, Split::default());
+    }
+    above.sort_by_key(|(rank, _)| *rank);
+    shades.sort_by_key(|(rank, side, _)| (*rank, *side));
+    let mut split = Split::default();
+    let recast: Vec<Layer> = shades
+        .into_iter()
+        .map(|(rank, side, fronts)| {
+            let shade = &stack.layers[rank];
+            let name = format!("{}{FRONT}-{side}", shade.name);
+            split.recast.push((name.clone(), side));
+            Layer {
+                name,
+                masks: fronts,
+                ..shade.clone()
+            }
+        })
+        .collect();
+    let above = above.into_iter().flat_map(|(_, copies)| copies);
+    layers.splice(top + 1..top + 1, above.chain(recast));
+    (Stack::new(stack.world, layers), split)
+}
+
+fn is_trunk(layer: &Layer) -> bool {
+    layer.blend == Blend::Normal
+        && layer.opacity > 0.0
+        && layer.arm_side().is_none()
+        && TRUNK.contains(&layer.motion_tag())
+}
+
+fn shades_piece(shade: &Layer, piece: &str) -> bool {
+    shade.blend != Blend::Normal
+        && (shade.masks.is_empty() || shade.masks.iter().any(|mask| mask == piece))
+}
+
+/// The piece's hidden part, its visible part and the copy of its hidden part
+/// that can reach in front, each the piece's paint with its own alpha. All
+/// three keep the piece's whole silhouette as their geometry, so they mesh
+/// alike.
+fn parts(piece: &Layer, between: &[Layer], sewn: Option<&Seam>) -> [Layer; 3] {
+    let covers: Vec<&Layer> = between
+        .iter()
+        .filter(|layer| layer.blend == Blend::Normal && layer.arm_side().is_none())
+        .collect();
+    let (h, w) = (piece.image.h(), piece.image.w());
+    let at = |y: usize, x: usize| piece.to_canvas(dvec2(x as f64 + 0.5, y as f64 + 0.5));
+    // A cover's soft edge must keep drawing over the arm, so the split is
+    // hard. The other parts also paint the solid arm under the visible part,
+    // so however a small render filters the cut, nothing shows through it.
+    // They leave out the arm's soft outline there, which would thicken.
+    let hidden = Mask::from_fn(h, w, |y, x| {
+        piece.image[(y, x)][3] > 0
+            && covers
+                .iter()
+                .any(|layer| layer.opacity * layer.sample(at(y, x)) > COVERED)
+    });
+    let solid = Mask::from_fn(h, w, |y, x| piece.image[(y, x)][3] == u8::MAX);
+    let inside = cv::erode(&solid, INSET);
+    let mut behind = piece.clone();
+    let mut front = piece.clone();
+    let mut reach = piece.clone();
+    let [front_name, reach_name] = copies(&piece.name);
+    front.name = front_name;
+    reach.name = reach_name;
+    for y in 0..h {
+        for x in 0..w {
+            let alpha = piece.image[(y, x)][3];
+            if alpha == 0 {
+                continue;
+            }
+            if hidden[(y, x)] {
+                front.image[(y, x)][3] = 0;
+            } else if !inside[(y, x)] {
+                behind.image[(y, x)][3] = 0;
+                reach.image[(y, x)][3] = 0;
+                continue;
+            }
+            let free = sewn.map_or(1.0, |seam| seam.free(at(y, x)));
+            reach.image[(y, x)][3] = (f64::from(alpha) * free).round() as u8;
+        }
+    }
+    [behind, front, reach]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grid::Rgba8;
+    use crate::layers::Place;
+
+    fn layer(name: &str, place: Place, pixel: [u8; 4]) -> Layer {
+        let (h, w) = (place[3] as usize, place[2] as usize);
+        Layer::new(name, place, Rgba8::new(h, w, pixel))
+    }
+
+    #[test]
+    fn a_covered_arm_is_drawn_above_the_body_but_for_its_hidden_part() {
+        let mut arm = layer("forearm-l", [0.0, 0.0, 20.0, 10.0], [200, 150, 100, 255]);
+        for y in 0..10 {
+            arm.image[(y, 0)][3] = 128;
+        }
+        let shadow = Layer {
+            blend: Blend::Multiply,
+            masks: vec!["forearm-l".to_owned()],
+            ..layer(
+                "topwear-cast-shadow",
+                [0.0, 0.0, 20.0, 10.0],
+                [128, 128, 128, 255],
+            )
+        };
+        let torso = layer("torso", [10.0, 0.0, 20.0, 10.0], [50, 50, 50, 255]);
+        let hair = layer("front hair", [0.0, 0.0, 30.0, 4.0], [20, 20, 20, 255]);
+        let stack = Stack::new(dvec2(40.0, 20.0), vec![arm, shadow, torso, hair]);
+        let (split, made) = split(stack, |_| None);
+
+        let names: Vec<&str> = split.layers.iter().map(|l| l.name.as_str()).collect();
+        let order = ["forearm-l", "topwear-cast-shadow", "torso"];
+        let above = [
+            "forearm-l-reach",
+            "forearm-l-front",
+            "topwear-cast-shadow-front-l",
+        ];
+        assert_eq!(names, [&order[..], &above, &["front hair"]].concat());
+        assert_eq!(made.recast, [(above[2].to_owned(), "l")]);
+        let recast = split.piece(above[2]).unwrap();
+        assert_eq!(recast.masks, ["forearm-l-front"]);
+        assert_eq!(
+            recast.image,
+            split.piece("topwear-cast-shadow").unwrap().image
+        );
+        let [behind, front, reach] =
+            ["forearm-l", "forearm-l-front", "forearm-l-reach"].map(|n| split.piece(n).unwrap());
+        let piece = &behind.alpha;
+        assert!(front.alpha == *piece && reach.alpha == *piece);
+        for x in 0..20 {
+            let alpha = |layer: &Layer| layer.image[(5, x)][3];
+            let drawn = if x == 0 { 128 } else { 255 };
+            let covered = x >= 10;
+            assert_eq!(alpha(front), if covered { 0 } else { drawn }, "{x}");
+            // The solid arm is painted under the visible part too, but not
+            // its soft outline.
+            let under = if x >= 3 { 255 } else { 0 };
+            assert_eq!((alpha(behind), alpha(reach)), (under, under), "{x}");
+        }
+        assert_eq!(front.image[(5, 1)], [200, 150, 100, 255]);
+        assert_eq!(behind.image[(5, 15)], [200, 150, 100, 255]);
+    }
+
+    #[test]
+    fn an_arm_already_above_the_body_is_left_alone() {
+        let torso = layer("torso", [10.0, 0.0, 20.0, 10.0], [50, 50, 50, 255]);
+        let arm = layer("forearm-l", [0.0, 0.0, 20.0, 10.0], [200, 150, 100, 255]);
+        let stack = Stack::new(dvec2(40.0, 20.0), vec![torso, arm]);
+        assert_eq!(split(stack.clone(), |_| None).0, stack);
+    }
+}

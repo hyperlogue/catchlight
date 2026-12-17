@@ -25,7 +25,9 @@ use super::parts::{
 use super::pitch::CONTROL as BODY_PITCH;
 use super::sheet::Blend;
 use super::tree::{Axis, Deform, Fade, Group, Model, Node, Param, Part, Sensor, Weld, flatten};
-use super::{compact, expression_art, eyelid, limbs, motion_response, mouth_draw, sheet, strand};
+use super::{
+    arm_front, compact, expression_art, eyelid, limbs, motion_response, mouth_draw, sheet, strand,
+};
 use crate::clm::{self, NodeKind};
 use crate::error::{Result, RigError};
 use crate::grid::Mask;
@@ -146,6 +148,7 @@ pub struct Rig {
     travel: DVec2,
     neck_lean_override: bool,
     pub(crate) cast: crate::headgraph::shadow::Cast,
+    arms: arm_front::Split,
 }
 
 impl Rig {
@@ -192,9 +195,13 @@ impl Rig {
             .ok_or_else(|| RigError::Rig("the rig needs a visible layer".to_owned()))?;
         let roll = anchors.roll;
         let travel = dvec2(played(tuning.turn_share), played(tuning.nod_share));
+        let body = Body::measure(&anchors, &stack, &tuning);
+        let (stack, arms) = arm_front::split(stack, |side| {
+            body.arms.get(side).and_then(|arm| arm.seam.as_ref())
+        });
         Ok(Self {
             hair_unit: strand::length_unit(anchors.face.h(), figure.h()),
-            body: Body::measure(&anchors, &stack, &tuning),
+            body,
             mouth: outline.map(|hole| Mouth::new(roll, hole, guide.cloned())),
             closed_eyes: eyes
                 .into_iter()
@@ -209,6 +216,7 @@ impl Rig {
             travel,
             neck_lean_override: overrides.iter().any(|v| v.key() == "neck_follow_degrees"),
             cast: crate::headgraph::shadow::Cast::default(),
+            arms,
         })
     }
 
@@ -1498,24 +1506,29 @@ impl<'a> Builder<'a> {
         };
         let mut welds = Vec::new();
         for (side, arm) in &self.rig.body.arms {
-            let name = format!("upper-arm-{side}");
-            let sleeve = parts.iter().position(|part| part.layer.name == name);
-            let (Some(seam), Some(sleeve)) = (&arm.seam, sleeve) else {
+            let Some(seam) = &arm.seam else {
                 continue;
             };
-            let mut pairs = Vec::new();
-            for &stitch in &seam.stitches {
-                if let Some(held) = parts[torso].mesh.insert(stitch)
-                    && let Some(follows) = parts[sleeve].mesh.insert(stitch)
-                {
-                    pairs.push([held, follows]);
+            let piece = format!("upper-arm-{side}");
+            let [front, reach] = arm_front::copies(&piece);
+            for name in [piece, front, reach] {
+                let Some(sleeve) = parts.iter().position(|part| part.layer.name == name) else {
+                    continue;
+                };
+                let mut pairs = Vec::new();
+                for &stitch in &seam.stitches {
+                    if let Some(held) = parts[torso].mesh.insert(stitch)
+                        && let Some(follows) = parts[sleeve].mesh.insert(stitch)
+                    {
+                        pairs.push([held, follows]);
+                    }
                 }
-            }
-            if !pairs.is_empty() {
-                welds.push(Weld {
-                    parts: ["torso".to_owned(), name],
-                    pairs,
-                });
+                if !pairs.is_empty() {
+                    welds.push(Weld {
+                        parts: ["torso".to_owned(), name],
+                        pairs,
+                    });
+                }
             }
         }
         welds
@@ -1524,6 +1537,12 @@ impl<'a> Builder<'a> {
     fn body(mut self) -> Result<(Group<'a>, Vec<Weld>)> {
         let head = self.head()?;
         let mut rest = self.take_where(Detail::Body, |_| true);
+        share_meshes(&mut rest);
+        for (name, side) in &self.rig.arms.recast {
+            if let Some(part) = rest.iter_mut().find(|part| part.layer.name == *name) {
+                part.fades.push(limbs::tucked(side));
+            }
+        }
         let welds = self.welds(&mut rest);
         let mut torso = limbs::legs(&mut rest, self.stack);
         let neck_roll = self.rig.neck_roll();
@@ -1634,6 +1653,22 @@ struct Strands<'a> {
     sensors: Vec<Sensor>,
     turns: Vec<Deform<'a>>,
     cells: (usize, usize),
+}
+
+/// Give each split arm piece's copies the piece's own mesh, so the three
+/// deform as one.
+fn share_meshes(parts: &mut [Part<'_>]) {
+    for (_, piece) in limbs::arm_pieces() {
+        let Some(at) = parts.iter().position(|part| part.layer.name == piece) else {
+            continue;
+        };
+        let mesh = parts[at].mesh.clone();
+        for copy in arm_front::copies(&piece) {
+            if let Some(part) = parts.iter_mut().find(|part| part.layer.name == copy) {
+                part.mesh = mesh.clone();
+            }
+        }
+    }
 }
 
 fn nodes(parts: Vec<Part<'_>>) -> Vec<Node<'_>> {
@@ -2146,6 +2181,49 @@ mod tests {
             |side: Vec<(&DVec2, f64)>| mean(&side.into_iter().map(|(_, r)| r).collect::<Vec<_>>());
         let (inner, outer) = (drop(inner), drop(outer));
         assert!(inner < outer && outer < 0.0, "inner {inner}, outer {outer}");
+    }
+
+    #[test]
+    fn an_arm_bent_inward_crosses_in_front_of_the_body_without_a_pop() {
+        let mut layers = character().layers;
+        // Painted first, and partly under the torso's and pelvis's sides.
+        let arm = [
+            solid("upper-arm-l", [195.0, 185.0, 20.0, 60.0]),
+            solid("forearm-l", [195.0, 240.0, 20.0, 50.0]),
+            solid("hand-l", [195.0, 285.0, 20.0, 20.0]),
+        ];
+        layers.splice(0..0, arm);
+        let rig = Rig::new(&Stack::new(portrait().world, layers), None).unwrap();
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let mut puppet = Puppet::new(&model);
+        puppet.set_motion_responses_enabled(false);
+        let node = |name: &str| NodeId::new(name).unwrap();
+        let idx = |puppet: &Puppet, name: &str| puppet.node_idx(&node(name)).unwrap();
+        let z = |name: &str| puppet.accumulated_z(idx(&puppet, name));
+        assert!(z("forearm-l") < z("torso") && z("torso") < z("forearm-l-front"));
+        assert!(z("pelvis") < z("hand-l-reach"));
+
+        let elbow = ParamId::new("elbow_left_bend").unwrap();
+        let mut reach = |bend: f32| {
+            puppet.set_param_value(&elbow, bend);
+            puppet.tick(&model, 1.0 / 60.0);
+            puppet.opacity(idx(&puppet, "forearm-l-reach")).unwrap()
+        };
+        assert_eq!([reach(-1.0), reach(0.0)], [0.0, 0.0]);
+        let steps = [0.05, 0.1, 0.15, 0.2, 0.25].map(&mut reach);
+        assert!(
+            steps.windows(2).all(|pair| pair[1] - pair[0] < 0.45),
+            "{steps:?}"
+        );
+        assert!((steps[4] - 1.0).abs() < 1e-6);
+
+        let pieces = ["forearm-l", "forearm-l-front", "forearm-l-reach"].map(node);
+        let bent = crate::rigmeasure::geometry(&model, &[(&elbow, 0.7)], &pieces).unwrap();
+        assert!(bent.values().all(|verts| *verts == bent[&pieces[0]]));
+        assert_ne!(
+            bent[&pieces[0]],
+            crate::rigmeasure::geometry(&model, &[], &pieces).unwrap()[&pieces[0]]
+        );
     }
 
     #[test]
