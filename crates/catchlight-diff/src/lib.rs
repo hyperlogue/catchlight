@@ -134,7 +134,7 @@ impl Diff {
         self.changes.is_empty()
     }
 
-    /// Appends `other`'s changes, such as [`tuning`]'s to a [`files`] diff.
+    /// Appends `other`'s changes, such as [`tuning()`]'s to a [`files()`] diff.
     #[must_use]
     pub fn and(mut self, other: Self) -> Self {
         self.changes.extend(other.changes);
