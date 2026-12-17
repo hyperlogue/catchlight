@@ -287,6 +287,7 @@ pub struct RenderArgs {
         long,
         value_name = "T,T,...",
         value_delimiter = ',',
+        allow_hyphen_values = true,
         conflicts_with = "frames"
     )]
     times: Vec<f32>,
@@ -318,6 +319,7 @@ pub struct RenderArgs {
     #[arg(
         long = "camera-center",
         value_name = "X,Y",
+        allow_hyphen_values = true,
         value_parser = args::parse_vec2,
         requires = "camera_height"
     )]

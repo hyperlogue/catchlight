@@ -35,14 +35,12 @@ pub enum NodeCmd {
         /// The label a person reads; nothing is addressed by it.
         #[arg(long)]
         name: Option<String>,
-        /// `x,y,z`
-        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec3)]
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec3, value_name = "X,Y,Z")]
         translate: Option<[f32; 3]>,
-        /// `x,y,z` (radians)
-        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec3)]
+        /// Radians.
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec3, value_name = "X,Y,Z")]
         rotate: Option<[f32; 3]>,
-        /// `x,y`
-        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec2)]
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec2, value_name = "X,Y")]
         scale: Option<[f32; 2]>,
         #[arg(long, allow_hyphen_values = true)]
         z_order: Option<f32>,
@@ -60,11 +58,10 @@ pub enum NodeCmd {
         /// normal | multiply | `color_dodge` | …
         #[arg(long = "blend-mode", value_parser = wire_enum::<BlendMode>)]
         blend_mode: Option<BlendMode>,
-        /// `r,g,b`
-        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec3)]
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec3, value_name = "R,G,B")]
         tint: Option<[f32; 3]>,
-        /// `r,g,b`
-        #[arg(long = "screen-tint", allow_hyphen_values = true, value_parser = parse_vec3)]
+        #[arg(long = "screen-tint", allow_hyphen_values = true, value_parser = parse_vec3,
+              value_name = "R,G,B")]
         screen_tint: Option<[f32; 3]>,
         #[arg(long = "mask-threshold")]
         mask_threshold: Option<f32>,

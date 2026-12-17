@@ -20,13 +20,11 @@ pub enum DeformCmd {
         node: NodeId,
         #[arg(long, value_parser = parse_cell)]
         cell: [u32; 2],
-        /// `x,y`
-        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec2)]
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec2, value_name = "X,Y")]
         translate: Option<[f32; 2]>,
         #[arg(long, allow_hyphen_values = true)]
         rotate: Option<f32>,
-        /// `x,y`
-        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec2)]
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_vec2, value_name = "X,Y")]
         scale: Option<[f32; 2]>,
     },
     /// Write exact per-vertex offsets from a JSON array; no pose conversion.

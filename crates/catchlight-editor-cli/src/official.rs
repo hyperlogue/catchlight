@@ -25,11 +25,12 @@ pub enum HumanoidCmd {
         control: String,
         /// The param Id.
         param: ParamId,
-        /// The param values at control -1, 0 and +1, as `low,mid,high`.
+        /// The param values at control -1, 0 and +1.
         /// Without it a two-sided control spans the param's min, default and
         /// max, and a one-sided control rests at the default and reaches the
         /// end of the range farther from it.
-        #[arg(long, value_parser = parse_floats::<3>)]
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_floats::<3>,
+              value_name = "LOW,MID,HIGH")]
         stops: Option<[f32; 3]>,
         /// Keep a control name outside the standard list.
         #[arg(long)]

@@ -250,7 +250,12 @@ pub struct RenderArgs {
     visemes: Vec<LiveInput>,
     /// Draw only these parts, over transparency unless `--background` says
     /// otherwise.
-    #[arg(long, value_delimiter = ',', value_name = "part,...")]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        allow_hyphen_values = true,
+        value_name = "part,..."
+    )]
     keep: Option<Vec<NodeId>>,
     /// `white` (the default without `--keep`), `transparent`, `#rrggbb` or
     /// `#rrggbbaa`.

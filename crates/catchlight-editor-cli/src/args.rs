@@ -326,6 +326,250 @@ mod tests {
         }
     }
 
+    /// Each option that takes comma-separated numbers, given a negative
+    /// first value without `=`: the arguments, the option's id and the
+    /// numbers it holds.
+    const NEGATIVE_FIRST: &[(&[&str], &str, &[f32])] = &[
+        (
+            &["node", "set", "hat", "--translate", "-1,2,3"],
+            "translate",
+            &[-1.0, 2.0, 3.0],
+        ),
+        (
+            &["node", "set", "hat", "--rotate", "-0.5,0,1"],
+            "rotate",
+            &[-0.5, 0.0, 1.0],
+        ),
+        (
+            &["node", "set", "hat", "--scale", "-1,1"],
+            "scale",
+            &[-1.0, 1.0],
+        ),
+        (
+            &["node", "set", "hat", "--tint", "-0.25,0.5,1"],
+            "tint",
+            &[-0.25, 0.5, 1.0],
+        ),
+        (
+            &["node", "set", "hat", "--screen-tint", "-0.25,0.5,1"],
+            "screen_tint",
+            &[-0.25, 0.5, 1.0],
+        ),
+        (
+            &[
+                "deform",
+                "set",
+                "--param",
+                "p",
+                "--node",
+                "n",
+                "--cell",
+                "0,0",
+                "--translate",
+                "-1,2",
+            ],
+            "translate",
+            &[-1.0, 2.0],
+        ),
+        (
+            &[
+                "deform", "set", "--param", "p", "--node", "n", "--cell", "0,0", "--scale", "-1,1",
+            ],
+            "scale",
+            &[-1.0, 1.0],
+        ),
+        (
+            &["presence", "set", "--camera", "-10,120,800"],
+            "camera",
+            &[-10.0, 120.0, 800.0],
+        ),
+        (
+            &["preview", "--out", "p.png", "--camera", "-5,120,100"],
+            "camera",
+            &[-5.0, 120.0, 100.0],
+        ),
+        (
+            &[
+                "tuning",
+                "preview",
+                "u.json",
+                "--out",
+                "p.png",
+                "--camera",
+                "-5,120,100",
+            ],
+            "camera",
+            &[-5.0, 120.0, 100.0],
+        ),
+        (
+            &["review", "reply", "1", "-m", "x", "--spot", "-1,2"],
+            "spot",
+            &[-1.0, 2.0],
+        ),
+        (
+            &["review", "reply", "1", "-m", "x", "--box", "-1,-2,3,4"],
+            "area",
+            &[-1.0, -2.0, 3.0, 4.0],
+        ),
+        (
+            &["review", "reply", "1", "-m", "x", "--camera", "-5,120,100"],
+            "camera",
+            &[-5.0, 120.0, 100.0],
+        ),
+        (
+            &["review", "open", "--model", "-m", "x", "--spot", "-1,2"],
+            "spot",
+            &[-1.0, 2.0],
+        ),
+        (
+            &["review", "open", "--model", "-m", "x", "--box", "-1,-2,3,4"],
+            "area",
+            &[-1.0, -2.0, 3.0, 4.0],
+        ),
+        (
+            &[
+                "review",
+                "open",
+                "--model",
+                "-m",
+                "x",
+                "--camera",
+                "-5,120,100",
+            ],
+            "camera",
+            &[-5.0, 120.0, 100.0],
+        ),
+        (
+            &[
+                "clip",
+                "render",
+                "--clip",
+                "1",
+                "--out",
+                "f.png",
+                "--camera-height",
+                "100",
+                "--camera-center",
+                "-5,830",
+            ],
+            "camera_center",
+            &[-5.0, 830.0],
+        ),
+        (
+            &[
+                "clip", "render", "--clip", "1", "--out", "f.png", "--times", "-0.5,1",
+            ],
+            "times",
+            &[-0.5, 1.0],
+        ),
+        (
+            &[
+                "humanoid", "map", "head_yaw", "head.x", "--stops", "-30,0,30",
+            ],
+            "stops",
+            &[-30.0, 0.0, 30.0],
+        ),
+    ];
+
+    fn leaf(mut matches: &clap::ArgMatches) -> (Vec<&str>, &clap::ArgMatches) {
+        let mut path = Vec::new();
+        while let Some((name, sub)) = matches.subcommand() {
+            path.push(name);
+            matches = sub;
+        }
+        (path, matches)
+    }
+
+    fn numbers(matches: &clap::ArgMatches, id: &str) -> Vec<f32> {
+        if let Ok(Some(v)) = matches.try_get_one::<[f32; 2]>(id) {
+            return v.to_vec();
+        }
+        if let Ok(Some(v)) = matches.try_get_one::<[f32; 3]>(id) {
+            return v.to_vec();
+        }
+        if let Ok(Some(v)) = matches.try_get_one::<[f32; 4]>(id) {
+            return v.to_vec();
+        }
+        if let Ok(Some(c)) = matches.try_get_one::<Camera>(id) {
+            return vec![c.center[0], c.center[1], c.height];
+        }
+        if let Ok(Some(v)) = matches.try_get_many::<f32>(id) {
+            return v.copied().collect();
+        }
+        panic!("--{id} holds no numbers");
+    }
+
+    #[test]
+    fn a_comma_number_option_takes_a_negative_first_value_without_an_equals_sign() {
+        use clap::{CommandFactory, FromArgMatches};
+        for (args, id, want) in NEGATIVE_FIRST {
+            let mut argv = vec!["cli", "--session", "1"];
+            argv.extend(*args);
+            let matches = Cli::command()
+                .try_get_matches_from(&argv)
+                .unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            Cli::from_arg_matches(&matches).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            assert_eq!(numbers(leaf(&matches).1, id), *want, "{args:?}");
+        }
+    }
+
+    /// Clap takes `--flag -5,830` for two flags unless the option allows a
+    /// leading hyphen; a comma in the value name marks the options that must.
+    #[test]
+    fn every_comma_number_option_allows_a_leading_hyphen_and_is_tested() {
+        use clap::CommandFactory;
+        use std::any::TypeId;
+        fn walk(command: &clap::Command, path: &mut Vec<String>, found: &mut Vec<String>) {
+            let comma_numbers = [
+                TypeId::of::<[f32; 2]>(),
+                TypeId::of::<[f32; 3]>(),
+                TypeId::of::<[f32; 4]>(),
+                TypeId::of::<Camera>(),
+            ];
+            for arg in command.get_arguments() {
+                let name = format!("{} --{}", path.join(" "), arg.get_id());
+                let typed = arg.get_value_parser().type_id();
+                let numbers = comma_numbers.iter().any(|t| typed == *t)
+                    || (typed == TypeId::of::<f32>() && arg.get_value_delimiter() == Some(','));
+                let comma_named = arg
+                    .get_value_names()
+                    .is_some_and(|names| names.iter().any(|n| n.contains(',')));
+                assert!(
+                    !numbers || comma_named,
+                    "{name} takes comma-separated numbers: name its value like X,Y"
+                );
+                assert!(
+                    !comma_named || arg.is_allow_hyphen_values_set(),
+                    "{name} needs allow_hyphen_values for a negative first value"
+                );
+                if numbers {
+                    found.push(name);
+                }
+            }
+            for sub in command.get_subcommands() {
+                path.push(sub.get_name().to_owned());
+                walk(sub, path, found);
+                path.pop();
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        let mut found = Vec::new();
+        walk(&command, &mut Vec::new(), &mut found);
+        let mut tested: Vec<String> = NEGATIVE_FIRST
+            .iter()
+            .map(|(args, id, _)| {
+                let mut argv = vec!["cli", "--session", "1"];
+                argv.extend(*args);
+                let matches = Cli::command().get_matches_from(argv);
+                format!("{} --{id}", leaf(&matches).0.join(" "))
+            })
+            .collect();
+        found.sort();
+        tested.sort();
+        assert_eq!(found, tested, "every comma-number option needs a row above");
+    }
+
     #[test]
     fn a_pose_names_a_param_by_id() {
         let pose = parse_param("head.x=0.25").unwrap();
