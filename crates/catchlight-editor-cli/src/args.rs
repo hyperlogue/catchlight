@@ -4,7 +4,8 @@ use std::io::Read;
 
 use anyhow::{Context, Result, anyhow, bail};
 use catchlight_editor_protocol::{
-    Camera, LiveInput, NodeKindArg, ParamId, ParamPose, PreviewBackground, SlotId, SlotPair,
+    Camera, LiveInput, ModelAt, NodeKindArg, ParamId, ParamPose, PreviewBackground, SlotId,
+    SlotPair,
 };
 
 pub const MAX_COMMAND_BYTES: usize = 1024 * 1024;
@@ -12,6 +13,19 @@ pub const MAX_COMMAND_BYTES: usize = 1024 * 1024;
 /// Parses as the wire does, so serde's error names the alternatives.
 pub fn wire_enum<T: serde::de::DeserializeOwned>(s: &str) -> std::result::Result<T, String> {
     serde_json::from_value(serde_json::Value::String(s.to_owned())).map_err(|e| e.to_string())
+}
+
+/// `v3` a saved version, `r12` a revision, or `live`.
+pub fn parse_model_at(s: &str) -> std::result::Result<ModelAt, String> {
+    let number = |digits: &str| digits.parse::<u64>().ok();
+    match s.split_at_checked(1) {
+        _ if s == "live" => Ok(ModelAt::Live),
+        Some(("v", n)) if let Some(version) = number(n) => Ok(ModelAt::Version { version }),
+        Some(("r", n)) if let Some(revision) = number(n) => Ok(ModelAt::Revision { revision }),
+        _ => Err(format!(
+            "{s:?} is none of vN (a version), rN (a revision) or live"
+        )),
+    }
 }
 
 pub fn parse_kind(s: &str) -> Result<NodeKindArg> {

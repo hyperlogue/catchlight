@@ -377,6 +377,21 @@ catchlight-editor-cli version restore 3         # one undoable edit
 
 Restore only when the user asks; `undo` takes a restore back.
 
+`diff` says what changed between two of the session's models: a version
+(`v3`), a revision `history` lists (`r12`), or `live`, the default `--to`.
+It prints at most twenty plain lines, such as `hair-back: motion response
+stiffness 0.4 → 0.25` or `added expression "smile"`; `--json` gives every
+changed item with its fields before and after. Tuning is compared too.
+
+```sh
+catchlight-editor-cli diff --from v3               # what changed since version 3
+catchlight-editor-cli diff --from v3 --to v4
+catchlight-editor-cli diff --from r12 --to r15     # across a few edits
+```
+
+Read it before you write a reply or save a version's summary, so what you
+tell the user is what the model holds.
+
 To ask which of several versions the user prefers, offer them as options on
 one comment; their pick comes back as a reply pointing at one with
 `--version`:

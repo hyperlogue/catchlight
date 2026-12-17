@@ -353,7 +353,9 @@ impl<S: Clone + Default> ModelHistory<S> {
         Ok(())
     }
 
-    fn resolve(&self, revision: u64) -> Result<u64, HistoryError> {
+    /// The entry `revision` names: the one it created, or the one the
+    /// session went back to at it.
+    pub fn resolve(&self, revision: u64) -> Result<u64, HistoryError> {
         if self.entries.contains_key(&revision) {
             return Ok(revision);
         }

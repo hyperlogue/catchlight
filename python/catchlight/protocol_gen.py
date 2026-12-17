@@ -2638,6 +2638,31 @@ class VersionOpen:
         return _wire_fields(self)
 
 
+@dataclass(frozen=True, kw_only=True)
+class ModelDiff:
+    """What changed from one of the session's models to another, item by
+    item, as `catchlight-cli diff` compares two files, with the
+    Project's tuning controls.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "model_diff"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+    WIRE: ClassVar[Mapping[str, str]] = {
+        "from_": "from",
+    }
+
+    session: SessionId
+    from_: ModelAt
+    # The live model when absent.
+    to: ModelAt | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
 Command = (
     SessionNew
     | ExpressionArtDraw
@@ -2761,6 +2786,7 @@ Command = (
     | VersionGet
     | VersionRestore
     | VersionOpen
+    | ModelDiff
 )
 
 COMMAND_VARIANTS: dict[str, type[Command]] = {
@@ -2886,6 +2912,7 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "version_get": VersionGet,
     "version_restore": VersionRestore,
     "version_open": VersionOpen,
+    "model_diff": ModelDiff,
 }
 
 
@@ -3024,6 +3051,7 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "version_get": CommandKind.SERVER_QUERY,
     "version_restore": CommandKind.EDIT,
     "version_open": CommandKind.EDIT,
+    "model_diff": CommandKind.SERVER_QUERY,
 }
 
 
@@ -3329,6 +3357,7 @@ ServerQueryCommand = (
     | ClipRender
     | VersionList
     | VersionGet
+    | ModelDiff
 )
 
 # A command that reads, whoever answers it.
@@ -4597,6 +4626,132 @@ class VersionViewing:
     # The session whose version it is.
     session: SessionId
     version: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModelAtLive:
+    """The model as it is now."""
+
+    TAG_FIELD: ClassVar[str] = "at"
+    TAG: ClassVar[str] = "live"
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModelAtVersion:
+    """A saved version."""
+
+    TAG_FIELD: ClassVar[str] = "at"
+    TAG: ClassVar[str] = "version"
+
+    version: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModelAtRevision:
+    """A history entry the session still keeps, by any revision it went
+    live at.
+    """
+
+    TAG_FIELD: ClassVar[str] = "at"
+    TAG: ClassVar[str] = "revision"
+
+    revision: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+# One of a session's models, for [`Command::ModelDiff`].
+ModelAt = (
+    ModelAtLive
+    | ModelAtVersion
+    | ModelAtRevision
+)
+
+MODEL_AT_VARIANTS: dict[str, type[ModelAt]] = {
+    "live": ModelAtLive,
+    "version": ModelAtVersion,
+    "revision": ModelAtRevision,
+}
+
+
+def parse_model_at(message: Mapping[str, Any]) -> ModelAt:
+    """One JSON object as the ModelAt it is, by its "at" tag."""
+    tag = message.get("at")
+    found = MODEL_AT_VARIANTS.get(tag) if isinstance(tag, str) else None
+    if found is None:
+        raise ValueError(f"no ModelAt carries the at {tag!r}")
+    return _decode_class(found, message)
+
+
+class ModelItemKind(StrEnum):
+    """What sort of item a [`ModelChange`] is about."""
+
+    NODE = "node"
+    # A meshed node's mesh, under the node's Id.
+    MESH = "mesh"
+    # A motion response node.
+    MOTION_RESPONSE = "motion_response"
+    PARAM = "param"
+    TEXTURE = "texture"
+    # Keyed by its params, its node and its target.
+    BINDING = "binding"
+    # Keyed by the two parts it joins.
+    WELD = "weld"
+    # A clip the model carries.
+    ANIMATION = "animation"
+    EXPRESSION = "expression"
+    VISEME = "viseme"
+    # Any extension's value, those read as animations or expressions too.
+    EXTENSION = "extension"
+    # A tuning control of the session's Project.
+    TUNING = "tuning"
+    # The models differ in a way no item names.
+    MODEL = "model"
+
+
+class ModelChangeKind(StrEnum):
+    ADDED = "added"
+    REMOVED = "removed"
+    CHANGED = "changed"
+    # The items of this kind both models hold are in another order.
+    REORDERED = "reordered"
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModelChange:
+    """One item that differs between two models."""
+
+    kind: ModelItemKind
+    # Its Id or key, or a clip's, expression's or viseme's name;
+    # absent for a reorder and for `model`.
+    item: str | None = None
+    change: ModelChangeKind
+    # Every field of an added or removed item; the fields that differ of
+    # a changed one.
+    fields: list[FieldChange] = field(default_factory=list)
+
+
+@dataclass(frozen=True, kw_only=True)
+class FieldChange:
+    """A field's value as text, before and after. Large arrays and bytes read
+    as a count and a digest for display only.
+    """
+
+    field: str
+    # Absent where the `from` model has no such field.
+    before: str | None = None
+    # Absent where the `to` model has no such field.
+    after: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -6502,6 +6657,23 @@ class ResponseBodyVersions:
         return _wire_fields(self)
 
 
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyModelDiff:
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "model_diff"
+
+    # By kind, and within a kind added items first, then the rest by
+    # key. Empty when the two models are the same.
+    changes: list[ModelChange]
+    # The same for a person, in at most twenty plain lines such as
+    # `hair-back: motion response stiffness 0.4 → 0.25`.
+    summary: list[str]
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
 ResponseBody = (
     ResponseBodyMeshInfo
     | ResponseBodyModelStructure
@@ -6569,6 +6741,7 @@ ResponseBody = (
     | ResponseBodyClipRender
     | ResponseBodyVersion
     | ResponseBodyVersions
+    | ResponseBodyModelDiff
 )
 
 RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
@@ -6638,6 +6811,7 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "clip_render": ResponseBodyClipRender,
     "version": ResponseBodyVersion,
     "versions": ResponseBodyVersions,
+    "model_diff": ResponseBodyModelDiff,
 }
 
 
@@ -7611,6 +7785,7 @@ __all__ = [
     "VersionGet",
     "VersionRestore",
     "VersionOpen",
+    "ModelDiff",
     "Command",
     "COMMAND_VARIANTS",
     "parse_command",
@@ -7724,6 +7899,16 @@ __all__ = [
     "Kept",
     "VersionInfo",
     "VersionViewing",
+    "ModelAtLive",
+    "ModelAtVersion",
+    "ModelAtRevision",
+    "ModelAt",
+    "MODEL_AT_VARIANTS",
+    "parse_model_at",
+    "ModelItemKind",
+    "ModelChangeKind",
+    "ModelChange",
+    "FieldChange",
     "ReadOnlyModel",
     "ReadOnlyOpenElsewhere",
     "ReadOnly",
@@ -7868,6 +8053,7 @@ __all__ = [
     "ResponseBodyClipRender",
     "ResponseBodyVersion",
     "ResponseBodyVersions",
+    "ResponseBodyModelDiff",
     "ResponseBody",
     "RESPONSE_BODY_VARIANTS",
     "parse_response_body",

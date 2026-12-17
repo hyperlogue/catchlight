@@ -25,6 +25,8 @@ from .protocol_gen import (
     EditOp,
     EditGoto,
     EditHistoryGet,
+    ModelAt,
+    ModelDiff,
     LimitInfo,
     ModelExport,
     Undo,
@@ -99,6 +101,7 @@ from .protocol_gen import (
     ResponseBodyModelExport,
     ResponseBodyEditResults,
     ResponseBodyEditHistory,
+    ResponseBodyModelDiff,
     ResponseBodyTexture,
     ResponseBodyReview,
     ResponseBodyReviewAcked,
@@ -505,6 +508,16 @@ class Client:
         body = self.send(EditHistoryGet(session=session))
         if not isinstance(body, ResponseBodyEditHistory):
             raise ProtocolError(ErrorCode.BAD_REQUEST, f"edit_history_get answered {body!r}")
+        return body
+
+    def diff(
+        self, session: SessionId, from_: ModelAt, to: ModelAt | None = None
+    ) -> ResponseBodyModelDiff:
+        """What changed from one of the session's models to another, the live
+        one when `to` is absent: each item, and a few plain lines."""
+        body = self.send(ModelDiff(session=session, from_=from_, to=to))
+        if not isinstance(body, ResponseBodyModelDiff):
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"model_diff answered {body!r}")
         return body
 
     # -- rendering

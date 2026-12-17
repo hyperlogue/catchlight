@@ -86,6 +86,13 @@ impl KeptFiles {
         )
     }
 
+    /// These files with `version`'s tuning in place of the tuning now.
+    pub(crate) fn with_version_tuning(&self, version: u64) -> io::Result<Files> {
+        let mut kept = self.snapshot();
+        kept.restore_tuning(version)?;
+        Ok(kept.files)
+    }
+
     // Copy references within the same Project without reading large rows.
     fn copy_tuning(&mut self, source: &Files, from: &str, to: &str) -> io::Result<()> {
         let mut files = self.files.clone();

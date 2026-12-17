@@ -2,7 +2,7 @@
 
 use anyhow::{anyhow, bail};
 use catchlight_editor_protocol::{
-    Camera, Command, LiveInput, NodeId, ParamPose, PreviewBackground, PreviewOptions,
+    Camera, Command, LiveInput, ModelAt, NodeId, ParamPose, PreviewBackground, PreviewOptions,
 };
 use serde_json::Map;
 
@@ -62,6 +62,16 @@ pub fn history() -> Route<'static> {
         Ok(Command::EditHistoryGet {
             session: resolve_session(cli)?,
             if_rev: cli.if_rev,
+        })
+    })
+}
+
+pub fn diff(from: ModelAt, to: Option<ModelAt>) -> Route<'static> {
+    Route::plain(move |cli| {
+        Ok(Command::ModelDiff {
+            session: resolve_session(cli)?,
+            from,
+            to,
         })
     })
 }

@@ -824,6 +824,7 @@ impl Editor {
             | Command::VersionGet { .. }
             | Command::VersionRestore { .. }
             | Command::VersionOpen { .. }) => self.version(command, stamp, payload),
+            Command::ModelDiff { session, from, to } => self.model_diff(session, from, to),
             Command::PresenceGet { session } => self.with_session_captured(session, |s| {
                 Ok(ResponseBody::Presence {
                     presence: s.presence.clone(),

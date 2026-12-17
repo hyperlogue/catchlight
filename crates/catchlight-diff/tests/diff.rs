@@ -181,7 +181,7 @@ fn expressions_and_visemes_are_named_and_their_extension_left_out_of_the_summary
         edited.changes[0],
         Change {
             kind: Kind::Expression,
-            item: Some("\"smile\"".into()),
+            item: Some("smile".into()),
             what: What::Changed,
             fields: vec![field("control mouth.smile", "0.5", "1")],
         }

@@ -70,6 +70,7 @@ pub fn print_body(body: &ResponseBody) {
             "{}",
             changes::describe_history(*root, *current, *pruned, entries)
         ),
+        ResponseBody::ModelDiff { summary, .. } => print!("{}", changes::describe_diff(summary)),
         ResponseBody::ExtensionWarnings { warnings } => official::print_warnings(warnings),
         ResponseBody::Empty => println!("ok"),
         ResponseBody::Session { session, warnings } => {

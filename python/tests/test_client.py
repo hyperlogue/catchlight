@@ -242,3 +242,18 @@ def test_an_edit_is_kept_with_who_sent_it_and_why(client: Client) -> None:
         (ReviewAuthorAgent(id="claude:1", name="claude"), "hair gets its own group"),
     ]
     assert client.history(session).current == 1, "the person's undo is no entry"
+
+
+def test_a_diff_says_what_changed_since_a_version(client: Client) -> None:
+    from catchlight import ModelAtLive, ModelAtRevision, ModelAtVersion, ModelItemKind
+
+    session = client.new()
+    first = client.version_save(session, label="empty")
+    opened_at = client.revision(session)
+    client.add_part(session, name="Body")
+
+    since = client.diff(session, ModelAtVersion(version=first.version))
+    assert [(c.kind, c.change) for c in since.changes][:1] == [(ModelItemKind.NODE, "added")]
+    assert any(line.startswith("added node ") for line in since.summary), since.summary
+    assert client.diff(session, ModelAtRevision(revision=opened_at)).changes == since.changes
+    assert client.diff(session, ModelAtLive()).summary == []

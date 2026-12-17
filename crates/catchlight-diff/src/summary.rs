@@ -50,7 +50,7 @@ impl Diff {
 
 fn describe(change: &Change) -> Vec<String> {
     let noun = change.kind.noun();
-    let item = change.item.as_deref().unwrap_or_default();
+    let item = change.label();
     match change.what {
         What::Added => vec![format!("added {noun} {item}")],
         What::Removed => vec![format!("removed {noun} {item}")],

@@ -2035,6 +2035,7 @@ version = "0.13.0"
 dependencies = [
  "catchlight-auto-rig",
  "catchlight-core",
+ "catchlight-diff",
  "catchlight-editor-core",
  "catchlight-editor-protocol",
  "catchlight-extension-animations",

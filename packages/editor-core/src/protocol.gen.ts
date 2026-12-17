@@ -950,6 +950,15 @@ export type Command =
     "cmd": "version_open",
     session: SessionId,
     version: number,
+  }
+  | {
+    "cmd": "model_diff",
+    session: SessionId,
+    from: ModelAt,
+    /**
+     * The live model when absent.
+     */
+    to?: ModelAt | null,
   };
 
 export type NodeKindArg =
@@ -1743,6 +1752,80 @@ export type VersionViewing = {
    */
   session: SessionId,
   version: number,
+};
+
+/**
+ * One of a session's models, for [`Command::ModelDiff`].
+ */
+export type ModelAt =
+  | {
+    "at": "live"
+  }
+  | {
+    "at": "version",
+    version: number,
+  }
+  | {
+    "at": "revision",
+    revision: number,
+  };
+
+/**
+ * What sort of item a [`ModelChange`] is about.
+ */
+export type ModelItemKind =
+  | "node"
+  | "mesh"
+  | "motion_response"
+  | "param"
+  | "texture"
+  | "binding"
+  | "weld"
+  | "animation"
+  | "expression"
+  | "viseme"
+  | "extension"
+  | "tuning"
+  | "model";
+
+export type ModelChangeKind =
+  | "added"
+  | "removed"
+  | "changed"
+  | "reordered";
+
+/**
+ * One item that differs between two models.
+ */
+export type ModelChange = {
+  kind: ModelItemKind,
+  /**
+   * Its Id or key, or a clip's, expression's or viseme's name;
+   * absent for a reorder and for `model`.
+   */
+  item?: string | null,
+  change: ModelChangeKind,
+  /**
+   * Every field of an added or removed item; the fields that differ of
+   * a changed one.
+   */
+  fields?: Array<FieldChange>,
+};
+
+/**
+ * A field's value as text, before and after. Large arrays and bytes read
+ * as a count and a digest for display only.
+ */
+export type FieldChange = {
+  field: string,
+  /**
+   * Absent where the `from` model has no such field.
+   */
+  before?: string | null,
+  /**
+   * Absent where the `to` model has no such field.
+   */
+  after?: string | null,
 };
 
 /**
@@ -2845,6 +2928,19 @@ export type ResponseBody =
      * Why, when `kept` is `unreadable`.
      */
     kept_problem?: string | null,
+  }
+  | {
+    "result": "model_diff",
+    /**
+     * By kind, and within a kind added items first, then the rest by
+     * key. Empty when the two models are the same.
+     */
+    changes: Array<ModelChange>,
+    /**
+     * The same for a person, in at most twenty plain lines such as
+     * `hair-back: motion response stiffness 0.4 → 0.25`.
+     */
+    summary: Array<string>,
   };
 
 export type Event =
@@ -3686,7 +3782,8 @@ export type ServerQueryCommandTag =
   | "review_clip_sound_get"
   | "clip_render"
   | "version_list"
-  | "version_get";
+  | "version_get"
+  | "model_diff";
 export type ServerQueryCommand = Extract<Command, { cmd: ServerQueryCommandTag }>;
 
 /**

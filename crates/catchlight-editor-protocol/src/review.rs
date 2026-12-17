@@ -259,6 +259,89 @@ pub struct VersionInfo {
     pub sha256: String,
 }
 
+/// One of a session's models, for [`Command::ModelDiff`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(tag = "at", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ModelAt {
+    /// The model as it is now.
+    Live,
+    /// A saved version.
+    Version { version: u64 },
+    /// A history entry the session still keeps, by any revision it went
+    /// live at.
+    Revision { revision: u64 },
+}
+
+/// What sort of item a [`ModelChange`] is about.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ModelItemKind {
+    Node,
+    /// A meshed node's mesh, under the node's Id.
+    Mesh,
+    /// A motion response node.
+    MotionResponse,
+    Param,
+    Texture,
+    /// Keyed by its params, its node and its target.
+    Binding,
+    /// Keyed by the two parts it joins.
+    Weld,
+    /// A clip the model carries.
+    Animation,
+    Expression,
+    Viseme,
+    /// Any extension's value, those read as animations or expressions too.
+    Extension,
+    /// A tuning control of the session's Project.
+    Tuning,
+    /// The models differ in a way no item names.
+    Model,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ModelChangeKind {
+    Added,
+    Removed,
+    Changed,
+    /// The items of this kind both models hold are in another order.
+    Reordered,
+}
+
+/// One item that differs between two models.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ModelChange {
+    pub kind: ModelItemKind,
+    /// Its Id or key, or a clip's, expression's or viseme's name;
+    /// absent for a reorder and for `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    pub change: ModelChangeKind,
+    /// Every field of an added or removed item; the fields that differ of
+    /// a changed one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldChange>,
+}
+
+/// A field's value as text, before and after. Large arrays and bytes read
+/// as a count and a digest for display only.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FieldChange {
+    pub field: String,
+    /// Absent where the `from` model has no such field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// Absent where the `to` model has no such field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+}
+
 /// What a read-only session opened by [`Command::VersionOpen`] shows.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

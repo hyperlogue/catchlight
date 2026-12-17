@@ -527,6 +527,14 @@ pub enum ResponseBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kept_problem: Option<String>,
     },
+    ModelDiff {
+        /// By kind, and within a kind added items first, then the rest by
+        /// key. Empty when the two models are the same.
+        changes: Vec<ModelChange>,
+        /// The same for a person, in at most twenty plain lines such as
+        /// `hair-back: motion response stiffness 0.4 → 0.25`.
+        summary: Vec<String>,
+    },
 }
 
 /// A retained authored state, identified by its creation revision.

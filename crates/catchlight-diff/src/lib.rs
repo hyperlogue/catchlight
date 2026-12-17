@@ -98,12 +98,24 @@ pub struct Field {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub kind: Kind,
-    /// Its Id or key; absent for a reorder and for [`Kind::Model`].
+    /// Its Id, key or name; absent for a reorder and for [`Kind::Model`].
     pub item: Option<String>,
     pub what: What,
     /// Every field of an added or removed item; the fields that differ of a
     /// changed one, none when its difference has no field of its own.
     pub fields: Vec<Field>,
+}
+
+impl Change {
+    /// Its item as a line names it: a clip, expression or viseme by its
+    /// name in quotes, which may hold spaces.
+    fn label(&self) -> String {
+        let item = self.item.as_deref().unwrap_or_default();
+        match self.kind {
+            Kind::Animation | Kind::Expression | Kind::Viseme => format!("{item:?}"),
+            _ => item.to_owned(),
+        }
+    }
 }
 
 /// The changes from one model to another, in a stable order: by kind, and
@@ -140,7 +152,7 @@ impl Diff {
         while at < self.changes.len() {
             let change = &self.changes[at];
             let word = change.kind.word();
-            let key = change.item.as_deref().unwrap_or_default();
+            let key = change.label();
             match change.what {
                 What::Added if change.kind == Kind::Extension => {
                     out.push(format!("+ extension {key}: {}", only(change, |f| &f.after)));

@@ -23,6 +23,7 @@ mod kept;
 pub mod launch;
 mod lifecycle;
 mod limits;
+mod model_diff;
 mod official;
 mod ops;
 #[cfg(not(target_arch = "wasm32"))]

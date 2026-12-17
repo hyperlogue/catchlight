@@ -1,5 +1,5 @@
-//! Who changed the model and why: the history's entries as a person reads
-//! them.
+//! Who changed the model and why, and what changed between two of its
+//! models, as a person reads them.
 
 use std::fmt::Write as _;
 
@@ -46,6 +46,14 @@ pub fn describe_history(
     out
 }
 
+/// A diff's summary, a line each, or that the two models are the same.
+pub fn describe_diff(summary: &[String]) -> String {
+    if summary.is_empty() {
+        return "no changes\n".to_owned();
+    }
+    summary.iter().map(|line| format!("{line}\n")).collect()
+}
+
 /// How the person sees an edit's author: an agent by its name.
 pub fn who(author: Option<&ReviewAuthor>) -> String {
     match author {
@@ -77,6 +85,18 @@ mod tests {
             author,
             note: note.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn a_diff_prints_its_summary_or_that_nothing_changed() {
+        assert_eq!(describe_diff(&[]), "no changes\n");
+        assert_eq!(
+            describe_diff(&[
+                "added param smile".into(),
+                "shift: tuning value 0 → 1".into()
+            ]),
+            "added param smile\nshift: tuning value 0 → 1\n"
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
-use catchlight_editor_protocol::SessionId;
+use catchlight_editor_protocol::{ModelAt, SessionId};
 use clap::{Parser, Subcommand};
 
 use crate::commands::{
@@ -64,7 +64,8 @@ Working with a running editor (a person may be watching the same session):
      saved. `version save -l <label>`, `version list`, `version export <n>
      --out <file>`, `version open <n>` (read-only) and `version restore <n>`
      (one undoable edit) do the rest. A version is not a revision: it is
-     numbered per model and kept with it.
+     numbered per model and kept with it. `diff --from v3 [--to v4|r12]`
+     says what changed since, against the live model by default.
  10. Show motion as a review clip: `review clip put <clip.json> --sound
      <voice.wav>` writes one the person plays on the character, and `clip
      render --clip <id> --frames 6 --out sheet.png` draws a review sheet of
@@ -137,6 +138,16 @@ pub enum Cmd {
     History,
     /// Navigate to a retained creation or activation revision.
     Goto { revision: u64 },
+    /// What changed between two of the session's models, in a few plain
+    /// lines; `--json` gives every item with its fields before and after.
+    Diff {
+        /// `v3` a saved version, `r12` a revision `history` lists, or `live`.
+        #[arg(long, value_parser = crate::args::parse_model_at, value_name = "vN|rN|live")]
+        from: ModelAt,
+        /// As `--from`; the live model when absent.
+        #[arg(long, value_parser = crate::args::parse_model_at, value_name = "vN|rN|live")]
+        to: Option<ModelAt>,
+    },
     /// Write the model as a `.clm`, the file a player loads. The session
     /// stays where it is kept.
     Export { out: String },
@@ -300,6 +311,35 @@ mod tests {
             panic!("a leading dash is not an id");
         };
         assert!(err.to_string().contains("'-'"), "{err}");
+    }
+
+    #[test]
+    fn a_diff_names_each_side_as_a_version_a_revision_or_live() {
+        let sides = |args: &[&str]| match Cli::try_parse_from(args).map(|cli| cli.cmd) {
+            Ok(Cmd::Diff { from, to }) => Ok((from, to)),
+            Ok(_) => panic!("not a diff"),
+            Err(err) => Err(err.to_string()),
+        };
+        assert_eq!(
+            sides(&["cli", "diff", "--from", "v3"]),
+            Ok((ModelAt::Version { version: 3 }, None))
+        );
+        assert_eq!(
+            sides(&["cli", "diff", "--from", "r12", "--to", "v4"]),
+            Ok((
+                ModelAt::Revision { revision: 12 },
+                Some(ModelAt::Version { version: 4 })
+            ))
+        );
+        assert_eq!(
+            sides(&["cli", "diff", "--from", "live", "--to", "r0"]),
+            Ok((ModelAt::Live, Some(ModelAt::Revision { revision: 0 })))
+        );
+        for bad in ["3", "v", "x3", "v-1", "rr2", "Live"] {
+            let err = sides(&["cli", "diff", "--from", bad]).unwrap_err();
+            assert!(err.contains("vN (a version)"), "{bad}: {err}");
+        }
+        assert!(sides(&["cli", "diff"]).is_err(), "--from is required");
     }
 
     #[test]

@@ -71,8 +71,8 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
     compare(
         Kind::Animation,
         |_| Kind::Animation,
-        keyed(&clips_a, |clip| format!("{:?}", clip.name)),
-        keyed(&clips_b, |clip| format!("{:?}", clip.name)),
+        keyed(&clips_a, |clip| clip.name.clone()),
+        keyed(&clips_b, |clip| clip.name.clone()),
         animation_fields,
         &mut out,
     );
@@ -91,8 +91,8 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
         compare(
             kind,
             |_| kind,
-            keyed(&members_a, |member| format!("{:?}", member.name)),
-            keyed(&members_b, |member| format!("{:?}", member.name)),
+            keyed(&members_a, |member| member.name.clone()),
+            keyed(&members_b, |member| member.name.clone()),
             expression_fields,
             &mut out,
         );

@@ -1327,6 +1327,18 @@ pub enum Command {
         session: SessionId,
         version: u64,
     },
+    /// What changed from one of the session's models to another, item by
+    /// item, as `catchlight-cli diff` compares two files, with the
+    /// Project's tuning controls.
+    #[serde(rename = "model_diff")]
+    #[command(ServerQuery)]
+    ModelDiff {
+        session: SessionId,
+        from: ModelAt,
+        /// The live model when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<ModelAt>,
+    },
 }
 }
 
@@ -1519,7 +1531,8 @@ impl Command {
             | Self::VersionList { session }
             | Self::VersionGet { session, .. }
             | Self::VersionRestore { session, .. }
-            | Self::VersionOpen { session, .. } => Some(*session),
+            | Self::VersionOpen { session, .. }
+            | Self::ModelDiff { session, .. } => Some(*session),
         }
     }
 }
