@@ -46,6 +46,11 @@ catchlight_ui::actions!(
         BackToCurrent,
         RestoreVersion,
         CommandPalette,
+        ToggleManual,
+        LookTool,
+        InspectTool,
+        ConnectAgent,
+        ExportLive,
     ]
 );
 
@@ -111,6 +116,11 @@ window_actions! {
     [BackToCurrent] => BackToCurrent,
     [RestoreVersion] => RestoreVersion,
     [CommandPalette] => CommandPalette,
+    [ToggleManual] => ToggleManual,
+    [Look] => LookTool,
+    [Inspect] => InspectTool,
+    [ConnectAgent] => ConnectAgent,
+    [ExportLive] => ExportLive,
 }
 
 /// Binds the workbench's command shortcuts, with `secondary` read as the

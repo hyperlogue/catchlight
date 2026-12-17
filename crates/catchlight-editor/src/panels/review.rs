@@ -13,8 +13,8 @@ use catchlight_editor_workbench::panels::review::markup::{
     MarkupFrame, MarkupView, Polyline,
 };
 use catchlight_editor_workbench::panels::review::{
-    AgentPhase, Attachment, AttachmentStrip, CommentRow, ComposerView, DraftAt, ImageCell,
-    ImageState, ReviewPanel, ThreadCard, picture,
+    AgentPhase, Attachment, AttachmentStrip, CommentRow, ComposerView, DraftAt, EDIT_CANCEL,
+    EDIT_SAVE, ImageCell, ImageState, ReviewPanel, ThreadCard, picture,
 };
 use catchlight_editor_workbench::{Button as PointerButton, Modifiers, PointerEvent, Workbench};
 
@@ -50,6 +50,8 @@ pub struct View {
     /// The new comment's field, while the composer is open.
     composer: Option<TextAreaState>,
     replies: HashMap<ThreadId, TextAreaState>,
+    /// The unsent comment being reworded, by thread and number.
+    editing: Option<(ThreadId, u64, TextAreaState)>,
     /// Decoded once each; `None` for what will not decode.
     pictures: HashMap<PictureKey, Option<ImageData>>,
     /// Where the image being marked up was last laid out, in the window.
@@ -71,6 +73,7 @@ impl View {
             session,
             composer: None,
             replies: HashMap::new(),
+            editing: None,
             pictures: HashMap::new(),
             markup_at: Rc::default(),
             marking: false,
@@ -139,6 +142,16 @@ impl View {
                             })),
                     ),
             )
+            .when(panel.connect, |header| {
+                header.child(
+                    Button::new("review-connect", catchlight_editor_workbench::room::connect::OPEN)
+                        .icon(Icon::Spark)
+                        .full_width(true)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.act(cx, Workbench::open_connect);
+                        })),
+                )
+            })
             .children(panel.kept.as_ref().map(|kept| {
                 column()
                     .gap(px(2.0))
@@ -403,6 +416,20 @@ impl View {
                     .child(Tag::new(chip.label.clone()).active(true)),
             );
         }
+        if comment.editable {
+            let body = comment.body.clone().unwrap_or_default();
+            head = head.child(
+                IconButton::new(id(format!("comment {number} edit")), Icon::Pen, comment.edit)
+                    .compact(true)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        let field = Self::field("", window, cx);
+                        field.set_value(body.clone(), window, cx);
+                        this.editing = Some((thread, number, field));
+                        cx.notify();
+                    })),
+            );
+        }
         if comment.deletable {
             head = head.child(
                 IconButton::new(id(format!("comment {number} delete")), Icon::Trash, comment.delete)
@@ -418,6 +445,16 @@ impl View {
         for cell in &comment.images {
             images = images.child(self.stored(cell, seen, load));
         }
+        let editing = self
+            .editing
+            .as_ref()
+            .filter(|(at, n, _)| *at == thread && *n == number)
+            .map(|(_, _, field)| field.clone());
+        if let Some(field) = editing {
+            return column().gap(px(4.0)).child(head).child(self.rewording(
+                thread, number, &field, cx,
+            ));
+        }
         column()
             .gap(px(4.0))
             .child(head)
@@ -428,6 +465,49 @@ impl View {
                     .child(body)
             }))
             .when(!comment.images.is_empty(), |c| c.child(images))
+    }
+
+    /// The field rewording an unsent comment, with cancel and save.
+    fn rewording(
+        &self,
+        thread: ThreadId,
+        number: u64,
+        field: &TextAreaState,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let session = self.session;
+        let saved = field.clone();
+        column()
+            .gap(px(6.0))
+            .child(TextArea::new(field).rows(2, 8))
+            .child(
+                row()
+                    .justify_end()
+                    .gap(px(6.0))
+                    .child(
+                        Button::new(id(format!("comment {number} edit cancel")), EDIT_CANCEL)
+                            .compact(true)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.editing = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(id(format!("comment {number} edit save")), EDIT_SAVE)
+                            .variant(ButtonVariant::Primary)
+                            .compact(true)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let text = saved.value(cx).to_string();
+                                let done = this.act(cx, |workbench| {
+                                    workbench.edit_comment(session, thread, number, &text).is_ok()
+                                });
+                                if done {
+                                    this.editing = None;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            )
     }
 
     /// A stored image: drawn once its bytes are here, asked for otherwise.
@@ -888,6 +968,15 @@ impl Render for View {
         }
         self.replies
             .retain(|thread, _| panel.threads.iter().any(|t| t.thread == *thread && t.reply.is_some()));
+        // A comment sent or deleted meanwhile can no longer be reworded.
+        if let Some((thread, number, _)) = &self.editing
+            && !panel.threads.iter().any(|card| {
+                card.thread == *thread
+                    && card.comments.iter().any(|c| c.comment == *number && c.editable)
+            })
+        {
+            self.editing = None;
+        }
         if let Some(composer) = &panel.composer {
             body = body.child(self.composer(composer, &mut seen, window, cx));
         }

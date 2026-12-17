@@ -60,6 +60,8 @@ pub struct InspectRow {
 pub struct PropertyLine {
     pub label: &'static str,
     pub value: String,
+    /// On what the line names, such as the artwork.
+    pub comment: Option<CommentButton>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,8 +71,6 @@ pub struct InspectProperties {
     pub kind: &'static str,
     pub lines: Vec<PropertyLine>,
     pub comment: CommentButton,
-    /// On its artwork, when it has some.
-    pub texture_comment: Option<CommentButton>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,78 +132,84 @@ const fn degrees(radians: f32) -> f32 {
     radians.to_degrees()
 }
 
+/// Without the sign of a negative zero, which reads as a value.
+fn shown(value: f32, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    match text.strip_prefix('-') {
+        Some(rest) if rest.chars().all(|c| c == '0' || c == '.') => rest.to_owned(),
+        _ => text,
+    }
+}
+
+const fn line(label: &'static str, value: String) -> PropertyLine {
+    PropertyLine {
+        label,
+        value,
+        comment: None,
+    }
+}
+
 fn properties(replica: &Replica, node: &NodeId) -> Option<InspectProperties> {
     let info = node_info(replica, node)?;
     let mut lines = vec![
-        PropertyLine {
-            label: "Position",
-            value: format!("{:.1}, {:.1}", info.translate[0], info.translate[1]),
-        },
-        PropertyLine {
-            label: "Rotation",
-            value: format!("{:.1}°", degrees(info.rotate[2])),
-        },
-        PropertyLine {
-            label: "Scale",
-            value: format!("{:.2}, {:.2}", info.scale[0], info.scale[1]),
-        },
-        PropertyLine {
-            label: "Draw order",
-            value: format!("{:.2}", info.z_order),
-        },
-        PropertyLine {
-            label: "In the model",
-            value: if info.enabled { "On" } else { "Off" }.to_owned(),
-        },
+        line(
+            "Position",
+            format!(
+                "{}, {}",
+                shown(info.translate[0], 1),
+                shown(info.translate[1], 1)
+            ),
+        ),
+        line(
+            "Rotation",
+            format!("{}°", shown(degrees(info.rotate[2]), 1)),
+        ),
+        line(
+            "Scale",
+            format!("{}, {}", shown(info.scale[0], 2), shown(info.scale[1], 2)),
+        ),
+        line("Draw order", shown(info.z_order, 2)),
+        line(
+            "In the model",
+            if info.enabled { "On" } else { "Off" }.to_owned(),
+        ),
     ];
     if let Some(opacity) = info.opacity {
-        lines.push(PropertyLine {
-            label: "Opacity",
-            value: format!("{:.0}%", opacity * 100.0),
-        });
+        lines.push(line("Opacity", format!("{}%", shown(opacity * 100.0, 0))));
     }
     if let Some(blend) = info.blend_mode {
-        lines.push(PropertyLine {
-            label: "Blend",
-            value: format!("{blend:?}"),
-        });
+        lines.push(line("Blend", format!("{blend:?}")));
     }
     if let Some([r, g, b]) = info.tint {
-        lines.push(PropertyLine {
-            label: "Tint",
-            value: format!("{r:.2}, {g:.2}, {b:.2}"),
-        });
+        lines.push(line(
+            "Tint",
+            format!("{}, {}, {}", shown(r, 2), shown(g, 2), shown(b, 2)),
+        ));
     }
     if let Some(texture) = &info.texture {
         lines.push(PropertyLine {
-            label: "Artwork",
-            value: texture.to_string(),
+            comment: Some(ReviewMarks::comment(
+                ReviewTarget::Texture {
+                    texture: texture.clone(),
+                },
+                &format!("{}'s artwork", info.name),
+            )),
+            ..line("Artwork", texture.to_string())
         });
     }
     if let (Some(vertices), Some(triangles)) = (info.vertex_count, info.triangle_count) {
-        lines.push(PropertyLine {
-            label: "Mesh",
-            value: format!("{vertices} vertices, {triangles} triangles"),
-        });
+        lines.push(line(
+            "Mesh",
+            format!("{vertices} vertices, {triangles} triangles"),
+        ));
     }
     if !info.masks.is_empty() {
-        lines.push(PropertyLine {
-            label: "Masks",
-            value: info.masks.len().to_string(),
-        });
+        lines.push(line("Masks", info.masks.len().to_string()));
     }
     Some(InspectProperties {
         node: node.clone(),
         kind: kind_label(info.kind),
         comment: ReviewMarks::comment(ReviewTarget::Node { node: node.clone() }, &info.name),
-        texture_comment: info.texture.as_ref().map(|texture| {
-            ReviewMarks::comment(
-                ReviewTarget::Texture {
-                    texture: texture.clone(),
-                },
-                &format!("{}'s artwork", info.name),
-            )
-        }),
         name: info.name,
         lines,
     })
@@ -270,13 +276,15 @@ impl Replica {
 
     /// Holds the hidden drawables at no opacity in the scene, and lets go
     /// of those no longer hidden. Again after each new revision, which may
-    /// have moved or removed them.
+    /// have moved or removed them. Manual mode shows everything: its
+    /// structure panel has the model's own visibility.
     pub(crate) fn apply_hidden(&mut self) {
         if self.panels.inspect.hidden.is_empty() && self.panels.inspect.applied.is_empty() {
             return;
         }
         let mut now = BTreeSet::new();
-        if let Some(tree) = tree_of(self)
+        if self.looks_only()
+            && let Some(tree) = tree_of(self)
             && let Some(root) = root_of(&tree)
         {
             drawables(root, &self.panels.inspect.hidden, false, &mut now);

@@ -49,6 +49,10 @@ pub enum Slot {
     EditingBar,
     /// Mesh mode's tools over its canvas.
     MeshTools,
+    /// The review room's read-only tree and properties, beside its rail.
+    Inspect,
+    /// The review room's Pose instrument, in the dock.
+    Pose,
 }
 
 impl Slot {
@@ -88,6 +92,7 @@ impl Slot {
             DockPanel::Expressions => Self::Expressions,
             DockPanel::Animations => Self::Animations,
             DockPanel::RecordKeys => Self::RecordKeys,
+            DockPanel::Pose => Self::Pose,
             DockPanel::Held(_) => return None,
         })
     }
@@ -136,6 +141,8 @@ hosted! {
     MeshInspector => mesh_inspector,
     RecordInspector => record_inspector,
     RecordKeys => record_keys,
+    Inspect => inspect,
+    Pose => pose,
 }
 
 /// Every panel view made so far, by slot and tab.

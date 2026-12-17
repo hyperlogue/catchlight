@@ -12,6 +12,9 @@ pub const SKILL: &str = "edit-catchlight-model";
 pub const SKILL_INSTALL: &str =
     "npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global";
 
+/// What opens the card, where no agent attends.
+pub const OPEN: &str = "Connect an agent…";
+
 /// The harnesses the card names.
 pub const HARNESSES: [&str; 3] = ["Claude Code", "Codex", "Antigravity"];
 

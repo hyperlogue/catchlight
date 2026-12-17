@@ -10,6 +10,7 @@ use catchlight_editor_workbench::palette::Palette;
 use catchlight_editor_workbench::panels::character_job::{JobChip, JobPanelView};
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
 use catchlight_editor_workbench::panels::versions::Banner;
+use catchlight_editor_workbench::room::{ConnectCard, Instrument, RoomLayout};
 use catchlight_editor_workbench::workspace::{
     DockPanel, DockTab, LeftTab, NoModel, TabButton, Workspace,
 };
@@ -55,6 +56,8 @@ pub struct Seen {
     pub(crate) palette: Option<Palette>,
     /// The window's chrome while no model is open.
     pub(crate) no_model: Option<NoModel>,
+    /// How to attach an agent, while asked for.
+    pub(crate) connect: Option<ConnectCard>,
 }
 
 /// The active tab as the panels around the viewport show it.
@@ -94,6 +97,7 @@ impl Seen {
             notice: workbench.notices().last().cloned(),
             palette: workbench.palette(query),
             no_model: workbench.no_model(),
+            connect: workbench.connect_card(),
             canvas: workbench.canvas_chrome(),
             status: workbench.status_bar(),
             session,
@@ -159,6 +163,13 @@ const fn dock_icon(tab: DockTab) -> Option<Icon> {
     })
 }
 
+const fn instrument_icon(instrument: Instrument) -> Option<Icon> {
+    Some(match instrument {
+        Instrument::Clip => Icon::Film,
+        Instrument::Pose => Icon::Control,
+    })
+}
+
 /// A side panel's frame, as the web's `data-catchlight-panel`.
 fn panel_frame() -> Div {
     column()
@@ -185,8 +196,14 @@ impl Render for Shell {
             .session
             .as_ref()
             .is_some_and(|shown| shown.workspace.focus);
+        let room = seen
+            .session
+            .as_ref()
+            .and_then(|shown| shown.workspace.room.clone());
         let body = if focus {
             center
+        } else if let Some(room) = room {
+            self.room_body(&seen, &room, center, window, cx)
         } else {
             let left = self.left_panel(&seen, window, cx);
             let right = self.right_panel(&seen, window, cx);
@@ -232,6 +249,7 @@ impl Render for Shell {
             .child(status)
             .children(self.characters_panel(seen.job_panel.as_ref(), window, cx))
             .children(self.recent_projects_dialog(seen.recent_projects.as_ref(), cx))
+            .children(self.connect_card(seen.connect.as_ref(), cx))
             .children(self.prompt_dialog(&seen, cx))
             .children(self.palette(&seen, cx))
             .children(self.toast(&seen, cx))
@@ -292,6 +310,7 @@ impl Shell {
         if let Some(review) = &toolbar.review {
             status = status.child(self.review_status(review, cx));
         }
+        status = status.child(self.manual_switch(&toolbar.manual, cx));
         let save_state = &toolbar.save_state;
         status = status
             .child(div().size(px(7.0)).rounded_full().bg(if save_state.dirty {
@@ -313,13 +332,29 @@ impl Shell {
                     .child("catchlight"),
             )
             .child(menus::menu_bar(&seen.menus))
-            .child(div().flex_shrink_1().min_w_0().child(tabs))
+            .child(div().flex_shrink_1().min_w(px(140.0)).child(tabs))
+            .children(
+                toolbar
+                    .rounds
+                    .as_ref()
+                    .map(|rounds| self.rounds_strip(rounds, cx)),
+            )
             .child(
                 row()
                     .flex_none()
                     .gap(px(2.0))
-                    .child(self.icon_button("undo", &toolbar.undo, cx))
-                    .child(self.icon_button("redo", &toolbar.redo, cx)),
+                    .children(
+                        toolbar
+                            .undo
+                            .as_ref()
+                            .map(|undo| self.icon_button("undo", undo, cx)),
+                    )
+                    .children(
+                        toolbar
+                            .redo
+                            .as_ref()
+                            .map(|redo| self.icon_button("redo", redo, cx)),
+                    ),
             )
             .child(div().flex_1())
             .children(seen.job_chip.as_ref().map(|chip| Self::job_chip(chip, cx)))
@@ -362,9 +397,14 @@ impl Shell {
             })
             .cursor_pointer()
             .tooltip(catchlight_ui::tooltip(review.title.clone()))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.run(WindowAction::ShowReview, window, cx);
-            }))
+            .on_click({
+                let action = if review.connect {
+                    WindowAction::ConnectAgent
+                } else {
+                    WindowAction::ShowReview
+                };
+                cx.listener(move |this, _, window, cx| this.run(action, window, cx))
+            })
             .child(div().flex_none().size(px(7.0)).rounded_full().bg(dot))
             .child(review.label.clone())
             .when(!review.detail.is_empty(), |agent| {
@@ -460,6 +500,10 @@ impl Shell {
             (None, Some(none)) => &none.side_tabs[..],
             (None, None) => &[][..],
         };
+        let in_room = seen
+            .session
+            .as_ref()
+            .is_some_and(|shown| shown.workspace.room.is_some());
         let tabs = strip("side-tabs", side_tabs, |_| None).on_select(cx.listener(
             |this, value: &SharedString, _, cx| {
                 let Some(index) = index_of(value) else {
@@ -501,7 +545,61 @@ impl Shell {
                     .on_drop(takes_drops(cx)),
             );
         }
+        if in_room {
+            return panel_frame().child(body);
+        }
         panel_frame().child(tabs).child(body)
+    }
+
+    /// The review room: the look rail, Inspect beside it when chosen, the
+    /// stage and the conversation at the right.
+    fn room_body(
+        &mut self,
+        seen: &Seen,
+        room: &RoomLayout,
+        center: AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let right = self.right_panel(seen, window, cx);
+        let rest = Split::new("right-split", Edge::Right, self.layout.right)
+            .limits(px(256.0), px(460.0))
+            .default_size(px(304.0))
+            .gap(TOKENS.gutter)
+            .on_resize(cx.listener(|this, size: &Pixels, _, cx| {
+                this.layout.right = *size;
+                cx.notify();
+            }))
+            .pane(right)
+            .rest(center)
+            .into_any_element();
+        let rest = match (&seen.session, room.inspect) {
+            (Some(shown), true) => {
+                let view = self
+                    .panels
+                    .view(Slot::Inspect, shown.session, &self.bench, window, cx);
+                let inspect =
+                    panel_frame().child(ScrollArea::new("inspect-scroll").size_full().child(view));
+                Split::new("left-split", Edge::Left, self.layout.left)
+                    .limits(px(180.0), px(400.0))
+                    .default_size(px(248.0))
+                    .gap(TOKENS.gutter)
+                    .on_resize(cx.listener(|this, size: &Pixels, _, cx| {
+                        this.layout.left = *size;
+                        cx.notify();
+                    }))
+                    .pane(inspect)
+                    .rest(rest)
+                    .into_any_element()
+            }
+            _ => rest,
+        };
+        row()
+            .size_full()
+            .gap(TOKENS.gutter)
+            .child(self.rail(room, cx))
+            .child(div().flex_1().min_w_0().h_full().child(rest))
+            .into_any_element()
     }
 
     fn center(&mut self, seen: &Seen, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -586,19 +684,39 @@ impl Shell {
                 ),
                 (None, None) => return Dock::new("dock"),
             };
-        let tabs = strip("dock-tabs", dock_tabs, dock_icon).on_select(cx.listener(
-            |this, value: &SharedString, _, cx| {
-                let Some(index) = index_of(value) else {
-                    return;
-                };
-                this.act(cx, |workbench| {
-                    if let Some(tab) = tab_at(workbench, index, |w| &w.dock_tabs, |n| &n.dock_tabs)
-                    {
-                        workbench.choose_dock_tab(tab);
-                    }
-                });
-            },
-        ));
+        let room = seen
+            .session
+            .as_ref()
+            .and_then(|shown| shown.workspace.room.as_ref());
+        let tabs = match room {
+            Some(room) => {
+                let instruments: Vec<Instrument> =
+                    room.instruments.iter().map(|button| button.tab).collect();
+                strip("instrument-tabs", &room.instruments, instrument_icon).on_select(cx.listener(
+                    move |this, value: &SharedString, _, cx| {
+                        let Some(&instrument) = index_of(value).and_then(|i| instruments.get(i))
+                        else {
+                            return;
+                        };
+                        this.act(cx, |workbench| workbench.choose_instrument(instrument));
+                    },
+                ))
+            }
+            None => strip("dock-tabs", dock_tabs, dock_icon).on_select(cx.listener(
+                |this, value: &SharedString, _, cx| {
+                    let Some(index) = index_of(value) else {
+                        return;
+                    };
+                    this.act(cx, |workbench| {
+                        if let Some(tab) =
+                            tab_at(workbench, index, |w| &w.dock_tabs, |n| &n.dock_tabs)
+                        {
+                            workbench.choose_dock_tab(tab);
+                        }
+                    });
+                },
+            )),
+        };
         let body = match (&seen.session, &seen.no_model) {
             (Some(shown), _) => match (Slot::dock(shown.workspace.dock), shown.workspace.dock) {
                 (Some(slot), _) => {

@@ -24,6 +24,7 @@ mod palette;
 mod panels;
 mod prompts;
 mod render;
+mod room;
 mod schedule;
 mod shell;
 mod timings;
@@ -38,6 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use catchlight_editor_server::connection::{Connection, default_connection_path};
 use catchlight_editor_server::launch::{Found, find};
+use catchlight_editor_workbench::room::{DoorAddress, WindowMemory};
 use catchlight_editor_workbench::{Door, DoorOptions, hand_over_to, native_host};
 use catchlight_ui::gpui::{Pixels, Size, px, size};
 
@@ -138,6 +140,14 @@ fn handed_model<'a>(
     }
 }
 
+/// Where the connect card says agents reach this editor.
+fn address(door: &Door) -> DoorAddress {
+    DoorAddress {
+        url: door.url().to_owned(),
+        connection: door.connection().to_path_buf(),
+    }
+}
+
 impl Started {
     /// `None` when an editor was already running and took the launch over.
     fn new(files: &[PathBuf]) -> Result<Option<Self>, String> {
@@ -156,6 +166,9 @@ impl Started {
         unshown
             .workbench
             .set_recent_projects(catchlight_editor_server::recent::RecentProjects::for_user());
+        unshown
+            .workbench
+            .set_window_memory(WindowMemory::for_user());
         let door = Door::open(
             host,
             &DoorOptions {
@@ -166,6 +179,7 @@ impl Started {
         )
         .map_err(|e| format!("listening on 127.0.0.1: {e}"))?;
         drop(lock);
+        unshown.workbench.set_door(Some(address(&door)));
         eprintln!("{NAME}: agents' door at {}", door.url());
         eprintln!(
             "{NAME}: connection recorded in {}",
@@ -188,7 +202,7 @@ impl Started {
         std::fs::create_dir_all(&scratch)
             .map_err(|e| format!("creating {}: {e}", scratch.display()))?;
         let (host, grants) = native_host();
-        let unshown = Unshown::new(host.clone(), grants);
+        let mut unshown = Unshown::new(host.clone(), grants);
         let door = Door::open(
             host,
             &DoorOptions {
@@ -198,6 +212,7 @@ impl Started {
             Some(unshown.workbench.on_launch()),
         )
         .map_err(|e| format!("listening on 127.0.0.1: {e}"))?;
+        unshown.workbench.set_door(Some(address(&door)));
         Ok((
             Self {
                 door,

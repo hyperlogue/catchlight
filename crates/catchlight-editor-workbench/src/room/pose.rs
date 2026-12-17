@@ -59,6 +59,8 @@ pub struct PoseSection {
     pub open: bool,
     /// Only "All" folds and unfolds.
     pub folds: bool,
+    /// The fold button's label, on "All".
+    pub toggle: Option<&'static str>,
     pub rows: Vec<PoseRow>,
     /// Said in place of rows the model has none of.
     pub empty: Option<&'static str>,
@@ -204,6 +206,7 @@ impl Replica {
             title,
             open: true,
             folds: false,
+            toggle: None,
             empty: rows.is_empty().then_some(empty),
             rows,
         };
@@ -222,6 +225,7 @@ impl Replica {
                     title: "All",
                     open: all,
                     folds: true,
+                    toggle: Some(if all { "Hide" } else { "Show every param" }),
                     empty: (all && params.is_empty()).then_some(NO_PARAMS),
                     rows: params,
                 },

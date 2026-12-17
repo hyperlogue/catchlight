@@ -279,7 +279,8 @@ pub fn banner(
     dropped: impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let t = &TOKENS;
-    let (back, restore) = (bench.clone(), bench.clone());
+    let (back, restore, accept) = (bench.clone(), bench.clone(), bench.clone());
+    let (version, accepted) = (banner.version, banner.accept.accepted);
     row()
         .id("version-banner")
         .gap(px(8.0))
@@ -307,7 +308,21 @@ pub fn banner(
                 }),
         )
         .child(
-            Button::new("version restore", banner.restore)
+            Button::new("version accept", banner.accept.label.clone())
+                .compact(true)
+                .icon(Icon::Check)
+                .selected(accepted)
+                .tooltip(banner.accept.title)
+                .on_click(move |_, _, cx| {
+                    accept.update(cx, |bench, cx| {
+                        bench.act(cx, |workbench| {
+                            drop(workbench.accept_version(session, (!accepted).then_some(version)));
+                        });
+                    });
+                }),
+        )
+        .child(
+            Button::new("version restore", banner.restore.clone())
                 .compact(true)
                 .variant(ButtonVariant::Primary)
                 .disabled(!banner.restore_enabled)

@@ -54,6 +54,10 @@ const MARKUP_UNSAVED: &str = "The marked-up image could not be saved.";
 /// Why Send waits: the last send is still on its way.
 pub const SENDING: &str = "The review is still being sent.";
 
+/// Rewording a comment not yet sent: keep the new words, or leave it be.
+pub const EDIT_SAVE: &str = "Save";
+pub const EDIT_CANCEL: &str = "Cancel";
+
 /// The person at this Editor, as the app knows them. Comments and versions
 /// they write carry it; without one, every comment from a person reads as
 /// theirs.

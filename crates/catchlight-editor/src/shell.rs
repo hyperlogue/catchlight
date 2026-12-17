@@ -692,7 +692,9 @@ impl Shell {
         });
     }
 
-    pub(crate) fn export_model(&mut self, cx: &mut Context<Self>) {
+    /// Asks where to export, then writes the accepted version if there is
+    /// one, or with `live`, the live model.
+    pub(crate) fn export_model(&mut self, cx: &mut Context<Self>, live: bool) {
         let Some(session) = self.active(cx) else {
             return;
         };
@@ -704,7 +706,13 @@ impl Shell {
             let chosen = chosen.await;
             this.update(cx, |this, cx| match chosen {
                 Ok(Ok(Some(path))) => {
-                    this.act(cx, |workbench| workbench.export_clm(session, &path).ok());
+                    this.act(cx, |workbench| {
+                        if live {
+                            workbench.export_live_clm(session, &path).ok()
+                        } else {
+                            workbench.export_clm(session, &path).ok()
+                        }
+                    });
                 }
                 Ok(Err(error)) => this.could_not_ask(&error, cx),
                 _ => {}

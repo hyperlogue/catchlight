@@ -280,7 +280,7 @@ impl Workbench {
                     "Turn Manual mode on"
                 },
                 "Edit the model by hand beside the review",
-                "edit",
+                "pen",
                 true,
             ),
             command(

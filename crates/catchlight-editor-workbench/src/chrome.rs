@@ -860,7 +860,7 @@ impl Workbench {
             export,
         ]);
         let manual_item =
-            Control::new(WindowAction::ToggleManual, "Manual mode", "edit").pressed(manual);
+            Control::new(WindowAction::ToggleManual, "Manual mode", "pen").pressed(manual);
         let edit = if manual {
             vec![
                 vec![undo, redo],

@@ -145,6 +145,7 @@ impl Replica {
         self.tools.looks_only = looks;
         self.clear_handles();
         self.sync_gizmo();
+        self.apply_hidden();
         self.changed();
     }
 
