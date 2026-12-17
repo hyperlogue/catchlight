@@ -19,6 +19,32 @@ use crate::tools::vertices::{
 pub fn overlay(scene: &Scene, out: &mut Vec<Primitive>) {
     mesh(scene, out);
     gizmo(scene, out);
+    spots(scene, out);
+}
+
+/// The spots review comments leave on a clip's frame: a ring round each
+/// point with a dot at it.
+fn spots(scene: &Scene, out: &mut Vec<Primitive>) {
+    let style = scene.style();
+    let (camera, size) = (scene.camera(), scene.logical_size());
+    for &world in scene.spots() {
+        let center = crate::camera::screen_at(camera, size, world);
+        out.push(Primitive::Circle {
+            center,
+            radius: 11.0,
+            fill: Some(faded(style.accent, 0.2)),
+            stroke: Some(Stroke {
+                width: 2.0,
+                color: style.accent,
+            }),
+        });
+        out.push(Primitive::Circle {
+            center,
+            radius: 3.0,
+            fill: Some(style.accent),
+            stroke: None,
+        });
+    }
 }
 
 /// In the SVG's order: artwork, triangles, constraints under the Connect

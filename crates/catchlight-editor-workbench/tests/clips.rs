@@ -1,0 +1,910 @@
+//! The clip timeline: the clip list, the transport and exact seeking, spans,
+//! the markers comments leave, spots, the frames Send attaches, Show on an
+//! agent's comment, and the round card's verdicts and picks.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test aborts on a broken fixture"
+)]
+
+mod common;
+
+use std::path::Path;
+use std::time::Duration;
+
+use catchlight_core::Vec2;
+use catchlight_editor_protocol::{
+    Camera, ClipKeyframe, ClipLane, ClipMoment, Command, LaneInterpolation, NodeId, ResponseBody,
+    ReviewAuthor, ReviewPlace, ReviewTarget, SessionId, ThreadId,
+};
+use catchlight_editor_server::Attachments;
+use catchlight_editor_workbench::panels::review::Reviewer;
+use catchlight_editor_workbench::room::clips::{ClipCamera, ClipRef, Looping, MarkerState, Speed};
+use catchlight_editor_workbench::room::round::Verdict;
+use catchlight_editor_workbench::room::{Instrument, LookTool};
+use catchlight_editor_workbench::workspace::DockPanel;
+use catchlight_editor_workbench::{PointerEvent, Workbench, camera};
+
+use common::{Bench, body, granted};
+
+const CLAUDE: &str = "claude:s1";
+
+/// Some Vulkan drivers crash when one thread makes or drops a device while
+/// another uses one; a test whose Send draws frames holds this.
+static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn gpu() -> std::sync::MutexGuard<'static, ()> {
+    GPU.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn claude() -> ReviewAuthor {
+    ReviewAuthor::Agent {
+        id: CLAUDE.into(),
+        name: "Claude".into(),
+    }
+}
+
+/// Lan, copied to edit, with the review room around her.
+fn lan() -> (Bench, SessionId, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lan.clm");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan.clm"),
+        &file,
+    )
+    .unwrap();
+    let (host, storage) = granted(dir.path());
+    let mut bench = Bench::over(host, storage);
+    bench.workbench.set_manual_mode(false).unwrap();
+    let session = common::open_copy(&mut bench, &file);
+    bench.workbench.set_reviewer(Some(Reviewer {
+        id: "u1".into(),
+        name: "Ana".into(),
+    }));
+    let replica = bench.workbench.replica_mut(session).unwrap();
+    replica.set_viewport([800, 600]);
+    replica.fit_view();
+    (bench, session, dir)
+}
+
+/// The head turns right, left and back over three seconds at 60 Hz.
+fn head_turn() -> Vec<ClipLane> {
+    vec![ClipLane {
+        param: None,
+        control: Some("head_yaw".into()),
+        expression: None,
+        viseme: None,
+        interpolation: LaneInterpolation::Linear,
+        keyframes: [(0, 0.0), (45, 1.0), (135, -1.0), (180, 0.0)]
+            .into_iter()
+            .map(|(frame, value)| ClipKeyframe { frame, value })
+            .collect(),
+    }]
+}
+
+/// A one-second tone.
+fn tone() -> Vec<u8> {
+    let rate = 16_000;
+    let samples: Vec<f32> = (0..rate).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+    catchlight_player::write_wav(&samples, rate, 1)
+}
+
+/// An agent writes a three-second clip for `version`.
+fn put(
+    bench: &Bench,
+    session: SessionId,
+    title: &str,
+    version: Option<u64>,
+    sound: Option<Vec<u8>>,
+    camera: Vec<catchlight_editor_protocol::CameraKey>,
+) -> u64 {
+    let mut attachments = Attachments::none();
+    if let Some(sound) = sound {
+        attachments.insert("sound", sound);
+    }
+    let (reply, _) = bench.host.handle_with(
+        catchlight_editor_protocol::Request::new(
+            9001,
+            Command::ReviewClipPut {
+                session,
+                clip: None,
+                title: title.into(),
+                timestep: 1.0 / 60.0,
+                length: 181,
+                lanes: head_turn(),
+                camera,
+                author: claude(),
+                version,
+                note: Some("Watch the fringe".into()),
+                key: None,
+            },
+        ),
+        attachments,
+    );
+    match body(reply) {
+        ResponseBody::ReviewClipPut { clip, .. } => clip,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn save_version(bench: &mut Bench, session: SessionId, summary: &str) -> u64 {
+    let saved = body(bench.agent(Command::VersionSave {
+        session,
+        label: None,
+        summary: Some(summary.into()),
+        author: claude(),
+        key: None,
+    }));
+    bench.workbench.pump();
+    match saved {
+        ResponseBody::Version { version } => version.version,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// As the render thread does: advances the shown scene to `ms` on its own
+/// clock and hands the frame's results over.
+fn frame(bench: &mut Bench, session: SessionId, ms: u64) {
+    let scene = bench.workbench.shown(session).unwrap().scene().clone();
+    let mut held = scene.lock();
+    held.advance(Duration::from_millis(ms));
+    let results = held.frame_results();
+    drop(held);
+    scene.publish(results);
+    bench.workbench.pump();
+}
+
+fn at(wb: &Workbench, session: SessionId) -> catchlight_editor_workbench::ClipAt {
+    wb.shown(session).unwrap().clip_at().unwrap()
+}
+
+/// Everything the frame draws, as edges in world units.
+fn drawn(wb: &Workbench, session: SessionId) -> Vec<f32> {
+    let scene = wb.shown(session).unwrap().scene().clone();
+    let mut held = scene.lock();
+    held.view_mut().mesh_edges()
+}
+
+#[test]
+fn clips_are_listed_by_round_newest_first_then_the_models_animations() {
+    let (mut bench, session, _dir) = lan();
+    let v1 = save_version(&mut bench, session, "first pass");
+    let early = put(&bench, session, "Rest hold", Some(v1), None, Vec::new());
+    let v2 = save_version(&mut bench, session, "calmer fringe");
+    let sweep = put(&bench, session, "Head sweep", Some(v2), None, Vec::new());
+    let hair = put(
+        &bench,
+        session,
+        "Hair in motion",
+        Some(v2),
+        Some(tone()),
+        Vec::new(),
+    );
+    let loose = put(&bench, session, "Scratch", None, None, Vec::new());
+    bench.workbench.pump();
+
+    let wb = &mut bench.workbench;
+    assert_eq!(wb.workspace(session).unwrap().dock, DockPanel::Timeline);
+    let list = wb.clip_list(session).unwrap();
+    let groups: Vec<(Option<u64>, Vec<ClipRef>)> = list
+        .groups
+        .iter()
+        .map(|g| (g.version, g.clips.iter().map(|c| c.clip.clone()).collect()))
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            (
+                Some(v2),
+                vec![ClipRef::Review(sweep), ClipRef::Review(hair)]
+            ),
+            (Some(v1), vec![ClipRef::Review(early)]),
+            (None, vec![ClipRef::Review(loose)]),
+        ]
+    );
+    assert_eq!(list.groups[0].heading, format!("v{v2}"));
+    assert_eq!(list.groups[2].heading, "No version");
+    let first = &list.groups[0].clips[1];
+    assert_eq!(
+        (
+            first.title.as_str(),
+            first.length_text.as_str(),
+            first.sound
+        ),
+        ("Hair in motion", "3.00 s", true)
+    );
+    let animations: Vec<String> = wb
+        .replica(session)
+        .unwrap()
+        .model()
+        .extension::<catchlight_extension_animations::Animations>()
+        .map_or_default(|a| {
+            a.clips()
+                .filter(|c| c.length > 0)
+                .map(|c| c.name)
+                .collect()
+        });
+    assert_eq!(
+        list.animations
+            .iter()
+            .map(|c| c.title.clone())
+            .collect::<Vec<_>>(),
+        animations
+    );
+    assert!(list.empty.is_none());
+}
+
+#[test]
+fn the_transport_plays_slows_steps_and_loops_and_a_moment_is_always_the_same_frame() {
+    let (mut bench, session, _dir) = lan();
+    let clip = put(
+        &bench,
+        session,
+        "Hair in motion",
+        None,
+        Some(tone()),
+        Vec::new(),
+    );
+    bench.workbench.pump();
+    let rest = drawn(&bench.workbench, session);
+    let rev = bench.workbench.replica(session).unwrap().rev();
+
+    bench
+        .workbench
+        .hold_clip(session, ClipRef::Review(clip))
+        .unwrap();
+    let wb = &mut bench.workbench;
+    let timeline = wb.clip_timeline(session).unwrap();
+    let transport = timeline.transport.unwrap();
+    assert_eq!(transport.time_text, "0.00 / 3.00 s");
+    assert!(!transport.playing && transport.play.label == "Play");
+    assert_eq!(transport.title, "Hair in motion");
+
+    // A paused moment, reached straight.
+    wb.seek_clip(session, 1.5).unwrap();
+    assert_eq!(at(wb, session).frame, 90);
+    let straight = drawn(wb, session);
+    assert_ne!(straight, rest, "the head is turned");
+
+    // Played past it, then back: the same frame.
+    wb.play_clip(session).unwrap();
+    assert!(wb.clip_sound(session).is_some(), "heard at 1×");
+    frame(&mut bench, session, 1000);
+    frame(&mut bench, session, 1400);
+    let wb = &mut bench.workbench;
+    let now = at(wb, session);
+    assert!(now.playing && (now.time - 1.9).abs() < 1e-3, "{now:?}");
+    wb.pause_clip(session).unwrap();
+    assert_eq!(at(wb, session).frame, 114);
+    wb.seek_clip(session, 1.5).unwrap();
+    assert_eq!(drawn(wb, session), straight);
+    wb.step_clip(session, 1).unwrap();
+    assert_eq!(at(wb, session).frame, 91);
+    wb.step_clip(session, -2).unwrap();
+    assert_eq!(at(wb, session).frame, 89);
+    wb.step_clip(session, 1).unwrap();
+    assert_eq!(drawn(wb, session), straight, "stepped there too");
+
+    // Slowed, it plays at half the clock's pace and silent.
+    wb.set_clip_speed(session, Speed::Half).unwrap();
+    wb.play_clip(session).unwrap();
+    assert!(wb.clip_sound(session).is_none(), "silent below 1×");
+    let transport = wb.clip_timeline(session).unwrap().transport.unwrap();
+    assert_eq!(transport.silent, Some("Sound plays at 1× only."));
+    frame(&mut bench, session, 2000);
+    frame(&mut bench, session, 3000);
+    let wb = &mut bench.workbench;
+    assert!((at(wb, session).time - 2.0).abs() < 1e-3);
+
+    // Once to the end, then it stops there; played again, from the start.
+    wb.set_clip_speed(session, Speed::Full).unwrap();
+    frame(&mut bench, session, 4000);
+    frame(&mut bench, session, 6000);
+    let wb = &mut bench.workbench;
+    let end = at(wb, session);
+    assert!(!end.playing && end.frame == 180, "{end:?}");
+    wb.play_clip(session).unwrap();
+    assert_eq!(wb.clip_sound(session).unwrap().from, 0.0);
+
+    // Looping the whole clip wraps.
+    wb.set_clip_loop(session, Looping::Whole).unwrap();
+    frame(&mut bench, session, 7000);
+    frame(&mut bench, session, 10_500);
+    let wb = &mut bench.workbench;
+    let wrapped = at(wb, session);
+    assert!(
+        wrapped.playing && (wrapped.time - 0.5).abs() < 1e-3,
+        "{wrapped:?}"
+    );
+
+    wb.release_clip(session).unwrap();
+    assert!(wb.replica(session).unwrap().clip_at().is_none());
+    assert_eq!(drawn(wb, session), rest, "the pose comes back");
+    assert_eq!(wb.replica(session).unwrap().rev(), rev, "never an edit");
+}
+
+#[test]
+fn a_drag_on_the_timeline_chooses_a_span_that_loops() {
+    let (mut bench, session, _dir) = lan();
+    let clip = put(
+        &bench,
+        session,
+        "Hair in motion",
+        None,
+        Some(tone()),
+        Vec::new(),
+    );
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+
+    wb.timeline_press(session, 1.8).unwrap();
+    wb.timeline_drag(session, 1.81).unwrap();
+    assert!(
+        wb.clip_timeline(session)
+            .unwrap()
+            .transport
+            .unwrap()
+            .span
+            .is_none(),
+        "a nudge is a press"
+    );
+    wb.timeline_drag(session, 1.2).unwrap();
+    wb.timeline_release(session).unwrap();
+    let transport = wb.clip_timeline(session).unwrap().transport.unwrap();
+    let span = transport.span.unwrap();
+    assert_eq!((span.from, span.to), (1.2, 1.8));
+    assert_eq!(span.text, "span 1.20–1.80 s");
+    assert!(transport.loops[2].active && transport.playing);
+    assert_eq!(transport.comment, "Comment on 1.20–1.80 s");
+    let cue = wb.clip_sound(session).unwrap();
+    assert_eq!((cue.from, cue.looping), (1.2, Some((1.2, 1.8))));
+
+    frame(&mut bench, session, 1000);
+    frame(&mut bench, session, 1700);
+    let now = at(&bench.workbench, session);
+    assert!((now.time - 1.3).abs() < 1e-3, "looped back: {now:?}");
+
+    let wb = &mut bench.workbench;
+    wb.clear_span(session).unwrap();
+    let transport = wb.clip_timeline(session).unwrap().transport.unwrap();
+    assert!(transport.span.is_none() && transport.loops[0].active);
+}
+
+#[test]
+fn comments_at_moments_and_spans_mark_the_timeline_by_how_far_they_went() {
+    let _gpu = gpu();
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Hair in motion", None, None, Vec::new());
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+
+    // C at a paused moment.
+    wb.seek_clip(session, 1.4).unwrap();
+    wb.comment_on_selection(session).unwrap();
+    let composer = wb.review_panel(session).unwrap().composer.unwrap();
+    assert_eq!(composer.place.unwrap().label, "Hair in motion · 1.40 s");
+    let moment = wb
+        .submit_comment(session, "The fringe snaps back here.")
+        .unwrap();
+
+    // A span loops while the comment is written.
+    wb.loop_span(session, 1.2, 1.8).unwrap();
+    wb.comment_at_playhead(session).unwrap();
+    assert!(at(wb, session).playing);
+    let span = wb.submit_comment(session, "Let it settle.").unwrap();
+
+    let thread = wb
+        .review_panel(session)
+        .unwrap()
+        .threads
+        .into_iter()
+        .find(|t| t.thread == span)
+        .unwrap();
+    assert_eq!(
+        thread.comments[0].place.as_ref().unwrap().label,
+        "Hair in motion · 1.20–1.80 s"
+    );
+    assert!(thread.comments[0].place.as_ref().unwrap().show.is_none());
+
+    let markers = wb
+        .clip_timeline(session)
+        .unwrap()
+        .transport
+        .unwrap()
+        .markers;
+    let marks: Vec<(ThreadId, f32, Option<f32>, MarkerState)> = markers
+        .iter()
+        .map(|m| (m.thread, m.from, m.to, m.state))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            (moment, 1.4, None, MarkerState::Unsent),
+            (span, 1.2, Some(1.8), MarkerState::Unsent),
+        ]
+    );
+
+    // Sent; then the agent answers one.
+    wb.send_review(session).unwrap();
+    bench.settle();
+    body(bench.agent(Command::ReviewCommentAdd {
+        session,
+        thread: moment,
+        author: claude(),
+        body: "Damped it.".into(),
+        images: Vec::new(),
+        key: None,
+        version: None,
+        place: None,
+        options: Vec::new(),
+    }));
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    let markers = wb
+        .clip_timeline(session)
+        .unwrap()
+        .transport
+        .unwrap()
+        .markers;
+    assert_eq!(
+        markers.iter().map(|m| m.state).collect::<Vec<_>>(),
+        [MarkerState::Answered, MarkerState::Sent]
+    );
+
+    // A marker seeks to its moment and opens its thread.
+    wb.clear_span(session).unwrap();
+    wb.open_marker(session, moment, markers[0].comment).unwrap();
+    assert_eq!(at(wb, session).frame, 84);
+    assert!(
+        wb.review_panel(session)
+            .unwrap()
+            .threads
+            .iter()
+            .any(|t| t.thread == moment && t.focused)
+    );
+}
+
+/// Where on the viewport the model's middle is drawn.
+fn middle(wb: &Workbench, session: SessionId) -> Vec2 {
+    let scene = wb.shown(session).unwrap().scene().clone();
+    let held = scene.lock();
+    let bounds = held.view().bounds().unwrap();
+    let centre = (bounds.min + bounds.max) * 0.5;
+    camera::screen_at(held.camera(), held.logical_size(), centre)
+}
+
+#[test]
+fn a_click_on_a_paused_frame_leaves_a_spot_with_the_parts_under_it() {
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Head sweep", None, None, Vec::new());
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.seek_clip(session, 0.75).unwrap();
+    assert_eq!(wb.look_tool(), LookTool::Look);
+    let before = wb.replica(session).unwrap().rev();
+
+    let at = middle(wb, session);
+    wb.pointer_down(session, PointerEvent::primary(at)).unwrap();
+    wb.pointer_up(session, PointerEvent::primary(at)).unwrap();
+    let composer = wb.review_panel(session).unwrap().composer.unwrap();
+    let place = composer.place.unwrap();
+    assert!(
+        place.label.starts_with("Head sweep · 0.75 s · spot on "),
+        "{}",
+        place.label
+    );
+    let ReviewTarget::Node { node } = composer.target else {
+        panic!("aimed at the part under the spot")
+    };
+    assert_eq!(wb.shown(session).unwrap().selection(), Some(&node));
+    let spots = wb.shown(session).unwrap().scene().lock().spots().to_vec();
+    assert_eq!(spots.len(), 1, "drawn over the frame");
+
+    let thread = wb.submit_comment(session, "This ear").unwrap();
+    let review = bench.host.handle(catchlight_editor_protocol::Request::new(
+        9100,
+        Command::ReviewGet { session },
+    ));
+    let ResponseBody::Review { review } = body(review) else {
+        panic!()
+    };
+    let opened = review.threads.iter().find(|t| t.thread == thread).unwrap();
+    let place = opened.comments[0].place.clone().unwrap();
+    let spot = place.spot.unwrap();
+    assert_eq!(spot.min, spot.max, "a point");
+    assert_eq!(spot.parts.first(), Some(&node));
+    assert_eq!(place.moment.unwrap().from, 0.75);
+    assert!(place.camera.is_some());
+    assert_eq!(bench.workbench.replica(session).unwrap().rev(), before);
+
+    // Playing, a click is no spot.
+    let wb = &mut bench.workbench;
+    wb.compose(session, None).unwrap();
+    wb.play_clip(session).unwrap();
+    wb.pointer_down(session, PointerEvent::primary(at)).unwrap();
+    wb.pointer_up(session, PointerEvent::primary(at)).unwrap();
+    assert!(wb.review_panel(session).unwrap().composer.is_none());
+}
+
+fn png_size(bytes: &[u8]) -> [u32; 2] {
+    let image = image::load_from_memory(bytes).unwrap();
+    [image.width(), image.height()]
+}
+
+fn image_bytes(bench: &Bench, session: SessionId, image: u64) -> Vec<u8> {
+    let (reply, payload) = bench.host.handle_with(
+        catchlight_editor_protocol::Request::new(9200, Command::ReviewImageGet { session, image }),
+        Attachments::none(),
+    );
+    body(reply);
+    payload.unwrap().bytes
+}
+
+#[test]
+fn send_attaches_the_frame_of_a_moment_and_a_sheet_of_a_span() {
+    let _gpu = gpu();
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Hair in motion", None, None, Vec::new());
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.seek_clip(session, 1.4).unwrap();
+    wb.comment_at_playhead(session).unwrap();
+    let moment = wb.submit_comment(session, "Here.").unwrap();
+    wb.loop_span(session, 1.2, 1.8).unwrap();
+    wb.comment_at_playhead(session).unwrap();
+    let span = wb.submit_comment(session, "And over this.").unwrap();
+    wb.compose(session, Some(ReviewTarget::Model)).unwrap();
+    let plain = wb.submit_comment(session, "Overall, nice.").unwrap();
+
+    wb.send_review(session).unwrap();
+    bench.settle();
+    let review = match body(bench.host.handle(catchlight_editor_protocol::Request::new(
+        9101,
+        Command::ReviewGet { session },
+    ))) {
+        ResponseBody::Review { review } => review,
+        other => panic!("{other:?}"),
+    };
+    let comment = |thread: ThreadId| {
+        review
+            .threads
+            .iter()
+            .find(|t| t.thread == thread)
+            .unwrap()
+            .comments[0]
+            .clone()
+    };
+    let at_moment = comment(moment);
+    assert_eq!(at_moment.images.len(), 1, "its frame");
+    assert_eq!(
+        at_moment.delivery,
+        catchlight_editor_protocol::ReviewDelivery::Sent
+    );
+    assert_eq!(
+        png_size(&image_bytes(&bench, session, at_moment.images[0].image)),
+        [768, 576],
+        "shaped as the viewport"
+    );
+    let at_span = comment(span);
+    assert_eq!(at_span.images.len(), 1, "its sheet");
+    let [width, height] = png_size(&image_bytes(&bench, session, at_span.images[0].image));
+    assert_eq!(
+        (width, height),
+        (4 * 384 + 3 * 4, 2 * 288 + 4),
+        "eight frames, four across"
+    );
+    assert!(comment(plain).images.is_empty(), "no place, no frame");
+    assert!(
+        bench.workbench.notices().is_empty(),
+        "{:?}",
+        bench.workbench.notices()
+    );
+}
+
+#[test]
+fn show_on_an_agents_comment_plays_its_span_through_its_camera() {
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Hair in motion", None, None, Vec::new());
+    let look = Camera {
+        center: [0.0, 900.0],
+        height: 600.0,
+    };
+    let revision = 1;
+    let asked = body(bench.agent(Command::ReviewThreadAdd {
+        session,
+        target: ReviewTarget::Model,
+        author: claude(),
+        body: "The back hair now lags the head by 80 ms here.".into(),
+        pose: Vec::new(),
+        images: Vec::new(),
+        key: None,
+        version: None,
+        place: Some(ReviewPlace {
+            moment: Some(ClipMoment {
+                clip,
+                revision,
+                from: 1.0,
+                to: Some(2.0),
+            }),
+            camera: Some(look),
+            spot: None,
+        }),
+        options: Vec::new(),
+    }));
+    let ResponseBody::ReviewThread { thread } = asked else {
+        panic!()
+    };
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.choose_instrument(Instrument::Pose);
+    let card = wb
+        .review_panel(session)
+        .unwrap()
+        .threads
+        .into_iter()
+        .find(|t| t.thread == thread.thread)
+        .unwrap();
+    let chip = card.comments[0].place.clone().unwrap();
+    assert_eq!(chip.show, Some("Show"));
+    assert_eq!(chip.label, "Hair in motion · 1.00–2.00 s");
+
+    let comment = card.comments[0].comment;
+    wb.show_place(session, thread.thread, comment).unwrap();
+    assert_eq!(wb.workspace(session).unwrap().dock, DockPanel::Timeline);
+    let transport = wb.clip_timeline(session).unwrap().transport.unwrap();
+    assert_eq!(transport.clip, ClipRef::Review(clip));
+    let span = transport.span.unwrap();
+    assert_eq!((span.from, span.to), (1.0, 2.0));
+    assert!(transport.playing && transport.loops[2].active);
+    assert_eq!(
+        transport.time_text, "1.00 / 3.00 s",
+        "from the span's start at once"
+    );
+    assert_eq!(wb.shown(session).unwrap().camera(), look);
+    assert!(
+        wb.review_panel(session)
+            .unwrap()
+            .threads
+            .iter()
+            .any(|t| t.thread == thread.thread && t.focused)
+    );
+}
+
+#[test]
+fn a_clip_camera_drives_the_view_until_the_person_takes_it() {
+    let (mut bench, session, _dir) = lan();
+    let keys = vec![
+        catchlight_editor_protocol::CameraKey {
+            frame: 0,
+            center: [0.0, 800.0],
+            height: 1000.0,
+        },
+        catchlight_editor_protocol::CameraKey {
+            frame: 180,
+            center: [0.0, 1200.0],
+            height: 400.0,
+        },
+    ];
+    let clip = put(&bench, session, "Close on the face", None, None, keys);
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.seek_clip(session, 1.5).unwrap();
+    assert_eq!(
+        wb.shown(session).unwrap().scene().lock().camera(),
+        Camera {
+            center: [0.0, 1000.0],
+            height: 700.0
+        }
+    );
+    let toggle = wb
+        .clip_timeline(session)
+        .unwrap()
+        .transport
+        .unwrap()
+        .camera
+        .unwrap();
+    assert_eq!(toggle.camera, ClipCamera::Clip);
+
+    wb.replica_mut(session).unwrap().zoom_in();
+    let toggle = wb
+        .clip_timeline(session)
+        .unwrap()
+        .transport
+        .unwrap()
+        .camera
+        .unwrap();
+    assert_eq!(
+        toggle.camera,
+        ClipCamera::Mine,
+        "a move of the person's own"
+    );
+    let mine = wb.shown(session).unwrap().scene().lock().camera();
+    wb.seek_clip(session, 2.5).unwrap();
+    assert_eq!(wb.shown(session).unwrap().scene().lock().camera(), mine);
+
+    wb.set_clip_camera(session, ClipCamera::Clip).unwrap();
+    assert_eq!(
+        wb.shown(session).unwrap().scene().lock().camera().height,
+        500.0
+    );
+}
+
+#[test]
+fn the_round_card_lists_the_rounds_clips_with_verdicts_and_its_questions() {
+    let (mut bench, session, _dir) = lan();
+    let v1 = save_version(&mut bench, session, "first pass");
+    put(&bench, session, "Rest hold", Some(v1), None, Vec::new());
+    let v2 = save_version(&mut bench, session, "Calmer fringe");
+    let sweep = put(&bench, session, "Head sweep", Some(v2), None, Vec::new());
+    let hair = put(
+        &bench,
+        session,
+        "Hair in motion",
+        Some(v2),
+        None,
+        Vec::new(),
+    );
+    let asked = body(bench.agent(Command::ReviewThreadAdd {
+        session,
+        target: ReviewTarget::Model,
+        author: claude(),
+        body: "How calm should the fringe be?".into(),
+        pose: Vec::new(),
+        images: Vec::new(),
+        key: None,
+        version: None,
+        place: None,
+        options: vec![v1, v2],
+    }));
+    let ResponseBody::ReviewThread { thread: question } = asked else {
+        panic!()
+    };
+    bench.workbench.pump();
+
+    let wb = &mut bench.workbench;
+    let card = wb.review_panel(session).unwrap().round.unwrap();
+    assert_eq!(card.version, v2);
+    assert_eq!(card.heading, format!("Round · v{v2} · 2 clips"));
+    assert_eq!(card.by, "Saved by Claude");
+    assert_eq!(card.summary.as_deref(), Some("Calmer fringe"));
+    assert_eq!(
+        card.clips
+            .iter()
+            .map(|c| (c.number, c.clip, c.title.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, sweep, "Head sweep"), (2, hair, "Hair in motion")]
+    );
+    assert!(card.clips.iter().all(|c| c.verdict.is_none()));
+
+    // A verdict opens the clip's own thread over the whole clip, once.
+    let opened = wb.set_verdict(session, sweep, Verdict::Right).unwrap();
+    let card = wb.round_card(session).unwrap();
+    assert_eq!(card.clips[0].verdict, Some(Verdict::Right));
+    assert!(card.clips[0].buttons[0].active && !card.clips[0].buttons[1].active);
+    let again = wb.set_verdict(session, sweep, Verdict::NeedsWork).unwrap();
+    assert_eq!(again, opened, "the clip's one thread");
+    assert_eq!(
+        wb.round_card(session).unwrap().clips[0].verdict,
+        Some(Verdict::NeedsWork)
+    );
+    let panel = wb.review_panel(session).unwrap();
+    let verdicts = panel.threads.iter().find(|t| t.thread == opened).unwrap();
+    assert_eq!(
+        verdicts
+            .comments
+            .iter()
+            .map(|c| c.body.clone().unwrap())
+            .collect::<Vec<_>>(),
+        ["Right", "Needs work"]
+    );
+    assert_eq!(
+        verdicts.comments[0].place.as_ref().unwrap().label,
+        "Head sweep · 0.00–3.00 s"
+    );
+    assert_eq!(verdicts.comments[0].delivery, Some("Not sent"));
+
+    // A question offers its versions; a pick is a reply pointing at one.
+    let card = wb.round_card(session).unwrap();
+    let asked = &card.questions[0];
+    assert_eq!(asked.thread, question.thread);
+    assert_eq!(asked.body, "How calm should the fringe be?");
+    assert_eq!(
+        asked
+            .options
+            .iter()
+            .map(|o| o.label.clone())
+            .collect::<Vec<_>>(),
+        [format!("A · v{v1}"), format!("B · v{v2}")]
+    );
+    assert!(asked.picked.is_none());
+    wb.pick_option(session, question.thread, v1).unwrap();
+    let card = wb.round_card(session).unwrap();
+    assert_eq!(card.questions[0].picked, Some(v1));
+    assert!(card.questions[0].options[0].picked);
+    let reply = wb
+        .review_panel(session)
+        .unwrap()
+        .threads
+        .into_iter()
+        .find(|t| t.thread == question.thread)
+        .unwrap()
+        .comments
+        .pop()
+        .unwrap();
+    assert_eq!(reply.version.unwrap().version, v1);
+    assert!(wb.pick_option(session, question.thread, 99).is_err());
+
+    // Its clip's own button plays it; a verdict is no marker on it.
+    wb.set_verdict(session, hair, Verdict::Right).unwrap();
+    wb.play_round_clip(session, hair).unwrap();
+    assert!(wb.round_card(session).unwrap().clips[1].playing);
+    assert!(at(wb, session).playing);
+    let transport = wb.clip_timeline(session).unwrap().transport.unwrap();
+    assert!(transport.markers.is_empty(), "{:?}", transport.markers);
+}
+
+#[test]
+fn a_comment_made_while_playing_is_at_the_frame_it_pauses_on() {
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Hair in motion", None, None, Vec::new());
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.play_clip(session).unwrap();
+    frame(&mut bench, session, 1000);
+    frame(&mut bench, session, 2930);
+    let wb = &mut bench.workbench;
+    assert!((at(wb, session).time - 1.93).abs() < 1e-3);
+
+    wb.comment_at_playhead(session).unwrap();
+    let paused = at(wb, session);
+    assert!(!paused.playing && paused.frame == 115, "{paused:?}");
+    let composer = wb.review_panel(session).unwrap().composer.unwrap();
+    assert_eq!(composer.place.unwrap().label, "Hair in motion · 1.92 s");
+    let thread = wb.submit_comment(session, "Here.").unwrap();
+    let markers = wb
+        .clip_timeline(session)
+        .unwrap()
+        .transport
+        .unwrap()
+        .markers;
+    let marker = markers.iter().find(|m| m.thread == thread).unwrap();
+    assert!((marker.from - 115.0 / 60.0).abs() < 1e-4, "{marker:?}");
+}
+
+#[test]
+fn a_comment_aims_at_what_the_held_version_shows_and_inspect_reveals_a_pick() {
+    let (mut bench, session, _dir) = lan();
+    let v1 = save_version(&mut bench, session, "first pass");
+    let wb = &mut bench.workbench;
+    let rows = wb.inspect_view(session).unwrap().rows;
+    let (live, held): (NodeId, NodeId) = (rows[1].node.clone(), rows[rows.len() - 1].node.clone());
+    wb.select(session, Some(live)).unwrap();
+    wb.open_version(session, v1).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    wb.inspect_select(session, &held).unwrap();
+    let new = wb.review_panel(session).unwrap().new_comment.unwrap();
+    assert_eq!(new.target, ReviewTarget::Node { node: held.clone() });
+    wb.comment_on_selection(session).unwrap();
+    assert_eq!(
+        wb.review_panel(session).unwrap().composer.unwrap().target,
+        ReviewTarget::Node { node: held.clone() }
+    );
+    wb.compose(session, None).unwrap();
+    wb.back_to_current(session).unwrap();
+
+    // A part picked in the view is the row Inspect scrolls to.
+    wb.select(session, Some(held.clone())).unwrap();
+    let view = wb.inspect_view(session).unwrap();
+    let reveal = view.reveal.unwrap();
+    assert_eq!(view.rows[reveal].node, held);
+    assert_eq!(reveal, view.rows.len() - 1);
+}

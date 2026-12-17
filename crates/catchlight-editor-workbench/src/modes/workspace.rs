@@ -135,6 +135,9 @@ pub enum DockPanel {
     RecordKeys,
     /// The review room's Pose instrument ([`Replica::pose_view`]).
     Pose,
+    /// The review room's Clip instrument, the clip timeline
+    /// ([`Workbench::clip_timeline`]).
+    Timeline,
     /// Mesh mode holds the pose: this message instead of any tab's panel.
     Held(&'static str),
 }
@@ -296,7 +299,7 @@ impl Replica {
         let dock = match (mode, chosen.dock) {
             _ if room.is_some() => match room.as_ref().map(|r| r.instrument) {
                 Some(crate::room::Instrument::Pose) => DockPanel::Pose,
-                _ => DockPanel::Animations,
+                _ => DockPanel::Timeline,
             },
             (Mode::Mesh, _) => DockPanel::Held(MESH_HOLDS),
             (_, DockTab::Params) => DockPanel::Params,

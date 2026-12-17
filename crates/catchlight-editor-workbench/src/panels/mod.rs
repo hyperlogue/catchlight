@@ -36,6 +36,7 @@ pub struct PanelState {
     pub inspect: crate::room::inspect::State,
     pub pose: crate::room::pose::State,
     pub view: crate::room::view::State,
+    pub timeline: crate::room::clips::State,
 }
 
 /// A question a panel asks the person through a prompt, holding what each

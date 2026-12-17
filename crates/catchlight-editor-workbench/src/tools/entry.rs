@@ -102,6 +102,10 @@ impl Workbench {
         if event.button != Button::Primary {
             return Ok(());
         }
+        if self.spot_press(session, event.position)? {
+            return Ok(());
+        }
+        let replica = self.viewport(session)?;
         let world = replica.world_at(event.position);
         let target = replica.press_target(world);
         if target.is_none() {
@@ -394,6 +398,7 @@ impl Workbench {
         let flips = self
             .comparing_state(session)
             .is_some_and(|compare| compare.layout == crate::room::view::CompareLayout::Flip);
+        let holds = self.holds_clip(session);
         let replica = self
             .shown_mut(session)
             .ok_or_else(|| Refusal::no_replica(session))?;
@@ -422,6 +427,18 @@ impl Workbench {
             }
             Key::Char('f' | 'F') if flips => {
                 self.flip(session)?;
+                Ok(true)
+            }
+            Key::Char('k' | 'K') if holds => {
+                self.toggle_clip_play(session)?;
+                Ok(true)
+            }
+            Key::Char(',') if holds => {
+                self.step_clip(session, -1)?;
+                Ok(true)
+            }
+            Key::Char('.') if holds => {
+                self.step_clip(session, 1)?;
                 Ok(true)
             }
             Key::Char(c) => {

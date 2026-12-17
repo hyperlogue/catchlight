@@ -18,6 +18,7 @@
 
 mod changes;
 pub mod chrome;
+mod clip_play;
 mod clock;
 mod door;
 mod host;
@@ -37,6 +38,7 @@ mod scene;
 mod tools;
 mod workbench;
 
+pub use clip_play::{ClipAt, Played};
 pub use clock::{Clock, SystemClock};
 pub use door::{Door, DoorOptions, hand_over_to};
 pub use host::{Grants, native_host};

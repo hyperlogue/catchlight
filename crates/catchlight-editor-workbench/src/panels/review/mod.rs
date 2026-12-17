@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use catchlight_editor_protocol::{
     Command, ErrorCode, ParamPose, Reply, ResponseBody, Review, ReviewAuthor, ReviewComment,
-    ReviewDelivery, ReviewTarget, ReviewThread, SessionId, ThreadId, ThreadStatus,
+    ReviewDelivery, ReviewPlace, ReviewTarget, ReviewThread, SessionId, ThreadId, ThreadStatus,
 };
 use catchlight_editor_server::{Attachments, Payload};
 
@@ -95,6 +95,9 @@ pub struct State {
     /// What the new comment is aimed at, and its images; `None` while the
     /// composer is closed.
     pub(crate) composing: Option<(ReviewTarget, Draft)>,
+    /// Where in a clip the new comment is about, while the composer holds
+    /// a place.
+    pub(crate) placing: Option<ReviewPlace>,
     /// The reply forms open, in the order opened.
     pub(crate) replies: Vec<(ThreadId, Draft)>,
     pub(crate) marking: Option<Marking>,
@@ -109,6 +112,7 @@ impl Default for State {
             tab: ThreadStatus::Open,
             focused: None,
             composing: None,
+            placing: None,
             replies: Vec::new(),
             marking: None,
             images: HashMap::new(),
@@ -162,7 +166,10 @@ impl State {
     /// Closes a comment being written, and its markup.
     fn close(&mut self, at: DraftAt) {
         match at {
-            DraftAt::Composer => self.composing = None,
+            DraftAt::Composer => {
+                self.composing = None;
+                self.placing = None;
+            }
             DraftAt::Reply(thread) => self.replies.retain(|(t, _)| *t != thread),
         }
         if self.marking.as_ref().is_some_and(|m| m.at == at) {
@@ -231,6 +238,7 @@ impl Workbench {
     pub(crate) fn review_changed(&mut self, session: SessionId) {
         if let Some(replica) = self.replica_mut(session) {
             replica.panels.review.read.get_mut().take();
+            replica.panels.timeline.review_changed();
         }
         self.review_of(session);
     }
@@ -378,15 +386,18 @@ impl Workbench {
         Ok(())
     }
 
-    /// Opens the composer on the selected node, or on the whole model.
+    /// Opens the composer on the node selected on the view shown, or on the
+    /// whole model; in the review room, with a review clip held, at the
+    /// playhead.
     pub fn comment_on_selection(&mut self, session: SessionId) -> Result<(), Refusal> {
-        let target = self
-            .replica(session)
-            .ok_or_else(|| no_session(session))?
-            .selection()
-            .map_or(ReviewTarget::Model, |node| ReviewTarget::Node {
-                node: node.clone(),
-            });
+        self.replica(session).ok_or_else(|| no_session(session))?;
+        if !self.manual_mode()
+            && self.room.instrument == crate::room::Instrument::Clip
+            && self.holds_review_clip(session)
+        {
+            return self.comment_at_playhead(session);
+        }
+        let target = self.shown_target(session);
         self.compose(session, Some(target))
     }
 
@@ -492,8 +503,12 @@ impl Workbench {
             .ok_or_else(|| not_found("the composer"))?;
         self.empty_comment(session, DraftAt::Composer, body)?;
         let pose = self
-            .replica(session)
+            .shown(session)
             .map_or_default(|r| r.presence_now().pose);
+        let place = self
+            .replica(session)
+            .and_then(|r| r.panels.review.placing.clone());
+        let version = self.viewing(session).map(|v| v.version.version);
         let images = self.upload(session, DraftAt::Composer)?;
         let done = self.send(Command::ReviewThreadAdd {
             session,
@@ -503,8 +518,8 @@ impl Workbench {
             pose,
             images,
             key: None,
-            version: None,
-            place: None,
+            version,
+            place,
             options: Vec::new(),
         })?;
         let ResponseBody::ReviewThread { thread } = done.body else {
@@ -624,25 +639,32 @@ impl Workbench {
         .map(drop)
     }
 
-    /// Hands every unsent comment to the agent.
-    /// Sends the new comments to the agent, on a job. Refused while a send
-    /// for the session is still running.
+    /// Sends the new comments to the agent, on a job: first each comment at
+    /// a moment of a review clip takes the frame the person saw, and each
+    /// at a span a review sheet of it. Refused while a send for the
+    /// session is still running.
     pub fn send_review(&mut self, session: SessionId) -> Result<JobId, Refusal> {
         self.review_state(session)?;
         if self.review_sending(session) {
             return Err(Refusal::new(ErrorCode::BadRequest, SENDING));
         }
+        let frames = self.frames_to_send(session);
         Ok(self.spawn_job(
             JobKind::ReviewSend,
             "Sending the review",
             Some(session),
             move |host| {
-                host.handle(crate::host::by_person(
+                let problems = crate::room::places::attach_frames(host, session, frames);
+                let reply = host.handle(crate::host::by_person(
                     REQUEST,
                     Command::ReviewSubmit { session },
-                ))
+                ));
+                (reply, problems)
             },
-            move |workbench, reply| {
+            move |workbench, (reply, problems)| {
+                for problem in problems {
+                    workbench.notify(NoticeLevel::Warning, Some(session), problem);
+                }
                 if let Reply::Err { message, .. } = reply {
                     workbench.notify(NoticeLevel::Error, Some(session), message);
                 }

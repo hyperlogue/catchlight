@@ -53,6 +53,8 @@ pub enum Slot {
     Inspect,
     /// The review room's Pose instrument, in the dock.
     Pose,
+    /// The review room's Clip instrument, the clip timeline, in the dock.
+    Timeline,
 }
 
 impl Slot {
@@ -60,7 +62,7 @@ impl Slot {
     /// its place gives it the visible height rather than a scrolling area.
     #[must_use]
     pub const fn scrolls_itself(self) -> bool {
-        matches!(self, Self::Artwork | Self::Params)
+        matches!(self, Self::Artwork | Self::Params | Self::Timeline)
     }
 
     #[must_use]
@@ -93,6 +95,7 @@ impl Slot {
             DockPanel::Animations => Self::Animations,
             DockPanel::RecordKeys => Self::RecordKeys,
             DockPanel::Pose => Self::Pose,
+            DockPanel::Timeline => Self::Timeline,
             DockPanel::Held(_) => return None,
         })
     }
@@ -143,6 +146,7 @@ hosted! {
     RecordKeys => record_keys,
     Inspect => inspect,
     Pose => pose,
+    Timeline => timeline,
 }
 
 /// Every panel view made so far, by slot and tab.

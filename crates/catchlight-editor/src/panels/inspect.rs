@@ -2,15 +2,19 @@
 //! with a comment button on each. Hiding a node hides it in this view
 //! only.
 
-use catchlight_editor_protocol::SessionId;
+use std::cell::Cell;
+use std::rc::Rc;
+
+use catchlight_editor_protocol::{NodeId, SessionId};
 use catchlight_editor_workbench::Workbench;
 use catchlight_editor_workbench::room::inspect::{InspectProperties, InspectRow, InspectView};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
+    Window, canvas, div, point, px,
 };
-use catchlight_ui::{Icon, IconButton, Label, TOKENS, column, row};
+use catchlight_ui::{Icon, IconButton, Label, ScrollArea, TOKENS, column, row};
 
 use super::compose::{Acts, clipped, comment_button, review_badge};
 use super::official::{empty_state, id};
@@ -21,6 +25,11 @@ pub struct View {
     bench: Entity<Bench>,
     session: SessionId,
     watch: super::Watch<InspectView>,
+    scroll: ScrollHandle,
+    /// The node last brought into view.
+    revealed: Option<NodeId>,
+    /// The selected row is to be brought into view once laid out.
+    reveal: Rc<Cell<bool>>,
 }
 
 impl View {
@@ -34,7 +43,40 @@ impl View {
             watch: super::Watch::new(session, read).observe(&bench, cx),
             bench,
             session,
+            scroll: ScrollHandle::new(),
+            revealed: None,
+            reveal: Rc::default(),
         }
+    }
+
+    /// Scrolls the tree so the selected row, wherever it was picked, shows
+    /// in the middle; a row already in view stays where it is.
+    fn revealing(&self, row: AnyElement) -> AnyElement {
+        let (scroll, pending) = (self.scroll.clone(), self.reveal.clone());
+        let probe = canvas(
+            move |bounds, window, _| {
+                if !pending.replace(false) {
+                    return;
+                }
+                let area = scroll.bounds();
+                let (top, bottom) = (area.origin.y, area.origin.y + area.size.height);
+                if bounds.origin.y >= top && bounds.origin.y + bounds.size.height <= bottom {
+                    return;
+                }
+                let offset = scroll.offset();
+                let wanted = offset.y - (bounds.origin.y - top)
+                    + (area.size.height - bounds.size.height) / 2.0;
+                let y = wanted.min(px(0.0)).max(-scroll.max_offset().y);
+                scroll.set_offset(point(offset.x, y));
+                window.refresh();
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        div().relative().child(row).child(probe).into_any_element()
     }
 
     fn acts(&self) -> Acts {
@@ -154,8 +196,25 @@ impl Render for View {
             return div().into_any_element();
         };
         let acts = self.acts();
-        let rows: Vec<AnyElement> = view.rows.iter().map(|node| self.row(node, &acts)).collect();
-        column()
+        let picked = view.reveal.map(|at| view.rows[at].node.clone());
+        if picked != self.revealed {
+            self.reveal.set(picked.is_some());
+            self.revealed = picked;
+        }
+        let rows: Vec<AnyElement> = view
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(at, node)| {
+                let row = self.row(node, &acts);
+                if view.reveal == Some(at) {
+                    self.revealing(row)
+                } else {
+                    row
+                }
+            })
+            .collect();
+        let tree = column()
             .child(
                 column()
                     .gap(px(2.0))
@@ -178,7 +237,11 @@ impl Render for View {
                     .pb(px(10.0))
                     .child(Label::hint(pick).small(true))
             }))
-            .child(column().gap(px(1.0)).px(px(4.0)).pb(px(8.0)).children(rows))
+            .child(column().gap(px(1.0)).px(px(4.0)).pb(px(8.0)).children(rows));
+        ScrollArea::new("inspect-scroll")
+            .size_full()
+            .handle(self.scroll.clone())
+            .child(tree)
             .into_any_element()
     }
 }

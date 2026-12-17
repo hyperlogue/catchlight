@@ -83,6 +83,9 @@ pub struct InspectView {
     pub properties: Option<InspectProperties>,
     /// Said under the tree while nothing is selected.
     pub pick: Option<&'static str>,
+    /// The selected row, wherever it was picked, which the tree scrolls
+    /// to show.
+    pub reveal: Option<usize>,
 }
 
 const HIDE_TITLE: &str = "Hide it in this view only; the model is unchanged";
@@ -249,6 +252,7 @@ impl Replica {
             pick: properties
                 .is_none()
                 .then_some("Pick a part here or in the view to see its properties."),
+            reveal: out.iter().position(|row| row.selected),
             rows: out,
             properties,
         }

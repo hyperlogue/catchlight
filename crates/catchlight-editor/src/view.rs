@@ -591,8 +591,7 @@ impl Shell {
                 let view = self
                     .panels
                     .view(Slot::Inspect, shown.session, &self.bench, window, cx);
-                let inspect =
-                    panel_frame().child(ScrollArea::new("inspect-scroll").size_full().child(view));
+                let inspect = panel_frame().child(view);
                 Split::new("left-split", Edge::Left, self.layout.left)
                     .limits(px(180.0), px(400.0))
                     .default_size(px(248.0))

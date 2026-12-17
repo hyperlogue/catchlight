@@ -45,6 +45,7 @@ pub struct ScrollArea {
     id: ElementId,
     axis: ScrollAxis,
     stable_gutter: bool,
+    handle: Option<ScrollHandle>,
     base: Div,
     children: Vec<AnyElement>,
 }
@@ -55,6 +56,7 @@ impl ScrollArea {
             id: id.into(),
             axis: ScrollAxis::Vertical,
             stable_gutter: false,
+            handle: None,
             base: div(),
             children: Vec::new(),
         }
@@ -70,6 +72,13 @@ impl ScrollArea {
     /// stops scrolling.
     pub const fn stable_gutter(mut self, stable: bool) -> Self {
         self.stable_gutter = stable;
+        self
+    }
+
+    /// Scrolls through `handle`, which its owner keeps to move the area
+    /// itself.
+    pub fn handle(mut self, handle: ScrollHandle) -> Self {
+        self.handle = Some(handle);
         self
     }
 }
@@ -98,10 +107,12 @@ impl Styled for ScrollArea {
 impl RenderOnce for ScrollArea {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scroll = ElementId::Name(format!("{} scroll", self.id).into());
-        let handle = window
-            .use_keyed_state(scroll.clone(), cx, |_, _| ScrollHandle::default())
-            .read(cx)
-            .clone();
+        let handle = self.handle.take().unwrap_or_else(|| {
+            window
+                .use_keyed_state(scroll.clone(), cx, |_, _| ScrollHandle::default())
+                .read(cx)
+                .clone()
+        });
         let (vertical, horizontal) = match self.axis {
             ScrollAxis::Vertical => (true, false),
             ScrollAxis::Horizontal => (false, true),

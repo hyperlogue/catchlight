@@ -1,6 +1,7 @@
 //! What the review panel, its toolbar status and the marks on other panels'
 //! rows show.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use catchlight_editor_protocol::{
@@ -14,6 +15,8 @@ use super::{
 };
 use crate::panels::official::{ParamOption, TreeEntry, param_options, plural, tree_entries};
 use crate::replica::Replica;
+use crate::room::places::PlaceChip;
+use crate::room::round::RoundCard;
 use crate::workbench::Workbench;
 
 /// `Absent`: no agent heard from lately. `Away`: some were, and none is
@@ -260,6 +263,8 @@ impl AttachmentStrip {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposerView {
     pub target: ReviewTarget,
+    /// Where in a clip the comment is about, as a chip.
+    pub place: Option<PlaceChip>,
     /// The targets offered: the composer's own first when it is none of the
     /// selection's.
     pub choices: Vec<TargetChoice>,
@@ -318,6 +323,8 @@ pub struct CommentRow {
     pub edit: &'static str,
     pub body: Option<String>,
     pub version: Option<VersionChip>,
+    /// Where in a clip it is about; [`Workbench::show_place`] plays it.
+    pub place: Option<PlaceChip>,
     pub images: Vec<ImageCell>,
 }
 
@@ -358,6 +365,9 @@ pub struct ThreadCard {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewPanel {
+    /// The newest round an agent presented, atop the conversation, outside
+    /// manual mode.
+    pub round: Option<RoundCard>,
     pub agent: AgentLine,
     pub send: SendButton,
     pub kept: Option<KeptNote>,
@@ -473,6 +483,14 @@ impl Names {
             tree: tree_entries(replica),
             params: param_options(replica),
         }
+    }
+
+    /// A node's name, or its Id when the model no longer has it.
+    fn node_name(&self, id: &catchlight_editor_protocol::NodeId) -> String {
+        self.tree
+            .iter()
+            .find(|e| &e.id == id)
+            .map_or_else(|| id.to_string(), |e| e.name.clone())
     }
 
     fn label(&self, target: &ReviewTarget) -> TargetLabel {
@@ -610,12 +628,26 @@ impl Workbench {
     #[must_use]
     pub fn review_panel(&self, session: SessionId) -> Option<ReviewPanel> {
         let replica = self.replica(session)?;
+        // What a comment is aimed at follows the view shown: a version held,
+        // or the live model.
+        let shown = self.shown(session)?;
         let review = self.review_of(session);
         let state = &replica.panels.review;
-        let names = Names::of(replica);
+        let names = Names::of(shown);
         let phase = AgentPhase::of(&review);
         let counts = Counts::of(&review);
-        let selected = replica
+        let chips: HashMap<u64, PlaceChip> = review
+            .threads
+            .iter()
+            .flat_map(|t| &t.comments)
+            .filter_map(|c| {
+                let agent = matches!(c.author, ReviewAuthor::Agent { .. });
+                let chip =
+                    self.place_chip(session, c.place.as_ref()?, agent, |id| names.node_name(id))?;
+                Some((c.comment, chip))
+            })
+            .collect();
+        let selected = shown
             .selection()
             .filter(|node| names.tree.iter().any(|e| &e.id == *node))
             .map_or(ReviewTarget::Model, |node| ReviewTarget::Node {
@@ -635,6 +667,11 @@ impl Workbench {
             active: state.tab == status,
         };
         Some(ReviewPanel {
+            round: if self.manual_mode() {
+                None
+            } else {
+                self.round_card(session)
+            },
             agent: AgentLine {
                 phase,
                 name: agents_label(&review.agents)
@@ -684,10 +721,12 @@ impl Workbench {
                     key: "C",
                 }
             }),
-            composer: state
-                .composing
-                .as_ref()
-                .map(|(target, draft)| composer(replica, &names, target, draft)),
+            composer: state.composing.as_ref().map(|(target, draft)| {
+                let place = state.placing.as_ref().and_then(|place| {
+                    self.place_chip(session, place, false, |id| names.node_name(id))
+                });
+                composer(shown, &names, target, draft, place)
+            }),
             empty: (threads.is_empty() && state.composing.is_none()).then_some(
                 if state.tab == ThreadStatus::Open {
                     "Select anything in the model and leave a comment. Send them together when \
@@ -698,7 +737,7 @@ impl Workbench {
             ),
             threads: threads
                 .into_iter()
-                .map(|t| card(t, &names, state, self.reviewer()))
+                .map(|t| card(t, &names, state, self.reviewer(), &chips))
                 .collect(),
         })
     }
@@ -739,6 +778,7 @@ fn composer(
     names: &Names,
     target: &ReviewTarget,
     draft: &Draft,
+    place: Option<PlaceChip>,
 ) -> ComposerView {
     let mut choices = offers(replica, names);
     if !choices.contains(target) {
@@ -746,6 +786,7 @@ fn composer(
     }
     ComposerView {
         target: target.clone(),
+        place,
         choices: choices
             .into_iter()
             .map(|choice| {
@@ -772,6 +813,7 @@ fn card(
     names: &Names,
     state: &State,
     reviewer: Option<&Reviewer>,
+    chips: &HashMap<u64, PlaceChip>,
 ) -> ThreadCard {
     let label = names.label(&thread.target);
     let resolved = thread.status == ThreadStatus::Resolved;
@@ -813,6 +855,7 @@ fn card(
                         label: format!("v{version}"),
                         title: format!("Open saved version {version}"),
                     }),
+                    place: chips.get(&comment.comment).cloned(),
                     images: comment
                         .images
                         .iter()

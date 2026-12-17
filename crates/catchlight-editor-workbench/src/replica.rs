@@ -272,7 +272,11 @@ impl Replica {
     }
 
     fn pose(&mut self, change: impl FnOnce(&mut EditorView) -> bool) -> bool {
-        let posed = self.change_scene(|scene| change(scene.view_mut()));
+        // Posing takes the puppet back from a clip holding it.
+        let posed = self.change_scene(|scene| {
+            scene.release_clip();
+            change(scene.view_mut())
+        });
         if posed {
             self.unfollow();
             self.presence.pose_changed(self.clock.now());
@@ -343,6 +347,11 @@ impl Replica {
         self.results.inputs.clone()
     }
 
+    /// What the last frame drawn or the last change here left.
+    pub(crate) const fn frame_results(&self) -> &FrameResults {
+        &self.results
+    }
+
     /// The clip playing as of the last frame drawn or the last change
     /// here.
     pub fn playing(&self) -> Option<Playing> {
@@ -377,6 +386,9 @@ impl Replica {
         if heard.frame <= self.results.frame {
             return;
         }
+        if let Some(camera) = heard.clip.and_then(|clip| clip.camera) {
+            self.camera = camera;
+        }
         if !heard.shows_same(&self.results) {
             if self.sweeping() && heard.params != self.results.params {
                 // The sweep's pose reaches other clients as a slider's would.
@@ -387,9 +399,11 @@ impl Replica {
         self.results = heard;
     }
 
-    /// The person's move: following an agent stops.
+    /// The person's move: following an agent stops, and so does a clip's
+    /// camera.
     pub fn set_camera(&mut self, camera: Camera) {
         self.unfollow();
+        self.change_scene(|scene| scene.change_clip(|clip| clip.set_camera(false)));
         self.put_camera(camera);
     }
 

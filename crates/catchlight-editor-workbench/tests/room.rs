@@ -132,7 +132,7 @@ fn manual_mode_brings_the_authoring_chrome_back_and_takes_it_away() {
     let workspace = wb.workspace(session).unwrap();
     let layout = workspace.room.clone().unwrap();
     assert_eq!(workspace.side, SidePanel::Review, "the conversation rail");
-    assert_eq!(workspace.dock, DockPanel::Animations, "Clip first");
+    assert_eq!(workspace.dock, DockPanel::Timeline, "Clip first");
     assert_eq!(
         layout.rail.map(|b| b.label),
         ["Look", "Inspect"],

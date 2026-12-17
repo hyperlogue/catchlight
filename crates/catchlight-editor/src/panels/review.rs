@@ -16,18 +16,20 @@ use catchlight_editor_workbench::panels::review::{
     AgentPhase, Attachment, AttachmentStrip, CommentRow, ComposerView, DraftAt, EDIT_CANCEL,
     EDIT_SAVE, ImageCell, ImageState, ReviewPanel, ThreadCard, picture,
 };
+use catchlight_editor_workbench::room::places::PlaceChip;
+use catchlight_editor_workbench::room::round::RoundCard;
 use catchlight_editor_workbench::{Button as PointerButton, Modifiers, PointerEvent, Workbench};
 
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
-    AnyElement, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    AnyElement, Bounds, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder,
     Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, canvas, div, point, px,
 };
 use catchlight_ui::{
     Button, ButtonVariant, Chip, CountBadge, Icon, IconButton, Image, ImageData, Label, Modal,
-    TOKENS, Tab, TabStrip, Tag, TextArea, TextAreaState, column, row, tooltip,
+    TOKENS, Tab, TabStrip, Tag, TextArea, TextAreaState, alpha, column, row, tooltip,
 };
 
 use crate::bench::Bench;
@@ -54,6 +56,8 @@ pub struct View {
     editing: Option<(ThreadId, u64, TextAreaState)>,
     /// Decoded once each; `None` for what will not decode.
     pictures: HashMap<PictureKey, Option<ImageData>>,
+    /// The size of each picture decoded, in pixels.
+    sizes: HashMap<PictureKey, [u32; 2]>,
     /// Where the image being marked up was last laid out, in the window.
     markup_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     marking: bool,
@@ -75,6 +79,7 @@ impl View {
             replies: HashMap::new(),
             editing: None,
             pictures: HashMap::new(),
+            sizes: HashMap::new(),
             markup_at: Rc::default(),
             marking: false,
         }
@@ -87,10 +92,12 @@ impl View {
     /// The decoded picture, made on first sight.
     fn picture(&mut self, key: PictureKey, bytes: &[u8], seen: &mut HashSet<PictureKey>) -> Option<ImageData> {
         seen.insert(key);
+        let sizes = &mut self.sizes;
         self.pictures
             .entry(key)
             .or_insert_with(|| {
                 let decoded = picture(bytes)?;
+                sizes.insert(key, [decoded.width, decoded.height]);
                 ImageData::from_rgba(decoded.width, decoded.height, decoded.rgba)
             })
             .clone()
@@ -333,6 +340,12 @@ impl View {
             .border_color(TOKENS.border)
             .bg(TOKENS.mantle)
             .child(targets)
+            .children(
+                composer
+                    .place
+                    .as_ref()
+                    .map(|chip| self.place("composer", chip, None, cx)),
+            )
             .child(Label::new(composer.field.clone()).small(true).color(TOKENS.text_secondary))
             .child(
                 TextArea::new(&field).on_submit(cx.listener(
@@ -362,6 +375,177 @@ impl View {
                             })),
                     ),
             )
+    }
+
+    /// Where in a clip a comment is about; an agent's plays it on "Show".
+    fn place(
+        &self,
+        key: &str,
+        chip: &PlaceChip,
+        shows: Option<(ThreadId, u64)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = &TOKENS;
+        let session = self.session;
+        let mut line = row()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(Icon::Film.sized(px(12.0)).text_color(t.accent))
+            .child(
+                div()
+                    .id(id(format!("{key} place")))
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .tooltip(tooltip(chip.label.clone()))
+                    .child(Label::new(chip.label.clone()).small(true).color(t.text_secondary)),
+            );
+        if let (Some(show), Some((thread, comment))) = (chip.show, shows) {
+            line = line.child(
+                Button::new(id(format!("{key} show")), show)
+                    .icon(Icon::Play)
+                    .compact(true)
+                    .tooltip(chip.title)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.act(cx, |workbench| {
+                            drop(workbench.show_place(session, thread, comment));
+                        });
+                    })),
+            );
+        }
+        line
+    }
+
+    /// The newest round an agent presented: its summary, each clip with
+    /// its verdict, and the questions with their options.
+    fn round(&self, card: &RoundCard, cx: &mut Context<Self>) -> Div {
+        let t = &TOKENS;
+        let session = self.session;
+        let mut clips = column().gap(px(6.0));
+        for clip in &card.clips {
+            let number = clip.clip;
+            let line = row()
+                .gap(px(6.0))
+                .min_w_0()
+                .child(
+                    IconButton::new(
+                        id(format!("round clip {number} play")),
+                        Icon::Play,
+                        clip.play.clone(),
+                    )
+                    .compact(true)
+                    .selected(clip.playing)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |workbench| drop(workbench.play_round_clip(session, number)));
+                    })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.0))
+                        .text_color(t.text)
+                        .child(format!("{}. {}", clip.number, clip.title)),
+                )
+                .child(Label::new(clip.length_text.clone()).small(true).color(t.text_dim));
+            // The verdicts sit under the title, which keeps the rail's width.
+            let mut verdicts = row().gap(px(4.0)).pl(px(30.0));
+            for button in &clip.buttons {
+                let verdict = button.verdict;
+                verdicts = verdicts.child(
+                    Button::new(
+                        id(format!("round clip {number} {}", button.label)),
+                        button.label,
+                    )
+                    .compact(true)
+                    .selected(button.active)
+                    .tooltip(button.title.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |workbench| {
+                            drop(workbench.set_verdict(session, number, verdict));
+                        });
+                    })),
+                );
+            }
+            clips = clips.child(column().gap(px(2.0)).child(line).child(verdicts));
+        }
+        let mut questions = column().gap(px(8.0));
+        for question in &card.questions {
+            let thread = question.thread;
+            let mut options = row().gap(px(4.0)).flex_wrap();
+            for option in &question.options {
+                let version = option.version;
+                options = options.child(
+                    Button::new(
+                        id(format!("question {} option {version}", question.comment)),
+                        option.label.clone(),
+                    )
+                    .compact(true)
+                    .selected(option.picked)
+                    .tooltip(option.title.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.act(cx, |workbench| {
+                            drop(workbench.pick_option(session, thread, version));
+                        });
+                    })),
+                );
+            }
+            questions = questions.child(
+                column()
+                    .gap(px(4.0))
+                    .child(
+                        row()
+                            .gap(px(6.0))
+                            .child(Icon::Spark.sized(px(12.0)).text_color(t.agent))
+                            .child(Label::new(question.author.clone()).small(true).color(t.agent)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(t.text_secondary)
+                            .child(question.body.clone()),
+                    )
+                    .child(options),
+            );
+        }
+        column()
+            .gap(px(8.0))
+            .p(px(10.0))
+            .rounded(t.radius)
+            .border_1()
+            .border_color(alpha(t.agent, 0.5))
+            .bg(t.agent_soft)
+            .child(
+                row()
+                    .gap(px(6.0))
+                    .child(Icon::Film.sized(px(13.0)).text_color(t.agent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text)
+                            .child(card.heading.clone()),
+                    )
+                    .child(Label::new(card.by.clone()).small(true).color(t.text_dim)),
+            )
+            .children(card.summary.clone().map(|summary| {
+                div()
+                    .text_size(px(12.5))
+                    .text_color(t.text_secondary)
+                    .child(summary)
+            }))
+            .children(card.no_clips.map(|line| Label::hint(line).small(true)))
+            .when(!card.clips.is_empty(), |c| c.child(clips))
+            .when(!card.questions.is_empty(), |c| {
+                c.child(div().h(px(1.0)).bg(t.divider)).child(questions)
+            })
     }
 
     /// The composer closes once the comment is in, and its field with it.
@@ -441,6 +625,10 @@ impl View {
                     })),
             );
         }
+        let place = comment
+            .place
+            .as_ref()
+            .map(|chip| self.place(&format!("comment {number}"), chip, Some((thread, number)), cx));
         let mut images = row().gap(px(6.0)).flex_wrap();
         for cell in &comment.images {
             images = images.child(self.stored(cell, seen, load));
@@ -458,6 +646,7 @@ impl View {
         column()
             .gap(px(4.0))
             .child(head)
+            .children(place)
             .children(comment.body.clone().map(|body| {
                 div()
                     .text_size(px(12.5))
@@ -512,8 +701,14 @@ impl View {
 
     /// A stored image: drawn once its bytes are here, asked for otherwise.
     fn stored(&mut self, cell: &ImageCell, seen: &mut HashSet<PictureKey>, load: &mut Vec<u64>) -> AnyElement {
+        // A frame or review sheet from a clip is wide; it keeps its shape.
+        let width = self
+            .sizes
+            .get(&PictureKey::Stored(cell.image))
+            .map_or(72.0, |&[w, h]| (72.0 * w as f32 / h.max(1) as f32).clamp(72.0, 176.0));
         let frame = div()
-            .size(px(72.0))
+            .h(px(72.0))
+            .w(px(width))
             .rounded(TOKENS.radius)
             .border_1()
             .border_color(TOKENS.border)
@@ -949,6 +1144,7 @@ impl Render for View {
             .gap(px(10.0))
             .p(px(10.0))
             .child(self.header(panel, cx))
+            .children(panel.round.as_ref().map(|card| self.round(card, cx)))
             .child(self.tabs(panel, cx));
         if let Some(new) = &panel.new_comment {
             let target: ReviewTarget = new.target.clone();
@@ -996,6 +1192,7 @@ impl Render for View {
             .copied()
             .collect();
         for key in gone {
+            self.sizes.remove(&key);
             if let Some(Some(data)) = self.pictures.remove(&key) {
                 data.release(cx);
             }

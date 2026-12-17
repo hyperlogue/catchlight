@@ -10,6 +10,7 @@ use catchlight_editor_protocol::ParamId;
 use catchlight_editor_view::EditorView;
 use catchlight_player::{LiveInputValues, Playing};
 
+use crate::clip_play::{ClipAt, ClipPlay, Played};
 use crate::overlay::{self, Background, Content, OverlayStyle, Primitive};
 use crate::tools::camera;
 use crate::tools::gizmo::Gizmo;
@@ -39,6 +40,10 @@ pub struct Scene {
     /// Counts the frames [`Self::frame_results`] has finished.
     frames: u64,
     sweep: Option<Sweep>,
+    /// A clip holding the puppet, in place of posing.
+    clip: Option<ClipPlay>,
+    /// Spots on show, in world units.
+    spots: Vec<Vec2>,
 }
 
 /// A param swept through its range, never authored (`usePoseSweep` in
@@ -76,12 +81,16 @@ pub struct FrameResults {
     /// Every param something poses or drives.
     pub(crate) params: HashMap<ParamId, f32>,
     pub(crate) inputs: LiveInputValues,
+    pub(crate) clip: Option<ClipAt>,
 }
 
 impl FrameResults {
     /// The same values shown, from whichever frame.
     pub(crate) fn shows_same(&self, other: &Self) -> bool {
-        self.playing == other.playing && self.params == other.params && self.inputs == other.inputs
+        self.playing == other.playing
+            && self.params == other.params
+            && self.inputs == other.inputs
+            && self.clip == other.clip
     }
 }
 
@@ -103,6 +112,8 @@ impl Scene {
             moving: false,
             frames: 0,
             sweep: None,
+            clip: None,
+            spots: Vec::new(),
         }
     }
 
@@ -255,6 +266,7 @@ impl Scene {
                 .filter_map(|id| Some((id.clone(), view.param_value(id)?)))
                 .collect(),
             inputs: view.inputs(),
+            clip: self.clip.as_ref().map(ClipPlay::at),
         }
     }
 
@@ -263,6 +275,13 @@ impl Scene {
     /// puppet is still moving; a sweep keeps it moving.
     pub fn advance(&mut self, now: Duration) -> bool {
         let now_ms = now.as_secs_f64() * 1000.0;
+        if let Some(clip) = &mut self.clip {
+            let moving = clip.step(&mut self.view, Some(now_ms));
+            if let Some(camera) = clip.at().camera {
+                self.camera = camera;
+            }
+            return moving;
+        }
         if let Some(sweep) = &mut self.sweep {
             let started = *sweep.started_ms.get_or_insert(now_ms);
             let value = sweep.value(now_ms - started);
@@ -285,6 +304,62 @@ impl Scene {
 
     pub(crate) fn stop_sweep(&mut self) {
         self.sweep = None;
+    }
+
+    /// Holds `played` on the puppet, paused at `at` seconds, in place of
+    /// any clip held before; the person's own pose comes back with
+    /// [`Self::release_clip`].
+    pub(crate) fn hold_clip(&mut self, held: u64, played: Arc<Played>, at: f32) {
+        self.sweep = None;
+        let kept = match self.clip.take() {
+            Some(clip) => clip.into_kept(),
+            None => {
+                self.view.stop();
+                self.view.puppet().clone()
+            }
+        };
+        self.clip = Some(ClipPlay::new(held, played, &self.view, kept, at));
+        self.change_clip(|_| ());
+    }
+
+    /// Gives the puppet back to posing, as it was before a clip held it.
+    pub(crate) fn release_clip(&mut self) -> bool {
+        let Some(clip) = self.clip.take() else {
+            return false;
+        };
+        *self.view.puppet_mut() = clip.into_kept();
+        // An edit may have landed while the clip held the puppet.
+        self.view.playback_mut().update_model(|_| ());
+        self.view.tick(0.0);
+        true
+    }
+
+    /// The clip held, and where it is.
+    pub(crate) fn clip(&self) -> Option<(&Arc<Played>, ClipAt)> {
+        self.clip.as_ref().map(|clip| (clip.played(), clip.at()))
+    }
+
+    /// Changes the held clip and shows the frame it is on now.
+    pub(crate) fn change_clip<R>(&mut self, change: impl FnOnce(&mut ClipPlay) -> R) -> Option<R> {
+        let clip = self.clip.as_mut()?;
+        let result = change(clip);
+        clip.step(&mut self.view, None);
+        if let Some(camera) = clip.at().camera {
+            self.camera = camera;
+        }
+        Some(result)
+    }
+
+    /// The spots drawn over the frame, in world units.
+    pub fn spots(&self) -> &[Vec2] {
+        &self.spots
+    }
+
+    pub(crate) fn set_spots(&mut self, spots: Vec<Vec2>) {
+        if self.spots != spots {
+            self.spots = spots;
+            self.frame_wanted = true;
+        }
     }
 }
 
@@ -329,6 +404,12 @@ impl SceneHandle {
         }))
     }
 
+    /// Whether both are the one scene.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Either thread; held for one change or one frame's reads, never longer.
     pub fn lock(&self) -> MutexGuard<'_, Scene> {
         self.0.scene.lock().unwrap_or_else(PoisonError::into_inner)
@@ -357,7 +438,7 @@ impl SceneHandle {
     }
 
     /// UI thread: change the scene and ask for a frame of it.
-    pub(crate) fn change<R>(&self, change: impl FnOnce(&mut Scene) -> R) -> R {
+    pub fn change<R>(&self, change: impl FnOnce(&mut Scene) -> R) -> R {
         let result = {
             let mut scene = self.lock();
             let result = change(&mut scene);

@@ -4,11 +4,14 @@
 //! authoring tools back beside it; manual edits are drafted as threads that
 //! tell the agent what changed.
 
+pub mod clips;
 pub mod connect;
 mod drafts;
 pub mod inspect;
 mod memory;
+pub mod places;
 pub mod pose;
+pub mod round;
 pub mod rounds;
 pub mod view;
 
@@ -42,7 +45,8 @@ pub enum LookTool {
 /// The review room's instruments, in the dock under the viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Instrument {
-    /// The model's animations, played and stopped.
+    /// The clip timeline: the round's review clips and the model's
+    /// animations, played, paused, stepped, slowed and looped.
     #[default]
     Clip,
     /// Posing by hand: the standard controls, expressions and visemes
@@ -260,8 +264,14 @@ impl Workbench {
         self.room.look
     }
 
-    /// Shows an instrument in the dock, opening it.
+    /// Shows an instrument in the dock, opening it. Posing by hand takes
+    /// the puppet back from a clip holding it.
     pub fn choose_instrument(&mut self, instrument: Instrument) {
+        if instrument == Instrument::Pose
+            && let Some(session) = self.active()
+        {
+            self.release_clip(session).ok();
+        }
         self.room.instrument = instrument;
         self.chosen.dock_open = true;
         self.changes.bump();
