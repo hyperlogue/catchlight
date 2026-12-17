@@ -1,7 +1,8 @@
 //! Comments that name where they are about: a moment or a span of a review
 //! clip, the camera it was seen through, and a spot on the frame with the
 //! parts under it. On Send each carries the frames the person saw, drawn
-//! by the host, and "Show" on an agent's comment plays its place.
+//! by the host: with a spot, framed close around it, and one whole frame
+//! besides. "Show" on an agent's comment plays its place.
 
 use catchlight_core::Vec2;
 use catchlight_core::components::NodeIdx;
@@ -24,6 +25,14 @@ const SHEET_COLUMNS: u32 = 4;
 /// pixels.
 const FRAME_SIDE: f32 = 768.0;
 const CELL_SIDE: f32 = 384.0;
+/// A spot's frames show a view this many times as tall and as wide as its
+/// region, so the region fills about a third of each.
+const SPOT_FILLS: f32 = 3.0;
+/// A point's region, as a share of the height of the view it was left on.
+const POINT_REGION: f32 = 1.0 / 8.0;
+/// The least a box's region is, as that share, so a sliver is not blown up
+/// past what the frame can draw.
+const LEAST_REGION: f32 = 1.0 / 16.0;
 
 /// Why a comment cannot be made at the playhead.
 pub const NO_CLIP_HELD: &str = "Play a review clip to comment on a moment of it.";
@@ -51,6 +60,41 @@ pub(crate) struct FrameAsk {
     version: Option<u64>,
     camera: Option<Camera>,
     size: [u32; 2],
+    /// The view close around the comment's spot, which its frames take;
+    /// one whole frame through `camera` goes with them.
+    close: Option<Camera>,
+    /// The whole frame's size.
+    whole: [u32; 2],
+    /// Pictures the comment can still take.
+    room: usize,
+}
+
+/// The view that frames `spot` so its region fills about a third of a
+/// frame shaped `size`, from `seen`, the view it was left on. `None` for a
+/// point left on no known view.
+fn spot_camera(spot: &ReviewSpot, seen: Option<Camera>, size: [u32; 2]) -> Option<Camera> {
+    let aspect = if size[0] > 0 && size[1] > 0 {
+        size[0] as f32 / size[1] as f32
+    } else {
+        1.0
+    };
+    let (width, height) = (spot.max[0] - spot.min[0], spot.max[1] - spot.min[1]);
+    let point = width <= f32::EPSILON && height <= f32::EPSILON;
+    let region = match (point, seen) {
+        (true, Some(seen)) => seen.height * POINT_REGION,
+        (true, None) => return None,
+        (false, seen) => {
+            let least = seen.map_or(0.0, |seen| seen.height * LEAST_REGION);
+            height.max(width / aspect).max(least)
+        }
+    };
+    (region.is_finite() && region > 0.0).then(|| Camera {
+        center: [
+            (spot.min[0] + spot.max[0]) / 2.0,
+            (spot.min[1] + spot.max[1]) / 2.0,
+        ],
+        height: region * SPOT_FILLS,
+    })
 }
 
 impl Replica {
@@ -372,9 +416,18 @@ impl Workbench {
                 let Some(moment) = place.moment else {
                     continue;
                 };
-                if comment.images.len() >= MAX_COMMENT_IMAGES {
+                let room = MAX_COMMENT_IMAGES.saturating_sub(comment.images.len());
+                if room == 0 {
                     continue;
                 }
+                let size = frame_size(
+                    viewport,
+                    if moment.to.is_some() {
+                        CELL_SIDE
+                    } else {
+                        FRAME_SIDE
+                    },
+                );
                 asks.push(FrameAsk {
                     thread: thread.thread,
                     comment: comment.comment,
@@ -385,14 +438,13 @@ impl Workbench {
                     revision: comment.rev,
                     version: comment.version,
                     camera: place.camera,
-                    size: frame_size(
-                        viewport,
-                        if moment.to.is_some() {
-                            CELL_SIDE
-                        } else {
-                            FRAME_SIDE
-                        },
-                    ),
+                    size,
+                    close: place
+                        .spot
+                        .as_ref()
+                        .and_then(|spot| spot_camera(spot, place.camera, size)),
+                    whole: frame_size(viewport, FRAME_SIDE),
+                    room,
                 });
             }
         }
@@ -429,15 +481,15 @@ fn call(
     }
 }
 
-fn attach_frame(host: &Editor, session: SessionId, ask: &FrameAsk) -> Result<(), String> {
-    let frames = match ask.to {
-        None => ClipFrames::At { time: ask.from },
-        Some(to) => ClipFrames::Span {
-            from: Some(ask.from),
-            to: Some(to),
-            count: SHEET_FRAMES,
-        },
-    };
+/// Draws `frames` of the comment's clip through `camera` at `size`.
+fn draw(
+    host: &Editor,
+    session: SessionId,
+    ask: &FrameAsk,
+    frames: &ClipFrames,
+    camera: Option<Camera>,
+    size: [u32; 2],
+) -> Result<Vec<u8>, String> {
     let render = |revision: Option<u64>| Command::ClipRender {
         session,
         clip: Some(ask.clip),
@@ -445,9 +497,9 @@ fn attach_frame(host: &Editor, session: SessionId, ask: &FrameAsk) -> Result<(),
         frames: frames.clone(),
         version: ask.version,
         revision,
-        camera: ask.camera,
-        size: Some(ask.size),
-        columns: ask.to.map(|_| SHEET_COLUMNS),
+        camera,
+        size: Some(size),
+        columns: matches!(frames, ClipFrames::Span { .. }).then_some(SHEET_COLUMNS),
         transparent: false,
     };
     // A comment on a version names it; one on the live model, its revision,
@@ -457,13 +509,41 @@ fn attach_frame(host: &Editor, session: SessionId, ask: &FrameAsk) -> Result<(),
         None => call(host, render(Some(ask.revision)), Attachments::none())
             .or_else(|_| call(host, render(None), Attachments::none())),
     };
-    let png = drawn?.1.ok_or("the host drew no picture")?;
-    let mut image = Attachments::none();
-    image.insert("image", png);
-    let held = match call(host, Command::ReviewImageAdd { session }, image)?.0 {
-        ResponseBody::ReviewImage { image } => image.image,
-        _ => return Err("the host did not hold the picture".to_owned()),
+    drawn?
+        .1
+        .ok_or_else(|| "the host drew no picture".to_owned())
+}
+
+fn attach_frame(host: &Editor, session: SessionId, ask: &FrameAsk) -> Result<(), String> {
+    let frames = match ask.to {
+        None => ClipFrames::At { time: ask.from },
+        Some(to) => ClipFrames::Span {
+            from: Some(ask.from),
+            to: Some(to),
+            count: SHEET_FRAMES,
+        },
     };
+    let mut pngs = vec![draw(
+        host,
+        session,
+        ask,
+        &frames,
+        ask.close.or(ask.camera),
+        ask.size,
+    )?];
+    if ask.close.is_some() && ask.room > 1 {
+        let whole = ClipFrames::At { time: ask.from };
+        pngs.push(draw(host, session, ask, &whole, ask.camera, ask.whole)?);
+    }
+    let mut images = Vec::new();
+    for png in pngs {
+        let mut image = Attachments::none();
+        image.insert("image", png);
+        match call(host, Command::ReviewImageAdd { session }, image)?.0 {
+            ResponseBody::ReviewImage { image } => images.push(image.image),
+            _ => return Err("the host did not hold the picture".to_owned()),
+        }
+    }
     call(
         host,
         Command::ReviewCommentEdit {
@@ -471,9 +551,56 @@ fn attach_frame(host: &Editor, session: SessionId, ask: &FrameAsk) -> Result<(),
             thread: ask.thread,
             comment: ask.comment,
             body: ask.body.clone(),
-            images: vec![held],
+            images,
         },
         Attachments::none(),
     )
     .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spot(min: [f32; 2], max: [f32; 2]) -> ReviewSpot {
+        ReviewSpot {
+            min,
+            max,
+            parts: Vec::new(),
+        }
+    }
+
+    const SEEN: Camera = Camera {
+        center: [0.0, 1000.0],
+        height: 2000.0,
+    };
+
+    #[test]
+    fn a_spots_region_fills_a_third_of_its_frame() {
+        let close =
+            spot_camera(&spot([90.0, 500.0], [110.0, 700.0]), Some(SEEN), [800, 600]).unwrap();
+        assert_eq!(close.center, [100.0, 600.0]);
+        assert_eq!(close.height, 600.0, "the box's height, three times over");
+
+        let wide = spot_camera(&spot([0.0, 0.0], [800.0, 10.0]), Some(SEEN), [800, 600]).unwrap();
+        assert_eq!(
+            wide.height, 1800.0,
+            "a wide box by its width, in a frame 4:3"
+        );
+    }
+
+    #[test]
+    fn a_point_takes_its_region_from_the_view_it_was_left_on() {
+        let close = spot_camera(&spot([5.0, 6.0], [5.0, 6.0]), Some(SEEN), [800, 600]).unwrap();
+        assert_eq!(close.center, [5.0, 6.0]);
+        assert_eq!(close.height, 2000.0 / 8.0 * 3.0);
+        assert!(spot_camera(&spot([5.0, 6.0], [5.0, 6.0]), None, [800, 600]).is_none());
+
+        let sliver = spot_camera(&spot([0.0, 0.0], [1.0, 1.0]), Some(SEEN), [800, 600]).unwrap();
+        assert_eq!(
+            sliver.height,
+            2000.0 / 16.0 * 3.0,
+            "no closer than the least region"
+        );
+    }
 }

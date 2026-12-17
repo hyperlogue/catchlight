@@ -904,3 +904,74 @@ fn a_comment_aims_at_what_the_held_version_shows_and_inspect_reveals_a_pick() {
     assert_eq!(view.rows[reveal].node, held);
     assert_eq!(reveal, view.rows.len() - 1);
 }
+
+#[test]
+fn a_spots_frames_close_in_on_it_beside_one_whole_frame() {
+    let _gpu = gpu();
+    let (mut bench, session, _dir) = lan();
+    let clip = put(&bench, session, "Hair in motion", None, None, Vec::new());
+    bench.workbench.pump();
+    let wb = &mut bench.workbench;
+    wb.hold_clip(session, ClipRef::Review(clip)).unwrap();
+    wb.seek_clip(session, 1.4).unwrap();
+    let at = middle(wb, session);
+    wb.pointer_down(session, PointerEvent::primary(at)).unwrap();
+    wb.pointer_up(session, PointerEvent::primary(at)).unwrap();
+    let moment = wb.submit_comment(session, "This ear").unwrap();
+    wb.loop_span(session, 1.2, 1.8).unwrap();
+    wb.pause_clip(session).unwrap();
+    wb.pointer_down(session, PointerEvent::primary(at)).unwrap();
+    wb.pointer_up(session, PointerEvent::primary(at)).unwrap();
+    let span = wb.submit_comment(session, "Over this span").unwrap();
+
+    wb.send_review(session).unwrap();
+    bench.settle();
+    let review = match body(bench.host.handle(catchlight_editor_protocol::Request::new(
+        9102,
+        Command::ReviewGet { session },
+    ))) {
+        ResponseBody::Review { review } => review,
+        other => panic!("{other:?}"),
+    };
+    let comment = |thread: ThreadId| {
+        review
+            .threads
+            .iter()
+            .find(|t| t.thread == thread)
+            .unwrap()
+            .comments[0]
+            .clone()
+    };
+    let at_moment = comment(moment);
+    assert!(at_moment.place.as_ref().unwrap().spot.is_some());
+    assert_eq!(at_moment.images.len(), 2, "close in, then the whole frame");
+    let close = image_bytes(&bench, session, at_moment.images[0].image);
+    let whole = image_bytes(&bench, session, at_moment.images[1].image);
+    assert_eq!(png_size(&close), [768, 576]);
+    assert_eq!(png_size(&whole), [768, 576]);
+    assert_ne!(close, whole, "a closer view");
+
+    let at_span = comment(span);
+    assert_eq!(
+        at_span.place.as_ref().unwrap().moment.unwrap().to,
+        Some(1.8)
+    );
+    assert_eq!(
+        at_span.images.len(),
+        2,
+        "a close sheet, then the whole frame"
+    );
+    assert_eq!(
+        png_size(&image_bytes(&bench, session, at_span.images[0].image)),
+        [4 * 384 + 3 * 4, 2 * 288 + 4]
+    );
+    assert_eq!(
+        png_size(&image_bytes(&bench, session, at_span.images[1].image)),
+        [768, 576]
+    );
+    assert!(
+        bench.workbench.notices().is_empty(),
+        "{:?}",
+        bench.workbench.notices()
+    );
+}
