@@ -159,6 +159,7 @@ impl Workbench {
             spot: None,
             parts: Vec::new(),
             compare: None,
+            nudge: None,
         })
     }
 

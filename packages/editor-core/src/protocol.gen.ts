@@ -923,6 +923,20 @@ export type Command =
     activity?: string | null,
   }
   | {
+    "cmd": "review_nudge_render",
+    session: SessionId,
+    thread: ThreadId,
+    comment?: number | null,
+    /**
+     * In place of the comment's camera.
+     */
+    camera?: Camera | null,
+    /**
+     * Of each frame; 512 by 512 when absent.
+     */
+    size?: [number, number] | null,
+  }
+  | {
     "cmd": "review_clip_put",
     session: SessionId,
     clip?: number | null,
@@ -2372,6 +2386,10 @@ export type ReviewPlace = {
    * as B.
    */
   compare?: number | null,
+  /**
+   * The shape the person dragged the art into there.
+   */
+  nudge?: ReviewNudge | null,
 };
 
 /**
@@ -2404,6 +2422,46 @@ export type ReviewSpot = {
    * The parts under it, front to back.
    */
   parts?: Array<NodeId>,
+};
+
+/**
+ * "Like this": the shape the person dragged the art into at a comment's
+ * moment, or at its thread's pose with no moment, held as scratch and
+ * never committed. Each node is moved from where that frame of the
+ * comment's version, or its revision, drew it.
+ */
+export type ReviewNudge = {
+  /**
+   * In the order the person first moved each.
+   */
+  nodes: Array<NudgedNode>,
+};
+
+/**
+ * One node of a [`ReviewNudge`]: its vertices moved, its transform
+ * changed, or both.
+ */
+export type NudgedNode = {
+  node: NodeId,
+  /**
+   * One `[x, y]` per vertex of the part's mesh, in the part's own frame
+   * (its mesh's units and axes, as a deform binding's offsets are),
+   * added to where the frame drew each vertex. Empty when only the
+   * transform changed.
+   */
+  offsets?: Array<[number, number]>,
+  /**
+   * Added to the node's posed translation, in its parent's frame.
+   */
+  translate?: [number, number] | null,
+  /**
+   * Radians, counter-clockwise, added to its posed rotation.
+   */
+  rotate?: number | null,
+  /**
+   * Multiplies its posed scale on each axis.
+   */
+  scale?: [number, number] | null,
 };
 
 /**
@@ -2773,6 +2831,33 @@ export type SheetCell = {
    */
   x: number,
   y: number,
+};
+
+/**
+ * The PNG a [`Command::ReviewNudgeRender`] answers with: the frame without
+ * the nudge at the left and with it at the right, side by side.
+ */
+export type NudgeRenderInfo = {
+  width: number,
+  height: number,
+  /**
+   * Each frame's size in pixels; the nudged frame starts `cell[0]`
+   * pixels and a gap to the right.
+   */
+  cell: [number, number],
+  /**
+   * What both were drawn through.
+   */
+  camera: Camera,
+  /**
+   * The comment whose nudge it drew.
+   */
+  comment: number,
+  /**
+   * Nodes the nudge names that the drawn model lacks, or whose mesh no
+   * longer has as many vertices as its offsets; they are drawn unmoved.
+   */
+  skipped?: Array<NodeId>,
 };
 
 /**
@@ -3620,6 +3705,10 @@ export type ResponseBody =
   | {
     "result": "clip_render",
     render: ClipRenderInfo,
+  }
+  | {
+    "result": "nudge_render",
+    render: NudgeRenderInfo,
   }
   | {
     "result": "version",
@@ -4551,6 +4640,7 @@ export type ServerQueryCommandTag =
   | "cast_get"
   | "review_get"
   | "review_image_get"
+  | "review_nudge_render"
   | "review_clip_get"
   | "review_clip_list"
   | "review_clip_sound_get"
@@ -4711,6 +4801,10 @@ export const COMMAND_BYTES: Record<
     payload: false,
   },
   review_image_get: {
+    attachments: [],
+    payload: true,
+  },
+  review_nudge_render: {
     attachments: [],
     payload: true,
   },

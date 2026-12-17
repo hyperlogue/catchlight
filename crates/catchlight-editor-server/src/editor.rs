@@ -962,6 +962,16 @@ impl Editor {
             }
             #[cfg(target_arch = "wasm32")]
             Command::ClipRender { .. } => Err(EditorError::NativeOnly),
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::ReviewNudgeRender {
+                session,
+                thread,
+                comment,
+                camera,
+                size,
+            } => self.render_nudge(session, thread, comment, camera, size, payload),
+            #[cfg(target_arch = "wasm32")]
+            Command::ReviewNudgeRender { .. } => Err(EditorError::NativeOnly),
             Command::ExtensionSet {
                 session,
                 key,

@@ -321,6 +321,7 @@ pub(super) fn moment(clip: u64, revision: u64, from: f32, to: Option<f32>) -> Re
         spot: None,
         parts: Vec::new(),
         compare: None,
+        nudge: None,
     }
 }
 

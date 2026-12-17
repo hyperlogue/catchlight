@@ -20,9 +20,9 @@ use crate::{Editor, EditorError, Payload, PreviewError};
 const KEPT_SEEKS: usize = 4;
 /// The most frames one review sheet draws.
 const MAX_SHEET_FRAMES: usize = 64;
-const DEFAULT_SIZE: [u32; 2] = [512, 512];
+pub const DEFAULT_SIZE: [u32; 2] = [512, 512];
 /// Between the cells of a sheet, in pixels.
-const GAP: u32 = 4;
+pub const GAP: u32 = 4;
 /// Grey between a sheet's cells; it stays clear over transparency.
 const GAP_GREY: u8 = 0x80;
 /// Room around what a frame draws when it is framed on it.
@@ -49,9 +49,9 @@ struct SeekKey {
     still: bool,
 }
 
-struct Seeking {
-    model: Model,
-    seek: ClipSeek,
+pub struct Seeking {
+    pub(crate) model: Model,
+    pub(crate) seek: ClipSeek,
 }
 
 /// The seeks kept warm, most recently used last.
@@ -163,7 +163,7 @@ fn times(frames: &ClipFrames, end: f32) -> Result<Vec<f32>, EditorError> {
 }
 
 /// Framed on `bounds`, the whole of it in a `cell`-shaped frame.
-fn framing_of(bounds: catchlight_core::geometry::Bounds2, cell: [u32; 2]) -> Camera {
+pub fn framing_of(bounds: catchlight_core::geometry::Bounds2, cell: [u32; 2]) -> Camera {
     let size = bounds.max - bounds.min;
     let aspect = cell[0] as f32 / cell[1] as f32;
     let height = (size.y.max(size.x / aspect) * MARGIN).max(1.0);
@@ -174,19 +174,58 @@ fn framing_of(bounds: catchlight_core::geometry::Bounds2, cell: [u32; 2]) -> Cam
     }
 }
 
-const fn framing(camera: Camera) -> Framing {
+pub const fn framing(camera: Camera) -> Framing {
     Framing {
         center: glam::Vec2::new(camera.center[0], camera.center[1]),
         height: camera.height,
     }
 }
 
+/// A seek kept warm for a render, and what drawing through it needs.
+pub struct Seeked {
+    pub(crate) seeking: Arc<Mutex<Seeking>>,
+    /// The review clip's camera; empty for an animation.
+    pub(crate) camera_keys: Vec<CameraKey>,
+    /// The review clip's revision; `None` for an animation.
+    pub(crate) revision: Option<u64>,
+    /// The session's revision when the model was read.
+    pub(crate) rev: Option<u64>,
+}
+
 impl Editor {
-    pub(crate) fn render_clip(
+    /// The model a render draws: the saved `version`'s, the live one as the
+    /// history keeps it at `revision`, or the live one; and the session's
+    /// revision when it was read.
+    pub(crate) fn drawn_model(
         &self,
-        ask: &RenderAsk,
-        payload: &mut Option<Payload>,
-    ) -> Result<Captured<ResponseBody>, EditorError> {
+        session: SessionId,
+        version: Option<u64>,
+        revision: Option<u64>,
+    ) -> Result<(Model, Option<u64>), EditorError> {
+        let live = self.with_session_captured(session, |s| match revision {
+            None => Ok(s.model.clone()),
+            Some(revision) => {
+                let entry = s.history.resolve(revision)?;
+                Ok(s.history.model_at(entry)?.clone())
+            }
+        })?;
+        let model = match (version, revision) {
+            (None, _) => live.value,
+            (Some(_), Some(_)) => return Err(bad("draw a version or a revision, one of them")),
+            (Some(version), None) => match self.seeks.version_model(session, version) {
+                Some(model) => model,
+                None => {
+                    let (_, bytes) =
+                        self.with_session(session, |s| s.versions.bytes(&s.files, version))?;
+                    Model::from_clm_bytes(&bytes)?
+                }
+            },
+        };
+        Ok((model, live.rev))
+    }
+
+    /// The seek `ask`'s clip plays on, kept warm.
+    pub(crate) fn seeked(&self, ask: &RenderAsk) -> Result<Seeked, EditorError> {
         let source = match (ask.clip, &ask.animation) {
             (Some(clip), None) => {
                 let (clip, sound) = self.with_session(ask.session, |s| {
@@ -203,34 +242,8 @@ impl Editor {
             (None, Some(name)) => Source::Animation(name.clone()),
             _ => return Err(bad("render a review clip or an animation, one of them")),
         };
-        if ask.focus.is_some() && ask.camera.is_some() {
-            return Err(bad("frame on a zone or through a camera, one of them"));
-        }
         let session = ask.session;
-        let [width, height] = ask.size.unwrap_or(DEFAULT_SIZE);
-        if width == 0 || height == 0 {
-            return Err(bad("a frame is at least one pixel each way"));
-        }
-        let live = self.with_session_captured(session, |s| match ask.revision {
-            None => Ok(s.model.clone()),
-            Some(revision) => {
-                let entry = s.history.resolve(revision)?;
-                Ok(s.history.model_at(entry)?.clone())
-            }
-        })?;
-        let rev = live.rev;
-        let model = match (ask.version, ask.revision) {
-            (None, _) => live.value,
-            (Some(_), Some(_)) => return Err(bad("draw a version or a revision, one of them")),
-            (Some(version), None) => match self.seeks.version_model(session, version) {
-                Some(model) => model,
-                None => {
-                    let (_, bytes) =
-                        self.with_session(session, |s| s.versions.bytes(&s.files, version))?;
-                    Model::from_clm_bytes(&bytes)?
-                }
-            },
-        };
+        let (model, rev) = self.drawn_model(session, ask.version, ask.revision)?;
         let key = SeekKey {
             session,
             model: match ask.version {
@@ -286,6 +299,33 @@ impl Editor {
                 self.seeks.insert(key, Seeking { model, seek })
             }
         };
+        Ok(Seeked {
+            seeking,
+            camera_keys,
+            revision,
+            rev,
+        })
+    }
+
+    pub(crate) fn render_clip(
+        &self,
+        ask: &RenderAsk,
+        payload: &mut Option<Payload>,
+    ) -> Result<Captured<ResponseBody>, EditorError> {
+        if ask.focus.is_some() && ask.camera.is_some() {
+            return Err(bad("frame on a zone or through a camera, one of them"));
+        }
+        let session = ask.session;
+        let [width, height] = ask.size.unwrap_or(DEFAULT_SIZE);
+        if width == 0 || height == 0 {
+            return Err(bad("a frame is at least one pixel each way"));
+        }
+        let Seeked {
+            seeking,
+            camera_keys,
+            revision,
+            rev,
+        } = self.seeked(ask)?;
         let mut seeking = lock(&seeking);
         let Seeking { model, seek } = &mut *seeking;
 
@@ -425,7 +465,7 @@ impl Editor {
 
 /// The frames, each a PNG, laid out where `cells` put them; with
 /// `labelled`, each cell's height, its time written in its top-left corner.
-fn sheet(
+pub fn sheet(
     frames: &[Vec<u8>],
     cells: &[SheetCell],
     size: [u32; 2],

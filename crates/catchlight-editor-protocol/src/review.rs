@@ -138,6 +138,65 @@ pub struct ReviewPlace {
     /// as B.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compare: Option<u64>,
+    /// The shape the person dragged the art into there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudge: Option<ReviewNudge>,
+}
+
+/// "Like this": the shape the person dragged the art into at a comment's
+/// moment, or at its thread's pose with no moment, held as scratch and
+/// never committed. Each node is moved from where that frame of the
+/// comment's version, or its revision, drew it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ReviewNudge {
+    /// In the order the person first moved each.
+    pub nodes: Vec<NudgedNode>,
+}
+
+/// One node of a [`ReviewNudge`]: its vertices moved, its transform
+/// changed, or both.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct NudgedNode {
+    pub node: NodeId,
+    /// One `[x, y]` per vertex of the part's mesh, in the part's own frame
+    /// (its mesh's units and axes, as a deform binding's offsets are),
+    /// added to where the frame drew each vertex. Empty when only the
+    /// transform changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offsets: Vec<[f32; 2]>,
+    /// Added to the node's posed translation, in its parent's frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate: Option<[f32; 2]>,
+    /// Radians, counter-clockwise, added to its posed rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate: Option<f32>,
+    /// Multiplies its posed scale on each axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<[f32; 2]>,
+}
+
+/// The PNG a [`Command::ReviewNudgeRender`] answers with: the frame without
+/// the nudge at the left and with it at the right, side by side.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct NudgeRenderInfo {
+    pub width: u32,
+    pub height: u32,
+    /// Each frame's size in pixels; the nudged frame starts `cell[0]`
+    /// pixels and a gap to the right.
+    pub cell: [u32; 2],
+    /// What both were drawn through.
+    pub camera: Camera,
+    /// The comment whose nudge it drew.
+    pub comment: u64,
+    /// Nodes the nudge names that the drawn model lacks, or whose mesh no
+    /// longer has as many vertices as its offsets; they are drawn unmoved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<NodeId>,
 }
 
 /// A moment of a review clip, or with `to` the span from it to a later one.

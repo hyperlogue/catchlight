@@ -17,12 +17,16 @@ from catchlight.protocol_gen import (
     ClipLane,
     ClipMoment,
     LaneInterpolation,
+    NodeAdd,
+    NodeKindArg,
+    NudgedNode,
     ParamAdd,
     ParamPose,
     ResponseBodyParam,
     ReviewAuthorHuman,
     ReviewDelivery,
     ReviewIdentity,
+    ReviewNudge,
     ReviewPlace,
     ReviewSpot,
     ThreadStatus,
@@ -150,6 +154,28 @@ def test_the_person_picks_one_of_an_agents_options(either: Client) -> None:
     assert picked.comments[-1].version == slower
     with pytest.raises(ProtocolError) as raised:
         either.review_reply(session, asked.thread, "mine", agent=None, options=[calmer])
+    assert raised.value.code is ErrorCode.BAD_REQUEST
+
+
+def test_a_nudge_rides_on_a_comment_and_draws_beside_its_frame(
+    either: Client, tmp_path: Path
+) -> None:
+    session = either.new()
+    _, clip = turn_clip(either, session)
+    either.send(NodeAdd(session=session, parent="root", kind=NodeKindArg.GROUP, node="arm"))
+    nudge = ReviewNudge(nodes=[NudgedNode(node="arm", translate=(4.0, -2.0), rotate=0.2)])
+    place = ReviewPlace(moment=ClipMoment(clip=clip, revision=1, from_=0.5), nudge=nudge)
+    opened = either.review_open(session, "", agent=None, place=place)
+    (first,) = opened.comments
+    assert first.place is not None and first.place.nudge == nudge
+
+    out = tmp_path / "nudge.png"
+    drawn = either.review_nudge_render(session, opened.thread, size=(40, 30), out=out)
+    assert png_size(drawn) == (40 * 2 + 4, 30), "the frame, then the nudged frame"
+    assert out.read_bytes() == drawn
+    plain = either.review_open(session, "no nudge", agent=None)
+    with pytest.raises(ProtocolError) as raised:
+        either.review_nudge_render(session, plain.thread)
     assert raised.value.code is ErrorCode.BAD_REQUEST
 
 

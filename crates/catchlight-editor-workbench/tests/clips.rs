@@ -633,6 +633,7 @@ fn show_on_an_agents_comment_plays_its_span_through_its_camera() {
             spot: None,
             parts: Vec::new(),
             compare: None,
+            nudge: None,
         }),
         options: Vec::new(),
     }));
@@ -959,6 +960,7 @@ fn shown_beside(
             spot: None,
             parts: Vec::new(),
             compare: Some(compare),
+            nudge: None,
         }),
         options: Vec::new(),
     }));
@@ -1086,6 +1088,7 @@ fn choosing_an_option_shows_it_against_the_other_before_a_pick() {
             spot: None,
             parts: Vec::new(),
             compare: None,
+            nudge: None,
         }),
         options: vec![v1, v2],
     }));

@@ -2640,6 +2640,34 @@ class ReviewStatus:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ReviewNudgeRender:
+    """Draw the nudge on comment `comment` of `thread`, or on the thread's
+    first comment that holds one, as the reply's PNG payload: the frame
+    it was made on, and that frame with it, side by side. Changes
+    nothing. The frame is the comment's moment, played as
+    [`Command::ClipRender`] plays it, or the thread's pose; of the
+    comment's version, or of its revision while the history keeps it.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "review_nudge_render"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    thread: ThreadId
+    comment: int | None = None
+    # In place of the comment's camera.
+    camera: Camera | None = None
+    # Of each frame; 512 by 512 when absent.
+    size: tuple[int, int] | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ReviewClipPut:
     """Write a review clip, or replace clip `clip` whole, its sound included.
     Attachment `sound`, when sent, is a WAV file of 16-bit or float PCM in
@@ -3259,6 +3287,7 @@ Command = (
     | ReviewClaim
     | ReviewRelease
     | ReviewStatus
+    | ReviewNudgeRender
     | ReviewClipPut
     | ReviewClipGet
     | ReviewClipList
@@ -3406,6 +3435,7 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "review_claim": ReviewClaim,
     "review_release": ReviewRelease,
     "review_status": ReviewStatus,
+    "review_nudge_render": ReviewNudgeRender,
     "review_clip_put": ReviewClipPut,
     "review_clip_get": ReviewClipGet,
     "review_clip_list": ReviewClipList,
@@ -3566,6 +3596,7 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "review_claim": CommandKind.REVIEW,
     "review_release": CommandKind.REVIEW,
     "review_status": CommandKind.REVIEW,
+    "review_nudge_render": CommandKind.SERVER_QUERY,
     "review_clip_put": CommandKind.REVIEW,
     "review_clip_get": CommandKind.SERVER_QUERY,
     "review_clip_list": CommandKind.SERVER_QUERY,
@@ -3716,6 +3747,10 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
         False,
     ),
     "review_image_get": CommandBytes(
+        (),
+        True,
+    ),
+    "review_nudge_render": CommandBytes(
         (),
         True,
     ),
@@ -3937,6 +3972,7 @@ ServerQueryCommand = (
     | CastGet
     | ReviewGet
     | ReviewImageGet
+    | ReviewNudgeRender
     | ReviewClipGet
     | ReviewClipList
     | ReviewClipSoundGet
@@ -5717,6 +5753,8 @@ class ReviewPlace:
     # it, as A, with the comment's version, or with Live when it has none,
     # as B.
     compare: int | None = None
+    # The shape the person dragged the art into there.
+    nudge: ReviewNudge | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -5746,6 +5784,38 @@ class ReviewSpot:
     max: tuple[float, float]
     # The parts under it, front to back.
     parts: list[NodeId] = field(default_factory=list)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewNudge:
+    """"Like this": the shape the person dragged the art into at a comment's
+    moment, or at its thread's pose with no moment, held as scratch and
+    never committed. Each node is moved from where that frame of the
+    comment's version, or its revision, drew it.
+    """
+
+    # In the order the person first moved each.
+    nodes: list[NudgedNode]
+
+
+@dataclass(frozen=True, kw_only=True)
+class NudgedNode:
+    """One node of a [`ReviewNudge`]: its vertices moved, its transform
+    changed, or both.
+    """
+
+    node: NodeId
+    # One `[x, y]` per vertex of the part's mesh, in the part's own frame
+    # (its mesh's units and axes, as a deform binding's offsets are),
+    # added to where the frame drew each vertex. Empty when only the
+    # transform changed.
+    offsets: list[tuple[float, float]] = field(default_factory=list)
+    # Added to the node's posed translation, in its parent's frame.
+    translate: tuple[float, float] | None = None
+    # Radians, counter-clockwise, added to its posed rotation.
+    rotate: float | None = None
+    # Multiplies its posed scale on each axis.
+    scale: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -6221,6 +6291,26 @@ class SheetCell:
     # Its top-left corner in the PNG, in pixels.
     x: int
     y: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class NudgeRenderInfo:
+    """The PNG a [`Command::ReviewNudgeRender`] answers with: the frame without
+    the nudge at the left and with it at the right, side by side.
+    """
+
+    width: int
+    height: int
+    # Each frame's size in pixels; the nudged frame starts `cell[0]`
+    # pixels and a gap to the right.
+    cell: tuple[int, int]
+    # What both were drawn through.
+    camera: Camera
+    # The comment whose nudge it drew.
+    comment: int
+    # Nodes the nudge names that the drawn model lacks, or whose mesh no
+    # longer has as many vertices as its offsets; they are drawn unmoved.
+    skipped: list[NodeId] = field(default_factory=list)
 
 # An extension key uses the Id charset and requires an interior dot.
 # For vendor keys, prefer a reverse-domain prefix such as `org.example`
@@ -7876,6 +7966,20 @@ class ResponseBodyClipRender:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ResponseBodyNudgeRender:
+    """What the PNG payload shows."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "nudge_render"
+
+    render: NudgeRenderInfo
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ResponseBodyVersion:
     """The version saved, or the one whose `.clm` is this reply's payload."""
 
@@ -8054,6 +8158,7 @@ ResponseBody = (
     | ResponseBodyReviewClipSound
     | ResponseBodyReviewClipsMade
     | ResponseBodyClipRender
+    | ResponseBodyNudgeRender
     | ResponseBodyVersion
     | ResponseBodyVersions
     | ResponseBodyModelDiff
@@ -8135,6 +8240,7 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "review_clip_sound": ResponseBodyReviewClipSound,
     "review_clips_made": ResponseBodyReviewClipsMade,
     "clip_render": ResponseBodyClipRender,
+    "nudge_render": ResponseBodyNudgeRender,
     "version": ResponseBodyVersion,
     "versions": ResponseBodyVersions,
     "model_diff": ResponseBodyModelDiff,
@@ -9148,6 +9254,7 @@ __all__ = [
     "ReviewClaim",
     "ReviewRelease",
     "ReviewStatus",
+    "ReviewNudgeRender",
     "ReviewClipPut",
     "ReviewClipGet",
     "ReviewClipList",
@@ -9322,6 +9429,8 @@ __all__ = [
     "ReviewPlace",
     "ClipMoment",
     "ReviewSpot",
+    "ReviewNudge",
+    "NudgedNode",
     "ReviewClip",
     "ReviewClipInfo",
     "ClipReplay",
@@ -9352,6 +9461,7 @@ __all__ = [
     "parse_clip_frames",
     "ClipRenderInfo",
     "SheetCell",
+    "NudgeRenderInfo",
     "ExtensionKey",
     "ExtensionSetJson",
     "ExtensionSetBytes",
@@ -9475,6 +9585,7 @@ __all__ = [
     "ResponseBodyReviewClipSound",
     "ResponseBodyReviewClipsMade",
     "ResponseBodyClipRender",
+    "ResponseBodyNudgeRender",
     "ResponseBodyVersion",
     "ResponseBodyVersions",
     "ResponseBodyModelDiff",

@@ -7,6 +7,8 @@ mod commands;
 mod document;
 mod images;
 mod make;
+#[cfg(not(target_arch = "wasm32"))]
+mod nudge;
 mod state;
 #[cfg(test)]
 mod tests;

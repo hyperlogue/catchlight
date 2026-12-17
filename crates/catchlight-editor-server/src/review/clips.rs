@@ -34,6 +34,11 @@ const MAX_OLDER: usize = 16;
 /// More than a question needs; a pick is easier among few.
 const MAX_OPTIONS: usize = 8;
 const MAX_SPOT_PARTS: usize = 64;
+/// As many as a spot names.
+const MAX_NUDGE_NODES: usize = 64;
+/// Every offset of a nudge together; a request's JSON limit is reached
+/// about here.
+const MAX_NUDGE_VERTICES: usize = 32_768;
 
 /// A retry key and what was put under it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -456,11 +461,15 @@ impl ReviewState {
             spot.min = [min[0].min(max[0]), min[1].min(max[1])];
             spot.max = [min[0].max(max[0]), min[1].max(max[1])];
         }
+        if let Some(nudge) = &place.nudge {
+            check_nudge(nudge)?;
+        }
         if place.moment.is_none()
             && place.camera.is_none()
             && place.spot.is_none()
             && place.parts.is_empty()
             && place.compare.is_none()
+            && place.nudge.is_none()
         {
             draft.place = None;
         }
@@ -472,6 +481,57 @@ impl ReviewState {
         self.clips.remove(at);
         Ok(())
     }
+}
+
+/// A nudge moves each of its nodes, once each, by finite amounts. Whether
+/// the model has them is read when it is drawn: a comment may be about a
+/// version's model.
+fn check_nudge(nudge: &ReviewNudge) -> Result<(), EditorError> {
+    if nudge.nodes.is_empty() {
+        return Err(bad("a nudge moves at least one node"));
+    }
+    if nudge.nodes.len() > MAX_NUDGE_NODES {
+        return Err(EditorError::Limit {
+            resource: "review_nudge_nodes",
+            limit: MAX_NUDGE_NODES as u64,
+            requested: nudge.nodes.len() as u64,
+        });
+    }
+    let vertices: usize = nudge.nodes.iter().map(|n| n.offsets.len()).sum();
+    if vertices > MAX_NUDGE_VERTICES {
+        return Err(EditorError::Limit {
+            resource: "review_nudge_vertices",
+            limit: MAX_NUDGE_VERTICES as u64,
+            requested: vertices as u64,
+        });
+    }
+    for (at, nudged) in nudge.nodes.iter().enumerate() {
+        let node = &nudged.node;
+        if nudge.nodes[..at].iter().any(|n| n.node == *node) {
+            return Err(bad(format!("a nudge names node {node} once")));
+        }
+        let finite = nudged.offsets.iter().all(|o| finite(o))
+            && nudged.translate.is_none_or(|t| finite(&t))
+            && nudged.rotate.is_none_or(f32::is_finite)
+            && nudged
+                .scale
+                .is_none_or(|s| finite(&s) && s.iter().all(|f| *f != 0.0));
+        if !finite {
+            return Err(bad(format!(
+                "node {node}'s nudge is finite, and its scale is not zero"
+            )));
+        }
+        if nudged.offsets.is_empty()
+            && nudged.translate.is_none()
+            && nudged.rotate.is_none()
+            && nudged.scale.is_none()
+        {
+            return Err(bad(format!(
+                "node {node}'s nudge moves its vertices or its transform"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// What a WAV file holds, refusing one that lip sync cannot read.

@@ -308,6 +308,12 @@ pub fn print_body(body: &ResponseBody) {
         | ResponseBody::ReviewClaimed { .. } => {
             print!("{}", review::describe(body, true, None).unwrap_or_default());
         }
+        ResponseBody::NudgeRender { render } => {
+            println!(
+                "the nudge on comment {}: {}x{}, the frame and then the nudged frame, each {}x{}",
+                render.comment, render.width, render.height, render.cell[0], render.cell[1]
+            );
+        }
         ResponseBody::ReviewClipPut { .. }
         | ResponseBody::ReviewClip { .. }
         | ResponseBody::ReviewClips { .. }

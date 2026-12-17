@@ -292,14 +292,22 @@ pub(super) struct Draft {
     pub(super) options: Vec<u64>,
 }
 
-fn body_of(body: String, images: &[u64]) -> Result<String, EditorError> {
+/// `shown`: the comment carries images or a nudge, which stand in for
+/// words.
+fn body_of(body: String, shown: bool) -> Result<String, EditorError> {
     let body = body.trim();
-    if body.is_empty() && images.is_empty() {
+    if body.is_empty() && !shown {
         return Err(EditorError::BadRequest(
-            "a comment needs a body or an image".into(),
+            "a comment needs a body, an image or a nudge".into(),
         ));
     }
     Ok(body.to_owned())
+}
+
+impl Draft {
+    const fn shows(&self) -> bool {
+        !self.images.is_empty() || matches!(&self.place, Some(ReviewPlace { nudge: Some(_), .. }))
+    }
 }
 
 pub(super) fn bounded(what: &str, text: &str, max: usize) -> Result<String, EditorError> {
@@ -591,7 +599,7 @@ impl ReviewState {
         mut draft: Draft,
         pose: Vec<ParamPose>,
     ) -> Result<(ReviewThread, bool), EditorError> {
-        let body = body_of(std::mem::take(&mut draft.body), &draft.images)?;
+        let body = body_of(std::mem::take(&mut draft.body), draft.shows())?;
         let author = author_of(draft.author.clone())?;
         let key = key_of(draft.key.take())?;
         self.check_images(&draft.images)?;
@@ -641,7 +649,7 @@ impl ReviewState {
         id: ThreadId,
         mut draft: Draft,
     ) -> Result<(ReviewThread, bool), EditorError> {
-        let body = body_of(std::mem::take(&mut draft.body), &draft.images)?;
+        let body = body_of(std::mem::take(&mut draft.body), draft.shows())?;
         let author = author_of(draft.author.clone())?;
         let key = key_of(draft.key.take())?;
         self.check_images(&draft.images)?;
@@ -744,7 +752,8 @@ impl ReviewState {
                 requested: images.len() as u64,
             });
         }
-        let body = body_of(body, &images)?;
+        let nudged = found.place.as_ref().is_some_and(|p| p.nudge.is_some());
+        let body = body_of(body, nudged || !images.is_empty())?;
         let claimed = self.claim(added);
         let thread = self.thread_mut(id)?;
         let found = thread

@@ -563,6 +563,10 @@ pub enum ResponseBody {
     ClipRender {
         render: ClipRenderInfo,
     },
+    /// What the PNG payload shows.
+    NudgeRender {
+        render: NudgeRenderInfo,
+    },
     /// The version saved, or the one whose `.clm` is this reply's payload.
     Version {
         version: VersionInfo,

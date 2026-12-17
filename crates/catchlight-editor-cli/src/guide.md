@@ -200,7 +200,27 @@ pending, fix the cause and fetch again.
 A comment may sit at a moment (`at review clip 7 (revision 1), 1.40 s`) or
 over a span of a clip, with a spot and the parts under it, and may carry
 images. Render that moment or span at that clip revision and version, and
-open every image, before you act. Then answer every thread you were given:
+open every image, before you act.
+
+A comment may also carry a nudge: the person paused a clip or posed the
+character and dragged the art into the shape they want, changing nothing.
+`review show` names each part it moved. Draw it before you act:
+
+```sh
+catchlight-editor-cli review nudge show <thread> --out nudge.png --offsets nudge
+```
+
+`nudge.png` holds the frame it was made on beside the nudged one, and
+`nudge/<part>.json` each part's offsets per vertex, in the part's own frame:
+the file `deform vertices --file` reads. In `--json`, `translate` is in the
+parent's frame, `rotate` in radians and `scale` a factor, on top of the
+pose. A shape that belongs to a pose is a deform key: add the offsets to the
+binding cell of the param the clip moves there (`deform get`), easing the
+cells beside it. A shape wrong at every pose is a tuning or mesh change, and
+art that cannot bend that far needs a new drawing. Build the change, never
+paste the offsets as a one-off, and reply at the same moment.
+
+Then answer every thread you were given:
 
 ```sh
 catchlight-editor-cli review reply <thread> --version 2 --compare 1 --clip 9 --at 1.4 --key r2-4 -m "It settles in two swings now."

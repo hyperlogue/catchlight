@@ -1291,6 +1291,26 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activity: Option<String>,
     },
+    /// Draw the nudge on comment `comment` of `thread`, or on the thread's
+    /// first comment that holds one, as the reply's PNG payload: the frame
+    /// it was made on, and that frame with it, side by side. Changes
+    /// nothing. The frame is the comment's moment, played as
+    /// [`Command::ClipRender`] plays it, or the thread's pose; of the
+    /// comment's version, or of its revision while the history keeps it.
+    #[serde(rename = "review_nudge_render")]
+    #[command(ServerQuery, payload)]
+    ReviewNudgeRender {
+        session: SessionId,
+        thread: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comment: Option<u64>,
+        /// In place of the comment's camera.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        camera: Option<Camera>,
+        /// Of each frame; 512 by 512 when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<[u32; 2]>,
+    },
     /// Write a review clip, or replace clip `clip` whole, its sound included.
     /// Attachment `sound`, when sent, is a WAV file of 16-bit or float PCM in
     /// one or two channels. Answers with the clip's Id and revision.
@@ -1826,6 +1846,7 @@ impl Command {
             | Self::ReviewClaim { session, .. }
             | Self::ReviewRelease { session, .. }
             | Self::ReviewStatus { session, .. }
+            | Self::ReviewNudgeRender { session, .. }
             | Self::ReviewClipPut { session, .. }
             | Self::ReviewClipGet { session, .. }
             | Self::ReviewClipList { session }

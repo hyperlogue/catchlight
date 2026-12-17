@@ -242,6 +242,40 @@ enum ReviewCmd {
     /// 5". The person sees it beside your name until you stop listening.
     /// Without a line, clear it.
     Status { line: Option<String> },
+    /// The person's nudges: the shape they dragged the art into at a
+    /// moment, to build properly as a deform key, a tuning change or a new
+    /// drawing.
+    Nudge {
+        #[command(subcommand)]
+        action: NudgeCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum NudgeCmd {
+    /// Draw a thread's nudge beside the frame it was made on: that frame at
+    /// the left, with the nudge at the right. Changes nothing.
+    Show {
+        thread: u64,
+        /// The comment holding it, by Id; the thread's first nudge when
+        /// absent.
+        #[arg(long, value_name = "ID")]
+        comment: Option<u64>,
+        #[arg(long, default_value = "nudge.png")]
+        out: String,
+        /// Of each frame; 512x512 when absent.
+        #[arg(long, value_name = "WxH", value_parser = crate::args::parse_size)]
+        size: Option<[u32; 2]>,
+        /// In place of the comment's camera: its centre and the height it
+        /// shows, in world units.
+        #[arg(long, value_name = "cx,cy,height", allow_hyphen_values = true,
+              value_parser = parse_camera)]
+        camera: Option<Camera>,
+        /// Also write each part's offsets here as `<node>.json`, the array
+        /// `deform vertices --file` reads.
+        #[arg(long, value_name = "DIR")]
+        offsets: Option<PathBuf>,
+    },
 }
 
 #[cfg(unix)]
@@ -363,6 +397,12 @@ struct PlaceArgs {
     /// model.
     #[arg(long, value_name = "N")]
     compare: Option<u64>,
+    /// The shape the art should take there: a JSON object `{"nodes":
+    /// [...]}` from a file, as `review show --json` prints a comment's
+    /// nudge. Each node's `offsets` move its vertices in its own frame;
+    /// `translate`, `rotate` and `scale` change its transform.
+    #[arg(long, value_name = "FILE")]
+    nudge: Option<String>,
 }
 
 fn parse_box(s: &str) -> Result<[f32; 4]> {
@@ -435,17 +475,29 @@ impl PlaceArgs {
         } else {
             Vec::new()
         };
+        let nudge = self
+            .nudge
+            .as_deref()
+            .map(|file| {
+                serde_json::from_str::<ReviewNudge>(&read_json(file)?).context(
+                    "a nudge is a JSON object {\"nodes\": [{\"node\": <id>, \"offsets\": [[x, y], \
+                     ...]}]}",
+                )
+            })
+            .transpose()?;
         let somewhere = moment.is_some()
             || spot.is_some()
             || !parts.is_empty()
             || self.camera.is_some()
-            || self.compare.is_some();
+            || self.compare.is_some()
+            || nudge.is_some();
         Ok(Ok(somewhere.then_some(ReviewPlace {
             moment,
             camera: self.camera,
             spot,
             parts,
             compare: self.compare,
+            nudge,
         })))
     }
 }
@@ -927,6 +979,119 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
             };
             review.answer(command, true, None)
         }),
+        ReviewCmd::Nudge {
+            action:
+                NudgeCmd::Show {
+                    thread,
+                    comment,
+                    out,
+                    size,
+                    camera,
+                    offsets,
+                },
+        } => remote(args, move |review, _| {
+            let thread = ThreadId(*thread);
+            let command = Command::ReviewNudgeRender {
+                session: review.session,
+                thread,
+                comment: *comment,
+                camera: *camera,
+                size: *size,
+            };
+            let reply = review
+                .client
+                .send_with(command, "out", Value::String(absolute(out)?))?;
+            let Reply::Ok {
+                body: ResponseBody::NudgeRender { render },
+                ..
+            } = &reply
+            else {
+                return Ok(finish(review.cli, &reply, true, None));
+            };
+            let written = match offsets {
+                Some(dir) => review.write_offsets(thread, render.comment, dir)?,
+                None => Vec::new(),
+            };
+            if review.cli.json {
+                println!("{}", serde_json::to_string(&reply)?);
+            } else {
+                print!("{}", describe_nudge_render(render, thread, out, &written));
+            }
+            Ok(0)
+        }),
+    }
+}
+
+/// What `review nudge show` drew, and where it wrote each part's offsets.
+fn describe_nudge_render(
+    render: &NudgeRenderInfo,
+    thread: ThreadId,
+    out: &str,
+    written: &[(NodeId, PathBuf)],
+) -> String {
+    let mut text = String::new();
+    let [w, h] = render.cell;
+    let _ = writeln!(
+        text,
+        "the nudge on comment {} of thread {} -> {out}",
+        render.comment, thread.0
+    );
+    let _ = writeln!(
+        text,
+        "  {}x{}: the frame it was made on at the left, nudged at the right, each {w}x{h}",
+        render.width, render.height
+    );
+    let camera = render.camera;
+    let _ = writeln!(
+        text,
+        "  camera centre {:.1},{:.1} height {:.1}",
+        camera.center[0], camera.center[1], camera.height
+    );
+    if !render.skipped.is_empty() {
+        let skipped: Vec<String> = render.skipped.iter().map(ToString::to_string).collect();
+        let _ = writeln!(
+            text,
+            "  drawn unmoved, the model lacking them or their mesh changed: {}",
+            skipped.join(", ")
+        );
+    }
+    for (node, path) in written {
+        let _ = writeln!(text, "  offsets of {node} -> {}", path.display());
+    }
+    text
+}
+
+impl Reviewer<'_> {
+    /// Writes each node's offsets from the nudge on `comment` as
+    /// `<node>.json` under `dir`.
+    fn write_offsets(
+        &mut self,
+        thread: ThreadId,
+        comment: u64,
+        dir: &Path,
+    ) -> Result<Vec<(NodeId, PathBuf)>> {
+        let review = match self.read()? {
+            Ok(review) => review,
+            Err(refused) => bail!("reading the review: {refused:?}"),
+        };
+        let nudge = review
+            .threads
+            .iter()
+            .find(|t| t.thread == thread)
+            .and_then(|t| t.comments.iter().find(|c| c.comment == comment))
+            .and_then(|c| c.place.as_ref()?.nudge.clone())
+            .ok_or_else(|| anyhow!("comment {comment} holds no nudge"))?;
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let mut written = Vec::new();
+        for nudged in nudge.nodes.iter().filter(|n| !n.offsets.is_empty()) {
+            // An Id may hold a slash; the line printed names the node.
+            let name = nudged.node.to_string().replace('/', "_");
+            let path = dir.join(format!("{name}.json"));
+            std::fs::write(&path, serde_json::to_string(&nudged.offsets)?)
+                .with_context(|| format!("writing {}", path.display()))?;
+            written.push((nudged.node.clone(), path));
+        }
+        Ok(written)
     }
 }
 
@@ -1412,6 +1577,37 @@ fn describe_place(out: &mut String, place: &ReviewPlace) {
     if let Some(version) = place.compare {
         let _ = writeln!(out, "    compared with version {version}");
     }
+    for nudged in place.nudge.iter().flat_map(|n| &n.nodes) {
+        let _ = writeln!(out, "    nudged {}", describe_nudged(nudged));
+    }
+}
+
+/// How far a nudge moved one node, in its own units.
+fn describe_nudged(nudged: &NudgedNode) -> String {
+    let mut said = Vec::new();
+    if !nudged.offsets.is_empty() {
+        let moved: Vec<f32> = nudged.offsets.iter().map(|[x, y]| x.hypot(*y)).collect();
+        let count = moved.iter().filter(|d| **d > 1e-3).count();
+        let most = moved.iter().copied().fold(0.0, f32::max);
+        said.push(format!(
+            "{count} of {} vertices moved, up to {most:.1}",
+            moved.len()
+        ));
+    }
+    if let Some([x, y]) = nudged.translate {
+        said.push(format!("moved {x:.1},{y:.1}"));
+    }
+    if let Some(turn) = nudged.rotate {
+        said.push(format!("turned {:.1}°", turn.to_degrees()));
+    }
+    if let Some([x, y]) = nudged.scale {
+        said.push(if (x - y).abs() < 1e-6 {
+            format!("scaled {x:.2}×")
+        } else {
+            format!("scaled {x:.2}×{y:.2}")
+        });
+    }
+    format!("{}: {}", nudged.node, said.join(", "))
 }
 
 fn describe_image(image: &ReviewImage) -> String {
@@ -1481,6 +1677,14 @@ fn describe_thread(out: &mut String, thread: &ReviewThread, fetched: bool, saved
         };
         if let Some(place) = &comment.place {
             describe_place(out, place);
+            if place.nudge.is_some() {
+                let _ = writeln!(
+                    out,
+                    "    `review nudge show {} --comment {}` draws it beside the frame; `--json` \
+                     holds its offsets",
+                    thread.thread.0, comment.comment
+                );
+            }
         }
         for line in comment.body.lines() {
             let _ = writeln!(out, "    {line}");
@@ -1926,9 +2130,39 @@ mod tests {
             }),
             parts: Vec::new(),
             compare: Some(6),
+            nudge: Some(ReviewNudge {
+                nodes: vec![
+                    NudgedNode {
+                        node: "hair/fringe".parse().unwrap(),
+                        offsets: vec![[0.0, 0.0], [3.0, -4.0], [0.6, 0.8]],
+                        translate: None,
+                        rotate: None,
+                        scale: None,
+                    },
+                    NudgedNode {
+                        node: "arm".parse().unwrap(),
+                        offsets: Vec::new(),
+                        translate: Some([2.0, -1.5]),
+                        rotate: Some(std::f32::consts::FRAC_PI_6),
+                        scale: Some([1.5, 1.5]),
+                    },
+                ],
+            }),
         });
         thread.comments[0].options = vec![7, 8];
         let text = describe(&ResponseBody::ReviewThread { thread }, true, None).unwrap();
+        assert!(
+            text.contains("nudged hair/fringe: 2 of 3 vertices moved, up to 5.0\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("nudged arm: moved 2.0,-1.5, turned 30.0°, scaled 1.50×\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("`review nudge show 3 --comment 1` draws it beside the frame"),
+            "{text}"
+        );
         assert!(
             text.contains("over review clip 2 (revision 3) from 1.20 s to 1.80 s\n"),
             "{text}"

@@ -268,6 +268,7 @@ from .protocol_gen import (
     ResponseBodyImageModel,
     ResponseBodyMeshInfo,
     ResponseBodyModelStructure,
+    ResponseBodyNudgeRender,
     ResponseBodyPresence,
     ResponseBodyReviewClip,
     ResponseBodyReviewClipPut,
@@ -294,6 +295,7 @@ from .protocol_gen import (
     ReviewClipSoundGet,
     ReviewCommentDelete,
     ReviewCommentEdit,
+    ReviewNudgeRender,
     ReviewPlace,
     ReviewStatus,
     ReviewThreadDelete,
@@ -1881,6 +1883,32 @@ class Client:
         )
         if not isinstance(body, ResponseBodyClipRender) or payload is None:
             raise ProtocolError(ErrorCode.BAD_REQUEST, f"clip_render answered {body!r}")
+        if out is not None:
+            Path(_absolute(out)).write_bytes(payload)
+        return payload
+
+    def review_nudge_render(
+        self,
+        session: SessionId,
+        thread: ThreadId,
+        *,
+        comment: int | None = None,
+        camera: Camera | None = None,
+        size: tuple[int, int] | None = None,
+        out: str | os.PathLike[str] | None = None,
+    ) -> bytes:
+        """Draws the nudge on a comment, the thread's first unless `comment`
+        names one, beside the frame it was made on, as a PNG: that frame at
+        the left, nudged at the right. Changes nothing. The nudge itself is
+        the comment's `place.nudge`: per vertex offsets in each part's own
+        frame, and changes to its transform."""
+        body, payload = self.send_with(
+            ReviewNudgeRender(
+                session=session, thread=thread, comment=comment, camera=camera, size=size
+            )
+        )
+        if not isinstance(body, ResponseBodyNudgeRender) or payload is None:
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"review_nudge_render answered {body!r}")
         if out is not None:
             Path(_absolute(out)).write_bytes(payload)
         return payload

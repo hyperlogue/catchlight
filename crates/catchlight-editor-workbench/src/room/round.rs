@@ -156,6 +156,7 @@ fn whole(info: &ReviewClipInfo) -> ReviewPlace {
         spot: None,
         parts: Vec::new(),
         compare: None,
+        nudge: None,
     }
 }
 

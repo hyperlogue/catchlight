@@ -424,3 +424,141 @@ fn the_taste_note_is_read_and_added_to_outside_any_project() {
     assert_eq!(s.ok(&["taste", "set", "--file", &note]), "bold eyes\n");
     assert_eq!(s.json(&["taste", "get"])["note"], "bold eyes");
 }
+
+/// An editor whose session 1 holds `tests/models/<file>`.
+fn serve_model(tag: &str, file: &str) -> Served {
+    let dir = std::env::temp_dir().join(format!("cl-seat-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let editor = Arc::new(Editor::with_storage(Arc::new(
+        FileStorage::new(&dir).unwrap(),
+    )));
+    let bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/models")
+            .join(file),
+    )
+    .unwrap();
+    let mut attachments = catchlight_editor_server::Attachments::none();
+    attachments.insert("model", bytes);
+    let (reply, _) = editor.handle_with(
+        Request::new(
+            1,
+            Command::SessionNew {
+                name: Some("seat".into()),
+                source: Some(catchlight_editor_protocol::SessionSource::Clm {}),
+            },
+        ),
+        attachments,
+    );
+    assert!(
+        matches!(
+            reply,
+            Reply::Ok {
+                body: ResponseBody::Session {
+                    session: SessionId(1),
+                    ..
+                },
+                ..
+            }
+        ),
+        "{reply:?}"
+    );
+    let options = HttpOptions {
+        token: Some(TOKEN.to_string()),
+        ..HttpOptions::default()
+    };
+    let server = bind_http(editor, "127.0.0.1:0".parse().unwrap(), options).unwrap();
+    let url = format!("http://127.0.0.1:{}", server.addr.port());
+    std::thread::spawn(move || {
+        let _ = server.serve();
+    });
+    Served { url, dir }
+}
+
+/// A part of `node`'s subtree, depth first.
+fn first_part(node: &Value) -> Option<String> {
+    if node["kind"] == "part" {
+        return Some(node["id"].as_str()?.to_owned());
+    }
+    node["children"].as_array()?.iter().find_map(first_part)
+}
+
+/// Width and height from a PNG's header.
+fn png_size(path: &std::path::Path) -> [u32; 2] {
+    let bytes = std::fs::read(path).unwrap();
+    assert!(
+        bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "{}",
+        path.display()
+    );
+    let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    [word(16), word(20)]
+}
+
+#[test]
+fn a_persons_nudge_is_kept_shown_and_drawn_beside_its_frame() {
+    let s = serve_model("nudge", "quad_over_bg.clm");
+    let tree = s.json(&["node", "tree"]);
+    let part = first_part(&tree["root"]).unwrap();
+    let mesh = s.json(&["mesh", "get", &part]);
+    let vertices = mesh["mesh"]["verts"].as_array().unwrap().len();
+    let offsets: Vec<[f32; 2]> = (0..vertices).map(|i| [0.0, i as f32]).collect();
+    let nudge = s.write(
+        "nudge.json",
+        &json!({"nodes": [{"node": part, "offsets": offsets, "rotate": 0.25}]}).to_string(),
+    );
+
+    let opened = s.json(&[
+        "review", "open", "--model", "--human", "-m", "", "--nudge", &nudge,
+    ]);
+    let place = &opened["thread"]["comments"][0]["place"];
+    assert_eq!(place["nudge"]["nodes"][0]["node"], json!(part));
+    assert_eq!(place["nudge"]["nodes"][0]["rotate"], json!(0.25));
+
+    let shown = s.ok(&["review", "show", "1"]);
+    let moved = vertices - 1;
+    assert!(
+        shown.contains(&format!(
+            "nudged {part}: {moved} of {vertices} vertices moved, up to {:.1}, turned 14.3°",
+            moved as f32
+        )),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("`review nudge show 1 --comment 1`"),
+        "{shown}"
+    );
+
+    let drawn = s.ok(&[
+        "review",
+        "nudge",
+        "show",
+        "1",
+        "--out",
+        "nudge.png",
+        "--size",
+        "64x48",
+        "--offsets",
+        "offsets",
+    ]);
+    assert!(
+        drawn.contains("the nudge on comment 1 of thread 1 -> nudge.png"),
+        "{drawn}"
+    );
+    assert!(drawn.contains(&format!("offsets of {part} -> ")), "{drawn}");
+    assert_eq!(png_size(&s.dir.join("nudge.png")), [64 * 2 + 4, 48]);
+    let kept: Vec<[f32; 2]> = serde_json::from_str(
+        &std::fs::read_to_string(s.dir.join("offsets").join(format!("{part}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(kept, offsets, "what `deform vertices --file` reads");
+
+    let reply = s.json(&["review", "nudge", "show", "1", "--out", "again.png"]);
+    assert_eq!(reply["render"]["cell"], json!([512, 512]));
+    assert_eq!(reply["render"]["comment"], json!(1));
+
+    s.ok(&["review", "open", "--model", "--human", "-m", "no nudge"]);
+    let why = s.refused(&["review", "nudge", "show", "2"]);
+    assert!(why.contains("holds no nudge"), "{why}");
+}
