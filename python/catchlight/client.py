@@ -259,6 +259,7 @@ from .protocol_gen import (
     ReviewClipRemove,
     ReviewClipSoundGet,
     ReviewCommentDelete,
+    ReviewCommentEdit,
     ReviewPlace,
     ReviewStatus,
     ReviewThreadDelete,
@@ -1520,6 +1521,16 @@ class Client:
     def review_comment_delete(self, session: SessionId, thread: ThreadId, comment: int) -> None:
         """Deleting a thread's only comment deletes the thread."""
         self.send(ReviewCommentDelete(session=session, thread=thread, comment=comment))
+
+    def review_comment_edit(
+        self, session: SessionId, thread: ThreadId, comment: int, body: str
+    ) -> ReviewThread:
+        """Changes the words of the person's comment while it is unsent."""
+        return _thread(
+            self.send(
+                ReviewCommentEdit(session=session, thread=thread, comment=comment, body=body)
+            )
+        )
 
     def review_status(
         self, session: SessionId, line: str | None = None, *, agent: ReviewIdentity = AGENT

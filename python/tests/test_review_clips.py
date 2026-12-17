@@ -122,6 +122,10 @@ def test_the_person_comments_on_a_span_and_settles_the_thread(either: Client) ->
     moment = ReviewPlace(moment=ClipMoment(clip=clip, revision=1, from_=0.4))
     replied = either.review_reply(session, opened.thread, "and here", agent=None, place=moment)
     assert replied.comments[-1].place == moment
+    edited = either.review_comment_edit(
+        session, opened.thread, replied.comments[-1].comment, "and settle here"
+    )
+    assert edited.comments[-1].body == "and settle here"
     either.review_send(session)
     sent = either.review(session).threads[0].comments
     assert [c.delivery for c in sent] == [ReviewDelivery.SENT, ReviewDelivery.SENT]
