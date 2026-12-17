@@ -709,6 +709,37 @@ impl ReviewState {
         Ok(())
     }
 
+    /// The reply and whether anything changed.
+    pub(super) fn edit_comment(
+        &mut self,
+        model: &Model,
+        id: ThreadId,
+        comment: u64,
+        body: String,
+    ) -> Result<(ReviewThread, bool), EditorError> {
+        let thread = self.thread_mut(id)?;
+        let found = thread
+            .comments
+            .iter_mut()
+            .find(|c| c.comment == comment)
+            .ok_or(EditorError::NoComment(comment))?;
+        if matches!(found.author, ReviewAuthor::Agent { .. }) {
+            return Err(EditorError::BadRequest(
+                "only a person's comment can be edited".into(),
+            ));
+        }
+        if found.delivery != ReviewDelivery::Unsent {
+            return Err(EditorError::BadRequest(
+                "a comment already sent cannot be edited".into(),
+            ));
+        }
+        let images: Vec<u64> = found.images.iter().map(|i| i.image).collect();
+        let body = body_of(body, &images)?;
+        let changed = found.body != body;
+        found.body = body;
+        Ok((thread.wire(model), changed))
+    }
+
     pub(super) fn delete_comment(&mut self, id: ThreadId, comment: u64) -> Result<(), EditorError> {
         let thread = self.thread_mut(id)?;
         let at = thread

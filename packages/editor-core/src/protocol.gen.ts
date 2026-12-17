@@ -791,6 +791,13 @@ export type Command =
     options?: Array<number>,
   }
   | {
+    "cmd": "review_comment_edit",
+    session: SessionId,
+    thread: ThreadId,
+    comment: number,
+    body: string,
+  }
+  | {
     "cmd": "review_comment_delete",
     session: SessionId,
     thread: ThreadId,
@@ -3696,6 +3703,7 @@ export type ReviewCommandTag =
   | "review_thread_set"
   | "review_thread_delete"
   | "review_comment_add"
+  | "review_comment_edit"
   | "review_comment_delete"
   | "review_image_add"
   | "review_submit"

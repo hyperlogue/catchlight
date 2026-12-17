@@ -804,6 +804,7 @@ impl Editor {
             | Command::ReviewThreadSet { .. }
             | Command::ReviewThreadDelete { .. }
             | Command::ReviewCommentAdd { .. }
+            | Command::ReviewCommentEdit { .. }
             | Command::ReviewCommentDelete { .. }
             | Command::ReviewImageAdd { .. }
             | Command::ReviewImageGet { .. }

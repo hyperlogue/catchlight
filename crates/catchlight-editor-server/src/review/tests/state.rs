@@ -231,6 +231,47 @@ fn a_target_must_exist_and_a_body_must_say_something() {
 }
 
 #[test]
+fn only_a_persons_comment_not_yet_sent_takes_new_words() {
+    let mut f = Fixture::new();
+    let session = f.session;
+    let mine = f.open(ReviewTarget::Model, human());
+    let theirs = f.open(ReviewTarget::Model, agent("claude"));
+    let edit = |thread: ThreadId, comment: u64, body: &str| Command::ReviewCommentEdit {
+        session,
+        thread,
+        comment,
+        body: body.into(),
+    };
+    let events = f.review_events();
+    match f.ok(edit(mine.thread, 1, "  I changed the shirt's opacity by hand ")) {
+        ResponseBody::ReviewThread { thread } => {
+            assert_eq!(thread.comments[0].body, "I changed the shirt's opacity by hand");
+            assert_eq!(deliveries(&thread), [ReviewDelivery::Unsent]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.review_events(), events + 1);
+    assert_eq!(
+        f.review().threads[0].comments[0].body,
+        "I changed the shirt's opacity by hand"
+    );
+    for (refused, code) in [
+        (edit(mine.thread, 1, "  "), ErrorCode::BadRequest),
+        (edit(mine.thread, 7, "x"), ErrorCode::NoComment),
+        (edit(ThreadId(9), 1, "x"), ErrorCode::NoThread),
+        (edit(theirs.thread, 2, "x"), ErrorCode::BadRequest),
+    ] {
+        assert_eq!(f.refused(refused), code);
+    }
+    f.ok(Command::ReviewSubmit { session });
+    assert_eq!(f.refused(edit(mine.thread, 1, "x")), ErrorCode::BadRequest);
+    assert_eq!(
+        f.review().threads[0].comments[0].body,
+        "I changed the shirt's opacity by hand"
+    );
+}
+
+#[test]
 fn deleting_the_only_comment_deletes_the_thread_and_ids_are_not_reused() {
     let mut f = Fixture::new();
     let session = f.session;

@@ -235,6 +235,15 @@ impl Editor {
                     Ok((ResponseBody::ReviewThread { thread }, wrote))
                 })
             }
+            Command::ReviewCommentEdit {
+                session,
+                thread,
+                comment,
+                body,
+            } => self.review_session(session, |review, model, _| {
+                let (thread, changed) = review.edit_comment(model, thread, comment, body)?;
+                Ok((ResponseBody::ReviewThread { thread }, changed))
+            }),
             Command::ReviewCommentDelete {
                 session,
                 thread,

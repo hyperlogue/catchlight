@@ -1107,6 +1107,16 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         options: Vec<u64>,
     },
+    /// Change the words of a person's comment that is not yet sent; an
+    /// agent's comment, or one already sent, is refused.
+    #[serde(rename = "review_comment_edit")]
+    #[command(Review)]
+    ReviewCommentEdit {
+        session: SessionId,
+        thread: ThreadId,
+        comment: u64,
+        body: String,
+    },
     /// Removing a thread's only comment removes the thread.
     #[serde(rename = "review_comment_delete")]
     #[command(Review)]
@@ -1511,6 +1521,7 @@ impl Command {
             | Self::ReviewThreadSet { session, .. }
             | Self::ReviewThreadDelete { session, .. }
             | Self::ReviewCommentAdd { session, .. }
+            | Self::ReviewCommentEdit { session, .. }
             | Self::ReviewCommentDelete { session, .. }
             | Self::ReviewImageAdd { session }
             | Self::ReviewImageGet { session, .. }

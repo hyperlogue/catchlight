@@ -2218,6 +2218,27 @@ class ReviewCommentAdd:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ReviewCommentEdit:
+    """Change the words of a person's comment that is not yet sent; an
+    agent's comment, or one already sent, is refused.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "review_comment_edit"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.REVIEW
+
+    session: SessionId
+    thread: ThreadId
+    comment: int
+    body: str
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ReviewCommentDelete:
     """Removing a thread's only comment removes the thread."""
 
@@ -2765,6 +2786,7 @@ Command = (
     | ReviewThreadSet
     | ReviewThreadDelete
     | ReviewCommentAdd
+    | ReviewCommentEdit
     | ReviewCommentDelete
     | ReviewImageAdd
     | ReviewImageGet
@@ -2891,6 +2913,7 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "review_thread_set": ReviewThreadSet,
     "review_thread_delete": ReviewThreadDelete,
     "review_comment_add": ReviewCommentAdd,
+    "review_comment_edit": ReviewCommentEdit,
     "review_comment_delete": ReviewCommentDelete,
     "review_image_add": ReviewImageAdd,
     "review_image_get": ReviewImageGet,
@@ -3030,6 +3053,7 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "review_thread_set": CommandKind.REVIEW,
     "review_thread_delete": CommandKind.REVIEW,
     "review_comment_add": CommandKind.REVIEW,
+    "review_comment_edit": CommandKind.REVIEW,
     "review_comment_delete": CommandKind.REVIEW,
     "review_image_add": CommandKind.REVIEW,
     "review_image_get": CommandKind.SERVER_QUERY,
@@ -3278,6 +3302,7 @@ ReviewCommand = (
     | ReviewThreadSet
     | ReviewThreadDelete
     | ReviewCommentAdd
+    | ReviewCommentEdit
     | ReviewCommentDelete
     | ReviewImageAdd
     | ReviewSubmit
@@ -7764,6 +7789,7 @@ __all__ = [
     "ReviewThreadSet",
     "ReviewThreadDelete",
     "ReviewCommentAdd",
+    "ReviewCommentEdit",
     "ReviewCommentDelete",
     "ReviewImageAdd",
     "ReviewImageGet",
