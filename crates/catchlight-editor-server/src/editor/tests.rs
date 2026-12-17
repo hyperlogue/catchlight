@@ -477,6 +477,7 @@ fn presence_is_off_the_model_path() {
         }],
         camera: None,
         selection: None,
+        agent: None,
     };
     assert!(matches!(
         ed.handle(req(
@@ -542,9 +543,12 @@ fn preview_renders_png_smoke() {
             3,
             Command::Preview {
                 session: s,
-                pose: vec![],
-                size: Some([128, 128]),
-                camera: None,
+                options: PreviewOptions {
+                    pose: vec![],
+                    size: Some([128, 128]),
+                    camera: None,
+                    ..PreviewOptions::default()
+                },
             },
         ),
         Attachments::none(),
@@ -593,9 +597,12 @@ fn a_preview_larger_than_the_renderer_allows_is_a_limit_error() {
                 id,
                 Command::Preview {
                     session: s,
-                    pose: vec![],
-                    size: Some(size),
-                    camera: None,
+                    options: PreviewOptions {
+                        pose: vec![],
+                        size: Some(size),
+                        camera: None,
+                        ..PreviewOptions::default()
+                    },
                 },
             ),
             Attachments::none(),
@@ -655,11 +662,14 @@ fn a_preview_honours_the_pose_it_is_given() {
                 id,
                 Command::Preview {
                     session: s,
-                    pose,
-                    // welded_seam spans 300x240 world units, well inside
-                    // the default 2000-unit camera.
-                    size: Some([256, 256]),
-                    camera: None,
+                    options: PreviewOptions {
+                        pose,
+                        // welded_seam spans 300x240 world units, well inside
+                        // the default 2000-unit camera.
+                        size: Some([256, 256]),
+                        camera: None,
+                        ..PreviewOptions::default()
+                    },
                 },
             ),
             Attachments::none(),

@@ -436,6 +436,23 @@ pub enum ResponseBody {
         /// In the model's order.
         clips: Vec<ClipInfo>,
     },
+    /// What a [`Command::ClipSet`] stored.
+    ClipSet {
+        clip: ClipData,
+        /// The clip of the same name this one replaced.
+        replaced: Option<ClipData>,
+    },
+    /// What a [`Command::ClipRemove`] removed.
+    ClipRemoved {
+        clip: ClipData,
+    },
+    /// `tuning`, `conflicts`, `definition` when asked for, `revision` and
+    /// `preview`, as `catchlight-cli project tuning` prints them, and `model`
+    /// when the session is kept in a Project.
+    Tuning {
+        #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+        report: serde_json::Value,
+    },
     Review {
         review: Review,
     },
@@ -550,6 +567,11 @@ pub enum Event {
     /// The session's character job changed, or its run moved on; re-read
     /// [`Command::CharacterJobGet`].
     CharacterJobChanged { session: SessionId },
+    /// A client published the session's presence.
+    PresenceChanged {
+        session: SessionId,
+        presence: Presence,
+    },
 }
 
 /// Why a session takes no edits.

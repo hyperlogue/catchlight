@@ -8,7 +8,7 @@ use catchlight_core::{Model, ParamId};
 use catchlight_extension_expressions::{Expressions, Group};
 use catchlight_extension_humanoid::{Humanoid, control};
 
-use crate::{Animations, Clip, LiveInputs};
+use crate::{Animations, Clip};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AuthoringError {
@@ -109,16 +109,6 @@ pub enum InputError {
     },
     #[error("{} {name} weight must be finite in 0..1", .group.noun())]
     Weight { group: Group, name: String },
-}
-
-impl LiveInputs {
-    /// Whether every control, expression and viseme named plays on `model`
-    /// at the value given.
-    pub fn check(&self, model: &Model) -> Result<(), InputError> {
-        check_controls(model, self.controls.iter())?;
-        check_weights(model, Group::Expression, self.expressions.iter())?;
-        check_weights(model, Group::Viseme, self.visemes.iter())
-    }
 }
 
 /// Each control must be mapped by `model` and its value in the control's

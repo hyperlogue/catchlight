@@ -15,7 +15,7 @@ use catchlight_core::{
     NodeId, SlotId,
 };
 use catchlight_editor_protocol::{
-    ClipInfo, Command, ControlMappingInfo, ErrorCode, ExpressionGroup, ExpressionInfo,
+    ClipData, ClipInfo, Command, ControlMappingInfo, ErrorCode, ExpressionGroup, ExpressionInfo,
     ExpressionSetting, ExtensionRef, ExtensionSet, ExtensionWarningInfo, LandmarkInfo,
     LandmarkSlotInfo, LaneInfo, LaneTargetInfo, ParamId, Reply, Request, ResponseBody,
     ReviewAuthor, SessionId, SessionSource, ZoneInfo,
@@ -891,6 +891,14 @@ fn a_read_only_session_refuses_every_typed_edit() {
             session: opened,
             replace: false,
         },
+        Command::ClipSet {
+            session: opened,
+            clip: sway(),
+        },
+        Command::ClipRemove {
+            session: opened,
+            name: "sway".into(),
+        },
     ] {
         let tag = command.tag();
         assert_eq!(f.code(command), ErrorCode::ReadOnly, "{tag}");
@@ -992,4 +1000,169 @@ fn clip_list_reads_each_clip_with_what_its_lanes_drive() {
         wire[0]["lanes"][0],
         json!({"target": {"kind": "param", "param": "jaw"}, "keyframes": 2})
     );
+}
+
+/// The clip `catchlight-cli clip set` takes in its own tests.
+fn sway() -> ClipData {
+    serde_json::from_value(json!({
+        "name": "sway",
+        "timestep": 0.1,
+        "length": 10,
+        "lanes": [
+            {"param": "turn", "interpolation": "Linear",
+             "keyframes": [{"frame": 0, "value": -1.0}, {"frame": 9, "value": 1.5}]},
+            {"control": "mouth_open", "interpolation": "Stepped",
+             "keyframes": [{"frame": 4, "value": 0.25}]}
+        ]
+    }))
+    .unwrap()
+}
+
+fn clip_names(f: &mut Fixture) -> Vec<String> {
+    match f.ok(Command::ClipList { session: f.session }) {
+        ResponseBody::Clips { clips } => clips.into_iter().map(|c| c.name).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn clip_set_and_remove_are_undoable_edits_of_the_clip_given() {
+    let mut f = Fixture::new();
+    let session = f.session;
+    let before = f.rev();
+    match f.ok(Command::ClipSet {
+        session,
+        clip: sway(),
+    }) {
+        ResponseBody::ClipSet { clip, replaced } => {
+            assert_eq!(clip, sway());
+            assert_eq!(replaced, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.rev(), before + 1);
+    let stored = f.model().extension::<Animations>().unwrap().clip("sway");
+    let stored = stored.unwrap();
+    assert_eq!((stored.timestep, stored.length), (0.1, 10));
+    assert_eq!(stored.lanes[0].keyframes()[1].value, 1.5);
+    assert!(
+        f.warnings()
+            .iter()
+            .any(|w| w.code == "catchlight.animations/unmapped-control"),
+        "a lane on a control the model does not map is kept and warned about"
+    );
+
+    let mut faster = sway();
+    faster.timestep = 0.05;
+    match f.ok(Command::ClipSet {
+        session,
+        clip: faster.clone(),
+    }) {
+        ResponseBody::ClipSet { clip, replaced } => {
+            assert_eq!(clip, faster);
+            assert_eq!(replaced, Some(sway()));
+        }
+        other => panic!("{other:?}"),
+    }
+    f.ok(Command::ClipSet {
+        session,
+        clip: ClipData {
+            name: "nod".into(),
+            ..sway()
+        },
+    });
+    assert_eq!(clip_names(&mut f), ["sway", "nod"]);
+
+    match f.ok(Command::ClipRemove {
+        session,
+        name: "sway".into(),
+    }) {
+        ResponseBody::ClipRemoved { clip } => assert_eq!(clip, faster),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(clip_names(&mut f), ["nod"]);
+    f.undo();
+    assert_eq!(clip_names(&mut f), ["sway", "nod"]);
+    let if_rev = f.rev();
+    f.ok(Command::Redo { session, if_rev });
+    assert_eq!(clip_names(&mut f), ["nod"]);
+
+    f.ok(Command::ClipRemove {
+        session,
+        name: "nod".into(),
+    });
+    assert!(
+        f.model().extension::<Animations>().is_err(),
+        "removing the last clip drops the extension"
+    );
+    for _ in 0..5 {
+        f.undo();
+    }
+    assert_eq!(f.rev(), before + 12);
+    assert!(clip_names(&mut f).is_empty());
+}
+
+#[test]
+fn clip_set_refuses_what_catchlight_cli_clip_set_refuses() {
+    let mut f = Fixture::new();
+    let session = f.session;
+    let before = f.rev();
+    let refused = |f: &mut Fixture, clip: ClipData| match f.send(Command::ClipSet { session, clip })
+    {
+        Reply::Err { code, message, .. } => (code, message),
+        other => panic!("{other:?}"),
+    };
+    let mut unknown = sway();
+    unknown.lanes[0].param = Some(pid("no-such-param"));
+    assert_eq!(refused(&mut f, unknown).0, ErrorCode::NoParam);
+    for (clip, want) in [
+        (
+            ClipData {
+                name: String::new(),
+                ..sway()
+            },
+            "a non-empty name",
+        ),
+        (
+            ClipData {
+                timestep: 0.0,
+                ..sway()
+            },
+            "a timestep",
+        ),
+        (
+            ClipData {
+                length: 0,
+                ..sway()
+            },
+            "a length of at least one frame",
+        ),
+    ] {
+        let (code, message) = refused(&mut f, clip);
+        assert_eq!(code, ErrorCode::BadRequest);
+        assert!(message.contains(want), "{message}");
+    }
+    let mut empty = sway();
+    empty.lanes[0].keyframes.clear();
+    assert!(
+        refused(&mut f, empty)
+            .1
+            .contains("a keyframe on the lane of param \"turn\"")
+    );
+    let mut two = sway();
+    two.lanes[0].control = Some("head_yaw".into());
+    let (code, message) = refused(&mut f, two);
+    assert_eq!(code, ErrorCode::BadRequest);
+    assert!(
+        message.contains("exactly one of param, control, expression or viseme"),
+        "{message}"
+    );
+    assert_eq!(
+        f.code(Command::ClipRemove {
+            session,
+            name: "sway".into(),
+        }),
+        ErrorCode::Edit
+    );
+    assert_eq!(f.rev(), before, "a refused clip edit moves no revision");
 }

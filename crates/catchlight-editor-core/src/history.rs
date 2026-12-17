@@ -210,6 +210,12 @@ impl ModelHistory {
         self.live_revision
     }
 
+    /// The current entry identity: the revision that created it.
+    #[must_use]
+    pub const fn current(&self) -> u64 {
+        self.current
+    }
+
     #[must_use]
     pub fn bytes(&self) -> usize {
         self.payloads

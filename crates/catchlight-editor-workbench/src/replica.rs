@@ -427,6 +427,7 @@ impl Replica {
             pose,
             camera: None,
             selection: self.selection.clone(),
+            agent: None,
         }
     }
 }

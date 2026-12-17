@@ -1251,6 +1251,7 @@ mod wire_shapes {
                         height: 2.0,
                     }),
                     selection: None,
+                    agent: None,
                 },
             },
             json!({

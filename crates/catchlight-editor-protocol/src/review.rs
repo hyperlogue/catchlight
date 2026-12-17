@@ -16,6 +16,9 @@ pub struct Presence {
     pub camera: Option<Camera>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<NodeId>,
+    /// The agent that published it; absent when a person did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<ReviewIdentity>,
 }
 
 /// What a review thread is about. Anything with an Id can be one; `model` is
@@ -425,4 +428,55 @@ pub struct SheetCell {
     /// Its top-left corner in the PNG, in pixels.
     pub x: u32,
     pub y: u32,
+}
+
+/// What a [`Command::Preview`] poses and how it draws it, as
+/// `catchlight-cli render` takes the same.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PreviewOptions {
+    #[serde(default)]
+    pub pose: Vec<ParamPose>,
+    /// Humanoid controls the model maps, each in its control's range,
+    /// applied over `pose` through the mappings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<LiveInput>,
+    /// Weights, 0..1, of the model's expressions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expressions: Vec<LiveInput>,
+    /// Weights, 0..1, of the model's visemes, which apply over the
+    /// expressions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub visemes: Vec<LiveInput>,
+    /// Draw only these parts; masks still clip them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<Vec<NodeId>>,
+    /// Opaque white when absent, or transparent with `keep`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<PreviewBackground>,
+    /// In pixels; 512 by 512 when absent.
+    #[serde(default)]
+    pub size: Option<[u32; 2]>,
+    #[serde(default)]
+    pub camera: Option<Camera>,
+}
+
+/// A live input by name: a control's value, or an expression's or viseme's
+/// weight.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LiveInput {
+    pub name: String,
+    pub value: f32,
+}
+
+/// A straight-alpha colour, each component sRGB in 0..1.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PreviewBackground {
+    pub srgb: [f32; 3],
+    pub alpha: f32,
 }

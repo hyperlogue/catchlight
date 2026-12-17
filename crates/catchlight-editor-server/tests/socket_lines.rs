@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, NodeId, NodeKindArg, Reply, Request, ResponseBody, SessionId,
-    TextureEncoding,
+    Command, ErrorCode, NodeId, NodeKindArg, PreviewOptions, Reply, Request, ResponseBody,
+    SessionId, TextureEncoding,
 };
 use catchlight_editor_server::{Editor, serve_unix};
 use serde_json::{Value, json};
@@ -220,9 +220,12 @@ fn a_preview_writes_its_png_where_out_says() {
     let reply = fixture.line(
         Command::Preview {
             session,
-            pose: Vec::new(),
-            size: Some([40, 24]),
-            camera: None,
+            options: PreviewOptions {
+                pose: Vec::new(),
+                size: Some([40, 24]),
+                camera: None,
+                ..PreviewOptions::default()
+            },
         },
         json!({ "out": out.display().to_string() }),
     );
@@ -244,9 +247,12 @@ fn a_payload_command_with_nowhere_to_put_it_is_refused_before_it_runs() {
 
     let reply = fixture.send(Command::Preview {
         session,
-        pose: Vec::new(),
-        size: Some([16, 16]),
-        camera: None,
+        options: PreviewOptions {
+            pose: Vec::new(),
+            size: Some([16, 16]),
+            camera: None,
+            ..PreviewOptions::default()
+        },
     });
     let (_, code, message) = err(reply);
     assert_eq!(code, ErrorCode::BadRequest);

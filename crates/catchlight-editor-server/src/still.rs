@@ -1,0 +1,190 @@
+//! A still frame of a model, posed and drawn as a preview's options say, as
+//! `catchlight-cli render` poses and draws one: params, then controls,
+//! expressions and visemes through the model's mappings, over a background,
+//! with only the kept parts when it keeps some.
+
+use std::collections::HashSet;
+
+use catchlight_core::{Model, ModelNodeKind, Pose, Puppet};
+use catchlight_editor_protocol::{LiveInput, PreviewOptions, SessionId};
+use catchlight_extension_animations::authoring::{check_controls, check_weights};
+use catchlight_extension_animations::{AnimationPlayer, LiveInputs, Rig};
+use catchlight_extension_expressions::{Group, Weights};
+use catchlight_extension_humanoid::ControlValues;
+use catchlight_wgpu::{Background, Framing};
+
+use crate::editor::{DEFAULT_CAMERA_HEIGHT, MAX_PREVIEW_PIXELS, lock};
+use crate::preview::{Look, PreviewRenderer};
+use crate::{Editor, EditorError, PreviewError};
+
+/// A preview's options, checked against the model they pose.
+#[derive(Debug)]
+pub struct Still {
+    pub width: u32,
+    pub height: u32,
+    framing: Framing,
+    pose: Pose,
+    inputs: LiveInputs,
+    look: Look,
+}
+
+impl Still {
+    pub fn new(model: &Model, options: &PreviewOptions) -> Result<Self, EditorError> {
+        let [width, height] = options.size.unwrap_or([512, 512]);
+        let pixels = u64::from(width) * u64::from(height);
+        if pixels > MAX_PREVIEW_PIXELS {
+            return Err(EditorError::Limit {
+                resource: "preview_pixels",
+                limit: MAX_PREVIEW_PIXELS,
+                requested: pixels,
+            });
+        }
+        // Explicit or the default, never the presence: a script's output must
+        // not depend on what some tab last looked at. The wire's camera and
+        // the renderer's framing are the same shape and not the same type.
+        let framing = match options.camera {
+            None => Framing::centered(DEFAULT_CAMERA_HEIGHT),
+            Some(camera) => {
+                if !(camera.center.iter().all(|c| c.is_finite())
+                    && camera.height.is_finite()
+                    && camera.height > 0.0)
+                {
+                    return Err(EditorError::BadRequest(
+                        "a camera needs a finite centre and a height above zero".into(),
+                    ));
+                }
+                Framing {
+                    center: glam::Vec2::from_array(camera.center),
+                    height: camera.height,
+                }
+            }
+        };
+        let mut seen = HashSet::new();
+        for (noun, inputs) in [
+            ("control", &options.controls),
+            ("expression", &options.expressions),
+            ("viseme", &options.visemes),
+        ] {
+            for input in inputs {
+                if !seen.insert((noun, input.name.as_str())) {
+                    return Err(EditorError::BadRequest(format!(
+                        "{noun} {} is named twice",
+                        input.name
+                    )));
+                }
+            }
+        }
+        // Before collecting: the collections clamp what they hold.
+        check_controls(model, named(&options.controls))?;
+        check_weights(model, Group::Expression, named(&options.expressions))?;
+        check_weights(model, Group::Viseme, named(&options.visemes))?;
+        let inputs = LiveInputs {
+            controls: named(&options.controls).collect::<ControlValues>(),
+            expressions: named(&options.expressions).collect::<Weights>(),
+            visemes: named(&options.visemes).collect::<Weights>(),
+        };
+        if let Some(keep) = &options.keep {
+            for node in keep {
+                match model.node(node).map(|n| &n.kind) {
+                    Some(ModelNodeKind::Part(_)) => {}
+                    Some(_) => return Err(EditorError::NotAPart(node.clone())),
+                    None => return Err(EditorError::NoNode(node.clone())),
+                }
+            }
+        }
+        let background = match options.background {
+            Some(background) => {
+                let unit = |v: f32| v.is_finite() && (0.0..=1.0).contains(&v);
+                if !(unit(background.alpha) && background.srgb.iter().all(|c| unit(*c))) {
+                    return Err(EditorError::BadRequest(
+                        "a background's components must be finite in 0..1".into(),
+                    ));
+                }
+                Background {
+                    srgb: background.srgb,
+                    alpha: background.alpha,
+                }
+            }
+            None if options.keep.is_some() => Background::TRANSPARENT,
+            None => Background::WHITE,
+        };
+        Ok(Self {
+            width,
+            height,
+            framing,
+            pose: options
+                .pose
+                .iter()
+                .map(|p| (p.param.clone(), p.value))
+                .collect(),
+            inputs,
+            look: Look {
+                background,
+                keep: options.keep.clone(),
+            },
+        })
+    }
+
+    /// Poses `puppet` and ticks it, holding still.
+    fn pose(&self, model: &Model, puppet: &mut Puppet) {
+        puppet.apply_pose(&self.pose);
+        AnimationPlayer::default().advance_with(puppet, 0.0, Rig::of(model), &self.inputs);
+        puppet.tick(model, 0.0);
+    }
+}
+
+fn named(inputs: &[LiveInput]) -> impl Iterator<Item = (&str, f32)> {
+    inputs.iter().map(|i| (i.name.as_str(), i.value))
+}
+
+impl Editor {
+    /// `puppet`, of `model`, posed as `still` says and drawn as a PNG
+    /// through the warm renderer's cache for `session`.
+    pub(crate) fn render_still(
+        &self,
+        session: SessionId,
+        model: &Model,
+        puppet: &mut Puppet,
+        still: &Still,
+    ) -> Result<Vec<u8>, EditorError> {
+        still.pose(model, puppet);
+        let mut renderer = lock(&self.preview);
+        if renderer.is_none() {
+            *renderer = Some(PreviewRenderer::new()?);
+        }
+        let renderer = renderer.as_mut().ok_or(PreviewError::RendererUnavailable)?;
+        let max_side = renderer.max_texture_dimension();
+        let side = still.width.max(still.height);
+        if side > max_side {
+            return Err(EditorError::Limit {
+                resource: "preview_dimension",
+                limit: max_side.into(),
+                requested: side.into(),
+            });
+        }
+        Ok(renderer.render_png(
+            session,
+            model,
+            puppet,
+            &still.look,
+            still.width,
+            still.height,
+            still.framing,
+        )?)
+    }
+
+    /// `model`, which need not be the session's, on a puppet of its own.
+    pub(crate) fn render_model(
+        &self,
+        session: SessionId,
+        model: &Model,
+        options: &PreviewOptions,
+    ) -> Result<Vec<u8>, EditorError> {
+        let still = Still::new(model, options)?;
+        let mut puppet = Puppet::new(model);
+        // As the session's own preview puppet: deterministic, and posable
+        // where a response would drive.
+        puppet.set_motion_responses_enabled(false);
+        self.render_still(session, model, &mut puppet, &still)
+    }
+}

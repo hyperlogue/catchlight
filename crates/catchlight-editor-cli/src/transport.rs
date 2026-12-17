@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use catchlight_editor_protocol::{COMMAND_BYTES, Connection, Reply, Request};
+use catchlight_editor_protocol::{Connection, Reply, Request};
 use serde_json::{Map, Value};
 
 use super::MAX_COMMAND_BYTES;
@@ -202,12 +202,12 @@ fn recorded() -> Option<(PathBuf, Connection)> {
 
 impl Transport {
     pub fn call(&mut self, req: Request, siblings: Map<String, Value>) -> Result<Reply> {
-        let tag = req.command.tag();
-        let carries_payload = COMMAND_BYTES
-            .iter()
-            .any(|(name, bytes)| *name == tag && bytes.payload);
+        let carries_payload = req.command.carries_bytes().is_some_and(|b| b.payload);
         if carries_payload && !siblings.contains_key("out") {
-            bail!("{tag} answers with bytes; give it an output path");
+            bail!(
+                "{} answers with bytes; give it an output path",
+                req.command.tag()
+            );
         }
         match self {
             #[cfg(unix)]

@@ -11,19 +11,15 @@ use catchlight_core::formats::clm::TextureAlpha;
 use catchlight_core::formats::clm::TextureEncoding as CoreTextureEncoding;
 use catchlight_core::id::Name;
 
-#[cfg(not(target_arch = "wasm32"))]
-use catchlight_core::Pose;
 use catchlight_core::{
     ExtensionValue, Model, ModelError, ModelNode, ModelParam, ModelTexture, Puppet,
 };
-// The wire's camera and the renderer's framing are the same shape and not the
-// same type; the conversion happens here, at the edge.
 use catchlight_editor_core::{HistoryNavigation, ModelMeshExt as _};
-#[cfg(not(target_arch = "wasm32"))]
-use catchlight_wgpu::Framing;
 
 use catchlight_editor_protocol::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::FileStorage;
 #[cfg(target_arch = "wasm32")]
 use crate::NoStorage;
 use crate::ops::{automesh, default_name, emptied_reply, image_dims, make_kind};
@@ -34,8 +30,6 @@ use crate::{
     EditorError, Storage, edit, extension_value_info, limits, official, query, replica_query,
     versions,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use crate::{FileStorage, PreviewError};
 
 /// What a [`Command::Preview`] frames when it names no camera: this many world
 /// units tall, centred on the origin.
@@ -777,10 +771,12 @@ impl Editor {
                 })
             }
             Command::PresenceSet { session, presence } => {
-                self.with_session_captured(session, |s| {
-                    s.presence = Some(presence);
+                let captured = self.with_session_captured(session, |s| {
+                    s.presence = Some(presence.clone());
                     Ok(ResponseBody::Empty)
-                })
+                })?;
+                self.notify(Event::PresenceChanged { session, presence });
+                Ok(captured)
             }
             command @ (Command::ReviewGet { .. }
             | Command::ReviewThreadAdd { .. }
@@ -813,12 +809,7 @@ impl Editor {
                 })
             }),
             #[cfg(not(target_arch = "wasm32"))]
-            Command::Preview {
-                session,
-                pose,
-                size,
-                camera,
-            } => self.run_preview(session, pose, size, camera, payload),
+            Command::Preview { session, options } => self.run_preview(session, &options, payload),
             #[cfg(target_arch = "wasm32")]
             Command::Preview { .. } => Err(EditorError::NativeOnly),
             #[cfg(not(target_arch = "wasm32"))]
@@ -978,6 +969,15 @@ impl Editor {
                 .edit_session_captured(session, |s| {
                     official::viseme_add_standard(&mut s.model, replace)
                 }),
+            Command::ClipSet { session, clip } => {
+                self.edit_session_captured(session, |s| official::clip_set(&mut s.model, &clip))
+            }
+            Command::ClipRemove { session, name } => {
+                self.edit_session_captured(session, |s| official::clip_remove(&mut s.model, &name))
+            }
+            command @ (Command::TuningGet { .. }
+            | Command::TuningUpdate { .. }
+            | Command::TuningPreview { .. }) => self.tuning(command, payload),
             Command::ExtensionDelete { session, key } => {
                 self.edit_session_captured(session, move |s| {
                     s.model.delete_extension(&key)?;
@@ -1017,29 +1017,9 @@ impl Editor {
     fn run_preview(
         &self,
         session: SessionId,
-        params: Vec<ParamPose>,
-        size: Option<[u32; 2]>,
-        camera: Option<Camera>,
+        options: &PreviewOptions,
         payload: &mut Option<Payload>,
     ) -> Result<Captured<ResponseBody>, EditorError> {
-        let [width, height] = size.unwrap_or([512, 512]);
-        let pixels = u64::from(width) * u64::from(height);
-        if pixels > MAX_PREVIEW_PIXELS {
-            return Err(EditorError::Limit {
-                resource: "preview_pixels",
-                limit: MAX_PREVIEW_PIXELS,
-                requested: pixels,
-            });
-        }
-        // Explicit or the default, never the presence: a script's output must
-        // not depend on what some tab last looked at.
-        let framing = camera.map_or_else(
-            || Framing::centered(DEFAULT_CAMERA_HEIGHT),
-            |c| Framing {
-                center: glam::Vec2::new(c.center[0], c.center[1]),
-                height: c.height,
-            },
-        );
         let handle = self.session(session)?;
         // Cloned (shallow, same identity and generation) so the session lock
         // is not held across the GPU render.
@@ -1048,30 +1028,10 @@ impl Editor {
             let puppet = s.take_preview_puppet()?;
             (s.model.clone(), puppet, s.rev)
         };
-        let pose: Pose = params.into_iter().map(|p| (p.param, p.value)).collect();
-
-        let render_result = (|| {
-            let mut prev = lock(&self.preview);
-            if prev.is_none() {
-                *prev = Some(PreviewRenderer::new()?);
-            }
-            let pr = prev.as_mut().ok_or(PreviewError::RendererUnavailable)?;
-            let max_side = pr.max_texture_dimension();
-            if width.max(height) > max_side {
-                return Err(EditorError::Limit {
-                    resource: "preview_dimension",
-                    limit: max_side.into(),
-                    requested: width.max(height).into(),
-                });
-            }
-            puppet.apply_pose(&pose);
-            puppet.tick(&model, 0.0);
-            let look = crate::preview::Look {
-                background: catchlight_wgpu::Background::WHITE,
-                keep: None,
-            };
-            Ok(pr.render_png(session, &model, &puppet, &look, width, height, framing)?)
-        })();
+        let rendered = crate::still::Still::new(&model, options).and_then(|still| {
+            let png = self.render_still(session, &model, &mut puppet, &still)?;
+            Ok((png, still))
+        });
 
         if let Ok(mut s) = self.enter(session, &handle)
             && s.rev == rev
@@ -1080,13 +1040,17 @@ impl Editor {
             s.puppet = Some(puppet);
             s.pending_preview_pose = None;
         }
+        let (png, still) = rendered?;
         *payload = Some(Payload {
             content_type: "image/png",
-            bytes: render_result?,
+            bytes: png,
         });
         Ok(Captured::at(
             ResponseBody::Preview {
-                preview: PreviewInfo { width, height },
+                preview: PreviewInfo {
+                    width: still.width,
+                    height: still.height,
+                },
             },
             rev,
         ))

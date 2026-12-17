@@ -540,6 +540,10 @@ export type Command =
     pose: Array<ParamPose>,
     camera?: Camera | null,
     selection?: NodeId | null,
+    /**
+     * The agent that published it; absent when a person did.
+     */
+    agent?: ReviewIdentity | null,
   }
   | {
     "cmd": "presence_get",
@@ -549,6 +553,31 @@ export type Command =
     "cmd": "preview_render",
     session: SessionId,
     pose: Array<ParamPose>,
+    /**
+     * Humanoid controls the model maps, each in its control's range,
+     * applied over `pose` through the mappings.
+     */
+    controls?: Array<LiveInput>,
+    /**
+     * Weights, 0..1, of the model's expressions.
+     */
+    expressions?: Array<LiveInput>,
+    /**
+     * Weights, 0..1, of the model's visemes, which apply over the
+     * expressions.
+     */
+    visemes?: Array<LiveInput>,
+    /**
+     * Draw only these parts; masks still clip them.
+     */
+    keep?: Array<NodeId> | null,
+    /**
+     * Opaque white when absent, or transparent with `keep`.
+     */
+    background?: PreviewBackground | null,
+    /**
+     * In pixels; 512 by 512 when absent.
+     */
     size: [number, number] | null,
     camera: Camera | null,
   }
@@ -582,6 +611,24 @@ export type Command =
   | {
     "cmd": "extension_warnings",
     session: SessionId,
+  }
+  | {
+    "cmd": "tuning_get",
+    session: SessionId,
+    definition?: string | null,
+  }
+  | {
+    "cmd": "tuning_update",
+    session: SessionId,
+    if_rev: number,
+    update: unknown,
+  }
+  | {
+    "cmd": "tuning_preview",
+    session: SessionId,
+    if_rev: number,
+    update: unknown,
+    render?: PreviewOptions | null,
   }
   | {
     "cmd": "humanoid_map",
@@ -657,6 +704,16 @@ export type Command =
   | {
     "cmd": "clip_list",
     session: SessionId,
+  }
+  | {
+    "cmd": "clip_set",
+    session: SessionId,
+    clip: ClipData,
+  }
+  | {
+    "cmd": "clip_remove",
+    session: SessionId,
+    name: string,
   }
   | {
     "cmd": "review_get",
@@ -1504,6 +1561,10 @@ export type Presence = {
   pose: Array<ParamPose>,
   camera?: Camera | null,
   selection?: NodeId | null,
+  /**
+   * The agent that published it; absent when a person did.
+   */
+  agent?: ReviewIdentity | null,
 };
 
 /**
@@ -2220,6 +2281,58 @@ export type LaneInterpolation =
   | "Cubic";
 
 /**
+ * What a [`Command::Preview`] poses and how it draws it, as
+ * `catchlight-cli render` takes the same.
+ */
+export type PreviewOptions = {
+  pose: Array<ParamPose>,
+  /**
+   * Humanoid controls the model maps, each in its control's range,
+   * applied over `pose` through the mappings.
+   */
+  controls?: Array<LiveInput>,
+  /**
+   * Weights, 0..1, of the model's expressions.
+   */
+  expressions?: Array<LiveInput>,
+  /**
+   * Weights, 0..1, of the model's visemes, which apply over the
+   * expressions.
+   */
+  visemes?: Array<LiveInput>,
+  /**
+   * Draw only these parts; masks still clip them.
+   */
+  keep?: Array<NodeId> | null,
+  /**
+   * Opaque white when absent, or transparent with `keep`.
+   */
+  background?: PreviewBackground | null,
+  /**
+   * In pixels; 512 by 512 when absent.
+   */
+  size: [number, number] | null,
+  camera: Camera | null,
+};
+
+/**
+ * A live input by name: a control's value, or an expression's or viseme's
+ * weight.
+ */
+export type LiveInput = {
+  name: string,
+  value: number,
+};
+
+/**
+ * A straight-alpha colour, each component sRGB in 0..1.
+ */
+export type PreviewBackground = {
+  srgb: [number, number, number],
+  alpha: number,
+};
+
+/**
  * The server's answer. `Ok`/`Err` carry the request's `id`; `Event` is
  * unsolicited (a model changed on a session this client observes).
  */
@@ -2610,6 +2723,22 @@ export type ResponseBody =
     clips: Array<ClipInfo>,
   }
   | {
+    "result": "clip_set",
+    clip: ClipData,
+    /**
+     * The clip of the same name this one replaced.
+     */
+    replaced: ClipData | null,
+  }
+  | {
+    "result": "clip_removed",
+    clip: ClipData,
+  }
+  | {
+    "result": "tuning",
+    report: unknown,
+  }
+  | {
     "result": "review",
     review: Review,
   }
@@ -2713,6 +2842,11 @@ export type Event =
   | {
     "event": "character_job_changed",
     session: SessionId,
+  }
+  | {
+    "event": "presence_changed",
+    session: SessionId,
+    presence: Presence,
   };
 
 export type SessionInfo = {
@@ -3402,6 +3536,7 @@ export type EditCommandTag =
   | "structure_json_import"
   | "extension_set"
   | "extension_delete"
+  | "tuning_update"
   | "humanoid_map"
   | "humanoid_unmap"
   | "humanoid_mark_zone"
@@ -3411,6 +3546,8 @@ export type EditCommandTag =
   | "expression_set"
   | "expression_delete"
   | "viseme_add_standard"
+  | "clip_set"
+  | "clip_remove"
   | "version_restore"
   | "version_open";
 export type EditCommand = Extract<Command, { cmd: EditCommandTag }>;
@@ -3513,6 +3650,8 @@ export type ServerQueryCommandTag =
   | "presence_get"
   | "preview_render"
   | "extension_get"
+  | "tuning_get"
+  | "tuning_preview"
   | "review_get"
   | "review_image_get"
   | "review_clip_get"
@@ -3649,6 +3788,10 @@ export const COMMAND_BYTES: Record<
     payload: false,
   },
   extension_get: {
+    attachments: [],
+    payload: true,
+  },
+  tuning_preview: {
     attachments: [],
     payload: true,
   },

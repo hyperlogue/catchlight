@@ -337,3 +337,41 @@ fn clip_list_prints_the_clips_and_their_warnings() {
     let raw = s.json(&["clip", "list"]);
     assert_eq!(raw["body"], json!({"result": "clips", "clips": []}));
 }
+
+#[test]
+fn clip_set_and_remove_print_what_the_file_cli_prints() {
+    let s = serve("clip-set");
+    let clip = json!({
+        "name": "sway",
+        "timestep": 0.1,
+        "length": 10,
+        "lanes": [{"param": "turn", "interpolation": "Linear",
+                   "keyframes": [{"frame": 0, "value": -1.5}, {"frame": 9, "value": 1.5}]}]
+    });
+    let file = s.file("sway.json");
+    std::fs::write(&file, clip.to_string()).unwrap();
+    let set: Value = serde_json::from_str(&s.ok(&["clip", "set", path(&file)])).unwrap();
+    assert_eq!(
+        set,
+        json!({"clip": clip, "replaced": null}),
+        "an f32 prints as itself"
+    );
+    let listed: Value = serde_json::from_str(&s.ok(&["clip", "list"])).unwrap();
+    assert_eq!(listed["clips"][0]["name"], "sway");
+    let again: Value = serde_json::from_str(&s.ok(&["clip", "set", path(&file)])).unwrap();
+    assert_eq!(again["replaced"], clip);
+
+    let mut bad = clip.clone();
+    bad["length"] = json!(0);
+    std::fs::write(&file, bad.to_string()).unwrap();
+    let why = s.refused(&["clip", "set", path(&file)]);
+    assert!(
+        why.contains("bad_request") && why.contains("a length of at least one frame"),
+        "{why}"
+    );
+
+    let removed: Value = serde_json::from_str(&s.ok(&["clip", "remove", "sway"])).unwrap();
+    assert_eq!(removed, clip);
+    let why = s.refused(&["clip", "remove", "sway"]);
+    assert!(why.contains("sway"), "{why}");
+}

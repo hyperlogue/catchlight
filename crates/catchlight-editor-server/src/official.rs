@@ -5,7 +5,8 @@
 use catchlight_core::extension::ExtensionError;
 use catchlight_core::{Model, Slot};
 use catchlight_editor_protocol::*;
-use catchlight_extension_animations::{Animations, LaneTarget};
+use catchlight_extension_animations::authoring as animations;
+use catchlight_extension_animations::{Animations, Clip, LaneTarget};
 use catchlight_extension_expressions::authoring as expressions;
 use catchlight_extension_expressions::{
     EMOTIONS, Expression, Expressions, Group, Setting, Target, VISEMES,
@@ -24,6 +25,18 @@ impl From<humanoid::AuthoringError> for EditorError {
 impl From<expressions::AuthoringError> for EditorError {
     fn from(e: expressions::AuthoringError) -> Self {
         Self::Expressions(e)
+    }
+}
+
+impl From<animations::AuthoringError> for EditorError {
+    fn from(e: animations::AuthoringError) -> Self {
+        Self::Animations(e)
+    }
+}
+
+impl From<animations::InputError> for EditorError {
+    fn from(e: animations::InputError) -> Self {
+        Self::Input(e)
     }
 }
 
@@ -55,6 +68,29 @@ pub const fn expressions_code(e: &expressions::AuthoringError) -> ErrorCode {
         E::NoParam(_) => ErrorCode::NoParam,
         E::NoMember { .. } => ErrorCode::Edit,
         E::Unreadable(_) => ErrorCode::ExtensionUnread,
+    }
+}
+
+pub const fn animations_code(e: &animations::AuthoringError) -> ErrorCode {
+    use animations::AuthoringError as E;
+    match e {
+        E::Unplayable(_) => ErrorCode::BadRequest,
+        E::NoParam(_) => ErrorCode::NoParam,
+        E::NoClip(_) => ErrorCode::Edit,
+        E::Unreadable(_) => ErrorCode::ExtensionUnread,
+    }
+}
+
+pub const fn input_code(e: &animations::InputError) -> ErrorCode {
+    use animations::InputError as E;
+    match e {
+        E::MappingsUnreadable(_) | E::MembersUnreadable(_) => ErrorCode::ExtensionUnread,
+        E::NoMappings
+        | E::NotMapped { .. }
+        | E::ControlValue { .. }
+        | E::NoMembers(_)
+        | E::NoMember { .. }
+        | E::Weight { .. } => ErrorCode::BadRequest,
     }
 }
 
@@ -369,6 +405,22 @@ pub fn clip_list(model: &Model) -> Result<ResponseBody, EditorError> {
                 lead_out: clip.lead_out,
             })
             .collect(),
+    })
+}
+
+pub fn clip_set(model: &mut Model, clip: &ClipData) -> Result<ResponseBody, EditorError> {
+    let clip: Clip = reshape(clip)?;
+    let replaced = animations::set(model, clip.clone())?;
+    Ok(ResponseBody::ClipSet {
+        clip: reshape(&clip)?,
+        replaced: replaced.as_ref().map(reshape).transpose()?,
+    })
+}
+
+pub fn clip_remove(model: &mut Model, name: &str) -> Result<ResponseBody, EditorError> {
+    let removed = animations::remove(model, name)?;
+    Ok(ResponseBody::ClipRemoved {
+        clip: reshape(&removed)?,
     })
 }
 

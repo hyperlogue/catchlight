@@ -1,5 +1,6 @@
 //! An open session, and the locked reads and edits that publish its revisions.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use catchlight_core::id::{HexSource as _, SeededHex};
@@ -13,7 +14,7 @@ use crate::editor::lock;
 use crate::kept::KeptFiles;
 use crate::project::{Placed, Standing};
 use crate::{Editor, EditorError, review, versions};
-use catchlight_project::ModelId;
+use catchlight_project::{Files, ModelId};
 
 #[cfg(test)]
 mod history_tests;
@@ -45,6 +46,9 @@ pub struct Session {
     pub(crate) files: KeptFiles,
     pub(crate) rev: u64,
     pub(crate) history: ModelHistory,
+    /// The files as they were when the session last left each history
+    /// entry, so going back to one brings its tuning back with its model.
+    pub(crate) files_at: BTreeMap<u64, Files>,
     /// Set while holding this handle before removing it from the registry.
     pub(crate) closed: bool,
     pub(crate) puppet: Option<Puppet>,
@@ -76,6 +80,7 @@ impl Session {
             read_only: None,
             rev: 0,
             history,
+            files_at: BTreeMap::new(),
             closed: false,
             puppet: None,
             pending_preview_pose: None,
@@ -251,6 +256,25 @@ impl Session {
         }
     }
 
+    /// The session moved to another history entry: `left` is the one it
+    /// left, which keeps the files as they are now, and the tuning of the
+    /// entry it moved to comes back.
+    fn tuning_follows_history(&mut self, left: u64) -> std::io::Result<()> {
+        self.files_at.insert(left, self.files.files().clone());
+        if let Some(files) = self.files_at.get(&self.history.current()) {
+            let files = files.clone();
+            self.files.install_tuning(&files)?;
+        }
+        self.forget_dropped_entries();
+        Ok(())
+    }
+
+    fn forget_dropped_entries(&mut self) {
+        let history = &self.history;
+        self.files_at
+            .retain(|entry, _| history.model_at(*entry).is_ok());
+    }
+
     pub(crate) fn puppet(&mut self) -> (&Model, &mut Puppet) {
         // Destructured so the model and the puppet are two borrows of two
         // fields rather than one of the session.
@@ -418,16 +442,23 @@ impl Editor {
             session.writable()?;
             let before = session.rev;
             let snapshot = session.model.clone();
+            let files_before = session.files.files().clone();
             let missing = session.review.missing(&session.model);
             let published = f(&mut session).and_then(|value| {
-                if snapshot.authored_eq(&session.model)? {
+                // A tuning update can change the tuning and not the model.
+                if snapshot.authored_eq(&session.model)?
+                    && session.files.same_tuning(&files_before)?
+                {
                     return Ok((value, None));
                 }
                 let next = before
                     .checked_add(1)
                     .ok_or(EditorError::RevisionExhausted)?;
                 let model = session.model.clone();
+                let left = session.history.current();
                 session.history.record(model, next)?;
+                session.files_at.insert(left, files_before.clone());
+                session.forget_dropped_entries();
                 Ok((value, Some(next)))
             });
             let result = match published {
@@ -442,6 +473,7 @@ impl Editor {
                 }
                 Err(e) => {
                     session.model = snapshot;
+                    session.files.replace(files_before);
                     session.rev = before;
                     Err(e)
                 }
@@ -477,9 +509,11 @@ impl Editor {
             session.check_revision(Some(if_rev))?;
             let next = session.next_revision()?;
             let missing = session.review.missing(&session.model);
+            let left = session.history.current();
             let restored = session.history.navigate(action, next)?;
             let changed = restored.is_some();
             if let Some(restored) = restored {
+                session.tuning_follows_history(left)?;
                 session.model.replace_from(&restored);
                 session.rev = next;
                 if let Some(puppet) = session.puppet.take() {

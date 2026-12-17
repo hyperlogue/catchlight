@@ -47,13 +47,21 @@ pub fn print_body(body: &ResponseBody) {
         | ResponseBody::ExpressionDeleted { .. }
         | ResponseBody::Expressions { .. }
         | ResponseBody::VisemesAdded { .. }
-        | ResponseBody::Clips { .. } => {
+        | ResponseBody::Clips { .. }
+        | ResponseBody::ClipSet { .. }
+        | ResponseBody::ClipRemoved { .. } => {
             println!("{}", serde_json::to_string_pretty(body).unwrap_or_default());
         }
         ResponseBody::CharacterJob { .. }
         | ResponseBody::CharacterJobFile { .. }
         | ResponseBody::CharacterJobRun { .. }
         | ResponseBody::CharacterJobRigged { .. } => print!("{}", character_job::describe(body)),
+        ResponseBody::Tuning { report } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(report).unwrap_or_default()
+            );
+        }
         ResponseBody::ExtensionWarnings { warnings } => official::print_warnings(warnings),
         ResponseBody::Empty => println!("ok"),
         ResponseBody::Session { session, warnings } => {
@@ -211,8 +219,16 @@ pub fn print_body(body: &ResponseBody) {
                     .iter()
                     .map(|v| format!("{}={}", v.param, v.value))
                     .collect();
+                let camera = p.camera.map_or_else(
+                    || "-".into(),
+                    |c| format!("{},{},{}", c.center[0], c.center[1], c.height),
+                );
+                let by = p
+                    .agent
+                    .as_ref()
+                    .map_or_else(|| "a person".into(), |a| format!("{} ({})", a.name, a.id));
                 println!(
-                    "pose=[{}] selection={}",
+                    "pose=[{}] camera={camera} selection={} by {by}",
                     pose.join(","),
                     p.selection
                         .as_ref()

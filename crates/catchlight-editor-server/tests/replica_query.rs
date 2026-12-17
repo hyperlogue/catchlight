@@ -14,8 +14,8 @@ use catchlight_editor_protocol::{
     BindingAddArgs, BindingCellValue, BindingCellWrite, BindingCellsSetArgs, BindingCellsUnsetArgs,
     BindingInfo, BindingInterpolationSetArgs, BindingKeyInsertArgs, BindingTarget, BlendMode,
     COMMAND_KINDS, Command, CommandKind, ErrorCode, GeometryField, Interpolate, MeshSetArgs,
-    NodeId, NodeKind, NodeKindArg, NodePatch, ParamId, Presence, Reply, Request, ResponseBody,
-    SessionId, SlotFillArgs, SlotId, SlotPair, TextureEncoding, WeldSetArgs,
+    NodeId, NodeKind, NodeKindArg, NodePatch, ParamId, Presence, PreviewOptions, Reply, Request,
+    ResponseBody, SessionId, SlotFillArgs, SlotId, SlotPair, TextureEncoding, WeldSetArgs,
 };
 use catchlight_editor_server::{Attachments, Editor, model_query, replica_query, replica_reply};
 
@@ -370,9 +370,12 @@ fn other_commands(session: SessionId, node: NodeId) -> Vec<Command> {
         Command::PresenceGet { session },
         Command::Preview {
             session,
-            pose: Vec::new(),
-            size: None,
-            camera: None,
+            options: PreviewOptions {
+                pose: Vec::new(),
+                size: None,
+                camera: None,
+                ..PreviewOptions::default()
+            },
         },
         Command::PresenceSet {
             session,

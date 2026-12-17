@@ -1,10 +1,14 @@
 //! The top-level commands on a session's model as a whole.
 
 use anyhow::{anyhow, bail};
-use catchlight_editor_protocol::{Camera, Command, ParamPose};
+use catchlight_editor_protocol::{
+    Camera, Command, LiveInput, NodeId, ParamPose, PreviewBackground, PreviewOptions,
+};
 use serde_json::Map;
 
-use crate::args::{absolute, read_json};
+use crate::args::{
+    absolute, parse_background, parse_camera, parse_input, parse_param, parse_size, read_json,
+};
 use crate::cli::resolve_session;
 use crate::route::{Call, Route};
 
@@ -100,22 +104,64 @@ pub fn redo() -> Route<'static> {
     })
 }
 
-pub fn preview<'a>(
-    out: &'a str,
-    params: &'a [ParamPose],
+/// How a preview poses and draws the model, as `catchlight-cli render`'s
+/// flags say.
+#[derive(clap::Args, Debug, Clone, Default)]
+#[group(id = "render", multiple = true, requires = "out")]
+pub struct RenderArgs {
+    /// Pose a param: `--param <id>=0.5` (repeatable).
+    #[arg(long = "param", value_parser = parse_param, value_name = "id=value")]
+    params: Vec<ParamPose>,
+    /// A humanoid control the model maps, within the control's range
+    /// (repeatable).
+    #[arg(long = "control", allow_hyphen_values = true, value_parser = parse_input,
+          value_name = "name=value")]
+    controls: Vec<LiveInput>,
+    /// One of the model's expressions at a weight in 0..1 (repeatable).
+    #[arg(long = "expression", value_parser = parse_input, value_name = "name=weight")]
+    expressions: Vec<LiveInput>,
+    /// One of the model's visemes at a weight in 0..1, which play over the
+    /// expressions (repeatable).
+    #[arg(long = "viseme", value_parser = parse_input, value_name = "name=weight")]
+    visemes: Vec<LiveInput>,
+    /// Draw only these parts, over transparency unless `--background` says
+    /// otherwise.
+    #[arg(long, value_delimiter = ',', value_name = "part,...")]
+    keep: Option<Vec<NodeId>>,
+    /// `white` (the default without `--keep`), `transparent`, `#rrggbb` or
+    /// `#rrggbbaa`.
+    #[arg(long, value_parser = parse_background)]
+    background: Option<PreviewBackground>,
+    /// Output size, e.g. `512x512`.
+    #[arg(long, value_parser = parse_size)]
     size: Option<[u32; 2]>,
-    camera_height: Option<f32>,
-    camera_center: Option<[f32; 2]>,
-) -> Route<'a> {
+    /// What to frame, in world units: the centre and the height shown.
+    /// Without it, the origin at the editor's default height.
+    #[arg(long, allow_hyphen_values = true, value_parser = parse_camera,
+          value_name = "cx,cy,height")]
+    camera: Option<Camera>,
+}
+
+impl RenderArgs {
+    pub fn options(&self) -> PreviewOptions {
+        PreviewOptions {
+            pose: self.params.clone(),
+            controls: self.controls.clone(),
+            expressions: self.expressions.clone(),
+            visemes: self.visemes.clone(),
+            keep: self.keep.clone(),
+            background: self.background,
+            size: self.size,
+            camera: self.camera,
+        }
+    }
+}
+
+pub fn preview<'a>(out: &'a str, render: &'a RenderArgs) -> Route<'a> {
     Route::plain(move |cli| {
         let command = Command::Preview {
             session: resolve_session(cli)?,
-            pose: params.to_vec(),
-            size,
-            camera: camera_height.map(|height| Camera {
-                center: camera_center.unwrap_or([0.0, 0.0]),
-                height,
-            }),
+            options: render.options(),
         };
         Ok(Call::from(command).sibling("out", absolute(out)?))
     })

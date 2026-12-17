@@ -138,6 +138,15 @@ pub enum ClipCmd {
     /// start, with its sound's lip sync, so a time always draws the same
     /// frame.
     Render(clips::RenderArgs),
+    /// Create one clip, or replace the clip of the same name, from JSON as
+    /// `catchlight-cli clip list` prints one clip: `{"name", "timestep",
+    /// "length", "lanes": [{"control" | "param" | "expression" | "viseme",
+    /// "interpolation", "keyframes": [{"frame", "value"}]}]}`. A clip loops;
+    /// `lead_in` and `lead_out` are the frames its loop starts and ends at.
+    /// `-` reads stdin.
+    Set { file: String },
+    /// Remove one clip. Removing the last clip drops the extension.
+    Remove { name: String },
 }
 
 /// A read's reply as JSON text, given the warnings it asked for; `None` for
@@ -375,6 +384,21 @@ pub fn clip(cli: &Cli, action: &ClipCmd, stream: &mut transport::Transport) -> R
             },
             Some(ANIMATIONS),
         ),
+        ClipCmd::Set { file } => Plan::Edit(
+            Command::ClipSet {
+                session,
+                clip: serde_json::from_str(&args::read_json(file)?)
+                    .map_err(|e| anyhow!("the clip in {file}: {e}"))?,
+            },
+            ANIMATIONS,
+        ),
+        ClipCmd::Remove { name } => Plan::Edit(
+            Command::ClipRemove {
+                session,
+                name: name.clone(),
+            },
+            ANIMATIONS,
+        ),
     };
     execute(cli, session, plan, stream)
 }
@@ -578,6 +602,10 @@ fn edit_json(body: &ResponseBody) -> String {
             replaced,
             skipped,
         }),
+        ResponseBody::ClipSet { clip, replaced } => {
+            pretty(&Two(("clip", clip), ("replaced", replaced)))
+        }
+        ResponseBody::ClipRemoved { clip } => pretty(clip),
         other => pretty(other),
     }
 }

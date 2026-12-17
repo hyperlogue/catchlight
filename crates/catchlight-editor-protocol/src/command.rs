@@ -803,12 +803,8 @@ pub enum Command {
     #[command(ServerQuery, payload)]
     Preview {
         session: SessionId,
-        #[serde(default)]
-        pose: Vec<ParamPose>,
-        #[serde(default)]
-        size: Option<[u32; 2]>,
-        #[serde(default)]
-        camera: Option<Camera>,
+        #[serde(flatten)]
+        options: PreviewOptions,
     },
 
     /// Import a `.clm` structure as JSON under the required `parent`, as one
@@ -860,6 +856,42 @@ pub enum Command {
     #[command(ReplicaQuery)]
     ExtensionWarnings {
         session: SessionId,
+    },
+    /// The tuning controls of the session's model, their selections and the
+    /// manual edits that pause them, as `catchlight-cli project tuning`
+    /// reports them, with the session's revision as `revision`. `definition`
+    /// adds one control's targets and samples.
+    #[serde(rename = "tuning_get")]
+    #[command(ServerQuery)]
+    TuningGet {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        definition: Option<String>,
+    },
+    /// Apply a tuning update as one undoable edit: `update` holds the
+    /// `edits`, `detach`, `definitions`, `keep_offsets` and `selections` of
+    /// `catchlight-cli project tuning --update`, and a null selection resets
+    /// its control. Answers as [`Command::TuningGet`] does after it.
+    #[serde(rename = "tuning_update")]
+    #[command(Edit)]
+    TuningUpdate {
+        session: SessionId,
+        if_rev: u64,
+        #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+        update: serde_json::Value,
+    },
+    /// What [`Command::TuningUpdate`] would leave, its conflicts included,
+    /// changing nothing. With `render`, the reply's PNG payload is a preview
+    /// of the model it would leave.
+    #[serde(rename = "tuning_preview")]
+    #[command(ServerQuery, payload)]
+    TuningPreview {
+        session: SessionId,
+        if_rev: u64,
+        #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+        update: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        render: Option<PreviewOptions>,
     },
 
     /// Map a humanoid control onto a param, replacing its mapping. Without
@@ -981,6 +1013,23 @@ pub enum Command {
     #[command(ReplicaQuery)]
     ClipList {
         session: SessionId,
+    },
+    /// Create a clip, or replace the one of the same name in place, as one
+    /// undoable edit. A param lane needs a param the model has; a lane on a
+    /// control, expression or viseme it lacks is kept, and
+    /// [`Command::ExtensionWarnings`] tells of it.
+    #[serde(rename = "clip_set")]
+    #[command(Edit)]
+    ClipSet {
+        session: SessionId,
+        clip: ClipData,
+    },
+    /// Remove a clip; removing the last removes the extension.
+    #[serde(rename = "clip_remove")]
+    #[command(Edit)]
+    ClipRemove {
+        session: SessionId,
+        name: String,
     },
 
     /// The session's review: every thread, and the agents attending to it.
@@ -1329,7 +1378,8 @@ pub struct CommandBytes {
 
 impl Command {
     /// What bytes *this* command carries. Differs from [`Command::bytes`] only
-    /// for an [`Attachment::Optional`], such as an `extension_set` of JSON.
+    /// for an [`Attachment::Optional`], such as an `extension_set` of JSON,
+    /// and a `tuning_preview` that asks for no render.
     #[must_use]
     pub fn carries_bytes(&self) -> Option<&'static CommandBytes> {
         let carrying = match self {
@@ -1338,6 +1388,7 @@ impl Command {
                 value,
                 ExtensionSet::Bytes | ExtensionSet::Maintained { value: None, .. }
             ),
+            Self::TuningPreview { render, .. } => render.is_some(),
             _ => true,
         };
         self.bytes().filter(|_| carrying)
@@ -1426,6 +1477,9 @@ impl Command {
             | Self::Extensions { session }
             | Self::ExtensionGet { session, .. }
             | Self::ExtensionWarnings { session }
+            | Self::TuningGet { session, .. }
+            | Self::TuningUpdate { session, .. }
+            | Self::TuningPreview { session, .. }
             | Self::HumanoidMap { session, .. }
             | Self::HumanoidUnmap { session, .. }
             | Self::HumanoidMarkZone { session, .. }
@@ -1438,6 +1492,8 @@ impl Command {
             | Self::ExpressionList { session }
             | Self::VisemeAddStandard { session, .. }
             | Self::ClipList { session }
+            | Self::ClipSet { session, .. }
+            | Self::ClipRemove { session, .. }
             | Self::ReviewGet { session }
             | Self::ReviewThreadAdd { session, .. }
             | Self::ReviewThreadSet { session, .. }

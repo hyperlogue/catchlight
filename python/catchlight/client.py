@@ -77,8 +77,10 @@ from .protocol_gen import (
     NodeAdd,
     NodeKindArg,
     NodeId,
+    LiveInput,
     ParamPose,
     Preview,
+    PreviewBackground,
     ReplyErr,
     ReplyOk,
     ResponseBody,
@@ -485,12 +487,31 @@ class Client:
         size: tuple[int, int] | None = None,
         camera: Camera | None = None,
         out: str | os.PathLike[str] | None = None,
+        *,
+        controls: Mapping[str, float] | None = None,
+        expressions: Mapping[str, float] | None = None,
+        visemes: Mapping[str, float] | None = None,
+        keep: Sequence[NodeId] | None = None,
+        background: PreviewBackground | None = None,
     ) -> bytes:
-        """`camera` absent frames the editor's default, not any tab's view."""
+        """Posed and drawn as `catchlight-cli render` takes the same: params,
+        then controls, expressions and visemes by name through the model's
+        mappings; only the `keep` parts, over transparency unless
+        `background` says otherwise. `camera` absent frames the editor's
+        default, not any tab's view."""
+
+        def named(inputs: Mapping[str, float] | None) -> list[LiveInput]:
+            return [LiveInput(name=n, value=v) for n, v in (inputs or {}).items()]
+
         body, payload = self.send_with(
             Preview(
                 session=session,
                 pose=[ParamPose(param=p, value=v) for p, v in (pose or {}).items()],
+                controls=named(controls),
+                expressions=named(expressions),
+                visemes=named(visemes),
+                keep=None if keep is None else list(keep),
+                background=background,
                 size=size,
                 camera=camera,
             )

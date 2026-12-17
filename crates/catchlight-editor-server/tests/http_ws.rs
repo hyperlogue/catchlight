@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, ExtensionSet, NodeId, NodeKindArg, Reply, Request, ResponseBody,
-    ReviewAuthor, ReviewTarget, SessionId, SessionInfo, TextureEncoding,
+    Command, ErrorCode, ExtensionSet, NodeId, NodeKindArg, PreviewOptions, Reply, Request,
+    ResponseBody, ReviewAuthor, ReviewTarget, SessionId, SessionInfo, TextureEncoding,
 };
 use catchlight_editor_server::{Editor, HttpOptions, Storage, bind_http};
 use tungstenite::client::IntoClientRequest;
@@ -1207,9 +1207,12 @@ fn a_payload_is_the_body_and_the_reply_is_a_header() {
             id: 2,
             command: Command::Preview {
                 session,
-                pose: Vec::new(),
-                size: Some([48, 32]),
-                camera: None,
+                options: PreviewOptions {
+                    pose: Vec::new(),
+                    size: Some([48, 32]),
+                    camera: None,
+                    ..PreviewOptions::default()
+                },
             },
         },
         &[],
@@ -1255,9 +1258,12 @@ fn a_json_post_of_a_payload_command_answers_with_the_bytes() {
             id: 2,
             command: Command::Preview {
                 session,
-                pose: Vec::new(),
-                size: Some([16, 16]),
-                camera: None,
+                options: PreviewOptions {
+                    pose: Vec::new(),
+                    size: Some([16, 16]),
+                    camera: None,
+                    ..PreviewOptions::default()
+                },
             },
         },
     );
@@ -1416,9 +1422,12 @@ fn a_byte_bearing_command_over_the_websocket_is_refused() {
             3,
             Command::Preview {
                 session,
-                pose: Vec::new(),
-                size: None,
-                camera: None,
+                options: PreviewOptions {
+                    pose: Vec::new(),
+                    size: None,
+                    camera: None,
+                    ..PreviewOptions::default()
+                },
             },
         ),
         (

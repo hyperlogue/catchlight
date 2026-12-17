@@ -3,14 +3,13 @@
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
-use catchlight_editor_protocol::{ParamPose, SessionId};
+use catchlight_editor_protocol::SessionId;
 use clap::{Parser, Subcommand};
 
-use crate::args::{parse_param, parse_size, parse_vec2};
 use crate::commands::{
-    binding::BindingCmd, deform::DeformCmd, mask::MaskCmd, mesh::MeshCmd, node::NodeCmd,
-    param::ParamCmd, presence::PresenceCmd, rename::RenameCmd, session::SessionCmd, slot::SlotCmd,
-    texture::TextureCmd, weld::WeldCmd,
+    binding::BindingCmd, deform::DeformCmd, mask::MaskCmd, mesh::MeshCmd, model::RenderArgs,
+    node::NodeCmd, param::ParamCmd, presence::PresenceCmd, rename::RenameCmd, session::SessionCmd,
+    slot::SlotCmd, texture::TextureCmd, tuning::TuningCmd, weld::WeldCmd,
 };
 use crate::{character_job, extension, official, review, version};
 
@@ -31,7 +30,10 @@ Working with a running editor (a person may be watching the same session):
      model changed since that read, including edits the person made.
   4. `edit <file.json>` applies a JSON array of edits as one undo step;
      `request -` sends any protocol command from stdin.
-  5. `preview --out view.png` renders the model as it is now; `undo` reverts.
+  5. `preview --out view.png` renders the model as it is now, posed by
+     `--param`, `--control`, `--expression` or `--viseme`, framed by
+     `--camera`; `undo` reverts. `presence set --camera … --param …` shows
+     the person a view, if they follow you.
   6. `review listen` returns at once; after it, each time the person sends
      comments from the editor, a notice arrives in your Claude Code, Codex
      or Antigravity session with the `review fetch` command to run. Do not
@@ -202,7 +204,8 @@ pub enum Cmd {
     Undo,
     /// Redo the last undone edit.
     Redo,
-    /// Shared view state (pose / selection) — a separate path from the model.
+    /// Shared view state (pose, camera, selection) — a separate path from
+    /// the model.
     Presence {
         #[command(subcommand)]
         action: PresenceCmd,
@@ -246,23 +249,19 @@ pub enum Cmd {
         #[command(subcommand)]
         action: official::ClipCmd,
     },
-    /// Render a preview to a PNG.
+    /// The model's tuning controls, as `catchlight-cli project tuning` reads
+    /// and updates them in a closed Project.
+    Tuning {
+        #[command(subcommand)]
+        action: TuningCmd,
+    },
+    /// Render a preview to a PNG, as `catchlight-cli render` would.
     Preview {
         /// Where the PNG is written.
         #[arg(long)]
         out: String,
-        /// Pose a param: `--param <id>=0.5` (repeatable).
-        #[arg(long = "param", value_parser = parse_param)]
-        params: Vec<ParamPose>,
-        /// Output size, e.g. `512x512`.
-        #[arg(long, value_parser = parse_size)]
-        size: Option<[u32; 2]>,
-        /// Orthographic height in world units (defaults to the editor's).
-        #[arg(long = "camera-height")]
-        camera_height: Option<f32>,
-        /// Camera centre, e.g. `0,120`. Needs `--camera-height`.
-        #[arg(long = "camera-center", value_parser = parse_vec2)]
-        camera_center: Option<[f32; 2]>,
+        #[command(flatten)]
+        render: RenderArgs,
     },
 }
 

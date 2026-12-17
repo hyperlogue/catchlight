@@ -107,6 +107,13 @@ pub enum EditorError {
     Humanoid(catchlight_extension_humanoid::authoring::AuthoringError),
     #[error("{0}")]
     Expressions(catchlight_extension_expressions::authoring::AuthoringError),
+    #[error("{0}")]
+    Animations(catchlight_extension_animations::authoring::AuthoringError),
+    #[error("{0}")]
+    Input(catchlight_extension_animations::authoring::InputError),
+    /// A tuning update or read the Project's tuning refused.
+    #[error("tuning: {0}")]
+    Tuning(catchlight_project::ProjectError),
     #[error("extension {key:?} cannot be read by this editor: {why}")]
     ExtensionUnread { key: &'static str, why: String },
     /// A character job's run was asked for a plan its job no longer gives.
@@ -201,6 +208,10 @@ impl EditorError {
             Self::Project(_) | Self::Unsaved(_) => ErrorCode::Io,
             Self::Humanoid(e) => official::humanoid_code(e),
             Self::Expressions(e) => official::expressions_code(e),
+            Self::Animations(e) => official::animations_code(e),
+            Self::Input(e) => official::input_code(e),
+            Self::Tuning(catchlight_project::ProjectError::Extension(_)) => ErrorCode::Edit,
+            Self::Tuning(_) => ErrorCode::Io,
             Self::ExtensionUnread { .. } => ErrorCode::ExtensionUnread,
             Self::ImageService { failure, .. } => match failure {
                 catchlight_auto_rig::ServiceFailure::Key => ErrorCode::ImageKey,

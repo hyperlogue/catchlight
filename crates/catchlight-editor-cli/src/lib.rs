@@ -31,7 +31,8 @@ use clap::{ArgMatches, Subcommand};
 use args::{MAX_COMMAND_BYTES, absolute, parse_floats, parse_vec2};
 use cli::{Cli, Cmd, resolve_session};
 use commands::{
-    binding, deform, mask, mesh, model, node, param, presence, rename, session, slot, texture, weld,
+    binding, deform, mask, mesh, model, node, param, presence, rename, session, slot, texture,
+    tuning, weld,
 };
 use print::{code_name, print_body, print_reply};
 use route::{Reached, Route};
@@ -170,13 +171,8 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
         Cmd::Clip { action } => {
             Route::typed(move |cli, stream, _| official::clip(cli, action, stream))
         }
-        Cmd::Preview {
-            out,
-            params,
-            size,
-            camera_height,
-            camera_center,
-        } => model::preview(out, params, *size, *camera_height, *camera_center),
+        Cmd::Tuning { action } => tuning::route(action),
+        Cmd::Preview { out, render } => model::preview(out, render),
     }
 }
 

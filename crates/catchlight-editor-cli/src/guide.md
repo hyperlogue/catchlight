@@ -126,6 +126,18 @@ Nodes, params, textures and vertex slots are named by their Id, the string the
 `.clm` stores, so an Id from `node tree` stays valid across sessions of the
 same file. Add `--json` to any command for the exact protocol reply.
 
+`preview` poses and draws as `catchlight-cli render` does, without changing
+the model or what the user sees: `--param <id>=<value>`, `--control
+<name>=<value>` through the model's humanoid mappings, `--expression` and
+`--viseme <name>=<weight>`, `--keep <part>,…` to draw only those parts over
+transparency, `--background white|transparent|#rrggbb[aa]`, `--camera
+<centre x>,<centre y>,<height>` in world units and `--size <w>x<h>`:
+
+```sh
+catchlight-editor-cli preview --out smile.png --expression happy=1 --control head_yaw=0.5
+catchlight-editor-cli preview --out eyes.png --keep eye_l,eye_r --camera 0,180,300
+```
+
 ## 4. Edit
 
 Prefer the typed commands (`node set`, `node add`, `param …`, `binding …`,
@@ -167,6 +179,8 @@ catchlight-editor-cli expression set happy --control mouth_smile=0.8 --param <pa
 catchlight-editor-cli expression list
 catchlight-editor-cli viseme add-standard       # then tune with `viseme set`
 catchlight-editor-cli clip list                 # clips, what each lane drives, warnings
+catchlight-editor-cli clip set sway.json        # create or replace one, as `catchlight-cli clip list` prints it
+catchlight-editor-cli clip remove sway
 catchlight-editor-cli extension warnings        # every extension's findings
 ```
 
@@ -174,6 +188,22 @@ A typo in a control name is refused with the nearest standard name;
 `--nonstandard` keeps a name of your own. `extension list|get|set|delete`
 edits the data a vendor's tool keeps under its own key, such as `acme.camera`;
 `catchlight.` keys are edited only through the commands above.
+
+A model rigged from a drawing carries tuning controls, each setting a group
+of properties at once. Read them, try an update, then apply it as one undo
+step:
+
+```sh
+catchlight-editor-cli tuning get                # controls, selections, conflicts and the revision
+catchlight-editor-cli tuning preview update.json --out tuned.png   # changes nothing
+catchlight-editor-cli tuning update update.json
+```
+
+`update.json` is what `catchlight-cli project tuning --update` takes: the
+`if_revision` that `tuning get` printed, then `selections` such as
+`{"<id>": {"slider": 0.5}}` (null resets one), `keep_offsets` and `edits`.
+A hand edit to a property a control sets pauses that control and shows under
+`conflicts`; `keep_offsets` keeps the hand edit as an offset over it.
 
 ## 5. Share the session safely
 
@@ -186,6 +216,10 @@ Never retry a refused edit blindly.
 - `undo` / `redo` step through history, the user's edits included.
 - `presence get` shows the pose and selection the user's Editor last published:
   how to tell which part they mean by "this one".
+- `presence set --param <id>=<value> --camera <centre x>,<centre y>,<height>`
+  (or `--pose <file>` with a JSON array of `{"param", "value"}`) shows the
+  user a pose and a view when their Editor follows you; it changes nothing
+  in the model, and the user stops following as soon as they move.
 - The editor schedules an autosave after 200 ms without edits or after
   one second of continuous editing. Writing can take longer. Run `save`
   without a path to wait for completion or see a failure. `session list`

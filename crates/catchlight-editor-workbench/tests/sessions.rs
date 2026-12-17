@@ -215,6 +215,7 @@ fn attaching_adopts_the_presence_another_client_published() {
             }],
             camera: None,
             selection: Some(node.clone()),
+            agent: None,
         },
     }));
 

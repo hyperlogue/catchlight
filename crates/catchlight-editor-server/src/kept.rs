@@ -7,7 +7,7 @@
 use std::io;
 use std::sync::Arc;
 
-use catchlight_project::{File, Files, ProjectStore};
+use catchlight_project::{File, Files, MemoryStore, ProjectStore};
 
 #[derive(Debug, Default)]
 pub struct KeptFiles {
@@ -34,6 +34,35 @@ impl KeptFiles {
 
     pub(crate) const fn files(&self) -> &Files {
         &self.files
+    }
+
+    /// What files not held here are read from; an empty store when they
+    /// all are.
+    pub(crate) fn store(&self) -> Arc<dyn ProjectStore> {
+        self.store
+            .clone()
+            .unwrap_or_else(|| Arc::new(MemoryStore::new()))
+    }
+
+    /// `files` came from these, read through [`Self::store`].
+    pub(crate) fn replace(&mut self, files: Files) {
+        if files != self.files {
+            self.files = files;
+            self.changed = true;
+        }
+    }
+
+    /// Whether the tuning held here is the tuning in `other`.
+    pub(crate) fn same_tuning(&self, other: &Files) -> io::Result<bool> {
+        let prefix = tuning_prefix()?;
+        let tuning = |files: &Files| {
+            files
+                .iter()
+                .filter(|(name, _)| name.starts_with(&prefix))
+                .map(|(name, file)| (name.to_owned(), file.clone()))
+                .collect::<Vec<_>>()
+        };
+        Ok(tuning(&self.files) == tuning(other))
     }
 
     pub(crate) fn install_tuning(&mut self, incoming: &Files) -> io::Result<()> {

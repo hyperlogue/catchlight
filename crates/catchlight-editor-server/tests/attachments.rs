@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use catchlight_editor_protocol::{
     BindingAddArgs, BindingParams, Camera, Command, ErrorCode, ExpressionArtKind, ImportTexture,
-    NodeId, NodeKindArg, ParamId, Reply, Request, ResponseBody, RigOptions, SessionId,
-    SessionSource, TexId, TextureEncoding,
+    NodeId, NodeKindArg, ParamId, PreviewOptions, Reply, Request, ResponseBody, RigOptions,
+    SessionId, SessionSource, TexId, TextureEncoding,
 };
 use catchlight_editor_server::{Attachments, Editor, Payload, Storage};
 
@@ -822,9 +822,12 @@ fn a_preview_answers_with_the_png_it_rendered() {
             id,
             Command::Preview {
                 session: s,
-                pose: Vec::new(),
-                size: Some([64, 48]),
-                camera,
+                options: PreviewOptions {
+                    pose: Vec::new(),
+                    size: Some([64, 48]),
+                    camera,
+                    ..PreviewOptions::default()
+                },
             },
             Attachments::none(),
         );
@@ -874,9 +877,12 @@ fn a_preview_is_still_a_read() {
         3,
         Command::Preview {
             session: s,
-            pose: Vec::new(),
-            size: Some([16, 16]),
-            camera: None,
+            options: PreviewOptions {
+                pose: Vec::new(),
+                size: Some([16, 16]),
+                camera: None,
+                ..PreviewOptions::default()
+            },
         },
         Attachments::none(),
     );

@@ -296,6 +296,7 @@ impl Workbench {
                 Message::Host(Event::CharacterJobChanged { session }) => {
                     self.character_job_changed(session);
                 }
+                Message::Host(Event::PresenceChanged { .. }) => {}
                 Message::Job(id, completion) => {
                     // A completion sees every event that came before it.
                     self.apply(&mut heard);

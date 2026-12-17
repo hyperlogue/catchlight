@@ -13,6 +13,7 @@ from catchlight import (
     HttpTransport,
     LaunchedServer,
     NodeTree,
+    PreviewBackground,
     ProtocolError,
 )
 from catchlight.protocol_gen import ResponseBodyTextures, ResponseBodyTree, TextureList
@@ -54,6 +55,26 @@ def test_a_camera_is_the_commands_and_nobody_elses(
         session, size=(64, 64), camera=Camera(center=(0.0, 0.0), height=512.0)
     )
     assert near != far
+
+
+def test_a_preview_keeps_parts_and_takes_a_background(
+    either: Client, tmp_path: Path
+) -> None:
+    session = either.from_manifest(write_manifest(tmp_path))
+    tree = either.send(NodeTree(session=session))
+    assert isinstance(tree, ResponseBodyTree)
+    face = tree.root.children[0].id
+    frame = {"size": (32, 32), "camera": Camera(center=(0.0, 0.0), height=512.0)}
+    plain = either.preview(session, **frame)
+    green = either.preview(
+        session, **frame, background=PreviewBackground(srgb=(0.0, 1.0, 0.0), alpha=1.0)
+    )
+    kept = either.preview(session, **frame, keep=[face])
+    assert len({plain, green, kept}) == 3
+    with pytest.raises(ProtocolError) as refused:
+        either.preview(session, **frame, controls={"head_yaw": 0.5})
+    assert refused.value.code == ErrorCode.BAD_REQUEST
+    assert "mappings" in str(refused.value)
 
 
 def test_a_model_imports_into_a_fresh_session(

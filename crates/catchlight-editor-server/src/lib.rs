@@ -37,9 +37,12 @@ mod session;
 pub mod split;
 #[cfg(not(target_arch = "wasm32"))]
 mod state_dir;
+#[cfg(not(target_arch = "wasm32"))]
+mod still;
 mod storage;
 #[cfg(unix)]
 mod transport;
+mod tuning;
 mod versions;
 
 pub use catchlight_editor_protocol::ImageService;

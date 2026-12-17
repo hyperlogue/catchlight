@@ -3,7 +3,9 @@
 use std::io::Read;
 
 use anyhow::{Context, Result, anyhow, bail};
-use catchlight_editor_protocol::{NodeKindArg, ParamId, ParamPose, SlotId, SlotPair};
+use catchlight_editor_protocol::{
+    Camera, LiveInput, NodeKindArg, ParamId, ParamPose, PreviewBackground, SlotId, SlotPair,
+};
 
 pub const MAX_COMMAND_BYTES: usize = 1024 * 1024;
 
@@ -102,6 +104,69 @@ pub fn parse_param(s: &str) -> Result<ParamPose> {
     })
 }
 
+/// `name=value`, as `catchlight-cli render --control` takes one.
+pub fn parse_input(s: &str) -> Result<LiveInput> {
+    let (name, value) = s
+        .rsplit_once('=')
+        .ok_or_else(|| anyhow!("must look like <name>=<value>, got {s:?}"))?;
+    Ok(LiveInput {
+        name: name.trim().to_owned(),
+        value: value
+            .trim()
+            .parse::<f32>()
+            .map_err(|e| anyhow!("bad value {value:?}: {e}"))?,
+    })
+}
+
+/// `centre x,centre y,height`, in world units.
+pub fn parse_camera(s: &str) -> Result<Camera> {
+    let [x, y, height] = parse_floats::<3>(s).map_err(|_| {
+        anyhow!("a camera must look like <centre x>,<centre y>,<height>, got {s:?}")
+    })?;
+    Ok(Camera {
+        center: [x, y],
+        height,
+    })
+}
+
+/// `white`, `transparent`, or an sRGB colour as `#rrggbb` or `#rrggbbaa`.
+pub fn parse_background(s: &str) -> Result<PreviewBackground> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "white" => {
+            return Ok(PreviewBackground {
+                srgb: [1.0; 3],
+                alpha: 1.0,
+            });
+        }
+        "transparent" => {
+            return Ok(PreviewBackground {
+                srgb: [0.0; 3],
+                alpha: 0.0,
+            });
+        }
+        _ => {}
+    }
+    let bad = || anyhow!("a background is white, transparent, #rrggbb or #rrggbbaa, not {s:?}");
+    let hex = s.trim().strip_prefix('#').ok_or_else(bad)?;
+    if !matches!(hex.len(), 6 | 8) || !hex.is_ascii() {
+        return Err(bad());
+    }
+    let mut channels = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map(|c| f32::from(c) / 255.0))
+        .collect::<std::result::Result<Vec<f32>, _>>()
+        .map_err(|_| bad())?;
+    let alpha = if channels.len() == 4 {
+        channels.pop().unwrap_or(1.0)
+    } else {
+        1.0
+    };
+    Ok(PreviewBackground {
+        srgb: [channels[0], channels[1], channels[2]],
+        alpha,
+    })
+}
+
 pub fn parse_pair(s: &str) -> Result<SlotPair> {
     let bad = || anyhow!("a pair must look like <a slot>:<b slot>:<weight>, got {s:?}");
     let [a, b, weight] = s.split(':').collect::<Vec<_>>()[..] else {
@@ -127,7 +192,7 @@ mod tests {
     use super::*;
     use crate::build_command;
     use crate::cli::Cli;
-    use catchlight_editor_protocol::Command;
+    use catchlight_editor_protocol::{Command, NodeId};
     use clap::Parser;
 
     #[test]
@@ -160,9 +225,14 @@ mod tests {
                 "head.x",
             ),
             (&["preview", "--out", "p.png", "--size", "512"], "512x512"),
+            (&["preview", "--out", "p.png", "--camera", "0;1"], "0;1"),
             (
-                &["preview", "--out", "p.png", "--camera-center", "0;1"],
-                "0;1",
+                &["preview", "--out", "p.png", "--control", "head_yaw"],
+                "head_yaw",
+            ),
+            (
+                &["preview", "--out", "p.png", "--background", "#12"],
+                "#rrggbbaa",
             ),
             (&["node", "set", "hat", "--translate", "1,2"], "3"),
             (
@@ -199,21 +269,46 @@ mod tests {
             "head.x=-0.5",
             "--size",
             "64x32",
-            "--camera-height",
-            "100",
-            "--camera-center",
-            "0, 120",
+            "--camera",
+            "-5, 120,100",
+            "--control",
+            "head_yaw=-1",
+            "--expression",
+            "happy=0.5",
+            "--viseme",
+            "aa=1",
+            "--keep",
+            "face,hair",
+            "--background",
+            "#ff800080",
         ])
         .unwrap();
         match build_command(&cli).unwrap() {
-            Command::Preview {
-                pose, size, camera, ..
-            } => {
-                assert_eq!(pose[0].value, -0.5);
-                assert_eq!(size, Some([64, 32]));
-                assert_eq!(camera.unwrap().center, [0.0, 120.0]);
+            Command::Preview { options, .. } => {
+                assert_eq!(options.pose[0].value, -0.5);
+                assert_eq!(options.size, Some([64, 32]));
+                let camera = options.camera.unwrap();
+                assert_eq!((camera.center, camera.height), ([-5.0, 120.0], 100.0));
+                let named = |inputs: &[LiveInput]| {
+                    inputs
+                        .iter()
+                        .map(|i| (i.name.clone(), i.value))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(named(&options.controls), [("head_yaw".into(), -1.0)]);
+                assert_eq!(named(&options.expressions), [("happy".into(), 0.5)]);
+                assert_eq!(named(&options.visemes), [("aa".into(), 1.0)]);
+                let keep: Vec<&str> = options.keep.iter().flatten().map(NodeId::as_str).collect();
+                assert_eq!(keep, ["face", "hair"]);
+                let background = options.background.unwrap();
+                assert_eq!(background.srgb, [1.0, 128.0 / 255.0, 0.0]);
+                assert_eq!(background.alpha, 128.0 / 255.0);
             }
             other => panic!("{other:?}"),
+        }
+        for (named, srgb, alpha) in [("white", [1.0; 3], 1.0), ("transparent", [0.0; 3], 0.0)] {
+            let background = parse_background(named).unwrap();
+            assert_eq!((background.srgb, background.alpha), (srgb, alpha));
         }
     }
 

@@ -1587,6 +1587,8 @@ class PresenceSet:
     pose: list[ParamPose] = field(default_factory=list)
     camera: Camera | None = None
     selection: NodeId | None = None
+    # The agent that published it; absent when a person did.
+    agent: ReviewIdentity | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -1622,6 +1624,19 @@ class Preview:
 
     session: SessionId
     pose: list[ParamPose] = field(default_factory=list)
+    # Humanoid controls the model maps, each in its control's range,
+    # applied over `pose` through the mappings.
+    controls: list[LiveInput] = field(default_factory=list)
+    # Weights, 0..1, of the model's expressions.
+    expressions: list[LiveInput] = field(default_factory=list)
+    # Weights, 0..1, of the model's visemes, which apply over the
+    # expressions.
+    visemes: list[LiveInput] = field(default_factory=list)
+    # Draw only these parts; masks still clip them.
+    keep: list[NodeId] | None = None
+    # Opaque white when absent, or transparent with `keep`.
+    background: PreviewBackground | None = None
+    # In pixels; 512 by 512 when absent.
     size: tuple[int, int] | None = None
     camera: Camera | None = None
 
@@ -1737,6 +1752,71 @@ class ExtensionWarnings:
     KIND: ClassVar[CommandKind] = CommandKind.REPLICA_QUERY
 
     session: SessionId
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TuningGet:
+    """The tuning controls of the session's model, their selections and the
+    manual edits that pause them, as `catchlight-cli project tuning`
+    reports them, with the session's revision as `revision`. `definition`
+    adds one control's targets and samples.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "tuning_get"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    definition: str | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TuningUpdate:
+    """Apply a tuning update as one undoable edit: `update` holds the
+    `edits`, `detach`, `definitions`, `keep_offsets` and `selections` of
+    `catchlight-cli project tuning --update`, and a null selection resets
+    its control. Answers as [`Command::TuningGet`] does after it.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "tuning_update"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.EDIT
+
+    session: SessionId
+    if_rev: int
+    update: Any
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TuningPreview:
+    """What [`Command::TuningUpdate`] would leave, its conflicts included,
+    changing nothing. With `render`, the reply's PNG payload is a preview
+    of the model it would leave.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "tuning_preview"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    if_rev: int
+    update: Any
+    render: PreviewOptions | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -1980,6 +2060,44 @@ class ClipList:
     KIND: ClassVar[CommandKind] = CommandKind.REPLICA_QUERY
 
     session: SessionId
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipSet:
+    """Create a clip, or replace the one of the same name in place, as one
+    undoable edit. A param lane needs a param the model has; a lane on a
+    control, expression or viseme it lacks is kept, and
+    [`Command::ExtensionWarnings`] tells of it.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "clip_set"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.EDIT
+
+    session: SessionId
+    clip: ClipData
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipRemove:
+    """Remove a clip; removing the last removes the extension."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "clip_remove"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.EDIT
+
+    session: SessionId
+    name: str
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -2600,6 +2718,9 @@ Command = (
     | Extensions
     | ExtensionGet
     | ExtensionWarnings
+    | TuningGet
+    | TuningUpdate
+    | TuningPreview
     | HumanoidMap
     | HumanoidUnmap
     | HumanoidMarkZone
@@ -2612,6 +2733,8 @@ Command = (
     | ExpressionList
     | VisemeAddStandard
     | ClipList
+    | ClipSet
+    | ClipRemove
     | ReviewGet
     | ReviewThreadAdd
     | ReviewThreadSet
@@ -2720,6 +2843,9 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "extension_list": Extensions,
     "extension_get": ExtensionGet,
     "extension_warnings": ExtensionWarnings,
+    "tuning_get": TuningGet,
+    "tuning_update": TuningUpdate,
+    "tuning_preview": TuningPreview,
     "humanoid_map": HumanoidMap,
     "humanoid_unmap": HumanoidUnmap,
     "humanoid_mark_zone": HumanoidMarkZone,
@@ -2732,6 +2858,8 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "expression_list": ExpressionList,
     "viseme_add_standard": VisemeAddStandard,
     "clip_list": ClipList,
+    "clip_set": ClipSet,
+    "clip_remove": ClipRemove,
     "review_get": ReviewGet,
     "review_thread_add": ReviewThreadAdd,
     "review_thread_set": ReviewThreadSet,
@@ -2853,6 +2981,9 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "extension_list": CommandKind.REPLICA_QUERY,
     "extension_get": CommandKind.SERVER_QUERY,
     "extension_warnings": CommandKind.REPLICA_QUERY,
+    "tuning_get": CommandKind.SERVER_QUERY,
+    "tuning_update": CommandKind.EDIT,
+    "tuning_preview": CommandKind.SERVER_QUERY,
     "humanoid_map": CommandKind.EDIT,
     "humanoid_unmap": CommandKind.EDIT,
     "humanoid_mark_zone": CommandKind.EDIT,
@@ -2865,6 +2996,8 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "expression_list": CommandKind.REPLICA_QUERY,
     "viseme_add_standard": CommandKind.EDIT,
     "clip_list": CommandKind.REPLICA_QUERY,
+    "clip_set": CommandKind.EDIT,
+    "clip_remove": CommandKind.EDIT,
     "review_get": CommandKind.SERVER_QUERY,
     "review_thread_add": CommandKind.REVIEW,
     "review_thread_set": CommandKind.REVIEW,
@@ -3003,6 +3136,10 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
         (),
         True,
     ),
+    "tuning_preview": CommandBytes(
+        (),
+        True,
+    ),
     "review_image_add": CommandBytes(
         (
             Attachment(AttachmentKind.FIXED, "image"),
@@ -3082,6 +3219,7 @@ EditCommand = (
     | ImportJson
     | CommandExtensionSet
     | ExtensionDelete
+    | TuningUpdate
     | HumanoidMap
     | HumanoidUnmap
     | HumanoidMarkZone
@@ -3091,6 +3229,8 @@ EditCommand = (
     | ExpressionSet
     | ExpressionDelete
     | VisemeAddStandard
+    | ClipSet
+    | ClipRemove
     | VersionRestore
     | VersionOpen
 )
@@ -3179,6 +3319,8 @@ ServerQueryCommand = (
     | PresenceGet
     | Preview
     | ExtensionGet
+    | TuningGet
+    | TuningPreview
     | ReviewGet
     | ReviewImageGet
     | ReviewClipGet
@@ -4199,6 +4341,8 @@ class Presence:
     pose: list[ParamPose] = field(default_factory=list)
     camera: Camera | None = None
     selection: NodeId | None = None
+    # The agent that published it; absent when a person did.
+    agent: ReviewIdentity | None = None
 
 # A review thread's identity within its session; never reused.
 ThreadId = int
@@ -5192,6 +5336,48 @@ class LaneInterpolation(StrEnum):
 
 
 @dataclass(frozen=True, kw_only=True)
+class PreviewOptions:
+    """What a [`Command::Preview`] poses and how it draws it, as
+    `catchlight-cli render` takes the same.
+    """
+
+    pose: list[ParamPose] = field(default_factory=list)
+    # Humanoid controls the model maps, each in its control's range,
+    # applied over `pose` through the mappings.
+    controls: list[LiveInput] = field(default_factory=list)
+    # Weights, 0..1, of the model's expressions.
+    expressions: list[LiveInput] = field(default_factory=list)
+    # Weights, 0..1, of the model's visemes, which apply over the
+    # expressions.
+    visemes: list[LiveInput] = field(default_factory=list)
+    # Draw only these parts; masks still clip them.
+    keep: list[NodeId] | None = None
+    # Opaque white when absent, or transparent with `keep`.
+    background: PreviewBackground | None = None
+    # In pixels; 512 by 512 when absent.
+    size: tuple[int, int] | None = None
+    camera: Camera | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class LiveInput:
+    """A live input by name: a control's value, or an expression's or viseme's
+    weight.
+    """
+
+    name: str
+    value: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class PreviewBackground:
+    """A straight-alpha colour, each component sRGB in 0..1."""
+
+    srgb: tuple[float, float, float]
+    alpha: float
+
+
+@dataclass(frozen=True, kw_only=True)
 class ReplyOk:
     TAG_FIELD: ClassVar[str] = "reply"
     TAG: ClassVar[str] = "ok"
@@ -6041,6 +6227,53 @@ class ResponseBodyClips:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ResponseBodyClipSet:
+    """What a [`Command::ClipSet`] stored."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "clip_set"
+
+    clip: ClipData
+    # The clip of the same name this one replaced.
+    replaced: ClipData | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyClipRemoved:
+    """What a [`Command::ClipRemove`] removed."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "clip_removed"
+
+    clip: ClipData
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyTuning:
+    """`tuning`, `conflicts`, `definition` when asked for, `revision` and
+    `preview`, as `catchlight-cli project tuning` prints them, and `model`
+    when the session is kept in a Project.
+    """
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "tuning"
+
+    report: Any
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ResponseBodyReview:
     TAG_FIELD: ClassVar[str] = "result"
     TAG: ClassVar[str] = "review"
@@ -6301,6 +6534,9 @@ ResponseBody = (
     | ResponseBodyExpressions
     | ResponseBodyVisemesAdded
     | ResponseBodyClips
+    | ResponseBodyClipSet
+    | ResponseBodyClipRemoved
+    | ResponseBodyTuning
     | ResponseBodyReview
     | ResponseBodyReviewThread
     | ResponseBodyReviewImage
@@ -6367,6 +6603,9 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "expressions": ResponseBodyExpressions,
     "visemes_added": ResponseBodyVisemesAdded,
     "clips": ResponseBodyClips,
+    "clip_set": ResponseBodyClipSet,
+    "clip_removed": ResponseBodyClipRemoved,
+    "tuning": ResponseBodyTuning,
     "review": ResponseBodyReview,
     "review_thread": ResponseBodyReviewThread,
     "review_image": ResponseBodyReviewImage,
@@ -6466,12 +6705,28 @@ class EventCharacterJobChanged:
         return _wire_fields(self)
 
 
+@dataclass(frozen=True, kw_only=True)
+class EventPresenceChanged:
+    """A client published the session's presence."""
+
+    TAG_FIELD: ClassVar[str] = "event"
+    TAG: ClassVar[str] = "presence_changed"
+
+    session: SessionId
+    presence: Presence
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
 Event = (
     EventModelChanged
     | EventSessionsChanged
     | EventReviewChanged
     | EventVersionsChanged
     | EventCharacterJobChanged
+    | EventPresenceChanged
 )
 
 EVENT_VARIANTS: dict[str, type[Event]] = {
@@ -6480,6 +6735,7 @@ EVENT_VARIANTS: dict[str, type[Event]] = {
     "review_changed": EventReviewChanged,
     "versions_changed": EventVersionsChanged,
     "character_job_changed": EventCharacterJobChanged,
+    "presence_changed": EventPresenceChanged,
 }
 
 
@@ -7290,6 +7546,9 @@ __all__ = [
     "Extensions",
     "ExtensionGet",
     "ExtensionWarnings",
+    "TuningGet",
+    "TuningUpdate",
+    "TuningPreview",
     "HumanoidMap",
     "HumanoidUnmap",
     "HumanoidMarkZone",
@@ -7302,6 +7561,8 @@ __all__ = [
     "ExpressionList",
     "VisemeAddStandard",
     "ClipList",
+    "ClipSet",
+    "ClipRemove",
     "ReviewGet",
     "ReviewThreadAdd",
     "ReviewThreadSet",
@@ -7508,6 +7769,9 @@ __all__ = [
     "ClipLane",
     "ClipKeyframe",
     "LaneInterpolation",
+    "PreviewOptions",
+    "LiveInput",
+    "PreviewBackground",
     "ReplyOk",
     "ReplyErr",
     "ReplyEvent",
@@ -7564,6 +7828,9 @@ __all__ = [
     "ResponseBodyExpressions",
     "ResponseBodyVisemesAdded",
     "ResponseBodyClips",
+    "ResponseBodyClipSet",
+    "ResponseBodyClipRemoved",
+    "ResponseBodyTuning",
     "ResponseBodyReview",
     "ResponseBodyReviewThread",
     "ResponseBodyReviewImage",
@@ -7586,6 +7853,7 @@ __all__ = [
     "EventReviewChanged",
     "EventVersionsChanged",
     "EventCharacterJobChanged",
+    "EventPresenceChanged",
     "Event",
     "EVENT_VARIANTS",
     "parse_event",

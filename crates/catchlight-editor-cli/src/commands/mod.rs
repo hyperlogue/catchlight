@@ -13,4 +13,5 @@ pub mod rename;
 pub mod session;
 pub mod slot;
 pub mod texture;
+pub mod tuning;
 pub mod weld;
