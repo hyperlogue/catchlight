@@ -17,6 +17,8 @@ use crate::panels::structure::{editable, movable_selection};
 use crate::panels::versions::Trigger;
 use crate::panels::versions::VIEWING_STATE;
 use crate::prompts::{Answer, Prompt, PromptKind};
+use crate::room::rounds::RoundsStrip;
+use crate::room::{LookTool, ManualSwitch};
 use crate::tools::Tool;
 use crate::{Mode, Refusal, Replica, Workbench};
 
@@ -139,12 +141,23 @@ pub enum WindowAction {
     RestoreVersion,
     /// Opens the command palette ([`Workbench::palette`]).
     CommandPalette,
+    /// [`Workbench::set_manual_mode`], flipped.
+    ToggleManual,
+    /// The review room's Look tool: camera and selection.
+    Look,
+    /// The review room's Inspect tool: the tree and properties, read-only.
+    Inspect,
+    /// Opens the connect card ([`Workbench::connect_card`]).
+    ConnectAgent,
+    /// Writes the live model as a `.clm` the window asks for, when a
+    /// version is accepted and Export model writes that.
+    ExportLive,
 }
 
 /// Every action's shortcut, fixed for the life of the program. Command
 /// shortcuts are the window's key bindings; plain keys reach
 /// [`Workbench::key_down`], which uses them by mode and gesture.
-pub const SHORTCUTS: [(WindowAction, Shortcut); 21] = [
+pub const SHORTCUTS: [(WindowAction, Shortcut); 22] = [
     (WindowAction::OpenModel, Shortcut::command("O")),
     (WindowAction::Save, Shortcut::command("S")),
     (WindowAction::SaveAs, Shortcut::command("S").shift()),
@@ -158,6 +171,7 @@ pub const SHORTCUTS: [(WindowAction, Shortcut); 21] = [
     (WindowAction::SetMode(Mode::Record), Shortcut::key("R")),
     (WindowAction::SelectTool, Shortcut::key("V")),
     (WindowAction::HandTool, Shortcut::key("H")),
+    (WindowAction::Inspect, Shortcut::key("I")),
     (WindowAction::Fit, Shortcut::key("F")),
     (WindowAction::FocusMode, Shortcut::key("F").shift()),
     (WindowAction::ToggleGrid, Shortcut::key("G")),
@@ -239,6 +253,19 @@ fn help_rows() -> Vec<HelpRow> {
         ),
         keys(modes, "Leave mesh mode / stop recording", &["Escape"]),
         row(review, "Comment for your agent", &[WindowAction::Comment]),
+        row(
+            review,
+            "Inspect the model, read-only",
+            &[WindowAction::Inspect],
+        ),
+        HelpRow {
+            keys: vec![Shortcut::command("Z")],
+            ..keys(
+                review,
+                "Go back to the newest version, outside Manual mode",
+                &[],
+            )
+        },
         row(files, "Save model", &[WindowAction::Save]),
         row(files, "Save version", &[WindowAction::SaveVersion]),
         row(files, "Save as", &[WindowAction::SaveAs]),
@@ -414,11 +441,16 @@ pub struct Toolbar {
     pub tabs: Vec<ModelTab>,
     /// "New model", beside the tabs.
     pub new_model: Control,
-    pub undo: Control,
-    pub redo: Control,
+    /// Only in manual mode; outside it, going back to a version stands in
+    /// for undo ([`Workbench::go_back`]).
+    pub undo: Option<Control>,
+    pub redo: Option<Control>,
+    /// Every saved version and the live session, to hold the view on one.
+    pub rounds: Option<RoundsStrip>,
     /// The saved-versions menu's trigger; the list is
     /// [`Workbench::versions_view`]. Only for a live model.
     pub versions: Option<Trigger>,
+    pub manual: ManualSwitch,
     /// The agent's state and the send button; opening it is
     /// [`WindowAction::ShowReview`].
     pub review: Option<ReviewStatus>,
@@ -671,6 +703,7 @@ impl Workbench {
     pub fn toolbar(&self) -> Toolbar {
         let active = self.active();
         let (undo, redo) = self.undo_control(active);
+        let manual = self.manual_mode();
         Toolbar {
             tabs: self
                 .tabs()
@@ -684,8 +717,10 @@ impl Workbench {
                 })
                 .collect(),
             new_model: Control::new(WindowAction::NewModel, "New model", "plus"),
-            undo,
-            redo,
+            undo: manual.then_some(undo),
+            redo: manual.then_some(redo),
+            rounds: active.and_then(|s| self.rounds_strip(s)),
+            manual: self.manual_switch(),
             versions: active
                 .filter(|&s| self.workspace(s).is_some_and(|w| w.versions))
                 .and_then(|s| self.versions_view(s, 0))
@@ -781,44 +816,87 @@ impl Workbench {
         let movable = active.and_then(|s| self.replica(s)).is_some_and(|r| {
             r.mode() == Mode::Arrange && !r.viewing_version() && movable_selection(r).is_some()
         });
-        Menus {
-            file: vec![
-                vec![
-                    Control::new(WindowAction::NewModel, "New model", "plus"),
-                    Control::new(WindowAction::OpenModel, "Open model…", "group"),
-                    Control::new(
-                        WindowAction::NewFromDrawing,
-                        "New Character from Drawing…",
-                        "spark",
-                    ),
-                    Control::new(WindowAction::RecentProjects, "Recent Projects…", "history"),
-                    Control::new(WindowAction::ImportLayers, "Import Layers…", "composite"),
-                    Control::new(WindowAction::ImportArtwork, "Import artwork…", "upload")
-                        .enabled(self.can_import_artwork(active)),
-                ],
-                vec![
-                    Control::new(WindowAction::Save, "Save", "save").enabled(self.can_save(active)),
-                    Control::new(WindowAction::SaveAs, "Save as…", "save").enabled(open),
-                    Control::new(WindowAction::ExportModel, "Export model…", "download")
-                        .enabled(open),
-                    Control::new(WindowAction::EditCopy, "Edit a copy", "duplicate")
-                        .enabled(self.copies_to_edit(active)),
-                    Control::new(WindowAction::SaveVersion, "Save version…", "history")
-                        .enabled(workspace.as_ref().is_some_and(|w| w.save_version)),
-                    export,
-                ],
-                vec![Control::new(WindowAction::CloseTab, "Close tab", "close").enabled(open)],
-            ],
-            edit: vec![
+        let manual = self.manual_mode();
+        let mut opening = vec![
+            Control::new(WindowAction::NewModel, "New model", "plus"),
+            Control::new(WindowAction::OpenModel, "Open model…", "group"),
+            Control::new(
+                WindowAction::NewFromDrawing,
+                "New Character from Drawing…",
+                "spark",
+            ),
+            Control::new(WindowAction::RecentProjects, "Recent Projects…", "history"),
+        ];
+        if manual {
+            opening.extend([
+                Control::new(WindowAction::ImportLayers, "Import Layers…", "composite"),
+                Control::new(WindowAction::ImportArtwork, "Import artwork…", "upload")
+                    .enabled(self.can_import_artwork(active)),
+            ]);
+        }
+        let mut saving = vec![
+            Control::new(WindowAction::Save, "Save", "save").enabled(self.can_save(active)),
+            Control::new(WindowAction::SaveAs, "Save as…", "save").enabled(open),
+        ];
+        match active.and_then(|s| self.accepted_version(s)) {
+            Some(version) => saving.extend([
+                Control::new(
+                    WindowAction::ExportModel,
+                    leak_label(format!("Export v{version} (accepted)…")),
+                    "download",
+                ),
+                Control::new(WindowAction::ExportLive, "Export live model…", "download")
+                    .enabled(open),
+            ]),
+            None => saving.push(
+                Control::new(WindowAction::ExportModel, "Export model…", "download").enabled(open),
+            ),
+        }
+        saving.extend([
+            Control::new(WindowAction::EditCopy, "Edit a copy", "duplicate")
+                .enabled(self.copies_to_edit(active)),
+            Control::new(WindowAction::SaveVersion, "Save version…", "history")
+                .enabled(workspace.as_ref().is_some_and(|w| w.save_version)),
+            export,
+        ]);
+        let manual_item =
+            Control::new(WindowAction::ToggleManual, "Manual mode", "edit").pressed(manual);
+        let edit = if manual {
+            vec![
                 vec![undo, redo],
                 vec![
                     Control::new(WindowAction::Duplicate, "Duplicate", "duplicate")
                         .enabled(movable),
                     Control::new(WindowAction::Delete, "Delete", "trash").enabled(movable),
                 ],
+                vec![manual_item],
+            ]
+        } else {
+            vec![vec![self.go_back_control(active)], vec![manual_item]]
+        };
+        Menus {
+            file: vec![
+                opening,
+                saving,
+                vec![Control::new(WindowAction::CloseTab, "Close tab", "close").enabled(open)],
             ],
+            edit,
             view: self.view_menu(replica, workspace.as_ref()),
         }
+    }
+
+    /// Undo's place outside manual mode: back to the newest version, on
+    /// undo's own shortcut.
+    fn go_back_control(&self, active: Option<SessionId>) -> Control {
+        let enabled = active.is_some_and(|s| {
+            self.live(Some(s)) && !self.busy(s) && self.newest_version(s).is_some()
+        });
+        Control::new(
+            WindowAction::Undo,
+            leak_label(self.go_back_label(active)),
+            "history",
+        )
+        .enabled(enabled)
     }
 
     fn view_menu(
@@ -845,13 +923,32 @@ impl Workbench {
             ]
         });
         let open = replica.is_some();
-        vec![
-            vec![
-                mode(0, Mode::Arrange, "Arrange the model"),
-                mode(1, Mode::Mesh, "Edit mesh on artwork"),
-                mode(2, Mode::Record, "Record parameter keypoints"),
-            ],
-            tools.to_vec(),
+        let look = self.look_tool();
+        let (modes, tools) = if self.manual_mode() {
+            (
+                vec![
+                    mode(0, Mode::Arrange, "Arrange the model"),
+                    mode(1, Mode::Mesh, "Edit mesh on artwork"),
+                    mode(2, Mode::Record, "Record parameter keypoints"),
+                ],
+                tools.to_vec(),
+            )
+        } else {
+            (
+                Vec::new(),
+                vec![
+                    Control::new(WindowAction::Look, "Look", "select")
+                        .pressed(look == LookTool::Look)
+                        .enabled(open),
+                    Control::new(WindowAction::Inspect, "Inspect", "search")
+                        .pressed(look == LookTool::Inspect)
+                        .enabled(open),
+                ],
+            )
+        };
+        let mut groups = vec![
+            modes,
+            tools,
             vec![
                 Control::new(WindowAction::Fit, "Fit model in view", "fit").enabled(open),
                 chrome.zoom.zoom_in.enabled(open),
@@ -877,8 +974,11 @@ impl Workbench {
             vec![
                 Control::new(WindowAction::ResetPose, "Reset pose", "reset")
                     .enabled(workspace.is_some_and(|w| w.reset_pose)),
+                Control::new(WindowAction::ConnectAgent, "Connect an agent…", "spark"),
             ],
-        ]
+        ];
+        groups.retain(|group| !group.is_empty());
+        groups
     }
 
     /// The status bar for the active session.
@@ -917,10 +1017,11 @@ impl Workbench {
                 .map_or_else(|| r.title().to_owned(), |info| info.name);
             format!("SCENE / {name}")
         });
+        let manual = self.manual_mode();
         CanvasChrome {
-            modes: replica.map(Replica::mode_buttons),
+            modes: replica.filter(|_| manual).map(Replica::mode_buttons),
             scene_label,
-            tools: (!covered).then(|| {
+            tools: (!covered && manual).then(|| {
                 [
                     Control::new(WindowAction::SelectTool, "Select and move", "select")
                         .pressed(tool == Tool::Select),
@@ -1157,6 +1258,7 @@ impl Workbench {
     pub fn window_action(&mut self, action: WindowAction) -> Result<Ran, Refusal> {
         let active = self.active();
         self.no_prompt(active)?;
+        self.manual_only(action)?;
         let needs = || Refusal::new(ErrorCode::NoSession, "no model is open");
         let session = active.ok_or_else(needs);
         let shown = |wb: &mut Self, change: fn(&mut Replica)| -> Result<Ran, Refusal> {
@@ -1183,7 +1285,8 @@ impl Workbench {
             | WindowAction::SaveAs
             | WindowAction::ExportModel
             | WindowAction::ImportArtwork
-            | WindowAction::SaveVersion => Ok(Ran::Window),
+            | WindowAction::SaveVersion
+            | WindowAction::ExportLive => Ok(Ran::Window),
             WindowAction::NewModel => self.new_tab().map(|()| Ran::Done),
             WindowAction::NewFromDrawing => {
                 self.open_new_character(Target::File(DRAWING.to_owned()));
@@ -1201,6 +1304,9 @@ impl Workbench {
             WindowAction::EditCopy => self.edit_copy(session?).map(|_| Ran::Done),
             WindowAction::ExportPreview => self.export_preview(session?).map(|()| Ran::Done),
             WindowAction::CloseTab => self.close(session?).map(|()| Ran::Done),
+            WindowAction::Undo if !self.manual_mode() => {
+                self.go_back_to_newest(session?).map(|_| Ran::Done)
+            }
             WindowAction::Undo => self.undo(session?).map(|()| Ran::Done),
             WindowAction::Redo => self.redo(session?).map(|()| Ran::Done),
             WindowAction::Duplicate => self.duplicate_selected(session?).map(|()| Ran::Done),
@@ -1234,6 +1340,46 @@ impl Workbench {
                 self.changes.bump();
                 Ok(Ran::Done)
             }
+            WindowAction::ToggleManual => self
+                .set_manual_mode(!self.manual_mode())
+                .map(|()| Ran::Done)
+                .inspect_err(|refusal| {
+                    self.notify(
+                        crate::notices::NoticeLevel::Warning,
+                        active,
+                        refusal.message.clone(),
+                    );
+                }),
+            WindowAction::Look => {
+                self.choose_look_tool(LookTool::Look);
+                Ok(Ran::Done)
+            }
+            WindowAction::Inspect => {
+                self.choose_look_tool(LookTool::Inspect);
+                Ok(Ran::Done)
+            }
+            WindowAction::ConnectAgent => {
+                self.open_connect();
+                Ok(Ran::Done)
+            }
         }
     }
+}
+
+/// A menu label made at run time, kept for the life of the program as the
+/// fixed labels are. Few are made: one per version number named.
+fn leak_label(text: String) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    static LABELS: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut labels = LABELS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(&label) = labels.get(text.as_str()) {
+        return label;
+    }
+    let label: &'static str = Box::leak(text.into_boxed_str());
+    labels.insert(label);
+    label
 }

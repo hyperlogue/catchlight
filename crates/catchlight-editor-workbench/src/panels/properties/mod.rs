@@ -707,9 +707,13 @@ impl Workbench {
             crate::JobKind::Texture,
             label,
             Some(session),
-            move |host| add_texture(host, session, node, &file),
-            move |workbench, added: Result<(), String>| {
-                if let Err(message) = added {
+            {
+                let node = node.clone();
+                move |host| add_texture(host, session, node, &file)
+            },
+            move |workbench, added: Result<(), String>| match added {
+                Ok(()) => workbench.draft_aspect(session, &node, "artwork"),
+                Err(message) => {
                     workbench.notify(NoticeLevel::Error, Some(session), message);
                 }
             },

@@ -47,6 +47,8 @@ fn review() -> (Bench, SessionId, NodeId) {
     let (host, storage) = gated();
     let mut bench = Bench::over(host, storage);
     let wb = &mut bench.workbench;
+    // The review room's: the setup's edits draft no threads.
+    wb.set_manual_mode(false).unwrap();
     let session = wb.new_session().unwrap();
     let top = root(wb, session);
     let head = match wb.send(add_group(session, top, "Head")).unwrap().body {
@@ -68,6 +70,7 @@ fn welded() -> (Bench, SessionId, tempfile::TempDir) {
     .unwrap();
     let (host, storage) = granted(dir.path());
     let mut bench = Bench::over(host, storage);
+    bench.workbench.set_manual_mode(false).unwrap();
     let session = common::open_copy(&mut bench, &file);
     (bench, session, dir)
 }
@@ -151,7 +154,11 @@ fn an_empty_review_invites_a_comment_on_the_selection() {
     assert!(shown.kept.is_none(), "nothing to keep yet");
 
     let status = wb.review_status(session);
-    assert_eq!((status.label.as_str(), status.send), ("Review", None));
+    assert_eq!(
+        (status.label.as_str(), status.send),
+        ("Connect an agent", None)
+    );
+    assert!(status.connect, "choosing it opens the connect card");
     assert_eq!(status.tab_count, 0);
 }
 
@@ -690,6 +697,8 @@ fn a_thread_on_a_param_is_followed_to_it() {
 fn commenting_or_reading_a_thread_shows_the_review_tab() {
     let (mut bench, session, head) = review();
     let wb = &mut bench.workbench;
+    // Manual mode's side panel has tabs to leave the review for.
+    wb.set_manual_mode(true).unwrap();
     let side = |wb: &Workbench| wb.workspace(session).unwrap().side;
     wb.toggle_focus();
 

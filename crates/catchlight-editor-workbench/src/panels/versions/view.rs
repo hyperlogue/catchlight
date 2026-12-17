@@ -50,6 +50,8 @@ pub struct VersionRow {
     /// What an agent said the version holds.
     pub summary: Option<String>,
     pub selected: bool,
+    /// The person accepted it.
+    pub accepted: bool,
 }
 
 /// The field that saves the next version, and the button that opens it.
@@ -72,11 +74,23 @@ pub struct Banner {
     pub name: String,
     /// " · read-only".
     pub note: &'static str,
-    pub restore: &'static str,
+    /// "Go back to v3": restores it into the live session.
+    pub restore: String,
     pub restore_enabled: bool,
+    /// Marks it accepted, or clears the mark when it is.
+    pub accept: AcceptButton,
     pub back: &'static str,
     /// The status bar's save state while viewing.
     pub save_state: &'static str,
+}
+
+/// The banner's accept toggle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptButton {
+    /// "Accept v3", or "Accepted" while it is.
+    pub label: String,
+    pub accepted: bool,
+    pub title: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,6 +227,7 @@ impl Workbench {
                     time: (v.time > 0).then(|| relative_time(v.time, now)),
                     summary: v.summary.clone(),
                     selected: current == Some(v.version),
+                    accepted: list.accepted == Some(v.version),
                 })
                 .collect(),
             empty: list.versions.is_empty().then_some("No saved versions yet."),
@@ -234,8 +249,22 @@ impl Workbench {
                 version: v.version,
                 name: version_name(v),
                 note: " · read-only",
-                restore: "Restore this version",
+                restore: format!("Go back to v{}", v.version),
                 restore_enabled: !state.busy(),
+                accept: if list.accepted == Some(v.version) {
+                    AcceptButton {
+                        label: "Accepted".to_owned(),
+                        accepted: true,
+                        title: "You accepted this version; Export writes it. Choose again to \
+                                clear the mark.",
+                    }
+                } else {
+                    AcceptButton {
+                        label: format!("Accept v{}", v.version),
+                        accepted: false,
+                        title: "Mark this version as the one: Export writes it from then on",
+                    }
+                },
                 back: "Back to current",
                 save_state: super::VIEWING_STATE,
             }),

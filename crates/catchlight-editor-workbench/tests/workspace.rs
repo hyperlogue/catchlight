@@ -33,6 +33,8 @@ fn rig() -> (Bench, SessionId, NodeId) {
     let (host, storage) = gated();
     let mut bench = Bench::over(host, storage);
     let wb = &mut bench.workbench;
+    // The setup's edits draft no threads; the tests are manual mode's.
+    wb.set_manual_mode(false).unwrap();
     let session = wb.new_session().unwrap();
     let top = root(wb, session);
     let panel = match wb
@@ -85,6 +87,7 @@ fn rig() -> (Bench, SessionId, NodeId) {
     let wb = &mut bench.workbench;
     wb.pump();
     wb.select(session, Some(panel.clone())).unwrap();
+    bench.workbench.set_manual_mode(true).unwrap();
     (bench, session, panel)
 }
 
@@ -326,7 +329,9 @@ fn viewing_a_version_holds_every_edit_but_review() {
     );
     assert!(!viewing.save_version);
     let toolbar = wb.toolbar();
-    assert!(!toolbar.save.enabled && !toolbar.undo.enabled && !toolbar.redo.enabled);
+    assert!(
+        !toolbar.save.enabled && !toolbar.undo.unwrap().enabled && !toolbar.redo.unwrap().enabled
+    );
     assert_eq!(toolbar.save_state.text, VIEWING_STATE);
     let modes = wb.replica(session).unwrap().mode_buttons();
     assert!(modes[0].enabled && !modes[1].enabled && !modes[2].enabled);

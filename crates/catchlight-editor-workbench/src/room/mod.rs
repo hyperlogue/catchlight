@@ -1,0 +1,260 @@
+//! The review room: the window's default, where the person looks at the
+//! character an agent authors and talks with that agent. Nothing the person
+//! does here changes the model. The Manual mode switch brings today's
+//! authoring tools back beside it; manual edits are drafted as threads that
+//! tell the agent what changed.
+
+pub mod connect;
+mod drafts;
+pub mod inspect;
+mod memory;
+pub mod pose;
+pub mod rounds;
+
+use catchlight_editor_protocol::{ErrorCode, SessionId};
+
+use crate::chrome::WindowAction;
+use crate::modes::Mode;
+use crate::{MeshMode, Refusal, Workbench};
+
+pub use connect::{ConnectCard, DoorAddress};
+pub use memory::{Remembered, WindowMemory};
+
+/// Why manual mode stays on: leaving it would drop a mesh draft.
+pub const MESH_DRAFT_OPEN: &str =
+    "Apply or discard your mesh changes before turning Manual mode off.";
+
+/// Why an authoring action waits for manual mode.
+pub const MANUAL_ONLY: &str = "Turn on Manual mode to edit the model by hand.";
+
+/// The look tools on the review room's left rail. None of them edits the
+/// model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LookTool {
+    /// Camera navigation and selection.
+    #[default]
+    Look,
+    /// The model's tree and the selection's properties, read-only.
+    Inspect,
+}
+
+/// The review room's instruments, in the dock under the viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Instrument {
+    /// The model's animations, played and stopped.
+    #[default]
+    Clip,
+    /// Posing by hand: the standard controls, expressions and visemes
+    /// first, every param under "All".
+    Pose,
+}
+
+/// The review room's window state, kept across model tabs as the tabs the
+/// person chose are.
+#[derive(Debug, Default)]
+pub(crate) struct Room {
+    pub manual: bool,
+    pub look: LookTool,
+    pub instrument: Instrument,
+    /// The connect card is open.
+    pub connecting: bool,
+    pub door: Option<DoorAddress>,
+    pub memory: Option<WindowMemory>,
+    pub drafts: drafts::Drafted,
+}
+
+/// The Manual mode switch in the top bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualSwitch {
+    pub label: &'static str,
+    pub on: bool,
+    pub title: &'static str,
+}
+
+/// One button of the review room's left rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RailButton {
+    pub tool: LookTool,
+    pub action: WindowAction,
+    pub label: &'static str,
+    pub icon: &'static str,
+    /// Its shortcut, said in the tooltip.
+    pub title: &'static str,
+    pub active: bool,
+}
+
+/// What the review room lays out around the viewport, outside manual mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomLayout {
+    pub rail: [RailButton; 2],
+    /// Inspect's tree and properties show beside the rail.
+    pub inspect: bool,
+    pub instruments: Vec<crate::modes::workspace::TabButton<Instrument>>,
+    pub instrument: Instrument,
+}
+
+/// The window actions only manual mode takes: they change the model by
+/// hand, or open what does.
+#[must_use]
+pub const fn authoring(action: WindowAction) -> bool {
+    matches!(
+        action,
+        WindowAction::ImportArtwork
+            | WindowAction::ImportLayers
+            | WindowAction::Redo
+            | WindowAction::Duplicate
+            | WindowAction::Delete
+            | WindowAction::SetMode(_)
+    )
+}
+
+impl Room {
+    pub(crate) fn layout(&self) -> RoomLayout {
+        let rail = |tool, action, label, icon, title| RailButton {
+            tool,
+            action,
+            label,
+            icon,
+            title,
+            active: self.look == tool,
+        };
+        let instrument = |tab, label| crate::modes::workspace::TabButton {
+            tab,
+            label,
+            enabled: true,
+            active: self.instrument == tab,
+            count: 0,
+            attention: false,
+        };
+        RoomLayout {
+            rail: [
+                rail(
+                    LookTool::Look,
+                    WindowAction::Look,
+                    "Look",
+                    "select",
+                    "Look: move the camera and pick parts (V)",
+                ),
+                rail(
+                    LookTool::Inspect,
+                    WindowAction::Inspect,
+                    "Inspect",
+                    "search",
+                    "Inspect: the model's tree and properties, read-only (I)",
+                ),
+            ],
+            inspect: self.look == LookTool::Inspect,
+            instruments: vec![
+                instrument(Instrument::Clip, "Clip"),
+                instrument(Instrument::Pose, "Pose"),
+            ],
+            instrument: self.instrument,
+        }
+    }
+}
+
+impl Workbench {
+    /// Manual mode is on: today's authoring tools show beside the review
+    /// room.
+    #[must_use]
+    pub const fn manual_mode(&self) -> bool {
+        self.room.manual
+    }
+
+    /// The switch as the top bar shows it.
+    #[must_use]
+    pub const fn manual_switch(&self) -> ManualSwitch {
+        ManualSwitch {
+            label: "Manual mode",
+            on: self.room.manual,
+            title: if self.room.manual {
+                "Edits you make by hand are drafted as comments for your agent. Turn off to \
+                 review only."
+            } else {
+                "Turn on to edit the model by hand. Your agent hears what you changed."
+            },
+        }
+    }
+
+    /// Where the window's state is remembered; the switch takes what was
+    /// remembered there.
+    pub fn set_window_memory(&mut self, memory: Option<WindowMemory>) {
+        let remembered = memory
+            .as_ref()
+            .map_or_else(Remembered::default, WindowMemory::read);
+        self.room.memory = memory;
+        if remembered.manual_mode != self.room.manual {
+            // Remembered, so nothing is left in an editing mode to refuse.
+            self.set_manual_mode(remembered.manual_mode).ok();
+        }
+    }
+
+    /// Turns manual mode on or off, remembering it. Off, every tab goes
+    /// back to arranging; a mesh draft with unapplied changes keeps it on.
+    pub fn set_manual_mode(&mut self, on: bool) -> Result<(), Refusal> {
+        if on == self.room.manual {
+            return Ok(());
+        }
+        if !on {
+            let drafted = self
+                .replicas
+                .values()
+                .any(|replica| replica.mesh().is_some_and(MeshMode::dirty));
+            if drafted {
+                return Err(Refusal::new(ErrorCode::BadRequest, MESH_DRAFT_OPEN));
+            }
+            let editing: Vec<SessionId> = self
+                .replicas
+                .iter()
+                .filter(|(_, replica)| replica.mode() != Mode::Arrange)
+                .map(|(&session, _)| session)
+                .collect();
+            for session in editing {
+                self.enter_mode(session, Mode::Arrange)?;
+            }
+            self.set_tool(crate::Tool::Select);
+        }
+        self.room.manual = on;
+        self.looks_only_everywhere();
+        if let Some(memory) = &self.room.memory
+            && let Err(error) = memory.write(Remembered { manual_mode: on })
+        {
+            tracing::warn!(%error, "manual mode could not be remembered");
+        }
+        self.changes.bump();
+        Ok(())
+    }
+
+    /// Refuses an authoring action outside manual mode.
+    pub(crate) fn manual_only(&self, action: WindowAction) -> Result<(), Refusal> {
+        if self.room.manual || !authoring(action) {
+            return Ok(());
+        }
+        Err(Refusal::new(ErrorCode::BadRequest, MANUAL_ONLY))
+    }
+
+    /// Picks a look tool on the rail.
+    pub fn choose_look_tool(&mut self, tool: LookTool) {
+        self.room.look = tool;
+        self.chosen.focus = false;
+        self.changes.bump();
+    }
+
+    #[must_use]
+    pub const fn look_tool(&self) -> LookTool {
+        self.room.look
+    }
+
+    /// Shows an instrument in the dock, opening it.
+    pub fn choose_instrument(&mut self, instrument: Instrument) {
+        self.room.instrument = instrument;
+        self.chosen.dock_open = true;
+        self.changes.bump();
+    }
+
+    /// The review room's layout, outside manual mode; `None` in manual mode.
+    #[must_use]
+    pub fn room_layout(&self) -> Option<RoomLayout> {
+        (!self.room.manual).then(|| self.room.layout())
+    }
+}

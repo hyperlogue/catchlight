@@ -60,6 +60,9 @@ impl Workbench {
         if replica.mode() == Mode::Record {
             return self.record_press(session, event);
         }
+        if replica.looks_only() {
+            return self.look_press(session, event);
+        }
         if event.button == Button::Primary
             && let Some(handle) = replica.handle_at(event.position)
         {
@@ -82,6 +85,26 @@ impl Workbench {
             self.viewport(session)?.start_move(node, world);
         }
         Ok(())
+    }
+
+    /// Outside manual mode a press selects what is under it, and on nothing
+    /// pans: the review room only looks.
+    fn look_press(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
+        let tool = self.tool;
+        let replica = self.viewport(session)?;
+        if replica.pans(&event, tool) {
+            replica.start_pan(&event);
+            return Ok(());
+        }
+        if event.button != Button::Primary {
+            return Ok(());
+        }
+        let world = replica.world_at(event.position);
+        let target = replica.press_target(world);
+        if target.is_none() {
+            replica.start_pan(&event);
+        }
+        self.select(session, target)
     }
 
     pub fn pointer_move(&mut self, session: SessionId, event: PointerEvent) -> Result<(), Refusal> {
@@ -191,6 +214,9 @@ impl Workbench {
     /// whether the key was used.
     pub fn key_down(&mut self, session: SessionId, event: KeyEvent) -> Result<bool, Refusal> {
         self.no_prompt(Some(session))?;
+        if !self.room.manual {
+            return self.look_key(session, event);
+        }
         let KeyEvent { key, modifiers } = event;
         let replica = self.viewport(session)?;
         let dragging = matches!(
@@ -328,6 +354,68 @@ impl Workbench {
                 Ok(true)
             }
             Key::Space | Key::Escape | Key::Delete | Key::Backspace => Ok(false),
+        }
+    }
+
+    /// The keys outside manual mode: looking, commenting and going back to a
+    /// version. Keys that edit are not taken.
+    fn look_key(&mut self, session: SessionId, event: KeyEvent) -> Result<bool, Refusal> {
+        let KeyEvent { key, modifiers } = event;
+        if modifiers.command {
+            return Ok(match key {
+                Key::Char('z' | 'Z') if !modifiers.shift => {
+                    if let Err(refusal) = self.go_back_to_newest(session) {
+                        self.notify(crate::NoticeLevel::Warning, Some(session), refusal.message);
+                    }
+                    true
+                }
+                _ => false,
+            });
+        }
+        let replica = self.viewport(session)?;
+        let panning = !matches!(replica.tools.gesture, Gesture::Idle);
+        match key {
+            Key::Space => {
+                replica.set_space(true);
+                Ok(true)
+            }
+            Key::Escape if panning => {
+                replica.cancel_gesture();
+                Ok(true)
+            }
+            Key::Escape if replica.selection().is_some() => {
+                self.select(session, None)?;
+                Ok(true)
+            }
+            Key::Char('f' | 'F') if modifiers.shift => {
+                self.toggle_focus();
+                Ok(true)
+            }
+            Key::Char('c' | 'C') => {
+                self.comment_on_selection(session)?;
+                self.show_review();
+                Ok(true)
+            }
+            Key::Char('?') => {
+                self.ask(session, Question::Shortcuts);
+                Ok(true)
+            }
+            Key::Char(c) => {
+                match c.to_ascii_lowercase() {
+                    'v' => self.choose_look_tool(crate::room::LookTool::Look),
+                    'i' => self.choose_look_tool(crate::room::LookTool::Inspect),
+                    'h' => self.set_tool(Tool::Hand),
+                    'g' => self.toggle_grid(),
+                    'f' => {
+                        replica.fit_view();
+                    }
+                    '+' | '=' => replica.zoom_in(),
+                    '-' => replica.zoom_out(),
+                    _ => return Ok(false),
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
         }
     }
 

@@ -1,0 +1,752 @@
+//! The review room: manual mode off by default and remembered, what it
+//! shows and refuses, the drafts manual edits write, going back to a
+//! version, the connect card, the accepted version and the Pose
+//! instrument.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test aborts on a broken fixture"
+)]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use catchlight_core::Vec2;
+use catchlight_editor_protocol::{
+    Camera, Command, MeshSetArgs, NodeId, NodeKindArg, NodePatch, Request, ResponseBody,
+    ReviewTarget, SessionId, TextureEncoding, ThreadStatus,
+};
+use catchlight_editor_server::Attachments;
+use catchlight_editor_workbench::chrome::{Control, WindowAction};
+use catchlight_editor_workbench::panels::review::Reviewer;
+use catchlight_editor_workbench::room::connect::{DoorAddress, SKILL, SKILL_INSTALL};
+use catchlight_editor_workbench::room::pose::{PoseInput, PoseKind};
+use catchlight_editor_workbench::room::rounds::SavedBy;
+use catchlight_editor_workbench::room::{Instrument, LookTool, MANUAL_ONLY, WindowMemory};
+use catchlight_editor_workbench::workspace::{DockPanel, SidePanel};
+use catchlight_editor_workbench::{Key, KeyEvent, Mode, Modifiers, PointerEvent, Workbench};
+
+use common::{Bench, add_group, gated, granted, root};
+
+/// A workbench as the window starts one: manual mode off.
+fn room() -> (Bench, SessionId) {
+    let (host, storage) = gated();
+    let mut bench = Bench::over(host, storage);
+    bench.workbench.set_manual_mode(false).unwrap();
+    let session = bench.workbench.new_session().unwrap();
+    bench.workbench.set_reviewer(Some(Reviewer {
+        id: "u1".into(),
+        name: "Ana".into(),
+    }));
+    (bench, session)
+}
+
+fn node(wb: &mut Workbench, command: Command) -> NodeId {
+    match wb.send(command).unwrap().body {
+        ResponseBody::Node { node, .. } => node,
+        other => panic!("expected Node, got {other:?}"),
+    }
+}
+
+/// A 100-unit square part named `Shirt` at the origin.
+fn shirt(wb: &mut Workbench, session: SessionId) -> NodeId {
+    let top = root(wb, session);
+    let shirt = node(
+        wb,
+        Command::NodeAdd {
+            session,
+            parent: top,
+            kind: NodeKindArg::Part,
+            name: Some("Shirt".into()),
+            node: None,
+        },
+    );
+    wb.send(Command::MeshSet {
+        session,
+        if_rev: None,
+        edit: MeshSetArgs {
+            node: shirt.clone(),
+            verts: vec![[-50.0, -50.0], [50.0, -50.0], [50.0, 50.0], [-50.0, 50.0]],
+            uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            indices: vec![[0, 1, 2], [0, 2, 3]],
+            origin: [0.0, 0.0],
+            deform_mapping: None,
+        },
+    })
+    .unwrap();
+    shirt
+}
+
+/// Gives `part` a 4-texel opaque TGA, so a press can pick it.
+fn paint(bench: &mut Bench, session: SessionId, part: &NodeId) {
+    let mut artwork = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 4, 0, 32, 0x28];
+    for _ in 0..16 {
+        artwork.extend_from_slice(&[40, 80, 160, 255]);
+    }
+    let mut attachments = Attachments::none();
+    attachments.insert("texture", artwork);
+    let (reply, _) = bench.host.handle_with(
+        Request {
+            id: 7000,
+            command: Command::TextureAdd {
+                session,
+                node: part.clone(),
+                encoding: TextureEncoding::Tga,
+                texture: None,
+            },
+        },
+        attachments,
+    );
+    common::body(reply);
+    bench.workbench.pump();
+}
+
+fn rev(wb: &Workbench, session: SessionId) -> u64 {
+    wb.replica(session).unwrap().rev()
+}
+
+fn actions(groups: &[Vec<Control>]) -> Vec<WindowAction> {
+    groups.concat().iter().map(|c| c.action).collect()
+}
+
+fn opacity(wb: &mut Workbench, session: SessionId, node: &NodeId, value: f32) {
+    wb.send(Command::NodeSet {
+        session,
+        node: node.clone(),
+        patch: NodePatch {
+            opacity: Some(value),
+            ..NodePatch::default()
+        },
+    })
+    .unwrap();
+}
+
+#[test]
+fn manual_mode_brings_the_authoring_chrome_back_and_takes_it_away() {
+    let (mut bench, session) = room();
+    let wb = &mut bench.workbench;
+    assert!(!wb.manual_mode(), "off by default");
+
+    let workspace = wb.workspace(session).unwrap();
+    let layout = workspace.room.clone().unwrap();
+    assert_eq!(workspace.side, SidePanel::Review, "the conversation rail");
+    assert_eq!(workspace.dock, DockPanel::Animations, "Clip first");
+    assert_eq!(
+        layout.rail.map(|b| b.label),
+        ["Look", "Inspect"],
+        "no Markup, Nudge or Compare yet"
+    );
+    assert!(layout.rail[0].active && !layout.inspect);
+    assert_eq!(
+        layout
+            .instruments
+            .iter()
+            .map(|t| t.label)
+            .collect::<Vec<_>>(),
+        ["Clip", "Pose"]
+    );
+    let toolbar = wb.toolbar();
+    assert!(toolbar.undo.is_none() && toolbar.redo.is_none());
+    assert_eq!(
+        (toolbar.manual.label, toolbar.manual.on),
+        ("Manual mode", false)
+    );
+    let canvas = wb.canvas_chrome();
+    assert!(canvas.modes.is_none() && canvas.tools.is_none());
+    let menus = wb.menus();
+    let file = actions(&menus.file);
+    assert!(!file.contains(&WindowAction::ImportArtwork));
+    assert!(!file.contains(&WindowAction::ImportLayers));
+    let edit = actions(&menus.edit);
+    for authoring in [
+        WindowAction::Redo,
+        WindowAction::Duplicate,
+        WindowAction::Delete,
+    ] {
+        assert!(!edit.contains(&authoring), "{authoring:?}");
+    }
+    assert_eq!(
+        menus.edit[0][0].label, "Go back to a version",
+        "undo's place, with nothing saved yet"
+    );
+    assert!(!menus.edit[0][0].enabled);
+    assert!(
+        !actions(&menus.view).contains(&WindowAction::SetMode(Mode::Mesh)),
+        "no modes"
+    );
+    let palette = wb.palette_commands();
+    assert!(
+        palette
+            .iter()
+            .all(|c| c.label != "Redo" && c.label != "Import artwork…"),
+        "the palette offers no authoring either"
+    );
+
+    wb.window_action(WindowAction::ToggleManual).unwrap();
+    assert!(wb.manual_mode());
+    let workspace = wb.workspace(session).unwrap();
+    assert!(workspace.room.is_none(), "today's panels return");
+    assert_eq!(workspace.dock, DockPanel::Params);
+    assert!(workspace.side_tabs.iter().any(|t| t.label == "Properties"));
+    let toolbar = wb.toolbar();
+    assert!(toolbar.undo.is_some() && toolbar.redo.is_some());
+    assert!(toolbar.rounds.is_some(), "the review room stays beside");
+    assert!(wb.canvas_chrome().modes.is_some());
+    let menus = wb.menus();
+    assert!(actions(&menus.file).contains(&WindowAction::ImportArtwork));
+    assert!(actions(&menus.edit).contains(&WindowAction::Redo));
+    assert_eq!(menus.edit[0][0].label, "Undo");
+
+    wb.select(session, None).unwrap();
+    wb.set_mode(session, Mode::Record).unwrap();
+    wb.window_action(WindowAction::ToggleManual).unwrap();
+    assert!(!wb.manual_mode());
+    assert_eq!(
+        wb.replica(session).unwrap().mode(),
+        Mode::Arrange,
+        "leaving manual mode leaves its modes"
+    );
+}
+
+#[test]
+fn manual_mode_is_remembered_between_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, storage) = gated();
+    let mut first = Bench::over(host, storage);
+    first.workbench.set_manual_mode(false).unwrap();
+    first
+        .workbench
+        .set_window_memory(Some(WindowMemory::in_dir(dir.path())));
+    assert!(!first.workbench.manual_mode(), "nothing remembered yet");
+    first.workbench.set_manual_mode(true).unwrap();
+
+    let (host, storage) = gated();
+    let mut second = Bench::over(host, storage);
+    second.workbench.set_manual_mode(false).unwrap();
+    second
+        .workbench
+        .set_window_memory(Some(WindowMemory::in_dir(dir.path())));
+    assert!(second.workbench.manual_mode());
+
+    second.workbench.set_manual_mode(false).unwrap();
+    assert!(!WindowMemory::in_dir(dir.path()).read().manual_mode);
+}
+
+#[test]
+fn outside_manual_mode_shortcuts_and_presses_never_edit() {
+    let (mut bench, session) = room();
+    let shirt = shirt(&mut bench.workbench, session);
+    paint(&mut bench, session, &shirt);
+    let wb = &mut bench.workbench;
+    let replica = wb.replica_mut(session).unwrap();
+    replica.set_viewport([800, 600]);
+    replica.set_camera(Camera {
+        center: [0.0, 0.0],
+        height: 600.0,
+    });
+    wb.select(session, Some(shirt.clone())).unwrap();
+    let before = rev(wb, session);
+
+    let key = |wb: &mut Workbench, key, modifiers| {
+        wb.key_down(session, KeyEvent::new(key, modifiers)).unwrap()
+    };
+    for (pressed, modifiers) in [
+        (Key::Char('m'), Modifiers::NONE),
+        (Key::Char('r'), Modifiers::NONE),
+        (Key::Delete, Modifiers::NONE),
+        (Key::Backspace, Modifiers::NONE),
+        (Key::Left, Modifiers::NONE),
+        (Key::Up, Modifiers::SHIFT),
+        (Key::Tab, Modifiers::NONE),
+        (
+            Key::Char('z'),
+            Modifiers {
+                shift: true,
+                ..Modifiers::COMMAND
+            },
+        ),
+    ] {
+        assert!(!key(wb, pressed, modifiers), "{pressed:?} is not taken");
+    }
+    assert_eq!(wb.replica(session).unwrap().mode(), Mode::Arrange);
+    assert_eq!(rev(wb, session), before, "nothing edited");
+    assert_eq!(wb.replica(session).unwrap().selection(), Some(&shirt));
+
+    for action in [
+        WindowAction::SetMode(Mode::Mesh),
+        WindowAction::SetMode(Mode::Record),
+        WindowAction::Delete,
+        WindowAction::Duplicate,
+        WindowAction::Redo,
+        WindowAction::ImportArtwork,
+        WindowAction::ImportLayers,
+    ] {
+        let refused = wb.window_action(action).unwrap_err();
+        assert_eq!(refused.message, MANUAL_ONLY, "{action:?}");
+    }
+    let refused = wb.import_artwork(session, vec![PathBuf::from("a.png")]);
+    assert!(refused.is_err(), "a dropped image joins nothing");
+
+    // Look picks and pans; it never moves what it picked.
+    assert!(key(wb, Key::Char('i'), Modifiers::NONE));
+    assert_eq!(wb.look_tool(), LookTool::Inspect);
+    assert!(key(wb, Key::Char('v'), Modifiers::NONE));
+    assert_eq!(wb.look_tool(), LookTool::Look);
+    wb.select(session, None).unwrap();
+    wb.replica(session)
+        .unwrap()
+        .scene()
+        .lock()
+        .view_mut()
+        .tick(0.0);
+    let centre = Vec2::new(400.0, 300.0);
+    wb.pointer_down(session, PointerEvent::primary(centre))
+        .unwrap();
+    wb.pointer_move(
+        session,
+        PointerEvent::primary(centre + Vec2::new(60.0, 0.0)),
+    )
+    .unwrap();
+    wb.pointer_up(
+        session,
+        PointerEvent::primary(centre + Vec2::new(60.0, 0.0)),
+    )
+    .unwrap();
+    assert_eq!(wb.replica(session).unwrap().selection(), Some(&shirt));
+    assert_eq!(rev(wb, session), before, "a drag on a part moves nothing");
+    assert!(
+        wb.replica(session).unwrap().scene().lock().gizmo().box_only,
+        "a box without handles"
+    );
+}
+
+#[test]
+fn a_manual_edit_drafts_a_thread_the_person_can_reword_or_delete() {
+    let (mut bench, session) = room();
+    let wb = &mut bench.workbench;
+    let shirt = shirt(wb, session);
+    assert!(
+        wb.review_panel(session).unwrap().threads.is_empty(),
+        "nothing drafted outside manual mode"
+    );
+
+    wb.set_manual_mode(true).unwrap();
+    opacity(wb, session, &shirt, 0.5);
+    let panel = wb.review_panel(session).unwrap();
+    let [card] = &panel.threads[..] else {
+        panic!("one draft: {:?}", panel.threads);
+    };
+    assert_eq!(card.target.name, "Shirt");
+    let comment = &card.comments[0];
+    assert_eq!(
+        comment.body.as_deref(),
+        Some("I changed Shirt's opacity by hand.")
+    );
+    assert_eq!(comment.author, "You");
+    assert_eq!(comment.delivery, Some("Not sent"));
+    assert!(comment.editable && comment.deletable);
+
+    // A later edit to the same part joins its draft while it is unsent.
+    opacity(wb, session, &shirt, 0.25);
+    wb.send(Command::NodeSet {
+        session,
+        node: shirt.clone(),
+        patch: NodePatch {
+            translate: Some([5.0, 0.0, 0.0]),
+            ..NodePatch::default()
+        },
+    })
+    .unwrap();
+    let panel = wb.review_panel(session).unwrap();
+    assert_eq!(panel.threads.len(), 1);
+    assert_eq!(
+        panel.threads[0].comments[0].body.as_deref(),
+        Some("I changed Shirt's opacity and position by hand.")
+    );
+
+    // Another thing gets its own draft.
+    let top = root(wb, session);
+    wb.send(add_group(session, top, "Hat")).unwrap();
+    let panel = wb.review_panel(session).unwrap();
+    assert_eq!(panel.threads.len(), 2);
+    let hat = panel
+        .threads
+        .iter()
+        .find(|t| t.target.name != "Shirt")
+        .unwrap();
+    assert_eq!(
+        hat.comments[0].body.as_deref(),
+        Some("I added Hat by hand.")
+    );
+
+    // Reworded, the draft is the person's: a later edit starts another.
+    let (thread, id) = (
+        panel.threads[1].thread,
+        panel.threads[1].comments[0].comment,
+    );
+    let shirt_thread = panel
+        .threads
+        .iter()
+        .find(|t| t.target.name == "Shirt")
+        .unwrap()
+        .thread;
+    let shirt_comment = panel
+        .threads
+        .iter()
+        .find(|t| t.target.name == "Shirt")
+        .unwrap()
+        .comments[0]
+        .comment;
+    wb.edit_comment(
+        session,
+        shirt_thread,
+        shirt_comment,
+        "Faded the shirt so the belt shows.",
+    )
+    .unwrap();
+    opacity(wb, session, &shirt, 0.75);
+    let panel = wb.review_panel(session).unwrap();
+    assert_eq!(panel.threads.len(), 3);
+    assert!(
+        panel.threads.iter().any(|t| {
+            t.comments[0].body.as_deref() == Some("Faded the shirt so the belt shows.")
+        })
+    );
+
+    wb.delete_comment(session, thread, id).unwrap();
+    assert_eq!(wb.review_panel(session).unwrap().threads.len(), 2);
+    wb.send_review(session).unwrap();
+    bench.settle();
+    let panel = bench.workbench.review_panel(session).unwrap();
+    assert!(
+        panel
+            .threads
+            .iter()
+            .all(|t| t.status == ThreadStatus::Open && t.comments[0].delivery == Some("Sent"))
+    );
+}
+
+fn save(bench: &mut Bench, session: SessionId, label: &str) {
+    bench.workbench.save_version(session, label).unwrap();
+    bench.settle();
+}
+
+fn names(wb: &Workbench, session: SessionId) -> Vec<String> {
+    let model = wb.replica(session).unwrap().model();
+    let mut names: Vec<String> = model
+        .node_ids()
+        .map(|id| model.node(id).unwrap().properties.name.to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn going_back_to_a_version_restores_it_and_stands_in_for_undo() {
+    let (mut bench, session) = room();
+    let wb = &mut bench.workbench;
+    let top = root(wb, session);
+    wb.send(add_group(session, top.clone(), "Head")).unwrap();
+    save(&mut bench, session, "round 1");
+    let wb = &mut bench.workbench;
+    let v1 = names(wb, session);
+    wb.send(add_group(session, top.clone(), "Hat")).unwrap();
+    save(&mut bench, session, "round 2");
+    let wb = &mut bench.workbench;
+    wb.send(add_group(session, top, "Scarf")).unwrap();
+
+    let strip = wb.rounds_strip(session).unwrap();
+    assert_eq!(
+        strip
+            .chips
+            .iter()
+            .map(|c| c.label.as_str())
+            .collect::<Vec<_>>(),
+        ["v1", "v2"]
+    );
+    assert!(strip.chips.iter().all(|c| c.by == SavedBy::Person));
+    assert!(strip.live.selected && strip.chips.iter().all(|c| !c.selected));
+
+    // Holding the view on a version is read-only and changes nothing.
+    wb.open_version(session, 1).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    let strip = wb.rounds_strip(session).unwrap();
+    assert!(strip.chips[0].selected && !strip.live.selected);
+    let banner = wb.versions_view(session, 0).unwrap().banner.unwrap();
+    assert_eq!(banner.restore, "Go back to v1");
+    assert_eq!(banner.accept.label, "Accept v1");
+    wb.back_to_current(session).unwrap();
+
+    // Undo outside manual mode goes back to the newest version, whole.
+    assert_eq!(wb.menus().edit[0][0].label, "Go back to v2");
+    wb.window_action(WindowAction::Undo).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    assert!(!names(wb, session).contains(&"Scarf".to_owned()));
+    assert!(names(wb, session).contains(&"Hat".to_owned()));
+
+    wb.go_back(session, 1).unwrap();
+    bench.settle();
+    assert_eq!(names(&bench.workbench, session), v1);
+    assert!(
+        bench.workbench.go_back(session, 9).is_err(),
+        "no such version"
+    );
+}
+
+#[test]
+fn the_connect_card_shows_how_to_attach_an_agent() {
+    let (mut bench, session) = room();
+    let wb = &mut bench.workbench;
+    let status = wb.review_status(session);
+    assert_eq!(status.label, "Connect an agent");
+    assert!(status.connect);
+    assert!(wb.review_panel(session).unwrap().connect);
+    assert!(wb.connect_card().is_none(), "closed until asked for");
+
+    wb.set_door(Some(DoorAddress {
+        url: "http://127.0.0.1:7123".into(),
+        connection: PathBuf::from("/state/catchlight/connection.json"),
+    }));
+    wb.window_action(WindowAction::ConnectAgent).unwrap();
+    let card = wb.connect_card().unwrap();
+    assert_eq!(card.title, "Connect an agent");
+    for harness in ["Claude Code", "Codex", "Antigravity"] {
+        assert!(card.text.contains(harness), "{harness}");
+        assert!(card.prompt.heading.contains(harness), "{harness}");
+    }
+    assert_eq!(card.skill.text, SKILL_INSTALL);
+    assert!(card.skill.text.contains(SKILL));
+    assert!(card.prompt.text.contains(SKILL));
+    assert!(
+        card.prompt
+            .text
+            .contains("catchlight-editor-cli review listen")
+    );
+    let title = wb.tabs()[0].title.clone();
+    assert!(card.prompt.text.contains(&title), "names the model on show");
+    assert_eq!(
+        card.door,
+        [
+            ("Address", "http://127.0.0.1:7123".to_owned()),
+            (
+                "Connection file",
+                Path::new("/state/catchlight/connection.json")
+                    .display()
+                    .to_string()
+            ),
+        ]
+    );
+    assert!(card.door_closed.is_none());
+    assert!(card.footnote.contains("never starts an agent"));
+
+    wb.set_door(None);
+    let card = wb.connect_card().unwrap();
+    assert!(card.door.is_empty() && card.door_closed.is_some());
+    wb.close_connect();
+    assert!(wb.connect_card().is_none());
+}
+
+#[test]
+fn an_attending_agent_shows_its_name_and_what_it_is_doing() {
+    let (mut bench, session) = room();
+    common::body(bench.agent(Command::ReviewStatus {
+        session,
+        agent: catchlight_editor_protocol::ReviewIdentity {
+            id: "claude:1".into(),
+            name: "Claude".into(),
+        },
+        activity: Some("fitting hair sway · 3 of 5".into()),
+    }));
+    common::body(bench.agent(Command::ReviewPoll {
+        session,
+        agent: catchlight_editor_protocol::ReviewIdentity {
+            id: "claude:1".into(),
+            name: "Claude".into(),
+        },
+    }));
+    bench.workbench.pump();
+    let status = bench.workbench.review_status(session);
+    assert_eq!(status.label, "Claude");
+    assert_eq!(status.detail, "fitting hair sway · 3 of 5");
+    assert!(!status.connect);
+}
+
+#[test]
+fn the_accepted_version_is_kept_ticked_and_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mika.clp");
+    let (host, storage) = granted(dir.path());
+    let mut bench = Bench::over(host, storage);
+    bench.workbench.set_manual_mode(false).unwrap();
+    let wb = &mut bench.workbench;
+    let session = wb.new_session().unwrap();
+    wb.save_as(session, &path).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    let top = root(wb, session);
+    wb.send(add_group(session, top.clone(), "Head")).unwrap();
+    save(&mut bench, session, "round 1");
+    let v1 = names(&bench.workbench, session);
+    let wb = &mut bench.workbench;
+    wb.send(add_group(session, top, "Hat")).unwrap();
+    save(&mut bench, session, "round 2");
+
+    let wb = &mut bench.workbench;
+    wb.accept_version(session, Some(1)).unwrap();
+    assert_eq!(wb.accepted_version(session), Some(1));
+    let strip = wb.rounds_strip(session).unwrap();
+    assert!(strip.chips[0].accepted && !strip.chips[1].accepted);
+    let file = wb.menus().file[1].clone();
+    assert_eq!(file[2].label, "Export v1 (accepted)…");
+    assert_eq!(file[3].action, WindowAction::ExportLive);
+
+    wb.close(session).unwrap();
+    bench.settle();
+    bench.workbench.open_file(&path).unwrap();
+    bench.settle();
+    let wb = &mut bench.workbench;
+    let session = wb.active().unwrap();
+    assert_eq!(
+        wb.accepted_version(session),
+        Some(1),
+        "kept with the project"
+    );
+    assert!(wb.rounds_strip(session).unwrap().chips[0].accepted);
+
+    let out = dir.path().join("out.clm");
+    wb.export_clm(session, &out).unwrap();
+    bench.settle();
+    let exported = catchlight_core::Model::from_clm_bytes(&std::fs::read(&out).unwrap()).unwrap();
+    let mut exported_names: Vec<String> = exported
+        .node_ids()
+        .map(|id| exported.node(id).unwrap().properties.name.to_string())
+        .collect();
+    exported_names.sort();
+    assert_eq!(exported_names, v1, "Export writes the accepted version");
+
+    let live = dir.path().join("live.clm");
+    bench.workbench.export_live_clm(session, &live).unwrap();
+    bench.settle();
+    let live = catchlight_core::Model::from_clm_bytes(&std::fs::read(&live).unwrap()).unwrap();
+    assert_eq!(
+        live.node_ids().count(),
+        v1.len() + 1,
+        "and the live model on request"
+    );
+
+    let wb = &mut bench.workbench;
+    wb.accept_version(session, None).unwrap();
+    assert_eq!(wb.accepted_version(session), None);
+    assert_eq!(wb.menus().file[1][2].label, "Export model…");
+}
+
+#[test]
+fn the_pose_instrument_lists_controls_first_and_never_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lan.clm");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan.clm"),
+        &file,
+    )
+    .unwrap();
+    let (host, storage) = granted(dir.path());
+    let mut bench = Bench::over(host, storage);
+    bench.workbench.set_manual_mode(false).unwrap();
+    let session = common::open_copy(&mut bench, &file);
+    let wb = &mut bench.workbench;
+    wb.choose_instrument(Instrument::Pose);
+    assert_eq!(wb.workspace(session).unwrap().dock, DockPanel::Pose);
+
+    let pose = wb.pose_view(session).unwrap();
+    assert_eq!(
+        pose.sections.iter().map(|s| s.kind).collect::<Vec<_>>(),
+        [
+            PoseKind::Controls,
+            PoseKind::Expressions,
+            PoseKind::Visemes,
+            PoseKind::All
+        ]
+    );
+    let controls = &pose.sections[0];
+    assert!(!controls.rows.is_empty(), "Lan's mapped controls");
+    assert!(
+        controls
+            .rows
+            .iter()
+            .all(|r| matches!(r.input, PoseInput::Control(_)))
+    );
+    assert!(!pose.sections[1].rows.is_empty() && !pose.sections[2].rows.is_empty());
+    let all = &pose.sections[3];
+    assert!(
+        all.folds && !all.open && all.rows.is_empty(),
+        "raw params wait"
+    );
+
+    let before = rev(wb, session);
+    let input = controls.rows[0].input.clone();
+    wb.pose(session, &input, Some(0.5)).unwrap();
+    let PoseInput::Control(name) = &input else {
+        unreachable!()
+    };
+    assert_eq!(
+        wb.replica(session).unwrap().inputs().controls.get(name),
+        Some(&0.5)
+    );
+    let row = wb.pose_view(session).unwrap().sections[0].rows[0].clone();
+    assert!(row.set && (row.value - 0.5).abs() < 1e-6);
+    wb.replica_mut(session).unwrap().set_pose_all(true);
+    let all = &wb.pose_view(session).unwrap().sections[3];
+    assert!(all.open && !all.rows.is_empty());
+    assert!(
+        all.rows
+            .iter()
+            .all(|r| matches!(r.input, PoseInput::Param(_)))
+    );
+    assert_eq!(rev(wb, session), before, "posing is never an edit");
+}
+
+#[test]
+fn inspect_reads_the_tree_and_hides_in_the_view_only() {
+    let (mut bench, session) = room();
+    let wb = &mut bench.workbench;
+    let shirt = shirt(wb, session);
+    wb.window_action(WindowAction::Inspect).unwrap();
+    assert!(wb.workspace(session).unwrap().room.unwrap().inspect);
+    wb.inspect_select(session, &shirt).unwrap();
+    let view = wb.inspect_view(session).unwrap();
+    let row = view.rows.iter().find(|r| r.node == shirt).unwrap();
+    assert_eq!(
+        (row.name.as_str(), row.kind, row.depth),
+        ("Shirt", "Part", 1)
+    );
+    assert!(row.selected && !row.hide.hidden);
+    assert_eq!(row.hide.label, "Hide Shirt");
+    assert_eq!(
+        row.comment.target,
+        ReviewTarget::Node {
+            node: shirt.clone()
+        }
+    );
+    let properties = view.properties.unwrap();
+    assert_eq!(properties.name, "Shirt");
+    assert!(properties.lines.iter().any(|l| l.label == "Opacity"));
+
+    let before = rev(wb, session);
+    wb.set_hidden(session, &shirt, true).unwrap();
+    let view = wb.inspect_view(session).unwrap();
+    assert!(
+        view.rows
+            .iter()
+            .find(|r| r.node == shirt)
+            .unwrap()
+            .hide
+            .hidden
+    );
+    assert_eq!(rev(wb, session), before, "hiding is never an edit");
+    wb.set_hidden(session, &shirt, false).unwrap();
+    assert!(!wb.replica(session).unwrap().hidden(&shirt));
+}

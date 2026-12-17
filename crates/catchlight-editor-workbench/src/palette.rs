@@ -270,6 +270,27 @@ impl Workbench {
                 ),
             ]);
         }
+        let manual = self.manual_mode();
+        commands.extend([
+            command(
+                WindowAction::ToggleManual,
+                if manual {
+                    "Turn Manual mode off"
+                } else {
+                    "Turn Manual mode on"
+                },
+                "Edit the model by hand beside the review",
+                "edit",
+                true,
+            ),
+            command(
+                WindowAction::ConnectAgent,
+                "Connect an agent…",
+                "Attach Claude Code, Codex or Antigravity",
+                "spark",
+                true,
+            ),
+        ]);
         commands.push(command(
             WindowAction::FocusMode,
             "Toggle focus mode",
@@ -277,6 +298,38 @@ impl Workbench {
             "panel",
             open,
         ));
+        if !manual {
+            commands.retain(|entry| match entry.run {
+                PaletteRun::Action(action) => !crate::room::authoring(action),
+                PaletteRun::Select(_) => true,
+            });
+            for entry in &mut commands {
+                if entry.run == PaletteRun::Action(WindowAction::Undo) {
+                    entry.label = self.go_back_label(active);
+                    "Restore the newest saved version".clone_into(&mut entry.detail);
+                    entry.enabled = active.is_some_and(|s| self.newest_version(s).is_some());
+                }
+            }
+            commands.splice(
+                commands.len() - 1..commands.len() - 1,
+                [
+                    command(
+                        WindowAction::Look,
+                        "Look",
+                        "Move the camera and pick parts",
+                        "select",
+                        open,
+                    ),
+                    command(
+                        WindowAction::Inspect,
+                        "Inspect",
+                        "The model's tree and properties, read-only",
+                        "search",
+                        open,
+                    ),
+                ],
+            );
+        }
         commands
     }
 

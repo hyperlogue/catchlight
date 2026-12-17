@@ -33,6 +33,8 @@ pub struct PanelState {
     pub review: review::State,
     pub structure: structure::State,
     pub versions: versions::State,
+    pub inspect: crate::room::inspect::State,
+    pub pose: crate::room::pose::State,
 }
 
 /// A question a panel asks the person through a prompt, holding what each

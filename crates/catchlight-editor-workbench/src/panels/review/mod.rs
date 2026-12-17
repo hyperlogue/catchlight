@@ -601,6 +601,24 @@ impl Workbench {
         .map(drop)
     }
 
+    /// Rewords the viewer's own comment not yet sent, such as the draft a
+    /// manual edit wrote.
+    pub fn edit_comment(
+        &mut self,
+        session: SessionId,
+        thread: ThreadId,
+        comment: u64,
+        body: &str,
+    ) -> Result<(), Refusal> {
+        self.send(Command::ReviewCommentEdit {
+            session,
+            thread,
+            comment,
+            body: body.trim().to_owned(),
+        })
+        .map(drop)
+    }
+
     /// Hands every unsent comment to the agent.
     /// Sends the new comments to the agent, on a job. Refused while a send
     /// for the session is still running.

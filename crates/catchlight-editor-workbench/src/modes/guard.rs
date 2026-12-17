@@ -30,8 +30,10 @@ pub enum Guarded {
     OpenRecent(PathBuf),
     Save(SessionId),
     SaveAs(SessionId, PathBuf),
-    /// Writing the model as a `.clm` there.
+    /// Writing the accepted version, else the model, as a `.clm` there.
     ExportModel(SessionId, PathBuf),
+    /// Writing the live model as a `.clm` there.
+    ExportLive(SessionId, PathBuf),
     /// Exporting the active session; the UI runs it, taking it back from
     /// [`Workbench::take_resumed`] when a prompt let it through.
     Export,
@@ -54,6 +56,7 @@ impl Guarded {
             | Self::Save(session)
             | Self::SaveAs(session, _)
             | Self::ExportModel(session, _)
+            | Self::ExportLive(session, _)
             | Self::Restore { session, .. }
             | Self::Quit(session) => Some(*session),
             Self::SwitchTab(_)
@@ -138,11 +141,11 @@ impl Workbench {
         Ok(None)
     }
 
-    /// Writes the session's model as a `.clm` at `path`, granting its
-    /// folder, on a job; `.clm` is added to a path with no extension, and
-    /// any other is refused. Where the session is kept does not change. A
-    /// mesh draft with unapplied changes asks first. The job, when one
-    /// starts now.
+    /// Writes the version the person accepted, or else the session's
+    /// model, as a `.clm` at `path`, granting its folder, on a job; `.clm`
+    /// is added to a path with no extension, and any other is refused.
+    /// Where the session is kept does not change. A mesh draft with
+    /// unapplied changes asks first. The job, when one starts now.
     pub fn export_clm(
         &mut self,
         session: SessionId,
@@ -151,6 +154,20 @@ impl Workbench {
         self.tab(session)?;
         if self.guard(Guarded::ExportModel(session, path.to_path_buf()))? {
             return self.export_clm_now(session, path).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Writes the live model as a `.clm` at `path`, as [`Self::export_clm`]
+    /// does when no version is accepted. The job, when one starts now.
+    pub fn export_live_clm(
+        &mut self,
+        session: SessionId,
+        path: &Path,
+    ) -> Result<Option<JobId>, Refusal> {
+        self.tab(session)?;
+        if self.guard(Guarded::ExportLive(session, path.to_path_buf()))? {
+            return self.export_live_now(session, path).map(Some);
         }
         Ok(None)
     }
@@ -246,6 +263,9 @@ impl Workbench {
             }
             Guarded::ExportModel(session, path) => {
                 self.export_clm_now(session, &path).ok();
+            }
+            Guarded::ExportLive(session, path) => {
+                self.export_live_now(session, &path).ok();
             }
             Guarded::Restore { session, version } => {
                 self.restore_now(session, version).ok();

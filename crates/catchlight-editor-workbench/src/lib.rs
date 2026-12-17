@@ -32,6 +32,7 @@ mod presence;
 mod prompts;
 mod quit;
 mod replica;
+pub mod room;
 mod scene;
 mod tools;
 mod workbench;

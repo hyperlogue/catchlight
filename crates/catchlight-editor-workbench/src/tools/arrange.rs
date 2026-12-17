@@ -155,7 +155,7 @@ impl Replica {
     /// its corners and rotation.
     pub(super) fn handle_at(&self, position: Vec2) -> Option<Handle> {
         let scene = self.scene().lock();
-        if scene.gizmo().vertices.is_some() {
+        if scene.gizmo().vertices.is_some() || scene.gizmo().box_only {
             return None;
         }
         GizmoLayout::of(&scene)?.hit(position)

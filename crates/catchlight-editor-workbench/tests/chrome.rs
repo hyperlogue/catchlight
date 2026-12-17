@@ -88,7 +88,7 @@ fn with_no_model_open_the_window_says_so_and_offers_a_start() {
     let toolbar = wb.toolbar();
     assert!(toolbar.tabs.is_empty());
     assert_eq!(toolbar.save_state.text, "No model open");
-    assert!(!toolbar.save.enabled && !toolbar.undo.enabled);
+    assert!(!toolbar.save.enabled && !toolbar.undo.unwrap().enabled);
     assert!(toolbar.versions.is_none() && toolbar.review.is_none());
     let file = wb.menus().file;
     assert!(
@@ -177,9 +177,14 @@ fn an_open_model_shows_its_tab_save_state_selection_and_tools() {
     assert!(tab.current && tab.dirty);
     assert_eq!(tab.close_label, format!("Close {}", tab.title));
     assert_eq!(toolbar.save_state.text, "Not saved yet");
-    assert!(toolbar.save_state.dirty && toolbar.undo.enabled && !toolbar.redo.enabled);
-    assert_eq!(toolbar.redo.shortcut.unwrap().text(true), "⇧ ⌘ Z");
-    assert_eq!(toolbar.redo.shortcut.unwrap().text(false), "Shift Ctrl Z");
+    assert!(
+        toolbar.save_state.dirty && toolbar.undo.unwrap().enabled && !toolbar.redo.unwrap().enabled
+    );
+    assert_eq!(toolbar.redo.unwrap().shortcut.unwrap().text(true), "⇧ ⌘ Z");
+    assert_eq!(
+        toolbar.redo.unwrap().shortcut.unwrap().text(false),
+        "Shift Ctrl Z"
+    );
 
     let title = toolbar.tabs[0].title.clone();
     assert_eq!(
@@ -241,7 +246,7 @@ fn a_save_leaves_history_and_the_modes_offered_as_the_web_does() {
 
     wb.save_as(session, &dir.path().join("kept.clp")).unwrap();
     assert_eq!(wb.jobs()[0].kind, JobKind::Save);
-    assert!(!wb.busy(session) && wb.can_undo(session) && wb.toolbar().undo.enabled);
+    assert!(!wb.busy(session) && wb.can_undo(session) && wb.toolbar().undo.unwrap().enabled);
     let replica = wb.replica(session).unwrap();
     assert!(replica.mode_buttons()[2].enabled);
     wb.undo(session).unwrap();
@@ -264,7 +269,7 @@ fn an_artwork_import_holds_history_until_it_lands() {
     wb.import_artwork(session, vec![file]).unwrap();
     assert_eq!(wb.jobs()[0].kind, JobKind::ImportArtwork);
     assert!(wb.busy(session));
-    assert!(!wb.can_undo(session) && !wb.toolbar().undo.enabled);
+    assert!(!wb.can_undo(session) && !wb.toolbar().undo.unwrap().enabled);
     assert!(!wb.menus().edit[0][0].enabled);
     let refused = wb.undo(session).unwrap_err();
     assert_eq!(refused.message, chrome::HISTORY_WAITS);
@@ -378,7 +383,7 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     assert_ne!(wb.canvas_chrome().zoom.readout, "100%");
     let toolbar = wb.toolbar();
     assert_eq!(toolbar.versions.unwrap().label.as_deref(), Some("Current"));
-    assert_eq!(toolbar.review.unwrap().label, "Review");
+    assert_eq!(toolbar.review.unwrap().label, "Connect an agent");
     let file = wb.menus().file;
     assert_eq!(file[0][5].action, WindowAction::ImportArtwork);
     assert!(file[0][5].enabled && file[1][5].enabled);
@@ -402,7 +407,7 @@ fn a_saved_version_on_show_is_what_the_chrome_describes() {
     assert!(modes[0].enabled && !modes[1].enabled && !modes[2].enabled);
     let toolbar = wb.toolbar();
     assert_eq!(toolbar.save_state.text, "Viewing a saved version");
-    assert!(!toolbar.save.enabled && !toolbar.undo.enabled);
+    assert!(!toolbar.save.enabled && !toolbar.undo.unwrap().enabled);
     assert_eq!(toolbar.versions.unwrap().badge.as_deref(), Some("v1"));
     assert!(toolbar.review.is_some(), "review stays with the live model");
     let menus = wb.menus();
@@ -454,7 +459,14 @@ fn the_menu_bar_carries_file_edit_and_view_whole() {
     let wb = &bench.workbench;
     let menus = wb.menus();
     assert_eq!(labels(&menus.file[2]), ["Close tab"]);
-    assert!(menus.view.concat().iter().all(|c| !c.enabled));
+    assert!(
+        menus
+            .view
+            .concat()
+            .iter()
+            .all(|c| !c.enabled || c.action == WindowAction::ConnectAgent),
+        "only connecting an agent needs no model"
+    );
 
     let (session, panel) = with_part(&mut bench);
     let wb = &mut bench.workbench;

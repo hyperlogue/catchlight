@@ -163,6 +163,8 @@ pub struct Workbench {
     pub(crate) palette: bool,
     /// The window's tabs and focus mode.
     pub(crate) chosen: crate::modes::workspace::Chosen,
+    /// Manual mode and the review room's choices.
+    pub(crate) room: crate::room::Room,
     /// The shown mode the dock last followed.
     pub(crate) followed: crate::Mode,
     /// The canvas tool and the grid, the window's as the tabs are.
@@ -222,6 +224,7 @@ impl Workbench {
             prompts: Prompts::default(),
             palette: false,
             chosen: crate::modes::workspace::Chosen::default(),
+            room: crate::room::Room::default(),
             followed: crate::Mode::Arrange,
             tool: crate::Tool::Select,
             grid: false,
@@ -417,10 +420,17 @@ impl Workbench {
     /// [`Self::send`] without the notice, for a caller that reports a
     /// refusal its own way.
     pub fn send_quiet(&mut self, command: Command) -> Result<Done, Refusal> {
+        let manual = self.manual_note(&command);
+        let session = command.session();
         let reply = self.call(command);
         self.pump();
         match reply {
-            Reply::Ok { rev, body, .. } => Ok(Done { rev, body }),
+            Reply::Ok { rev, body, .. } => {
+                if let (Some(touches), Some(session)) = (manual, session) {
+                    self.draft_manual(session, touches);
+                }
+                Ok(Done { rev, body })
+            }
             Reply::Err { code, message, .. } => Err(Refusal::new(code, message)),
             Reply::Event(_) => Err(Refusal::new(
                 ErrorCode::BadRequest,
@@ -864,11 +874,25 @@ impl Workbench {
         }
     }
 
+    /// Writes the version the person accepted as a `.clm` at `path`, or
+    /// the live model when none is accepted. Unguarded; the UI calls
+    /// [`Self::export_clm`].
+    pub(crate) fn export_clm_now(
+        &mut self,
+        session: SessionId,
+        path: &Path,
+    ) -> Result<JobId, Refusal> {
+        match self.accepted_version(session) {
+            Some(version) => self.export_version_now(session, version, path),
+            None => self.export_live_now(session, path),
+        }
+    }
+
     /// Writes the session's model as a `.clm` at `path`, granting its
     /// folder, on a job; `.clm` is added to a path with no extension, and
     /// any other extension is refused. Where the session is kept does not
-    /// change. Unguarded; the UI calls [`Self::export_clm`].
-    pub(crate) fn export_clm_now(
+    /// change. Unguarded; the UI calls [`Self::export_live_clm`].
+    pub(crate) fn export_live_now(
         &mut self,
         session: SessionId,
         path: &Path,

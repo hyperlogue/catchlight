@@ -95,6 +95,9 @@ pub struct Gizmo {
     /// Recording a mesh shape: the node's vertices are the handles, in
     /// place of the corners and rotation.
     pub vertices: Option<VertexHandles>,
+    /// The box alone, with no handles: outside manual mode a selection is
+    /// only looked at.
+    pub box_only: bool,
 }
 
 /// The vertex handles' state while a mesh shape is recorded.

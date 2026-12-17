@@ -66,6 +66,8 @@ pub struct ToolState {
     /// The fit of the camera the scene shows: arrange's, or mesh mode's
     /// while it swaps the camera.
     pub(crate) fitting: Fitting,
+    /// Outside manual mode: a press selects and pans, and never moves.
+    pub(crate) looks_only: bool,
 }
 
 /// At most one gesture runs at a time, from press to release or cancel.
@@ -133,6 +135,22 @@ impl Replica {
         self.clear_handles();
         self.sync_gizmo();
         self.changed();
+    }
+
+    pub(crate) fn set_looks_only(&mut self, looks: bool) {
+        if self.tools.looks_only == looks {
+            return;
+        }
+        self.cancel_gesture();
+        self.tools.looks_only = looks;
+        self.clear_handles();
+        self.sync_gizmo();
+        self.changed();
+    }
+
+    /// Outside manual mode: a press selects and pans, and never moves.
+    pub(crate) const fn looks_only(&self) -> bool {
+        self.tools.looks_only
     }
 
     const fn clear_handles(&mut self) {
@@ -231,6 +249,7 @@ impl Replica {
             },
             recording: self.recording(),
             vertices,
+            box_only: self.tools.looks_only,
         };
         let scene = self.scene().clone();
         if scene.change(|scene| scene.set_gizmo(shown)) {
@@ -275,6 +294,7 @@ impl Replica {
 
     /// After a new revision is installed.
     pub(crate) fn model_installed(&mut self) {
+        self.apply_hidden();
         self.mesh_model_installed();
         self.recheck_recording();
         self.auto_fit();
@@ -334,9 +354,23 @@ impl Workbench {
         self.changes.bump();
     }
 
-    /// Gives a replica just made the window's tool and grid.
+    /// Gives a replica just made the window's tool and grid, and whether
+    /// it only looks.
     pub(crate) fn show_view_on(&self, replica: &mut Replica) {
         replica.set_tool(self.tool);
         replica.set_grid(self.grid);
+        replica.set_looks_only(!self.room.manual);
+    }
+
+    /// Tells every replica whether a press only looks, after manual mode
+    /// changed.
+    pub(crate) fn looks_only_everywhere(&mut self) {
+        let looks = !self.room.manual;
+        for replica in self.replicas.values_mut() {
+            replica.set_looks_only(looks);
+            if let Some(viewing) = replica.panels.versions.viewing.as_mut() {
+                viewing.replica.set_looks_only(looks);
+            }
+        }
     }
 }

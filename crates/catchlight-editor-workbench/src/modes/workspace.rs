@@ -133,6 +133,8 @@ pub enum DockPanel {
     Animations,
     /// [`Replica::record_dock`]'s key shelf, in place of the bindings.
     RecordKeys,
+    /// The review room's Pose instrument ([`Replica::pose_view`]).
+    Pose,
     /// Mesh mode holds the pose: this message instead of any tab's panel.
     Held(&'static str),
 }
@@ -189,6 +191,10 @@ pub struct Workspace {
     pub versions: bool,
     /// Saving a version; not while one is on show.
     pub save_version: bool,
+    /// The review room around the viewport, outside manual mode: the look
+    /// tools' rail, Inspect, and the Clip and Pose instruments in the dock.
+    /// The side panel is the conversation, and nothing here edits.
+    pub room: Option<crate::room::RoomLayout>,
 }
 
 fn left_tabs(chosen: LeftTab) -> Vec<TabButton<LeftTab>> {
@@ -274,12 +280,13 @@ fn dock_tabs(chosen: DockTab, mode: Mode) -> Vec<TabButton<DockTab>> {
 impl Replica {
     /// What the editor around this replica offers and shows under the
     /// window's choice.
-    fn workspace_in(&self, chosen: Chosen) -> Workspace {
+    fn workspace_in(&self, chosen: Chosen, room: Option<crate::room::RoomLayout>) -> Workspace {
         let mode = self.mode();
         let arrange = mode == Mode::Arrange;
         let viewing = self.viewing_version();
         let review = crate::panels::review::Counts::of(&self.review());
         let side = match (chosen.side, mode) {
+            _ if room.is_some() => SidePanel::Review,
             (SideTab::Review, _) => SidePanel::Review,
             (_, Mode::Mesh) => SidePanel::MeshInspector,
             (_, Mode::Record) => SidePanel::RecordInspector,
@@ -287,6 +294,10 @@ impl Replica {
             (SideTab::Model, Mode::Arrange) => SidePanel::Model,
         };
         let dock = match (mode, chosen.dock) {
+            _ if room.is_some() => match room.as_ref().map(|r| r.instrument) {
+                Some(crate::room::Instrument::Pose) => DockPanel::Pose,
+                _ => DockPanel::Animations,
+            },
             (Mode::Mesh, _) => DockPanel::Held(MESH_HOLDS),
             (_, DockTab::Params) => DockPanel::Params,
             (Mode::Record, _) => DockPanel::RecordKeys,
@@ -320,6 +331,7 @@ impl Replica {
             side_inert: viewing && side != SidePanel::Review,
             versions: !self.read_only(),
             save_version: !viewing,
+            room,
         }
     }
 }
@@ -367,7 +379,7 @@ impl Workbench {
     #[must_use]
     pub fn workspace(&self, session: SessionId) -> Option<Workspace> {
         self.replica(session)
-            .map(|replica| replica.workspace_in(self.chosen))
+            .map(|replica| replica.workspace_in(self.chosen, self.room_layout()))
     }
 
     /// The mode the window's tabs follow: the active model's, or arrange

@@ -157,6 +157,11 @@ impl Workbench {
         session: SessionId,
         files: Vec<PathBuf>,
     ) -> Result<JobId, Refusal> {
+        if !self.manual_mode() {
+            let refusal = Refusal::new(ErrorCode::BadRequest, crate::room::MANUAL_ONLY);
+            self.notify(NoticeLevel::Warning, Some(session), refusal.message.clone());
+            return Err(refusal);
+        }
         let replica = editable(self, session)?;
         let root = replica
             .model()
@@ -168,6 +173,11 @@ impl Workbench {
             [one] => format!("Importing {}", part_name(one)),
             _ => format!("Importing {} images", files.len()),
         };
+        let names: Vec<String> = files
+            .iter()
+            .filter_map(|file| file.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
         Ok(self.spawn_job(
             crate::JobKind::ImportArtwork,
             label,
@@ -186,6 +196,7 @@ impl Workbench {
             },
             move |workbench, imported: Result<Option<NodeId>, String>| match imported {
                 Ok(Some(node)) => {
+                    workbench.draft_import(session, &names);
                     // The tab may have closed meanwhile.
                     workbench.select(session, Some(node)).ok();
                 }

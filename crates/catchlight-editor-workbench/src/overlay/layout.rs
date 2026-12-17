@@ -111,6 +111,9 @@ fn gizmo(scene: &Scene, out: &mut Vec<Primitive>) {
         vertices(scene, handles, accent, out);
         return;
     }
+    if state.box_only {
+        return;
+    }
     let handle = |handle: Handle, out: &mut Vec<Primitive>| {
         let lit = state.hovered == Some(handle) || state.active == Some(handle);
         // The web fills a hovered handle white; the theme's text colour is

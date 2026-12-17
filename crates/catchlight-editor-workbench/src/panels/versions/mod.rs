@@ -24,7 +24,8 @@ use crate::replica::Replica;
 use crate::workbench::{Refusal, Workbench};
 
 pub use view::{
-    Banner, CurrentRow, SaveForm, Trigger, VersionRow, VersionsView, relative_time, version_name,
+    AcceptButton, Banner, CurrentRow, SaveForm, Trigger, VersionRow, VersionsView, relative_time,
+    version_name,
 };
 
 /// The longest label the save field takes, from the web's `maxLength`.
@@ -48,6 +49,8 @@ pub(crate) struct Listed {
     pub versions: Vec<VersionInfo>,
     pub kept: Kept,
     pub kept_problem: Option<String>,
+    /// The version the person accepted.
+    pub accepted: Option<u64>,
 }
 
 /// A version shown read-only in place of the live model.
@@ -168,12 +171,14 @@ impl Workbench {
                         versions,
                         kept,
                         kept_problem,
+                        accepted,
                     },
                 ..
             } => Listed {
                 versions,
                 kept,
                 kept_problem,
+                accepted,
             },
             other => {
                 tracing::debug!(?other, "the host would not list the versions");

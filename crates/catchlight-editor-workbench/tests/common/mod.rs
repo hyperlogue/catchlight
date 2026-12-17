@@ -84,7 +84,10 @@ impl Bench {
     pub fn over(host: Arc<Editor>, grants: Arc<dyn Grants>) -> Self {
         let wakes = Arc::new(Wakes::default());
         let clock = ManualClock::new();
-        let workbench = Workbench::new(host.clone(), grants, clock.clone(), wakes.waker());
+        let mut workbench = Workbench::new(host.clone(), grants, clock.clone(), wakes.waker());
+        // Most tests drive the authoring tools; the review room's own tests
+        // turn manual mode off.
+        workbench.set_manual_mode(true).unwrap();
         Self {
             workbench,
             host,

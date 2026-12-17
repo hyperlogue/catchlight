@@ -178,13 +178,9 @@ fn every_shortcut_is_written_once_and_every_control_draws_from_it() {
         .concat()
         .concat()
         .into_iter()
-        .chain([
-            toolbar.undo,
-            toolbar.redo,
-            toolbar.save,
-            canvas.grid,
-            canvas.focus,
-        ])
+        .chain(toolbar.undo)
+        .chain(toolbar.redo)
+        .chain([toolbar.save, canvas.grid, canvas.focus])
         .chain(canvas.tools.unwrap())
         .chain([canvas.zoom.zoom_in, canvas.zoom.zoom_out, canvas.zoom.fit]);
     for control in controls {

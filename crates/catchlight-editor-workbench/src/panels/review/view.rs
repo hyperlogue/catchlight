@@ -112,10 +112,15 @@ impl Counts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewStatus {
     pub phase: AgentPhase,
-    /// "Review" while no agent is around, else who is.
+    /// "Connect an agent" while none attends, else who does.
     pub label: String,
-    /// As in "listening"; empty while no agent is around.
+    /// What the agent says it is doing, else its state as in "listening";
+    /// empty while no agent is around.
     pub detail: String,
+    /// No agent attends: choosing the status opens the connect card
+    /// ([`WindowAction::ConnectAgent`](crate::chrome::WindowAction::ConnectAgent))
+    /// rather than the review.
+    pub connect: bool,
     pub title: String,
     /// Open threads with an agent's reply to read, shown as a count.
     pub replied: usize,
@@ -307,6 +312,10 @@ pub struct CommentRow {
     pub deletable: bool,
     /// The delete button's label.
     pub delete: &'static str,
+    /// The viewer's own comment not yet sent can be reworded
+    /// ([`Workbench::edit_comment`]).
+    pub editable: bool,
+    pub edit: &'static str,
     pub body: Option<String>,
     pub version: Option<VersionChip>,
     pub images: Vec<ImageCell>,
@@ -563,18 +572,20 @@ impl Workbench {
         let counts = Counts::of(&review);
         let who = agents_label(&review.agents);
         let absent = phase == AgentPhase::Absent;
+        let activity = review.agents.iter().rev().find_map(|a| a.activity.clone());
         ReviewStatus {
             phase,
             label: if absent {
-                "Review".to_owned()
+                "Connect an agent".to_owned()
             } else {
                 who.clone().unwrap_or_else(|| "Agent".to_owned())
             },
             detail: if absent {
                 String::new()
             } else {
-                phase.text().trim_start_matches("Agent ").to_owned()
+                activity.unwrap_or_else(|| phase.text().trim_start_matches("Agent ").to_owned())
             },
+            connect: matches!(phase, AgentPhase::Absent | AgentPhase::Away),
             title: if who.is_some() {
                 format!(
                     "{}: {}",
@@ -794,6 +805,8 @@ fn card(
                     delivery: (!agent).then(|| delivery_text(comment.delivery)),
                     deletable: is_unsent(comment),
                     delete: "Delete comment",
+                    editable: is_unsent(comment) && is_viewer(&comment.author, reviewer),
+                    edit: "Edit comment",
                     body: (!comment.body.is_empty()).then(|| comment.body.clone()),
                     version: comment.version.map(|version| VersionChip {
                         version,
