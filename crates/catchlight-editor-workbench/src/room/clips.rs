@@ -21,7 +21,8 @@ use crate::panels::official::no_session;
 use crate::panels::review::is_unsent;
 use crate::panels::versions::version_name;
 use crate::replica::Replica;
-use crate::scene::SceneHandle;
+use crate::room::view::Which;
+use crate::scene::{SceneHandle, TimeLink};
 use crate::workbench::{Refusal, Workbench};
 
 /// What the timeline plays: a review clip by its Id, or one of the model's
@@ -113,8 +114,9 @@ pub(crate) struct Held {
     /// The review clip's revision; `None` for an animation.
     pub revision: Option<u64>,
     pub played: Arc<Played>,
-    /// The scene it holds.
-    on: SceneHandle,
+    /// The scenes it holds: the view shown, or both sides of a compare
+    /// while clip time is linked.
+    on: Vec<SceneHandle>,
 }
 
 /// A span shorter than this many frames is a press, not a span.
@@ -579,15 +581,24 @@ impl Workbench {
         let held = state.holds;
         let camera = state.camera == ClipCamera::Clip && !played.camera.is_empty();
         let looping = state.loop_range(played.end());
-        let shown = self.shown_mut(session).ok_or_else(|| no_session(session))?;
-        let on = shown.scene().clone();
-        shown.with_scene(|scene| {
-            scene.hold_clip(held, played.clone(), 0.0);
-            scene.change_clip(|c| {
-                c.set_camera(camera);
-                c.set_looping(looping);
+        let was = state.held.take();
+        let target = self.clip_scenes(session);
+        for scene in was.iter().flat_map(|was| &was.on) {
+            if !target.iter().any(|t| t.same(scene)) {
+                scene.change(crate::scene::Scene::release_clip);
+            }
+        }
+        let mut on = Vec::new();
+        self.each_clip_side(session, |replica| {
+            on.push(replica.scene().clone());
+            replica.with_scene(|scene| {
+                scene.hold_clip(held, played.clone(), 0.0);
+                scene.change_clip(|c| {
+                    c.set_camera(camera);
+                    c.set_looping(looping);
+                });
             });
-        });
+        })?;
         let state = self.timeline_state(session)?;
         state.held = Some(Held {
             clip,
@@ -610,10 +621,14 @@ impl Workbench {
             return Ok(());
         };
         state.epoch += 1;
-        held.on.change(crate::scene::Scene::release_clip);
-        if let Some(shown) = self.shown_mut(session) {
-            shown.release_clip();
+        for scene in &held.on {
+            scene.change(crate::scene::Scene::release_clip);
         }
+        // Read back, so each side's frame results lose the clip too.
+        self.each_clip_side(session, |replica| {
+            replica.release_clip();
+        })
+        .ok();
         self.changes.bump();
         Ok(())
     }
@@ -642,14 +657,72 @@ impl Workbench {
             .ok_or_else(not_held)
     }
 
-    fn change_held<R>(
+    /// Changes the held clip on every scene it plays on, in one step.
+    fn change_held(
         &mut self,
         session: SessionId,
-        change: impl FnOnce(&mut crate::clip_play::ClipPlay) -> R,
-    ) -> Result<R, Refusal> {
-        self.shown_mut(session)
-            .and_then(|shown| shown.change_clip(change))
-            .ok_or_else(not_held)
+        change: impl Fn(&mut crate::clip_play::ClipPlay),
+    ) -> Result<(), Refusal> {
+        let mut changed = false;
+        self.each_clip_side(session, |replica| {
+            changed |= replica.change_clip(&change).is_some();
+        })?;
+        if changed { Ok(()) } else { Err(not_held()) }
+    }
+
+    /// The sides a held clip plays on in a compare: both while clip time
+    /// is linked, of those open. `None` outside a compare, unlinked, or
+    /// while no side is open yet, when it plays on the view shown.
+    fn clip_sides(&self, session: SessionId) -> Option<Vec<Which>> {
+        let compare = self.comparing_state(session)?;
+        if !compare.time {
+            return None;
+        }
+        let open: Vec<Which> = [Which::A, Which::B]
+            .into_iter()
+            .filter(|&which| self.side_replica(session, which).is_some())
+            .collect();
+        (!open.is_empty()).then_some(open)
+    }
+
+    /// The scenes a clip held now plays on.
+    fn clip_scenes(&self, session: SessionId) -> Vec<SceneHandle> {
+        match self.clip_sides(session) {
+            Some(sides) => sides
+                .into_iter()
+                .filter_map(|which| self.side_replica(session, which))
+                .map(|replica| replica.scene().clone())
+                .collect(),
+            None => self
+                .shown(session)
+                .map(|shown| shown.scene().clone())
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    /// Changes each replica a held clip plays on, between the same two
+    /// frames, so linked sides stay at one time.
+    fn each_clip_side(
+        &mut self,
+        session: SessionId,
+        mut change: impl FnMut(&mut Replica),
+    ) -> Result<(), Refusal> {
+        let Some(sides) = self.clip_sides(session) else {
+            let shown = self.shown_mut(session).ok_or_else(|| no_session(session))?;
+            change(shown);
+            return Ok(());
+        };
+        let link = self
+            .comparing_state(session)
+            .map_or_else(TimeLink::default, |compare| compare.link.clone());
+        let _step = link.hold();
+        for which in sides {
+            if let Some(replica) = self.side_replica_mut(session, which) {
+                change(replica);
+            }
+        }
+        Ok(())
     }
 
     /// Plays the held clip on from where it is at the chosen speed; from
@@ -1040,9 +1113,10 @@ impl Workbench {
         })
     }
 
-    /// Keeps each held clip on the view shown: a version held, or the live
-    /// model back, takes the clip where it was. A clip that posing let go
-    /// is forgotten.
+    /// Keeps each held clip on the views shown: a version held, the live
+    /// model back, or a compare's sides as they open take the clip where
+    /// it was, playing on if it played. A clip that posing let go is
+    /// forgotten.
     pub(crate) fn follow_clips(&mut self) {
         let sessions: Vec<SessionId> = self
             .replicas
@@ -1057,43 +1131,68 @@ impl Workbench {
             else {
                 continue;
             };
-            let Some(shown) = self.shown(session) else {
-                continue;
-            };
-            if held.on.same(shown.scene()) {
-                let holding = shown.clip_at().is_some_and(|at| at.held == held.held);
+            let target = self.clip_scenes(session);
+            let same = target.len() == held.on.len()
+                && target.iter().all(|t| held.on.iter().any(|on| on.same(t)));
+            if same {
+                let holding = self
+                    .shown(session)
+                    .and_then(Replica::clip_at)
+                    .is_some_and(|at| at.held == held.held);
                 if !holding && let Some(replica) = self.replica_mut(session) {
                     replica.panels.timeline.held = None;
+                    for scene in &held.on {
+                        scene.change(crate::scene::Scene::release_clip);
+                    }
                     self.changes.bump();
                 }
                 continue;
             }
-            let (at, camera) = {
-                let scene = held.on.lock();
+            let was = held.on.iter().find_map(|scene| {
+                let scene = scene.lock();
                 scene
                     .clip()
-                    .filter(|(_, at)| at.held == held.held)
-                    .map_or((0.0, false), |(_, at)| (at.time, at.clip_camera))
-            };
-            held.on.change(crate::scene::Scene::release_clip);
-            let looping = self
-                .replica(session)
-                .map(|r| r.panels.timeline.loop_range(held.played.end()));
-            let Some(shown) = self.shown_mut(session) else {
+                    .map(|(_, at)| at)
+                    .filter(|at| at.held == held.held)
+            });
+            let (time, camera, playing) = was.map_or((0.0, false, false), |at| {
+                (at.time, at.clip_camera, at.playing)
+            });
+            for scene in &held.on {
+                scene.change(crate::scene::Scene::release_clip);
+            }
+            let Some((looping, speed)) = self.replica(session).map(|r| {
+                let state = &r.panels.timeline;
+                (state.loop_range(held.played.end()), state.speed.factor())
+            }) else {
                 continue;
             };
-            let on = shown.scene().clone();
-            shown.with_scene(|scene| {
-                scene.hold_clip(held.held, held.played.clone(), at);
-                scene.change_clip(|c| {
-                    c.set_camera(camera);
-                    c.set_looping(looping.flatten());
+            let mut on = Vec::new();
+            let followed = self.each_clip_side(session, |replica| {
+                on.push(replica.scene().clone());
+                replica.with_scene(|scene| {
+                    scene.hold_clip(held.held, held.played.clone(), time);
+                    scene.change_clip(|c| {
+                        c.set_camera(camera);
+                        c.set_looping(looping);
+                        if playing {
+                            c.play_from(time, speed);
+                        }
+                    });
                 });
             });
-            if let Some(replica) = self.replica_mut(session)
-                && let Some(kept) = replica.panels.timeline.held.as_mut()
-            {
-                kept.on = on;
+            if followed.is_err() {
+                continue;
+            }
+            if let Some(replica) = self.replica_mut(session) {
+                let state = &mut replica.panels_mut().timeline;
+                if playing {
+                    state.sound_from = time;
+                    state.epoch += 1;
+                }
+                if let Some(kept) = state.held.as_mut() {
+                    kept.on = on;
+                }
             }
             self.changes.bump();
         }
