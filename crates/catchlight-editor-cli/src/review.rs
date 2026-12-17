@@ -801,6 +801,7 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
                 thread: ThreadId(*thread),
                 comment: *comment,
                 body: message(text, &[])?,
+                images: Vec::new(),
             };
             review.answer(command, true, None)
         }),
