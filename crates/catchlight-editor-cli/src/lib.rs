@@ -125,6 +125,12 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
         Cmd::Goto { revision } => model::goto(*revision),
         Cmd::Diff { from, to } => model::diff(*from, *to),
         Cmd::Export { out } => model::export(out),
+        Cmd::ExportClm { path } => Route::on_session(move |session| Command::ExportClm {
+            session,
+            path: path.clone(),
+        }),
+        Cmd::Structure { action } => model::structure(action),
+        Cmd::Geometry(args) => model::geometry(args),
         Cmd::Session { action } => session::route(action),
         Cmd::Save { path } => Route::on_session(move |session| Command::Save {
             session,

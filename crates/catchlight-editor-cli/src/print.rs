@@ -361,6 +361,10 @@ fn print_node_info(node: &NodeInfo) {
     if let Some(v) = node.mg_translate_children {
         println!("  mg-translate-children {v}");
     }
+    if let Some(response) = &node.motion_response {
+        let json = serde_json::to_string(response).unwrap_or_default();
+        println!("  motion-response {json}");
+    }
 }
 
 fn print_tree(node: &TreeNode, depth: usize) {

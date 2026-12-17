@@ -6,7 +6,8 @@ use catchlight_editor_protocol::{
 };
 use clap::Subcommand;
 
-use crate::args::{parse_kind, parse_vec2, parse_vec3, wire_enum};
+use crate::args::{parse_kind, parse_vec2, parse_vec3, read_json, wire_enum};
+use crate::cli::resolve_session;
 use crate::route::Route;
 
 #[derive(Subcommand)]
@@ -19,7 +20,7 @@ pub enum NodeCmd {
     Add {
         #[arg(long)]
         parent: NodeId,
-        /// group | part | composite | meshgroup
+        /// group | part | composite | meshgroup | `motion_response`
         #[arg(long, value_parser = parse_kind)]
         kind: NodeKindArg,
         #[arg(long)]
@@ -96,10 +97,21 @@ pub enum NodeCmd {
     Duplicate { node: NodeId },
     /// Delete a node and its subtree.
     Delete { node: NodeId },
+    /// Set a motion-response node's `inputs`, `period_s`, `damping_ratio`
+    /// and `output_param` from JSON, a file or `-` for stdin, in the shape
+    /// `node info` prints as its `motion-response`.
+    Response { node: NodeId, file: String },
 }
 
 pub fn route(action: &NodeCmd) -> Route<'_> {
     match action {
+        NodeCmd::Response { node, file } => Route::plain(move |cli| {
+            Ok(Command::MotionResponseSet {
+                session: resolve_session(cli)?,
+                node: node.clone(),
+                response: serde_json::from_str(&read_json(file)?)?,
+            })
+        }),
         NodeCmd::Tree => Route::on_session(|session| Command::NodeTree { session }),
         NodeCmd::Info { node } => Route::on_session(move |session| Command::NodeInfo {
             session,

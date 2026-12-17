@@ -6,6 +6,7 @@ use anyhow::{Result, anyhow};
 use catchlight_editor_protocol::{ModelAt, SessionId};
 use clap::{Parser, Subcommand};
 
+use crate::commands::model::{GeometryArgs, StructureCmd};
 use crate::commands::{
     binding::BindingCmd, deform::DeformCmd, mask::MaskCmd, mesh::MeshCmd, model::RenderArgs,
     node::NodeCmd, param::ParamCmd, presence::PresenceCmd, rename::RenameCmd, session::SessionCmd,
@@ -155,6 +156,18 @@ pub enum Cmd {
     /// Write the model as a `.clm`, the file a player loads. The session
     /// stays where it is kept.
     Export { out: String },
+    /// Have the editor write the model as a `.clm` at PATH itself, where its
+    /// store reaches, as the Editor's Export does; `export` sends the bytes
+    /// here instead.
+    ExportClm { path: String },
+    /// The model's structure: what a `.clm` holds but the texture bytes.
+    Structure {
+        #[command(subcommand)]
+        action: StructureCmd,
+    },
+    /// Read nodes' geometry at a pose: rest, local and world vertices, UVs
+    /// and triangles.
+    Geometry(GeometryArgs),
     /// Session lifecycle.
     Session {
         #[command(subcommand)]

@@ -2,12 +2,15 @@
 
 use anyhow::{anyhow, bail};
 use catchlight_editor_protocol::{
-    Camera, Command, LiveInput, ModelAt, NodeId, ParamPose, PreviewBackground, PreviewOptions,
+    Camera, Command, GeometryField, ImportTexture, IndexRange, LiveInput, ModelAt, NodeId,
+    ParamPose, PreviewBackground, PreviewOptions, TexId, TextureAlpha, TextureEncoding,
 };
+use clap::Subcommand;
 use serde_json::Map;
 
 use crate::args::{
     absolute, parse_background, parse_camera, parse_input, parse_param, parse_size, read_json,
+    wire_enum,
 };
 use crate::cli::resolve_session;
 use crate::route::{Call, Route};
@@ -110,6 +113,117 @@ pub fn redo() -> Route<'static> {
         Ok(Command::Redo {
             session: remote.session,
             if_rev: remote.guard()?,
+        })
+    })
+}
+
+#[derive(Subcommand)]
+pub enum StructureCmd {
+    /// Print it as JSON, with each texture's Id, encoding and alpha.
+    Get,
+    /// Add the nodes of a structure JSON (FILE) under `--parent`, as one
+    /// undoable edit, with the textures it names.
+    Import {
+        file: String,
+        #[arg(long)]
+        parent: NodeId,
+        /// `ID=PATH`: a texture the structure names, from a PNG, or a TGA
+        /// by its extension (repeatable).
+        #[arg(long = "texture", value_name = "ID=PATH")]
+        textures: Vec<String>,
+    },
+}
+
+pub fn structure(action: &StructureCmd) -> Route<'_> {
+    match action {
+        StructureCmd::Get => Route::plain(|cli| {
+            Ok(Command::ModelGet {
+                session: resolve_session(cli)?,
+                if_rev: cli.if_rev,
+            })
+        }),
+        StructureCmd::Import {
+            file,
+            parent,
+            textures,
+        } => Route::composed(move |remote| {
+            let mut files = Map::new();
+            files.insert("structure".into(), absolute(file)?.into());
+            let mut declared = Vec::new();
+            for pair in textures {
+                let (id, path) = pair
+                    .split_once('=')
+                    .ok_or_else(|| anyhow!("--texture {pair:?}: ID=PATH"))?;
+                let encoding = if path.to_lowercase().ends_with(".tga") {
+                    TextureEncoding::Tga
+                } else {
+                    TextureEncoding::Png
+                };
+                declared.push(ImportTexture {
+                    texture: TexId::new(id)?,
+                    encoding,
+                    alpha: TextureAlpha::default(),
+                });
+                if files
+                    .insert(format!("texture:{id}"), absolute(path)?.into())
+                    .is_some()
+                {
+                    bail!("--texture {id} is given twice");
+                }
+            }
+            let command = Command::ImportJson {
+                session: remote.session,
+                parent: parent.clone(),
+                if_rev: remote.guard()?,
+                textures: declared,
+            };
+            Ok(Call::from(command).sibling("files", files))
+        }),
+    }
+}
+
+#[derive(clap::Args)]
+pub struct GeometryArgs {
+    /// A node to read (repeatable).
+    #[arg(long = "node", required = true)]
+    nodes: Vec<NodeId>,
+    /// What to read of each: `rest`, `local`, `world`, `uvs` or
+    /// `triangles`, comma-separated.
+    #[arg(long, value_delimiter = ',', default_value = "world",
+          value_parser = wire_enum::<GeometryField>)]
+    fields: Vec<GeometryField>,
+    /// Pose a param: `--param <id>=0.5` (repeatable); the rest stay at
+    /// their defaults.
+    #[arg(long = "param", value_parser = parse_param, value_name = "id=value")]
+    params: Vec<ParamPose>,
+    /// A page of each node's vertices: `START,COUNT`.
+    #[arg(long, value_parser = parse_page)]
+    vertices: Option<IndexRange>,
+    /// A page of each node's triangles: `START,COUNT`.
+    #[arg(long, value_parser = parse_page)]
+    triangles: Option<IndexRange>,
+}
+
+fn parse_page(s: &str) -> anyhow::Result<IndexRange> {
+    let (start, count) = s
+        .split_once(',')
+        .ok_or_else(|| anyhow!("a page is START,COUNT, got {s:?}"))?;
+    Ok(IndexRange {
+        start: start.trim().parse()?,
+        count: count.trim().parse()?,
+    })
+}
+
+pub fn geometry(args: &GeometryArgs) -> Route<'_> {
+    Route::plain(move |cli| {
+        Ok(Command::GeometryGet {
+            session: resolve_session(cli)?,
+            if_rev: cli.if_rev,
+            pose: args.params.clone(),
+            nodes: args.nodes.clone(),
+            fields: args.fields.clone(),
+            vertices: args.vertices,
+            triangles: args.triangles,
         })
     })
 }

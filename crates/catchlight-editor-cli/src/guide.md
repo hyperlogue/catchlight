@@ -85,6 +85,11 @@ made by hand since its last rig, `rig` is refused with `hand_edited`; rig
 again with `--replace-hand-edits` only when the user agrees, which first saves
 the model as a version.
 
+`character-job image-model [--service gemini]` says which model draws for a
+service and where its key comes from; `--model <name>` changes it. `character-job
+draw mouth_sheet --psd layers.psd --out mouths.png` draws one picture outside
+any job, a paid edit: ask first.
+
 ## 2. Pick the session
 
 ```sh
@@ -120,6 +125,8 @@ catchlight-editor-cli node info <node>
 catchlight-editor-cli param list
 catchlight-editor-cli check                     # untextured parts, bad meshes, unfilled vertex slots
 catchlight-editor-cli preview --out view.png    # what the model looks like now
+catchlight-editor-cli structure get             # all a .clm holds but texture bytes, as JSON
+catchlight-editor-cli geometry --node <part> --fields world,uvs --param <id>=<value>   # posed vertices
 ```
 
 Nodes, params, textures and vertex slots are named by their Id, the string the
@@ -160,6 +167,12 @@ catchlight-editor-cli edit edits.json
 Operation names follow the commands. A shape the editor does not accept is
 refused before anything changes, with the reason. `request -` sends any
 protocol command as JSON on stdin when no typed command fits.
+
+`node response <node> response.json` sets a motion response's inputs,
+period and damping as `node info` prints them. `structure import
+<structure.json> --parent <node> --texture <id>=<file.png>` adds the nodes of
+a structure, as `structure get` prints one, under a node as one undo step;
+its Ids must be new to the model.
 
 Say why with every edit. `--note "<why>"` goes with any edit command, a
 batch included, as one line of at most 280 bytes; the editor keeps it in
@@ -242,7 +255,8 @@ Never retry a refused edit blindly.
   for a session without one, or moves all sessions of an existing project
   to a copy at the new path. The current path works like `save`.
 - `export <path.clm>` writes the model for a player. Do it when the user
-  asks for a `.clm`; the project is where the work is kept.
+  asks for a `.clm`; the project is where the work is kept. `export-clm
+  <path>` has the editor write it itself, where its store reaches.
 
 ## 6. Review threads
 

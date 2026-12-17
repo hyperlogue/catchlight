@@ -5,7 +5,8 @@
 )]
 
 //! What an agent does through the real binary against a real editor behind
-//! its HTTP door: review as the person.
+//! its HTTP door: review as the person, and the commands that once had no
+//! subcommand.
 
 use std::path::PathBuf;
 use std::process::Output;
@@ -224,4 +225,98 @@ fn a_comment_and_then_its_thread_are_deleted() {
     s.ok(&["review", "delete", "1", "--comment", "1"]);
     let review = s.json(&["review", "list", "--all"]);
     assert_eq!(review["review"]["threads"], json!([]));
+}
+
+#[test]
+fn reads_and_edits_that_had_no_subcommand_have_one() {
+    let s = serve("reach", false);
+    s.ok(&[
+        "node",
+        "add",
+        "--parent",
+        "root",
+        "--kind",
+        "motion_response",
+        "--id",
+        "sway",
+    ]);
+    let response = s.write(
+        "response.json",
+        r#"{"inputs": [{"source": {"kind": "pose_param", "param": "turn"}, "gain": 0.5}],
+            "period_s": 0.6, "damping_ratio": 0.5, "output_param": null}"#,
+    );
+    s.ok(&["node", "response", "sway", &response]);
+    let info = s.ok(&["node", "info", "sway"]);
+    assert!(
+        info.contains(r#"motion-response {"inputs":[{"source""#),
+        "{info}"
+    );
+    assert!(info.contains(r#""period_s":0.6"#), "{info}");
+    let why = s.refused(&["node", "response", "hat", &response]);
+    assert!(why.contains("not a motion response"), "{why}");
+
+    let structure = s.json(&["structure", "get"]);
+    let ids: Vec<&str> = structure["structure"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["root", "hat", "sway"]);
+    let mut nodes = structure["structure"]["nodes"].as_array().unwrap().clone();
+    nodes.retain(|n| n["id"] != "sway");
+    for node in &mut nodes {
+        let id = node["id"].as_str().unwrap();
+        node["id"] = json!(format!("copy-{id}"));
+        if let Some(parent) = node["parent"].as_str() {
+            node["parent"] = json!(format!("copy-{parent}"));
+        }
+    }
+    let mut copy = structure["structure"].clone();
+    copy["nodes"] = Value::Array(nodes);
+    copy["params"] = json!([]);
+    let file = s.write("copy.json", &copy.to_string());
+    s.ok(&["structure", "import", &file, "--parent", "hat"]);
+    let tree = s.ok(&["node", "tree"]);
+    assert!(tree.contains("    copy-root [group]"), "{tree}");
+    assert!(tree.contains("      copy-hat [part]"), "{tree}");
+
+    let geometry = s.json(&[
+        "geometry",
+        "--node",
+        "hat",
+        "--fields",
+        "world,uvs",
+        "--param",
+        "turn=1",
+    ]);
+    assert_eq!(geometry["pose"], json!([{"param": "turn", "value": 1.0}]));
+    assert_eq!(geometry["nodes"][0]["node"], "hat");
+
+    s.ok(&["export-clm", "out.clm"]);
+    let bytes = std::fs::read(s.dir.join("out.clm")).unwrap();
+    assert!(!bytes.is_empty());
+}
+
+#[test]
+fn image_models_are_read_and_chosen_and_nothing_draws_without_one() {
+    let s = serve("models", true);
+    let before = s.json(&["character-job", "image-model", "--service", "gemini"]);
+    assert_eq!(before["result"], "image_model");
+    let chosen = s.json(&[
+        "character-job",
+        "image-model",
+        "--service",
+        "gemini",
+        "--model",
+        "gemini-test-model",
+    ]);
+    assert_eq!(chosen["model"], "gemini-test-model");
+    let after = s.json(&["character-job", "image-model", "--service", "gemini"]);
+    assert_eq!(after["model"], "gemini-test-model");
+
+    let bare = serve("draw", false);
+    let why = bare.refused(&["character-job", "draw", "mouth-sheet", "--out", "m.png"]);
+    assert!(why.contains("image model"), "{why}");
+    assert!(!bare.dir.join("m.png").exists());
 }

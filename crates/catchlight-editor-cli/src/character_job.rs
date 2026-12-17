@@ -109,6 +109,45 @@ pub enum JobCmd {
         #[arg(long = "replace-hand-edits")]
         replace_hand_edits: bool,
     },
+    /// Print which image model draws for a service, `openai` unless
+    /// `--service gemini`, and where its key comes from; `--model` changes
+    /// the model. Keys are the person's to set, in the Editor.
+    ImageModel {
+        #[arg(long, value_parser = wire_enum::<ImageService>)]
+        service: Option<ImageService>,
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// Draw one picture, `mouth_sheet`, `closed_eyes` or `head_graph`, from
+    /// See-through artwork outside any job, to `--out`. A paid image edit;
+    /// a job's `run` draws the same pictures and keeps them.
+    Draw {
+        #[arg(value_parser = parse_art)]
+        art: ExpressionArtKind,
+        #[arg(long)]
+        out: PathBuf,
+        /// A colour PSD of the layers.
+        #[arg(long)]
+        psd: Option<PathBuf>,
+        /// See-through's `info.json`, with each layer's PNG by `--texture`.
+        #[arg(long)]
+        info: Option<PathBuf>,
+        /// `TAG=PATH`: a layer's PNG under its tag in `--info` (repeatable).
+        #[arg(long = "texture", value_name = "TAG=PATH")]
+        textures: Vec<String>,
+        /// The original drawing.
+        #[arg(long)]
+        drawing: Option<PathBuf>,
+        /// The head alone.
+        #[arg(long)]
+        head: Option<PathBuf>,
+        #[arg(long, value_parser = wire_enum::<ImageService>)]
+        service: Option<ImageService>,
+    },
+}
+
+fn parse_art(s: &str) -> std::result::Result<ExpressionArtKind, String> {
+    wire_enum(&s.replace('-', "_"))
 }
 
 fn parse_switch(s: &str) -> Result<bool> {
@@ -210,11 +249,13 @@ fn file_name_of(path: &Path) -> Option<String> {
 }
 
 pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Result<i32> {
-    let session = resolve_session(cli)?;
+    let session = || resolve_session(cli);
     let mut files = Map::new();
     let mut siblings = Map::new();
     let command = match action {
-        JobCmd::Get => Command::CharacterJobGet { session },
+        JobCmd::Get => Command::CharacterJobGet {
+            session: session()?,
+        },
         JobCmd::Create {
             drawing,
             layers,
@@ -228,7 +269,7 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
             }
             let from = layers.as_ref().or(drawing.as_ref());
             Command::CharacterJobCreate {
-                session,
+                session: session()?,
                 file_name: file_name
                     .clone()
                     .or_else(|| from.and_then(|p| file_name_of(p))),
@@ -296,7 +337,7 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
                 ),
             };
             Command::CharacterJobSettingsSet {
-                session,
+                session: session()?,
                 settings: JobSettings {
                     blush: *blush,
                     hair_shadow: *hair_shadow,
@@ -316,14 +357,16 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
             if_revision,
             ..
         } => Command::CharacterJobRun {
-            session,
+            session: session()?,
             units: units.clone(),
             services: services(chosen, false)?,
             if_revision: *if_revision,
         },
-        JobCmd::Cancel => Command::CharacterJobCancel { session },
+        JobCmd::Cancel => Command::CharacterJobCancel {
+            session: session()?,
+        },
         JobCmd::Select { key, version } => Command::CharacterJobFileSelect {
-            session,
+            session: session()?,
             key: key.clone(),
             version: *version,
         },
@@ -338,7 +381,7 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
                 files.insert("file".into(), path_str(path)?.into());
             }
             Command::CharacterJobFileGive {
-                session,
+                session: session()?,
                 key: key.clone(),
                 file_name: file_name.clone().or_else(|| file_name_of(path)),
             }
@@ -346,15 +389,55 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
         JobCmd::Copy { key, version, out } => {
             siblings.insert("out".into(), path_str(out)?.into());
             Command::CharacterJobFileGet {
-                session,
+                session: session()?,
                 key: key.clone(),
                 version: *version,
             }
         }
         JobCmd::Rig { replace_hand_edits } => Command::CharacterJobRig {
-            session,
+            session: session()?,
             replace_hand_edits: *replace_hand_edits,
         },
+        JobCmd::ImageModel { service, model } => match model {
+            Some(model) => Command::ImageModelSet {
+                service: *service,
+                model: Some(model.clone()),
+                remove_key: false,
+            },
+            None => Command::ImageModelGet { service: *service },
+        },
+        JobCmd::Draw {
+            art,
+            out,
+            psd,
+            info,
+            textures,
+            drawing,
+            head,
+            service,
+        } => {
+            for (name, path) in [
+                ("psd", psd),
+                ("info", info),
+                ("drawing", drawing),
+                ("head", head),
+            ] {
+                if let Some(path) = path {
+                    files.insert(name.into(), path_str(path)?.into());
+                }
+            }
+            for pair in textures {
+                let (tag, path) = pair
+                    .split_once('=')
+                    .ok_or_else(|| anyhow!("--texture {pair:?}: TAG=PATH"))?;
+                files.insert(format!("texture:{tag}"), path_str(Path::new(path))?.into());
+            }
+            siblings.insert("out".into(), path_str(out)?.into());
+            Command::ExpressionArtDraw {
+                art: *art,
+                service: *service,
+            }
+        }
     };
     if !files.is_empty() {
         siblings.insert("files".into(), files.into());
@@ -362,7 +445,7 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
     let reply = stream.call(Request::new(1, command), siblings)?;
     let failed = matches!(reply, Reply::Err { .. });
     match (action, &reply) {
-        (JobCmd::Copy { out, .. }, Reply::Ok { .. }) if !cli.json => {
+        (JobCmd::Copy { out, .. } | JobCmd::Draw { out, .. }, Reply::Ok { .. }) if !cli.json => {
             println!("wrote {}", out.display());
         }
         _ => print_reply(cli, &reply),
@@ -371,7 +454,7 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
         return Ok(1);
     }
     match action {
-        JobCmd::Run { wait: true, .. } => wait(cli, session, stream),
+        JobCmd::Run { wait: true, .. } => wait(cli, session()?, stream),
         _ => Ok(0),
     }
 }
