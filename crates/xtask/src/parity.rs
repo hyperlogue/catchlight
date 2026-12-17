@@ -107,28 +107,49 @@ const SERVER_ITEMS: &[(&str, &str)] = &[
         "MAX_COMMENT_IMAGES",
         "the host's limit on a comment's images",
     ),
+    (
+        "user_state_dir",
+        "finds the user's state folder, where the window keeps its own state; no session",
+    ),
 ];
 
-/// Each file the workbench writes or removes itself: the source file under
-/// `src/`, the call, and why.
-const FILE_WRITES: &[(&str, &str, &str)] = &[
+/// Where the workbench writes or removes files itself: the source file
+/// under `src/`, its calls, and why.
+const FILE_WRITES: &[(&str, &[&str], &str)] = &[
     (
         "panels/character_job/mod.rs",
-        "fs::write",
+        &["fs::write"],
         "saves a copy of a job's file where the person chose; `character-job copy` \
          is an agent's",
     ),
     (
         "panels/character_job/mod.rs",
-        "fs::remove_file",
+        &["fs::remove_file"],
         "removes the Project it made a moment before for a character whose start \
          failed, which holds nothing else",
     ),
     (
         "panels/export.rs",
-        "save_with_format",
+        &["save_with_format"],
         "writes the frame the window drew as a PNG where the person chose; \
          `preview_render` draws one for an agent",
+    ),
+    (
+        "room/memory.rs",
+        &[
+            "fs::create_dir_all",
+            "fs::remove_file",
+            "fs::rename",
+            "fs::write",
+        ],
+        "keeps the window's own state, such as manual mode, in the user's state \
+         folder; no session",
+    ),
+    (
+        "room/rounds.rs",
+        &["fs::write"],
+        "writes a version's `.clm`, read by `version_get`, where the person chose; \
+         `version export` is an agent's",
     ),
 ];
 
@@ -564,7 +585,7 @@ fn workbench_gaps(reach: &Reach) -> String {
     }
     let listed: BTreeSet<(&str, &str)> = FILE_WRITES
         .iter()
-        .map(|(file, call, _)| (*file, *call))
+        .flat_map(|(file, calls, _)| calls.iter().map(move |call| (*file, *call)))
         .collect();
     let unlisted: Vec<_> = reach
         .writes
