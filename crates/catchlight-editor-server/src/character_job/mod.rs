@@ -34,7 +34,8 @@ use catchlight_auto_rig::ops::pil;
 use catchlight_auto_rig::{Override, RigError, Tuning, TuningKey};
 use catchlight_core::Model;
 use catchlight_editor_protocol::{
-    Event, ExpressionArtKind, ImageService, JobUnit, ReviewAuthor, SessionId, VersionInfo,
+    EditStamp, Event, ExpressionArtKind, ImageService, JobUnit, ReviewAuthor, SessionId,
+    VersionInfo,
 };
 
 use crate::editor::lock;
@@ -818,12 +819,20 @@ impl Default for Caches {
 #[derive(Debug, Clone, Copy)]
 pub struct CharacterJobs<'a> {
     editor: &'a Editor,
+    /// Kept in history with a rig's model.
+    stamp: &'a EditStamp,
 }
 
+static NOBODY: EditStamp = EditStamp::NONE;
+
 impl Editor {
+    /// Rigs it does are recorded as nobody's; see [`CharacterJobs::stamped`].
     #[must_use]
     pub const fn character_jobs(&self) -> CharacterJobs<'_> {
-        CharacterJobs { editor: self }
+        CharacterJobs {
+            editor: self,
+            stamp: &NOBODY,
+        }
     }
 }
 
@@ -834,6 +843,12 @@ struct Held {
 }
 
 impl<'a> CharacterJobs<'a> {
+    /// Its rigs are recorded in history as `stamp`'s.
+    #[must_use]
+    pub const fn stamped(self, stamp: &'a EditStamp) -> Self {
+        Self { stamp, ..self }
+    }
+
     fn now(&self) -> u64 {
         (self.editor.clock)()
     }
@@ -1297,7 +1312,7 @@ impl<'a> CharacterJobs<'a> {
     ) -> Result<crate::session::Captured<Option<VersionInfo>>, EditorError> {
         let editor = self.editor;
         let now = self.now();
-        let saved = editor.edit_session_captured(session, |s| {
+        let saved = editor.edit_session_captured(session, self.stamp, |s| {
             let mut record = read_record(&s.files)?.ok_or_else(|| no_job(session))?;
             let saved = if s.model.authored_eq(&Model::new())? {
                 None

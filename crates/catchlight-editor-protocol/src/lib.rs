@@ -43,8 +43,66 @@ pub struct ThreadId(pub u64);
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Request {
     pub id: u64,
+    /// Who sends an edit and why, kept with it in the session's history and
+    /// told with the change. Every other command ignores it.
+    #[serde(default, skip_serializing_if = "EditStamp::is_empty")]
+    pub stamp: EditStamp,
     #[serde(flatten)]
     pub command: Command,
+}
+
+impl Request {
+    /// A request that says nothing of who sends it.
+    #[must_use]
+    pub const fn new(id: u64, command: Command) -> Self {
+        Self {
+            id,
+            stamp: EditStamp::NONE,
+            command,
+        }
+    }
+
+    #[must_use]
+    pub fn stamped(mut self, stamp: EditStamp) -> Self {
+        self.stamp = stamp;
+        self
+    }
+}
+
+/// Who made an edit, as its client declared, and why. Not verified, as a
+/// comment's author is not; an edit whose client declared nobody has no
+/// author.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct EditStamp {
+    /// The person, or an agent by the identity its review comments carry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<ReviewAuthor>,
+    /// One line on why, such as "fit hair sway".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl EditStamp {
+    pub const NONE: Self = Self {
+        author: None,
+        note: None,
+    };
+
+    /// An edit the person made in the Editor's own UI.
+    pub const PERSON: Self = Self {
+        author: Some(ReviewAuthor::Human {
+            id: None,
+            name: None,
+        }),
+        note: None,
+    };
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.author.is_none() && self.note.is_none()
+    }
 }
 
 /// The correlation id alone, so a request whose body did not parse is still
@@ -68,16 +126,16 @@ mod tests {
 
     #[test]
     fn request_tagging_roundtrips() {
-        let req = Request {
-            id: 7,
-            command: Command::NodeAdd {
+        let req = Request::new(
+            7,
+            Command::NodeAdd {
                 session: SessionId(1),
                 parent: node("root"),
                 kind: NodeKindArg::Part,
                 name: Some("Body".into()),
                 node: None,
             },
-        };
+        );
         let line = serde_json::to_string(&req).unwrap();
         assert!(line.contains("\"cmd\":\"node_add\""));
         assert!(line.contains("\"id\":7"));
@@ -94,9 +152,9 @@ mod tests {
 
     #[test]
     fn ids_travel_as_the_plain_strings_a_model_file_stores() {
-        let req = Request {
-            id: 1,
-            command: Command::BindingCellsSet {
+        let req = Request::new(
+            1,
+            Command::BindingCellsSet {
                 session: SessionId(2),
                 if_rev: 0,
                 params: BindingParams::two(param("head.x"), param("head.y")),
@@ -109,7 +167,7 @@ mod tests {
                     }],
                 },
             },
-        };
+        );
         let line = serde_json::to_string(&req).unwrap();
         assert!(line.contains("\"param\":\"head.x\""), "{line}");
         assert!(line.contains("\"param_y\":\"head.y\""), "{line}");
@@ -131,16 +189,16 @@ mod tests {
 
     #[test]
     fn an_add_names_what_it_makes_rather_than_shadowing_the_requests_id() {
-        let line = serde_json::to_string(&Request {
-            id: 7,
-            command: Command::NodeAdd {
+        let line = serde_json::to_string(&Request::new(
+            7,
+            Command::NodeAdd {
                 session: SessionId(1),
                 parent: node("root"),
                 kind: NodeKindArg::Part,
                 name: None,
                 node: Some(node("hair")),
             },
-        })
+        ))
         .unwrap();
         assert!(line.contains("\"id\":7"), "{line}");
         assert!(line.contains("\"node\":\"hair\""), "{line}");
@@ -152,9 +210,9 @@ mod tests {
             other => panic!("{other:?}"),
         }
 
-        let line = serde_json::to_string(&Request {
-            id: 8,
-            command: Command::ParamAdd {
+        let line = serde_json::to_string(&Request::new(
+            8,
+            Command::ParamAdd {
                 session: SessionId(1),
                 name: "Pull".into(),
                 min: 0.0,
@@ -162,9 +220,52 @@ mod tests {
                 default: 0.0,
                 param: None,
             },
-        })
+        ))
         .unwrap();
         assert!(!line.contains("\"param\""), "{line}");
+    }
+
+    #[test]
+    fn a_stamp_rides_beside_the_command_and_leaves_a_command_s_own_author_alone() {
+        let stamped = Request::new(
+            4,
+            Command::ParamDelete {
+                session: SessionId(1),
+                param: param("hair.sway"),
+            },
+        )
+        .stamped(EditStamp {
+            author: Some(ReviewAuthor::Agent {
+                id: "claude:1".into(),
+                name: "claude".into(),
+            }),
+            note: Some("fit hair sway".into()),
+        });
+        let line = serde_json::to_string(&stamped).unwrap();
+        assert!(line.contains("\"stamp\":{\"author\":"), "{line}");
+        let back: Request = serde_json::from_str(&line).unwrap();
+        assert_eq!(back.stamp, stamped.stamp);
+
+        let bare = serde_json::to_string(&Request::new(5, Command::SessionList)).unwrap();
+        assert!(!bare.contains("stamp"), "{bare}");
+
+        let clip = serde_json::json!({
+            "id": 6, "cmd": "review_clip_put", "session": 1, "title": "nod",
+            "timestep": 0.1, "length": 2, "note": "the hair",
+            "author": {"role": "agent", "id": "a", "name": "a"},
+            "stamp": {"note": "unrelated"},
+        });
+        let back: Request = serde_json::from_value(clip).unwrap();
+        assert_eq!(back.stamp.note.as_deref(), Some("unrelated"));
+        assert!(matches!(
+            back.command,
+            Command::ReviewClipPut { note: Some(note), .. } if note == "the hair"
+        ));
+        assert!(
+            serde_json::from_str::<Request>(r#"{"id":1,"cmd":"session_list","stamp":{"nte":""}}"#)
+                .is_err(),
+            "a misspelt stamp field is refused"
+        );
     }
 
     #[test]

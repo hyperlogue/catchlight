@@ -189,13 +189,7 @@ impl Editor {
             .as_mut()
             .ok_or_else(|| anyhow!("not connected"))?;
         self.next_id += 1;
-        let reply = transport.call(
-            Request {
-                id: self.next_id,
-                command,
-            },
-            serde_json::Map::new(),
-        );
+        let reply = transport.call(Request::new(self.next_id, command), serde_json::Map::new());
         if reply.is_err() {
             self.transport = None;
             self.checked = false;

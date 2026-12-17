@@ -5,11 +5,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use catchlight_editor_protocol::{Command, EditStamp, Request};
 use catchlight_editor_server::{Editor, GrantedStorage, ImageModel};
 
 /// A direct host call on the UI thread taking longer than this is logged, so
 /// we learn whether calling the host there hurts.
 const SLOW_CALL: Duration = Duration::from_millis(4);
+
+/// A request the person makes through the Editor's own UI, so history
+/// records its edits as theirs.
+pub fn by_person(id: u64, command: Command) -> Request {
+    Request::new(id, command).stamped(EditStamp::PERSON)
+}
 
 /// Lets the host's storage reach a folder the person handed the Editor.
 pub trait Grants: Send + Sync + std::fmt::Debug {

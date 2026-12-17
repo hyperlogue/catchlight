@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use catchlight_editor_protocol::{Connection, Reply, Request};
+use catchlight_editor_protocol::{CommandKind, Connection, EditStamp, Reply, Request};
 use serde_json::{Map, Value};
 
 use super::MAX_COMMAND_BYTES;
@@ -28,7 +28,13 @@ pub struct Target {
     pub socket: Option<PathBuf>,
 }
 
-pub enum Transport {
+pub struct Transport {
+    link: Link,
+    /// Sent with each edit that declares no stamp of its own.
+    stamp: EditStamp,
+}
+
+enum Link {
     /// One reader for the connection's life, so bytes read past a reply
     /// stay buffered for the next call.
     #[cfg(unix)]
@@ -59,7 +65,7 @@ impl Endpoint {
     pub fn connect(&self) -> Result<Transport> {
         match self {
             Self::Socket(path) => connect_socket(path),
-            Self::Http { url, token } => Ok(Transport::Http(Http::new(url, token.clone())?)),
+            Self::Http { url, token } => Ok(Transport::http(Http::new(url, token.clone())?)),
         }
     }
 
@@ -88,7 +94,7 @@ pub fn resolve(target: &Target) -> Result<(Transport, Endpoint)> {
             url: url.clone(),
             token: token.clone(),
         };
-        return Ok((Transport::Http(Http::new(url, token)?), endpoint));
+        return Ok((Transport::http(Http::new(url, token)?), endpoint));
     }
     if let Some(path) = &target.socket {
         let transport = connect_socket(path)?;
@@ -105,7 +111,7 @@ pub fn resolve(target: &Target) -> Result<(Transport, Endpoint)> {
         match UnixStream::connect(&path) {
             Ok(stream) => {
                 let endpoint = Endpoint::Socket(std::path::absolute(&path)?);
-                return Ok((Transport::Socket(BufReader::new(stream)), endpoint));
+                return Ok((Transport::socket(BufReader::new(stream)), endpoint));
             }
             Err(err)
                 if matches!(
@@ -143,7 +149,7 @@ fn connect_socket(path: &Path) -> Result<Transport> {
         other => other,
     };
     stream
-        .map(|stream| Transport::Socket(BufReader::new(stream)))
+        .map(|stream| Transport::socket(BufReader::new(stream)))
         .with_context(|| format!("cannot connect to the editor at {}", path.display()))
 }
 
@@ -191,7 +197,7 @@ fn from_connection_file() -> Option<Result<(Transport, Endpoint)>> {
             connection.url
         )
     });
-    Some(dialed.map(|_| (Transport::Http(http), endpoint)))
+    Some(dialed.map(|_| (Transport::http(http), endpoint)))
 }
 
 fn recorded() -> Option<(PathBuf, Connection)> {
@@ -201,7 +207,31 @@ fn recorded() -> Option<(PathBuf, Connection)> {
 }
 
 impl Transport {
-    pub fn call(&mut self, req: Request, siblings: Map<String, Value>) -> Result<Reply> {
+    #[cfg(unix)]
+    pub const fn socket(stream: BufReader<UnixStream>) -> Self {
+        Self {
+            link: Link::Socket(stream),
+            stamp: EditStamp::NONE,
+        }
+    }
+
+    const fn http(http: Http) -> Self {
+        Self {
+            link: Link::Http(http),
+            stamp: EditStamp::NONE,
+        }
+    }
+
+    /// Its edits are recorded as `stamp`'s, unless they carry their own.
+    #[must_use]
+    pub fn stamped(self, stamp: EditStamp) -> Self {
+        Self { stamp, ..self }
+    }
+
+    pub fn call(&mut self, mut req: Request, siblings: Map<String, Value>) -> Result<Reply> {
+        if req.stamp.is_empty() && req.command.kind() == CommandKind::Edit {
+            req.stamp = self.stamp.clone();
+        }
         let carries_payload = req.command.carries_bytes().is_some_and(|b| b.payload);
         if carries_payload && !siblings.contains_key("out") {
             bail!(
@@ -209,10 +239,10 @@ impl Transport {
                 req.command.tag()
             );
         }
-        match self {
+        match &mut self.link {
             #[cfg(unix)]
-            Self::Socket(stream) => call_socket(stream, req, siblings),
-            Self::Http(http) => http.call(req, siblings),
+            Link::Socket(stream) => call_socket(stream, req, siblings),
+            Link::Http(http) => http.call(req, siblings),
         }
     }
 }
@@ -474,18 +504,72 @@ mod tests {
             line.clear();
             server.read_line(&mut line).unwrap();
         });
-        let mut transport = Transport::Socket(BufReader::new(client));
+        let mut transport = Transport::socket(BufReader::new(client));
         for id in [1, 2] {
-            let req = Request {
+            let req = Request::new(
                 id,
-                command: Command::Status {
+                Command::Status {
                     session: SessionId(1),
                 },
-            };
+            );
             let reply = transport.call(req, Map::new()).unwrap();
             assert!(matches!(reply, Reply::Ok { rev: Some(rev), .. } if rev == id));
         }
         editor.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_carries_the_transport_s_stamp_unless_it_has_its_own() {
+        use catchlight_editor_protocol::{Command, ParamId, ResponseBody, SessionId};
+        let (client, server) = UnixStream::pair().unwrap();
+        let editor = std::thread::spawn(move || {
+            let mut server = BufReader::new(server);
+            let mut stamps = Vec::new();
+            for id in 1..=3 {
+                let mut line = String::new();
+                server.read_line(&mut line).unwrap();
+                let sent: Request = serde_json::from_str(&line).unwrap();
+                stamps.push(sent.stamp.note);
+                let reply = Reply::Ok {
+                    id,
+                    rev: Some(id),
+                    body: ResponseBody::Empty,
+                };
+                writeln!(
+                    server.get_mut(),
+                    "{}",
+                    serde_json::to_string(&reply).unwrap()
+                )
+                .unwrap();
+            }
+            stamps
+        });
+        let stamp = EditStamp {
+            author: None,
+            note: Some("calmer hair".into()),
+        };
+        let mut transport = Transport::socket(BufReader::new(client)).stamped(stamp);
+        let session = SessionId(1);
+        let delete = || Command::ParamDelete {
+            session,
+            param: ParamId::new("sway").unwrap(),
+        };
+        let own = EditStamp {
+            author: None,
+            note: Some("its own".into()),
+        };
+        for request in [
+            Request::new(1, delete()),
+            Request::new(2, Command::Status { session }),
+            Request::new(3, delete()).stamped(own),
+        ] {
+            transport.call(request, Map::new()).unwrap();
+        }
+        assert_eq!(
+            editor.join().unwrap(),
+            [Some("calmer hair".into()), None, Some("its own".into())]
+        );
     }
 
     #[test]

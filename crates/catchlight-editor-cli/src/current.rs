@@ -80,10 +80,7 @@ pub fn remembered(
 }
 
 fn instance_of(transport: &mut transport::Transport) -> Result<String> {
-    let request = Request {
-        id: 1,
-        command: Command::SessionList,
-    };
+    let request = Request::new(1, Command::SessionList);
     match transport.call(request, serde_json::Map::new())? {
         Reply::Ok {
             body: ResponseBody::Sessions { instance, .. },

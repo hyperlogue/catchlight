@@ -45,7 +45,8 @@ pub struct Session {
     /// What its review, versions and character job are kept in.
     pub(crate) files: KeptFiles,
     pub(crate) rev: u64,
-    pub(crate) history: ModelHistory,
+    /// Each entry keeps who made it and why.
+    pub(crate) history: ModelHistory<EditStamp>,
     /// The files as they were when the session last left each history
     /// entry, so going back to one brings its tuning back with its model.
     pub(crate) files_at: BTreeMap<u64, Files>,
@@ -425,15 +426,17 @@ impl Editor {
         id: SessionId,
         f: impl FnOnce(&mut Session) -> Result<R, EditorError>,
     ) -> Result<R, EditorError> {
-        self.edit_session_captured(id, f)
+        self.edit_session_captured(id, &EditStamp::NONE, f)
             .map(|captured| captured.value)
     }
 
     /// The single publication seam for authored edits; callbacks run only
     /// after unlocking. A failed or no-op edit restores the original model/rev.
+    /// History keeps `stamp` with the edit.
     pub(crate) fn edit_session_captured<R>(
         &self,
         id: SessionId,
+        stamp: &EditStamp,
         f: impl FnOnce(&mut Session) -> Result<R, EditorError>,
     ) -> Result<Captured<R>, EditorError> {
         let handle = self.session(id)?;
@@ -456,7 +459,7 @@ impl Editor {
                     .ok_or(EditorError::RevisionExhausted)?;
                 let model = session.model.clone();
                 let left = session.history.current();
-                session.history.record(model, next)?;
+                session.history.record(model, next, stamp.clone())?;
                 session.files_at.insert(left, files_before.clone());
                 session.forget_dropped_entries();
                 Ok((value, Some(next)))
@@ -488,7 +491,7 @@ impl Editor {
             (result, moved, reviewed)
         };
         if let Some(rev) = moved {
-            self.notify_model_changed(id, rev);
+            self.notify_model_changed(id, rev, stamp);
         }
         if reviewed {
             self.notify(Event::ReviewChanged { session: id });
@@ -501,6 +504,7 @@ impl Editor {
         id: SessionId,
         if_rev: u64,
         action: HistoryNavigation,
+        stamp: &EditStamp,
     ) -> Result<Captured<ResponseBody>, EditorError> {
         let handle = self.session(id)?;
         let (captured, changed, reviewed) = {
@@ -531,7 +535,7 @@ impl Editor {
             )
         };
         if changed {
-            self.notify_model_changed(id, captured.rev.unwrap_or(if_rev));
+            self.notify_model_changed(id, captured.rev.unwrap_or(if_rev), stamp);
         }
         if reviewed {
             self.notify(Event::ReviewChanged { session: id });

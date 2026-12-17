@@ -34,7 +34,7 @@ impl<'a> CapturedClient<'a> {
     ) -> Result<Reply> {
         let id = self.next_id;
         self.next_id += 1;
-        self.stream.call(Request { id, command }, siblings)
+        self.stream.call(Request::new(id, command), siblings)
     }
 
     pub(crate) fn read(&mut self, command: Command) -> Result<ResponseBody> {

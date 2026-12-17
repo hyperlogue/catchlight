@@ -712,9 +712,9 @@ mod tests {
 
     #[test]
     fn a_one_param_binding_leaves_the_second_param_off_the_wire() {
-        let line = serde_json::to_string(&Request {
-            id: 1,
-            command: Command::BindingAdd {
+        let line = serde_json::to_string(&Request::new(
+            1,
+            Command::BindingAdd {
                 session: SessionId(1),
                 params: BindingParams::one(param("pull")),
                 edit: BindingAddArgs {
@@ -723,7 +723,7 @@ mod tests {
                     target: BindingTarget::Tx,
                 },
             },
-        })
+        ))
         .unwrap();
         assert!(!line.contains("param_y"), "{line}");
         let back: Request = serde_json::from_str(&line).unwrap();

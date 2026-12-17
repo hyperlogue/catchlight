@@ -409,6 +409,7 @@ impl Editor {
     pub(super) fn import_structure(
         &self,
         session: SessionId,
+        stamp: &EditStamp,
         parent: NodeId,
         if_rev: u64,
         textures: Vec<ImportTexture>,
@@ -418,7 +419,7 @@ impl Editor {
         let images = attachments.take_family("texture");
         let file = clm_file_from_json(&structure, &textures, images, Vec::new())?;
         let incoming = fragment_under(file, &parent)?;
-        self.edit_session_captured(session, |destination| {
+        self.edit_session_captured(session, stamp, |destination| {
             destination.check_revision(Some(if_rev))?;
             destination.model.install(&incoming)?;
             Ok(ResponseBody::Session {
@@ -607,7 +608,7 @@ impl Editor {
         let settled = placed.map_or(Ok(()), |placed| placed.settle());
         for (moved, now) in told {
             // A save moves no revision but flips `dirty`.
-            self.notify_model_changed(moved, now);
+            self.notify_model_changed(moved, now, &EditStamp::NONE);
             // How long the review and versions last changed.
             self.notify(Event::ReviewChanged { session: moved });
             self.notify(Event::VersionsChanged { session: moved });

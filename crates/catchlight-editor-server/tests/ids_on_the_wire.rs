@@ -13,7 +13,7 @@ use catchlight_editor_protocol::{
 use catchlight_editor_server::Editor;
 
 fn reply(ed: &Editor, id: u64, command: Command) -> Reply {
-    ed.handle(Request { id, command })
+    ed.handle(Request::new(id, command))
 }
 
 fn body(ed: &Editor, id: u64, command: Command) -> ResponseBody {

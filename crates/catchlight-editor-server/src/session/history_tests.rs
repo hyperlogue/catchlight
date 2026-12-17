@@ -33,7 +33,7 @@ fn rename_model(model: &mut Model, name: &str) {
 
 fn rename(editor: &Editor, session: SessionId, name: &str) -> Captured<ResponseBody> {
     editor
-        .edit_session_captured(session, |s| {
+        .edit_session_captured(session, &EditStamp::NONE, |s| {
             rename_model(&mut s.model, name);
             Ok(ResponseBody::Empty)
         })
@@ -54,7 +54,7 @@ fn name(editor: &Editor, session: SessionId) -> String {
 }
 
 fn command(editor: &Editor, command: Command) -> Reply {
-    editor.handle(Request { id: 1, command })
+    editor.handle(Request::new(1, command))
 }
 
 fn ok_revision(reply: Reply) -> u64 {
@@ -64,7 +64,10 @@ fn ok_revision(reply: Reply) -> u64 {
     }
 }
 
-fn history(editor: &Editor, session: SessionId) -> catchlight_editor_core::HistoryMetadata {
+fn history(
+    editor: &Editor,
+    session: SessionId,
+) -> catchlight_editor_core::HistoryMetadata<EditStamp> {
     editor
         .with_session(session, |s| Ok(s.history.metadata()))
         .unwrap()
@@ -196,7 +199,7 @@ fn noops_and_failures_preserve_revision_history_notifications_and_model() {
     let identity = editor.with_model(session, Model::identity).unwrap();
     assert_eq!(rename(&editor, session, "A").rev, Some(1));
     let no_op = editor
-        .edit_session_captured(session, |s| {
+        .edit_session_captured(session, &EditStamp::NONE, |s| {
             rename_model(&mut s.model, "temporary");
             rename_model(&mut s.model, "A");
             Ok(())
@@ -205,7 +208,7 @@ fn noops_and_failures_preserve_revision_history_notifications_and_model() {
     assert_eq!(no_op.rev, Some(1));
     assert!(
         editor
-            .edit_session_captured(session, |s| -> Result<(), EditorError> {
+            .edit_session_captured(session, &EditStamp::NONE, |s| -> Result<(), EditorError> {
                 rename_model(&mut s.model, "partial");
                 Err(EditorError::BadTarget("refused second operation".into()))
             })
@@ -330,7 +333,7 @@ fn competing_write_waits_for_atomic_publication_and_rechecks_its_guard() {
     let first_editor = editor.clone();
     let first = thread::spawn(move || {
         first_editor
-            .edit_session_captured(session, |s| {
+            .edit_session_captured(session, &EditStamp::NONE, |s| {
                 s.check_revision(Some(0))?;
                 rename_model(&mut s.model, "partial");
                 entered_tx.send(()).unwrap();
@@ -347,7 +350,7 @@ fn competing_write_waits_for_atomic_publication_and_rechecks_its_guard() {
     let second_editor = editor.clone();
     let second = thread::spawn(move || {
         second_ready.wait();
-        second_editor.edit_session_captured(session, |s| {
+        second_editor.edit_session_captured(session, &EditStamp::NONE, |s| {
             s.check_revision(Some(0))?;
             rename_model(&mut s.model, "stale writer");
             Ok(())
@@ -374,7 +377,7 @@ fn navigation_waits_for_publication_and_refuses_its_now_stale_guard() {
         let editing_editor = editor.clone();
         let editing = thread::spawn(move || {
             editing_editor
-                .edit_session_captured(session, |s| {
+                .edit_session_captured(session, &EditStamp::NONE, |s| {
                     rename_model(&mut s.model, "partial");
                     entered_tx.send(()).unwrap();
                     release_rx.recv().unwrap();
@@ -427,7 +430,7 @@ fn close_waits_for_session_work_without_blocking_the_registry() {
     let editing_editor = editor.clone();
     let editing = thread::spawn(move || {
         editing_editor
-            .edit_session_captured(session, |s| {
+            .edit_session_captured(session, &EditStamp::NONE, |s| {
                 entered_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
                 rename_model(&mut s.model, "completed before close");

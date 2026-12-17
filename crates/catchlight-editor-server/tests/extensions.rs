@@ -68,13 +68,8 @@ impl Fixture {
 
     fn reply(&mut self, command: Command, attachments: Attachments) -> (Reply, Option<Payload>) {
         self.next += 1;
-        self.editor.handle_with(
-            Request {
-                id: self.next,
-                command,
-            },
-            attachments,
-        )
+        self.editor
+            .handle_with(Request::new(self.next, command), attachments)
     }
 
     fn ok(

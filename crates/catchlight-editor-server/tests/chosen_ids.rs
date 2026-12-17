@@ -67,7 +67,7 @@ fn reply(ed: &Editor, id: u64, command: Command) -> Reply {
     if matches!(command, Command::TextureAdd { .. }) {
         attachments.insert("texture", PIXEL_PNG.to_vec());
     }
-    ed.handle_with(Request { id, command }, attachments).0
+    ed.handle_with(Request::new(id, command), attachments).0
 }
 
 fn body(ed: &Editor, id: u64, command: Command) -> ResponseBody {

@@ -20,10 +20,7 @@ use std::sync::{
 
 /// Undo and redo depths, as the session reports them.
 fn history(editor: &Editor, session: SessionId) -> (u32, u32) {
-    match editor.handle(Request {
-        id: 0,
-        command: Command::Status { session },
-    }) {
+    match editor.handle(Request::new(0, Command::Status { session })) {
         Reply::Ok {
             body: ResponseBody::Status { status },
             ..
@@ -89,13 +86,13 @@ fn open(editor: &Editor) -> SessionId {
     let mut attachments = Attachments::none();
     attachments.insert("model", fixture().to_clm_bytes().unwrap());
     let (reply, payload) = editor.handle_with(
-        Request {
-            id: 1,
-            command: Command::SessionNew {
+        Request::new(
+            1,
+            Command::SessionNew {
                 name: None,
                 source: Some(SessionSource::Clm {}),
             },
-        },
+        ),
         attachments,
     );
     assert!(payload.is_none());
@@ -109,7 +106,7 @@ fn open(editor: &Editor) -> SessionId {
     }
 }
 fn send(editor: &Editor, command: Command) -> Reply {
-    editor.handle(Request { id: 2, command })
+    editor.handle(Request::new(2, command))
 }
 fn ok(reply: Reply) -> (u64, ResponseBody) {
     match reply {

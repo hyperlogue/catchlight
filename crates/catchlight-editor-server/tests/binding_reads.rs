@@ -58,9 +58,9 @@ fn read(
     replica_reply(
         model,
         7,
-        Request {
-            id: 1,
-            command: Command::BindingCellsGet {
+        Request::new(
+            1,
+            Command::BindingCellsGet {
                 session: SessionId(1),
                 if_rev: Some(7),
                 node: node(),
@@ -73,7 +73,7 @@ fn read(
                 include_derived: true,
                 vertices,
             },
-        },
+        ),
     )
 }
 

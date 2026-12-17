@@ -309,7 +309,8 @@ impl Editor {
         let dispatched = limits::json_size(&req, "request_bytes", limits::MAX_REQUEST_JSON_BYTES)
             .and_then(|()| check_attachments(&req.command, &attachments))
             .and_then(|()| check_attachment_budget(&attachments))
-            .and_then(|()| self.dispatch(req.command, &mut attachments, &mut payload));
+            .and_then(|()| checked_stamp(req.stamp))
+            .and_then(|stamp| self.dispatch(req.command, &stamp, &mut attachments, &mut payload));
         let reply = match dispatched {
             Ok(captured) => Reply::Ok {
                 id: req.id,
@@ -362,8 +363,14 @@ impl Editor {
         }
     }
 
-    pub(crate) fn notify_model_changed(&self, session: SessionId, rev: u64) {
-        self.notify(Event::ModelChanged { session, rev });
+    /// `stamp` is the changing edit's; [`EditStamp::NONE`] for a save.
+    pub(crate) fn notify_model_changed(&self, session: SessionId, rev: u64, stamp: &EditStamp) {
+        self.notify(Event::ModelChanged {
+            session,
+            rev,
+            author: stamp.author.clone(),
+            note: stamp.note.clone(),
+        });
     }
 
     pub(crate) fn notify_sessions(&self) {
@@ -441,9 +448,11 @@ impl Editor {
         Ok(f(model, puppet))
     }
 
+    /// `stamp` is recorded with any edit `cmd` makes.
     fn dispatch(
         &self,
         cmd: Command,
+        stamp: &EditStamp,
         attachments: &mut Attachments,
         payload: &mut Option<Payload>,
     ) -> Result<Captured<ResponseBody>, EditorError> {
@@ -453,7 +462,7 @@ impl Editor {
                 if_rev,
                 op,
             }) => {
-                return self.edit_session_captured(session, |s| {
+                return self.edit_session_captured(session, stamp, |s| {
                     s.check_revision(if_rev)?;
                     edit::apply(&mut s.model, op)
                 });
@@ -491,7 +500,9 @@ impl Editor {
             | Command::CharacterJobFileGive { .. }
             | Command::CharacterJobFileGet { .. }
             | Command::CharacterJobRig { .. }) => {
-                self.character_jobs().command(command, attachments, payload)
+                self.character_jobs()
+                    .stamped(stamp)
+                    .command(command, attachments, payload)
             }
             Command::SessionOpen { path, unlocked } => self.open_session(path, unlocked),
             Command::SessionFork {
@@ -546,7 +557,7 @@ impl Editor {
                 edits,
             } => {
                 edit::check_batch(&edits)?;
-                let captured = self.edit_session_captured(session, |s| {
+                let captured = self.edit_session_captured(session, stamp, |s| {
                     s.check_revision(Some(if_rev))?;
                     edit::execute(&mut s.model, edits)
                 })?;
@@ -578,7 +589,7 @@ impl Editor {
                 kind,
                 name,
                 node: None,
-            } => self.edit_session_captured(session, |s| {
+            } => self.edit_session_captured(session, stamp, |s| {
                 let node = s.add_node(
                     &parent,
                     None,
@@ -589,38 +600,44 @@ impl Editor {
                     dropped: Vec::new(),
                 })
             }),
-            Command::NodeDuplicate { session, node } => self.edit_session_captured(session, |s| {
-                let copy = s.duplicate_subtree(&node)?;
-                Ok(ResponseBody::Node {
-                    node: copy,
-                    dropped: Vec::new(),
+            Command::NodeDuplicate { session, node } => {
+                self.edit_session_captured(session, stamp, |s| {
+                    let copy = s.duplicate_subtree(&node)?;
+                    Ok(ResponseBody::Node {
+                        node: copy,
+                        dropped: Vec::new(),
+                    })
                 })
-            }),
-            Command::RenameId { session, rename } => self.edit_session_captured(session, |s| {
-                match &rename {
-                    Rename::Node { from, to } => s.model.rename_node_id(from, to.clone())?,
-                    Rename::Param { from, to } => s.model.rename_param_id(from, to.clone())?,
-                    Rename::Texture { from, to } => s.model.rename_tex_id(from, to.clone())?,
-                    Rename::Slot { node, from, to } => {
-                        s.model.rename_slot(node, from, to.clone())?;
+            }
+            Command::RenameId { session, rename } => {
+                self.edit_session_captured(session, stamp, |s| {
+                    match &rename {
+                        Rename::Node { from, to } => s.model.rename_node_id(from, to.clone())?,
+                        Rename::Param { from, to } => s.model.rename_param_id(from, to.clone())?,
+                        Rename::Texture { from, to } => s.model.rename_tex_id(from, to.clone())?,
+                        Rename::Slot { node, from, to } => {
+                            s.model.rename_slot(node, from, to.clone())?;
+                        }
                     }
-                }
-                s.review.rename(&rename);
-                Ok(ResponseBody::Empty)
-            }),
+                    s.review.rename(&rename);
+                    Ok(ResponseBody::Empty)
+                })
+            }
             Command::MotionResponseSet {
                 session,
                 node,
                 response,
-            } => self.edit_session_captured(session, |s| {
+            } => self.edit_session_captured(session, stamp, |s| {
                 s.model.set_motion_response(&node, response)?;
                 Ok(ResponseBody::Empty)
             }),
-            Command::NodeDelete { session, node } => self.edit_session_captured(session, |s| {
-                let dropped = s.model.textures_dropped_by_deleting(&node);
-                s.model.delete_node(&node)?;
-                Ok(ResponseBody::Node { node, dropped })
-            }),
+            Command::NodeDelete { session, node } => {
+                self.edit_session_captured(session, stamp, |s| {
+                    let dropped = s.model.textures_dropped_by_deleting(&node);
+                    s.model.delete_node(&node)?;
+                    Ok(ResponseBody::Node { node, dropped })
+                })
+            }
             Command::TextureAdd {
                 session,
                 node,
@@ -630,7 +647,7 @@ impl Editor {
                 // The attachment gate already refused a missing `texture`.
                 let bytes = attachments.take("texture").unwrap_or_default();
                 let encoding = encoding.into();
-                self.edit_session_captured(session, move |s| {
+                self.edit_session_captured(session, stamp, move |s| {
                     image_dims(&bytes, encoding)?;
                     let (texture, dropped) = s.add_texture(
                         &node,
@@ -651,7 +668,7 @@ impl Editor {
                 max,
                 default,
                 param: id,
-            } => self.edit_session_captured(session, |s| {
+            } => self.edit_session_captured(session, stamp, |s| {
                 if !catchlight_core::param_range_is_valid(min, max) {
                     return Err(ModelError::InvalidParamRange.into());
                 }
@@ -673,7 +690,7 @@ impl Editor {
                 min,
                 max,
                 default,
-            } => self.edit_session_captured(session, |s| {
+            } => self.edit_session_captured(session, stamp, |s| {
                 if let Some(n) = name {
                     s.model.set_param_name(&param, Name::truncated(n))?;
                 }
@@ -690,15 +707,17 @@ impl Editor {
                 }
                 Ok(ResponseBody::Empty)
             }),
-            Command::ParamDelete { session, param } => self.edit_session_captured(session, |s| {
-                s.model.delete_param(&param)?;
-                Ok(ResponseBody::Empty)
-            }),
+            Command::ParamDelete { session, param } => {
+                self.edit_session_captured(session, stamp, |s| {
+                    s.model.delete_param(&param)?;
+                    Ok(ResponseBody::Empty)
+                })
+            }
             Command::MeshAuto {
                 session,
                 node,
                 mode,
-            } => self.edit_session_captured(session, |s| {
+            } => self.edit_session_captured(session, stamp, |s| {
                 let mesh = automesh(&s.model, &node, mode)?;
                 let emptied = s.model.set_mesh_with_refit(&node, mesh)?;
                 Ok(emptied_reply(node, emptied))
@@ -707,7 +726,7 @@ impl Editor {
                 session,
                 node,
                 slot: None,
-            } => self.edit_session_captured(session, |s| {
+            } => self.edit_session_captured(session, stamp, |s| {
                 let slot = s.slot_add_generated(&node)?;
                 Ok(ResponseBody::Slot {
                     slot: SlotAddr { node, slot },
@@ -739,16 +758,16 @@ impl Editor {
                 cmd.tag()
             ))),
             Command::Undo { session, if_rev } => {
-                self.navigate_history(session, if_rev, HistoryNavigation::Undo)
+                self.navigate_history(session, if_rev, HistoryNavigation::Undo, stamp)
             }
             Command::Redo { session, if_rev } => {
-                self.navigate_history(session, if_rev, HistoryNavigation::Redo)
+                self.navigate_history(session, if_rev, HistoryNavigation::Redo, stamp)
             }
             Command::EditGoto {
                 session,
                 if_rev,
                 revision,
-            } => self.navigate_history(session, if_rev, HistoryNavigation::Goto(revision)),
+            } => self.navigate_history(session, if_rev, HistoryNavigation::Goto(revision), stamp),
             Command::EditHistoryGet { session, if_rev } => {
                 self.with_session_captured(session, |s| {
                     s.check_revision(if_rev)?;
@@ -765,6 +784,8 @@ impl Editor {
                                 parent: entry.parent,
                                 redo: entry.redo,
                                 revisions: entry.revisions,
+                                author: entry.stamp.author,
+                                note: entry.stamp.note,
                             })
                             .collect(),
                     })
@@ -802,7 +823,7 @@ impl Editor {
             | Command::VersionList { .. }
             | Command::VersionGet { .. }
             | Command::VersionRestore { .. }
-            | Command::VersionOpen { .. }) => self.version(command, payload),
+            | Command::VersionOpen { .. }) => self.version(command, stamp, payload),
             Command::PresenceGet { session } => self.with_session_captured(session, |s| {
                 Ok(ResponseBody::Presence {
                     presence: s.presence.clone(),
@@ -900,7 +921,7 @@ impl Editor {
                         })
                     }
                 };
-                self.edit_session_captured(session, move |s| {
+                self.edit_session_captured(session, stamp, move |s| {
                     s.model.set_extension(key.clone(), value)?;
                     Ok(ResponseBody::Empty)
                 })
@@ -911,32 +932,34 @@ impl Editor {
                 param,
                 stops,
                 nonstandard,
-            } => self.edit_session_captured(session, |s| {
+            } => self.edit_session_captured(session, stamp, |s| {
                 official::humanoid_map(&mut s.model, &control, &param, stops, nonstandard)
             }),
-            Command::HumanoidUnmap { session, control } => self
-                .edit_session_captured(session, |s| {
+            Command::HumanoidUnmap { session, control } => {
+                self.edit_session_captured(session, stamp, |s| {
                     official::humanoid_unmap(&mut s.model, &control)
-                }),
+                })
+            }
             Command::HumanoidMarkZone {
                 session,
                 zone,
                 nodes,
                 nonstandard,
-            } => self.edit_session_captured(session, |s| {
+            } => self.edit_session_captured(session, stamp, |s| {
                 official::humanoid_mark_zone(&mut s.model, &zone, &nodes, nonstandard)
             }),
-            Command::HumanoidUnmarkZone { session, zone } => self
-                .edit_session_captured(session, |s| {
+            Command::HumanoidUnmarkZone { session, zone } => {
+                self.edit_session_captured(session, stamp, |s| {
                     official::humanoid_unmark_zone(&mut s.model, &zone)
-                }),
+                })
+            }
             Command::HumanoidMarkLandmark {
                 session,
                 landmark,
                 part,
                 vertex,
                 nonstandard,
-            } => self.edit_session_captured(session, |s| {
+            } => self.edit_session_captured(session, stamp, |s| {
                 official::humanoid_mark_landmark(
                     &mut s.model,
                     &landmark,
@@ -945,41 +968,44 @@ impl Editor {
                     nonstandard,
                 )
             }),
-            Command::HumanoidUnmarkLandmark { session, landmark } => self
-                .edit_session_captured(session, |s| {
+            Command::HumanoidUnmarkLandmark { session, landmark } => {
+                self.edit_session_captured(session, stamp, |s| {
                     official::humanoid_unmark_landmark(&mut s.model, &landmark)
-                }),
+                })
+            }
             Command::ExpressionSet {
                 session,
                 group,
                 name,
                 settings,
                 nonstandard,
-            } => self.edit_session_captured(session, |s| {
+            } => self.edit_session_captured(session, stamp, |s| {
                 official::expression_set(&mut s.model, group, &name, settings, nonstandard)
             }),
             Command::ExpressionDelete {
                 session,
                 group,
                 name,
-            } => self.edit_session_captured(session, |s| {
+            } => self.edit_session_captured(session, stamp, |s| {
                 official::expression_delete(&mut s.model, group, &name)
             }),
-            Command::VisemeAddStandard { session, replace } => self
-                .edit_session_captured(session, |s| {
+            Command::VisemeAddStandard { session, replace } => {
+                self.edit_session_captured(session, stamp, |s| {
                     official::viseme_add_standard(&mut s.model, replace)
-                }),
-            Command::ClipSet { session, clip } => {
-                self.edit_session_captured(session, |s| official::clip_set(&mut s.model, &clip))
+                })
             }
+            Command::ClipSet { session, clip } => self
+                .edit_session_captured(session, stamp, |s| official::clip_set(&mut s.model, &clip)),
             Command::ClipRemove { session, name } => {
-                self.edit_session_captured(session, |s| official::clip_remove(&mut s.model, &name))
+                self.edit_session_captured(session, stamp, |s| {
+                    official::clip_remove(&mut s.model, &name)
+                })
             }
             command @ (Command::TuningGet { .. }
             | Command::TuningUpdate { .. }
-            | Command::TuningPreview { .. }) => self.tuning(command, payload),
+            | Command::TuningPreview { .. }) => self.tuning(command, stamp, payload),
             Command::ExtensionDelete { session, key } => {
-                self.edit_session_captured(session, move |s| {
+                self.edit_session_captured(session, stamp, move |s| {
                     s.model.delete_extension(&key)?;
                     Ok(ResponseBody::Empty)
                 })
@@ -1009,7 +1035,7 @@ impl Editor {
                 parent,
                 if_rev,
                 textures,
-            } => self.import_structure(session, parent, if_rev, textures, attachments),
+            } => self.import_structure(session, stamp, parent, if_rev, textures, attachments),
         }
     }
 
@@ -1088,6 +1114,29 @@ fn check_attachments(cmd: &Command, attachments: &Attachments) -> Result<(), Edi
         }
     }
     Ok(())
+}
+
+/// The most bytes of an edit's note.
+const MAX_NOTE_BYTES: usize = 280;
+
+/// The stamp as history keeps it: a blank note is none, and a note is one
+/// line.
+fn checked_stamp(stamp: EditStamp) -> Result<EditStamp, EditorError> {
+    let note = stamp
+        .note
+        .map(|note| note.trim().to_owned())
+        .filter(|note| !note.is_empty());
+    if let Some(note) = &note
+        && (note.len() > MAX_NOTE_BYTES || note.contains(['\n', '\r']))
+    {
+        return Err(EditorError::BadRequest(format!(
+            "an edit's note is one line of at most {MAX_NOTE_BYTES} bytes"
+        )));
+    }
+    Ok(EditStamp {
+        author: stamp.author.map(crate::review::author_of).transpose()?,
+        note,
+    })
 }
 
 fn check_attachment_budget(attachments: &Attachments) -> Result<(), EditorError> {

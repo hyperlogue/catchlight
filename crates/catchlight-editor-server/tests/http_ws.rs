@@ -247,13 +247,13 @@ fn rev_of(reply: &Reply) -> u64 {
 fn new_session(socket: &mut Socket, id: u64) -> (SessionId, u64) {
     send(
         socket,
-        Request {
+        Request::new(
             id,
-            command: Command::SessionNew {
+            Command::SessionNew {
                 source: None,
                 name: None,
             },
-        },
+        ),
     );
     let reply = reply_to(socket, id);
     let rev = rev_of(&reply);
@@ -264,13 +264,7 @@ fn new_session(socket: &mut Socket, id: u64) -> (SessionId, u64) {
 }
 
 fn root_of(socket: &mut Socket, id: u64, session: SessionId) -> NodeId {
-    send(
-        socket,
-        Request {
-            id,
-            command: Command::NodeTree { session },
-        },
-    );
+    send(socket, Request::new(id, Command::NodeTree { session }));
     match body_of(reply_to(socket, id)) {
         ResponseBody::Tree { root } => root.id,
         other => panic!("expected Tree, got {other:?}"),
@@ -280,13 +274,13 @@ fn root_of(socket: &mut Socket, id: u64, session: SessionId) -> NodeId {
 fn open_session(socket: &mut Socket, id: u64, key: &str) -> SessionId {
     send(
         socket,
-        Request {
+        Request::new(
             id,
-            command: Command::SessionOpen {
+            Command::SessionOpen {
                 path: key.to_string(),
                 unlocked: false,
             },
-        },
+        ),
     );
     match body_of(reply_to(socket, id)) {
         ResponseBody::Session { session, .. } => session,
@@ -295,13 +289,7 @@ fn open_session(socket: &mut Socket, id: u64, key: &str) -> SessionId {
 }
 
 fn session_info(socket: &mut Socket, id: u64, session: SessionId) -> SessionInfo {
-    send(
-        socket,
-        Request {
-            id,
-            command: Command::SessionList,
-        },
-    );
+    send(socket, Request::new(id, Command::SessionList));
     match body_of(reply_to(socket, id)) {
         ResponseBody::Sessions { sessions, .. } => sessions
             .into_iter()
@@ -317,13 +305,13 @@ fn store_file(server: &Server, key: &str, bytes: &[u8]) {
 
 fn clm_bytes() -> Vec<u8> {
     let editor = Editor::with_storage(Arc::new(Mem::default()));
-    let session = match editor.handle(Request {
-        id: 1,
-        command: Command::SessionNew {
+    let session = match editor.handle(Request::new(
+        1,
+        Command::SessionNew {
             source: None,
             name: None,
         },
-    }) {
+    )) {
         Reply::Ok {
             body: ResponseBody::Session { session, .. },
             ..
@@ -395,16 +383,16 @@ fn an_edit_on_one_connection_is_pushed_to_the_other() {
     let root = root_of(&mut editor, 2, session);
     send(
         &mut editor,
-        Request {
-            id: 3,
-            command: Command::NodeAdd {
+        Request::new(
+            3,
+            Command::NodeAdd {
                 session,
                 parent: root,
                 kind: NodeKindArg::Group,
                 name: Some("Hat".into()),
                 node: None,
             },
-        },
+        ),
     );
     let rev = rev_of(&reply_to(&mut editor, 3));
 
@@ -414,6 +402,7 @@ fn an_edit_on_one_connection_is_pushed_to_the_other() {
         if let Reply::Event(catchlight_editor_protocol::Event::ModelChanged {
             session: changed,
             rev: at,
+            ..
         }) = read_frame(&mut watcher)
             && changed == session
             && at == rev
@@ -429,13 +418,13 @@ fn a_command_over_post_answers_with_its_revision() {
 
     let reply = posted(&post(
         server.addr,
-        &Request {
-            id: 1,
-            command: Command::SessionNew {
+        &Request::new(
+            1,
+            Command::SessionNew {
                 source: None,
                 name: None,
             },
-        },
+        ),
     ));
     assert_eq!(rev_of(&reply), 0);
     let session = match reply {
@@ -455,10 +444,7 @@ fn a_command_over_post_answers_with_its_revision() {
     // it.
     let reply = posted(&post(
         server.addr,
-        &Request {
-            id: 2,
-            command: Command::NodeTree { session },
-        },
+        &Request::new(2, Command::NodeTree { session }),
     ));
     assert!(matches!(body_of(reply), ResponseBody::Tree { .. }));
 }
@@ -470,12 +456,12 @@ fn a_command_the_editor_refuses_over_post_is_a_200_carrying_the_error() {
     let server = start();
     let response = post(
         server.addr,
-        &Request {
-            id: 7,
-            command: Command::NodeTree {
+        &Request::new(
+            7,
+            Command::NodeTree {
                 session: SessionId(999),
             },
-        },
+        ),
     );
     match posted(&response) {
         Reply::Err { id, code, .. } => {
@@ -534,23 +520,20 @@ fn a_post_without_a_token_is_refused_before_its_body() {
         "POST",
         "/request",
         &[("Authorization", "Bearer not-the-token")],
-        &serde_json::to_vec(&Request {
-            id: 1,
-            command: Command::SessionNew {
+        &serde_json::to_vec(&Request::new(
+            1,
+            Command::SessionNew {
                 source: None,
                 name: None,
             },
-        })
+        ))
         .unwrap(),
     );
     assert_eq!(refused.status, 401);
 
     match body_of(posted(&post(
         server.addr,
-        &Request {
-            id: 2,
-            command: Command::SessionList,
-        },
+        &Request::new(2, Command::SessionList),
     ))) {
         ResponseBody::Sessions { sessions, .. } => assert!(sessions.is_empty()),
         other => panic!("expected Sessions, got {other:?}"),
@@ -583,9 +566,9 @@ fn a_comment_made_over_post_reaches_a_websocket_subscriber() {
 
     let reply = posted(&post(
         server.addr,
-        &Request {
-            id: 2,
-            command: Command::ReviewThreadAdd {
+        &Request::new(
+            2,
+            Command::ReviewThreadAdd {
                 session,
                 target: ReviewTarget::Model,
                 author: ReviewAuthor::Agent {
@@ -600,7 +583,7 @@ fn a_comment_made_over_post_reaches_a_websocket_subscriber() {
                 place: None,
                 options: Vec::new(),
             },
-        },
+        ),
     ));
     assert!(matches!(body_of(reply), ResponseBody::ReviewThread { .. }));
 
@@ -626,39 +609,36 @@ fn an_edit_made_over_post_reaches_a_websocket_subscriber() {
 
     let session = match body_of(posted(&post(
         server.addr,
-        &Request {
-            id: 1,
-            command: Command::SessionNew {
+        &Request::new(
+            1,
+            Command::SessionNew {
                 source: None,
                 name: None,
             },
-        },
+        ),
     ))) {
         ResponseBody::Session { session, .. } => session,
         other => panic!("expected Session, got {other:?}"),
     };
     let root = match body_of(posted(&post(
         server.addr,
-        &Request {
-            id: 2,
-            command: Command::NodeTree { session },
-        },
+        &Request::new(2, Command::NodeTree { session }),
     ))) {
         ResponseBody::Tree { root } => root.id,
         other => panic!("expected Tree, got {other:?}"),
     };
     let rev = rev_of(&posted(&post(
         server.addr,
-        &Request {
-            id: 3,
-            command: Command::NodeAdd {
+        &Request::new(
+            3,
+            Command::NodeAdd {
                 session,
                 parent: root,
                 kind: NodeKindArg::Group,
                 name: Some("Hat".into()),
                 node: None,
             },
-        },
+        ),
     )));
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -667,6 +647,7 @@ fn an_edit_made_over_post_reaches_a_websocket_subscriber() {
         if let Reply::Event(catchlight_editor_protocol::Event::ModelChanged {
             session: changed,
             rev: at,
+            ..
         }) = read_frame(&mut watcher)
             && changed == session
             && at == rev
@@ -684,16 +665,16 @@ fn the_structure_endpoint_pairs_its_bytes_with_the_revision_they_are() {
     let root = root_of(&mut socket, 2, session);
     send(
         &mut socket,
-        Request {
-            id: 3,
-            command: Command::NodeAdd {
+        Request::new(
+            3,
+            Command::NodeAdd {
                 session,
                 parent: root,
                 kind: NodeKindArg::Group,
                 name: Some("Hat".into()),
                 node: None,
             },
-        },
+        ),
     );
     let reply = reply_to(&mut socket, 3);
     let rev = rev_of(&reply);
@@ -746,13 +727,13 @@ fn a_model_opened_from_the_store_is_read_only_and_exports_back_to_it() {
 
     send(
         &mut socket,
-        Request {
-            id: 3,
-            command: Command::ExportClm {
+        Request::new(
+            3,
+            Command::ExportClm {
                 session,
                 path: "out/model.clm".into(),
             },
-        },
+        ),
     );
     match body_of(reply_to(&mut socket, 3)) {
         ResponseBody::Saved { path } => assert_eq!(path, "out/model.clm"),
@@ -775,13 +756,13 @@ fn a_session_imported_from_bytes_has_nowhere_to_save_and_exports_where_it_is_tol
 
     let response = post_multipart(
         server.addr,
-        &Request {
-            id: 2,
-            command: Command::SessionNew {
+        &Request::new(
+            2,
+            Command::SessionNew {
                 name: None,
                 source: Some(catchlight_editor_protocol::SessionSource::Clm {}),
             },
-        },
+        ),
         &[("model", &clm_bytes())],
     );
     let ResponseBody::Session { session, .. } = body_of(posted(&response)) else {
@@ -791,13 +772,13 @@ fn a_session_imported_from_bytes_has_nowhere_to_save_and_exports_where_it_is_tol
 
     send(
         &mut socket,
-        Request {
-            id: 4,
-            command: Command::Save {
+        Request::new(
+            4,
+            Command::Save {
                 session,
                 path: None,
             },
-        },
+        ),
     );
     match reply_to(&mut socket, 4) {
         Reply::Err { code, .. } => assert_eq!(code, ErrorCode::NoSavePath),
@@ -806,13 +787,13 @@ fn a_session_imported_from_bytes_has_nowhere_to_save_and_exports_where_it_is_tol
 
     send(
         &mut socket,
-        Request {
-            id: 5,
-            command: Command::ExportClm {
+        Request::new(
+            5,
+            Command::ExportClm {
                 session,
                 path: "saved/model.clm".into(),
             },
-        },
+        ),
     );
     match body_of(reply_to(&mut socket, 5)) {
         ResponseBody::Saved { path } => assert_eq!(path, "saved/model.clm"),
@@ -841,15 +822,15 @@ fn an_image_that_does_not_decode_is_refused() {
 
     let response = post_multipart(
         server.addr,
-        &Request {
-            id: 4,
-            command: Command::TextureAdd {
+        &Request::new(
+            4,
+            Command::TextureAdd {
                 session,
                 node: part,
                 encoding: TextureEncoding::default(),
                 texture: None,
             },
-        },
+        ),
         &[("texture", b"PNG-ish but not")],
     );
     assert_eq!(response.status, 200);
@@ -867,16 +848,16 @@ fn a_texture_comes_back_as_the_payload_the_model_holds() {
     let root = root_of(&mut socket, 2, session);
     send(
         &mut socket,
-        Request {
-            id: 3,
-            command: Command::NodeAdd {
+        Request::new(
+            3,
+            Command::NodeAdd {
                 session,
                 parent: root,
                 kind: NodeKindArg::Part,
                 name: Some("Face".into()),
                 node: None,
             },
-        },
+        ),
     );
     let part = match body_of(reply_to(&mut socket, 3)) {
         ResponseBody::Node { node, .. } => node,
@@ -886,15 +867,15 @@ fn a_texture_comes_back_as_the_payload_the_model_holds() {
     let png = one_pixel_png();
     let response = post_multipart(
         server.addr,
-        &Request {
-            id: 4,
-            command: Command::TextureAdd {
+        &Request::new(
+            4,
+            Command::TextureAdd {
                 session,
                 node: part,
                 encoding: TextureEncoding::default(),
                 texture: None,
             },
-        },
+        ),
         &[("texture", &png)],
     );
     let texture = match body_of(posted(&response)) {
@@ -1177,16 +1158,16 @@ fn a_part(socket: &mut Socket, session: SessionId, id: u64) -> NodeId {
     let root = root_of(socket, id, session);
     send(
         socket,
-        Request {
-            id: id + 1,
-            command: Command::NodeAdd {
+        Request::new(
+            id + 1,
+            Command::NodeAdd {
                 session,
                 parent: root,
                 kind: NodeKindArg::Part,
                 name: Some("Face".into()),
                 node: None,
             },
-        },
+        ),
     );
     match body_of(reply_to(socket, id + 1)) {
         ResponseBody::Node { node, .. } => node,
@@ -1203,9 +1184,9 @@ fn a_payload_is_the_body_and_the_reply_is_a_header() {
 
     let response = post_multipart(
         server.addr,
-        &Request {
-            id: 2,
-            command: Command::Preview {
+        &Request::new(
+            2,
+            Command::Preview {
                 session,
                 options: PreviewOptions {
                     pose: Vec::new(),
@@ -1214,7 +1195,7 @@ fn a_payload_is_the_body_and_the_reply_is_a_header() {
                     ..PreviewOptions::default()
                 },
             },
-        },
+        ),
         &[],
     );
     assert_eq!(response.status, 200);
@@ -1254,9 +1235,9 @@ fn a_json_post_of_a_payload_command_answers_with_the_bytes() {
 
     let response = post(
         server.addr,
-        &Request {
-            id: 2,
-            command: Command::Preview {
+        &Request::new(
+            2,
+            Command::Preview {
                 session,
                 options: PreviewOptions {
                     pose: Vec::new(),
@@ -1265,7 +1246,7 @@ fn a_json_post_of_a_payload_command_answers_with_the_bytes() {
                     ..PreviewOptions::default()
                 },
             },
-        },
+        ),
     );
     assert_eq!(response.status, 200);
     assert_eq!(response.header("content-type"), Some("image/png"));
@@ -1287,15 +1268,15 @@ fn a_part_name_the_command_does_not_take_is_a_refusal_not_a_status() {
 
     let response = post_multipart(
         server.addr,
-        &Request {
-            id: 4,
-            command: Command::TextureAdd {
+        &Request::new(
+            4,
+            Command::TextureAdd {
                 session,
                 node: part,
                 encoding: TextureEncoding::Png,
                 texture: None,
             },
-        },
+        ),
         &[("image", &one_pixel_png())],
     );
     assert_eq!(response.status, 200);
@@ -1386,15 +1367,15 @@ fn a_multipart_body_over_the_upload_ceiling_is_refused_and_drained() {
     let png = png.into_inner();
     let response = post_multipart(
         server.addr,
-        &Request {
-            id: 4,
-            command: Command::TextureAdd {
+        &Request::new(
+            4,
+            Command::TextureAdd {
                 session,
                 node: part,
                 encoding: TextureEncoding::Png,
                 texture: None,
             },
-        },
+        ),
         &[("texture", &png)],
     );
     assert!(matches!(
@@ -1440,7 +1421,7 @@ fn a_byte_bearing_command_over_the_websocket_is_refused() {
             },
         ),
     ] {
-        send(&mut socket, Request { id, command });
+        send(&mut socket, Request::new(id, command));
         match reply_to(&mut socket, id) {
             Reply::Err { code, .. } => assert_eq!(code, ErrorCode::BulkOverHttp, "request {id}"),
             other => panic!("expected Err, got {other:?}"),
@@ -1459,14 +1440,14 @@ fn a_byte_extension_has_a_route_of_its_own() {
     let bytes = b"a thumbnail, more or less";
     let response = post_multipart(
         server.addr,
-        &Request {
-            id: 2,
-            command: Command::ExtensionSet {
+        &Request::new(
+            2,
+            Command::ExtensionSet {
                 session,
                 key: "acme.thumb".parse().unwrap(),
                 value: ExtensionSet::Bytes,
             },
-        },
+        ),
         &[("value", bytes)],
     );
     posted(&response);
@@ -1514,16 +1495,16 @@ fn only_a_byte_extension_answers_on_that_route() {
 
     send(
         &mut socket,
-        Request {
-            id: 2,
-            command: Command::ExtensionSet {
+        Request::new(
+            2,
+            Command::ExtensionSet {
                 session,
                 key: "acme.camera".parse().unwrap(),
                 value: ExtensionSet::Json {
                     value: serde_json::json!({ "v": 1 }),
                 },
             },
-        },
+        ),
     );
     assert!(matches!(
         body_of(reply_to(&mut socket, 2)),
@@ -1609,11 +1590,7 @@ fn a_non_loopback_address_binds_only_when_remote_clients_are_allowed() {
     // The operator hands the token over; it is never served.
     assert_eq!(http(addr, "GET", "/token", &[], b"").status, 401);
     // A remote client names this machine however it reaches it.
-    let body = serde_json::to_vec(&Request {
-        id: 1,
-        command: Command::SessionList,
-    })
-    .unwrap();
+    let body = serde_json::to_vec(&Request::new(1, Command::SessionList)).unwrap();
     let listed = http(
         addr,
         "POST",

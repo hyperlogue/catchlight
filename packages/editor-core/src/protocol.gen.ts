@@ -1349,6 +1349,31 @@ export type EditHistoryEntry = {
    * Retained publication aliases, including the entry's creation revision.
    */
   revisions: Array<number>,
+  /**
+   * Who made the edit that created it, as its client declared; absent
+   * for the model a session opened with, and when nobody was declared.
+   */
+  author?: ReviewAuthor | null,
+  /**
+   * Why, in the author's one line.
+   */
+  note?: string | null,
+};
+
+/**
+ * Who made an edit, as its client declared, and why. Not verified, as a
+ * comment's author is not; an edit whose client declared nobody has no
+ * author.
+ */
+export type EditStamp = {
+  /**
+   * The person, or an agent by the identity its review comments carry.
+   */
+  author?: ReviewAuthor | null,
+  /**
+   * One line on why, such as "fit hair sway".
+   */
+  note?: string | null,
 };
 
 /**
@@ -2827,6 +2852,8 @@ export type Event =
     "event": "model_changed",
     session: SessionId,
     rev: number,
+    author?: ReviewAuthor | null,
+    note?: string | null,
   }
   | {
     "event": "sessions_changed"

@@ -106,7 +106,7 @@ fn opened(dir: &Path) -> (Editor, SessionId) {
 }
 
 fn send(editor: &Editor, command: Command) -> (Reply, Option<Vec<u8>>) {
-    let (reply, payload) = editor.handle_with(Request { id: 1, command }, Attachments::none());
+    let (reply, payload) = editor.handle_with(Request::new(1, command), Attachments::none());
     (reply, payload.map(|p| p.bytes))
 }
 

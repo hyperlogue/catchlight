@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, Kept, Reply, Request, ResponseBody, SessionId, VersionInfo,
+    Command, ErrorCode, Kept, Reply, ResponseBody, SessionId, VersionInfo,
 };
 
 use super::official::no_session;
@@ -156,10 +156,10 @@ impl Workbench {
         }
         let host = self.host().clone();
         let reply = timed("version_list", || {
-            host.handle(Request {
-                id: REQUEST,
-                command: Command::VersionList { session },
-            })
+            host.handle(crate::host::by_person(
+                REQUEST,
+                Command::VersionList { session },
+            ))
         });
         let list = Arc::new(match reply {
             Reply::Ok {
@@ -211,12 +211,7 @@ impl Workbench {
             crate::JobKind::SaveVersion,
             format!("Saving a version of {title}"),
             Some(session),
-            move |host| {
-                host.handle(Request {
-                    id: REQUEST,
-                    command,
-                })
-            },
+            move |host| host.handle(crate::host::by_person(REQUEST, command)),
             move |workbench, reply| {
                 if let Ok(state) = workbench.versions_state(session) {
                     state.saving -= 1;
@@ -249,10 +244,10 @@ impl Workbench {
             format!("Opening version {version}"),
             Some(session),
             move |host| {
-                host.handle(Request {
-                    id: REQUEST,
-                    command: Command::VersionOpen { session, version },
-                })
+                host.handle(crate::host::by_person(
+                    REQUEST,
+                    Command::VersionOpen { session, version },
+                ))
             },
             move |workbench, reply| workbench.version_opened(session, version, asked, reply),
         ))
@@ -374,14 +369,14 @@ impl Workbench {
             format!("Restoring version {version}"),
             Some(session),
             move |host| {
-                host.handle(Request {
-                    id: REQUEST,
-                    command: Command::VersionRestore {
+                host.handle(crate::host::by_person(
+                    REQUEST,
+                    Command::VersionRestore {
                         session,
                         version,
                         if_rev: None,
                     },
-                })
+                ))
             },
             move |workbench, reply| {
                 if let Ok(state) = workbench.versions_state(session) {

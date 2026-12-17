@@ -219,3 +219,26 @@ def test_validation_returns_results_without_publishing(client: Client) -> None:
     assert result.changed
     assert client.revision(session) == 0
     assert len(client.history(session).entries) == 1
+
+
+def test_an_edit_is_kept_with_who_sent_it_and_why(client: Client) -> None:
+    from catchlight import EditOpNodeSet, ReviewAuthorAgent, ReviewIdentity
+
+    session = client.new()
+    with client.noting("name the root"):
+        client.apply(session, [EditOpNodeSet(node="root", name="A")])
+    client.agent = ReviewIdentity(id="claude:1", name="claude")
+    client.send(
+        NodeAdd(session=session, parent="root", kind=NodeKindArg.GROUP, name="Hair"),
+        note="hair gets its own group",
+    )
+    client.agent = None
+    client.undo(session)
+
+    entries = client.history(session).entries
+    assert [(e.author, e.note) for e in entries] == [
+        (None, None),
+        (ReviewAuthorAgent(id="agent", name="agent"), "name the root"),
+        (ReviewAuthorAgent(id="claude:1", name="claude"), "hair gets its own group"),
+    ]
+    assert client.history(session).current == 1, "the person's undo is no entry"

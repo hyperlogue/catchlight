@@ -4037,6 +4037,24 @@ class EditHistoryEntry:
     redo: int | None = None
     # Retained publication aliases, including the entry's creation revision.
     revisions: list[int]
+    # Who made the edit that created it, as its client declared; absent
+    # for the model a session opened with, and when nobody was declared.
+    author: ReviewAuthor | None = None
+    # Why, in the author's one line.
+    note: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class EditStamp:
+    """Who made an edit, as its client declared, and why. Not verified, as a
+    comment's author is not; an edit whose client declared nobody has no
+    author.
+    """
+
+    # The person, or an agent by the identity its review comments carry.
+    author: ReviewAuthor | None = None
+    # One line on why, such as "fit hair sway".
+    note: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -6635,7 +6653,9 @@ def parse_response_body(message: Mapping[str, Any]) -> ResponseBody:
 @dataclass(frozen=True, kw_only=True)
 class EventModelChanged:
     """The model changed; `rev` is the session's new revision. Observers
-    re-read when their last-seen rev is older.
+    re-read when their last-seen rev is older. `author` and `note` are
+    the [`EditStamp`] of the edit, undo, redo or goto that changed it; a
+    save, which moves no revision, has neither.
     """
 
     TAG_FIELD: ClassVar[str] = "event"
@@ -6643,6 +6663,8 @@ class EventModelChanged:
 
     session: SessionId
     rev: int
+    author: ReviewAuthor | None = None
+    note: str | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -7648,6 +7670,7 @@ __all__ = [
     "EDIT_OP_VARIANTS",
     "parse_edit_op",
     "EditHistoryEntry",
+    "EditStamp",
     "IndexRange",
     "BindingCellValueScalar",
     "BindingCellValueOffsets",

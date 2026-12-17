@@ -4,14 +4,23 @@
  */
 
 import type { Unsubscribe } from "@catchlight/player";
-import type { Command, ErrorCode, Event, LimitInfo, Reply, ResponseBody } from "./protocol.gen.js";
+import type {
+  Command,
+  EditStamp,
+  ErrorCode,
+  Event,
+  LimitInfo,
+  Reply,
+  ResponseBody,
+} from "./protocol.gen.js";
 import { COMMAND_BYTES } from "./protocol.gen.js";
 import type { WasmReplica } from "./wasm.js";
 
 /** Hand-written: Rust's `#[serde(flatten)] command` has no generated declaration. */
 export type { Unsubscribe };
 
-export type Request = { id: number } & Command;
+/** `stamp` says who sends an edit and why; history keeps it with the edit. */
+export type Request = { id: number; stamp?: EditStamp } & Command;
 
 export interface OkReply {
   readonly body: ResponseBody;

@@ -58,25 +58,28 @@ pub enum HistoryError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryEntry {
+pub struct HistoryEntry<S = ()> {
     pub revision: u64,
     pub parent: Option<u64>,
     pub redo: Option<u64>,
     /// Increasing order, including creation.
     pub revisions: Vec<u64>,
+    /// What the caller recorded with the entry's model.
+    pub stamp: S,
 }
 
 /// The session supplies the outer rev.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryMetadata {
+pub struct HistoryMetadata<S = ()> {
     pub root: u64,
     pub current: u64,
     pub pruned: bool,
-    pub entries: Vec<HistoryEntry>,
+    pub entries: Vec<HistoryEntry<S>>,
 }
 
-struct Entry {
+struct Entry<S> {
     model: Model,
+    stamp: S,
     parent: Option<u64>,
     redo: Option<u64>,
     own_bytes: usize,
@@ -84,8 +87,8 @@ struct Entry {
     payloads: BTreeMap<usize, usize>,
 }
 
-impl Entry {
-    fn new(model: Model, parent: Option<u64>) -> Self {
+impl<S> Entry<S> {
+    fn new(model: Model, stamp: S, parent: Option<u64>) -> Self {
         let mut own_bytes = model.estimated_size_bytes();
         let mut payloads = BTreeMap::new();
         for id in model.texture_ids() {
@@ -119,6 +122,7 @@ impl Entry {
         }
         Self {
             model,
+            stamp,
             parent,
             redo: None,
             own_bytes,
@@ -153,9 +157,10 @@ fn json_heap_bytes(value: &serde_json::Value) -> usize {
 }
 
 /// Construct a fresh root for every newly created, opened or forked session;
-/// do not copy history across sessions.
-pub struct ModelHistory {
-    entries: BTreeMap<u64, Entry>,
+/// do not copy history across sessions. `S` is what the caller keeps with
+/// each entry, such as who made it; it is pruned with its entry.
+pub struct ModelHistory<S = ()> {
+    entries: BTreeMap<u64, Entry<S>>,
     /// Navigation publication revision -> creation revision.
     aliases: BTreeMap<u64, u64>,
     root: u64,
@@ -168,7 +173,7 @@ pub struct ModelHistory {
 }
 
 /// Each entry holds a whole model; the summary leaves them out.
-impl std::fmt::Debug for ModelHistory {
+impl<S> std::fmt::Debug for ModelHistory<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModelHistory")
             .field("entries", &self.entries.len())
@@ -182,10 +187,10 @@ impl std::fmt::Debug for ModelHistory {
     }
 }
 
-impl ModelHistory {
-    /// The loaded model is revision zero.
+impl<S: Clone + Default> ModelHistory<S> {
+    /// The loaded model is revision zero, with the default stamp.
     pub fn new(model: Model, limits: HistoryLimits) -> Self {
-        let entry = Entry::new(model, None);
+        let entry = Entry::new(model, S::default(), None);
         let payloads = entry
             .payloads
             .iter()
@@ -233,9 +238,9 @@ impl ModelHistory {
     /// The caller determines whether authored content changed; do not call this
     /// for failed or no-op edits. Revisions may skip numbers but must exceed the
     /// last publication.
-    pub fn record(&mut self, model: Model, revision: u64) -> Result<(), HistoryError> {
+    pub fn record(&mut self, model: Model, revision: u64, stamp: S) -> Result<(), HistoryError> {
         self.check_revision(revision)?;
-        let entry = Entry::new(model, Some(self.current));
+        let entry = Entry::new(model, stamp, Some(self.current));
         self.own_bytes = self.own_bytes.saturating_add(entry.own_bytes);
         for (&at, &bytes) in &entry.payloads {
             self.payloads.entry(at).or_insert((bytes, 0)).1 += 1;
@@ -311,7 +316,7 @@ impl ModelHistory {
     }
 
     #[must_use]
-    pub fn metadata(&self) -> HistoryMetadata {
+    pub fn metadata(&self) -> HistoryMetadata<S> {
         HistoryMetadata {
             root: self.root,
             current: self.current,
@@ -331,6 +336,7 @@ impl ModelHistory {
                         parent: entry.parent,
                         redo: entry.redo,
                         revisions,
+                        stamp: entry.stamp.clone(),
                     }
                 })
                 .collect(),
@@ -481,6 +487,7 @@ mod tests {
             parent,
             redo,
             revisions: revisions.to_vec(),
+            stamp: (),
         }
     }
 
@@ -504,14 +511,14 @@ mod tests {
     #[test]
     fn protocol_example_keeps_both_branches_and_activation_revisions() {
         let mut history = history();
-        history.record(named_model("A"), 1).unwrap();
-        history.record(named_model("B"), 2).unwrap();
+        history.record(named_model("A"), 1, ()).unwrap();
+        history.record(named_model("B"), 2, ()).unwrap();
         let model = history
             .navigate(HistoryNavigation::Undo, 3)
             .unwrap()
             .unwrap();
         assert_eq!(root_name(&model), "A");
-        history.record(named_model("C"), 4).unwrap();
+        history.record(named_model("C"), 4, ()).unwrap();
         let model = history
             .navigate(HistoryNavigation::Goto(2), 5)
             .unwrap()
@@ -551,12 +558,12 @@ mod tests {
     #[test]
     fn goto_selects_the_entire_preferred_path_not_just_the_last_edge() {
         let mut history = history();
-        history.record(named_model("A"), 1).unwrap();
-        history.record(named_model("B"), 2).unwrap();
-        history.record(named_model("C"), 3).unwrap();
+        history.record(named_model("A"), 1, ()).unwrap();
+        history.record(named_model("B"), 2, ()).unwrap();
+        history.record(named_model("C"), 3, ()).unwrap();
         history.navigate(HistoryNavigation::Goto(0), 4).unwrap();
-        history.record(named_model("D"), 5).unwrap();
-        history.record(named_model("E"), 6).unwrap();
+        history.record(named_model("D"), 5, ()).unwrap();
+        history.record(named_model("E"), 6, ()).unwrap();
         history.navigate(HistoryNavigation::Goto(3), 7).unwrap();
         history.navigate(HistoryNavigation::Goto(0), 8).unwrap();
         assert_eq!(history.depths(), (0, 3));
@@ -597,7 +604,7 @@ mod tests {
             assert_eq!(history.live_revision(), 0);
             assert_eq!(history.bytes(), bytes);
         }
-        assert!(history.record(named_model("invalid"), 0).is_err());
+        assert!(history.record(named_model("invalid"), 0, ()).is_err());
         assert_eq!(history.metadata(), before);
         assert_eq!(root_name(history.model_at(0).unwrap()), "initial");
     }
@@ -605,7 +612,7 @@ mod tests {
     #[test]
     fn goto_current_through_either_revision_is_a_complete_noop() {
         let mut history = history();
-        history.record(named_model("A"), 1).unwrap();
+        history.record(named_model("A"), 1, ()).unwrap();
         history.navigate(HistoryNavigation::Undo, 2).unwrap();
         let before = history.metadata();
         let bytes = history.bytes();
@@ -630,7 +637,7 @@ mod tests {
         let mut history = ModelHistory::new(model.clone(), HistoryLimits::default());
         // Equality detection belongs to the caller, which may reach identical
         // contents through a series of meaningful edits or separate branches.
-        history.record(model, 4).unwrap();
+        history.record(model, 4, ()).unwrap();
         assert!(
             history
                 .navigate(HistoryNavigation::Undo, 7)
@@ -640,19 +647,19 @@ mod tests {
         assert_eq!(history.live_revision(), 7);
         assert_eq!(history.metadata().current, 0);
         assert_eq!(history.metadata().entries.len(), 2);
-        assert!(history.record(named_model("stale"), 6).is_err());
+        assert!(history.record(named_model("stale"), 6, ()).is_err());
         assert_eq!(history.live_revision(), 7);
     }
 
     #[test]
     fn retention_discards_oldest_noncurrent_leaf_before_advancing_root() {
         let mut history = ModelHistory::new(named_model("root"), limits(4, 512));
-        history.record(named_model("A"), 1).unwrap();
-        history.record(named_model("B"), 2).unwrap();
+        history.record(named_model("A"), 1, ()).unwrap();
+        history.record(named_model("B"), 2, ()).unwrap();
         history.navigate(HistoryNavigation::Undo, 3).unwrap();
-        history.record(named_model("C"), 4).unwrap();
+        history.record(named_model("C"), 4, ()).unwrap();
         assert!(!history.metadata().pruned);
-        history.record(named_model("D"), 5).unwrap();
+        history.record(named_model("D"), 5, ()).unwrap();
         assert!(matches!(
             history.model_at(2),
             Err(HistoryError::RevisionUnavailable(2))
@@ -660,7 +667,7 @@ mod tests {
         assert_eq!(history.metadata().root, 0);
         assert!(history.metadata().pruned);
         assert_eq!(history.depths(), (3, 0));
-        history.record(named_model("E"), 6).unwrap();
+        history.record(named_model("E"), 6, ()).unwrap();
         assert!(history.model_at(0).is_err());
         assert_eq!(history.metadata().root, 1);
         assert_eq!(history.metadata().entries[0].parent, None);
@@ -671,7 +678,7 @@ mod tests {
     #[test]
     fn entry_identity_survives_pruning_while_aliases_expire_oldest_first() {
         let mut history = ModelHistory::new(named_model("root"), limits(8, 2));
-        history.record(named_model("A"), 1).unwrap();
+        history.record(named_model("A"), 1, ()).unwrap();
         history.navigate(HistoryNavigation::Undo, 2).unwrap();
         history.navigate(HistoryNavigation::Redo, 3).unwrap();
         assert!(!history.metadata().pruned);
@@ -698,7 +705,7 @@ mod tests {
         );
         assert!(history.bytes() > 0);
         assert!(!history.metadata().pruned);
-        history.record(model, 1).unwrap();
+        history.record(model, 1, ()).unwrap();
         assert_eq!(history.metadata().entries.len(), 1);
         assert_eq!(history.metadata().root, 1);
         assert_eq!(history.metadata().current, 1);
@@ -706,7 +713,7 @@ mod tests {
         assert!(history.model_at(1).is_ok());
 
         let mut history = ModelHistory::new(named_model("root"), limits(2, 0));
-        history.record(named_model("A"), 1).unwrap();
+        history.record(named_model("A"), 1, ()).unwrap();
         history.navigate(HistoryNavigation::Undo, 2).unwrap();
         assert!(history.model_at(2).is_ok());
         history.navigate(HistoryNavigation::Redo, 3).unwrap();
@@ -754,11 +761,11 @@ mod tests {
                 ExtensionValue::Bytes(payload.clone()),
             )
             .unwrap();
-        let own_bytes = Entry::new(model.clone(), None).own_bytes;
+        let own_bytes = Entry::new(model.clone(), (), None).own_bytes;
         let mut history = ModelHistory::new(model.clone(), HistoryLimits::default());
-        history.record(model.clone(), 1).unwrap();
+        history.record(model.clone(), 1, ()).unwrap();
         history.navigate(HistoryNavigation::Undo, 2).unwrap();
-        history.record(model.clone(), 3).unwrap();
+        history.record(model.clone(), 3, ()).unwrap();
         assert_eq!(history.bytes(), payload.len() + 3 * own_bytes);
         let bytes = history.bytes();
         history.navigate(HistoryNavigation::Goto(1), 4).unwrap();
@@ -771,7 +778,7 @@ mod tests {
         let (second, _) = with_payload(vec![0; 1024].into());
         let expected = first.estimated_size_bytes() + second.estimated_size_bytes();
         let mut history = ModelHistory::new(first, HistoryLimits::default());
-        history.record(second, 1).unwrap();
+        history.record(second, 1, ()).unwrap();
         assert_eq!(history.bytes(), expected);
     }
 
@@ -780,18 +787,18 @@ mod tests {
         let payload: Arc<[u8]> = vec![0; 1024 * 1024].into();
         let (mut model, part) = with_payload(payload.clone());
         let mut history = ModelHistory::new(model.clone(), limits(2, 2));
-        history.record(model.clone(), 1).unwrap();
+        history.record(model.clone(), 1, ()).unwrap();
         model.delete_node(&part).unwrap();
-        history.record(model.clone(), 2).unwrap();
+        history.record(model.clone(), 2, ()).unwrap();
         assert!(history.bytes() > payload.len());
-        history.record(model, 3).unwrap();
+        history.record(model, 3, ()).unwrap();
         assert!(history.bytes() < payload.len());
     }
 
     #[test]
     fn snapshot_byte_limit_accepts_exact_boundary_then_prunes_old_root() {
         let model = named_model("fixed");
-        let bytes = Entry::new(model.clone(), None).own_bytes;
+        let bytes = Entry::new(model.clone(), (), None).own_bytes;
         let mut history = ModelHistory::new(
             model.clone(),
             HistoryLimits {
@@ -800,29 +807,53 @@ mod tests {
                 aliases: 8,
             },
         );
-        history.record(model.clone(), 1).unwrap();
+        history.record(model.clone(), 1, ()).unwrap();
         assert_eq!(history.bytes(), 2 * bytes);
         assert!(!history.metadata().pruned);
-        history.record(model, 2).unwrap();
+        history.record(model, 2, ()).unwrap();
         assert_eq!(history.bytes(), 2 * bytes);
         assert_eq!(history.metadata().root, 1);
         assert!(history.metadata().pruned);
     }
 
     #[test]
+    fn each_entry_keeps_its_stamp_through_navigation_and_pruning() {
+        let mut history: ModelHistory<&str> =
+            ModelHistory::new(named_model("root"), limits(3, 512));
+        history.record(named_model("A"), 1, "first").unwrap();
+        history.record(named_model("B"), 2, "second").unwrap();
+        history.navigate(HistoryNavigation::Undo, 3).unwrap();
+        history.navigate(HistoryNavigation::Redo, 4).unwrap();
+        let stamps = |history: &ModelHistory<&'static str>| {
+            history
+                .metadata()
+                .entries
+                .iter()
+                .map(|entry| (entry.revision, entry.stamp))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(stamps(&history), [(0, ""), (1, "first"), (2, "second")]);
+        history.record(named_model("C"), 5, "third").unwrap();
+        assert_eq!(
+            stamps(&history),
+            [(1, "first"), (2, "second"), (5, "third")]
+        );
+    }
+
+    #[test]
     fn extension_json_heap_is_charged_per_snapshot() {
         let mut model = named_model("root");
-        let empty_bytes = Entry::new(model.clone(), None).own_bytes;
+        let empty_bytes = Entry::new(model.clone(), (), None).own_bytes;
         model
             .set_extension(
                 ExtensionKey::new("test.json").unwrap(),
                 ExtensionValue::Json(serde_json::json!({"nested": ["x".repeat(4096)]})),
             )
             .unwrap();
-        let own_bytes = Entry::new(model.clone(), None).own_bytes;
+        let own_bytes = Entry::new(model.clone(), (), None).own_bytes;
         assert!(own_bytes >= empty_bytes + 4096);
         let mut history = ModelHistory::new(model.clone(), HistoryLimits::default());
-        history.record(model, 1).unwrap();
+        history.record(model, 1, ()).unwrap();
         assert_eq!(history.bytes(), 2 * own_bytes);
     }
 
@@ -834,7 +865,7 @@ mod tests {
             random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
             let before = history.metadata();
             match random % 5 {
-                0 | 1 => history.record(named_model("edit"), revision).unwrap(),
+                0 | 1 => history.record(named_model("edit"), revision, ()).unwrap(),
                 2 => {
                     let _ = history.navigate(HistoryNavigation::Undo, revision);
                 }

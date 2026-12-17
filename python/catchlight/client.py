@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 import os
 import warnings
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
@@ -19,6 +20,7 @@ from .protocol_gen import (
     Command,
     ErrorCode,
     EditApply,
+    EditCommand,
     EditValidate,
     EditOp,
     EditGoto,
@@ -196,10 +198,14 @@ class MigrationWarning(UserWarning):
 
 
 class Client:
+    """`agent` is who its edits are recorded as in the session's history, as
+    review comments name it; `None` records them as the person's."""
 
-    def __init__(self, transport: Transport) -> None:
+    def __init__(self, transport: Transport, *, agent: ReviewIdentity | None = AGENT) -> None:
         self._transport = transport
         self._revisions: dict[SessionId, int] = {}
+        self.agent = agent
+        self._note: str | None = None
 
     def __enter__(self) -> Client:
         return self
@@ -212,9 +218,30 @@ class Client:
 
     # -- the one send
 
-    def send(self, command: Command) -> ResponseBody:
-        """Raises `ProtocolError` if the editor refused the command."""
-        reply = parse_reply(self._transport.request(command.to_wire()))
+    @contextmanager
+    def noting(self, note: str) -> Iterator[None]:
+        """Every edit sent inside is kept in history with `note`, one line on
+        why, and shown to the person beside who made it."""
+        before, self._note = self._note, note
+        try:
+            yield
+        finally:
+            self._note = before
+
+    def _wire(self, command: Command, note: str | None) -> dict[str, Any]:
+        """An edit goes with who sends it and why; any other command alone."""
+        wire = command.to_wire()
+        if isinstance(command, EditCommand):
+            stamp: dict[str, Any] = {"author": _author(self.agent).to_wire()}
+            if (why := note or self._note) is not None:
+                stamp["note"] = why
+            wire["stamp"] = stamp
+        return wire
+
+    def send(self, command: Command, *, note: str | None = None) -> ResponseBody:
+        """Raises `ProtocolError` if the editor refused the command. `note`
+        is one line on why, for an edit; see `noting`."""
+        reply = parse_reply(self._transport.request(self._wire(command, note)))
         if isinstance(reply, ReplyErr):
             raise ProtocolError(
                 reply.code, reply.message, op_index=reply.op_index, limit=reply.limit
@@ -231,8 +258,10 @@ class Client:
         self,
         command: Command,
         attachments: Mapping[str, bytes] | None = None,
+        *,
+        note: str | None = None,
     ) -> tuple[ResponseBody, bytes | None]:
-        wire, payload = self._transport.request_with(command.to_wire(), attachments)
+        wire, payload = self._transport.request_with(self._wire(command, note), attachments)
         reply = parse_reply(wire)
         if isinstance(reply, ReplyErr):
             raise ProtocolError(

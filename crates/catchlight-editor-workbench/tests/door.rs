@@ -39,7 +39,7 @@ fn door(bench: &Bench, dir: &Path) -> (Door, Connection) {
 
 /// One request through the door, as `catchlight-editor-cli` sends it.
 fn client(record: &Connection, command: Command) -> Reply {
-    let request = serde_json::to_string(&Request { id: 7, command }).unwrap();
+    let request = serde_json::to_string(&Request::new(7, command)).unwrap();
     let reply = post(record, "/request", &request).unwrap();
     serde_json::from_slice(&reply).unwrap()
 }
@@ -303,10 +303,7 @@ fn a_native_launch_beside_serve_opens_its_model_there() {
             record.url
         )
     );
-    let listed = body(host.handle(Request {
-        id: 1,
-        command: Command::SessionList,
-    }));
+    let listed = body(host.handle(Request::new(1, Command::SessionList)));
     let ResponseBody::Sessions { sessions, .. } = listed else {
         panic!("not a session list: {listed:?}");
     };

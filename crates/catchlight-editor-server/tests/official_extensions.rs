@@ -62,13 +62,13 @@ fn check_in_a_session(model: &Model) -> Vec<ExtensionWarningInfo> {
     attachments.insert("model", model.to_clm_bytes().unwrap());
     let session = match editor
         .handle_with(
-            Request {
-                id: 1,
-                command: Command::SessionNew {
+            Request::new(
+                1,
+                Command::SessionNew {
                     name: None,
                     source: Some(SessionSource::Clm {}),
                 },
-            },
+            ),
             attachments,
         )
         .0
@@ -79,10 +79,7 @@ fn check_in_a_session(model: &Model) -> Vec<ExtensionWarningInfo> {
         } => session,
         other => panic!("session_new: {other:?}"),
     };
-    match editor.handle(Request {
-        id: 2,
-        command: Command::ExtensionWarnings { session },
-    }) {
+    match editor.handle(Request::new(2, Command::ExtensionWarnings { session })) {
         Reply::Ok {
             body: ResponseBody::ExtensionWarnings { warnings },
             ..

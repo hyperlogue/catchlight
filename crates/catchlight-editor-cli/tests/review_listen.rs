@@ -106,13 +106,13 @@ fn each_send_is_announced_once_in_the_listening_session() {
     let editor = Arc::new(Editor::with_storage(Arc::new(
         FileStorage::new(&dir.0).unwrap(),
     )));
-    let opened = editor.handle(Request {
-        id: 1,
-        command: Wire::SessionNew {
+    let opened = editor.handle(Request::new(
+        1,
+        Wire::SessionNew {
             name: Some("lan".into()),
             source: None,
         },
-    });
+    ));
     assert!(
         matches!(&opened, Reply::Ok { body: ResponseBody::Session { session, .. }, .. } if session.0 == 1),
         "{opened:?}"

@@ -16,8 +16,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, ParamPose, Reply, Request, ResponseBody, Review, ReviewAuthor,
-    ReviewComment, ReviewDelivery, ReviewTarget, ReviewThread, SessionId, ThreadId, ThreadStatus,
+    Command, ErrorCode, ParamPose, Reply, ResponseBody, Review, ReviewAuthor, ReviewComment,
+    ReviewDelivery, ReviewTarget, ReviewThread, SessionId, ThreadId, ThreadStatus,
 };
 use catchlight_editor_server::{Attachments, Payload};
 
@@ -288,10 +288,10 @@ impl Workbench {
         }
         let host = self.host().clone();
         let reply = timed("review_get", || {
-            host.handle(Request {
-                id: REQUEST,
-                command: Command::ReviewGet { session },
-            })
+            host.handle(crate::host::by_person(
+                REQUEST,
+                Command::ReviewGet { session },
+            ))
         });
         let review = match reply {
             Reply::Ok {
@@ -338,13 +338,7 @@ impl Workbench {
         let host = self.host().clone();
         let tag = command.tag();
         let (reply, payload) = timed(tag, || {
-            host.handle_with(
-                Request {
-                    id: REQUEST,
-                    command,
-                },
-                attachments,
-            )
+            host.handle_with(crate::host::by_person(REQUEST, command), attachments)
         });
         self.pump();
         match reply {
@@ -620,10 +614,10 @@ impl Workbench {
             "Sending the review",
             Some(session),
             move |host| {
-                host.handle(Request {
-                    id: REQUEST,
-                    command: Command::ReviewSubmit { session },
-                })
+                host.handle(crate::host::by_person(
+                    REQUEST,
+                    Command::ReviewSubmit { session },
+                ))
             },
             move |workbench, reply| {
                 if let Reply::Err { message, .. } = reply {
@@ -759,10 +753,7 @@ impl Workbench {
             Some(session),
             move |host| {
                 let (reply, payload) = host.handle_with(
-                    Request {
-                        id: REQUEST,
-                        command: Command::ReviewImageGet { session, image },
-                    },
+                    crate::host::by_person(REQUEST, Command::ReviewImageGet { session, image }),
                     Attachments::none(),
                 );
                 match (reply, payload) {

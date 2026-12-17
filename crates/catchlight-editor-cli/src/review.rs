@@ -403,7 +403,7 @@ impl Client<'_> {
         let id = self.next_id;
         self.next_id += 1;
         self.stream
-            .call(Request { id, command }, serde_json::Map::new())
+            .call(Request::new(id, command), serde_json::Map::new())
     }
 
     pub fn send_with(&mut self, command: Command, sibling: &str, value: Value) -> Result<Reply> {
@@ -411,7 +411,7 @@ impl Client<'_> {
         self.next_id += 1;
         let mut siblings = serde_json::Map::new();
         siblings.insert(sibling.into(), value);
-        self.stream.call(Request { id, command }, siblings)
+        self.stream.call(Request::new(id, command), siblings)
     }
 
     /// The images' ids, or the reply that refused one.

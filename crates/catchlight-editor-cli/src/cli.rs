@@ -90,6 +90,13 @@ pub struct Cli {
     /// Expected revision for guarded edits and composed read/write operations.
     #[arg(long, global = true)]
     pub(crate) if_rev: Option<u64>,
+    /// One line on why, kept with each edit this command makes and shown
+    /// to the person beside your name, e.g. `--note "calmer hair sway"`.
+    #[arg(long, global = true, value_name = "WHY")]
+    pub(crate) note: Option<String>,
+    /// The name the person sees on your edits; as for `review`.
+    #[arg(long, global = true, env = "CATCHLIGHT_AGENT")]
+    pub(crate) name: Option<String>,
     /// The editor's HTTP door, e.g. <http://127.0.0.1:7323>.
     #[arg(long, global = true, env = "CATCHLIGHT_EDITOR_URL")]
     pub(crate) server: Option<String>,
@@ -295,6 +302,45 @@ mod tests {
             panic!("a leading dash is not an id");
         };
         assert!(err.to_string().contains("'-'"), "{err}");
+    }
+
+    #[test]
+    fn a_note_and_a_name_go_before_or_after_any_command() {
+        for args in [
+            &[
+                "cli",
+                "--note",
+                "calmer hair",
+                "--name",
+                "Ada",
+                "param",
+                "delete",
+                "sway",
+            ][..],
+            &[
+                "cli",
+                "param",
+                "delete",
+                "sway",
+                "--note",
+                "calmer hair",
+                "--name",
+                "Ada",
+            ],
+            &[
+                "cli",
+                "edit",
+                "batch.json",
+                "--note",
+                "calmer hair",
+                "--name",
+                "Ada",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(cli.note.as_deref(), Some("calmer hair"), "{args:?}");
+            assert_eq!(cli.name.as_deref(), Some("Ada"), "{args:?}");
+        }
     }
 
     #[test]

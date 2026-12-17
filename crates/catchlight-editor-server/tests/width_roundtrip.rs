@@ -15,13 +15,13 @@ fn editor_import_export_keeps_paired_width_bindings() {
     attachments.insert("model", bytes.clone());
     let editor = Editor::new();
     let (reply, _) = editor.handle_with(
-        Request {
-            id: 1,
-            command: Command::SessionNew {
+        Request::new(
+            1,
+            Command::SessionNew {
                 name: None,
                 source: Some(SessionSource::Clm {}),
             },
-        },
+        ),
         attachments,
     );
     let Reply::Ok {
@@ -32,10 +32,7 @@ fn editor_import_export_keeps_paired_width_bindings() {
         panic!("{reply:?}")
     };
     let (reply, payload) = editor.handle_with(
-        Request {
-            id: 2,
-            command: Command::ModelExport { session, if_rev: 0 },
-        },
+        Request::new(2, Command::ModelExport { session, if_rev: 0 }),
         Attachments::none(),
     );
     assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");

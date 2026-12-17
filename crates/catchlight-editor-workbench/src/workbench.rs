@@ -7,8 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, Event, NodeId, ReadOnly, Reply, Request, ResponseBody, SessionId,
-    SessionInfo,
+    Command, ErrorCode, Event, NodeId, ReadOnly, Reply, ResponseBody, SessionId, SessionInfo,
 };
 use catchlight_editor_server::{Editor, EditorError, OnLaunch, Subscription};
 
@@ -434,7 +433,9 @@ impl Workbench {
     fn call(&mut self, command: Command) -> Reply {
         let id = self.next_request();
         let host = self.host.clone();
-        timed(command.tag(), move || host.handle(Request { id, command }))
+        timed(command.tag(), move || {
+            host.handle(crate::host::by_person(id, command))
+        })
     }
 
     /// Starts a new, empty session in a new tab and shows it, without asking
@@ -612,13 +613,13 @@ impl Workbench {
             label,
             None,
             move |host| {
-                host.handle(Request {
+                host.handle(crate::host::by_person(
                     id,
-                    command: Command::SessionOpen {
+                    Command::SessionOpen {
                         path: key,
                         unlocked,
                     },
-                })
+                ))
             },
             move |workbench, reply| {
                 if let Some(session) = workbench.opened(reply) {
@@ -809,10 +810,10 @@ impl Workbench {
             format!("Saving {title}"),
             Some(session),
             move |host| {
-                host.handle(Request {
+                host.handle(crate::host::by_person(
                     id,
-                    command: Command::Save { session, path: key },
-                })
+                    Command::Save { session, path: key },
+                ))
             },
             move |workbench, reply| workbench.saved(session, &title, moved, reply, then),
         )
@@ -886,10 +887,10 @@ impl Workbench {
             format!("Exporting {title}"),
             Some(session),
             move |host| {
-                host.handle(Request {
+                host.handle(crate::host::by_person(
                     id,
-                    command: Command::ExportClm { session, path: key },
-                })
+                    Command::ExportClm { session, path: key },
+                ))
             },
             move |workbench, reply| match reply {
                 Reply::Ok {

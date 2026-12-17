@@ -2,7 +2,7 @@
 //! tuning API on the session's model and the files kept with it, so an
 //! agent reaches them while the Editor holds the Project.
 
-use catchlight_editor_protocol::{Command, ResponseBody};
+use catchlight_editor_protocol::{Command, EditStamp, ResponseBody};
 use catchlight_project::tuning::{self, TuningEdit};
 use catchlight_project::{ProjectModel, ProjectStore};
 use serde_json::Value;
@@ -45,9 +45,11 @@ fn report(
 }
 
 impl Editor {
+    /// `stamp` is recorded with an update.
     pub(crate) fn tuning(
         &self,
         command: Command,
+        stamp: &EditStamp,
         payload: &mut Option<Payload>,
     ) -> Result<Captured<ResponseBody>, EditorError> {
         match command {
@@ -66,7 +68,7 @@ impl Editor {
                 update,
             } => {
                 let edit = parse(update)?;
-                let captured = self.edit_session_captured(session, |s| {
+                let captured = self.edit_session_captured(session, stamp, |s| {
                     s.check_revision(Some(if_rev))?;
                     let mut held = held(s);
                     let store = s.files.store();

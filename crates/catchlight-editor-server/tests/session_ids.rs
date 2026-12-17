@@ -16,7 +16,7 @@ use catchlight_editor_protocol::{
 use catchlight_editor_server::Editor;
 
 fn body(ed: &Editor, id: u64, command: Command) -> ResponseBody {
-    match ed.handle(Request { id, command }) {
+    match ed.handle(Request::new(id, command)) {
         Reply::Ok { body, .. } => body,
         other => panic!("expected Ok, got {other:?}"),
     }

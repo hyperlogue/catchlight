@@ -37,13 +37,13 @@ fn serve(tag: &str) -> Served {
     let editor = Arc::new(Editor::with_storage(Arc::new(
         FileStorage::new(&dir).unwrap(),
     )));
-    let session = match editor.handle(Request {
-        id: 1,
-        command: Command::SessionNew {
+    let session = match editor.handle(Request::new(
+        1,
+        Command::SessionNew {
             name: Some("rig".into()),
             source: None,
         },
-    }) {
+    )) {
         Reply::Ok {
             body: ResponseBody::Session { session, .. },
             ..
@@ -52,9 +52,9 @@ fn serve(tag: &str) -> Served {
     };
     assert_eq!(session, SessionId(1));
     for (id, min, max, default) in [("jaw", 0.0, 1.0, 0.2), ("turn", -2.0, 2.0, -2.0)] {
-        let reply = editor.handle(Request {
-            id: 2,
-            command: Command::ParamAdd {
+        let reply = editor.handle(Request::new(
+            2,
+            Command::ParamAdd {
                 session,
                 name: id.into(),
                 min,
@@ -62,7 +62,7 @@ fn serve(tag: &str) -> Served {
                 default,
                 param: Some(ParamId::new(id).unwrap()),
             },
-        });
+        ));
         assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
     }
     let options = HttpOptions {

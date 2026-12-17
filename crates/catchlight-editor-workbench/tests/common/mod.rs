@@ -118,7 +118,7 @@ impl Bench {
     /// As an agent would: the host called directly on another thread.
     pub fn agent(&self, command: Command) -> Reply {
         let host = self.host.clone();
-        std::thread::spawn(move || host.handle(Request { id: 9000, command }))
+        std::thread::spawn(move || host.handle(Request::new(9000, command)))
             .join()
             .unwrap()
     }

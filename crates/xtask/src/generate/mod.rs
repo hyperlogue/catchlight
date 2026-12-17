@@ -122,6 +122,7 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::Rename,
         proto::EditOp,
         proto::EditHistoryEntry,
+        proto::EditStamp,
         proto::IndexRange,
         proto::BindingCellValue,
         proto::BindingCellWrite,

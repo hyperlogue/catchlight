@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use catchlight_editor_protocol::{
-    AutoMesh, Command, ErrorCode, NodeId, NodeKindArg, Reply, Request, ResponseBody, SessionId,
+    AutoMesh, Command, ErrorCode, NodeId, NodeKindArg, Reply, ResponseBody, SessionId,
     TextureEncoding,
 };
 use catchlight_editor_server::{Attachments, Editor};
@@ -55,7 +55,10 @@ pub fn refuse_non_artwork(
 /// The host's answer to one command a job sends; the request id only
 /// correlates replies on a wire.
 fn call(host: &Editor, command: Command, attachments: Attachments) -> Result<ResponseBody, String> {
-    match host.handle_with(Request { id: 0, command }, attachments).0 {
+    match host
+        .handle_with(crate::host::by_person(0, command), attachments)
+        .0
+    {
         Reply::Ok { body, .. } => Ok(body),
         Reply::Err { message, .. } => Err(message),
         Reply::Event(_) => Err("the host answered with an event".to_owned()),

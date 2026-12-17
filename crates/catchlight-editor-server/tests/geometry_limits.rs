@@ -76,7 +76,7 @@ fn command() -> Command {
 }
 
 fn read(model: &Model, command: Command) -> Reply {
-    replica_reply(model, 7, Request { id: 1, command })
+    replica_reply(model, 7, Request::new(1, command))
 }
 
 #[test]

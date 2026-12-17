@@ -22,13 +22,13 @@ impl Bench {
         attachments.insert("model", model);
         let session = match editor
             .handle_with(
-                Request {
-                    id: 1,
-                    command: Command::SessionNew {
+                Request::new(
+                    1,
+                    Command::SessionNew {
                         name: None,
                         source: Some(SessionSource::Clm {}),
                     },
-                },
+                ),
                 attachments,
             )
             .0
@@ -70,13 +70,7 @@ impl Bench {
         };
         match self
             .editor
-            .handle_with(
-                Request {
-                    id: self.next,
-                    command,
-                },
-                attachments,
-            )
+            .handle_with(Request::new(self.next, command), attachments)
             .0
         {
             Reply::Ok {
@@ -100,13 +94,10 @@ impl Bench {
             columns: None,
             transparent: false,
         };
-        match self.editor.handle_with(
-            Request {
-                id: self.next,
-                command,
-            },
-            Attachments::none(),
-        ) {
+        match self
+            .editor
+            .handle_with(Request::new(self.next, command), Attachments::none())
+        {
             (
                 Reply::Ok {
                     body: ResponseBody::ClipRender { render },

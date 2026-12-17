@@ -271,15 +271,15 @@ fn part(bench: &mut Bench, session: SessionId, parent: &NodeId, name: &str) -> N
     let mut attachments = Attachments::none();
     attachments.insert("texture", artwork());
     let (reply, _) = bench.host.handle_with(
-        Request {
-            id: 7000,
-            command: Command::TextureAdd {
+        Request::new(
+            7000,
+            Command::TextureAdd {
                 session,
                 node: part.clone(),
                 encoding: TextureEncoding::Tga,
                 texture: None,
             },
-        },
+        ),
         attachments,
     );
     body(reply);

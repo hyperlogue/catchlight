@@ -164,15 +164,15 @@ fn an_unapplied_mesh_draft_asks_before_the_export() {
     let mut attachments = Attachments::none();
     attachments.insert("texture", tga());
     let (reply, _) = bench.host.handle_with(
-        Request {
-            id: 7000,
-            command: Command::TextureAdd {
+        Request::new(
+            7000,
+            Command::TextureAdd {
                 session,
                 node: part.clone(),
                 encoding: TextureEncoding::Tga,
                 texture: None,
             },
-        },
+        ),
         attachments,
     );
     body(reply);

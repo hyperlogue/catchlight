@@ -3,7 +3,7 @@
 use catchlight_editor_protocol::*;
 
 use crate::cli::Cli;
-use crate::{character_job, official, review};
+use crate::{changes, character_job, official, review};
 
 pub fn print_reply(cli: &Cli, reply: &Reply) {
     if cli.json {
@@ -29,7 +29,6 @@ pub fn print_body(body: &ResponseBody) {
         ResponseBody::MeshInfo { .. }
         | ResponseBody::ModelStructure { .. }
         | ResponseBody::GeometrySample { .. }
-        | ResponseBody::EditHistory { .. }
         | ResponseBody::EditResults { .. }
         | ResponseBody::BindingCells { .. }
         | ResponseBody::SessionFork { .. }
@@ -62,6 +61,15 @@ pub fn print_body(body: &ResponseBody) {
                 serde_json::to_string_pretty(report).unwrap_or_default()
             );
         }
+        ResponseBody::EditHistory {
+            root,
+            current,
+            pruned,
+            entries,
+        } => print!(
+            "{}",
+            changes::describe_history(*root, *current, *pruned, entries)
+        ),
         ResponseBody::ExtensionWarnings { warnings } => official::print_warnings(warnings),
         ResponseBody::Empty => println!("ok"),
         ResponseBody::Session { session, warnings } => {

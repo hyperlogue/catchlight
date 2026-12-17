@@ -81,7 +81,7 @@ impl Fixture {
     fn line(&mut self, command: Command, extra: Value) -> Reply {
         let id = self.next_id;
         self.next_id += 1;
-        let mut object = match serde_json::to_value(Request { id, command }).unwrap() {
+        let mut object = match serde_json::to_value(Request::new(id, command)).unwrap() {
             Value::Object(object) => object,
             other => panic!("a request is an object, got {other:?}"),
         };

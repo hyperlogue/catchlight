@@ -51,13 +51,13 @@ impl Fixture {
     fn build() -> Self {
         let editor = Editor::new();
         let next = std::cell::Cell::new(1);
-        let session = match ok(editor.handle(Request {
-            id: 0,
-            command: Command::SessionNew {
+        let session = match ok(editor.handle(Request::new(
+            0,
+            Command::SessionNew {
                 source: None,
                 name: Some("replica".into()),
             },
-        })) {
+        ))) {
             ResponseBody::Session { session, .. } => session,
             other => panic!("expected Session, got {other:?}"),
         };
@@ -117,15 +117,15 @@ impl Fixture {
         let mut texture = Attachments::none();
         texture.insert("texture", png());
         let (reply, _) = fixture.editor.handle_with(
-            Request {
-                id: fixture.id(),
-                command: Command::TextureAdd {
+            Request::new(
+                fixture.id(),
+                Command::TextureAdd {
                     session,
                     node: body_part.clone(),
                     encoding: TextureEncoding::Png,
                     texture: None,
                 },
-            },
+            ),
             texture,
         );
         ok(reply);
@@ -203,10 +203,7 @@ impl Fixture {
     }
 
     fn step(&self, command: Command) -> ResponseBody {
-        ok(self.editor.handle(Request {
-            id: self.id(),
-            command,
-        }))
+        ok(self.editor.handle(Request::new(self.id(), command)))
     }
 
     fn node(&self, command: Command) -> NodeId {
@@ -265,10 +262,7 @@ impl Fixture {
     }
 
     fn agree(&self, command: Command) -> Reply {
-        let request = Request {
-            id: self.id(),
-            command,
-        };
+        let request = Request::new(self.id(), command);
         let tag = request.command.tag();
         let server = self.editor.handle(request.clone());
         let rev = match &server {
@@ -293,12 +287,12 @@ impl Fixture {
     }
 
     fn rev(&self) -> u64 {
-        match self.editor.handle(Request {
-            id: self.id(),
-            command: Command::Status {
+        match self.editor.handle(Request::new(
+            self.id(),
+            Command::Status {
                 session: self.session,
             },
-        }) {
+        )) {
             Reply::Ok {
                 body: ResponseBody::Status { status },
                 ..
@@ -784,13 +778,13 @@ fn a_replica_stamps_the_revision_it_was_given_on_the_request_that_asked() {
     match replica_reply(
         &model,
         7,
-        Request {
-            id: 41,
-            command: Command::Undo {
+        Request::new(
+            41,
+            Command::Undo {
                 session: f.session,
                 if_rev: 7,
             },
-        },
+        ),
     ) {
         Reply::Err { id, code, .. } => {
             assert_eq!(id, 41);
@@ -802,10 +796,7 @@ fn a_replica_stamps_the_revision_it_was_given_on_the_request_that_asked() {
     match replica_reply(
         &model,
         7,
-        Request {
-            id: 42,
-            command: Command::ParamList { session: f.session },
-        },
+        Request::new(42, Command::ParamList { session: f.session }),
     ) {
         Reply::Ok { id, rev, .. } => {
             assert_eq!(id, 42);
@@ -1070,14 +1061,14 @@ fn response_settings_round_trip_through_edits_and_replica_inspection() {
         (NodeId::new("missing").unwrap(), ErrorCode::NoNode),
         (f.group.clone(), ErrorCode::BadTarget),
     ] {
-        let reply = f.editor.handle(Request {
-            id: f.id(),
-            command: Command::MotionResponseSet {
+        let reply = f.editor.handle(Request::new(
+            f.id(),
+            Command::MotionResponseSet {
                 session: f.session,
                 node,
                 response: settings.clone(),
             },
-        });
+        ));
         assert!(matches!(reply, Reply::Err {code, ..} if code == expected));
     }
     f.step(Command::MotionResponseSet {

@@ -124,7 +124,7 @@ impl Agent {
     ) -> (Answer, Option<crate::Payload>) {
         let attachments: Attachments = attached.into_iter().collect();
         self.editor
-            .handle_with(Request { id: 1, command }, attachments)
+            .handle_with(Request::new(1, command), attachments)
     }
 
     fn ok_with(&self, command: Command, attached: Vec<(String, Vec<u8>)>) -> ResponseBody {

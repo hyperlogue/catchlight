@@ -45,7 +45,7 @@ fn editor() -> Editor {
 }
 
 const fn req(id: u64, command: Command) -> Request {
-    Request { id, command }
+    Request::new(id, command)
 }
 
 fn with(pairs: Vec<(&str, Vec<u8>)>) -> Attachments {

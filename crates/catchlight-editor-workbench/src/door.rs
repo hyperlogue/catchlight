@@ -117,13 +117,13 @@ fn open_there(running: &Connection, model: &Path) -> Result<(Reached, SessionId)
     if let Some(open) = open_on(running, &path) {
         return Ok((Reached::AlreadyOpen(open), open));
     }
-    let request = serde_json::to_string(&Request {
-        id: 0,
-        command: Command::SessionOpen {
+    let request = serde_json::to_string(&Request::new(
+        0,
+        Command::SessionOpen {
             path,
             unlocked: false,
         },
-    })
+    ))
     .map_err(|e| e.to_string())?;
     let reply = post(running, "/request", &request)
         .and_then(|reply| serde_json::from_slice::<Reply>(&reply).ok())

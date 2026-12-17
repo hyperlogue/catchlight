@@ -15,10 +15,7 @@ use catchlight_editor_server::{Attachments, Editor};
 
 /// Undo and redo depths, as the session reports them.
 fn history(editor: &Editor, session: SessionId) -> (u32, u32) {
-    match editor.handle(Request {
-        id: 0,
-        command: Command::Status { session },
-    }) {
+    match editor.handle(Request::new(0, Command::Status { session })) {
         Reply::Ok {
             body: ResponseBody::Status { status },
             ..
@@ -28,7 +25,7 @@ fn history(editor: &Editor, session: SessionId) -> (u32, u32) {
 }
 
 fn body(ed: &Editor, id: u64, command: Command) -> ResponseBody {
-    match ed.handle(Request { id, command }) {
+    match ed.handle(Request::new(id, command)) {
         Reply::Ok { body, .. } => body,
         other => panic!("expected Ok, got {other:?}"),
     }
@@ -135,24 +132,24 @@ fn a_hundred_drag_events_and_one_commit_leave_one_undo_entry() {
     assert!(status(6).dirty);
 
     assert!(matches!(
-        ed.handle(Request {
-            id: 7,
-            command: Command::Undo {
+        ed.handle(Request::new(
+            7,
+            Command::Undo {
                 session,
                 if_rev: ed.revision(session).unwrap()
             }
-        }),
+        )),
         Reply::Ok { .. }
     ));
     assert_eq!(history(&ed, session), (0, 1));
     assert!(matches!(
-        ed.handle(Request {
-            id: 8,
-            command: Command::Undo {
+        ed.handle(Request::new(
+            8,
+            Command::Undo {
                 session,
                 if_rev: ed.revision(session).unwrap()
             }
-        }),
+        )),
         Reply::Err { .. }
     ));
 }
@@ -162,13 +159,13 @@ fn open_bytes(editor: &Editor, title: &str, bytes: Vec<u8>) -> SessionId {
     attachments.insert("model", bytes);
     match editor
         .handle_with(
-            Request {
-                id: 0,
-                command: Command::SessionNew {
+            Request::new(
+                0,
+                Command::SessionNew {
                     name: Some(title.to_string()),
                     source: Some(catchlight_editor_protocol::SessionSource::Clm {}),
                 },
-            },
+            ),
             attachments,
         )
         .0

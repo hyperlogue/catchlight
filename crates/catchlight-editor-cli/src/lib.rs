@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 mod args;
+mod changes;
 mod character_job;
 mod cli;
 mod clips;
@@ -197,10 +198,7 @@ fn composed(
 
 fn plain(cli: &Cli, build: route::Build, transport: &mut transport::Transport) -> Result<Sent> {
     let call = build(cli)?;
-    let request = Request {
-        id: 1,
-        command: call.command,
-    };
+    let request = Request::new(1, call.command);
     Ok(Sent {
         reply: transport.call(request, call.siblings)?,
         remember: call.remember,
@@ -227,11 +225,24 @@ fn answer(
 }
 
 fn connect(cli: &Cli) -> Result<(transport::Transport, transport::Endpoint)> {
-    transport::resolve(&transport::Target {
+    let (transport, endpoint) = transport::resolve(&transport::Target {
         server: cli.server.clone(),
         token: cli.token.clone(),
         socket: cli.socket.clone(),
-    })
+    })?;
+    Ok((transport.stamped(stamp(cli)), endpoint))
+}
+
+/// Edits are this agent's, as its review comments are, with `--note`.
+fn stamp(cli: &Cli) -> EditStamp {
+    let who = review::agent(cli.name.as_deref());
+    EditStamp {
+        author: Some(ReviewAuthor::Agent {
+            id: who.id,
+            name: who.name,
+        }),
+        note: cli.note.clone(),
+    }
 }
 
 /// `--session`, else the session remembered for the editor reached.

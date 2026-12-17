@@ -537,7 +537,7 @@ fn execute(
         Plan::Edit(command, key) => (command.clone(), Some(*key)),
         Plan::Read(command, _, key) => (command.clone(), *key),
     };
-    let reply = stream.call(Request { id: 1, command }, serde_json::Map::new())?;
+    let reply = stream.call(Request::new(1, command), serde_json::Map::new())?;
     let Reply::Ok { body, .. } = &reply else {
         print_reply(cli, &reply);
         return Ok(1);
@@ -624,10 +624,7 @@ fn warnings(
     key: &str,
 ) -> Result<Vec<ExtensionWarningInfo>> {
     match stream.call(
-        Request {
-            id: 2,
-            command: Command::ExtensionWarnings { session },
-        },
+        Request::new(2, Command::ExtensionWarnings { session }),
         serde_json::Map::new(),
     )? {
         Reply::Ok {

@@ -78,13 +78,13 @@ mod native {
 
         if let Some(path) = model {
             // Through `handle` so the session shows up in `session_list`.
-            let reply = editor.handle(Request {
-                id: 0,
-                command: Command::SessionOpen {
+            let reply = editor.handle(Request::new(
+                0,
+                Command::SessionOpen {
                     path: path.clone(),
                     unlocked: false,
                 },
-            });
+            ));
             match reply {
                 Reply::Err { message, .. } => {
                     eprintln!("catchlight-editor-server: could not open {path}: {message}");

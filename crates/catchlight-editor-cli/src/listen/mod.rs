@@ -41,7 +41,7 @@ fn env(name: &str) -> Option<String> {
 }
 
 fn call(stream: &mut Transport, command: Command) -> Result<Reply> {
-    stream.call(Request { id: 1, command }, serde_json::Map::new())
+    stream.call(Request::new(1, command), serde_json::Map::new())
 }
 
 /// Quoted for a POSIX shell when it needs to be.

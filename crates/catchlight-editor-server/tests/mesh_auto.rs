@@ -101,10 +101,7 @@ impl Fixture {
 
     fn reply(&mut self, command: Command) -> Reply {
         self.next += 1;
-        self.editor.handle(Request {
-            id: self.next,
-            command,
-        })
+        self.editor.handle(Request::new(self.next, command))
     }
 
     fn body_with(&mut self, command: Command, name: &str, bytes: &[u8]) -> ResponseBody {
@@ -113,13 +110,7 @@ impl Fixture {
         attachments.insert(name, bytes.to_vec());
         match self
             .editor
-            .handle_with(
-                Request {
-                    id: self.next,
-                    command,
-                },
-                attachments,
-            )
+            .handle_with(Request::new(self.next, command), attachments)
             .0
         {
             Reply::Ok { body, .. } => body,

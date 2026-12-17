@@ -127,7 +127,7 @@ pub fn run(cli: &Cli, action: &ExtensionCmd, stream: &mut transport::Transport) 
         },
         ExtensionCmd::Warnings => Command::ExtensionWarnings { session },
     };
-    let reply = stream.call(Request { id: 1, command }, siblings);
+    let reply = stream.call(Request::new(1, command), siblings);
     let wrote_bytes = scratch.as_ref().is_some_and(|path| {
         let wrote = std::path::Path::new(path).exists();
         let _ = std::fs::remove_file(path);

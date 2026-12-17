@@ -117,15 +117,15 @@ fn part(
         let mut attachments = Attachments::none();
         attachments.insert("texture", art);
         let (reply, _) = bench.host.handle_with(
-            Request {
-                id: 7000,
-                command: Command::TextureAdd {
+            Request::new(
+                7000,
+                Command::TextureAdd {
                     session,
                     node: part.clone(),
                     encoding: TextureEncoding::Tga,
                     texture: None,
                 },
-            },
+            ),
             attachments,
         );
         body(reply);

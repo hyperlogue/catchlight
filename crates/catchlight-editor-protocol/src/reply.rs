@@ -538,6 +538,13 @@ pub struct EditHistoryEntry {
     pub redo: Option<u64>,
     /// Retained publication aliases, including the entry's creation revision.
     pub revisions: Vec<u64>,
+    /// Who made the edit that created it, as its client declared; absent
+    /// for the model a session opened with, and when nobody was declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<ReviewAuthor>,
+    /// Why, in the author's one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -556,8 +563,17 @@ pub struct LimitInfo {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Event {
     /// The model changed; `rev` is the session's new revision. Observers
-    /// re-read when their last-seen rev is older.
-    ModelChanged { session: SessionId, rev: u64 },
+    /// re-read when their last-seen rev is older. `author` and `note` are
+    /// the [`EditStamp`] of the edit, undo, redo or goto that changed it; a
+    /// save, which moves no revision, has neither.
+    ModelChanged {
+        session: SessionId,
+        rev: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<ReviewAuthor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
     /// The set of open sessions changed; re-read [`Command::SessionList`].
     SessionsChanged,
     /// The session's review changed; re-read [`Command::ReviewGet`].
@@ -884,6 +900,8 @@ mod tests {
         let evt = Reply::Event(Event::ModelChanged {
             session: SessionId(3),
             rev: 9,
+            author: None,
+            note: None,
         });
         let s = serde_json::to_string(&evt).unwrap();
         let back: Reply = serde_json::from_str(&s).unwrap();

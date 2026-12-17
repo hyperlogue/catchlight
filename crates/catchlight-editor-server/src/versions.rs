@@ -524,9 +524,11 @@ impl Editor {
         })
     }
 
+    /// `stamp` is recorded with a restore.
     pub(crate) fn version(
         &self,
         command: Command,
+        stamp: &EditStamp,
         payload: &mut Option<Payload>,
     ) -> Result<Captured<ResponseBody>, EditorError> {
         match command {
@@ -578,7 +580,7 @@ impl Editor {
                 let (info, bytes, _) = self.versions_of(session, version)?.value;
                 let job = self.with_session(session, |s| s.versions.job(&s.files, version))?;
                 let model = Model::from_clm_bytes(&bytes)?;
-                self.edit_session_captured(session, |s| {
+                self.edit_session_captured(session, stamp, |s| {
                     s.check_revision(if_rev)?;
                     s.files.restore_tuning(version)?;
                     s.model.replace_from(&model);
@@ -671,10 +673,7 @@ mod tests {
 
         fn send(&mut self, command: Command) -> Reply {
             self.next += 1;
-            self.editor.handle(Request {
-                id: self.next,
-                command,
-            })
+            self.editor.handle(Request::new(self.next, command))
         }
 
         fn ok(&mut self, command: Command) -> ResponseBody {
@@ -731,10 +730,7 @@ mod tests {
         fn bytes(&mut self, version: u64) -> Vec<u8> {
             let session = self.session;
             let (reply, payload) = self.editor.handle_with(
-                Request {
-                    id: 99,
-                    command: Command::VersionGet { session, version },
-                },
+                Request::new(99, Command::VersionGet { session, version }),
                 Attachments::none(),
             );
             assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
@@ -785,15 +781,15 @@ mod tests {
             };
             let attachments: Attachments = std::iter::once(("texture".to_owned(), png)).collect();
             let (reply, _) = self.editor.handle_with(
-                Request {
-                    id: 98,
-                    command: Command::TextureAdd {
+                Request::new(
+                    98,
+                    Command::TextureAdd {
                         session,
                         node,
                         encoding: TextureEncoding::Png,
                         texture: None,
                     },
-                },
+                ),
                 attachments,
             );
             assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
@@ -1051,13 +1047,13 @@ mod tests {
         }
         assert!(
             f.editor
-                .handle(Request {
-                    id: 1,
-                    command: Command::PresenceSet {
+                .handle(Request::new(
+                    1,
+                    Command::PresenceSet {
                         session: opened,
                         presence: Presence::default(),
-                    },
-                })
+                    }
+                ))
                 .is_ok_reply(),
             "looking around is no edit"
         );

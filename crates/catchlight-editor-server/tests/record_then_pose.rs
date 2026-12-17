@@ -11,7 +11,7 @@ use catchlight_editor_protocol::{
 use catchlight_editor_server::{Attachments, Editor};
 
 fn body(ed: &Editor, id: u64, command: Command) -> ResponseBody {
-    match ed.handle(Request { id, command }) {
+    match ed.handle(Request::new(id, command)) {
         Reply::Ok { body, .. } => body,
         other => panic!("expected Ok, got {other:?}"),
     }
@@ -145,13 +145,13 @@ fn open_bytes(editor: &Editor, title: &str, bytes: Vec<u8>) -> SessionId {
     attachments.insert("model", bytes);
     match editor
         .handle_with(
-            Request {
-                id: 0,
-                command: Command::SessionNew {
+            Request::new(
+                0,
+                Command::SessionNew {
                     name: Some(title.to_string()),
                     source: Some(catchlight_editor_protocol::SessionSource::Clm {}),
                 },
-            },
+            ),
             attachments,
         )
         .0

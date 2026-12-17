@@ -14,13 +14,13 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let editor = Editor::new();
-        let session = match editor.handle(Request {
-            id: 1,
-            command: Command::SessionNew {
+        let session = match editor.handle(Request::new(
+            1,
+            Command::SessionNew {
                 name: None,
                 source: None,
             },
-        }) {
+        )) {
             Reply::Ok {
                 body: ResponseBody::Session { session, .. },
                 ..
@@ -44,10 +44,7 @@ impl Fixture {
 
     fn send(&mut self, command: Command) -> Reply {
         self.next += 1;
-        self.editor.handle(Request {
-            id: self.next,
-            command,
-        })
+        self.editor.handle(Request::new(self.next, command))
     }
 
     fn ok(&mut self, command: Command) -> ResponseBody {
@@ -223,13 +220,8 @@ impl Fixture {
         self.next += 1;
         let mut attachments = Attachments::none();
         attachments.insert(name, bytes.to_vec());
-        self.editor.handle_with(
-            Request {
-                id: self.next,
-                command,
-            },
-            attachments,
-        )
+        self.editor
+            .handle_with(Request::new(self.next, command), attachments)
     }
 
     fn upload(&mut self, bytes: &[u8]) -> Reply {
@@ -252,10 +244,7 @@ impl Fixture {
         self.next += 1;
         let session = self.session;
         match self.editor.handle_with(
-            Request {
-                id: self.next,
-                command: Command::ReviewImageGet { session, image },
-            },
+            Request::new(self.next, Command::ReviewImageGet { session, image }),
             Attachments::none(),
         ) {
             (Reply::Ok { .. }, Some(payload)) => Ok(payload),

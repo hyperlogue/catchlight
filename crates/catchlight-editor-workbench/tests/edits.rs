@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use catchlight_core::ScratchTransform;
 use catchlight_core::Vec3;
-use catchlight_editor_protocol::{Command, ErrorCode, ResponseBody};
+use catchlight_editor_protocol::{Command, ErrorCode, ResponseBody, ReviewAuthor};
 use catchlight_editor_workbench::NoticeLevel;
 
 use common::{Bench, add_group, add_param, body, gated, root};
@@ -193,4 +193,29 @@ fn reset_pose_clears_params_and_live_inputs_and_is_never_an_edit() {
     assert!(replica.inputs().expressions.is_empty());
     assert_eq!(replica.rev(), rev);
     assert!(replica.scene().frame_wanted());
+}
+
+#[test]
+fn an_edit_made_here_is_recorded_as_the_persons() {
+    let mut bench = bench();
+    let wb = &mut bench.workbench;
+    let session = wb.new_session().unwrap();
+    let parent = root(wb, session);
+    wb.send(add_group(session, parent, "Head")).unwrap();
+    let history = wb
+        .send(Command::EditHistoryGet {
+            session,
+            if_rev: None,
+        })
+        .unwrap();
+    let ResponseBody::EditHistory { entries, .. } = history.body else {
+        panic!("expected the history, got {:?}", history.body);
+    };
+    assert_eq!(
+        entries[1].author,
+        Some(ReviewAuthor::Human {
+            id: None,
+            name: None
+        })
+    );
 }

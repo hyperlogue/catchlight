@@ -104,7 +104,7 @@ pub fn run(cli: &Cli, args: &VersionArgs, stream: &mut transport::Transport) -> 
             version: *version,
         },
     };
-    let reply = stream.call(Request { id: 1, command }, siblings)?;
+    let reply = stream.call(Request::new(1, command), siblings)?;
     if let (
         VersionCmd::Export { out, .. },
         Reply::Ok {

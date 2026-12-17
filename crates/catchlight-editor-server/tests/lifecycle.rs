@@ -21,7 +21,7 @@ use catchlight_editor_protocol::*;
 use catchlight_editor_server::{Attachments, Editor, Payload, Storage};
 
 const fn request(command: Command) -> Request {
-    Request { id: 1, command }
+    Request::new(1, command)
 }
 
 fn send(editor: &Editor, command: Command) -> Reply {

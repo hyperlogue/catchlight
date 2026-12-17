@@ -105,7 +105,7 @@ fn an_observer_hears_every_change_until_its_subscription_drops() {
         },
     )));
     match lock(&seen).as_slice() {
-        [Event::ModelChanged { session, rev }] => {
+        [Event::ModelChanged { session, rev, .. }] => {
             assert_eq!(*session, s);
             assert_eq!(*rev, 1, "the event carries the revision after the edit");
         }
@@ -206,7 +206,7 @@ fn body(reply: Reply) -> ResponseBody {
 }
 
 fn req(id: u64, command: Command) -> Request {
-    Request { id, command }
+    Request::new(id, command)
 }
 
 fn session_of(b: ResponseBody) -> SessionId {

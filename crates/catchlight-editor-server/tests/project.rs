@@ -25,7 +25,7 @@ fn editor(dir: &Path) -> Editor {
 }
 
 fn send(editor: &Editor, command: Command) -> Reply {
-    editor.handle(Request { id: 1, command })
+    editor.handle(Request::new(1, command))
 }
 
 fn ok(reply: Reply) -> ResponseBody {
@@ -623,10 +623,7 @@ fn comment_with(editor: &Editor, session: SessionId, body: &str, image: Vec<u8>)
     let attachments: catchlight_editor_server::Attachments =
         std::iter::once(("image".to_owned(), image)).collect();
     let (reply, _) = editor.handle_with(
-        Request {
-            id: 1,
-            command: Command::ReviewImageAdd { session },
-        },
+        Request::new(1, Command::ReviewImageAdd { session }),
         attachments,
     );
     let ResponseBody::ReviewImage { image } = ok(reply) else {
@@ -662,10 +659,7 @@ fn review(editor: &Editor, session: SessionId) -> Review {
 
 fn image_bytes(editor: &Editor, session: SessionId, image: u64) -> Vec<u8> {
     let (reply, payload) = editor.handle_with(
-        Request {
-            id: 1,
-            command: Command::ReviewImageGet { session, image },
-        },
+        Request::new(1, Command::ReviewImageGet { session, image }),
         catchlight_editor_server::Attachments::none(),
     );
     ok(reply);
@@ -700,10 +694,7 @@ fn versions(editor: &Editor, session: SessionId) -> (Vec<VersionInfo>, Kept) {
 
 fn version_bytes(editor: &Editor, session: SessionId, version: u64) -> Vec<u8> {
     let (reply, payload) = editor.handle_with(
-        Request {
-            id: 1,
-            command: Command::VersionGet { session, version },
-        },
+        Request::new(1, Command::VersionGet { session, version }),
         catchlight_editor_server::Attachments::none(),
     );
     ok(reply);

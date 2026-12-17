@@ -361,7 +361,7 @@ fn file_editor(dir: &Path) -> Editor {
 }
 
 fn ok(editor: &Editor, command: Command) -> ResponseBody {
-    match editor.handle(Request { id: 1, command }) {
+    match editor.handle(Request::new(1, command)) {
         Answer::Ok { body, .. } => body,
         other => panic!("{other:?}"),
     }

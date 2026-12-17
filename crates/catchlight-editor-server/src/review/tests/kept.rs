@@ -63,13 +63,13 @@ impl Fixture {
     /// A new session on an editor that keeps projects in `models`.
     fn keeping(models: &Arc<Models>) -> Self {
         let editor = Editor::with_storage(models.clone());
-        let session = match editor.handle(Request {
-            id: 1,
-            command: Command::SessionNew {
+        let session = match editor.handle(Request::new(
+            1,
+            Command::SessionNew {
                 name: None,
                 source: None,
             },
-        }) {
+        )) {
             Reply::Ok {
                 body: ResponseBody::Session { session, .. },
                 ..
@@ -82,13 +82,13 @@ impl Fixture {
     /// The first session of the project at `key`, opened by a fresh editor.
     fn reopened(models: &Arc<Models>, key: &str) -> Self {
         let editor = Editor::with_storage(models.clone());
-        let session = match editor.handle(Request {
-            id: 1,
-            command: Command::SessionOpen {
+        let session = match editor.handle(Request::new(
+            1,
+            Command::SessionOpen {
                 path: key.into(),
                 unlocked: false,
             },
-        }) {
+        )) {
             Reply::Ok {
                 body: ResponseBody::Session { session, .. },
                 ..

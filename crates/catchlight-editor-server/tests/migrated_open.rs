@@ -21,13 +21,13 @@ fn opened_from(model: Vec<u8>) -> Vec<String> {
     let mut attachments = Attachments::none();
     attachments.insert("model", model);
     let (reply, _) = Editor::new().handle_with(
-        Request {
-            id: 1,
-            command: Command::SessionNew {
+        Request::new(
+            1,
+            Command::SessionNew {
                 name: None,
                 source: Some(SessionSource::Clm {}),
             },
-        },
+        ),
         attachments,
     );
     let Reply::Ok {
@@ -53,13 +53,13 @@ fn a_hundred_spines_open_with_a_few_warnings() {
 #[test]
 fn a_new_session_has_nothing_to_warn_about() {
     let (reply, _) = Editor::new().handle_with(
-        Request {
-            id: 1,
-            command: Command::SessionNew {
+        Request::new(
+            1,
+            Command::SessionNew {
                 name: None,
                 source: None,
             },
-        },
+        ),
         Attachments::none(),
     );
     let Reply::Ok {
@@ -109,13 +109,13 @@ fn the_committed_format_5_model_opens_by_path_without_its_spines() {
     let dir = legacy_dir("migrated-open-legacy");
     let editor = Editor::with_storage(Arc::new(FileStorage::new(&dir).unwrap()));
 
-    let reply = editor.handle(Request {
-        id: 1,
-        command: Command::SessionOpen {
+    let reply = editor.handle(Request::new(
+        1,
+        Command::SessionOpen {
             path: "format5_spines.clm".into(),
             unlocked: false,
         },
-    });
+    ));
     let Reply::Ok {
         body: ResponseBody::Session { session, warnings },
         ..
@@ -125,10 +125,7 @@ fn the_committed_format_5_model_opens_by_path_without_its_spines() {
     };
     assert_eq!(warnings, LEGACY);
 
-    let reply = editor.handle(Request {
-        id: 2,
-        command: Command::NodeTree { session },
-    });
+    let reply = editor.handle(Request::new(2, Command::NodeTree { session }));
     let Reply::Ok {
         body: ResponseBody::Tree { root },
         ..
@@ -162,13 +159,10 @@ fn the_session_list_repeats_what_opening_each_session_changed() {
             source: None,
         },
     ] {
-        let reply = editor.handle(Request { id: 1, command });
+        let reply = editor.handle(Request::new(1, command));
         assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
     }
-    let reply = editor.handle(Request {
-        id: 2,
-        command: Command::SessionList,
-    });
+    let reply = editor.handle(Request::new(2, Command::SessionList));
     let Reply::Ok {
         body: ResponseBody::Sessions { sessions, .. },
         ..

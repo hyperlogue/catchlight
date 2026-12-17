@@ -49,7 +49,7 @@ fn clm_bytes() -> Vec<u8> {
 }
 
 const fn req(id: u64, command: Command) -> Request {
-    Request { id, command }
+    Request::new(id, command)
 }
 
 fn ok(reply: &Reply) -> &ResponseBody {

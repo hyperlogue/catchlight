@@ -298,15 +298,15 @@ fn part(
     let mut attachments = Attachments::none();
     attachments.insert("texture", PIXEL_PNG.to_vec());
     let (reply, _) = bench.host.handle_with(
-        Request {
-            id: 7000,
-            command: Command::TextureAdd {
+        Request::new(
+            7000,
+            Command::TextureAdd {
                 session,
                 node: part.clone(),
                 encoding: TextureEncoding::default(),
                 texture: None,
             },
-        },
+        ),
         attachments,
     );
     body(reply);

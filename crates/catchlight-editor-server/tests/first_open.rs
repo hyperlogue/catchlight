@@ -36,13 +36,13 @@ fn a_param_deleted_in_the_first_model_opened_drops_its_lane() {
     attachments.insert("model", bytes);
     let session = match editor
         .handle_with(
-            Request {
-                id: 1,
-                command: Command::SessionNew {
+            Request::new(
+                1,
+                Command::SessionNew {
                     name: None,
                     source: Some(SessionSource::Clm {}),
                 },
-            },
+            ),
             attachments,
         )
         .0
@@ -53,7 +53,7 @@ fn a_param_deleted_in_the_first_model_opened_drops_its_lane() {
         } => session,
         other => panic!("session_create: {other:?}"),
     };
-    let ok = |id, command| match editor.handle(Request { id, command }) {
+    let ok = |id, command| match editor.handle(Request::new(id, command)) {
         Reply::Ok { body, .. } => body,
         other => panic!("expected Ok, got {other:?}"),
     };

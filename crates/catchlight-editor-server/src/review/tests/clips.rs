@@ -91,10 +91,7 @@ impl Fixture {
         self.next += 1;
         let session = self.session;
         match self.editor.handle_with(
-            Request {
-                id: self.next,
-                command: Command::ReviewClipSoundGet { session, clip },
-            },
+            Request::new(self.next, Command::ReviewClipSoundGet { session, clip }),
             Attachments::none(),
         ) {
             (Reply::Ok { .. }, Some(payload)) => Ok(payload),

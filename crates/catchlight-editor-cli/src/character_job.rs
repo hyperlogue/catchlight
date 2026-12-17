@@ -359,7 +359,7 @@ pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Res
     if !files.is_empty() {
         siblings.insert("files".into(), files.into());
     }
-    let reply = stream.call(Request { id: 1, command }, siblings)?;
+    let reply = stream.call(Request::new(1, command), siblings)?;
     let failed = matches!(reply, Reply::Err { .. });
     match (action, &reply) {
         (JobCmd::Copy { out, .. }, Reply::Ok { .. }) if !cli.json => {
@@ -382,10 +382,7 @@ fn wait(cli: &Cli, session: SessionId, stream: &mut transport::Transport) -> Res
     let mut told: Vec<(JobUnit, String)> = Vec::new();
     loop {
         let reply = stream.call(
-            Request {
-                id: 1,
-                command: Command::CharacterJobGet { session },
-            },
+            Request::new(1, Command::CharacterJobGet { session }),
             Map::new(),
         )?;
         let job = match reply {

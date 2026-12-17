@@ -366,13 +366,7 @@ pub fn render(cli: &Cli, args: &RenderArgs, stream: &mut transport::Transport) -
     let session = resolve_session(cli)?;
     let mut siblings = Map::new();
     siblings.insert("out".into(), Value::String(absolute(&args.out)?));
-    let reply = stream.call(
-        Request {
-            id: 1,
-            command: args.command(session),
-        },
-        siblings,
-    )?;
+    let reply = stream.call(Request::new(1, args.command(session)), siblings)?;
     match &reply {
         Reply::Ok { body, .. } if !cli.json => {
             print!("{}", describe(body, Some(&args.out)).unwrap_or_default());

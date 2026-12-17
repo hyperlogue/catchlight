@@ -15,13 +15,13 @@ use catchlight_editor_server::{Editor, serve_unix};
 /// A new editor at `name`, holding its session 1.
 fn serve(dir: &Path, name: &str) {
     let editor = Arc::new(Editor::new());
-    let opened = editor.handle(Request {
-        id: 1,
-        command: Wire::SessionNew {
+    let opened = editor.handle(Request::new(
+        1,
+        Wire::SessionNew {
             name: None,
             source: None,
         },
-    });
+    ));
     assert!(matches!(opened, Reply::Ok { .. }), "{opened:?}");
     let socket = dir.join(name);
     // A listener left behind keeps its thread, unreachable once its path is gone.

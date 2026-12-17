@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use catchlight_editor_protocol::{
     ApiKeySource, Command, ErrorCode, ExpressionArtKind, ImageService, JobServiceChoice,
-    JobSettings, JobTuningValue, Reply, Request, ResponseBody, RigOptions, SessionId,
+    JobSettings, JobTuningValue, Reply, ResponseBody, RigOptions, SessionId,
 };
 use catchlight_editor_server::character_job::{
     self as host_job, CharacterJob, CharacterJobs, Cost, DRAWING, GivenLayers, ImageServices,
@@ -766,7 +766,10 @@ fn ask_with(
     command: Command,
     attachments: Attachments,
 ) -> Result<ResponseBody, String> {
-    match host.handle_with(Request { id: 0, command }, attachments).0 {
+    match host
+        .handle_with(crate::host::by_person(0, command), attachments)
+        .0
+    {
         Reply::Ok { body, .. } => Ok(body),
         Reply::Err { message, .. } => Err(message),
         other => Err(format!("the host answered {other:?}")),
@@ -2167,7 +2170,9 @@ impl Workbench {
             services,
             if_revision: Some(loaded.job.revision()),
         };
-        if let Reply::Err { code, message, .. } = self.host().handle(Request { id: 0, command }) {
+        if let Reply::Err { code, message, .. } =
+            self.host().handle(crate::host::by_person(0, command))
+        {
             let message = if code == ErrorCode::RevisionConflict {
                 JOB_CHANGED.to_owned()
             } else {
@@ -2311,7 +2316,7 @@ impl Workbench {
         };
         let session = run.job;
         let command = Command::CharacterJobCancel { session };
-        if let Reply::Err { message, .. } = self.host().handle(Request { id: 0, command }) {
+        if let Reply::Err { message, .. } = self.host().handle(crate::host::by_person(0, command)) {
             tracing::debug!(session = session.0, "the run was not stopped: {message}");
         }
         self.changes.bump();
@@ -2359,12 +2364,12 @@ impl Workbench {
                 "Reading the image model",
                 None,
                 move |host| {
-                    host.handle(Request {
-                        id: 0,
-                        command: Command::ImageModelGet {
+                    host.handle(crate::host::by_person(
+                        0,
+                        Command::ImageModelGet {
                             service: Some(service),
                         },
-                    })
+                    ))
                 },
                 move |workbench, reply| workbench.job_image_model_read(service, reply, ""),
                 |workbench, failure| workbench.panel().error = Some(failure),
@@ -2442,14 +2447,14 @@ impl Workbench {
                         (None, false, key)
                     }
                 };
-                let request = Request {
-                    id: 0,
-                    command: Command::ImageModelSet {
+                let request = crate::host::by_person(
+                    0,
+                    Command::ImageModelSet {
                         service: Some(service),
                         model,
                         remove_key,
                     },
-                };
+                );
                 (host.handle_with(request, attachments).0, secret)
             },
             move |workbench, (reply, secret)| {
@@ -2581,7 +2586,7 @@ impl Workbench {
                 session: id,
                 replace_hand_edits: over_hand_edits,
             };
-            match host.handle(Request { id: 0, command }) {
+            match host.handle(crate::host::by_person(0, command)) {
                 Reply::Ok {
                     body:
                         ResponseBody::CharacterJobRigged {

@@ -62,10 +62,7 @@ fn model() -> Model {
 }
 
 fn send(editor: &Editor, command: Value) -> Reply {
-    editor.handle(Request {
-        id: 1,
-        command: serde_json::from_value(command).unwrap(),
-    })
+    editor.handle(Request::new(1, serde_json::from_value(command).unwrap()))
 }
 
 fn ok(editor: &Editor, command: Value) {
@@ -81,13 +78,13 @@ fn session() -> (Editor, SessionId) {
     attachments.insert("model", model().to_clm_bytes().unwrap());
     let session = match editor
         .handle_with(
-            Request {
-                id: 1,
-                command: Command::SessionNew {
+            Request::new(
+                1,
+                Command::SessionNew {
                     name: None,
                     source: Some(SessionSource::Clm {}),
                 },
-            },
+            ),
             attachments,
         )
         .0
@@ -145,10 +142,7 @@ fn preview(editor: &Editor, session: SessionId, options: Value) -> image::RgbaIm
     command["cmd"] = "preview_render".into();
     command["session"] = session.0.into();
     let (reply, payload) = editor.handle_with(
-        Request {
-            id: 1,
-            command: serde_json::from_value(command).unwrap(),
-        },
+        Request::new(1, serde_json::from_value(command).unwrap()),
         Attachments::none(),
     );
     let Reply::Ok {

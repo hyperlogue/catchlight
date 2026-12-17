@@ -161,6 +161,18 @@ Operation names follow the commands. A shape the editor does not accept is
 refused before anything changes, with the reason. `request -` sends any
 protocol command as JSON on stdin when no typed command fits.
 
+Say why with every edit. `--note "<why>"` goes with any edit command, a
+batch included, as one line of at most 280 bytes; the editor keeps it in
+history beside your name and shows the user "claude: calmer hair sway" as
+the change lands. Your edits carry the identity your review comments do
+(section 6); `--name` changes only the name shown.
+
+```sh
+catchlight-editor-cli param set hair.sway --default 0.25 --note "calmer hair sway"
+catchlight-editor-cli edit edits.json --note "fit the fringe to the drawing"
+catchlight-editor-cli history          # each entry: revisions, who, their note
+```
+
 A model can map the standard humanoid controls onto its params, mark its
 zones by node and its landmarks by vertex, and carry named expressions
 and visemes. Each of these edits is one undo step, prints its result as
@@ -214,6 +226,8 @@ seen; on that failure, read again and redo the edit against what is there now.
 Never retry a refused edit blindly.
 
 - `undo` / `redo` step through history, the user's edits included.
+  `history` says who made each entry: an agent by name, `the person` for
+  the user's own, `someone` for a client that declared nobody.
 - `presence get` shows the pose and selection the user's Editor last published:
   how to tell which part they mean by "this one".
 - `presence set --param <id>=<value> --camera <centre x>,<centre y>,<height>`

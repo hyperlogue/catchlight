@@ -61,13 +61,13 @@ impl Fixture {
         attachments.insert("model", model.to_clm_bytes().unwrap());
         let session = match editor
             .handle_with(
-                Request {
-                    id: 1,
-                    command: Command::SessionNew {
+                Request::new(
+                    1,
+                    Command::SessionNew {
                         name: None,
                         source: Some(SessionSource::Clm {}),
                     },
-                },
+                ),
                 attachments,
             )
             .0
@@ -87,10 +87,7 @@ impl Fixture {
 
     fn send(&mut self, command: Command) -> Reply {
         self.next += 1;
-        self.editor.handle(Request {
-            id: self.next,
-            command,
-        })
+        self.editor.handle(Request::new(self.next, command))
     }
 
     fn ok(&mut self, command: Command) -> ResponseBody {

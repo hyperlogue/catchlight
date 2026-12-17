@@ -562,7 +562,10 @@ Project it is kept in, if any.
 
 **History**:
 A session's record of its edits, which can be undone, redone or jumped
-through. Bounded: the oldest entries fall away.
+through. Bounded: the oldest entries fall away. Each entry keeps its
+**author**, the person or an agent as its client declared, and the author's
+**note**: one line on why. Undo and redo move between entries and change
+neither.
 
 **Revision**:
 A session's increasing publication number, advanced by a changed edit or
