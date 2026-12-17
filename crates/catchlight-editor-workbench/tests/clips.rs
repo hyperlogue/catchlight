@@ -220,12 +220,7 @@ fn clips_are_listed_by_round_newest_first_then_the_models_animations() {
         .unwrap()
         .model()
         .extension::<catchlight_extension_animations::Animations>()
-        .map_or_default(|a| {
-            a.clips()
-                .filter(|c| c.length > 0)
-                .map(|c| c.name)
-                .collect()
-        });
+        .map_or_default(|a| a.clips().filter(|c| c.length > 0).map(|c| c.name).collect());
     assert_eq!(
         list.animations
             .iter()
