@@ -12,7 +12,7 @@ use crate::commands::{
     param::ParamCmd, presence::PresenceCmd, rename::RenameCmd, session::SessionCmd, slot::SlotCmd,
     texture::TextureCmd, weld::WeldCmd,
 };
-use crate::{extension, official, review, version};
+use crate::{character_job, extension, official, review, version};
 
 const ID_HELP: &str = "\
 Nodes, params, textures and slots are named by their Id: one or more of
@@ -206,6 +206,13 @@ pub enum Cmd {
     /// Saved versions: numbered snapshots of the model to compare, restore or
     /// point a reply at.
     Version(version::VersionArgs),
+    /// The session's character job: a new character made from a drawing or
+    /// layers by paid image models, then rigged into its model.
+    #[command(alias = "job")]
+    CharacterJob {
+        #[command(subcommand)]
+        action: character_job::JobCmd,
+    },
     /// Vendor data the model carries under its own key, and every
     /// extension's warnings.
     Extension {

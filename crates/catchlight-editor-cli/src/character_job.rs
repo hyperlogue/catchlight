@@ -1,0 +1,720 @@
+//! `character-job`: the session's character job, as the Editor's
+//! **New Character from Drawing** panel runs it.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Map, Value};
+
+use super::*;
+use crate::args::wire_enum;
+
+#[derive(Subcommand)]
+pub enum JobCmd {
+    /// Print the job: its files and versions, layer sets, units and what a
+    /// run of the whole job asks for, the latest run, rig settings and
+    /// what has been spent. Paid image-model keys are only said to be set.
+    Get,
+    /// Start the session's job from a drawing, from layers (a PSD or a
+    /// See-through folder), or from nothing. The session must be kept in
+    /// a `.clp` project before anything is generated.
+    Create {
+        /// The drawing to split, or the original drawing of the layers.
+        #[arg(long)]
+        drawing: Option<PathBuf>,
+        /// A colour PSD, or a folder of a See-through export.
+        #[arg(long)]
+        layers: Option<PathBuf>,
+        /// Where they came from, as the versions list says.
+        #[arg(long = "file-name")]
+        file_name: Option<String>,
+    },
+    /// Change rig settings, services, prompts and the units the whole job
+    /// runs. Everything given is checked before anything changes.
+    Set {
+        #[arg(long, value_parser = parse_switch)]
+        blush: Option<bool>,
+        #[arg(long = "hair-shadow", value_parser = parse_switch)]
+        hair_shadow: Option<bool>,
+        #[arg(long = "clothing-shadows", value_parser = parse_switch)]
+        clothing_shadows: Option<bool>,
+        #[arg(long = "tune-hair", value_parser = parse_switch)]
+        tune_hair: Option<bool>,
+        /// Set a rig tuning value: `KEY=VALUE`, or `KEY=default` to drop it
+        /// (repeatable). `get` lists the keys with their ranges.
+        #[arg(long = "tune")]
+        tune: Vec<String>,
+        /// Drop every tuning value first.
+        #[arg(long = "reset-tuning")]
+        reset_tuning: bool,
+        /// The service that draws a picture: `UNIT=gemini|openai|default`
+        /// (repeatable). The layers are always split by Gemini.
+        #[arg(long = "service")]
+        services: Vec<String>,
+        /// The job's own prompt for a unit, read from a file:
+        /// `UNIT=PATH` (repeatable).
+        #[arg(long = "prompt-file")]
+        prompt_files: Vec<String>,
+        /// Go back to a unit's default prompt (repeatable).
+        #[arg(long = "default-prompt", value_parser = parse_unit)]
+        default_prompts: Vec<JobUnit>,
+        /// The units a run of the whole job may ask for, comma-separated,
+        /// or `all`.
+        #[arg(long)]
+        units: Option<String>,
+    },
+    /// Start a run of UNITs and those they need (`body`, `face`,
+    /// `mouth_sheet`, `closed_eyes`, `head_graph`), or of the whole job; each request is
+    /// paid. Answers at once unless `--wait`.
+    Run {
+        #[arg(value_parser = parse_unit)]
+        units: Vec<JobUnit>,
+        /// For this run only: `UNIT=gemini|openai` (repeatable).
+        #[arg(long = "service")]
+        services: Vec<String>,
+        /// Refused unless the job is still at this revision, as `get` said.
+        #[arg(long = "if-revision")]
+        if_revision: Option<u64>,
+        /// Print each unit as it starts and ends, until the run is over.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Stop the run before its next request; what it paid for is kept.
+    Cancel,
+    /// Make a version of a file current; `layers/` takes a layer set.
+    Select { key: String, version: u32 },
+    /// Give PATH as the current version of the file KEY. For `layers/`,
+    /// PATH is a colour PSD or a See-through folder.
+    Give {
+        key: String,
+        path: PathBuf,
+        /// Where it came from, as the versions list says.
+        #[arg(long = "file-name")]
+        file_name: Option<String>,
+    },
+    /// Write a file of the job: a version, else the current one. A layer
+    /// comes on the canvas; `layers/` is the layer set put together.
+    Copy {
+        key: String,
+        #[arg(long)]
+        version: Option<u32>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Rig the model from the job's current files and settings, as one
+    /// undoable edit. Refused while the model holds changes made by hand,
+    /// unless `--replace-hand-edits`, which first saves it as a version.
+    Rig {
+        #[arg(long = "replace-hand-edits")]
+        replace_hand_edits: bool,
+    },
+}
+
+fn parse_switch(s: &str) -> Result<bool> {
+    match s {
+        "on" | "true" | "yes" => Ok(true),
+        "off" | "false" | "no" => Ok(false),
+        other => bail!("{other:?}: on or off"),
+    }
+}
+
+fn parse_unit(s: &str) -> std::result::Result<JobUnit, String> {
+    wire_enum(&s.replace('-', "_"))
+}
+
+fn unit_pairs(pairs: &[String]) -> Result<Vec<(JobUnit, &str)>> {
+    pairs
+        .iter()
+        .map(|pair| {
+            let (unit, value) = pair
+                .split_once('=')
+                .ok_or_else(|| anyhow!("{pair:?}: UNIT=VALUE"))?;
+            Ok((parse_unit(unit).map_err(|e| anyhow!(e))?, value))
+        })
+        .collect()
+}
+
+fn services(pairs: &[String], default: bool) -> Result<Vec<JobServiceChoice>> {
+    unit_pairs(pairs)?
+        .into_iter()
+        .map(|(unit, service)| {
+            let service = match service {
+                "default" if default => None,
+                service => Some(wire_enum(service).map_err(|e| anyhow!(e))?),
+            };
+            Ok(JobServiceChoice { unit, service })
+        })
+        .collect()
+}
+
+/// Each file of `dir` the editor may take from a See-through export, named
+/// from the folder itself as a folder picker names them.
+fn folder(dir: &Path, files: &mut Map<String, Value>) -> Result<()> {
+    fn walk(dir: &Path, name: &str, files: &mut Map<String, Value>) -> Result<()> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let Some(file) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let named = format!("{name}/{file}");
+            if entry.file_type()?.is_dir() {
+                walk(&entry.path(), &named, files)?;
+                continue;
+            }
+            let lower = file.to_lowercase();
+            let used = [".png", ".json", ".psd"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
+                && !lower.ends_with("_depth.png")
+                && !lower.ends_with("_depth.psd");
+            if used {
+                let path = entry.path();
+                let path = path
+                    .to_str()
+                    .ok_or_else(|| anyhow!("{}: not a UTF-8 path", path.display()))?;
+                files.insert(format!("folder:{named}"), absolute(path)?.into());
+            }
+        }
+        Ok(())
+    }
+    let name = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| anyhow!("{}: no folder name", dir.display()))?;
+    walk(dir, name, files)
+}
+
+fn path_str(path: &Path) -> Result<String> {
+    absolute(
+        path.to_str()
+            .ok_or_else(|| anyhow!("{}: not a UTF-8 path", path.display()))?,
+    )
+}
+
+/// `layers` as attachments: a PSD as `psd`, a folder file by file.
+fn attach_layers(layers: &Path, files: &mut Map<String, Value>) -> Result<()> {
+    if layers.is_dir() {
+        folder(layers, files)
+    } else {
+        files.insert("psd".into(), path_str(layers)?.into());
+        Ok(())
+    }
+}
+
+fn file_name_of(path: &Path) -> Option<String> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+}
+
+pub fn run(cli: &Cli, action: &JobCmd, stream: &mut transport::Transport) -> Result<i32> {
+    let session = resolve_session(cli)?;
+    let mut files = Map::new();
+    let mut siblings = Map::new();
+    let command = match action {
+        JobCmd::Get => Command::CharacterJobGet { session },
+        JobCmd::Create {
+            drawing,
+            layers,
+            file_name,
+        } => {
+            if let Some(drawing) = drawing {
+                files.insert("drawing".into(), path_str(drawing)?.into());
+            }
+            if let Some(layers) = layers {
+                attach_layers(layers, &mut files)?;
+            }
+            let from = layers.as_ref().or(drawing.as_ref());
+            Command::CharacterJobCreate {
+                session,
+                file_name: file_name
+                    .clone()
+                    .or_else(|| from.and_then(|p| file_name_of(p))),
+            }
+        }
+        JobCmd::Set {
+            blush,
+            hair_shadow,
+            clothing_shadows,
+            tune_hair,
+            tune,
+            reset_tuning,
+            services: chosen,
+            prompt_files,
+            default_prompts,
+            units,
+        } => {
+            let tuning = tune
+                .iter()
+                .map(|pair| {
+                    let (key, value) = pair
+                        .split_once('=')
+                        .ok_or_else(|| anyhow!("{pair:?}: KEY=VALUE"))?;
+                    let value = match value {
+                        "default" => None,
+                        value => Some(
+                            value
+                                .parse()
+                                .map_err(|_| anyhow!("{key}: {value:?} is not a number"))?,
+                        ),
+                    };
+                    Ok(JobTuningValue {
+                        key: key.to_owned(),
+                        value,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            let mut prompts = Vec::new();
+            for (unit, path) in unit_pairs(prompt_files)? {
+                let prompt = std::fs::read_to_string(path)
+                    .map_err(|e| anyhow!("reading the prompt {path}: {e}"))?;
+                prompts.push(JobPromptChoice {
+                    unit,
+                    prompt: Some(prompt.trim_end().to_owned()),
+                });
+            }
+            prompts.extend(
+                default_prompts
+                    .iter()
+                    .map(|&unit| JobPromptChoice { unit, prompt: None }),
+            );
+            let units = match units.as_deref() {
+                None => None,
+                Some("all") => Some(vec![
+                    JobUnit::Body,
+                    JobUnit::Face,
+                    JobUnit::MouthSheet,
+                    JobUnit::ClosedEyes,
+                    JobUnit::HeadGraph,
+                ]),
+                Some(list) => Some(
+                    list.split(',')
+                        .map(|unit| parse_unit(unit.trim()).map_err(|e| anyhow!(e)))
+                        .collect::<Result<_>>()?,
+                ),
+            };
+            Command::CharacterJobSettingsSet {
+                session,
+                settings: JobSettings {
+                    blush: *blush,
+                    hair_shadow: *hair_shadow,
+                    clothing_shadows: *clothing_shadows,
+                    tune_hair: *tune_hair,
+                    tuning_reset: *reset_tuning,
+                    tuning,
+                    services: services(chosen, true)?,
+                    prompts,
+                    units,
+                },
+            }
+        }
+        JobCmd::Run {
+            units,
+            services: chosen,
+            if_revision,
+            ..
+        } => Command::CharacterJobRun {
+            session,
+            units: units.clone(),
+            services: services(chosen, false)?,
+            if_revision: *if_revision,
+        },
+        JobCmd::Cancel => Command::CharacterJobCancel { session },
+        JobCmd::Select { key, version } => Command::CharacterJobFileSelect {
+            session,
+            key: key.clone(),
+            version: *version,
+        },
+        JobCmd::Give {
+            key,
+            path,
+            file_name,
+        } => {
+            if key == "layers/" || key == "layers" {
+                attach_layers(path, &mut files)?;
+            } else {
+                files.insert("file".into(), path_str(path)?.into());
+            }
+            Command::CharacterJobFileGive {
+                session,
+                key: key.clone(),
+                file_name: file_name.clone().or_else(|| file_name_of(path)),
+            }
+        }
+        JobCmd::Copy { key, version, out } => {
+            siblings.insert("out".into(), path_str(out)?.into());
+            Command::CharacterJobFileGet {
+                session,
+                key: key.clone(),
+                version: *version,
+            }
+        }
+        JobCmd::Rig { replace_hand_edits } => Command::CharacterJobRig {
+            session,
+            replace_hand_edits: *replace_hand_edits,
+        },
+    };
+    if !files.is_empty() {
+        siblings.insert("files".into(), files.into());
+    }
+    let reply = stream.call(Request { id: 1, command }, siblings)?;
+    let failed = matches!(reply, Reply::Err { .. });
+    match (action, &reply) {
+        (JobCmd::Copy { out, .. }, Reply::Ok { .. }) if !cli.json => {
+            println!("wrote {}", out.display());
+        }
+        _ => print_reply(cli, &reply),
+    }
+    if failed {
+        return Ok(1);
+    }
+    match action {
+        JobCmd::Run { wait: true, .. } => wait(cli, session, stream),
+        _ => Ok(0),
+    }
+}
+
+/// Prints each unit of the session's run as it moves on, until the run is
+/// over; fails when a unit failed or the run stopped on an error.
+fn wait(cli: &Cli, session: SessionId, stream: &mut transport::Transport) -> Result<i32> {
+    let mut told: Vec<(JobUnit, String)> = Vec::new();
+    loop {
+        let reply = stream.call(
+            Request {
+                id: 1,
+                command: Command::CharacterJobGet { session },
+            },
+            Map::new(),
+        )?;
+        let job = match reply {
+            Reply::Ok {
+                body: ResponseBody::CharacterJob { job: Some(job) },
+                ..
+            } => job,
+            Reply::Ok { .. } => bail!("the session no longer has a character job"),
+            other => {
+                print_reply(cli, &other);
+                return Ok(1);
+            }
+        };
+        let run = job
+            .run
+            .as_ref()
+            .ok_or_else(|| anyhow!("the editor holds no run of this job"))?;
+        for unit in &run.units {
+            let said = state(&unit.state, false);
+            let before = told.iter_mut().find(|(u, _)| *u == unit.unit);
+            let changed = before.as_ref().is_none_or(|(_, was)| *was != said);
+            if changed && !cli.json && !matches!(unit.state, JobUnitState::Waiting) {
+                println!("{}: {said}", unit_name(unit.unit));
+            }
+            match before {
+                Some((_, was)) => *was = said,
+                None => told.push((unit.unit, said)),
+            }
+        }
+        if !run.going {
+            if cli.json {
+                println!("{}", serde_json::to_string(&job)?);
+            } else {
+                print!("{}", ended(&job, run));
+            }
+            let failed = run.error.is_some()
+                || run
+                    .units
+                    .iter()
+                    .any(|unit| matches!(unit.state, JobUnitState::Failed { .. }));
+            return Ok(i32::from(failed));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn ended(job: &CharacterJobInfo, run: &JobRunInfo) -> String {
+    let mut out = String::new();
+    match &run.error {
+        Some(error) => {
+            let _ = writeln!(out, "run {} stopped: {error}", run.run);
+        }
+        None => {
+            let _ = writeln!(out, "run {} is over", run.run);
+        }
+    }
+    let _ = writeln!(out, "spent {}", spent(&job.spent));
+    out
+}
+
+const fn unit_name(unit: JobUnit) -> &'static str {
+    match unit {
+        JobUnit::Body => "body",
+        JobUnit::Face => "face",
+        JobUnit::MouthSheet => "mouth_sheet",
+        JobUnit::ClosedEyes => "closed_eyes",
+        JobUnit::HeadGraph => "head_graph",
+    }
+}
+
+const fn service_name(service: ImageService) -> &'static str {
+    match service {
+        ImageService::Gemini => "gemini",
+        ImageService::OpenAi => "openai",
+    }
+}
+
+fn state(state: &JobUnitState, with_time: bool) -> String {
+    match state {
+        JobUnitState::Idle => "idle".into(),
+        JobUnitState::Waiting => "waiting".into(),
+        JobUnitState::Running {
+            seconds, expected, ..
+        } if with_time => format!("running {seconds} s, usually {expected} s"),
+        JobUnitState::Running { .. } => "running".into(),
+        JobUnitState::Done { seconds } => format!("done in {seconds} s"),
+        JobUnitState::Failed {
+            code,
+            message,
+            kept,
+        } => {
+            let kept = kept.map_or(String::new(), |r| format!(" (reply {r} is kept)"));
+            format!("failed [{}]: {message}{kept}", code_name(*code))
+        }
+        JobUnitState::Stopped => "stopped".into(),
+        JobUnitState::Skipped => "skipped".into(),
+    }
+}
+
+fn usd(usd: f64, unpriced: u32) -> String {
+    match unpriced {
+        0 => format!("about ${usd:.2}"),
+        n => format!("about ${usd:.2} and {n} of unknown price"),
+    }
+}
+
+fn requests(count: u32) -> String {
+    match count {
+        1 => "1 paid request".into(),
+        n => format!("{n} paid requests"),
+    }
+}
+
+fn spent(spent: &JobSpentInfo) -> String {
+    format!(
+        "{}, {}",
+        requests(spent.requests),
+        usd(spent.usd, spent.unpriced)
+    )
+}
+
+fn origin(origin: &JobOrigin) -> String {
+    match origin {
+        JobOrigin::Generated { service, model, .. } => {
+            format!("generated by {} {model}", service_name(*service))
+        }
+        JobOrigin::Given { file_name } => format!("given as {file_name}"),
+    }
+}
+
+fn plan(plan: &JobPlanInfo) -> String {
+    let units: Vec<String> = plan
+        .units
+        .iter()
+        .map(|unit| {
+            let paid = if unit.paid { "" } else { ", kept reply" };
+            format!(
+                "{} ({}{paid})",
+                unit_name(unit.unit),
+                service_name(unit.service)
+            )
+        })
+        .collect();
+    format!(
+        "{}: {}, {}, about {} s",
+        units.join(", "),
+        requests(plan.requests),
+        usd(plan.usd, plan.unpriced),
+        plan.seconds
+    )
+}
+
+const fn on(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+fn job(job: &CharacterJobInfo) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "character job {} (revision {})",
+        job.name, job.revision
+    );
+    let _ = writeln!(out, "files:");
+    for file in &job.files {
+        let state = match file.state {
+            JobFileState::AwaitingFile => "awaiting a file",
+            JobFileState::ReadyToGenerate => "ready to generate",
+            JobFileState::Generated => "generated",
+            JobFileState::Given => "given",
+        };
+        let mut line = format!("  {:<24} {state}", file.key);
+        if let Some(current) = file.current {
+            let _ = write!(line, ", version {current} current");
+        }
+        if file.versions.len() > 1 {
+            let ids: Vec<String> = file
+                .versions
+                .iter()
+                .map(|v| v.version.to_string())
+                .collect();
+            let _ = write!(line, " (versions {})", ids.join(", "));
+        }
+        if file.optional {
+            line.push_str(", optional");
+        }
+        if file.outdated {
+            line.push_str(", outdated");
+        }
+        let _ = writeln!(out, "{line}");
+    }
+    if !job.layer_sets.is_empty() {
+        let _ = writeln!(out, "layer sets:");
+        for set in &job.layer_sets {
+            let [w, h] = set.size;
+            let _ = writeln!(
+                out,
+                "  set {} {w}x{h}, {}{}{}",
+                set.set,
+                origin(&set.origin),
+                if set.current { ", current" } else { "" },
+                if set.outdated { ", outdated" } else { "" },
+            );
+        }
+    }
+    let _ = writeln!(out, "units:");
+    for unit in &job.units {
+        let price = unit
+            .usd
+            .map_or_else(|| "price unknown".into(), |p| format!("${p:.2}"));
+        let mut line = format!(
+            "  {:<12} {:<7} {price}, about {} s, {}",
+            unit_name(unit.unit),
+            service_name(unit.service),
+            unit.seconds,
+            state(&unit.state, true),
+        );
+        if !unit.included {
+            line.push_str(", left out of the whole job");
+        }
+        if unit.prompt_edited {
+            line.push_str(", own prompt");
+        }
+        if let Some(why) = &unit.unavailable {
+            let _ = write!(line, "; cannot run: {why}");
+        }
+        if let Some(why) = &unit.unusable {
+            let _ = write!(line, "; last reply unusable: {why}");
+        }
+        let _ = writeln!(out, "{line}");
+    }
+    match &job.whole.unavailable {
+        Some(why) => {
+            let _ = writeln!(out, "whole job: {why}");
+        }
+        None => {
+            let _ = writeln!(out, "whole job: {}", plan(&job.whole));
+        }
+    }
+    if let Some(run) = &job.run {
+        let mut line = format!("run {}: ", run.run);
+        if run.going {
+            line.push_str(if run.stopping { "stopping" } else { "going" });
+            if let Some(left) = run.seconds_left {
+                let _ = write!(line, ", about {left} s left");
+            }
+        } else {
+            line.push_str("over");
+        }
+        if let Some(error) = &run.error {
+            let _ = write!(line, "; stopped: {error}");
+        }
+        let _ = writeln!(out, "{line}");
+    }
+    let rig = &job.rig;
+    let options = rig.options;
+    let _ = writeln!(
+        out,
+        "rig: blush {}, hair shadow {}, clothing shadows {}, tune hair {}",
+        on(options.blush),
+        on(options.hair_shadow),
+        on(options.clothing_shadows),
+        on(options.tune_hair)
+    );
+    for tuning in rig.tuning.iter().filter(|t| t.value.is_some()) {
+        let _ = writeln!(
+            out,
+            "  tuning {} = {} (default {})",
+            tuning.key,
+            tuning.value.unwrap_or(tuning.default),
+            tuning.default
+        );
+    }
+    let rigged = match (&rig.unavailable, rig.rigged) {
+        (Some(why), _) => why.clone(),
+        (None, None) => "ready to rig".into(),
+        (None, Some(_)) if rig.outdated => "rigged from files or settings since changed".into(),
+        (None, Some(_)) => "rigged".into(),
+    };
+    let hand = if rig.hand_edited {
+        "; the model holds edits made by hand, which a rig replaces"
+    } else {
+        ""
+    };
+    let _ = writeln!(out, "  {rigged}{hand}");
+    for provider in &job.providers {
+        let key = match provider.key {
+            ApiKeySource::Missing => "no key",
+            ApiKeySource::Saved => "key saved",
+            ApiKeySource::Environment => "key from the environment",
+        };
+        let _ = writeln!(
+            out,
+            "provider {} {}, {key}",
+            service_name(provider.service),
+            provider.model
+        );
+    }
+    let _ = writeln!(out, "spent {}", spent(&job.spent));
+    out
+}
+
+/// A job reply as text.
+pub fn describe(body: &ResponseBody) -> String {
+    match body {
+        ResponseBody::CharacterJob { job: None } => "(this model has no character job)\n".into(),
+        ResponseBody::CharacterJob { job: Some(info) } => job(info),
+        ResponseBody::CharacterJobFile { key, version } => {
+            format!("{key}: version {version} is current\n")
+        }
+        ResponseBody::CharacterJobRun { run, plan: planned } => format!(
+            "run {} started: {}\n`character-job get` or `--wait` follows it\n",
+            run.run,
+            plan(planned)
+        ),
+        ResponseBody::CharacterJobRigged {
+            name,
+            warnings,
+            saved,
+        } => {
+            let mut out = format!("rigged {name}; `undo` takes it back\n");
+            if let Some(saved) = saved {
+                let _ = writeln!(out, "the model as it was is version {}", saved.version);
+            }
+            for warning in warnings {
+                let _ = writeln!(out, "warning: {warning}");
+            }
+            out
+        }
+        other => serde_json::to_string_pretty(other).unwrap_or_default() + "\n",
+    }
+}

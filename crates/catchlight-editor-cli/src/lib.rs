@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 mod args;
+mod character_job;
 mod cli;
 mod commands;
 mod compose;
@@ -146,6 +147,9 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
         Cmd::Presence { action } => presence::route(action),
         Cmd::Review(args) => review::route(args),
         Cmd::Version(args) => Route::typed(move |cli, stream, _| version::run(cli, args, stream)),
+        Cmd::CharacterJob { action } => {
+            Route::typed(move |cli, stream, _| character_job::run(cli, action, stream))
+        }
         Cmd::Extension { action } => {
             Route::typed(move |cli, stream, _| extension::run(cli, action, stream))
         }

@@ -55,6 +55,36 @@ catchlight-editor split portrait.png -o portrait-layers
 catchlight-editor rig portrait-layers -o portrait.clm
 ```
 
+Inside an editor the same work is the session's character job, which the
+Editor shows under **File › New Character from Drawing…**. It keeps every
+version of the drawing, layers, pictures and paid replies in the session's
+project, so save the session to a `.clp` first. A job starts from a drawing,
+from layers (a colour PSD or a See-through folder), or from nothing. `get`
+lists its files, each unit with its price and state, what a run of the whole
+job would ask for, the latest run, the rig settings and what was spent.
+`run` asks the paid image models and answers at once: ask the user before
+each run, and follow it with `--wait` or `get`. One character generates at a
+time. A file given by `give` is a new version, so mouth shapes and closed
+eyes can come from a file instead of a paid run.
+
+```sh
+catchlight-editor-cli character-job create --layers portrait.psd   # or --drawing portrait.png
+catchlight-editor-cli character-job get
+catchlight-editor-cli character-job give mouth_sheet mouths.png    # or layers/ with a PSD or folder
+catchlight-editor-cli character-job select layers/ 1               # an earlier version
+catchlight-editor-cli character-job set --blush off --tune <key>=0.3 --service mouth_sheet=openai
+catchlight-editor-cli character-job run --wait                     # paid: ask first
+catchlight-editor-cli character-job run face --wait                # a unit and those it needs
+catchlight-editor-cli character-job cancel                         # paid replies are kept
+catchlight-editor-cli character-job copy layers/ --out layers.png  # a file, or the layers put together
+catchlight-editor-cli character-job rig
+```
+
+`rig` replaces the model as one undoable edit. While the model holds edits
+made by hand since its last rig, `rig` is refused with `hand_edited`; rig
+again with `--replace-hand-edits` only when the user agrees, which first saves
+the model as a version.
+
 ## 2. Pick the session
 
 ```sh
