@@ -214,10 +214,20 @@ fn a_person_thread_keeps_its_pose_and_span_through_reply_send_and_resolve() {
 }
 
 #[test]
-fn a_comment_and_then_its_thread_are_deleted() {
+fn an_unsent_comment_is_edited_and_then_deleted_with_its_thread() {
     let s = serve("delete", false);
     s.ok(&["review", "open", "--model", "--human", "-m", "one"]);
     s.ok(&["review", "reply", "1", "--human", "-m", "two"]);
+    let edited = s.json(&[
+        "review",
+        "edit",
+        "1",
+        "--comment",
+        "2",
+        "-m",
+        "two, said better",
+    ]);
+    assert_eq!(edited["thread"]["comments"][1]["body"], "two, said better");
     s.ok(&["review", "delete", "1", "--comment", "2"]);
     let left = s.json(&["review", "list"]);
     let comments = &left["review"]["threads"][0]["comments"];

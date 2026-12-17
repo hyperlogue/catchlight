@@ -204,6 +204,15 @@ enum ReviewCmd {
         #[arg(long, value_name = "N")]
         comment: Option<u64>,
     },
+    /// Change the words of the person's comment N, while it is not yet
+    /// sent. The message is read from stdin when `-m` is absent.
+    Edit {
+        thread: u64,
+        #[arg(long, value_name = "N")]
+        comment: u64,
+        #[arg(short, long)]
+        message: Option<String>,
+    },
     /// Review clips: short clips you write to show your work, played on the
     /// character. The person comments on a moment or a span of one.
     Clip {
@@ -779,6 +788,19 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
                     session: review.session,
                     thread: ThreadId(*thread),
                 },
+            };
+            review.answer(command, true, None)
+        }),
+        ReviewCmd::Edit {
+            thread,
+            comment,
+            message: text,
+        } => remote(args, move |review, _| {
+            let command = Command::ReviewCommentEdit {
+                session: review.session,
+                thread: ThreadId(*thread),
+                comment: *comment,
+                body: message(text, &[])?,
             };
             review.answer(command, true, None)
         }),

@@ -476,6 +476,7 @@ catchlight-editor-cli review open --node fringe --human --pose pose.json --clip 
 catchlight-editor-cli review reply <thread> --human --version 5 -m "This one."
 catchlight-editor-cli review send
 catchlight-editor-cli review resolve <thread>      # or reopen
+catchlight-editor-cli review edit <thread> --comment <id> -m "…"   # while it is unsent
 catchlight-editor-cli review delete <thread> --comment <id>   # a comment; without it, the thread
 ```
 
