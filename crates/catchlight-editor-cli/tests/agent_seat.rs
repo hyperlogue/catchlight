@@ -1,0 +1,227 @@
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test aborts on a broken fixture"
+)]
+
+//! What an agent does through the real binary against a real editor behind
+//! its HTTP door: review as the person.
+
+use std::path::PathBuf;
+use std::process::Output;
+use std::sync::Arc;
+
+use catchlight_editor_protocol::{Command, ParamId, Reply, Request, ResponseBody, SessionId};
+use catchlight_editor_server::{Editor, FileStorage, HttpOptions, ImageModel, bind_http};
+use serde_json::{Value, json};
+
+const TOKEN: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+struct Served {
+    url: String,
+    dir: PathBuf,
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// An editor whose session 1 holds the param `turn` (-2..2) and the part
+/// `hat`; with `image_models`, one that keeps image models in its folder.
+fn serve(tag: &str, image_models: bool) -> Served {
+    let dir = std::env::temp_dir().join(format!("cl-seat-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut editor = Editor::with_storage(Arc::new(FileStorage::new(&dir).unwrap()));
+    if image_models {
+        editor = editor.with_image_model(Some(ImageModel::in_dir(dir.join("models"))));
+    }
+    let editor = Arc::new(editor);
+    let handle = |command| match editor.handle(Request::new(1, command)) {
+        Reply::Ok { body, .. } => body,
+        other => panic!("{other:?}"),
+    };
+    let ResponseBody::Session { session, .. } = handle(Command::SessionNew {
+        name: Some("seat".into()),
+        source: None,
+    }) else {
+        panic!("no session");
+    };
+    assert_eq!(session, SessionId(1));
+    handle(Command::ParamAdd {
+        session,
+        name: "turn".into(),
+        min: -2.0,
+        max: 2.0,
+        default: 0.0,
+        param: Some(ParamId::new("turn").unwrap()),
+    });
+    handle(Command::NodeAdd {
+        session,
+        parent: "root".parse().unwrap(),
+        kind: catchlight_editor_protocol::NodeKindArg::Part,
+        name: Some("hat".into()),
+        node: Some("hat".parse().unwrap()),
+    });
+    let options = HttpOptions {
+        token: Some(TOKEN.to_string()),
+        ..HttpOptions::default()
+    };
+    let server = bind_http(editor, "127.0.0.1:0".parse().unwrap(), options).unwrap();
+    let url = format!("http://127.0.0.1:{}", server.addr.port());
+    std::thread::spawn(move || {
+        let _ = server.serve();
+    });
+    Served { url, dir }
+}
+
+impl Served {
+    fn run(&self, args: &[&str]) -> Output {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_catchlight-editor-cli"));
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("CATCHLIGHT_") {
+                command.env_remove(&name);
+            }
+        }
+        command
+            .current_dir(&self.dir)
+            .env("CATCHLIGHT_STATE_DIR", self.dir.join("state"))
+            .env("CATCHLIGHT_AGENT_SESSION", "seat-agent")
+            .args(["--server", &self.url, "--token", TOKEN, "--session", "1"])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{args:?}: {:?}\n{text}{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let mut all = vec!["--json"];
+        all.extend(args);
+        let reply: Value = serde_json::from_str(&self.ok(&all)).unwrap();
+        reply["body"].clone()
+    }
+
+    fn refused(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(!out.status.success(), "{args:?} should fail");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+
+    fn write(&self, name: &str, text: &str) -> String {
+        let path = self.dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+}
+
+#[test]
+fn a_person_thread_keeps_its_pose_and_span_through_reply_send_and_resolve() {
+    let s = serve("person", false);
+    let clip = s.write(
+        "clip.json",
+        r#"{"title": "Head turn", "timestep": 0.016666668, "length": 240,
+            "lanes": [{"param": "turn", "interpolation": "Linear",
+                       "keyframes": [{"frame": 0, "value": -2}, {"frame": 239, "value": 2}]}]}"#,
+    );
+    s.ok(&["review", "clip", "put", &clip]);
+    let pose = s.write("pose.json", r#"[{"param": "turn", "value": 1.25}]"#);
+
+    let opened = s.json(&[
+        "review",
+        "open",
+        "--node",
+        "hat",
+        "--human",
+        "-m",
+        "It snaps back here.",
+        "--pose",
+        &pose,
+        "--clip",
+        "1",
+        "--from",
+        "1.2",
+        "--to",
+        "1.8",
+        "--spot",
+        "-10,5",
+        "--part",
+        "hat",
+        "--camera",
+        "0,100,400",
+    ]);
+    let thread = &opened["thread"];
+    assert_eq!(thread["pose"], json!([{"param": "turn", "value": 1.25}]));
+    let first = &thread["comments"][0];
+    assert_eq!(first["author"], json!({"role": "human"}));
+    assert_eq!(first["delivery"], "unsent");
+    assert_eq!(
+        first["place"],
+        json!({
+            "moment": {"clip": 1, "revision": 1, "from": 1.2, "to": 1.8},
+            "camera": {"center": [0.0, 100.0], "height": 400.0},
+            "spot": {"min": [-10.0, 5.0], "max": [-10.0, 5.0], "parts": ["hat"]},
+        })
+    );
+    let id = thread["thread"].as_u64().unwrap().to_string();
+
+    let replied = s.json(&[
+        "review",
+        "reply",
+        &id,
+        "--human",
+        "-m",
+        "Keep the brim still.",
+        "--clip",
+        "1",
+        "--at",
+        "1.5",
+    ]);
+    assert_eq!(replied["thread"]["comments"][1]["delivery"], "unsent");
+    s.ok(&["review", "send"]);
+    let sent = s.json(&["review", "list"]);
+    let comments = &sent["review"]["threads"][0]["comments"];
+    assert_eq!(comments[0]["delivery"], "sent");
+    assert_eq!(comments[1]["delivery"], "sent");
+
+    let fetched = s.ok(&["review", "fetch"]);
+    assert!(fetched.contains("opened at pose: turn=1.25"), "{fetched}");
+    assert!(fetched.contains("from 1.20 s to 1.80 s"), "{fetched}");
+    s.ok(&["review", "reply", &id, "-m", "Settled in two swings."]);
+
+    let resolved = s.json(&["review", "resolve", &id]);
+    assert_eq!(resolved["thread"]["status"], "resolved");
+    let reopened = s.json(&["review", "reopen", &id]);
+    assert_eq!(reopened["thread"]["status"], "open");
+
+    let why = s.refused(&["review", "open", "--model", "--pose", "-"]);
+    assert!(why.contains("-m"), "{why}");
+    let why = s.refused(&["review", "reply", &id, "-m", "x", "--part", "hat"]);
+    assert!(why.contains("--spot"), "{why}");
+}
+
+#[test]
+fn a_comment_and_then_its_thread_are_deleted() {
+    let s = serve("delete", false);
+    s.ok(&["review", "open", "--model", "--human", "-m", "one"]);
+    s.ok(&["review", "reply", "1", "--human", "-m", "two"]);
+    s.ok(&["review", "delete", "1", "--comment", "2"]);
+    let left = s.json(&["review", "list"]);
+    let comments = &left["review"]["threads"][0]["comments"];
+    assert_eq!(comments.as_array().unwrap().len(), 1, "{comments}");
+    s.ok(&["review", "delete", "1", "--comment", "1"]);
+    let review = s.json(&["review", "list", "--all"]);
+    assert_eq!(review["review"]["threads"], json!([]));
+}

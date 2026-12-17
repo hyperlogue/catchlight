@@ -10,6 +10,7 @@ use anyhow::Context as _;
 use serde_json::Value;
 
 use super::*;
+use crate::args::{parse_camera, read_json};
 
 /// `review watch` ran out its `--timeout` with nothing sent. Apart from 1
 /// (a refused command or failed delivery) and 2 (clap's usage error).
@@ -173,6 +174,11 @@ enum ReviewCmd {
         /// As for `reply`.
         #[arg(long = "option", value_name = "N")]
         options: Vec<u64>,
+        /// The pose the thread is about, kept with it: a JSON array of
+        /// `{"param", "value"}` from a file, or `-` for stdin, as `presence
+        /// set --pose` takes.
+        #[arg(long, value_name = "FILE|-")]
+        pose: Option<String>,
     },
     /// Take or renew a 60-minute claim on threads: the person sees you
     /// working on them, and other agents leave them to you.
@@ -188,14 +194,15 @@ enum ReviewCmd {
     /// Hand the person's unsent comments to the agent, as their Send button does.
     Send,
     /// Mark a thread resolved. The person's call, not the agent's.
-    Resolve {
-        thread: u64,
-    },
-    Reopen {
-        thread: u64,
-    },
+    Resolve { thread: u64 },
+    /// Open a resolved thread again.
+    Reopen { thread: u64 },
+    /// Delete a thread, or with `--comment` one of its comments; deleting a
+    /// thread's only comment deletes the thread.
     Delete {
         thread: u64,
+        #[arg(long, value_name = "N")]
+        comment: Option<u64>,
     },
     /// Review clips: short clips you write to show your work, played on the
     /// character. The person comments on a moment or a span of one.
@@ -206,9 +213,7 @@ enum ReviewCmd {
     /// Say in one line what you are doing, such as "Fitting hair sway, 3 of
     /// 5". The person sees it beside your name until you stop listening.
     /// Without a line, clear it.
-    Status {
-        line: Option<String>,
-    },
+    Status { line: Option<String> },
 }
 
 #[cfg(unix)]
@@ -293,11 +298,21 @@ struct PlaceArgs {
     #[arg(long, value_name = "T", requires = "from")]
     to: Option<f32>,
     /// A point on the frame, in world units: `X,Y`.
-    #[arg(long, value_name = "X,Y", value_parser = parse_vec2, conflicts_with = "area")]
+    #[arg(long, value_name = "X,Y", allow_hyphen_values = true, value_parser = parse_vec2,
+          conflicts_with = "area")]
     spot: Option<[f32; 2]>,
     /// A box on the frame, in world units: `X0,Y0,X1,Y1`.
-    #[arg(long = "box", value_name = "X0,Y0,X1,Y1", value_parser = parse_box)]
+    #[arg(long = "box", value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true,
+          value_parser = parse_box)]
     area: Option<[f32; 4]>,
+    /// A part under the spot or box, front to back (repeatable).
+    #[arg(long = "part", value_name = "NODE")]
+    parts: Vec<NodeId>,
+    /// The camera the frame was seen through: its centre and the height it
+    /// shows, in world units.
+    #[arg(long, value_name = "cx,cy,height", allow_hyphen_values = true,
+          value_parser = parse_camera)]
+    camera: Option<Camera>,
 }
 
 fn parse_box(s: &str) -> Result<[f32; 4]> {
@@ -339,15 +354,17 @@ impl PlaceArgs {
             .map(|[x0, y0, x1, y1]| ReviewSpot {
                 min: [x0, y0],
                 max: [x1, y1],
-                parts: Vec::new(),
+                parts: self.parts.clone(),
             });
-        Ok(Ok((moment.is_some() || spot.is_some()).then_some(
-            ReviewPlace {
-                moment,
-                camera: None,
-                spot,
-            },
-        )))
+        if spot.is_none() && !self.parts.is_empty() {
+            bail!("--part names what lies under a --spot or a --box");
+        }
+        let somewhere = moment.is_some() || spot.is_some() || self.camera.is_some();
+        Ok(Ok(somewhere.then_some(ReviewPlace {
+            moment,
+            camera: self.camera,
+            spot,
+        })))
     }
 }
 
@@ -551,6 +568,19 @@ fn message(given: &Option<String>, attach: &[PathBuf]) -> Result<String> {
     }
 }
 
+/// `--pose`'s params; stdin holds the message unless `-m` or an
+/// attachment stands in for it.
+fn thread_pose(pose: Option<&str>, message_given: bool) -> Result<Vec<ParamPose>> {
+    match pose {
+        None => Ok(Vec::new()),
+        Some("-") if !message_given => {
+            bail!("`--pose -` reads the pose from stdin, so give the message with -m")
+        }
+        Some(file) => serde_json::from_str(&read_json(file)?)
+            .context("a pose is a JSON array of {\"param\": <id>, \"value\": <number>}"),
+    }
+}
+
 pub fn route(args: &ReviewArgs) -> Route<'_> {
     match &args.action {
         ReviewCmd::List {
@@ -659,8 +689,10 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
             version,
             place,
             options,
+            pose,
         } => remote(args, move |review, _| {
             let target = target.target()?;
+            let pose = thread_pose(pose.as_deref(), text.is_some() || !attach.is_empty())?;
             let body = message(text, attach)?;
             let author = author(&review.who, *human);
             let place = match place.place(&mut review.client, review.session)? {
@@ -685,7 +717,7 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
                 target,
                 author,
                 body,
-                pose: Vec::new(),
+                pose,
                 images,
                 key: key.key.clone(),
                 version,
@@ -736,10 +768,17 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
             };
             review.answer(command, true, None)
         }),
-        ReviewCmd::Delete { thread } => remote(args, move |review, _| {
-            let command = Command::ReviewThreadDelete {
-                session: review.session,
-                thread: ThreadId(*thread),
+        ReviewCmd::Delete { thread, comment } => remote(args, move |review, _| {
+            let command = match comment {
+                Some(comment) => Command::ReviewCommentDelete {
+                    session: review.session,
+                    thread: ThreadId(*thread),
+                    comment: *comment,
+                },
+                None => Command::ReviewThreadDelete {
+                    session: review.session,
+                    thread: ThreadId(*thread),
+                },
             };
             review.answer(command, true, None)
         }),
@@ -1731,6 +1770,112 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    #[test]
+    fn a_person_opens_a_thread_at_a_pose_seen_through_a_camera() {
+        let parse = |args: &[&str]| {
+            let mut full = vec!["cli", "--session", "1", "review"];
+            full.extend_from_slice(args);
+            Cli::try_parse_from(full).map(|cli| cli.cmd)
+        };
+        let file = std::env::temp_dir().join(format!("cl-review-pose-{}.json", std::process::id()));
+        std::fs::write(&file, r#"[{"param": "head.x", "value": -0.5}]"#).unwrap();
+        let Ok(Cmd::Review(ReviewArgs {
+            action:
+                ReviewCmd::Open {
+                    human: true,
+                    pose,
+                    place,
+                    ..
+                },
+            ..
+        })) = parse(&[
+            "open",
+            "--model",
+            "-m",
+            "x",
+            "--human",
+            "--pose",
+            file.to_str().unwrap(),
+            "--spot",
+            "-10,5",
+            "--part",
+            "hair/fringe",
+            "--camera",
+            "-10,120,800",
+        ])
+        else {
+            panic!("a pose, a spot left of the origin with a part, and a camera");
+        };
+        let posed = thread_pose(pose.as_deref(), true).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let posed: Vec<_> = posed.iter().map(|p| (p.param.as_str(), p.value)).collect();
+        assert_eq!(posed, [("head.x", -0.5)]);
+        assert_eq!(place.spot, Some([-10.0, 5.0]));
+        assert_eq!(place.parts, ["hair/fringe".parse::<NodeId>().unwrap()]);
+        let camera = place.camera.map(|c| (c.center, c.height));
+        assert_eq!(camera, Some(([-10.0, 120.0], 800.0)));
+        assert!(
+            thread_pose(Some("-"), false).is_err(),
+            "stdin holds the message"
+        );
+        assert!(
+            parse(&["reply", "1", "-m", "x", "--pose", "p.json"]).is_err(),
+            "a thread keeps the pose it was opened at; a reply has none"
+        );
+        assert!(matches!(
+            parse(&["delete", "3", "--comment", "9"]),
+            Ok(Cmd::Review(ReviewArgs {
+                action: ReviewCmd::Delete {
+                    thread: 3,
+                    comment: Some(9)
+                },
+                ..
+            }))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_place_keeps_its_camera_and_needs_a_spot_for_its_parts() {
+        let (near, _far) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut stream = transport::Transport::socket(std::io::BufReader::new(near));
+        let mut client = Client {
+            stream: &mut stream,
+            next_id: 1,
+        };
+        let parse = |args: &[&str]| -> PlaceArgs {
+            let mut full = vec!["cli", "--session", "1", "review", "reply", "1", "-m", "x"];
+            full.extend_from_slice(args);
+            match Cli::try_parse_from(full).unwrap().cmd {
+                Cmd::Review(ReviewArgs {
+                    action: ReviewCmd::Reply { place, .. },
+                    ..
+                }) => place,
+                _ => panic!("not a reply"),
+            }
+        };
+        let session = SessionId(1);
+        let place = parse(&["--camera", "0,1,2"])
+            .place(&mut client, session)
+            .unwrap()
+            .unwrap()
+            .expect("a camera alone is a place");
+        assert!(place.moment.is_none() && place.spot.is_none());
+        assert_eq!(place.camera.map(|c| c.height), Some(2.0));
+        assert!(
+            parse(&["--part", "hair"])
+                .place(&mut client, session)
+                .is_err()
+        );
+        assert!(
+            parse(&[])
+                .place(&mut client, session)
+                .unwrap()
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

@@ -266,7 +266,9 @@ platform cannot receive a notice; then wait instead with:
 catchlight-editor-cli review watch              # run it in the background
 ```
 
-which shows you as listening and returns when they send.
+which shows you as listening and returns when they send. A notice reaches
+the harness's parent session, never a subagent, so a subagent waits with
+`review watch` instead of listening.
 
 `review fetch`, which a notice asks for, and `watch` print each thread with
 its Id, what it is about, the pose the user was looking at,
@@ -446,6 +448,21 @@ moment or span to see what they saw.
 
 ```sh
 catchlight-editor-cli review open --model -m "The fringe lags here." --clip 2 --from 1.2 --to 1.8
+```
+
+When the user asks you to review for them, write as them with `--human`:
+their comments wait unsent until `review send`, as from their Editor. A
+thread keeps the pose it was opened at (`--pose <file>|-`, a JSON array of
+`{"param", "value"}`); any comment takes a place, with `--part <node>` for
+what lies under its spot and `--camera <centre x>,<centre y>,<height>` for
+the view. The pick of an option is a reply with `--version N`.
+
+```sh
+catchlight-editor-cli review open --node fringe --human --pose pose.json --clip 2 --from 1.2 --to 1.8 --spot -10,140 --part fringe -m "It snaps back here."
+catchlight-editor-cli review reply <thread> --human --version 5 -m "This one."
+catchlight-editor-cli review send
+catchlight-editor-cli review resolve <thread>      # or reopen
+catchlight-editor-cli review delete <thread> --comment <id>   # a comment; without it, the thread
 ```
 
 While you work through a long batch, say what you are on in one line; the

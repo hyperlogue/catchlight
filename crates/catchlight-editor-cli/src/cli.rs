@@ -40,6 +40,7 @@ Working with a running editor (a person may be watching the same session):
      or Antigravity session with the `review fetch` command to run. Do not
      wait or poll meanwhile. Exit 5: this harness cannot receive notices;
      run `review watch` in the background instead, which waits for them.
+     A subagent waits with `watch` too: notices reach only the parent.
      `fetch` and `watch` print the comments, then acknowledge them and claim
      their threads for you. Exit 0: delivered, act on them; 3: `--timeout`
      passed; 4: they changed before the acknowledgment, fetch again; 1: they
@@ -72,6 +73,9 @@ Working with a running editor (a person may be watching the same session):
      it to look at first. A comment names a moment (`--clip <id> --at <t>`)
      or a span (`--from <t> --to <t>`) of one, and a spot (`--spot x,y` or
      `--box x0,y0,x1,y1`). `review status <line>` says what you are on.
+ 11. Reviewing for the person, write as them with `--human`: `review open
+     --human --pose <file>` keeps the pose with the thread; `send`,
+     `resolve` and `reopen` are theirs.
 Edits appear in the person's editor as they land. A running Editor is found
 through the connection file it writes; --server/--token name one explicitly.";
 
