@@ -155,6 +155,8 @@ pub enum ErrorCode {
     NoComment,
     /// No such review image, or a comment already holds it.
     NoImage,
+    /// No such review clip, or no animation of that name.
+    NoClip,
     /// A fetched batch changed before it was acknowledged: fetch again.
     BatchStale,
     /// Another agent holds a live claim on the thread.
@@ -473,6 +475,28 @@ pub enum ResponseBody {
     ReviewClaimed {
         threads: Vec<ThreadId>,
         lease_seconds: u32,
+    },
+    /// The review clip a [`Command::ReviewClipPut`] wrote, or found it had
+    /// written under the same retry key.
+    ReviewClipPut {
+        clip: u64,
+        revision: u64,
+    },
+    ReviewClip {
+        clip: ReviewClip,
+    },
+    /// Oldest first.
+    ReviewClips {
+        clips: Vec<ReviewClipInfo>,
+    },
+    /// The clip whose sound's WAV file is this reply's payload.
+    ReviewClipSound {
+        clip: u64,
+        sound: ReviewSound,
+    },
+    /// What the PNG payload shows.
+    ClipRender {
+        render: ClipRenderInfo,
     },
     /// The version saved, or the one whose `.clm` is this reply's payload.
     Version {

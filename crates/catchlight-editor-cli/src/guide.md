@@ -329,7 +329,68 @@ catchlight-editor-cli version restore 3         # one undoable edit
 
 Restore only when the user asks; `undo` takes a restore back.
 
-## 8. Report
+To ask which of several versions the user prefers, offer them as options on
+one comment; their pick comes back as a reply pointing at one with
+`--version`:
+
+```sh
+catchlight-editor-cli review reply <thread> -m "Which sway?" --option 4 --option 5
+```
+
+## 8. Review clips
+
+Show motion as a review clip: a short clip you write, kept with the review
+in the project (never in the model, never undone, not carried into a fork),
+which the user plays once from start to end on the character. Its JSON is
+`title`, `timestep`, `length` in frames, and `lanes` as `clip list` prints
+a model's, with an optional `camera` (keys of `frame`, `center`, `height`,
+straight between keys), `note` and `version`. A WAV sound plays with it and
+its lip sync moves the mouth: 16-bit or float PCM, mono or stereo, any rate.
+
+```sh
+catchlight-editor-cli review clip put turn.json --sound line.wav --key turn-1   # prints its Id and revision
+catchlight-editor-cli review clip put turn.json --clip 2   # replaces clip 2 whole, revision +1
+catchlight-editor-cli review clip list
+catchlight-editor-cli review clip get 2 > turn.json   # what put reads back
+catchlight-editor-cli review clip remove 2
+```
+
+Look at a clip before you send it. `clip render` draws a review clip, or one
+of the model's animations with `--animation`, at one time or as a review
+sheet: a grid of frames, each cell's time printed in reading order. A time
+always draws the same frame, however it is reached:
+
+```sh
+catchlight-editor-cli clip render --clip 2 --frames 6 --out sheet.png   # six frames across the clip
+catchlight-editor-cli clip render --clip 2 --frames 4 --from 1 --to 2 --out span.png
+catchlight-editor-cli clip render --clip 2 --at 1.4 --size 1024x1024 --out frame.png
+```
+
+`--times 0,0.5,1.2` picks the times, `--version N` draws a saved version,
+`--camera-height` and `--camera-center` replace the clip's camera (to look
+closer), and `--transparent` drops the white background. Each cell's line
+names the camera it was drawn through: its centre and height (world units,
+Y up) turn a pixel into the world point a `--spot` takes. Open the PNG
+before you answer.
+
+A comment can name a place in a clip: a moment, `--clip ID --at T`, or a
+span, `--clip ID --from T --to T`, in seconds from its start, and a spot on
+the frame in world units, `--spot X,Y` or `--box X0,Y0,X1,Y1`. `review
+fetch` prints the place under each comment the user made at one; render that
+moment or span to see what they saw.
+
+```sh
+catchlight-editor-cli review open --model -m "The fringe lags here." --clip 2 --from 1.2 --to 1.8
+```
+
+While you work through a long batch, say what you are on in one line; the
+user sees it beside your name until you stop listening:
+
+```sh
+catchlight-editor-cli review status "Fitting hair sway, 3 of 5"
+```
+
+## 9. Report
 
 Tell the user what you changed in their terms (which parts, params or
 motions), mention anything `check` still reports, and offer a `preview` image

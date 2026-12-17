@@ -506,6 +506,8 @@ impl Workbench {
             images,
             key: None,
             version: None,
+            place: None,
+            options: Vec::new(),
         })?;
         let ResponseBody::ReviewThread { thread } = done.body else {
             return Err(self.refuse(session, "the host did not answer with a thread"));
@@ -557,6 +559,8 @@ impl Workbench {
             images,
             key: None,
             version: None,
+            place: None,
+            options: Vec::new(),
         })?;
         self.review_state(session)?.close(at);
         Ok(())

@@ -514,6 +514,7 @@ fn preview_renders_png_smoke() {
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
 
+    let _gpu = crate::clip_render::test_gpu();
     let ed = Editor::new();
     let mut attachments = Attachments::none();
     attachments.insert(
@@ -569,6 +570,7 @@ fn a_preview_larger_than_the_renderer_allows_is_a_limit_error() {
         "/../../tests/models/welded_seam.clm"
     ))
     .unwrap();
+    let _gpu = crate::clip_render::test_gpu();
     let ed = Editor::new();
     let mut attachments = Attachments::none();
     attachments.insert("model", bytes);
@@ -630,6 +632,7 @@ fn a_preview_honours_the_pose_it_is_given() {
         "/../../tests/models/welded_seam.clm"
     ))
     .unwrap();
+    let _gpu = crate::clip_render::test_gpu();
     let ed = Editor::new();
     let mut attachments = Attachments::none();
     attachments.insert("model", bytes);

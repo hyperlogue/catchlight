@@ -290,6 +290,8 @@ fn review_marks_its_tab_and_the_rows_it_is_about() {
         images: Vec::new(),
         key: None,
         version: None,
+        place: None,
+        options: Vec::new(),
     }));
     bench.workbench.pump();
     let wb = &bench.workbench;

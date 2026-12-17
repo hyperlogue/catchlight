@@ -7,6 +7,7 @@ use std::process::ExitCode;
 mod args;
 mod character_job;
 mod cli;
+mod clips;
 mod commands;
 mod compose;
 mod current;
@@ -23,11 +24,11 @@ mod version;
 
 // `review`, `version`, `extension` and `official` take these through
 // `use super::*`.
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use catchlight_editor_protocol::*;
 use clap::{ArgMatches, Subcommand};
 
-use args::{MAX_COMMAND_BYTES, absolute, parse_floats};
+use args::{MAX_COMMAND_BYTES, absolute, parse_floats, parse_vec2};
 use cli::{Cli, Cmd, resolve_session};
 use commands::{
     binding, deform, mask, mesh, model, node, param, presence, rename, session, slot, texture, weld,

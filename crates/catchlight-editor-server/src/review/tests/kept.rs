@@ -363,3 +363,50 @@ fn a_session_saved_nowhere_keeps_its_review_for_as_long_as_it_is_open() {
         PNG
     );
 }
+
+#[test]
+fn a_review_clip_and_its_sound_are_kept_with_the_project() {
+    use super::clips::{put, wav};
+    let models = Arc::<Models>::default();
+    let path = models.at("m.clp");
+    let mut f = Fixture::keeping(&models);
+    let session = f.session;
+    f.save("m.clp");
+    let sound = wav();
+    f.put_clip(put(session, None, "head turn", Some("k")), Some(&sound))
+        .unwrap();
+    f.put_clip(put(session, None, "blink", None), None).unwrap();
+    f.save("m.clp");
+    assert_eq!(
+        names(&path),
+        ["clips/1.json", "clips/1.wav", "clips/2.json", "review.json"]
+    );
+    let before = f.clip(1);
+    f.close();
+
+    let mut g = Fixture::reopened(&models, "m.clp");
+    let session = g.session;
+    assert_eq!(g.clip(1), before);
+    assert_eq!(g.clips().len(), 2);
+    assert_eq!(
+        g.sound(1).unwrap().bytes,
+        sound,
+        "read from the project when asked for"
+    );
+    assert_eq!(
+        g.put_clip(put(session, None, "head turn", Some("k")), Some(&sound)),
+        Ok((1, 1)),
+        "a retry key outlives the editor"
+    );
+    assert_eq!(
+        g.put_clip(put(session, None, "next", None), None),
+        Ok((3, 1)),
+        "clip Ids continue"
+    );
+    g.ok(Command::ReviewClipRemove { session, clip: 1 });
+    g.save("m.clp");
+    assert_eq!(
+        names(&path),
+        ["clips/2.json", "clips/3.json", "review.json"]
+    );
+}

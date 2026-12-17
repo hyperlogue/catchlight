@@ -165,6 +165,8 @@ impl Fixture {
             images: Vec::new(),
             key: Some(key.into()),
             version: None,
+            place: None,
+            options: Vec::new(),
         })
     }
 
@@ -179,6 +181,8 @@ impl Fixture {
             images: Vec::new(),
             key: None,
             version: None,
+            place: None,
+            options: Vec::new(),
         }) {
             ResponseBody::ReviewThread { thread } => thread,
             other => panic!("{other:?}"),
@@ -271,10 +275,13 @@ impl Fixture {
             images,
             key: None,
             version: None,
+            place: None,
+            options: Vec::new(),
         })
     }
 }
 
+mod clips;
 mod images;
 mod kept;
 mod state;

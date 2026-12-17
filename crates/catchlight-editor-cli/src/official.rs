@@ -133,6 +133,11 @@ pub enum ClipCmd {
     /// Print every clip with its timing and what each lane drives, and the
     /// extension's warnings, as JSON.
     List,
+    /// Draw a review clip, or one of the model's animations, at one time or
+    /// as a review sheet of several frames, to a PNG. The clip plays from its
+    /// start, with its sound's lip sync, so a time always draws the same
+    /// frame.
+    Render(clips::RenderArgs),
 }
 
 /// A read's reply as JSON text, given the warnings it asked for; `None` for
@@ -358,6 +363,7 @@ pub fn viseme(
 pub fn clip(cli: &Cli, action: &ClipCmd, stream: &mut transport::Transport) -> Result<i32> {
     let session = resolve_session(cli)?;
     let plan = match action {
+        ClipCmd::Render(args) => return clips::render(cli, args, stream),
         ClipCmd::List => Plan::Read(
             Command::ClipList { session },
             |body, warnings| match body {

@@ -145,6 +145,12 @@ enum ReviewCmd {
         key: KeyArg,
         #[command(flatten)]
         version: VersionRef,
+        #[command(flatten)]
+        place: PlaceArgs,
+        /// Offer this saved version as one answer to pick (repeatable),
+        /// which makes the comment a question.
+        #[arg(long = "option", value_name = "N")]
+        options: Vec<u64>,
     },
     /// Start a thread on a node, param, texture, vertex slot or the whole model.
     Open {
@@ -162,6 +168,11 @@ enum ReviewCmd {
         key: KeyArg,
         #[command(flatten)]
         version: VersionRef,
+        #[command(flatten)]
+        place: PlaceArgs,
+        /// As for `reply`.
+        #[arg(long = "option", value_name = "N")]
+        options: Vec<u64>,
     },
     /// Take or renew a 60-minute claim on threads: the person sees you
     /// working on them, and other agents leave them to you.
@@ -185,6 +196,18 @@ enum ReviewCmd {
     },
     Delete {
         thread: u64,
+    },
+    /// Review clips: short clips you write to show your work, played on the
+    /// character. The person comments on a moment or a span of one.
+    Clip {
+        #[command(subcommand)]
+        action: clips::ReviewClipCmd,
+    },
+    /// Say in one line what you are doing, such as "Fitting hair sway, 3 of
+    /// 5". The person sees it beside your name until you stop listening.
+    /// Without a line, clear it.
+    Status {
+        line: Option<String>,
     },
 }
 
@@ -253,6 +276,81 @@ impl VersionRef {
     }
 }
 
+/// Where in a review clip, and at what spot, a comment is.
+#[derive(clap::Args)]
+struct PlaceArgs {
+    /// The review clip the comment is about: a moment with `--at`, or a span
+    /// with `--from` and `--to`.
+    #[arg(long, value_name = "ID")]
+    clip: Option<u64>,
+    /// Seconds from the clip's start.
+    #[arg(long, value_name = "T", requires = "clip", conflicts_with = "from")]
+    at: Option<f32>,
+    /// Seconds from the clip's start to where the span begins.
+    #[arg(long, value_name = "T", requires_all = ["clip", "to"])]
+    from: Option<f32>,
+    /// Seconds from the clip's start to where the span ends.
+    #[arg(long, value_name = "T", requires = "from")]
+    to: Option<f32>,
+    /// A point on the frame, in world units: `X,Y`.
+    #[arg(long, value_name = "X,Y", value_parser = parse_vec2, conflicts_with = "area")]
+    spot: Option<[f32; 2]>,
+    /// A box on the frame, in world units: `X0,Y0,X1,Y1`.
+    #[arg(long = "box", value_name = "X0,Y0,X1,Y1", value_parser = parse_box)]
+    area: Option<[f32; 4]>,
+}
+
+fn parse_box(s: &str) -> Result<[f32; 4]> {
+    parse_floats::<4>(s)
+}
+
+impl PlaceArgs {
+    /// The place, its clip's revision read from the editor; `Err(reply)`
+    /// when the clip was refused.
+    fn place(
+        &self,
+        client: &mut Client,
+        session: SessionId,
+    ) -> Result<std::result::Result<Option<ReviewPlace>, Reply>> {
+        let moment = match (self.clip, self.at, self.from) {
+            (None, ..) => None,
+            (Some(_), None, None) => bail!("--clip needs --at T, or --from T --to T"),
+            (Some(clip), at, from) => {
+                let reply = client.send(Command::ReviewClipGet { session, clip })?;
+                let Reply::Ok {
+                    body: ResponseBody::ReviewClip { clip: found },
+                    ..
+                } = reply
+                else {
+                    return Ok(Err(reply));
+                };
+                Some(ClipMoment {
+                    clip,
+                    revision: found.revision,
+                    from: at.or(from).unwrap_or_default(),
+                    to: at.is_none().then_some(self.to).flatten(),
+                })
+            }
+        };
+        let spot = self
+            .spot
+            .map(|[x, y]| [x, y, x, y])
+            .or(self.area)
+            .map(|[x0, y0, x1, y1]| ReviewSpot {
+                min: [x0, y0],
+                max: [x1, y1],
+                parts: Vec::new(),
+            });
+        Ok(Ok((moment.is_some() || spot.is_some()).then_some(
+            ReviewPlace {
+                moment,
+                camera: None,
+                spot,
+            },
+        )))
+    }
+}
+
 #[derive(clap::Args)]
 #[group(required = true, multiple = false)]
 struct TargetArg {
@@ -295,20 +393,20 @@ impl TargetArg {
     }
 }
 
-struct Client<'a> {
+pub struct Client<'a> {
     stream: &'a mut transport::Transport,
     next_id: u64,
 }
 
 impl Client<'_> {
-    fn send(&mut self, command: Command) -> Result<Reply> {
+    pub fn send(&mut self, command: Command) -> Result<Reply> {
         let id = self.next_id;
         self.next_id += 1;
         self.stream
             .call(Request { id, command }, serde_json::Map::new())
     }
 
-    fn send_with(&mut self, command: Command, sibling: &str, value: Value) -> Result<Reply> {
+    pub fn send_with(&mut self, command: Command, sibling: &str, value: Value) -> Result<Reply> {
         let id = self.next_id;
         self.next_id += 1;
         let mut siblings = serde_json::Map::new();
@@ -517,9 +615,15 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
             human,
             key,
             version,
+            place,
+            options,
         } => remote(args, move |review, _| {
             let body = message(text, attach)?;
             let author = author(&review.who, *human);
+            let place = match place.place(&mut review.client, review.session)? {
+                Ok(place) => place,
+                Err(refused) => return Ok(finish(review.cli, &refused, true, None)),
+            };
             let version = match version.resolve(
                 &mut review.client,
                 review.session,
@@ -541,6 +645,8 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
                 images,
                 key: key.key.clone(),
                 version,
+                place,
+                options: options.clone(),
             };
             review.answer(command, true, None)
         }),
@@ -551,10 +657,16 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
             human,
             key,
             version,
+            place,
+            options,
         } => remote(args, move |review, _| {
             let target = target.target()?;
             let body = message(text, attach)?;
             let author = author(&review.who, *human);
+            let place = match place.place(&mut review.client, review.session)? {
+                Ok(place) => place,
+                Err(refused) => return Ok(finish(review.cli, &refused, true, None)),
+            };
             let version = match version.resolve(
                 &mut review.client,
                 review.session,
@@ -577,6 +689,8 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
                 images,
                 key: key.key.clone(),
                 version,
+                place,
+                options: options.clone(),
             };
             review.answer(command, true, None)
         }),
@@ -626,6 +740,24 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
             let command = Command::ReviewThreadDelete {
                 session: review.session,
                 thread: ThreadId(*thread),
+            };
+            review.answer(command, true, None)
+        }),
+        ReviewCmd::Clip { action } => remote(args, move |review, _| {
+            let author = author(&review.who, false);
+            clips::review_clip(
+                review.cli,
+                &mut review.client,
+                review.session,
+                author,
+                action,
+            )
+        }),
+        ReviewCmd::Status { line } => remote(args, move |review, _| {
+            let command = Command::ReviewStatus {
+                session: review.session,
+                agent: review.who.clone(),
+                activity: line.clone(),
             };
             review.answer(command, true, None)
         }),
@@ -859,7 +991,11 @@ pub fn describe(body: &ResponseBody, all: bool, saved: Option<&Saved>) -> Option
             let shown = shown(body, all);
             for agent in &review.agents {
                 let state = if agent.listening { "is" } else { "is not" };
-                let _ = writeln!(out, "agent {} ({}) {state} listening", agent.name, agent.id);
+                let _ = write!(out, "agent {} ({}) {state} listening", agent.name, agent.id);
+                let _ = match &agent.activity {
+                    Some(activity) => writeln!(out, "; now: {activity}"),
+                    None => writeln!(out),
+                };
             }
             if review.kept == Kept::Unreadable {
                 let _ = writeln!(
@@ -963,6 +1099,46 @@ fn describe_target(target: &ReviewTarget) -> String {
     }
 }
 
+fn describe_place(out: &mut String, place: &ReviewPlace) {
+    if let Some(moment) = &place.moment {
+        let _ = match moment.to {
+            Some(to) => writeln!(
+                out,
+                "    over review clip {} (revision {}) from {:.2} s to {to:.2} s",
+                moment.clip, moment.revision, moment.from
+            ),
+            None => writeln!(
+                out,
+                "    at review clip {} (revision {}), {:.2} s",
+                moment.clip, moment.revision, moment.from
+            ),
+        };
+    }
+    if let Some(spot) = &place.spot {
+        let _ = if spot.min == spot.max {
+            write!(out, "    spot at ({}, {})", spot.min[0], spot.min[1])
+        } else {
+            write!(
+                out,
+                "    box from ({}, {}) to ({}, {})",
+                spot.min[0], spot.min[1], spot.max[0], spot.max[1]
+            )
+        };
+        let parts: Vec<String> = spot.parts.iter().map(ToString::to_string).collect();
+        let _ = match parts.as_slice() {
+            [] => writeln!(out),
+            parts => writeln!(out, " over {}", parts.join(", ")),
+        };
+    }
+    if let Some(camera) = &place.camera {
+        let _ = writeln!(
+            out,
+            "    seen through a camera at ({}, {}), {} high",
+            camera.center[0], camera.center[1], camera.height
+        );
+    }
+}
+
 fn describe_image(image: &ReviewImage) -> String {
     let size = match image.byte_length {
         bytes if bytes < 1024 => format!("{bytes} B"),
@@ -1020,8 +1196,23 @@ fn describe_thread(out: &mut String, thread: &ReviewThread, fetched: bool, saved
             ),
             None => writeln!(out, "  {who}{mark} at rev {}:", comment.rev),
         };
+        if let Some(place) = &comment.place {
+            describe_place(out, place);
+        }
         for line in comment.body.lines() {
             let _ = writeln!(out, "    {line}");
+        }
+        if !comment.options.is_empty() {
+            let options: Vec<String> = comment
+                .options
+                .iter()
+                .map(|v| format!("version {v}"))
+                .collect();
+            let _ = writeln!(
+                out,
+                "    a question with options {}: the pick is a reply with `--version N`",
+                options.join(", ")
+            );
         }
         for image in &comment.images {
             let _ = match saved.and_then(|s| s.get(&image.image)) {
@@ -1069,6 +1260,8 @@ mod tests {
             rev: 4,
             images: Vec::new(),
             version: None,
+            place: None,
+            options: Vec::new(),
         }
     }
 
@@ -1152,11 +1345,13 @@ mod tests {
                         id: "claude:s1".into(),
                         name: "claude".into(),
                         listening: true,
+                        activity: Some("Fitting hair sway, 3 of 5".into()),
                     },
                     ReviewAgent {
                         id: "codex:t1".into(),
                         name: "codex".into(),
                         listening: false,
+                        activity: None,
                     },
                 ],
                 kept: Kept::Stored,
@@ -1165,7 +1360,9 @@ mod tests {
         };
         let open = describe(&body, false, None).unwrap();
         assert!(
-            open.contains("agent claude (claude:s1) is listening\n"),
+            open.contains(
+                "agent claude (claude:s1) is listening; now: Fitting hair sway, 3 of 5\n"
+            ),
             "{open}"
         );
         assert!(
@@ -1425,6 +1622,115 @@ mod tests {
         .unwrap();
         assert!(claimed.contains("thread 1 4 "), "{claimed}");
         assert!(claimed.contains("60 minutes"), "{claimed}");
+    }
+
+    #[test]
+    fn a_comment_prints_its_place_and_its_options() {
+        let mut thread = thread();
+        thread.comments.truncate(1);
+        thread.comments[0].place = Some(ReviewPlace {
+            moment: Some(ClipMoment {
+                clip: 2,
+                revision: 3,
+                from: 1.2,
+                to: Some(1.8),
+            }),
+            camera: None,
+            spot: Some(ReviewSpot {
+                min: [10.0, 20.0],
+                max: [10.0, 20.0],
+                parts: vec!["hair/fringe".parse().unwrap()],
+            }),
+        });
+        thread.comments[0].options = vec![7, 8];
+        let text = describe(&ResponseBody::ReviewThread { thread }, true, None).unwrap();
+        assert!(
+            text.contains("over review clip 2 (revision 3) from 1.20 s to 1.80 s\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("spot at (10, 20) over hair/fringe\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("options version 7, version 8: the pick is a reply with `--version N`"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_place_names_a_moment_or_a_span_and_a_spot_or_a_box() {
+        let parse = |args: &[&str]| {
+            let mut full = vec!["cli", "--session", "1", "review"];
+            full.extend_from_slice(args);
+            Cli::try_parse_from(full).map(|cli| cli.cmd)
+        };
+        let Ok(Cmd::Review(ReviewArgs {
+            action: ReviewCmd::Reply { place, options, .. },
+            ..
+        })) = parse(&[
+            "reply",
+            "1",
+            "-m",
+            "x",
+            "--clip",
+            "4",
+            "--from",
+            "1.2",
+            "--to",
+            "1.8",
+            "--box",
+            "0,0,10,20",
+            "--option",
+            "3",
+            "--option",
+            "5",
+        ])
+        else {
+            panic!("a span, a box and two options");
+        };
+        assert_eq!(
+            (place.clip, place.from, place.to, place.area),
+            (Some(4), Some(1.2), Some(1.8), Some([0.0, 0.0, 10.0, 20.0]))
+        );
+        assert_eq!(options, [3, 5]);
+        assert!(
+            parse(&[
+                "open", "--model", "-m", "x", "--clip", "4", "--at", "2", "--spot", "1,2"
+            ])
+            .is_ok()
+        );
+        assert!(
+            parse(&["reply", "1", "-m", "x", "--at", "2"]).is_err(),
+            "a time needs a clip"
+        );
+        assert!(
+            parse(&["reply", "1", "-m", "x", "--clip", "4", "--from", "1"]).is_err(),
+            "a span ends"
+        );
+        assert!(
+            parse(&[
+                "reply", "1", "-m", "x", "--clip", "4", "--at", "1", "--from", "1", "--to", "2"
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&["reply", "1", "-m", "x", "--spot", "1,2", "--box", "0,0,1,1"]).is_err(),
+            "a spot is a point or a box"
+        );
+        assert!(parse(&["reply", "1", "-m", "x", "--box", "0,0,1"]).is_err());
+        assert!(matches!(
+            parse(&["status", "Fitting hair sway"]),
+            Ok(Cmd::Review(ReviewArgs { action: ReviewCmd::Status { line: Some(line) }, .. }))
+                if line == "Fitting hair sway"
+        ));
+        assert!(matches!(
+            parse(&["status"]),
+            Ok(Cmd::Review(ReviewArgs {
+                action: ReviewCmd::Status { line: None },
+                ..
+            }))
+        ));
     }
 
     #[test]

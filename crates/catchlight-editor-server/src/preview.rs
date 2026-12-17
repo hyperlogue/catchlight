@@ -1,12 +1,12 @@
-//! Headless preview: pose an already-built puppet and render it to a PNG,
+//! Headless preview: render an already-posed puppet to a PNG.
 //!
 //! A render cache's slots name GPU state inside the one warm renderer, so only
 //! one session's cache is live; switching the previewed session re-prepares it.
 
-use catchlight_core::{Model, Pose, Puppet};
+use catchlight_core::{Model, NodeId, Puppet};
 use catchlight_editor_protocol::SessionId;
 use catchlight_wgpu::{
-    Framing, PrepareOptions, RenderCache, RenderContext, RendererError, collect,
+    Background, Framing, PrepareOptions, RenderCache, RenderContext, RendererError, collect,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -48,8 +48,7 @@ impl PreviewRenderer {
         self.ctx.renderer.max_texture_dimension()
     }
 
-    /// Cleared to opaque white, so the premultiplied readback needs nothing
-    /// undone before encoding.
+    /// `puppet` is posed and ticked against `model`.
     #[expect(
         clippy::too_many_arguments,
         reason = "the inputs are independent, with no type that groups them"
@@ -58,14 +57,14 @@ impl PreviewRenderer {
         &mut self,
         session: SessionId,
         model: &Model,
-        puppet: &mut Puppet,
-        pose: &Pose,
+        puppet: &Puppet,
+        look: &Look,
         width: u32,
         height: u32,
         camera: Framing,
     ) -> Result<Vec<u8>> {
         let (pixels, w, h) =
-            self.render_rgba(session, model, puppet, pose, width, height, camera)?;
+            self.render_rgba(session, model, puppet, look, width, height, camera)?;
         let mut png = Vec::new();
         image::write_buffer_with_format(
             &mut std::io::Cursor::new(&mut png),
@@ -79,7 +78,7 @@ impl PreviewRenderer {
         Ok(png)
     }
 
-    /// Tightly-packed RGBA8.
+    /// Tightly-packed straight-alpha RGBA8.
     #[expect(
         clippy::too_many_arguments,
         reason = "the inputs are independent, with no type that groups them"
@@ -88,8 +87,8 @@ impl PreviewRenderer {
         &mut self,
         session: SessionId,
         model: &Model,
-        puppet: &mut Puppet,
-        pose: &Pose,
+        puppet: &Puppet,
+        look: &Look,
         width: u32,
         height: u32,
         camera: Framing,
@@ -97,7 +96,10 @@ impl PreviewRenderer {
         let width = width.max(1);
         let height = height.max(1);
 
-        if !matches!(&self.cache, Some((held, _)) if *held == session) {
+        // A session's saved versions are models of their own.
+        if !matches!(&self.cache, Some((held, cache))
+            if *held == session && cache.model_identity() == model.identity())
+        {
             let cache =
                 RenderCache::prepare(&mut self.ctx.renderer, model, PrepareOptions::default())
                     .map_err(PreviewError::Prepare)?;
@@ -107,28 +109,26 @@ impl PreviewRenderer {
             return Err(PreviewError::CacheUnavailable);
         };
 
-        puppet.apply_pose(pose);
-        puppet.tick(model, 0.0);
         cache
             .refresh(&mut self.ctx.renderer, model, puppet)
             .map_err(PreviewError::Refresh)?;
-        let render_list = collect(cache, puppet);
+        let mut render_list = collect(cache, puppet);
+        if let Some(keep) = &look.keep {
+            cache.retain_part_colors(&mut render_list, |id| keep.contains(id));
+        }
 
         let pixels = self
             .ctx
-            .render_rgba(
-                &render_list,
-                camera,
-                width,
-                height,
-                Some(wgpu::Color {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 1.0,
-                }),
-            )
+            .render_straight_rgba(&render_list, camera, width, height, look.background)
             .map_err(PreviewError::Render)?;
         Ok((pixels, width, height))
     }
+}
+
+/// How a preview draws its puppet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    pub background: Background,
+    /// Draw only these parts; masks still clip them.
+    pub keep: Option<Vec<NodeId>>,
 }

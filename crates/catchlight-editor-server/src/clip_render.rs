@@ -1,0 +1,414 @@
+//! `clip_render`: a review clip or one of the model's animations, seeked on
+//! the fixed clock and drawn as one frame or as a review sheet.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use catchlight_core::Model;
+use catchlight_editor_protocol::*;
+use catchlight_extension_animations::{Animations, Clip};
+use catchlight_player::{ClipSeek, drawn_bounds, read_wav};
+use catchlight_wgpu::{Background, Framing};
+
+use crate::editor::lock;
+use crate::preview::{Look, PreviewRenderer};
+use crate::session::Captured;
+use crate::{Editor, EditorError, Payload, PreviewError};
+
+/// Seeks kept warm between renders. A few, since a person compares one
+/// clip on two versions and an agent renders one clip at a time.
+const KEPT_SEEKS: usize = 4;
+/// The most frames one review sheet draws.
+const MAX_SHEET_FRAMES: usize = 64;
+const DEFAULT_SIZE: [u32; 2] = [512, 512];
+/// Between the cells of a sheet, in pixels.
+const GAP: u32 = 4;
+/// Grey between a sheet's cells; it stays clear over transparency.
+const GAP_GREY: u8 = 0x80;
+/// Room around what a frame draws when it is framed on it.
+const MARGIN: f32 = 1.1;
+
+/// Which model a seek plays on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ModelKey {
+    Live { identity: u64, generation: u64 },
+    Version(u64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ClipKey {
+    Review { clip: u64, revision: u64 },
+    Animation(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SeekKey {
+    session: SessionId,
+    model: ModelKey,
+    clip: ClipKey,
+}
+
+struct Seeking {
+    model: Model,
+    seek: ClipSeek,
+}
+
+/// The seeks kept warm, most recently used last.
+#[derive(Default)]
+pub struct Seeks(Mutex<VecDeque<(SeekKey, Arc<Mutex<Seeking>>)>>);
+
+impl Seeks {
+    fn get(&self, key: &SeekKey) -> Option<Arc<Mutex<Seeking>>> {
+        let mut kept = lock(&self.0);
+        let at = kept.iter().position(|(k, _)| k == key)?;
+        let entry = kept.remove(at)?;
+        let found = Arc::clone(&entry.1);
+        kept.push_back(entry);
+        Some(found)
+    }
+
+    fn insert(&self, key: SeekKey, seeking: Seeking) -> Arc<Mutex<Seeking>> {
+        let entry = Arc::new(Mutex::new(seeking));
+        let mut kept = lock(&self.0);
+        kept.retain(|(k, _)| *k != key);
+        if kept.len() == KEPT_SEEKS {
+            kept.pop_front();
+        }
+        kept.push_back((key, Arc::clone(&entry)));
+        entry
+    }
+
+    /// A version's model some kept seek already decoded.
+    fn version_model(&self, session: SessionId, version: u64) -> Option<Model> {
+        let kept: Vec<_> = lock(&self.0)
+            .iter()
+            .filter(|(k, _)| k.session == session && k.model == ModelKey::Version(version))
+            .map(|(_, seeking)| Arc::clone(seeking))
+            .collect();
+        kept.first().map(|seeking| lock(seeking).model.clone())
+    }
+}
+
+/// What a render plays.
+enum Source {
+    Review {
+        clip: ReviewClip,
+        sound: Option<crate::review::Wav>,
+    },
+    Animation(String),
+}
+
+/// What a [`Command::ClipRender`] asks for.
+pub struct RenderAsk {
+    pub(crate) session: SessionId,
+    pub(crate) clip: Option<u64>,
+    pub(crate) animation: Option<String>,
+    pub(crate) frames: ClipFrames,
+    pub(crate) version: Option<u64>,
+    pub(crate) camera: Option<Camera>,
+    pub(crate) size: Option<[u32; 2]>,
+    pub(crate) columns: Option<u32>,
+    pub(crate) transparent: bool,
+}
+
+fn bad(why: impl Into<String>) -> EditorError {
+    EditorError::BadRequest(why.into())
+}
+
+/// The times `frames` names, in seconds from the start of a clip whose last
+/// frame is at `end` seconds.
+fn times(frames: &ClipFrames, end: f32) -> Result<Vec<f32>, EditorError> {
+    let times = match frames {
+        ClipFrames::At { time } => vec![*time],
+        ClipFrames::Times { times } => times.clone(),
+        ClipFrames::Span { from, to, count } => {
+            let from = from.unwrap_or(0.0);
+            let to = to.unwrap_or(end);
+            if !(from.is_finite() && to.is_finite() && to >= from) {
+                return Err(bad("a span ends at or after its start"));
+            }
+            let count = *count as usize;
+            if count == 0 || count > MAX_SHEET_FRAMES {
+                return Err(EditorError::Limit {
+                    resource: "review_sheet_frames",
+                    limit: MAX_SHEET_FRAMES as u64,
+                    requested: count as u64,
+                });
+            }
+            let step = if count > 1 {
+                (to - from) / (count - 1) as f32
+            } else {
+                0.0
+            };
+            (0..count).map(|i| from + step * i as f32).collect()
+        }
+    };
+    if times.is_empty() || times.len() > MAX_SHEET_FRAMES {
+        return Err(EditorError::Limit {
+            resource: "review_sheet_frames",
+            limit: MAX_SHEET_FRAMES as u64,
+            requested: times.len() as u64,
+        });
+    }
+    if times.iter().any(|t| !t.is_finite()) {
+        return Err(bad("a time is seconds from the clip's start"));
+    }
+    Ok(times)
+}
+
+/// Framed on `bounds`, the whole of it in a `cell`-shaped frame.
+fn framing_of(bounds: catchlight_core::geometry::Bounds2, cell: [u32; 2]) -> Camera {
+    let size = bounds.max - bounds.min;
+    let aspect = cell[0] as f32 / cell[1] as f32;
+    let height = (size.y.max(size.x / aspect) * MARGIN).max(1.0);
+    let center = (bounds.min + bounds.max) * 0.5;
+    Camera {
+        center: center.into(),
+        height,
+    }
+}
+
+const fn framing(camera: Camera) -> Framing {
+    Framing {
+        center: glam::Vec2::new(camera.center[0], camera.center[1]),
+        height: camera.height,
+    }
+}
+
+impl Editor {
+    pub(crate) fn render_clip(
+        &self,
+        ask: &RenderAsk,
+        payload: &mut Option<Payload>,
+    ) -> Result<Captured<ResponseBody>, EditorError> {
+        let source = match (ask.clip, &ask.animation) {
+            (Some(clip), None) => {
+                let (clip, sound) =
+                    self.with_session(ask.session, |s| Self::review_clip(s, clip))?;
+                Source::Review { clip, sound }
+            }
+            (None, Some(name)) => Source::Animation(name.clone()),
+            _ => return Err(bad("render a review clip or an animation, one of them")),
+        };
+        let session = ask.session;
+        let [width, height] = ask.size.unwrap_or(DEFAULT_SIZE);
+        if width == 0 || height == 0 {
+            return Err(bad("a frame is at least one pixel each way"));
+        }
+        let live = self.with_session_captured(session, |s| Ok(s.model.clone()))?;
+        let rev = live.rev;
+        let model = match ask.version {
+            None => live.value,
+            Some(version) => match self.seeks.version_model(session, version) {
+                Some(model) => model,
+                None => {
+                    let (_, bytes) =
+                        self.with_session(session, |s| s.versions.bytes(&s.files, version))?;
+                    Model::from_clm_bytes(&bytes)?
+                }
+            },
+        };
+        let key = SeekKey {
+            session,
+            model: match ask.version {
+                Some(version) => ModelKey::Version(version),
+                None => ModelKey::Live {
+                    identity: model.identity(),
+                    generation: model.generation(),
+                },
+            },
+            clip: match &source {
+                Source::Review { clip, .. } => ClipKey::Review {
+                    clip: clip.clip,
+                    revision: clip.revision,
+                },
+                Source::Animation(name) => ClipKey::Animation(name.clone()),
+            },
+        };
+        let (camera_keys, revision) = match &source {
+            Source::Review { clip, .. } => (clip.camera.clone(), Some(clip.revision)),
+            Source::Animation(_) => (Vec::new(), None),
+        };
+        let seeking = match self.seeks.get(&key) {
+            Some(seeking) => seeking,
+            None => {
+                let (clip, voice) = match source {
+                    Source::Review { clip, sound } => {
+                        let voice = sound
+                            .map(|bytes| read_wav(&bytes))
+                            .transpose()
+                            .map_err(|e| bad(format!("the clip's sound: {e}")))?;
+                        let played = Clip {
+                            name: clip.title.clone(),
+                            timestep: clip.timestep,
+                            length: clip.length,
+                            lead_in: None,
+                            lead_out: None,
+                            lanes: crate::review::lanes_of(&clip.lanes)?,
+                        };
+                        (played, voice)
+                    }
+                    Source::Animation(name) => {
+                        let clip = model
+                            .extension::<Animations>()
+                            .ok()
+                            .and_then(|a| a.clip(&name))
+                            .filter(|c| c.length > 0 && c.timestep > 0.0)
+                            .ok_or(EditorError::NoAnimation(name))?;
+                        (clip, None)
+                    }
+                };
+                let seek = ClipSeek::new(&model, clip, voice);
+                self.seeks.insert(key, Seeking { model, seek })
+            }
+        };
+        let mut seeking = lock(&seeking);
+        let Seeking { model, seek } = &mut *seeking;
+
+        let end = seek.time_of(seek.clip().length.saturating_sub(1));
+        let frames: Vec<u32> = times(&ask.frames, end)?
+            .into_iter()
+            .map(|t| seek.frame_at(t))
+            .collect();
+        let columns = ask
+            .columns
+            .unwrap_or_else(|| (frames.len() as f64).sqrt().ceil() as u32)
+            .clamp(1, frames.len() as u32);
+        let rows = (frames.len() as u32).div_ceil(columns);
+        let across = |cells: u32, side: u32| {
+            u64::from(cells) * u64::from(side) + u64::from(cells - 1) * u64::from(GAP)
+        };
+        let (sheet_width, sheet_height) = (across(columns, width), across(rows, height));
+        let pixels = sheet_width.saturating_mul(sheet_height);
+        if pixels > crate::editor::MAX_PREVIEW_PIXELS {
+            return Err(EditorError::Limit {
+                resource: "preview_pixels",
+                limit: crate::editor::MAX_PREVIEW_PIXELS,
+                requested: pixels,
+            });
+        }
+        // Each side is under the pixel limit, which fits a u32.
+        let (sheet_width, sheet_height) = (sheet_width as u32, sheet_height as u32);
+        let fitted = if ask.camera.is_none() && camera_keys.is_empty() {
+            let first = seek.seek(model, 0);
+            drawn_bounds(model, first).map(|b| framing_of(b, [width, height]))
+        } else {
+            None
+        };
+        let camera_for = |frame: u32| -> Camera {
+            ask.camera
+                .or_else(|| camera_at(&camera_keys, frame as f32))
+                .or(fitted)
+                .unwrap_or(Camera {
+                    center: [0.0, 0.0],
+                    height: crate::editor::DEFAULT_CAMERA_HEIGHT,
+                })
+        };
+        let look = Look {
+            background: if ask.transparent {
+                Background::TRANSPARENT
+            } else {
+                Background::WHITE
+            },
+            keep: None,
+        };
+
+        let mut renderer = lock(&self.preview);
+        if renderer.is_none() {
+            *renderer = Some(PreviewRenderer::new()?);
+        }
+        let renderer = renderer.as_mut().ok_or(PreviewError::RendererUnavailable)?;
+        let max_side = renderer.max_texture_dimension();
+        if width.max(height) > max_side {
+            return Err(EditorError::Limit {
+                resource: "preview_dimension",
+                limit: max_side.into(),
+                requested: width.max(height).into(),
+            });
+        }
+        let mut cells = Vec::with_capacity(frames.len());
+        let mut drawn = Vec::with_capacity(frames.len());
+        for (at, &frame) in frames.iter().enumerate() {
+            let puppet = seek.seek(model, frame);
+            let camera = camera_for(frame);
+            let png = renderer.render_png(
+                session,
+                model,
+                puppet,
+                &look,
+                width,
+                height,
+                framing(camera),
+            )?;
+            let at = at as u32;
+            cells.push(SheetCell {
+                time: seek.time_of(frame),
+                frame,
+                camera,
+                x: (at % columns) * (width + GAP),
+                y: (at / columns) * (height + GAP),
+            });
+            drawn.push(png);
+        }
+        let bytes = if drawn.len() == 1 {
+            drawn.pop().unwrap_or_default()
+        } else {
+            sheet(&drawn, &cells, [sheet_width, sheet_height], ask.transparent)?
+        };
+        *payload = Some(Payload {
+            content_type: "image/png",
+            bytes,
+        });
+        Ok(Captured {
+            value: ResponseBody::ClipRender {
+                render: ClipRenderInfo {
+                    width: sheet_width,
+                    height: sheet_height,
+                    columns,
+                    cell: [width, height],
+                    revision,
+                    cells,
+                },
+            },
+            rev,
+        })
+    }
+}
+
+/// The frames, each a PNG, laid out where `cells` put them.
+fn sheet(
+    frames: &[Vec<u8>],
+    cells: &[SheetCell],
+    size: [u32; 2],
+    transparent: bool,
+) -> Result<Vec<u8>, EditorError> {
+    let gap = if transparent {
+        image::Rgba([0, 0, 0, 0])
+    } else {
+        image::Rgba([GAP_GREY, GAP_GREY, GAP_GREY, 0xff])
+    };
+    let mut out = image::RgbaImage::from_pixel(size[0], size[1], gap);
+    for (png, cell) in frames.iter().zip(cells) {
+        let frame = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+            .map_err(PreviewError::Encode)?
+            .into_rgba8();
+        image::imageops::replace(&mut out, &frame, cell.x.into(), cell.y.into());
+    }
+    let mut png = Vec::new();
+    out.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(PreviewError::Encode)?;
+    Ok(png)
+}
+
+/// Some Vulkan drivers crash when one thread makes or drops a device while
+/// another uses one, so a test that renders holds this while its editors
+/// live.
+#[cfg(test)]
+pub fn test_gpu() -> std::sync::MutexGuard<'static, ()> {
+    static GPU: Mutex<()> = Mutex::new(());
+    GPU.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests;

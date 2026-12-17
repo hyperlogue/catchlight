@@ -2027,6 +2027,7 @@ dependencies = [
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
+ "catchlight-player",
  "catchlight-project",
  "catchlight-project-file",
  "catchlight-wgpu",

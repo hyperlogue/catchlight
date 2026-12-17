@@ -1035,6 +1035,8 @@ mod tests {
                 images: Vec::new(),
                 key: None,
                 version: None,
+                place: None,
+                options: Vec::new(),
             },
         ];
         for command in refusals {
@@ -1204,6 +1206,8 @@ mod tests {
             images: Vec::new(),
             key: None,
             version,
+            place: None,
+            options: Vec::new(),
         };
         assert_eq!(f.refused(open(Some(1))).0, ErrorCode::NoVersion);
         f.saved(None);

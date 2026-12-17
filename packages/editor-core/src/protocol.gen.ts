@@ -683,6 +683,15 @@ export type Command =
      * fix; [`ErrorCode::NoVersion`] unless the session has it.
      */
     version?: number | null,
+    /**
+     * Where in a review clip, and at what spot, the author was looking.
+     */
+    place?: ReviewPlace | null,
+    /**
+     * Saved versions an agent offers to pick from; the person's own
+     * comments take none.
+     */
+    options?: Array<number>,
   }
   | {
     "cmd": "review_thread_set",
@@ -711,9 +720,18 @@ export type Command =
      */
     key?: string | null,
     /**
-     * As for [`Command::ReviewThreadAdd`].
+     * As for [`Command::ReviewThreadAdd`]; a pick answering a question
+     * points at one of its options.
      */
     version?: number | null,
+    /**
+     * As for [`Command::ReviewThreadAdd`].
+     */
+    place?: ReviewPlace | null,
+    /**
+     * As for [`Command::ReviewThreadAdd`].
+     */
+    options?: Array<number>,
   }
   | {
     "cmd": "review_comment_delete",
@@ -761,6 +779,84 @@ export type Command =
     session: SessionId,
     agent: ReviewIdentity,
     threads: Array<ThreadId>,
+  }
+  | {
+    "cmd": "review_status",
+    session: SessionId,
+    agent: ReviewIdentity,
+    activity?: string | null,
+  }
+  | {
+    "cmd": "review_clip_put",
+    session: SessionId,
+    clip?: number | null,
+    title: string,
+    /**
+     * Seconds per frame.
+     */
+    timestep: number,
+    /**
+     * In frames.
+     */
+    length: number,
+    lanes: Array<ClipLane>,
+    camera?: Array<CameraKey>,
+    author: ReviewAuthor,
+    /**
+     * The version it was written for; [`ErrorCode::NoVersion`] unless
+     * the session has it.
+     */
+    version?: number | null,
+    note?: string | null,
+    /**
+     * As for [`Command::ReviewThreadAdd`]: the same author putting again
+     * under it gets the clip back and changes nothing.
+     */
+    key?: string | null,
+  }
+  | {
+    "cmd": "review_clip_get",
+    session: SessionId,
+    clip: number,
+  }
+  | {
+    "cmd": "review_clip_list",
+    session: SessionId,
+  }
+  | {
+    "cmd": "review_clip_remove",
+    session: SessionId,
+    clip: number,
+  }
+  | {
+    "cmd": "review_clip_sound_get",
+    session: SessionId,
+    clip: number,
+  }
+  | {
+    "cmd": "clip_render",
+    session: SessionId,
+    clip?: number | null,
+    animation?: string | null,
+    frames: ClipFrames,
+    /**
+     * Draw this saved version's model rather than the live one.
+     */
+    version?: number | null,
+    /**
+     * In place of the clip's own camera. With neither, each frame is
+     * framed on what the clip's first frame draws.
+     */
+    camera?: Camera | null,
+    /**
+     * Of each frame; 512 by 512 when absent.
+     */
+    size?: [number, number] | null,
+    /**
+     * Frames per row of a review sheet; about square when absent.
+     */
+    columns?: number | null,
+    transparent?: boolean,
   }
   | {
     "cmd": "version_save",
@@ -1487,6 +1583,16 @@ export type ReviewComment = {
    * The saved version the comment points at.
    */
   version?: number | null,
+  /**
+   * Where in a review clip, through which camera and at what spot the
+   * author was looking.
+   */
+  place?: ReviewPlace | null,
+  /**
+   * Versions an agent offers to pick from, which make the comment a
+   * question. The person picks with a reply pointing at one of them.
+   */
+  options?: Array<number>,
 };
 
 /**
@@ -1597,6 +1703,11 @@ export type ReviewAgent = {
    * It polled recently enough to be waiting for comments now.
    */
   listening: boolean,
+  /**
+   * One line on what it is doing, as it last said; gone once it stops
+   * listening.
+   */
+  activity?: string | null,
 };
 
 /**
@@ -1639,6 +1750,196 @@ export type Review = {
 export type Camera = {
   center: [number, number],
   height: number,
+};
+
+/**
+ * Where a comment was made, beyond the pose its thread opened at. Each part
+ * is optional.
+ */
+export type ReviewPlace = {
+  moment?: ClipMoment | null,
+  camera?: Camera | null,
+  spot?: ReviewSpot | null,
+};
+
+/**
+ * A moment of a review clip, or with `to` the span from it to a later one.
+ */
+export type ClipMoment = {
+  clip: number,
+  /**
+   * The clip's revision the author watched.
+   */
+  revision: number,
+  /**
+   * Seconds from the clip's start.
+   */
+  from: number,
+  /**
+   * Seconds from the clip's start, after `from`; set for a span.
+   */
+  to?: number | null,
+};
+
+/**
+ * A point or a box on the frame, in world units with Y up; a point has
+ * `min` equal to `max`.
+ */
+export type ReviewSpot = {
+  min: [number, number],
+  max: [number, number],
+  /**
+   * The parts under it, front to back.
+   */
+  parts?: Array<NodeId>,
+};
+
+/**
+ * A short performance an agent writes to show its work: an animation's
+ * lanes played once from start to end on the character, with an optional
+ * sound, heard through lip sync, and an optional moving camera. Kept with
+ * the review like its threads: never an edit, never in the model file, and
+ * not carried into a fork.
+ */
+export type ReviewClip = {
+  /**
+   * Unique within the session; never reused.
+   */
+  clip: number,
+  title: string,
+  /**
+   * 1 when written, and one more for each put that replaces it.
+   */
+  revision: number,
+  /**
+   * Seconds per frame.
+   */
+  timestep: number,
+  /**
+   * In frames.
+   */
+  length: number,
+  lanes: Array<ClipLane>,
+  /**
+   * In frame order. Empty leaves the camera to whoever plays the clip.
+   */
+  camera?: Array<CameraKey>,
+  sound?: ReviewSound | null,
+  author: ReviewAuthor,
+  /**
+   * The version it was written for: a round's clips share it.
+   */
+  version?: number | null,
+  /**
+   * What to look at.
+   */
+  note?: string | null,
+};
+
+/**
+ * A review clip as [`Command::ReviewClipList`] lists it: what each lane
+ * drives, not its keyframes.
+ */
+export type ReviewClipInfo = {
+  clip: number,
+  title: string,
+  revision: number,
+  timestep: number,
+  length: number,
+  lanes: Array<LaneInfo>,
+  camera?: Array<CameraKey>,
+  sound?: ReviewSound | null,
+  author: ReviewAuthor,
+  version?: number | null,
+  note?: string | null,
+};
+
+/**
+ * Where a review clip's camera looks at `frame`. Between keys the centre
+ * and height move linearly; before the first and after the last they hold.
+ */
+export type CameraKey = {
+  frame: number,
+  center: [number, number],
+  height: number,
+};
+
+/**
+ * A review clip's sound: a WAV file kept with the review, read from
+ * [`Command::ReviewClipSoundGet`].
+ */
+export type ReviewSound = {
+  byte_length: number,
+  sample_rate: number,
+  channels: number,
+  /**
+   * Seconds.
+   */
+  duration: number,
+};
+
+/**
+ * The frames a [`Command::ClipRender`] draws: one, or several as a review
+ * sheet. Times are seconds from the clip's start, each drawn at the frame
+ * nearest it.
+ */
+export type ClipFrames =
+  | {
+    "kind": "at",
+    time: number,
+  }
+  | {
+    "kind": "times",
+    times: Array<number>,
+  }
+  | {
+    "kind": "span",
+    from?: number | null,
+    to?: number | null,
+    count: number,
+  };
+
+/**
+ * The PNG a [`Command::ClipRender`] answers with: its frames in a grid,
+ * left to right and then down, with nothing written on them.
+ */
+export type ClipRenderInfo = {
+  width: number,
+  height: number,
+  columns: number,
+  /**
+   * Each frame's size in pixels.
+   */
+  cell: [number, number],
+  /**
+   * The review clip's revision drawn; absent for an animation.
+   */
+  revision?: number | null,
+  /**
+   * In reading order.
+   */
+  cells: Array<SheetCell>,
+};
+
+/**
+ * One frame of a review sheet.
+ */
+export type SheetCell = {
+  /**
+   * Seconds from the clip's start: the frame's own time.
+   */
+  time: number,
+  frame: number,
+  /**
+   * What it was drawn through: a spot on it is in these world units,
+   * and a closer camera can be passed back to look again.
+   */
+  camera: Camera,
+  /**
+   * Its top-left corner in the PNG, in pixels.
+   */
+  x: number,
+  y: number,
 };
 
 /**
@@ -1866,6 +2167,59 @@ export type LaneTargetInfo =
   };
 
 /**
+ * One clip of `catchlight.animations` in full, in the JSON `catchlight-cli
+ * clip set` takes.
+ */
+export type ClipData = {
+  name: string,
+  /**
+   * Seconds per frame.
+   */
+  timestep: number,
+  /**
+   * In frames.
+   */
+  length: number,
+  /**
+   * As in [`ClipInfo`].
+   */
+  lead_in?: number | null,
+  /**
+   * As in [`ClipInfo`].
+   */
+  lead_out?: number | null,
+  lanes: Array<ClipLane>,
+};
+
+/**
+ * One lane of a clip, named by exactly one of `param`, `control`,
+ * `expression` or `viseme`.
+ */
+export type ClipLane = {
+  param?: ParamId | null,
+  control?: string | null,
+  expression?: string | null,
+  viseme?: string | null,
+  interpolation: LaneInterpolation,
+  keyframes: Array<ClipKeyframe>,
+};
+
+export type ClipKeyframe = {
+  frame: number,
+  value: number,
+};
+
+/**
+ * How a lane reads between its keyframes, spelled as a model file's clips
+ * spell it, unlike [`Interpolate`].
+ */
+export type LaneInterpolation =
+  | "Nearest"
+  | "Linear"
+  | "Stepped"
+  | "Cubic";
+
+/**
  * The server's answer. `Ok`/`Err` carry the request's `id`; `Event` is
  * unsolicited (a model changed on a session this client observes).
  */
@@ -1932,6 +2286,7 @@ export type ErrorCode =
   | "no_thread"
   | "no_comment"
   | "no_image"
+  | "no_clip"
   | "batch_stale"
   | "thread_claimed"
   | "key_conflict"
@@ -2300,6 +2655,28 @@ export type ResponseBody =
     lease_seconds: number,
   }
   | {
+    "result": "review_clip_put",
+    clip: number,
+    revision: number,
+  }
+  | {
+    "result": "review_clip",
+    clip: ReviewClip,
+  }
+  | {
+    "result": "review_clips",
+    clips: Array<ReviewClipInfo>,
+  }
+  | {
+    "result": "review_clip_sound",
+    clip: number,
+    sound: ReviewSound,
+  }
+  | {
+    "result": "clip_render",
+    render: ClipRenderInfo,
+  }
+  | {
     "result": "version",
     version: VersionInfo,
   }
@@ -2584,7 +2961,7 @@ export type JobTuningValue = {
 
 /**
  * The service a picture is drawn by; `None` is the default again: Gemini,
- * unless only OpenAI has a key.
+ * unless only `OpenAI` has a key.
  */
 export type JobServiceChoice = {
   unit: JobUnit,
@@ -3066,7 +3443,10 @@ export type ReviewCommandTag =
   | "review_fetch"
   | "review_ack"
   | "review_claim"
-  | "review_release";
+  | "review_release"
+  | "review_status"
+  | "review_clip_put"
+  | "review_clip_remove";
 export type ReviewCommand = Extract<Command, { cmd: ReviewCommandTag }>;
 
 /**
@@ -3135,6 +3515,10 @@ export type ServerQueryCommandTag =
   | "extension_get"
   | "review_get"
   | "review_image_get"
+  | "review_clip_get"
+  | "review_clip_list"
+  | "review_clip_sound_get"
+  | "clip_render"
   | "version_list"
   | "version_get";
 export type ServerQueryCommand = Extract<Command, { cmd: ServerQueryCommandTag }>;
@@ -3275,6 +3659,20 @@ export const COMMAND_BYTES: Record<
     payload: false,
   },
   review_image_get: {
+    attachments: [],
+    payload: true,
+  },
+  review_clip_put: {
+    attachments: [
+      { kind: "optional", name: "sound" },
+    ],
+    payload: false,
+  },
+  review_clip_sound_get: {
+    attachments: [],
+    payload: true,
+  },
+  clip_render: {
     attachments: [],
     payload: true,
   },

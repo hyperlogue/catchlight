@@ -40,7 +40,8 @@ fn a_comment_travels_from_unsent_to_delivered_and_the_reply_ends_the_work() {
         [ReviewAgent {
             id: "claude:session".into(),
             name: "claude".into(),
-            listening: true
+            listening: true,
+            activity: None,
         }]
     );
 
@@ -75,6 +76,8 @@ fn a_comment_travels_from_unsent_to_delivered_and_the_reply_ends_the_work() {
         images: Vec::new(),
         key: None,
         version: None,
+        place: None,
+        options: Vec::new(),
     }) {
         ResponseBody::ReviewThread { thread } => thread,
         other => panic!("{other:?}"),
@@ -157,6 +160,8 @@ fn a_target_must_exist_and_a_body_must_say_something() {
         images: Vec::new(),
         key: None,
         version: None,
+        place: None,
+        options: Vec::new(),
     };
     let node = NodeId::new("nope").unwrap();
     assert_eq!(
@@ -193,6 +198,8 @@ fn a_target_must_exist_and_a_body_must_say_something() {
             images: Vec::new(),
             key: None,
             version: None,
+            place: None,
+            options: Vec::new(),
         }),
         ErrorCode::BadRequest
     );
@@ -205,6 +212,8 @@ fn a_target_must_exist_and_a_body_must_say_something() {
             images: Vec::new(),
             key: None,
             version: None,
+            place: None,
+            options: Vec::new(),
         }),
         ErrorCode::NoThread
     );
@@ -274,6 +283,8 @@ fn a_resolved_thread_is_not_handed_over_and_a_human_reply_reopens_it() {
         images: Vec::new(),
         key: None,
         version: None,
+        place: None,
+        options: Vec::new(),
     }) {
         ResponseBody::ReviewThread { thread } => thread,
         other => panic!("{other:?}"),
@@ -388,6 +399,8 @@ fn a_silent_agent_stops_listening_and_a_stale_claim_lapses() {
                 images: Vec::new(),
                 key: None,
                 version: None,
+                place: None,
+                options: Vec::new(),
             },
             Vec::new(),
         )
@@ -607,6 +620,8 @@ fn a_repeated_key_writes_once_and_a_reused_one_is_refused() {
         images: Vec::new(),
         key: Some(key.into()),
         version: None,
+        place: None,
+        options: Vec::new(),
     };
     let thread = |body| match body {
         ResponseBody::ReviewThread { thread } => thread.thread,

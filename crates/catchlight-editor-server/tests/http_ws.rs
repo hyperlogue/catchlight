@@ -597,6 +597,8 @@ fn a_comment_made_over_post_reaches_a_websocket_subscriber() {
                 images: Vec::new(),
                 key: None,
                 version: None,
+                place: None,
+                options: Vec::new(),
             },
         },
     ));

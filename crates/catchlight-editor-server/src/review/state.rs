@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::EditorError;
 
+use super::clips::StoredClip;
 use super::images::Image;
 
 /// A `review watch` polls about once a second; a few missed beats is a gone
@@ -24,6 +25,7 @@ const MAX_ID_BYTES: usize = 128;
 const MAX_NAME_BYTES: usize = 64;
 const MAX_KEY_BYTES: usize = 128;
 const MAX_RENAMES: usize = 256;
+const MAX_ACTIVITY_BYTES: usize = 160;
 
 /// `Instant` panics on wasm32-unknown-unknown, where no agent can attach
 /// anyway: there nothing is ever recent and nothing ever lapses.
@@ -137,11 +139,18 @@ pub(super) struct Agent {
     identity: ReviewIdentity,
     pub(super) heard: Stamp,
     pub(super) polled: Option<Stamp>,
+    activity: Option<String>,
 }
 
 impl Agent {
     fn listening(&self) -> bool {
         self.polled.is_some_and(|at| at.within(LISTENING_FOR))
+    }
+
+    /// It was listening and has stopped. One that took comments to work on
+    /// has not: it polls again when it waits again.
+    fn stopped(&self) -> bool {
+        self.polled.is_some_and(|at| at.older_than(LISTENING_FOR))
     }
 
     fn listed(&self) -> bool {
@@ -183,6 +192,9 @@ pub struct ReviewState {
     /// may have changed, so a review already kept at this generation is not
     /// serialized again.
     pub(super) generation: u64,
+    /// Oldest first.
+    pub(super) clips: Vec<StoredClip>,
+    pub(super) last_clip: u64,
 }
 
 fn exists(model: &Model, target: &ReviewTarget) -> bool {
@@ -276,6 +288,8 @@ pub(super) struct Draft {
     pub(super) images: Vec<u64>,
     pub(super) key: Option<String>,
     pub(super) version: Option<u64>,
+    pub(super) place: Option<ReviewPlace>,
+    pub(super) options: Vec<u64>,
 }
 
 fn body_of(body: String, images: &[u64]) -> Result<String, EditorError> {
@@ -288,7 +302,7 @@ fn body_of(body: String, images: &[u64]) -> Result<String, EditorError> {
     Ok(body.to_owned())
 }
 
-fn bounded(what: &str, text: &str, max: usize) -> Result<String, EditorError> {
+pub(super) fn bounded(what: &str, text: &str, max: usize) -> Result<String, EditorError> {
     let text = text.trim();
     if text.is_empty() || text.len() > max {
         return Err(EditorError::BadRequest(format!(
@@ -328,7 +342,7 @@ pub fn author_of(author: ReviewAuthor) -> Result<ReviewAuthor, EditorError> {
 
 /// Whether two comments came from the same writer, by id alone: a name may
 /// change between them.
-fn same_author(a: &ReviewAuthor, b: &ReviewAuthor) -> bool {
+pub(super) fn same_author(a: &ReviewAuthor, b: &ReviewAuthor) -> bool {
     match (a, b) {
         (ReviewAuthor::Human { id: a, .. }, ReviewAuthor::Human { id: b, .. }) => a == b,
         (ReviewAuthor::Agent { id: a, .. }, ReviewAuthor::Agent { id: b, .. }) => a == b,
@@ -346,7 +360,7 @@ fn agent_of(author: &ReviewAuthor) -> Option<ReviewIdentity> {
     }
 }
 
-fn key_of(key: Option<String>) -> Result<Option<String>, EditorError> {
+pub(super) fn key_of(key: Option<String>) -> Result<Option<String>, EditorError> {
     match key {
         Some(key) if key.is_empty() || key.len() > MAX_KEY_BYTES => Err(EditorError::BadRequest(
             format!("a retry key is 1 to {MAX_KEY_BYTES} bytes"),
@@ -393,6 +407,7 @@ impl ReviewState {
                 id: a.identity.id.clone(),
                 name: a.identity.name.clone(),
                 listening: a.listening(),
+                activity: a.activity.clone().filter(|_| !a.stopped()),
             })
             .collect()
     }
@@ -415,6 +430,10 @@ impl ReviewState {
             .iter()
             .position(|a| a.identity.id == who.id)
             .map(|at| self.agents.remove(at));
+        let activity = was
+            .as_ref()
+            .filter(|a| !a.stopped())
+            .and_then(|a| a.activity.clone());
         let polled = match heard {
             Heard::Polled => Some(Stamp::now()),
             Heard::Acted => was.and_then(|a| a.polled),
@@ -428,7 +447,28 @@ impl ReviewState {
             identity: who.clone(),
             heard: Stamp::now(),
             polled,
+            activity,
         });
+    }
+
+    /// What `who` says it is doing; blank clears it.
+    pub(super) fn set_activity(
+        &mut self,
+        who: &ReviewIdentity,
+        activity: Option<String>,
+    ) -> Result<(), EditorError> {
+        let activity = activity
+            .filter(|a| !a.trim().is_empty())
+            .map(|a| bounded("an activity", &a, MAX_ACTIVITY_BYTES))
+            .transpose()?;
+        if activity.as_ref().is_some_and(|a| a.contains(['\n', '\r'])) {
+            return Err(EditorError::BadRequest("an activity is one line".into()));
+        }
+        self.hear(who, Heard::Acted);
+        if let Some(agent) = self.agents.last_mut() {
+            agent.activity = activity;
+        }
+        Ok(())
     }
 
     /// Which targets the model no longer holds. Compared across an edit to
@@ -453,7 +493,7 @@ impl ReviewState {
         body: String,
         rev: u64,
         images: &[u64],
-        version: Option<u64>,
+        draft: &Draft,
     ) -> ReviewComment {
         self.last_comment += 1;
         ReviewComment {
@@ -466,17 +506,25 @@ impl ReviewState {
             body,
             rev,
             images: self.claim(images),
-            version,
+            version: draft.version,
+            place: draft.place.clone(),
+            options: draft.options.clone(),
         }
     }
 
     /// What `draft` writes about `scope`, for telling a retry from a reuse
     /// of its key. Images are compared by their bytes: a retry uploads them
     /// again under new Ids.
-    fn digest(&self, scope: &str, body: &str, images: &[u64], version: Option<u64>) -> String {
+    fn digest(&self, scope: &str, body: &str, images: &[u64], draft: &Draft) -> String {
         let mut hash = Sha256::new();
-        let version = version.map_or_default(|v| v.to_string());
-        for part in [scope.as_bytes(), body.as_bytes(), version.as_bytes()] {
+        let version = draft.version.map_or_default(|v| v.to_string());
+        let place = serde_json::to_string(&(&draft.place, &draft.options)).unwrap_or_default();
+        for part in [
+            scope.as_bytes(),
+            body.as_bytes(),
+            version.as_bytes(),
+            place.as_bytes(),
+        ] {
             hash.update((part.len() as u64).to_le_bytes());
             hash.update(part);
         }
@@ -540,18 +588,19 @@ impl ReviewState {
         model: &Model,
         rev: u64,
         target: ReviewTarget,
-        draft: Draft,
+        mut draft: Draft,
         pose: Vec<ParamPose>,
     ) -> Result<(ReviewThread, bool), EditorError> {
-        let body = body_of(draft.body, &draft.images)?;
-        let author = author_of(draft.author)?;
-        let key = key_of(draft.key)?;
+        let body = body_of(std::mem::take(&mut draft.body), &draft.images)?;
+        let author = author_of(draft.author.clone())?;
+        let key = key_of(draft.key.take())?;
         self.check_images(&draft.images)?;
+        self.check_place(&mut draft, &author)?;
         let scope = format!(
             "open {}",
             serde_json::to_string(&target).unwrap_or_default()
         );
-        let digest = self.digest(&scope, &body, &draft.images, draft.version);
+        let digest = self.digest(&scope, &body, &draft.images, &draft);
         if let Some(thread) =
             self.repeated(model, &author, key.as_deref(), &digest, &draft.images)?
         {
@@ -561,7 +610,7 @@ impl ReviewState {
         if let Some(agent) = agent_of(&author) {
             self.hear(&agent, Heard::Acted);
         }
-        let comment = self.comment(author, body, rev, &draft.images, draft.version);
+        let comment = self.comment(author, body, rev, &draft.images, &draft);
         self.last_thread += 1;
         let thread = Thread {
             id: ThreadId(self.last_thread),
@@ -590,18 +639,14 @@ impl ReviewState {
         model: &Model,
         rev: u64,
         id: ThreadId,
-        draft: Draft,
+        mut draft: Draft,
     ) -> Result<(ReviewThread, bool), EditorError> {
-        let body = body_of(draft.body, &draft.images)?;
-        let author = author_of(draft.author)?;
-        let key = key_of(draft.key)?;
+        let body = body_of(std::mem::take(&mut draft.body), &draft.images)?;
+        let author = author_of(draft.author.clone())?;
+        let key = key_of(draft.key.take())?;
         self.check_images(&draft.images)?;
-        let digest = self.digest(
-            &format!("reply {}", id.0),
-            &body,
-            &draft.images,
-            draft.version,
-        );
+        self.check_place(&mut draft, &author)?;
+        let digest = self.digest(&format!("reply {}", id.0), &body, &draft.images, &draft);
         if let Some(thread) =
             self.repeated(model, &author, key.as_deref(), &digest, &draft.images)?
         {
@@ -612,7 +657,7 @@ impl ReviewState {
         if let Some(agent) = &agent {
             self.hear(agent, Heard::Acted);
         }
-        let comment = self.comment(author, body, rev, &draft.images, draft.version);
+        let comment = self.comment(author, body, rev, &draft.images, &draft);
         let thread = self.thread_mut(id)?;
         if let Some(key) = key {
             thread.keys.push(Keyed {

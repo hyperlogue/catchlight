@@ -77,6 +77,10 @@ pub enum EditorError {
     NoComment(u64),
     #[error("no review image {0}")]
     NoImage(u64),
+    #[error("no review clip {0}")]
+    NoClip(u64),
+    #[error("the model has no animation {0:?}")]
+    NoAnimation(String),
     #[error("the fetched comments changed before they were acknowledged; fetch again")]
     BatchStale,
     #[error("thread {} is claimed by {} ({})", .thread.0, .holder.name, .holder.id)]
@@ -186,6 +190,7 @@ impl EditorError {
             Self::NoThread(_) => ErrorCode::NoThread,
             Self::NoComment(_) => ErrorCode::NoComment,
             Self::NoImage(_) => ErrorCode::NoImage,
+            Self::NoClip(_) | Self::NoAnimation(_) => ErrorCode::NoClip,
             Self::BatchStale => ErrorCode::BatchStale,
             Self::Claimed { .. } => ErrorCode::ThreadClaimed,
             Self::KeyConflict(_) => ErrorCode::KeyConflict,

@@ -1,0 +1,252 @@
+use catchlight_editor_protocol::*;
+
+use crate::{Attachments, Editor};
+
+const SIZE: [u32; 2] = [192, 192];
+
+struct Bench {
+    editor: Editor,
+    session: SessionId,
+    next: u64,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let model = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/characters/lan.clm"
+        ))
+        .unwrap();
+        let editor = Editor::new();
+        let mut attachments = Attachments::none();
+        attachments.insert("model", model);
+        let session = match editor
+            .handle_with(
+                Request {
+                    id: 1,
+                    command: Command::SessionNew {
+                        name: None,
+                        source: Some(SessionSource::Clm {}),
+                    },
+                },
+                attachments,
+            )
+            .0
+        {
+            Reply::Ok {
+                body: ResponseBody::Session { session, .. },
+                ..
+            } => session,
+            other => panic!("{other:?}"),
+        };
+        Self {
+            editor,
+            session,
+            next: 1,
+        }
+    }
+
+    fn put(&mut self, lanes: Vec<ClipLane>, sound: Option<Vec<u8>>) -> u64 {
+        self.next += 1;
+        let mut attachments = Attachments::none();
+        if let Some(sound) = sound {
+            attachments.insert("sound", sound);
+        }
+        let command = Command::ReviewClipPut {
+            session: self.session,
+            clip: None,
+            title: "shot".into(),
+            timestep: 1.0 / 60.0,
+            length: 180,
+            lanes,
+            camera: Vec::new(),
+            author: ReviewAuthor::Agent {
+                id: "claude:s1".into(),
+                name: "claude".into(),
+            },
+            version: None,
+            note: None,
+            key: None,
+        };
+        match self
+            .editor
+            .handle_with(
+                Request {
+                    id: self.next,
+                    command,
+                },
+                attachments,
+            )
+            .0
+        {
+            Reply::Ok {
+                body: ResponseBody::ReviewClipPut { clip, .. },
+                ..
+            } => clip,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn render(&mut self, clip: u64, frames: ClipFrames) -> (ClipRenderInfo, Vec<u8>) {
+        self.next += 1;
+        let command = Command::ClipRender {
+            session: self.session,
+            clip: Some(clip),
+            animation: None,
+            frames,
+            version: None,
+            camera: None,
+            size: Some(SIZE),
+            columns: None,
+            transparent: false,
+        };
+        match self.editor.handle_with(
+            Request {
+                id: self.next,
+                command,
+            },
+            Attachments::none(),
+        ) {
+            (
+                Reply::Ok {
+                    body: ResponseBody::ClipRender { render },
+                    ..
+                },
+                Some(payload),
+            ) => (render, payload.bytes),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn at(&mut self, clip: u64, time: f32) -> Vec<u8> {
+        self.render(clip, ClipFrames::At { time }).1
+    }
+}
+
+/// The head turns right, left and back over three seconds.
+fn head_turn() -> Vec<ClipLane> {
+    vec![ClipLane {
+        param: None,
+        control: Some("head_yaw".into()),
+        expression: None,
+        viseme: None,
+        interpolation: LaneInterpolation::Linear,
+        keyframes: [(0, 0.0), (45, 1.0), (135, -1.0), (179, 0.0)]
+            .into_iter()
+            .map(|(frame, value)| ClipKeyframe { frame, value })
+            .collect(),
+    }]
+}
+
+fn pixels(png: &[u8]) -> image::RgbaImage {
+    image::load_from_memory(png).unwrap().to_rgba8()
+}
+
+#[test]
+fn a_time_draws_the_same_frame_however_it_is_reached() {
+    let _gpu = super::test_gpu();
+    let mut a = Bench::new();
+    let clip = a.put(head_turn(), None);
+    let straight = a.at(clip, 2.5);
+    assert_ne!(a.at(clip, 1.0), straight, "the head turns");
+    assert_eq!(
+        a.at(clip, 2.5),
+        straight,
+        "on from the checkpoint at 2 s, past the frame drawn last"
+    );
+
+    let mut b = Bench::new();
+    let clip = b.put(head_turn(), None);
+    b.at(clip, 2.9);
+    assert_eq!(
+        b.at(clip, 2.5),
+        straight,
+        "back to the checkpoint at 2 s, in an editor that never stepped there from the start"
+    );
+
+    let (sheet, png) = b.render(
+        clip,
+        ClipFrames::Span {
+            from: Some(0.0),
+            to: Some(2.5),
+            count: 6,
+        },
+    );
+    assert_eq!(
+        sheet.cells.iter().map(|c| c.time).collect::<Vec<_>>(),
+        [0.0, 0.5, 1.0, 1.5, 2.0, 2.5]
+    );
+    assert_eq!(sheet.cell, SIZE);
+    let drawn = pixels(&png);
+    assert_eq!((sheet.width, sheet.height), drawn.dimensions());
+    let last = sheet.cells.last().unwrap();
+    let cell = image::imageops::crop_imm(&drawn, last.x, last.y, SIZE[0], SIZE[1]).to_image();
+    assert_eq!(
+        cell,
+        pixels(&straight),
+        "a sheet's cell is the frame at its time"
+    );
+}
+
+/// A vowel on a 120 Hz voice, `seconds` long.
+fn vowel(rate: u32, seconds: f32) -> Vec<f32> {
+    let fs = rate as f32;
+    let (mut phase, mut source) = (0.0f32, 0.0f32);
+    let mut voice: Vec<f32> = (0..(seconds * fs) as usize)
+        .map(|_| {
+            phase += 120.0 / fs;
+            let pulse = if phase >= 1.0 {
+                phase -= 1.0;
+                1.0
+            } else {
+                0.0
+            };
+            source = 0.9 * source + pulse;
+            source
+        })
+        .collect();
+    for (hz, bandwidth) in [(750.0f32, 80.0f32), (1200.0, 100.0), (2600.0, 120.0)] {
+        let radius = (-std::f32::consts::PI * bandwidth / fs).exp();
+        let pull = 2.0 * radius * (std::f32::consts::TAU * hz / fs).cos();
+        let (mut last, mut before) = (0.0, 0.0);
+        for sample in &mut voice {
+            let out = *sample + pull * last - radius * radius * before;
+            (before, last) = (last, out);
+            *sample = out;
+        }
+    }
+    let peak = voice.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+    voice.iter().map(|s| 0.3 * s / peak).collect()
+}
+
+#[test]
+fn a_clips_sound_moves_the_mouth_while_it_sounds() {
+    let _gpu = super::test_gpu();
+    let rate = 22_050;
+    let mut samples = vec![0.0; rate as usize];
+    samples.extend(vowel(rate, 1.0));
+    let mut f = Bench::new();
+    let talking = f.put(
+        Vec::new(),
+        Some(catchlight_player::write_wav(&samples, rate, 1)),
+    );
+    let silent = f.put(Vec::new(), None);
+    assert_eq!(
+        f.at(talking, 0.5),
+        f.at(silent, 0.5),
+        "nothing moves before the voice"
+    );
+    let spoken = f.at(talking, 1.5);
+    let quiet = f.at(silent, 1.5);
+    let (spoken, quiet) = (pixels(&spoken), pixels(&quiet));
+    let changed = spoken
+        .pixels()
+        .zip(quiet.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(changed > 0, "the vowel opens the mouth");
+    assert!(
+        changed < (SIZE[0] * SIZE[1] / 50) as usize,
+        "and moves only the face: {changed} pixels"
+    );
+}

@@ -263,6 +263,13 @@ pub fn print_body(body: &ResponseBody) {
         | ResponseBody::ReviewClaimed { .. } => {
             print!("{}", review::describe(body, true, None).unwrap_or_default());
         }
+        ResponseBody::ReviewClipPut { .. }
+        | ResponseBody::ReviewClip { .. }
+        | ResponseBody::ReviewClips { .. }
+        | ResponseBody::ReviewClipSound { .. }
+        | ResponseBody::ClipRender { .. } => {
+            print!("{}", crate::clips::describe(body, None).unwrap_or_default());
+        }
     }
 }
 

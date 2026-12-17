@@ -1011,6 +1011,13 @@ pub enum Command {
         /// fix; [`ErrorCode::NoVersion`] unless the session has it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<u64>,
+        /// Where in a review clip, and at what spot, the author was looking.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<ReviewPlace>,
+        /// Saved versions an agent offers to pick from; the person's own
+        /// comments take none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<u64>,
     },
     #[serde(rename = "review_thread_set")]
     #[command(Review)]
@@ -1040,9 +1047,16 @@ pub enum Command {
         /// thread and adds nothing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
-        /// As for [`Command::ReviewThreadAdd`].
+        /// As for [`Command::ReviewThreadAdd`]; a pick answering a question
+        /// points at one of its options.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<u64>,
+        /// As for [`Command::ReviewThreadAdd`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<ReviewPlace>,
+        /// As for [`Command::ReviewThreadAdd`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<u64>,
     },
     /// Removing a thread's only comment removes the thread.
     #[serde(rename = "review_comment_delete")]
@@ -1116,6 +1130,101 @@ pub enum Command {
         session: SessionId,
         agent: ReviewIdentity,
         threads: Vec<ThreadId>,
+    },
+    /// Say in one line what `agent` is doing, shown with it until it stops
+    /// listening; absent or blank clears it.
+    #[serde(rename = "review_status")]
+    #[command(Review)]
+    ReviewStatus {
+        session: SessionId,
+        agent: ReviewIdentity,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<String>,
+    },
+    /// Write a review clip, or replace clip `clip` whole, its sound included.
+    /// Attachment `sound`, when sent, is a WAV file of 16-bit or float PCM in
+    /// one or two channels. Answers with the clip's Id and revision.
+    #[serde(rename = "review_clip_put")]
+    #[command(Review, attach(Optional("sound")))]
+    ReviewClipPut {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<u64>,
+        title: String,
+        /// Seconds per frame.
+        timestep: f32,
+        /// In frames.
+        length: u32,
+        #[serde(default)]
+        lanes: Vec<ClipLane>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        camera: Vec<CameraKey>,
+        author: ReviewAuthor,
+        /// The version it was written for; [`ErrorCode::NoVersion`] unless
+        /// the session has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        /// As for [`Command::ReviewThreadAdd`]: the same author putting again
+        /// under it gets the clip back and changes nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
+    #[serde(rename = "review_clip_get")]
+    #[command(ServerQuery)]
+    ReviewClipGet {
+        session: SessionId,
+        clip: u64,
+    },
+    /// Every review clip, oldest first.
+    #[serde(rename = "review_clip_list")]
+    #[command(ServerQuery)]
+    ReviewClipList {
+        session: SessionId,
+    },
+    /// Comments made at its moments keep naming it.
+    #[serde(rename = "review_clip_remove")]
+    #[command(Review)]
+    ReviewClipRemove {
+        session: SessionId,
+        clip: u64,
+    },
+    /// A review clip's sound, its WAV file as the reply's payload.
+    #[serde(rename = "review_clip_sound_get")]
+    #[command(ServerQuery, payload)]
+    ReviewClipSoundGet {
+        session: SessionId,
+        clip: u64,
+    },
+    /// Draw review clip `clip`, or the model's own `animation`, as the
+    /// reply's PNG payload: one frame, or a review sheet. The clip plays from
+    /// its start on the fixed 60 Hz clock, with its sound's lip sync, so a
+    /// time always draws the same frame.
+    #[serde(rename = "clip_render")]
+    #[command(ServerQuery, payload)]
+    ClipRender {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        animation: Option<String>,
+        frames: ClipFrames,
+        /// Draw this saved version's model rather than the live one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+        /// In place of the clip's own camera. With neither, each frame is
+        /// framed on what the clip's first frame draws.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        camera: Option<Camera>,
+        /// Of each frame; 512 by 512 when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<[u32; 2]>,
+        /// Frames per row of a review sheet; about square when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        columns: Option<u32>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        transparent: bool,
     },
 
     /// Keep the session's model as it is now as the next numbered version.
@@ -1343,6 +1452,13 @@ impl Command {
             | Self::ReviewAck { session, .. }
             | Self::ReviewClaim { session, .. }
             | Self::ReviewRelease { session, .. }
+            | Self::ReviewStatus { session, .. }
+            | Self::ReviewClipPut { session, .. }
+            | Self::ReviewClipGet { session, .. }
+            | Self::ReviewClipList { session }
+            | Self::ReviewClipRemove { session, .. }
+            | Self::ReviewClipSoundGet { session, .. }
+            | Self::ClipRender { session, .. }
             | Self::VersionSave { session, .. }
             | Self::VersionList { session }
             | Self::VersionGet { session, .. }

@@ -62,6 +62,12 @@ Working with a running editor (a person may be watching the same session):
      --out <file>`, `version open <n>` (read-only) and `version restore <n>`
      (one undoable edit) do the rest. A version is not a revision: it is
      numbered per model and kept with it.
+ 10. Show motion as a review clip: `review clip put <clip.json> --sound
+     <voice.wav>` writes one the person plays on the character, and `clip
+     render --clip <id> --frames 6 --out sheet.png` draws a review sheet of
+     it to look at first. A comment names a moment (`--clip <id> --at <t>`)
+     or a span (`--from <t> --to <t>`) of one, and a spot (`--spot x,y` or
+     `--box x0,y0,x1,y1`). `review status <line>` says what you are on.
 Edits appear in the person's editor as they land. A running Editor is found
 through the connection file it writes; --server/--token name one explicitly.";
 
@@ -201,7 +207,8 @@ pub enum Cmd {
         #[command(subcommand)]
         action: PresenceCmd,
     },
-    /// Review threads: comments the person leaves on the model for an agent.
+    /// Review threads: comments the person leaves on the model for an agent,
+    /// and the review clips an agent shows its work in.
     Review(review::ReviewArgs),
     /// Saved versions: numbered snapshots of the model to compare, restore or
     /// point a reply at.
@@ -234,7 +241,7 @@ pub enum Cmd {
         #[command(subcommand)]
         action: official::VisemeCmd,
     },
-    /// The clips of `catchlight.animations`.
+    /// The clips of `catchlight.animations`, and drawing clips to PNGs.
     Clip {
         #[command(subcommand)]
         action: official::ClipCmd,

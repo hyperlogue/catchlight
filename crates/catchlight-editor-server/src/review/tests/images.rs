@@ -99,6 +99,8 @@ fn a_refused_comment_leaves_its_images_held() {
             images: vec![image],
             key: None,
             version: None,
+            place: None,
+            options: Vec::new(),
         }),
         ErrorCode::NoThread
     );
@@ -144,6 +146,8 @@ fn a_retry_with_images_is_told_apart_by_their_bytes() {
             images: vec![image],
             key: Some("k".into()),
             version: None,
+            place: None,
+            options: Vec::new(),
         })
     };
     f.open(ReviewTarget::Model, human());
@@ -182,6 +186,8 @@ fn deleting_a_comment_or_thread_frees_its_images() {
         images: vec![second],
         key: None,
         version: None,
+        place: None,
+        options: Vec::new(),
     });
     f.ok(Command::ReviewCommentDelete {
         session,

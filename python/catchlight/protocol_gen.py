@@ -2026,6 +2026,11 @@ class ReviewThreadAdd:
     # A saved version the comment points at, such as the one holding a
     # fix; [`ErrorCode::NoVersion`] unless the session has it.
     version: int | None = None
+    # Where in a review clip, and at what spot, the author was looking.
+    place: ReviewPlace | None = None
+    # Saved versions an agent offers to pick from; the person's own
+    # comments take none.
+    options: list[int] = field(default_factory=list)
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -2081,8 +2086,13 @@ class ReviewCommentAdd:
     # As for [`Command::ReviewThreadAdd`]: a repeat answers with the
     # thread and adds nothing.
     key: str | None = None
-    # As for [`Command::ReviewThreadAdd`].
+    # As for [`Command::ReviewThreadAdd`]; a pick answering a question
+    # points at one of its options.
     version: int | None = None
+    # As for [`Command::ReviewThreadAdd`].
+    place: ReviewPlace | None = None
+    # As for [`Command::ReviewThreadAdd`].
+    options: list[int] = field(default_factory=list)
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -2251,6 +2261,159 @@ class ReviewRelease:
     session: SessionId
     agent: ReviewIdentity
     threads: list[ThreadId]
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewStatus:
+    """Say in one line what `agent` is doing, shown with it until it stops
+    listening; absent or blank clears it.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "review_status"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.REVIEW
+
+    session: SessionId
+    agent: ReviewIdentity
+    activity: str | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewClipPut:
+    """Write a review clip, or replace clip `clip` whole, its sound included.
+    Attachment `sound`, when sent, is a WAV file of 16-bit or float PCM in
+    one or two channels. Answers with the clip's Id and revision.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "review_clip_put"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.REVIEW
+
+    session: SessionId
+    clip: int | None = None
+    title: str
+    # Seconds per frame.
+    timestep: float
+    # In frames.
+    length: int
+    lanes: list[ClipLane] = field(default_factory=list)
+    camera: list[CameraKey] = field(default_factory=list)
+    author: ReviewAuthor
+    # The version it was written for; [`ErrorCode::NoVersion`] unless
+    # the session has it.
+    version: int | None = None
+    note: str | None = None
+    # As for [`Command::ReviewThreadAdd`]: the same author putting again
+    # under it gets the clip back and changes nothing.
+    key: str | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewClipGet:
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "review_clip_get"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    clip: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewClipList:
+    """Every review clip, oldest first."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "review_clip_list"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewClipRemove:
+    """Comments made at its moments keep naming it."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "review_clip_remove"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.REVIEW
+
+    session: SessionId
+    clip: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewClipSoundGet:
+    """A review clip's sound, its WAV file as the reply's payload."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "review_clip_sound_get"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    clip: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipRender:
+    """Draw review clip `clip`, or the model's own `animation`, as the
+    reply's PNG payload: one frame, or a review sheet. The clip plays from
+    its start on the fixed 60 Hz clock, with its sound's lip sync, so a
+    time always draws the same frame.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "clip_render"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    clip: int | None = None
+    animation: str | None = None
+    frames: ClipFrames
+    # Draw this saved version's model rather than the live one.
+    version: int | None = None
+    # In place of the clip's own camera. With neither, each frame is
+    # framed on what the clip's first frame draws.
+    camera: Camera | None = None
+    # Of each frame; 512 by 512 when absent.
+    size: tuple[int, int] | None = None
+    # Frames per row of a review sheet; about square when absent.
+    columns: int | None = None
+    transparent: bool = False
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -2463,6 +2626,13 @@ Command = (
     | ReviewAck
     | ReviewClaim
     | ReviewRelease
+    | ReviewStatus
+    | ReviewClipPut
+    | ReviewClipGet
+    | ReviewClipList
+    | ReviewClipRemove
+    | ReviewClipSoundGet
+    | ClipRender
     | VersionSave
     | VersionList
     | VersionGet
@@ -2576,6 +2746,13 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "review_ack": ReviewAck,
     "review_claim": ReviewClaim,
     "review_release": ReviewRelease,
+    "review_status": ReviewStatus,
+    "review_clip_put": ReviewClipPut,
+    "review_clip_get": ReviewClipGet,
+    "review_clip_list": ReviewClipList,
+    "review_clip_remove": ReviewClipRemove,
+    "review_clip_sound_get": ReviewClipSoundGet,
+    "clip_render": ClipRender,
     "version_save": VersionSave,
     "version_list": VersionList,
     "version_get": VersionGet,
@@ -2702,6 +2879,13 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "review_ack": CommandKind.REVIEW,
     "review_claim": CommandKind.REVIEW,
     "review_release": CommandKind.REVIEW,
+    "review_status": CommandKind.REVIEW,
+    "review_clip_put": CommandKind.REVIEW,
+    "review_clip_get": CommandKind.SERVER_QUERY,
+    "review_clip_list": CommandKind.SERVER_QUERY,
+    "review_clip_remove": CommandKind.REVIEW,
+    "review_clip_sound_get": CommandKind.SERVER_QUERY,
+    "clip_render": CommandKind.SERVER_QUERY,
     "version_save": CommandKind.VERSION,
     "version_list": CommandKind.SERVER_QUERY,
     "version_get": CommandKind.SERVER_QUERY,
@@ -2829,6 +3013,20 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
         (),
         True,
     ),
+    "review_clip_put": CommandBytes(
+        (
+            Attachment(AttachmentKind.OPTIONAL, "sound"),
+        ),
+        False,
+    ),
+    "review_clip_sound_get": CommandBytes(
+        (),
+        True,
+    ),
+    "clip_render": CommandBytes(
+        (),
+        True,
+    ),
     "version_get": CommandBytes(
         (),
         True,
@@ -2920,6 +3118,9 @@ ReviewCommand = (
     | ReviewAck
     | ReviewClaim
     | ReviewRelease
+    | ReviewStatus
+    | ReviewClipPut
+    | ReviewClipRemove
 )
 
 # A command that changes a session's saved versions.
@@ -2980,6 +3181,10 @@ ServerQueryCommand = (
     | ExtensionGet
     | ReviewGet
     | ReviewImageGet
+    | ReviewClipGet
+    | ReviewClipList
+    | ReviewClipSoundGet
+    | ClipRender
     | VersionList
     | VersionGet
 )
@@ -4165,6 +4370,12 @@ class ReviewComment:
     images: list[ReviewImage] = field(default_factory=list)
     # The saved version the comment points at.
     version: int | None = None
+    # Where in a review clip, through which camera and at what spot the
+    # author was looking.
+    place: ReviewPlace | None = None
+    # Versions an agent offers to pick from, which make the comment a
+    # question. The person picks with a reply pointing at one of them.
+    options: list[int] = field(default_factory=list)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4298,6 +4509,9 @@ class ReviewAgent:
     name: str
     # It polled recently enough to be waiting for comments now.
     listening: bool
+    # One line on what it is doing, as it last said; gone once it stops
+    # listening.
+    activity: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4337,6 +4551,222 @@ class Review:
 class Camera:
     center: tuple[float, float]
     height: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewPlace:
+    """Where a comment was made, beyond the pose its thread opened at. Each part
+    is optional.
+    """
+
+    moment: ClipMoment | None = None
+    camera: Camera | None = None
+    spot: ReviewSpot | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipMoment:
+    """A moment of a review clip, or with `to` the span from it to a later one."""
+
+    WIRE: ClassVar[Mapping[str, str]] = {
+        "from_": "from",
+    }
+
+    clip: int
+    # The clip's revision the author watched.
+    revision: int
+    # Seconds from the clip's start.
+    from_: float
+    # Seconds from the clip's start, after `from`; set for a span.
+    to: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewSpot:
+    """A point or a box on the frame, in world units with Y up; a point has
+    `min` equal to `max`.
+    """
+
+    min: tuple[float, float]
+    max: tuple[float, float]
+    # The parts under it, front to back.
+    parts: list[NodeId] = field(default_factory=list)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewClip:
+    """A short performance an agent writes to show its work: an animation's
+    lanes played once from start to end on the character, with an optional
+    sound, heard through lip sync, and an optional moving camera. Kept with
+    the review like its threads: never an edit, never in the model file, and
+    not carried into a fork.
+    """
+
+    # Unique within the session; never reused.
+    clip: int
+    title: str
+    # 1 when written, and one more for each put that replaces it.
+    revision: int
+    # Seconds per frame.
+    timestep: float
+    # In frames.
+    length: int
+    lanes: list[ClipLane]
+    # In frame order. Empty leaves the camera to whoever plays the clip.
+    camera: list[CameraKey] = field(default_factory=list)
+    sound: ReviewSound | None = None
+    author: ReviewAuthor
+    # The version it was written for: a round's clips share it.
+    version: int | None = None
+    # What to look at.
+    note: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewClipInfo:
+    """A review clip as [`Command::ReviewClipList`] lists it: what each lane
+    drives, not its keyframes.
+    """
+
+    clip: int
+    title: str
+    revision: int
+    timestep: float
+    length: int
+    lanes: list[LaneInfo]
+    camera: list[CameraKey] = field(default_factory=list)
+    sound: ReviewSound | None = None
+    author: ReviewAuthor
+    version: int | None = None
+    note: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class CameraKey:
+    """Where a review clip's camera looks at `frame`. Between keys the centre
+    and height move linearly; before the first and after the last they hold.
+    """
+
+    frame: int
+    center: tuple[float, float]
+    height: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReviewSound:
+    """A review clip's sound: a WAV file kept with the review, read from
+    [`Command::ReviewClipSoundGet`].
+    """
+
+    byte_length: int
+    sample_rate: int
+    channels: int
+    # Seconds.
+    duration: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipFramesAt:
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "at"
+
+    time: float
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipFramesTimes:
+    """In reading order."""
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "times"
+
+    times: list[float]
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipFramesSpan:
+    """`count` frames spread evenly over the span, both ends included; the
+    whole clip when an end is absent.
+    """
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "span"
+    WIRE: ClassVar[Mapping[str, str]] = {
+        "from_": "from",
+    }
+
+    from_: float | None = None
+    to: float | None = None
+    count: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+# The frames a [`Command::ClipRender`] draws: one, or several as a review
+# sheet. Times are seconds from the clip's start, each drawn at the frame
+# nearest it.
+ClipFrames = (
+    ClipFramesAt
+    | ClipFramesTimes
+    | ClipFramesSpan
+)
+
+CLIP_FRAMES_VARIANTS: dict[str, type[ClipFrames]] = {
+    "at": ClipFramesAt,
+    "times": ClipFramesTimes,
+    "span": ClipFramesSpan,
+}
+
+
+def parse_clip_frames(message: Mapping[str, Any]) -> ClipFrames:
+    """One JSON object as the ClipFrames it is, by its "kind" tag."""
+    tag = message.get("kind")
+    found = CLIP_FRAMES_VARIANTS.get(tag) if isinstance(tag, str) else None
+    if found is None:
+        raise ValueError(f"no ClipFrames carries the kind {tag!r}")
+    return _decode_class(found, message)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipRenderInfo:
+    """The PNG a [`Command::ClipRender`] answers with: its frames in a grid,
+    left to right and then down, with nothing written on them.
+    """
+
+    width: int
+    height: int
+    columns: int
+    # Each frame's size in pixels.
+    cell: tuple[int, int]
+    # The review clip's revision drawn; absent for an animation.
+    revision: int | None = None
+    # In reading order.
+    cells: list[SheetCell]
+
+
+@dataclass(frozen=True, kw_only=True)
+class SheetCell:
+    """One frame of a review sheet."""
+
+    # Seconds from the clip's start: the frame's own time.
+    time: float
+    frame: int
+    # What it was drawn through: a spot on it is in these world units,
+    # and a closer camera can be passed back to look again.
+    camera: Camera
+    # Its top-left corner in the PNG, in pixels.
+    x: int
+    y: int
 
 # An extension key uses the Id charset and requires an interior dot.
 # For vendor keys, prefer a reverse-domain prefix such as `org.example`
@@ -4713,6 +5143,55 @@ def parse_lane_target_info(message: Mapping[str, Any]) -> LaneTargetInfo:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ClipData:
+    """One clip of `catchlight.animations` in full, in the JSON `catchlight-cli
+    clip set` takes.
+    """
+
+    name: str
+    # Seconds per frame.
+    timestep: float
+    # In frames.
+    length: int
+    # As in [`ClipInfo`].
+    lead_in: int | None = None
+    # As in [`ClipInfo`].
+    lead_out: int | None = None
+    lanes: list[ClipLane] = field(default_factory=list)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipLane:
+    """One lane of a clip, named by exactly one of `param`, `control`,
+    `expression` or `viseme`.
+    """
+
+    param: ParamId | None = None
+    control: str | None = None
+    expression: str | None = None
+    viseme: str | None = None
+    interpolation: LaneInterpolation
+    keyframes: list[ClipKeyframe] = field(default_factory=list)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipKeyframe:
+    frame: int
+    value: float
+
+
+class LaneInterpolation(StrEnum):
+    """How a lane reads between its keyframes, spelled as a model file's clips
+    spell it, unlike [`Interpolate`].
+    """
+
+    NEAREST = "Nearest"
+    LINEAR = "Linear"
+    STEPPED = "Stepped"
+    CUBIC = "Cubic"
+
+
+@dataclass(frozen=True, kw_only=True)
 class ReplyOk:
     TAG_FIELD: ClassVar[str] = "reply"
     TAG: ClassVar[str] = "ok"
@@ -4840,6 +5319,8 @@ class ErrorCode(StrEnum):
     NO_COMMENT = "no_comment"
     # No such review image, or a comment already holds it.
     NO_IMAGE = "no_image"
+    # No such review clip, or no animation of that name.
+    NO_CLIP = "no_clip"
     # A fetched batch changed before it was acknowledged: fetch again.
     BATCH_STALE = "batch_stale"
     # Another agent holds a live claim on the thread.
@@ -5669,6 +6150,78 @@ class ResponseBodyReviewClaimed:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ResponseBodyReviewClipPut:
+    """The review clip a [`Command::ReviewClipPut`] wrote, or found it had
+    written under the same retry key.
+    """
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "review_clip_put"
+
+    clip: int
+    revision: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyReviewClip:
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "review_clip"
+
+    clip: ReviewClip
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyReviewClips:
+    """Oldest first."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "review_clips"
+
+    clips: list[ReviewClipInfo]
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyReviewClipSound:
+    """The clip whose sound's WAV file is this reply's payload."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "review_clip_sound"
+
+    clip: int
+    sound: ReviewSound
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyClipRender:
+    """What the PNG payload shows."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "clip_render"
+
+    render: ClipRenderInfo
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ResponseBodyVersion:
     """The version saved, or the one whose `.clm` is this reply's payload."""
 
@@ -5755,6 +6308,11 @@ ResponseBody = (
     | ResponseBodyReviewFetched
     | ResponseBodyReviewAcked
     | ResponseBodyReviewClaimed
+    | ResponseBodyReviewClipPut
+    | ResponseBodyReviewClip
+    | ResponseBodyReviewClips
+    | ResponseBodyReviewClipSound
+    | ResponseBodyClipRender
     | ResponseBodyVersion
     | ResponseBodyVersions
 )
@@ -5816,6 +6374,11 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "review_fetched": ResponseBodyReviewFetched,
     "review_acked": ResponseBodyReviewAcked,
     "review_claimed": ResponseBodyReviewClaimed,
+    "review_clip_put": ResponseBodyReviewClipPut,
+    "review_clip": ResponseBodyReviewClip,
+    "review_clips": ResponseBodyReviewClips,
+    "review_clip_sound": ResponseBodyReviewClipSound,
+    "clip_render": ResponseBodyClipRender,
     "version": ResponseBodyVersion,
     "versions": ResponseBodyVersions,
 }
@@ -6210,7 +6773,7 @@ class JobTuningValue:
 @dataclass(frozen=True, kw_only=True)
 class JobServiceChoice:
     """The service a picture is drawn by; `None` is the default again: Gemini,
-    unless only OpenAI has a key.
+    unless only `OpenAI` has a key.
     """
 
     unit: JobUnit
@@ -6753,6 +7316,13 @@ __all__ = [
     "ReviewAck",
     "ReviewClaim",
     "ReviewRelease",
+    "ReviewStatus",
+    "ReviewClipPut",
+    "ReviewClipGet",
+    "ReviewClipList",
+    "ReviewClipRemove",
+    "ReviewClipSoundGet",
+    "ClipRender",
     "VersionSave",
     "VersionList",
     "VersionGet",
@@ -6881,6 +7451,21 @@ __all__ = [
     "ReviewHeld",
     "Review",
     "Camera",
+    "ReviewPlace",
+    "ClipMoment",
+    "ReviewSpot",
+    "ReviewClip",
+    "ReviewClipInfo",
+    "CameraKey",
+    "ReviewSound",
+    "ClipFramesAt",
+    "ClipFramesTimes",
+    "ClipFramesSpan",
+    "ClipFrames",
+    "CLIP_FRAMES_VARIANTS",
+    "parse_clip_frames",
+    "ClipRenderInfo",
+    "SheetCell",
     "ExtensionKey",
     "ExtensionSetJson",
     "ExtensionSetBytes",
@@ -6919,6 +7504,10 @@ __all__ = [
     "LaneTargetInfo",
     "LANE_TARGET_INFO_VARIANTS",
     "parse_lane_target_info",
+    "ClipData",
+    "ClipLane",
+    "ClipKeyframe",
+    "LaneInterpolation",
     "ReplyOk",
     "ReplyErr",
     "ReplyEvent",
@@ -6982,6 +7571,11 @@ __all__ = [
     "ResponseBodyReviewFetched",
     "ResponseBodyReviewAcked",
     "ResponseBodyReviewClaimed",
+    "ResponseBodyReviewClipPut",
+    "ResponseBodyReviewClip",
+    "ResponseBodyReviewClips",
+    "ResponseBodyReviewClipSound",
+    "ResponseBodyClipRender",
     "ResponseBodyVersion",
     "ResponseBodyVersions",
     "ResponseBody",

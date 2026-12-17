@@ -9,11 +9,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::kept::KeptFiles;
 
+use super::clips::{KeyedPut, StoredClip};
 use super::images::{Image, image_name, media_type_named};
 use super::state::{Keyed, ReviewState, Thread};
 
 const DOCUMENT_VERSION: u32 = 2;
 pub(super) const DOCUMENT: &str = "review.json";
+
+/// Each review clip is kept in a file of its own, its sound beside it, so a
+/// comment rewrites no clip.
+fn clip_name(id: u64) -> String {
+    format!("clips/{id}.json")
+}
+
+pub(super) fn sound_name(id: u64) -> String {
+    format!("clips/{id}.wav")
+}
 
 pub(super) fn kept_image(files: &KeptFiles, name: &str) -> io::Result<Vec<u8>> {
     let bytes = files.read(name)?.ok_or_else(|| {
@@ -38,6 +49,16 @@ pub(super) struct Document {
     /// still finds its target ([`ReviewState::follow_model`]).
     #[serde(default)]
     renames: Vec<Rename>,
+    #[serde(default)]
+    last_clip: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DocumentClip {
+    #[serde(flatten)]
+    clip: ReviewClip,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keys: Vec<KeyedPut>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,6 +80,8 @@ fn bad_document(why: impl std::fmt::Display) -> io::Error {
 impl ReviewState {
     const fn blank(&self) -> bool {
         self.threads.is_empty()
+            && self.clips.is_empty()
+            && self.last_clip == 0
             && self.last_thread == 0
             && self.last_comment == 0
             && self.last_claimed_image == 0
@@ -83,6 +106,7 @@ impl ReviewState {
                 })
                 .collect(),
             renames: self.renames.clone(),
+            last_clip: self.last_clip,
         };
         serde_json::to_vec_pretty(&document).map_err(bad_document)
     }
@@ -141,8 +165,49 @@ impl ReviewState {
             last_claimed_image: document.last_image,
             images,
             renames: document.renames,
+            last_clip: document.last_clip,
             ..Self::default()
         })
+    }
+
+    /// The clips `files` keep, oldest first; their sounds are read when
+    /// asked for.
+    fn kept_clips(files: &KeptFiles) -> io::Result<Vec<StoredClip>> {
+        let names: Vec<String> = files
+            .files()
+            .names()
+            .filter(|name| name.starts_with("clips/") && name.ends_with(".json"))
+            .map(str::to_owned)
+            .collect();
+        let mut clips = Vec::with_capacity(names.len());
+        for name in names {
+            let Some(bytes) = files.read(&name)? else {
+                continue;
+            };
+            let kept: DocumentClip =
+                serde_json::from_slice(&bytes).map_err(|e| bad_document(format!("{name}: {e}")))?;
+            if clip_name(kept.clip.clip) != name {
+                return Err(bad_document(format!(
+                    "{name} holds review clip {}",
+                    kept.clip.clip
+                )));
+            }
+            clips.push(StoredClip {
+                clip: kept.clip,
+                keys: kept.keys,
+                sound: None,
+            });
+        }
+        clips.sort_by_key(|c| c.clip.clip);
+        Ok(clips)
+    }
+
+    fn clip_document(stored: &StoredClip) -> io::Result<Vec<u8>> {
+        serde_json::to_vec_pretty(&DocumentClip {
+            clip: stored.clip.clone(),
+            keys: stored.keys.clone(),
+        })
+        .map_err(bad_document)
     }
 
     /// Every image a comment holds, by the name of the file it is kept in.
@@ -163,6 +228,8 @@ pub struct ReviewKeeping {
     /// The [`ReviewState::generation`] `written` holds.
     generation: Option<u64>,
     stored: BTreeMap<u64, String>,
+    /// Each kept clip's revision.
+    clips: BTreeMap<u64, u64>,
     /// Set when the kept review could not be read. Nothing is written while
     /// it stands, so the file a person may still want is never replaced.
     pub(super) unreadable: Option<String>,
@@ -173,9 +240,12 @@ impl ReviewKeeping {
     /// opening its model.
     pub(crate) fn open(files: &KeptFiles, model: &Model) -> (ReviewState, Self) {
         let read = files.read(DOCUMENT).and_then(|found| match found {
-            Some(bytes) => ReviewState::from_document(&bytes)
-                .map(|state| Some((state, bytes.to_vec())))
-                .map_err(|e| bad_document(format!("{DOCUMENT}: {e}"))),
+            Some(bytes) => {
+                let mut state = ReviewState::from_document(&bytes)
+                    .map_err(|e| bad_document(format!("{DOCUMENT}: {e}")))?;
+                state.clips = ReviewState::kept_clips(files)?;
+                Ok(Some((state, bytes.to_vec())))
+            }
             None => Ok(None),
         });
         match read {
@@ -186,12 +256,18 @@ impl ReviewKeeping {
                 let generation = Some(state.generation);
                 state.follow_model(model);
                 let stored = state.claimed();
+                let clips = state
+                    .clips
+                    .iter()
+                    .map(|c| (c.clip.clip, c.clip.revision))
+                    .collect();
                 (
                     state,
                     Self {
                         written: Some(bytes),
                         generation,
                         stored,
+                        clips,
                         unreadable: None,
                     },
                 )
@@ -219,6 +295,14 @@ impl ReviewKeeping {
             return Ok(());
         }
         let document = next.document()?;
+        let clips: BTreeMap<u64, u64> = next
+            .clips
+            .iter()
+            .map(|c| (c.clip.clip, c.clip.revision))
+            .collect();
+        if clips != self.clips {
+            self.write_clips(files, next, clips)?;
+        }
         if self.written.as_deref() == Some(document.as_slice()) {
             self.generation = Some(next.generation);
             return Ok(());
@@ -244,6 +328,40 @@ impl ReviewKeeping {
         self.stored = claimed;
         self.written = Some(document);
         self.generation = Some(next.generation);
+        Ok(())
+    }
+
+    /// Writes each clip whose revision `files` lack, and deletes each clip
+    /// `next` no longer has.
+    fn write_clips(
+        &mut self,
+        files: &mut KeptFiles,
+        next: &ReviewState,
+        clips: BTreeMap<u64, u64>,
+    ) -> io::Result<()> {
+        for stored in &next.clips {
+            let id = stored.clip.clip;
+            if self.clips.get(&id) == Some(&stored.clip.revision) {
+                continue;
+            }
+            files.write(&clip_name(id), ReviewState::clip_document(stored)?)?;
+            match (&stored.clip.sound, &stored.sound) {
+                (Some(_), Some(bytes)) => files.write(&sound_name(id), bytes.as_slice())?,
+                (Some(_), None) => {
+                    return Err(bad_document(format!(
+                        "review clip {id} has no sound to keep"
+                    )));
+                }
+                (None, _) => files.delete(&sound_name(id)),
+            }
+        }
+        for id in self.clips.keys() {
+            if !clips.contains_key(id) {
+                files.delete(&clip_name(*id));
+                files.delete(&sound_name(*id));
+            }
+        }
+        self.clips = clips;
         Ok(())
     }
 }

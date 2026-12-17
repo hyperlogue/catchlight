@@ -40,12 +40,12 @@ use crate::{FileStorage, PreviewError};
 /// What a [`Command::Preview`] frames when it names no camera: this many world
 /// units tall, centred on the origin.
 #[cfg(not(target_arch = "wasm32"))]
-const DEFAULT_CAMERA_HEIGHT: f32 = 2000.0;
+pub const DEFAULT_CAMERA_HEIGHT: f32 = 2000.0;
 
 /// The most pixels one [`Command::Preview`] renders: its RGBA readback and
 /// PNG encode are held in memory whole.
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_PREVIEW_PIXELS: u64 = 8192 * 8192;
+pub const MAX_PREVIEW_PIXELS: u64 = 8192 * 8192;
 
 /// Called with no editor lock held, so it may re-enter [`Editor`].
 pub type Observer = Box<dyn Fn(&Event) + Send + Sync>;
@@ -169,6 +169,8 @@ pub struct Editor {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) preview: Mutex<Option<PreviewRenderer>>,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) seeks: crate::clip_render::Seeks,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) image_model: Option<crate::ImageModel>,
 }
 
@@ -279,6 +281,8 @@ impl Editor {
             shared: std::sync::OnceLock::new(),
             #[cfg(not(target_arch = "wasm32"))]
             preview: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            seeks: crate::clip_render::Seeks::default(),
             #[cfg(not(target_arch = "wasm32"))]
             image_model: None,
         }
@@ -791,7 +795,13 @@ impl Editor {
             | Command::ReviewFetch { .. }
             | Command::ReviewAck { .. }
             | Command::ReviewClaim { .. }
-            | Command::ReviewRelease { .. }) => self.review(command, attachments, payload),
+            | Command::ReviewRelease { .. }
+            | Command::ReviewStatus { .. }
+            | Command::ReviewClipPut { .. }
+            | Command::ReviewClipGet { .. }
+            | Command::ReviewClipList { .. }
+            | Command::ReviewClipRemove { .. }
+            | Command::ReviewClipSoundGet { .. }) => self.review(command, attachments, payload),
             command @ (Command::VersionSave { .. }
             | Command::VersionList { .. }
             | Command::VersionGet { .. }
@@ -811,6 +821,33 @@ impl Editor {
             } => self.run_preview(session, pose, size, camera, payload),
             #[cfg(target_arch = "wasm32")]
             Command::Preview { .. } => Err(EditorError::NativeOnly),
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::ClipRender {
+                session,
+                clip,
+                animation,
+                frames,
+                version,
+                camera,
+                size,
+                columns,
+                transparent,
+            } => {
+                let ask = crate::clip_render::RenderAsk {
+                    session,
+                    clip,
+                    animation,
+                    frames,
+                    version,
+                    camera,
+                    size,
+                    columns,
+                    transparent,
+                };
+                self.render_clip(&ask, payload)
+            }
+            #[cfg(target_arch = "wasm32")]
+            Command::ClipRender { .. } => Err(EditorError::NativeOnly),
             Command::ExtensionSet {
                 session,
                 key,
@@ -1027,7 +1064,13 @@ impl Editor {
                     requested: width.max(height).into(),
                 });
             }
-            Ok(pr.render_png(session, &model, &mut puppet, &pose, width, height, framing)?)
+            puppet.apply_pose(&pose);
+            puppet.tick(&model, 0.0);
+            let look = crate::preview::Look {
+                background: catchlight_wgpu::Background::WHITE,
+                keep: None,
+            };
+            Ok(pr.render_png(session, &model, &puppet, &look, width, height, framing)?)
         })();
 
         if let Ok(mut s) = self.enter(session, &handle)

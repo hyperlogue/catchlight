@@ -646,6 +646,8 @@ fn comment_with(editor: &Editor, session: SessionId, body: &str, image: Vec<u8>)
             images: vec![image.image],
             key: None,
             version: None,
+            place: None,
+            options: Vec::new(),
         },
     ));
     image.image

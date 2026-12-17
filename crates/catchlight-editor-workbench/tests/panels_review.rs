@@ -258,6 +258,8 @@ fn a_thread_goes_from_written_to_resolved() {
         images: Vec::new(),
         key: None,
         version: None,
+        place: None,
+        options: Vec::new(),
     }));
     bench.workbench.pump();
     let wb = &mut bench.workbench;
@@ -563,6 +565,8 @@ fn an_agent_thread_arrives_and_rows_show_their_badges() {
             images: Vec::new(),
             key: None,
             version: None,
+            place: None,
+            options: Vec::new(),
         }));
     }
     bench.workbench.pump();

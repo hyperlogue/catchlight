@@ -6,7 +6,8 @@ use catchlight_editor_protocol::*;
 use crate::session::{Captured, Session};
 use crate::{Attachments, Editor, EditorError, Payload};
 
-use super::document::kept_image;
+use super::clips::{ClipDraft, Wav};
+use super::document::{kept_image, sound_name};
 use super::images::image_name;
 use super::state::{Draft, LEASE, ReviewState, identity};
 
@@ -24,6 +25,30 @@ impl Editor {
                 Err(EditorError::NoVersion(version))
             }
         })
+    }
+
+    fn check_versions(&self, session: SessionId, versions: &[u64]) -> Result<(), EditorError> {
+        versions
+            .iter()
+            .try_for_each(|v| self.check_version(session, Some(*v)))
+    }
+
+    /// A review clip and its sound's WAV file, read from the session's
+    /// files when no command has needed it yet.
+    pub(crate) fn review_clip(
+        s: &Session,
+        clip: u64,
+    ) -> Result<(ReviewClip, Option<Wav>), EditorError> {
+        let stored = s.review.stored_clip(clip)?;
+        let sound = match (&stored.clip.sound, &stored.sound) {
+            (None, _) => None,
+            (Some(_), Some(bytes)) => Some(bytes.clone()),
+            (Some(_), None) => Some(std::sync::Arc::new(kept_image(
+                &s.files,
+                &sound_name(clip),
+            )?)),
+        };
+        Ok((stored.clip.clone(), sound))
     }
 
     /// Runs `f`, which may change what is kept, under the session lock and,
@@ -141,8 +166,11 @@ impl Editor {
                 images,
                 key,
                 version,
+                place,
+                options,
             } => {
                 self.check_version(session, version)?;
+                self.check_versions(session, &options)?;
                 self.review_session(session, |review, model, rev| {
                     let (thread, wrote) = review.open(
                         model,
@@ -154,6 +182,8 @@ impl Editor {
                             images,
                             key,
                             version,
+                            place,
+                            options,
                         },
                         pose,
                     )?;
@@ -182,8 +212,11 @@ impl Editor {
                 images,
                 key,
                 version,
+                place,
+                options,
             } => {
                 self.check_version(session, version)?;
+                self.check_versions(session, &options)?;
                 self.review_session(session, |review, model, rev| {
                     let (thread, wrote) = review.reply(
                         model,
@@ -195,6 +228,8 @@ impl Editor {
                             images,
                             key,
                             version,
+                            place,
+                            options,
                         },
                     )?;
                     Ok((ResponseBody::ReviewThread { thread }, wrote))
@@ -260,6 +295,86 @@ impl Editor {
                 self.attend_session(session, |review, _| {
                     review.release(&agent, &threads)?;
                     Ok(ResponseBody::Empty)
+                })
+            }
+            Command::ReviewStatus {
+                session,
+                agent,
+                activity,
+            } => {
+                let agent = identity(agent)?;
+                self.attend_session(session, |review, _| {
+                    review.set_activity(&agent, activity)?;
+                    Ok(ResponseBody::Empty)
+                })
+            }
+            Command::ReviewClipPut {
+                session,
+                clip,
+                title,
+                timestep,
+                length,
+                lanes,
+                camera,
+                author,
+                version,
+                note,
+                key,
+            } => {
+                self.check_version(session, version)?;
+                let sound = attachments.take("sound");
+                let draft = ClipDraft {
+                    clip,
+                    title,
+                    timestep,
+                    length,
+                    lanes,
+                    camera,
+                    author,
+                    version,
+                    note,
+                    key,
+                };
+                self.review_session(session, |review, _, _| {
+                    let (clip, revision, wrote) = review.put_clip(draft, sound)?;
+                    Ok((ResponseBody::ReviewClipPut { clip, revision }, wrote))
+                })
+            }
+            Command::ReviewClipGet { session, clip } => self.with_session_captured(session, |s| {
+                Ok(ResponseBody::ReviewClip {
+                    clip: s.review.stored_clip(clip)?.clip.clone(),
+                })
+            }),
+            Command::ReviewClipList { session } => self.with_session_captured(session, |s| {
+                Ok(ResponseBody::ReviewClips {
+                    clips: s.review.clip_list(),
+                })
+            }),
+            Command::ReviewClipRemove { session, clip } => {
+                self.review_session(session, |review, _, _| {
+                    review.remove_clip(clip)?;
+                    Ok((ResponseBody::Empty, true))
+                })
+            }
+            Command::ReviewClipSoundGet { session, clip } => {
+                let captured = self.with_session_captured(session, |s| {
+                    let (clip, bytes) = Self::review_clip(s, clip)?;
+                    match (clip.sound, bytes) {
+                        (Some(sound), Some(bytes)) => Ok((clip.clip, sound, bytes)),
+                        _ => Err(EditorError::BadRequest(format!(
+                            "review clip {} has no sound",
+                            clip.clip
+                        ))),
+                    }
+                })?;
+                let (clip, sound, bytes) = captured.value;
+                *payload = Some(Payload {
+                    content_type: "audio/wav",
+                    bytes: bytes.to_vec(),
+                });
+                Ok(Captured {
+                    value: ResponseBody::ReviewClipSound { clip, sound },
+                    rev: captured.rev,
                 })
             }
             other => Err(EditorError::BadRequest(format!(

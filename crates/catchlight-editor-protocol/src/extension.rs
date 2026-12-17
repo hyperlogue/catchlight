@@ -231,6 +231,65 @@ pub enum LaneTargetInfo {
     Viseme { name: String },
 }
 
+/// One clip of `catchlight.animations` in full, in the JSON `catchlight-cli
+/// clip set` takes.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ClipData {
+    pub name: String,
+    /// Seconds per frame.
+    pub timestep: f32,
+    /// In frames.
+    pub length: u32,
+    /// As in [`ClipInfo`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in: Option<u32>,
+    /// As in [`ClipInfo`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_out: Option<u32>,
+    #[serde(default)]
+    pub lanes: Vec<ClipLane>,
+}
+
+/// One lane of a clip, named by exactly one of `param`, `control`,
+/// `expression` or `viseme`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ClipLane {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<ParamId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viseme: Option<String>,
+    pub interpolation: LaneInterpolation,
+    #[serde(default)]
+    pub keyframes: Vec<ClipKeyframe>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ClipKeyframe {
+    pub frame: u32,
+    pub value: f32,
+}
+
+/// How a lane reads between its keyframes, spelled as a model file's clips
+/// spell it, unlike [`Interpolate`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum LaneInterpolation {
+    Nearest,
+    Linear,
+    Stepped,
+    Cubic,
+}
+
 /// A finding about one extension, never a reason to refuse anything.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

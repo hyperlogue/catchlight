@@ -89,7 +89,7 @@ pub enum ThreadStatus {
     Resolved,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ReviewComment {
     /// Unique within the session, across threads.
@@ -104,6 +104,56 @@ pub struct ReviewComment {
     /// The saved version the comment points at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u64>,
+    /// Where in a review clip, through which camera and at what spot the
+    /// author was looking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<ReviewPlace>,
+    /// Versions an agent offers to pick from, which make the comment a
+    /// question. The person picks with a reply pointing at one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<u64>,
+}
+
+/// Where a comment was made, beyond the pose its thread opened at. Each part
+/// is optional.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ReviewPlace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moment: Option<ClipMoment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<Camera>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spot: Option<ReviewSpot>,
+}
+
+/// A moment of a review clip, or with `to` the span from it to a later one.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ClipMoment {
+    pub clip: u64,
+    /// The clip's revision the author watched.
+    pub revision: u64,
+    /// Seconds from the clip's start.
+    pub from: f32,
+    /// Seconds from the clip's start, after `from`; set for a span.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<f32>,
+}
+
+/// A point or a box on the frame, in world units with Y up; a point has
+/// `min` equal to `max`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ReviewSpot {
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+    /// The parts under it, front to back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<NodeId>,
 }
 
 /// An image on a review comment; its bytes come from
@@ -143,6 +193,10 @@ pub struct ReviewAgent {
     pub name: String,
     /// It polled recently enough to be waiting for comments now.
     pub listening: bool,
+    /// One line on what it is doing, as it last said; gone once it stops
+    /// listening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
 }
 
 /// A session's review threads: shared, kept off the model path like
@@ -211,10 +265,164 @@ pub struct VersionViewing {
     pub version: u64,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Camera {
     pub center: [f32; 2],
     pub height: f32,
+}
+
+/// A short performance an agent writes to show its work: an animation's
+/// lanes played once from start to end on the character, with an optional
+/// sound, heard through lip sync, and an optional moving camera. Kept with
+/// the review like its threads: never an edit, never in the model file, and
+/// not carried into a fork.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ReviewClip {
+    /// Unique within the session; never reused.
+    pub clip: u64,
+    pub title: String,
+    /// 1 when written, and one more for each put that replaces it.
+    pub revision: u64,
+    /// Seconds per frame.
+    pub timestep: f32,
+    /// In frames.
+    pub length: u32,
+    pub lanes: Vec<ClipLane>,
+    /// In frame order. Empty leaves the camera to whoever plays the clip.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub camera: Vec<CameraKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<ReviewSound>,
+    pub author: ReviewAuthor,
+    /// The version it was written for: a round's clips share it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    /// What to look at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// A review clip as [`Command::ReviewClipList`] lists it: what each lane
+/// drives, not its keyframes.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ReviewClipInfo {
+    pub clip: u64,
+    pub title: String,
+    pub revision: u64,
+    pub timestep: f32,
+    pub length: u32,
+    pub lanes: Vec<LaneInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub camera: Vec<CameraKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<ReviewSound>,
+    pub author: ReviewAuthor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Where a review clip's camera looks at `frame`. Between keys the centre
+/// and height move linearly; before the first and after the last they hold.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CameraKey {
+    pub frame: u32,
+    pub center: [f32; 2],
+    pub height: f32,
+}
+
+/// Where `keys`, in frame order, put the camera at the fractional `frame`;
+/// `None` with no keys.
+#[must_use]
+pub fn camera_at(keys: &[CameraKey], frame: f32) -> Option<Camera> {
+    let last = keys.len().checked_sub(1)?;
+    let after = keys.partition_point(|k| k.frame as f32 <= frame);
+    let a = &keys[after.saturating_sub(1).min(last)];
+    let b = &keys[after.min(last)];
+    let t = if b.frame > a.frame {
+        (frame - a.frame as f32) / (b.frame - a.frame) as f32
+    } else {
+        0.0
+    };
+    let mix = |x: f32, y: f32| x + (y - x) * t;
+    Some(Camera {
+        center: [mix(a.center[0], b.center[0]), mix(a.center[1], b.center[1])],
+        height: mix(a.height, b.height),
+    })
+}
+
+/// A review clip's sound: a WAV file kept with the review, read from
+/// [`Command::ReviewClipSoundGet`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ReviewSound {
+    pub byte_length: u32,
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// Seconds.
+    pub duration: f32,
+}
+
+/// The frames a [`Command::ClipRender`] draws: one, or several as a review
+/// sheet. Times are seconds from the clip's start, each drawn at the frame
+/// nearest it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ClipFrames {
+    At {
+        time: f32,
+    },
+    /// In reading order.
+    Times {
+        times: Vec<f32>,
+    },
+    /// `count` frames spread evenly over the span, both ends included; the
+    /// whole clip when an end is absent.
+    Span {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<f32>,
+        count: u32,
+    },
+}
+
+/// The PNG a [`Command::ClipRender`] answers with: its frames in a grid,
+/// left to right and then down, with nothing written on them.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ClipRenderInfo {
+    pub width: u32,
+    pub height: u32,
+    pub columns: u32,
+    /// Each frame's size in pixels.
+    pub cell: [u32; 2],
+    /// The review clip's revision drawn; absent for an animation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// In reading order.
+    pub cells: Vec<SheetCell>,
+}
+
+/// One frame of a review sheet.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SheetCell {
+    /// Seconds from the clip's start: the frame's own time.
+    pub time: f32,
+    pub frame: u32,
+    /// What it was drawn through: a spot on it is in these world units,
+    /// and a closer camera can be passed back to look again.
+    pub camera: Camera,
+    /// Its top-left corner in the PNG, in pixels.
+    pub x: u32,
+    pub y: u32,
 }

@@ -4,6 +4,8 @@
 mod atomic;
 pub mod character_job;
 #[cfg(not(target_arch = "wasm32"))]
+mod clip_render;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod connection;
 #[cfg(not(target_arch = "wasm32"))]
 mod doors;
