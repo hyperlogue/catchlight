@@ -406,8 +406,7 @@ impl Workbench {
         // name rather than it.
         let mut label = place
             .compare
-            .map(|compare| format!("Beside v{compare}"))
-            .unwrap_or_default();
+            .map_or_else(String::new, |compare| format!("Beside v{compare}"));
         if let Some(moment) = place.moment {
             let clips = self.review_clips(session);
             let title = clips
