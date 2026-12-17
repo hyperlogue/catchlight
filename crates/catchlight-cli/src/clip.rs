@@ -4,8 +4,9 @@
 use std::path::Path;
 
 use catchlight_core::Model;
-use catchlight_core::extension::{Extension, ExtensionError};
+use catchlight_core::extension::Extension;
 use catchlight_core::formats::clm::ClmFile;
+use catchlight_extension_animations::authoring::{self, AuthoringError};
 use catchlight_extension_animations::{Animations, Clip};
 
 use crate::humanoid::{Edited, WarningLine, warning_lines};
@@ -42,21 +43,7 @@ pub fn set(path: &Path, json: &str) -> Result<Edited<Set>, Error> {
     let clip = parse(json)?;
     let mut clm = file::read(path)?;
     let (mut model, _) = file::load(&clm, path)?;
-    for lane in &clip.lanes {
-        if let Some(param) = lane.param()
-            && !model.param_ids().contains(param)
-        {
-            return Err(Error::NoSuchId {
-                path: path.to_path_buf(),
-                kind: "param",
-                id: param.to_string(),
-            });
-        }
-    }
-    let replaced = model
-        .extension_or_default::<Animations>()
-        .map_err(|e| extension::unreadable::<Animations>(e, path))?
-        .insert(clip.clone());
+    let replaced = authoring::set(&mut model, clip.clone()).map_err(|e| refused(e, path, json))?;
     let warnings = save(&mut clm, path, &model)?;
     Ok(Edited {
         result: Set { clip, replaced },
@@ -72,21 +59,9 @@ pub fn set_from(path: &Path, from: &Path) -> Result<Edited<Set>, Error> {
 
 /// Removing the last clip drops the extension.
 pub fn remove(path: &Path, name: &str) -> Result<Edited<Clip>, Error> {
-    let no_clip = || Error::NoSuchClip {
-        path: path.to_path_buf(),
-        name: name.to_string(),
-    };
     let mut clm = file::read(path)?;
     let (mut model, _) = file::load(&clm, path)?;
-    let animations = match model.extension_mut::<Animations>() {
-        Ok(animations) => animations,
-        Err(ExtensionError::Missing) => return Err(no_clip()),
-        Err(e) => return Err(extension::unreadable::<Animations>(e, path)),
-    };
-    let removed = animations.remove(name).ok_or_else(no_clip)?;
-    if animations.is_empty() {
-        model.remove_extension::<Animations>();
-    }
+    let removed = authoring::remove(&mut model, name).map_err(|e| refused(e, path, name))?;
     let warnings = save(&mut clm, path, &model)?;
     Ok(Edited {
         result: removed,
@@ -94,31 +69,42 @@ pub fn remove(path: &Path, name: &str) -> Result<Edited<Clip>, Error> {
     })
 }
 
-fn parse(json: &str) -> Result<Clip, Error> {
-    let bad = |expected: String| Error::BadValue {
+/// `given` is the clip's JSON, or the name of the clip to remove.
+fn refused(e: AuthoringError, path: &Path, given: &str) -> Error {
+    match e {
+        AuthoringError::Unplayable(expected) => bad_clip(expected, given),
+        AuthoringError::NoParam(param) => Error::NoSuchId {
+            path: path.to_path_buf(),
+            kind: "param",
+            id: param.to_string(),
+        },
+        AuthoringError::NoClip(name) => Error::NoSuchClip {
+            path: path.to_path_buf(),
+            name,
+        },
+        AuthoringError::Unreadable(e) => extension::unreadable::<Animations>(e, path),
+    }
+}
+
+fn bad_clip(expected: String, json: &str) -> Error {
+    Error::BadValue {
         field: "the clip".into(),
         expected,
         value: excerpt(json),
-    };
-    let clip: Clip = serde_json::from_str(json)
-        .map_err(|e| bad(format!("one clip as JSON, as `clip list` prints it ({e})")))?;
-    if clip.name.is_empty() {
-        return Err(bad("a non-empty name".into()));
     }
-    if !(clip.timestep.is_finite() && clip.timestep > 0.0) {
-        return Err(bad("a timestep, in seconds per frame, above zero".into()));
-    }
-    if clip.length == 0 {
-        return Err(bad("a length of at least one frame".into()));
-    }
-    for lane in &clip.lanes {
-        if lane.keyframes().is_empty() {
-            return Err(bad(format!("a keyframe on the lane of {}", lane.target)));
-        }
-        if lane.keyframes().iter().any(|k| !k.value.is_finite()) {
-            return Err(bad(format!("finite values on the lane of {}", lane.target)));
-        }
-    }
+}
+
+fn parse(json: &str) -> Result<Clip, Error> {
+    let clip: Clip = serde_json::from_str(json).map_err(|e| {
+        bad_clip(
+            format!("one clip as JSON, as `clip list` prints it ({e})"),
+            json,
+        )
+    })?;
+    authoring::check(&clip).map_err(|e| match e {
+        AuthoringError::Unplayable(expected) => bad_clip(expected, json),
+        other => bad_clip(other.to_string(), json),
+    })?;
     Ok(clip)
 }
 

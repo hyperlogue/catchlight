@@ -17,6 +17,7 @@ catchlight-extension-humanoid.workspace = true
 serde.workspace = true
 ciborium.workspace = true
 serde_bytes.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

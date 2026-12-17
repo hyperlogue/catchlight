@@ -10,9 +10,9 @@ use std::path::Path;
 
 use catchlight_core::extension::{Extension, ExtensionError};
 use catchlight_core::{Model, ModelNodeKind, NodeId, ParamId};
+use catchlight_extension_animations::authoring::{self, InputError};
 use catchlight_extension_animations::{Animations, Clip};
 use catchlight_extension_expressions::{Expressions, Group};
-use catchlight_extension_humanoid::{Humanoid, control};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -1243,40 +1243,8 @@ pub fn validate_pose(model: &Model, pose: &BTreeMap<ParamId, f32>) -> Result<(),
 /// Controls need the model's mappings: a control it does not map moves
 /// nothing, so naming one is a mistake.
 pub fn validate_controls(model: &Model, controls: &BTreeMap<String, f32>) -> Result<(), Error> {
-    if controls.is_empty() {
-        return Ok(());
-    }
-    let humanoid = match model.extension::<Humanoid>() {
-        Ok(humanoid) => humanoid,
-        Err(ExtensionError::Missing) => {
-            return Err(bad(format!(
-                "controls need the model's {} control mappings, and it has none; map one with \
-                 `catchlight-cli humanoid map`",
-                Humanoid::KEY
-            )));
-        }
-        Err(e) => {
-            return Err(bad(format!(
-                "the model's control mappings cannot be read: {e}"
-            )));
-        }
-    };
-    for (name, value) in controls {
-        if humanoid.mapping(name).is_none() {
-            let mapped: Vec<&str> = humanoid.mappings().map(|(name, _)| name).collect();
-            return Err(bad(format!(
-                "control {name} is not mapped by the model; it maps: {}",
-                mapped.join(", ")
-            )));
-        }
-        let (min, max) = control(name).map_or((-1.0, 1.0), |c| (c.min(), c.max()));
-        if !value.is_finite() || *value < min || *value > max {
-            return Err(bad(format!(
-                "control {name} must be finite in {min}..{max}"
-            )));
-        }
-    }
-    Ok(())
+    let named = controls.iter().map(|(name, value)| (name.as_str(), *value));
+    authoring::check_controls(model, named).map_err(input_error)
 }
 /// Weights for the expressions or the visemes, as `group` says.
 pub fn validate_weights(
@@ -1284,39 +1252,22 @@ pub fn validate_weights(
     group: Group,
     weights: &BTreeMap<String, f32>,
 ) -> Result<(), Error> {
-    if weights.is_empty() {
-        return Ok(());
+    let named = weights.iter().map(|(name, value)| (name.as_str(), *value));
+    authoring::check_weights(model, group, named).map_err(input_error)
+}
+fn input_error(e: InputError) -> Error {
+    match e {
+        InputError::NoMappings => bad(format!("{e}; map one with `catchlight-cli humanoid map`")),
+        InputError::NoMembers(group) => bad(format!(
+            "{e}; add one with `catchlight-cli {} set`",
+            group.noun()
+        )),
+        InputError::MembersUnreadable(source) => Error::Extension {
+            key: Expressions::KEY.to_string(),
+            source,
+        },
+        other => bad(other.to_string()),
     }
-    let noun = group.noun();
-    let available = match model.extension::<Expressions>() {
-        Ok(available) => available,
-        Err(ExtensionError::Missing) => {
-            return Err(bad(format!(
-                "{noun}s need the model's {} extension, and it has none; add one with \
-                 `catchlight-cli {noun} set`",
-                Expressions::KEY
-            )));
-        }
-        Err(source) => {
-            return Err(Error::Extension {
-                key: Expressions::KEY.to_string(),
-                source,
-            });
-        }
-    };
-    for (name, weight) in weights {
-        if !available.contains(group, name) {
-            let names: Vec<&str> = available.names(group).collect();
-            return Err(bad(format!(
-                "unknown {noun} {name}; the model has: {}",
-                names.join(", ")
-            )));
-        }
-        if !unit(*weight) {
-            return Err(bad(format!("{noun} {name} weight must be finite in 0..1")));
-        }
-    }
-    Ok(())
 }
 /// `name=value` for `--control`, `--expression` and `--viseme`.
 pub fn parse_named(flag: &str, text: &str) -> Result<(String, f32), Error> {

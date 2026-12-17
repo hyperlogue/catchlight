@@ -25,6 +25,7 @@
 //! # }
 //! ```
 
+pub mod authoring;
 mod player;
 mod sample;
 

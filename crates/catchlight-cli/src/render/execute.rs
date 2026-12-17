@@ -397,26 +397,19 @@ fn draw(
     request: &ResolvedRequest,
     framing: &Framing,
 ) -> Result<Vec<u8>, Error> {
-    let bg = &request.background;
-    let alpha = f64::from(bg.alpha);
-    let clear = wgpu::Color {
-        r: overlay::linear(f64::from(bg.srgb[0])) * alpha,
-        g: overlay::linear(f64::from(bg.srgb[1])) * alpha,
-        b: overlay::linear(f64::from(bg.srgb[2])) * alpha,
-        a: alpha,
+    let background = catchlight_wgpu::Background {
+        srgb: request.background.srgb,
+        alpha: request.background.alpha,
     };
-    let mut pixels = ctx
-        .render_rgba(
-            list,
-            catchlight_wgpu::Framing {
-                center: glam::Vec2::from_array(framing.center),
-                height: framing.height,
-            },
-            framing.size[0],
-            framing.size[1],
-            Some(clear),
-        )
-        .map_err(|e| Error::gpu("render", e))?;
-    catchlight_core::texture::unpremultiply_linear_from_srgb_inplace(&mut pixels);
-    Ok(pixels)
+    ctx.render_straight_rgba(
+        list,
+        catchlight_wgpu::Framing {
+            center: glam::Vec2::from_array(framing.center),
+            height: framing.height,
+        },
+        framing.size[0],
+        framing.size[1],
+        background,
+    )
+    .map_err(|e| Error::gpu("render", e))
 }

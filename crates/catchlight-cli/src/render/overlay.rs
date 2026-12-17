@@ -67,7 +67,7 @@ pub fn draw(
     }
     Ok(())
 }
-pub fn linear(v: f64) -> f64 {
+fn linear(v: f64) -> f64 {
     if v <= 0.04045 {
         v / 12.92
     } else {
