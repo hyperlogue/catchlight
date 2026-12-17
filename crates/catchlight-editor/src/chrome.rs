@@ -1,5 +1,6 @@
-//! The viewport, its input, and the chrome over it: the mode bar, the tool
-//! bar, the zoom cluster, the scene label and the hint.
+//! The viewport, its input, and the chrome over it: the mode bar or the
+//! view switch, the tool bar, the zoom cluster, the scene label, the hint
+//! and a compare's chrome.
 //!
 //! Everything gpui draws over the viewport is an opaque rectangle: on X11
 //! without a compositing manager anything else shows as its bounding
@@ -20,11 +21,11 @@ use crate::shell::{Placed, Shell};
 use crate::view::{Seen, takes_drops};
 
 /// Room between the viewport's edge and its chrome.
-const INSET: f32 = 10.0;
+pub const INSET: f32 = 10.0;
 
 /// An opaque, square-cornered box over the viewport that takes the pointer
 /// from it.
-fn island(id: impl Into<ElementId>, cx: &mut Context<Shell>) -> Stateful<Div> {
+pub fn island(id: impl Into<ElementId>, cx: &mut Context<Shell>) -> Stateful<Div> {
     div()
         .id(id)
         .absolute()
@@ -129,7 +130,10 @@ impl Shell {
             .min_h_0()
             .w_full()
             .child(surface);
-        element = element.children(self.chrome(&seen.canvas, cx));
+        if let (Some(compare), Some(shown)) = (&seen.compare, &seen.session) {
+            element = element.children(self.compare_chrome(compare, shown.session, cx));
+        }
+        element = element.children(self.chrome(seen, cx));
         if let Some(shown) = &seen.session {
             let session = shown.session;
             if let Some(banner) = &seen.banner {
@@ -144,6 +148,7 @@ impl Shell {
                         .justify_center()
                         .child(crate::versions::banner(
                             banner,
+                            &seen.compare_choices,
                             &self.bench,
                             session,
                             takes_drops(cx),
@@ -157,8 +162,14 @@ impl Shell {
         element.into_any_element()
     }
 
-    fn chrome(&self, canvas: &CanvasChrome, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut chrome = vec![self.top_bar(canvas, cx)];
+    fn chrome(&self, seen: &Seen, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let canvas = &seen.canvas;
+        let switch = seen
+            .view_switch
+            .as_ref()
+            .zip(seen.session.as_ref())
+            .map(|(switch, shown)| self.view_switch(switch, shown.session, cx));
+        let mut chrome = vec![self.top_bar(canvas, switch, cx)];
         let zoom = &canvas.zoom;
         let fit = zoom.fit.action;
         chrome.push(
@@ -227,7 +238,12 @@ impl Shell {
     /// right. The label gives way to the mode bar, cut short; a viewport
     /// as narrow as theme.css's 500 px container drops it and stacks the
     /// actions under the mode bar.
-    fn top_bar(&self, canvas: &CanvasChrome, cx: &mut Context<Self>) -> AnyElement {
+    fn top_bar(
+        &self,
+        canvas: &CanvasChrome,
+        switch: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let narrow = self
             .placed
             .get()
@@ -270,6 +286,7 @@ impl Shell {
             return bar
                 .flex_col()
                 .children(modes.map(|modes| row().justify_center().child(modes)))
+                .children(switch.map(|switch| row().justify_center().child(switch)))
                 .child(row().justify_end().child(actions))
                 .into_any_element();
         }
@@ -293,6 +310,7 @@ impl Shell {
         bar.items_start()
             .child(row().flex_1().min_w_0().children(label))
             .children(modes)
+            .children(switch)
             .child(row().flex_1().min_w_0().justify_end().child(actions))
             .into_any_element()
     }

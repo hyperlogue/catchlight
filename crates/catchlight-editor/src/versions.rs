@@ -5,14 +5,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::panels::versions::{Banner, VersionRow, VersionsView};
+use catchlight_editor_workbench::room::view::SideChoice;
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
     AnyElement, App, Context, Entity, ExternalPaths, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
 };
 use catchlight_ui::{
-    Button, ButtonVariant, Icon, Label, ListRow, Popover, TOKENS, Tag, TextField, TextFieldState,
-    column, row,
+    Button, ButtonVariant, DropdownMenu, Icon, Label, ListRow, Popover, TOKENS, Tag, TextField,
+    TextFieldState, column, row,
 };
 
 use crate::bench::Bench;
@@ -274,12 +275,25 @@ impl Render for Menu {
 /// read-only, then back to the live model and restore.
 pub fn banner(
     banner: &Banner,
+    choices: &[SideChoice],
     bench: &Entity<Bench>,
     session: SessionId,
     dropped: impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let t = &TOKENS;
     let (back, restore, accept) = (bench.clone(), bench.clone(), bench.clone());
+    let mut compare =
+        DropdownMenu::new("version compare", banner.compare_with).disabled(choices.is_empty());
+    for choice in choices {
+        let (bench, other) = (bench.clone(), choice.side);
+        compare = compare.item(
+            crate::compare::choice_item(choice).on_click(move |_, _, cx| {
+                bench.update(cx, |bench, cx| {
+                    bench.act(cx, |workbench| drop(workbench.compare_with(session, other)));
+                });
+            }),
+        );
+    }
     let (version, accepted) = (banner.version, banner.accept.accepted);
     row()
         .id("version-banner")
@@ -307,6 +321,7 @@ pub fn banner(
                     });
                 }),
         )
+        .child(compare)
         .child(
             Button::new("version accept", banner.accept.label.clone())
                 .compact(true)

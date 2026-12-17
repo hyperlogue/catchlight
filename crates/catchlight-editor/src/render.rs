@@ -1,5 +1,6 @@
 //! The window's render thread: it owns the device, the frame renderer and
-//! the viewport's surface, and draws whichever scene the UI thread shows.
+//! the viewport's surface, and draws whichever scenes the UI thread shows:
+//! one, or a compare's two, each into its part of the one viewport.
 //!
 //! It shares two things with the UI thread: the scene handles, whose lock
 //! it holds only for [`FrameRenderer::prepare`], and [`Shown`], which says
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use catchlight_editor_frame::{FrameRenderer, Target};
 use catchlight_editor_protocol::SessionId;
-use catchlight_editor_workbench::SceneHandle;
+use catchlight_editor_workbench::{Pane, Panes};
 use catchlight_ui::viewport::{Acquired, ViewportSurface, ViewportTarget};
 use catchlight_wgpu::GpuContext;
 
@@ -58,8 +59,8 @@ pub enum Report {
 /// What the UI thread asks the render thread to draw.
 #[derive(Debug, Default)]
 struct Shown {
-    scene: Option<SceneHandle>,
-    /// Counts changes of `scene`.
+    panes: Panes,
+    /// Counts changes of `panes`.
     generation: u64,
     /// Counts pokes, so one that comes before the thread sleeps wakes it.
     pokes: u64,
@@ -124,10 +125,10 @@ impl RenderThread {
         })
     }
 
-    /// Draws `scene` from now on, or the background alone.
-    pub fn show(&self, scene: Option<SceneHandle>) {
+    /// Draws `panes` from now on; none draws the background alone.
+    pub fn show(&self, panes: Panes) {
         self.shared.update(|shown| {
-            shown.scene = scene;
+            shown.panes = panes;
             shown.generation += 1;
         });
     }
@@ -262,13 +263,13 @@ fn run(
     let mut timings = Timings::new();
     let mut slept = Duration::ZERO;
     loop {
-        let (scene, generation, pokes, wanted, rounding) = {
+        let (panes, generation, pokes, wanted, rounding) = {
             let mut shown = shared.shown.lock().unwrap_or_else(PoisonError::into_inner);
             if shown.stop {
                 return Ok(());
             }
             (
-                shown.scene.clone(),
+                shown.panes.clone(),
                 shown.generation,
                 shown.pokes,
                 shown.export.take(),
@@ -294,13 +295,14 @@ fn run(
         }
         let switched = drawn_generation != Some(generation);
         // A first frame the UI thread was not told of is drawn again.
-        let untold = !presented || (scene.is_some() && model.untold());
+        let drawing_model = !panes.panes.is_empty();
+        let untold = !presented || (drawing_model && model.untold());
         let asked = Asked {
             // Asking the scene locks it, and a hidden viewport would not
             // draw it.
             scene: switched
                 || untold
-                || (!pacing.hidden() && scene.as_ref().is_some_and(SceneHandle::frame_wanted)),
+                || (!pacing.hidden() && panes.panes.iter().any(|pane| pane.scene.frame_wanted())),
             surface: missed || surface.is_stale() || drawn_rounding != Some(rounding),
         };
         let now = Instant::now();
@@ -338,48 +340,69 @@ fn run(
 
         let mut moving = false;
         let mut told = false;
-        let mut scale = 1.0;
         let mut failure = None;
-        if let Some(scene) = &scene {
+        let at = started.elapsed();
+        if let Some(link) = &panes.link {
+            // A compare's sides advance together, so a clip started on both
+            // runs in step even when one of them is not drawn.
+            let _step = link.hold();
+            for pane in &panes.panes {
+                let mut scene = pane.scene.lock();
+                let still_moving = scene.advance(at);
+                scene.set_moving(still_moving);
+            }
+        }
+        let view = frame.as_ref().map(|frame| {
+            frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        });
+        let (width, height) = surface.size();
+        let drawing = Instant::now();
+        if let Some(view) = &view
+            && panes.panes.len() != 1
+        {
+            // The gap between side-by-side panes, or the whole viewport.
+            clear(&context, view, background);
+        }
+        for pane in &panes.panes {
             let locking = Instant::now();
             // Taken at once when the scene asked for a frame or moves.
-            let (mut held, wanted) = match scene.wait_for_frame(Duration::ZERO) {
+            let (mut held, wanted) = match pane.scene.wait_for_frame(Duration::ZERO) {
                 Some(held) => {
                     let asked = !held.moving();
                     (held, asked)
                 }
-                None => (scene.lock(), false),
+                None => (pane.scene.lock(), false),
             };
             let locked = Instant::now();
             let waited = locked - locking;
-            let prepared = renderer.prepare(&mut held, started.elapsed());
-            moving = held.moving();
-            scale = held.scale_factor();
+            let prepared = renderer.prepare(&mut held, at);
+            moving |= held.moving();
+            let scale = held.scale_factor();
             let results = held.frame_results();
             drop(held);
-            told = scene.publish(results);
+            told |= pane.scene.publish(results);
             timings.locked(waited, locked.elapsed(), wanted);
             if let Err(error) = prepared {
-                failure = Some(format!("preparing a frame: {error}"));
+                failure.get_or_insert_with(|| format!("preparing a frame: {error}"));
+            }
+            if let Some(view) = &view {
+                let whole = Target::new(view, format, [width, height], scale);
+                let target = if panes.link.is_some() {
+                    placed(whole, pane)
+                } else {
+                    whole
+                };
+                if let Err(error) = renderer.draw(&target) {
+                    failure.get_or_insert_with(|| format!("drawing a frame: {error}"));
+                }
             }
         }
         drawn_generation = Some(generation);
 
         let presenting = frame.is_some();
-        if let Some(frame) = frame {
-            let drawing = Instant::now();
-            let view = frame
-                .texture
-                .create_view(&wgpu::TextureViewDescriptor::default());
-            let (width, height) = surface.size();
-            if scene.is_none() {
-                clear(&context, &view, background);
-            } else {
-                let drawn = renderer.draw(&Target::new(&view, format, [width, height], scale));
-                if let Err(error) = drawn {
-                    failure.get_or_insert_with(|| format!("drawing a frame: {error}"));
-                }
-            }
+        if let (Some(frame), Some(view)) = (frame, view) {
             corners.draw(
                 &context.device,
                 &context.queue,
@@ -403,7 +426,7 @@ fn run(
                     .is_ok();
             }
         }
-        if scene.is_some() {
+        if drawing_model {
             model.frame(presenting, failure, |report| {
                 reports.try_send(report).is_ok()
             });
@@ -458,6 +481,18 @@ impl ModelTold {
             }
             None => {}
         }
+    }
+}
+
+/// `whole` cut to the pane: its frame where the workbench placed it, drawn
+/// only where the pane shows.
+const fn placed<'a>(whole: Target<'a>, pane: &Pane) -> Target<'a> {
+    let (frame, shows) = (pane.frame, pane.shows);
+    Target {
+        size: [frame.width, frame.height],
+        origin: [frame.x, frame.y],
+        clip: Some([shows.x, shows.y, shows.width, shows.height]),
+        ..whole
     }
 }
 

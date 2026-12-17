@@ -4,22 +4,26 @@
 use catchlight_editor_workbench::chrome::WindowAction;
 use catchlight_editor_workbench::room::connect::CopyBlock;
 use catchlight_editor_workbench::room::rounds::{RoundsStrip, SavedBy};
+use catchlight_editor_workbench::room::view::{Side, Which};
 use catchlight_editor_workbench::room::{ConnectCard, ManualSwitch, RoomLayout};
 use catchlight_ui::gpui::prelude::FluentBuilder as _;
 use catchlight_ui::gpui::{
-    AnyElement, ClipboardItem, Context, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, AppContext as _, ClipboardItem, Context, ElementId, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, px,
 };
 use catchlight_ui::{
     Button, ButtonVariant, Icon, IconButton, Label, Modal, TOKENS, Toggle, column, row, tooltip,
 };
 
+use crate::compare::{DraggedRound, Ghost};
 use crate::controls;
 use crate::shell::Shell;
 
 impl Shell {
     /// Every saved version in order, then Live: choosing one holds the view
-    /// on it read-only, choosing Live goes back to the live model.
+    /// on it read-only, choosing Live goes back to the live model, and
+    /// dragging one onto another compares the two.
     pub(crate) fn rounds_strip(&self, strip: &RoundsStrip, cx: &mut Context<Self>) -> AnyElement {
         let t = &TOKENS;
         let mut chips = row().gap(px(2.0));
@@ -34,14 +38,21 @@ impl Shell {
         }
         for chip in &strip.chips {
             let version = chip.version;
+            let label: SharedString = chip.label.clone().into();
             chips = chips.child(
-                round_chip(
-                    ("round", version as usize),
-                    chip.label.clone().into(),
-                    chip.title.clone().into(),
-                    chip.by == SavedBy::Agent,
-                    chip.accepted,
-                    chip.selected,
+                comparable(
+                    round_chip(
+                        ("round", version as usize),
+                        label.clone(),
+                        chip.title.clone().into(),
+                        chip.by == SavedBy::Agent,
+                        chip.accepted,
+                        chip.selected,
+                        chip.side,
+                    ),
+                    Side::Version(version),
+                    label,
+                    cx,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.on_active(cx, |workbench, session| {
@@ -52,13 +63,19 @@ impl Shell {
         }
         let live = &strip.live;
         chips = chips.child(
-            round_chip(
-                "round live",
+            comparable(
+                round_chip(
+                    "round live",
+                    live.label.into(),
+                    live.title.into(),
+                    false,
+                    false,
+                    live.selected,
+                    live.side,
+                ),
+                Side::Live,
                 live.label.into(),
-                live.title.into(),
-                false,
-                false,
-                live.selected,
+                cx,
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.on_active(cx, |workbench, session| {
@@ -187,8 +204,31 @@ impl Shell {
     }
 }
 
-/// One version in the rounds strip: who saved it, and a tick on the
-/// accepted one.
+/// A chip that drags onto another to compare the two, `side` against the
+/// one it lands on.
+fn comparable(
+    chip: catchlight_ui::gpui::Stateful<catchlight_ui::gpui::Div>,
+    side: Side,
+    label: SharedString,
+    cx: &mut Context<Shell>,
+) -> catchlight_ui::gpui::Stateful<catchlight_ui::gpui::Div> {
+    chip.on_drag(DraggedRound(side), move |_, _, _, cx| {
+        cx.new(|_| Ghost(label.clone()))
+    })
+    .drag_over::<DraggedRound>(|style, _, _, _| {
+        style.border_color(TOKENS.accent).bg(TOKENS.accent_soft)
+    })
+    .on_drop(cx.listener(move |this, dragged: &DraggedRound, _, cx| {
+        if dragged.0 != side {
+            this.on_active(cx, |workbench, session| {
+                workbench.compare_from_strip(session, dragged.0, side).ok();
+            });
+        }
+    }))
+}
+
+/// One version in the rounds strip: who saved it, a tick on the accepted
+/// one, and the letter of the compare side it is.
 fn round_chip(
     id: impl Into<ElementId>,
     label: SharedString,
@@ -196,6 +236,7 @@ fn round_chip(
     agent: bool,
     accepted: bool,
     selected: bool,
+    side: Option<Which>,
 ) -> catchlight_ui::gpui::Stateful<catchlight_ui::gpui::Div> {
     let t = &TOKENS;
     row()
@@ -219,6 +260,16 @@ fn round_chip(
         .child(label)
         .when(accepted, |chip| {
             chip.child(Icon::Check.sized(px(11.0)).text_color(t.ok))
+        })
+        .when_some(side, |chip, side| {
+            chip.child(
+                div()
+                    .px(px(3.0))
+                    .bg(t.accent)
+                    .text_color(t.surface)
+                    .text_size(px(10.0))
+                    .child(side.letter()),
+            )
         })
 }
 

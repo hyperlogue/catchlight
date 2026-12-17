@@ -10,6 +10,7 @@ use catchlight_editor_workbench::palette::Palette;
 use catchlight_editor_workbench::panels::character_job::{JobChip, JobPanelView};
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
 use catchlight_editor_workbench::panels::versions::Banner;
+use catchlight_editor_workbench::room::view::{CompareView, SideChoice, ViewSwitch};
 use catchlight_editor_workbench::room::{ConnectCard, Instrument, RoomLayout};
 use catchlight_editor_workbench::workspace::{
     DockPanel, DockTab, LeftTab, NoModel, TabButton, Workspace,
@@ -51,6 +52,11 @@ pub struct Seen {
     job_chip: Option<JobChip>,
     /// The active tab's banner over the stage.
     pub(crate) banner: Option<Banner>,
+    /// What the banner's "Compare with…" offers.
+    pub(crate) compare_choices: Vec<SideChoice>,
+    /// Live, Version and Compare, in the review room.
+    pub(crate) view_switch: Option<ViewSwitch>,
+    pub(crate) compare: Option<CompareView>,
     pub(crate) prompt: Option<(Prompt, PromptWording)>,
     pub(crate) notice: Option<Notice>,
     pub(crate) palette: Option<Palette>,
@@ -85,6 +91,10 @@ impl Seen {
             .active()
             .and_then(|session| workbench.versions_view(session, 0))
             .and_then(|view| view.banner);
+        let active = workbench.active();
+        let compare_choices = active
+            .filter(|_| banner.is_some())
+            .map_or_else(Vec::new, |session| workbench.compare_choices(session));
         let prompt = workbench.prompts().next().map(|prompt| {
             let wording = workbench.prompt_wording(prompt);
             (prompt.clone(), wording)
@@ -93,6 +103,9 @@ impl Seen {
             toolbar: workbench.toolbar(),
             menus: workbench.menus(),
             banner,
+            compare_choices,
+            view_switch: active.and_then(|session| workbench.view_switch(session)),
+            compare: active.and_then(|session| workbench.compare_view(session)),
             prompt,
             notice: workbench.notices().last().cloned(),
             palette: workbench.palette(query),
@@ -799,8 +812,8 @@ impl Shell {
             .action(
                 IconButton::new("reset-pose", Icon::Reset, "Reset pose")
                     .disabled(!reset_pose)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.on_replica(cx, Replica::reset_pose);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run(WindowAction::ResetPose, window, cx);
                     })),
             )
             .action(

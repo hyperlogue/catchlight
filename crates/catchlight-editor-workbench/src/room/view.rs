@@ -1183,9 +1183,15 @@ impl Workbench {
 
     /// The app placed the viewport: `size` physical pixels at `scale`. The
     /// active tab's sides are told their part of it; telling it again
-    /// changes nothing, so the app may call this whenever it draws.
+    /// changes nothing, so the app may call this whenever the workbench
+    /// changes.
     pub fn place_viewport(&mut self, size: [u32; 2], scale: f32) {
-        self.room.placed = Some(Placed { size, scale });
+        let placed = Some(Placed { size, scale });
+        if self.room.placed != placed {
+            self.room.placed = placed;
+            // The panes and the compare chrome follow the new size.
+            self.changes.bump();
+        }
         if let Some(session) = self.active() {
             self.lay_out_view(session);
         }

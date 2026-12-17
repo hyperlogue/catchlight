@@ -12,6 +12,7 @@ mod bench;
 mod characters;
 mod check;
 mod chrome;
+mod compare;
 mod controls;
 mod corners;
 mod export;

@@ -9,7 +9,9 @@ use std::rc::Rc;
 
 use catchlight_editor_protocol::SessionId;
 use catchlight_editor_workbench::panels::character_job::{Dropped, opens_model};
-use catchlight_editor_workbench::{Button, JobId, NoticeLevel, PointerEvent, Replica, Workbench};
+use catchlight_editor_workbench::{
+    Button, JobId, NoticeLevel, Panes, PointerEvent, Replica, Workbench,
+};
 use catchlight_ui::gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, ScrollEvent,
@@ -86,12 +88,10 @@ pub struct Shell {
     render: Option<RenderThread>,
     pub(crate) viewport: Option<Viewport>,
     pub(crate) unavailable: Option<SharedString>,
-    /// The replica the render thread draws, by session: the active tab's,
-    /// or the saved version it shows. `None` until it is first told.
-    shown: Option<Option<SessionId>>,
+    /// The scenes the render thread draws: the active tab's model on
+    /// show, or a compare's sides. `None` until it is first told.
+    shown: Option<Panes>,
     pub(crate) placed: Rc<Cell<Option<Placed>>>,
-    /// What the shown tab's replica was last told of the viewport.
-    applied: Option<(SessionId, [u32; 2], f32)>,
     /// What the render thread was last told of the viewport's corners.
     rounded: Option<Rounding>,
     pointer: Pointer,
@@ -197,7 +197,6 @@ impl Shell {
             unavailable,
             shown: None,
             placed: Rc::default(),
-            applied: None,
             rounded: None,
             pointer: Pointer::default(),
             exporting: Vec::new(),
@@ -289,21 +288,17 @@ impl Shell {
     /// tab and looks for a frame, the active replica learns the viewport's
     /// size, and the window redraws if what it shows changed.
     pub(crate) fn bench_changed(&mut self, cx: &mut Context<Self>) {
-        let (active, scene, open) = {
+        self.sync_viewport(cx);
+        let (panes, open) = {
             let workbench = self.bench.read(cx).workbench();
-            let shown = workbench
-                .active()
-                .and_then(|session| workbench.shown(session));
-            let active = shown.map(Replica::session);
-            let scene = shown.map(|replica| replica.scene().clone());
             let open: Vec<SessionId> = workbench.tabs().iter().map(|tab| tab.session).collect();
-            (active, scene, open)
+            (workbench.viewport_panes(), open)
         };
-        if self.shown != Some(active) {
-            self.shown = Some(active);
+        if self.shown.as_ref() != Some(&panes) {
             if let Some(render) = &self.render {
-                render.show(scene);
+                render.show(panes.clone());
             }
+            self.shown = Some(panes);
         }
         self.panels.retain(|session| open.contains(&session));
         let opened = self.after_opening.as_ref().is_some_and(|(opening, _)| {
@@ -317,7 +312,6 @@ impl Shell {
             self.palette_query = SharedString::default();
         }
         self.ask_export(&open, cx);
-        self.sync_viewport(cx);
         if let Some(render) = &self.render {
             render.poke();
         }
@@ -343,26 +337,15 @@ impl Shell {
         self.act(cx, Workbench::quit);
     }
 
-    /// Tells the active replica the viewport's size and scale, once per
-    /// change of either or of the tab.
+    /// Tells the workbench the viewport's size and scale; it tells each
+    /// model on show its part, changing only what differs.
     pub(crate) fn sync_viewport(&mut self, cx: &mut Context<Self>) {
         self.sync_rounding();
-        let (Some(placed), Some(session)) = (self.placed.get(), self.active(cx)) else {
+        let Some(placed) = self.placed.get() else {
             return;
         };
-        let Some(drawn) = self.shown.flatten() else {
-            return;
-        };
-        let key = (drawn, placed.size, placed.scale);
-        if self.applied == Some(key) {
-            return;
-        }
-        self.applied = Some(key);
         self.act(cx, |workbench| {
-            if let Some(replica) = workbench.shown_mut(session) {
-                replica.set_scale_factor(placed.scale);
-                replica.set_viewport(placed.size);
-            }
+            workbench.place_viewport(placed.size, placed.scale);
         });
     }
 
