@@ -19,8 +19,11 @@ use crate::shell::Shell;
 
 /// The compare bar's top, where a held version's banner sits.
 const BAR_TOP: f32 = INSET + 44.0;
-/// The pane labels' top, under the compare bar.
-const LABEL_TOP: f32 = BAR_TOP + 42.0;
+/// Just under the compare bar: the divider starts here, clear of the bar
+/// and the view switch above it.
+const BELOW_BAR: f32 = BAR_TOP + 38.0;
+/// The pane labels' top.
+const LABEL_TOP: f32 = BELOW_BAR + 4.0;
 
 /// A rounds chip carried onto another chip, or onto Live.
 #[derive(Debug, Clone, Copy)]
@@ -100,7 +103,7 @@ impl Shell {
             chrome.push(
                 div()
                     .absolute()
-                    .top_0()
+                    .top(px(BELOW_BAR))
                     .bottom_0()
                     .left(px(divider.x - 1.0))
                     .w(px(2.0))
@@ -112,7 +115,7 @@ impl Shell {
                 chrome.push(
                     div()
                         .absolute()
-                        .top_0()
+                        .top(px(BELOW_BAR))
                         .bottom_0()
                         .left(px(divider.x - 5.0))
                         .w(px(10.0))
