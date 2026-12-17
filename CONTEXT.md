@@ -655,9 +655,9 @@ A session's shared pose, camera and selection, as last published by any
 client. Published, never saved, never undone.
 
 **Review**:
-A session's threads, and the agents attending to them. Shared like presence
-and kept with the model: never an edit, never undone, never in the model
-file, and not carried into a fork.
+A session's threads, its review clips, and the agents attending to them.
+Shared like presence and kept with the model: never an edit, never undone,
+never in the model file, and not carried into a fork.
 _Avoid_: chat, annotations
 
 **Kept**:
@@ -689,7 +689,10 @@ an agent's comment is delivered as written. A repeated write under the same
 **retry key** from the same author lands once. A comment
 may carry a few images in place of or beside its text, kept with the review
 and never in the model, and may point at a version, such as the one holding
-a fix.
+a fix. It may name where it is about: a moment or a span of a review clip,
+the camera it was seen through, and a spot. An agent's comment may offer
+versions as options, which makes it a question; the person's pick is a
+reply pointing at one.
 _Avoid_: note, message
 
 **Agent**:
@@ -706,9 +709,37 @@ until it replies, releases it or lets the lease lapse. Acknowledging
 comments claims their threads.
 _Avoid_: lock, assignment
 
+**Review clip**:
+A short clip an agent writes to show its work: lanes like an animation's,
+an optional moving camera and an optional sound whose lip sync moves the
+mouth, played once from start to end with no lead-in or loop. Kept with the
+review, never in the model, never undone and not carried into a fork;
+writing it again under its Id replaces it whole and bumps its revision.
+_Avoid_: animation (that's in the model), recording, take
+
+**Moment**:
+One time in a review clip, in seconds from its start, at the clip revision
+it was seen in.
+_Avoid_: anchor, timestamp
+
+**Span**:
+The stretch of a review clip between two moments.
+_Avoid_: range, region (that's a loop region)
+
+**Spot**:
+A point or a box on a frame, in world units, with the parts under it.
+_Avoid_: anchor, pin (that's a mesh group's hold on a vertex)
+
 **Preview**:
 A rendered image of a session's model at a given pose, through a camera.
 _Avoid_: scratch (that's the live edit)
+
+**Review sheet**:
+One image of several frames of a clip in a grid, each at a time the reply
+names, read left to right and top to bottom. A time draws the same frame
+however it is reached: the clip is simulated from its start on a fixed
+60 Hz clock.
+_Avoid_: contact sheet, strip, filmstrip
 
 **Keep**:
 Rendering a chosen few parts and nothing else, over transparency. Masks
