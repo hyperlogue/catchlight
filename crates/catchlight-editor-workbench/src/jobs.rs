@@ -36,6 +36,8 @@ pub enum JobKind {
     ReviewSend,
     /// Reading and changing character jobs, generating and rigging them.
     CharacterJob,
+    /// Reading the edit history, or what changed between two versions.
+    History,
 }
 
 impl JobKind {

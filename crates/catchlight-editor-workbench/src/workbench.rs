@@ -338,6 +338,7 @@ impl Workbench {
         self.poll_review();
         self.follow_clips();
         self.follow_spots();
+        self.follow_history();
         self.follow_mode();
         self.job_panel_tick();
         self.changes.get() != before

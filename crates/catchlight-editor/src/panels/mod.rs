@@ -55,6 +55,9 @@ pub enum Slot {
     Pose,
     /// The review room's Clip instrument, the clip timeline, in the dock.
     Timeline,
+    /// Every edit with its author and note: Inspect's History tab, and
+    /// manual mode's left panel.
+    History,
 }
 
 impl Slot {
@@ -62,7 +65,10 @@ impl Slot {
     /// its place gives it the visible height rather than a scrolling area.
     #[must_use]
     pub const fn scrolls_itself(self) -> bool {
-        matches!(self, Self::Artwork | Self::Params | Self::Timeline)
+        matches!(
+            self,
+            Self::Artwork | Self::Params | Self::Timeline | Self::History
+        )
     }
 
     #[must_use]
@@ -70,6 +76,7 @@ impl Slot {
         match tab {
             LeftTab::Structure => Self::Structure,
             LeftTab::Artwork => Self::Artwork,
+            LeftTab::History => Self::History,
         }
     }
 
@@ -147,6 +154,7 @@ hosted! {
     Inspect => inspect,
     Pose => pose,
     Timeline => timeline,
+    History => history,
 }
 
 /// Every panel view made so far, by slot and tab.

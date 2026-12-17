@@ -47,6 +47,9 @@ pub enum LeftTab {
     Structure,
     /// The model's artwork.
     Artwork,
+    /// Every edit, with who made it and why, as Inspect's History shows
+    /// it outside manual mode.
+    History,
 }
 
 /// The right-hand panel's tabs.
@@ -200,12 +203,19 @@ pub struct Workspace {
     pub room: Option<crate::room::RoomLayout>,
 }
 
-fn left_tabs(chosen: LeftTab) -> Vec<TabButton<LeftTab>> {
+/// History is offered while a model is open.
+fn left_tabs(chosen: LeftTab, history: bool) -> Vec<TabButton<LeftTab>> {
+    let chosen = match chosen {
+        LeftTab::History if !history => LeftTab::Structure,
+        tab => tab,
+    };
     [
         (LeftTab::Structure, "Structure"),
         (LeftTab::Artwork, "Artwork"),
+        (LeftTab::History, "History"),
     ]
     .into_iter()
+    .filter(|(tab, _)| history || *tab != LeftTab::History)
     .map(|(tab, label)| TabButton {
         tab,
         label,
@@ -312,7 +322,7 @@ impl Replica {
         Workspace {
             mode,
             structure_inert: mode == Mode::Mesh || viewing,
-            left_tabs: left_tabs(chosen.left),
+            left_tabs: left_tabs(chosen.left, true),
             editing_bar: !arrange,
             mesh_tools: mode == Mode::Mesh,
             canvas_chrome: mode != Mode::Mesh,
@@ -471,9 +481,9 @@ impl Workbench {
         let chosen = self.chosen;
         let import = self.artwork_import();
         Some(NoModel {
-            left_tabs: left_tabs(chosen.left),
+            left_tabs: left_tabs(chosen.left, false),
             left: match chosen.left {
-                LeftTab::Structure => NoModelLeft::Structure {
+                LeftTab::Structure | LeftTab::History => NoModelLeft::Structure {
                     add_enabled: false,
                     empty: NO_MODEL_STRUCTURE,
                     import,

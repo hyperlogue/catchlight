@@ -11,7 +11,7 @@ use catchlight_editor_workbench::panels::character_job::{JobChip, JobPanelView};
 use catchlight_editor_workbench::panels::review::{AgentPhase, ReviewStatus};
 use catchlight_editor_workbench::panels::versions::Banner;
 use catchlight_editor_workbench::room::view::{CompareView, SideChoice, ViewSwitch};
-use catchlight_editor_workbench::room::{ConnectCard, Instrument, RoomLayout};
+use catchlight_editor_workbench::room::{ConnectCard, InspectTab, Instrument, RoomLayout};
 use catchlight_editor_workbench::workspace::{
     DockPanel, DockTab, LeftTab, NoModel, TabButton, Workspace,
 };
@@ -588,10 +588,31 @@ impl Shell {
             .into_any_element();
         let rest = match (&seen.session, room.inspect) {
             (Some(shown), true) => {
+                let slot = match room.inspect_tab {
+                    InspectTab::Model => Slot::Inspect,
+                    InspectTab::History => Slot::History,
+                };
                 let view = self
                     .panels
-                    .view(Slot::Inspect, shown.session, &self.bench, window, cx);
-                let inspect = panel_frame().child(view);
+                    .view(slot, shown.session, &self.bench, window, cx);
+                let tabs = strip("inspect-tabs", &room.inspect_tabs, |_| None).on_select(
+                    cx.listener(|this, value: &SharedString, _, cx| {
+                        let Some(index) = index_of(value) else {
+                            return;
+                        };
+                        this.act(cx, |workbench| {
+                            let tab = workbench
+                                .room_layout()
+                                .and_then(|room| room.inspect_tabs.get(index).map(|b| b.tab));
+                            if let Some(tab) = tab {
+                                workbench.choose_inspect_tab(tab);
+                            }
+                        });
+                    }),
+                );
+                let inspect = panel_frame()
+                    .child(tabs)
+                    .child(div().flex_1().min_h_0().child(view));
                 Split::new("left-split", Edge::Left, self.layout.left)
                     .limits(px(180.0), px(400.0))
                     .default_size(px(248.0))

@@ -7,6 +7,7 @@
 pub mod clips;
 pub mod connect;
 mod drafts;
+pub mod history;
 pub mod inspect;
 mod memory;
 pub mod places;
@@ -42,6 +43,16 @@ pub enum LookTool {
     Inspect,
 }
 
+/// What Inspect shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum InspectTab {
+    /// The model's tree and the selection's properties.
+    #[default]
+    Model,
+    /// Every edit, with who made it and why ([`Workbench::history_view`]).
+    History,
+}
+
 /// The review room's instruments, in the dock under the viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Instrument {
@@ -60,6 +71,7 @@ pub enum Instrument {
 pub(crate) struct Room {
     pub manual: bool,
     pub look: LookTool,
+    pub inspect_tab: InspectTab,
     pub instrument: Instrument,
     /// The connect card is open.
     pub connecting: bool,
@@ -94,8 +106,11 @@ pub struct RailButton {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomLayout {
     pub rail: [RailButton; 2],
-    /// Inspect's tree and properties show beside the rail.
+    /// Inspect shows beside the rail.
     pub inspect: bool,
+    /// Inspect's Model and History tabs.
+    pub inspect_tabs: Vec<crate::modes::workspace::TabButton<InspectTab>>,
+    pub inspect_tab: InspectTab,
     pub instruments: Vec<crate::modes::workspace::TabButton<Instrument>>,
     pub instrument: Instrument,
 }
@@ -125,6 +140,14 @@ impl Room {
             title,
             active: self.look == tool,
         };
+        let inspect_tab = |tab, label| crate::modes::workspace::TabButton {
+            tab,
+            label,
+            enabled: true,
+            active: self.inspect_tab == tab,
+            count: 0,
+            attention: false,
+        };
         let instrument = |tab, label| crate::modes::workspace::TabButton {
             tab,
             label,
@@ -151,6 +174,11 @@ impl Room {
                 ),
             ],
             inspect: self.look == LookTool::Inspect,
+            inspect_tabs: vec![
+                inspect_tab(InspectTab::Model, "Model"),
+                inspect_tab(InspectTab::History, "History"),
+            ],
+            inspect_tab: self.inspect_tab,
             instruments: vec![
                 instrument(Instrument::Clip, "Clip"),
                 instrument(Instrument::Pose, "Pose"),
@@ -262,6 +290,12 @@ impl Workbench {
     #[must_use]
     pub const fn look_tool(&self) -> LookTool {
         self.room.look
+    }
+
+    /// Shows Inspect's model or its history.
+    pub fn choose_inspect_tab(&mut self, tab: InspectTab) {
+        self.room.inspect_tab = tab;
+        self.changes.bump();
     }
 
     /// Shows an instrument in the dock, opening it. Posing by hand takes

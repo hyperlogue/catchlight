@@ -17,6 +17,7 @@ use catchlight_editor_workbench::panels::review::{
     EDIT_SAVE, ImageCell, ImageState, ReviewPanel, ThreadCard, picture,
 };
 use catchlight_editor_workbench::room::places::PlaceChip;
+use catchlight_editor_workbench::room::history::WhatChanged;
 use catchlight_editor_workbench::room::round::RoundCard;
 use catchlight_editor_workbench::{Button as PointerButton, Modifiers, PointerEvent, Workbench};
 
@@ -419,8 +420,67 @@ impl View {
         line
     }
 
-    /// The newest round an agent presented: its summary, each clip with
-    /// its verdict, and the questions with their options.
+    /// What changed in the round: the agent's notes, then the model's
+    /// changes, the first few until "Show all".
+    fn changed(&self, changed: &WhatChanged, cx: &mut Context<Self>) -> Div {
+        let t = &TOKENS;
+        let session = self.session;
+        let line = |text: String, color| {
+            div()
+                .text_size(px(12.0))
+                .text_color(color)
+                .child(text)
+        };
+        let mut list = column()
+            .gap(px(3.0))
+            .child(
+                row()
+                    .gap(px(6.0))
+                    .child(Icon::History.sized(px(12.0)).text_color(t.agent))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text)
+                            .child(changed.heading.clone()),
+                    ),
+            )
+            .children(
+                changed
+                    .notes
+                    .iter()
+                    .map(|note| line(note.clone(), t.text_secondary)),
+            );
+        if !changed.lines.is_empty() {
+            let mut lines = column().gap(px(2.0)).pl(px(8.0)).border_l_2().border_color(t.divider);
+            for text in &changed.lines {
+                lines = lines.child(line(text.clone(), t.text_dim));
+            }
+            list = list.child(lines);
+        }
+        if let Some(more) = &changed.more {
+            let all = more.all;
+            list = list.child(
+                div().child(
+                    Button::new("round changes more", more.label.clone())
+                        .compact(true)
+                        .variant(ButtonVariant::Text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.act(cx, |workbench| workbench.show_all_changes(session, all));
+                        })),
+                ),
+            );
+        }
+        list.children(
+            changed
+                .note
+                .clone()
+                .map(|note| Label::hint(note).small(true)),
+        )
+    }
+
+    /// The newest round an agent presented: its summary, what changed,
+    /// each clip with its verdict, and the questions with their options.
     fn round(&self, card: &RoundCard, cx: &mut Context<Self>) -> Div {
         let t = &TOKENS;
         let session = self.session;
@@ -541,6 +601,7 @@ impl View {
                     .text_color(t.text_secondary)
                     .child(summary)
             }))
+            .children(card.changed.as_ref().map(|changed| self.changed(changed, cx)))
             .children(card.no_clips.map(|line| Label::hint(line).small(true)))
             .when(!card.clips.is_empty(), |c| c.child(clips))
             .when(!card.questions.is_empty(), |c| {

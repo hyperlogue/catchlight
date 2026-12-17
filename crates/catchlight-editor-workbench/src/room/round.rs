@@ -11,6 +11,7 @@ use catchlight_editor_protocol::{
 };
 
 use super::clips::{ClipRef, seconds};
+use super::history::WhatChanged;
 use crate::panels::review::Reviewer;
 use crate::panels::versions::version_name;
 use crate::workbench::{Refusal, Workbench};
@@ -95,6 +96,8 @@ pub struct RoundCard {
     /// Who saved it, as in "Saved by Claude".
     pub by: String,
     pub summary: Option<String>,
+    /// What changed since the round before, while there was one.
+    pub changed: Option<WhatChanged>,
     pub clips: Vec<RoundClip>,
     /// Said while the round has no clip.
     pub no_clips: Option<&'static str>,
@@ -267,6 +270,7 @@ impl Workbench {
                 .clone()
                 .or_else(|| saved.label.clone())
                 .filter(|s| !s.trim().is_empty()),
+            changed: self.what_changed(session, saved.version),
             no_clips: round.is_empty().then_some(NO_ROUND_CLIPS),
             clips: round,
             questions,
