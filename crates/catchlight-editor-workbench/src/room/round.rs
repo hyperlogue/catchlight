@@ -1,8 +1,10 @@
 //! The round card atop the conversation: the newest version an agent saved,
-//! with its summary, the review clips written for it in order, a verdict
-//! on each, and the agent's questions with their options. A verdict is a
-//! short comment of the person's on the clip's own thread, opened on first
-//! use over the whole clip; a pick is a reply pointing at the version
+//! with its summary, what changed since the round before, the review clips
+//! written for it in order, a verdict on each, and the agent's questions
+//! with their options. A verdict is a short comment of the person's on the
+//! clip's own thread, opened on first use over the whole clip. Choosing an
+//! option shows its version against another in Compare, playing the
+//! question's clip; Pick then answers with a reply pointing at the version
 //! picked. Both go to the agent with the next Send.
 
 use catchlight_editor_protocol::{
@@ -10,11 +12,19 @@ use catchlight_editor_protocol::{
     ReviewThread, SessionId, ThreadId, ThreadStatus,
 };
 
-use super::clips::{ClipRef, seconds};
+use super::clips::{ClipRef, Looping, seconds, span_text};
 use super::history::WhatChanged;
+use super::view::{CompareLayout, Side, Which};
 use crate::panels::review::Reviewer;
 use crate::panels::versions::version_name;
 use crate::workbench::{Refusal, Workbench};
+
+/// The round card's working state on a replica.
+#[derive(Debug, Default)]
+pub struct State {
+    /// The option on show: its question's comment and its version.
+    looking: Option<(u64, u64)>,
+}
 
 /// What the person says of a clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,14 +76,27 @@ pub struct RoundClip {
     pub play: String,
 }
 
-/// One version a question offers.
+/// One version a question offers. Choosing it shows it in Compare.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionButton {
     pub version: u64,
     /// As in "A · v7 · less bounce".
     pub label: String,
     pub title: String,
+    /// It shows in Compare now.
+    pub looking: bool,
     pub picked: bool,
+}
+
+/// The button that answers a question with the option on show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickButton {
+    /// As in "Pick B · v8"; "Pick" before an option is chosen.
+    pub label: String,
+    pub title: &'static str,
+    /// What it picks; `None` until an option is chosen, and once that
+    /// one is picked.
+    pub version: Option<u64>,
 }
 
 /// An agent's comment offering versions to pick from.
@@ -84,6 +107,9 @@ pub struct QuestionView {
     pub author: String,
     pub body: String,
     pub options: Vec<OptionButton>,
+    /// As in "Each option plays “Hair in motion” 1.20–1.80 s".
+    pub plays: Option<String>,
+    pub pick: PickButton,
     /// The version the person picked last.
     pub picked: Option<u64>,
 }
@@ -217,6 +243,7 @@ impl Workbench {
                 .find(|v| v.version == version)
                 .map_or_else(|| format!("v{version}"), version_name)
         };
+        let looking = self.replica(session).and_then(|r| r.panels.round.looking);
         let mut questions = Vec::new();
         for thread in review
             .threads
@@ -234,25 +261,51 @@ impl Workbench {
                     .rev()
                     .filter(|c| matches!(c.author, ReviewAuthor::Human { .. }))
                     .find_map(|c| c.version.filter(|v| comment.options.contains(v)));
+                let shown = looking
+                    .filter(|(at, v)| *at == comment.comment && comment.options.contains(v))
+                    .map(|(_, v)| v);
+                let letter = |i: usize| char::from(b'A' + (i % 26) as u8);
+                let options: Vec<OptionButton> = comment
+                    .options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &version)| OptionButton {
+                        version,
+                        label: format!("{} · {}", letter(i), named(version)),
+                        title: format!("See v{version} beside the other option"),
+                        looking: shown == Some(version),
+                        picked: picked == Some(version),
+                    })
+                    .collect();
+                let clips = self.review_clips(session);
+                let plays = comment.place.as_ref().and_then(|p| p.moment).and_then(|m| {
+                    let clip = clips.iter().find(|c| c.clip == m.clip)?;
+                    let when = m.to.map_or_else(
+                        || format!("from {}", seconds(m.from)),
+                        |to| span_text(m.from, to),
+                    );
+                    Some(format!("Each option plays “{}” {when}", clip.title))
+                });
                 questions.push(QuestionView {
                     thread: thread.thread,
                     comment: comment.comment,
                     author: name_of(&comment.author, self.reviewer()),
                     body: comment.body.clone(),
-                    options: comment
-                        .options
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &version)| {
-                            let letter = char::from(b'A' + (i % 26) as u8);
-                            OptionButton {
-                                version,
-                                label: format!("{letter} · {}", named(version)),
-                                title: format!("Pick v{version}"),
-                                picked: picked == Some(version),
+                    pick: PickButton {
+                        label: shown
+                            .and_then(|v| options.iter().find(|o| o.version == v))
+                            .map_or_else(|| "Pick".to_owned(), |o| format!("Pick {}", o.label)),
+                        title: match shown {
+                            None => "Choose an option to see it first",
+                            Some(_) if shown == picked => "Picked; it goes with your next Send",
+                            Some(_) => {
+                                "Answer with the option on show; it goes with your next Send"
                             }
-                        })
-                        .collect(),
+                        },
+                        version: shown.filter(|_| shown != picked),
+                    },
+                    options,
+                    plays,
                     picked,
                 });
             }
@@ -354,6 +407,69 @@ impl Workbench {
             options: Vec::new(),
         })
         .map(drop)
+    }
+
+    /// Shows option `version` of the question in comment `comment` against
+    /// another of its options in Compare, A and B in the options' order:
+    /// the option shown before, else the first other one. The question's
+    /// clip plays on both, looping its span, or from its moment.
+    pub fn look_at_option(
+        &mut self,
+        session: SessionId,
+        comment: u64,
+        version: u64,
+    ) -> Result<(), Refusal> {
+        let question = self
+            .review_of(session)
+            .threads
+            .iter()
+            .flat_map(|t| &t.comments)
+            .find(|c| c.comment == comment && !c.options.is_empty())
+            .cloned()
+            .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, "That comment asks nothing."))?;
+        let options = &question.options;
+        let Some(at) = options.iter().position(|&v| v == version) else {
+            let message = format!("v{version} is not among the options asked about.");
+            return Err(self.refuse(session, &message));
+        };
+        let before = self
+            .replica(session)
+            .and_then(|r| r.panels.round.looking)
+            .filter(|&(c, v)| c == comment && v != version && options.contains(&v))
+            .map(|(_, v)| v);
+        let other = before.or_else(|| options.iter().copied().find(|&v| v != version));
+        match other {
+            Some(other) => {
+                let other_at = options.iter().position(|&v| v == other).unwrap_or(0);
+                let (a, b, chosen) = if at < other_at {
+                    (version, other, Which::A)
+                } else {
+                    (other, version, Which::B)
+                };
+                let layout = self
+                    .comparing_state(session)
+                    .map_or_else(CompareLayout::default, |c| c.layout);
+                self.compare(session, Side::Version(a), Side::Version(b), layout)?;
+                if let Some(compare) = self.comparing_mut(session) {
+                    compare.focus = chosen;
+                    compare.flip = chosen;
+                }
+                self.lay_out_view(session);
+            }
+            None => drop(self.hold(session, version)?),
+        }
+        if let Some(replica) = self.replica_mut(session) {
+            replica.panels_mut().round.looking = Some((comment, version));
+        }
+        if let Some(place) = question.place.as_ref().filter(|p| p.moment.is_some()) {
+            self.play_place(session, place)?;
+            if place.moment.is_some_and(|m| m.to.is_none()) {
+                self.set_clip_loop(session, Looping::Whole)?;
+                self.play_clip(session)?;
+            }
+        }
+        self.changes.bump();
+        Ok(())
     }
 
     /// Plays one of the round's clips in the timeline from its start.

@@ -13,6 +13,7 @@ use catchlight_editor_protocol::{
 use catchlight_editor_server::{Attachments, Editor, MAX_COMMENT_IMAGES};
 
 use super::clips::{ClipRef, seconds, span_text};
+use super::view::{CompareLayout, Side};
 use crate::panels::official::no_session;
 use crate::panels::review::is_unsent;
 use crate::replica::Replica;
@@ -259,56 +260,87 @@ impl Workbench {
 
     /// Plays the place a comment names: its clip, paused at its moment or
     /// looping its span, through its camera, with its spot drawn; and
-    /// opens its thread.
+    /// opens its thread. One naming a version to compare opens Compare
+    /// first, that version as A against the comment's own, or Live, as B,
+    /// so the clip plays on both at one time.
     pub fn show_place(
         &mut self,
         session: SessionId,
         thread: ThreadId,
         comment: u64,
     ) -> Result<(), Refusal> {
-        let place = self
+        let (place, version) = self
             .review_of(session)
             .threads
             .iter()
             .find(|t| t.thread == thread)
             .and_then(|t| t.comments.iter().find(|c| c.comment == comment))
-            .and_then(|c| c.place.clone())
+            .and_then(|c| Some((c.place.clone()?, c.version)))
             .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, "That comment names no place."))?;
-        let Some(moment) = place.moment else {
+        if let Some(compare) = place.compare
+            && !self.room.manual
+        {
+            let a = Side::Version(compare);
+            let b = version.map_or(Side::Live, Side::Version);
+            if a != b {
+                if let Some(camera) = place.camera
+                    && let Some(shown) = self.shown_mut(session)
+                {
+                    // Before the compare starts, so the sides open on it.
+                    shown.set_camera(camera);
+                }
+                let layout = self
+                    .comparing_state(session)
+                    .map_or_else(CompareLayout::default, |c| c.layout);
+                self.compare(session, a, b, layout)?;
+            }
+        }
+        self.play_place(session, &place)?;
+        self.focus_thread(session, Some(thread))
+    }
+
+    /// Holds the clip `place` names, paused at its moment or looping its
+    /// span, through its camera; only the camera for a place with no
+    /// moment.
+    pub(crate) fn play_place(
+        &mut self,
+        session: SessionId,
+        place: &ReviewPlace,
+    ) -> Result<(), Refusal> {
+        if let Some(moment) = place.moment {
+            if !self
+                .review_clips(session)
+                .iter()
+                .any(|c| c.clip == moment.clip)
+            {
+                return Err(self.refuse(session, "The clip that comment is about was removed."));
+            }
+            let holding = self
+                .replica(session)
+                .and_then(|r| r.panels.timeline.held.as_ref())
+                .is_some_and(|held| held.clip == ClipRef::Review(moment.clip));
+            if !holding {
+                self.hold_clip(session, ClipRef::Review(moment.clip))?;
+            }
+            match moment.to {
+                Some(to) => self.loop_span(session, moment.from, to)?,
+                None => {
+                    self.clear_span(session)?;
+                    self.pause_clip(session)?;
+                    self.seek_clip(session, moment.from)?;
+                }
+            }
+            self.room.instrument = crate::room::Instrument::Clip;
+        } else if place.compare.is_none() {
             return Err(Refusal::new(
                 ErrorCode::BadRequest,
                 "That comment names no moment of a clip.",
             ));
-        };
-        if !self
-            .review_clips(session)
-            .iter()
-            .any(|c| c.clip == moment.clip)
-        {
-            return Err(self.refuse(session, "The clip that comment is about was removed."));
         }
-        let holding = self
-            .replica(session)
-            .and_then(|r| r.panels.timeline.held.as_ref())
-            .is_some_and(|held| held.clip == ClipRef::Review(moment.clip));
-        if !holding {
-            self.hold_clip(session, ClipRef::Review(moment.clip))?;
+        if let Some(camera) = place.camera {
+            self.put_view_camera(session, camera);
         }
-        match moment.to {
-            Some(to) => self.loop_span(session, moment.from, to)?,
-            None => {
-                self.clear_span(session)?;
-                self.pause_clip(session)?;
-                self.seek_clip(session, moment.from)?;
-            }
-        }
-        if let Some(camera) = place.camera
-            && let Some(shown) = self.shown_mut(session)
-        {
-            shown.set_camera(camera);
-        }
-        self.room.instrument = crate::room::Instrument::Clip;
-        self.focus_thread(session, Some(thread))
+        Ok(())
     }
 
     /// The spots to draw: the one the composer holds, and those of the
@@ -362,7 +394,7 @@ impl Workbench {
     }
 
     /// A chip naming where `place` is, with `names` for the parts under
-    /// its spot.
+    /// its spot and the version it is compared with.
     pub(crate) fn place_chip(
         &self,
         session: SessionId,
@@ -370,17 +402,30 @@ impl Workbench {
         agent: bool,
         name: impl Fn(&NodeId) -> String,
     ) -> Option<PlaceChip> {
-        let moment = place.moment?;
-        let clips = self.review_clips(session);
-        let title = clips
-            .iter()
-            .find(|c| c.clip == moment.clip)
-            .map_or_else(|| "A removed clip".to_owned(), |c| c.title.clone());
-        let when = match moment.to {
-            Some(to) => span_text(moment.from, to),
-            None => seconds(moment.from),
-        };
-        let mut label = format!("{title} · {when}");
+        // The compared version leads, so a narrow chip cuts the clip's
+        // name rather than it.
+        let mut label = place
+            .compare
+            .map(|compare| format!("Beside v{compare}"))
+            .unwrap_or_default();
+        if let Some(moment) = place.moment {
+            let clips = self.review_clips(session);
+            let title = clips
+                .iter()
+                .find(|c| c.clip == moment.clip)
+                .map_or_else(|| "A removed clip".to_owned(), |c| c.title.clone());
+            let when = match moment.to {
+                Some(to) => span_text(moment.from, to),
+                None => seconds(moment.from),
+            };
+            if !label.is_empty() {
+                label.push_str(" · ");
+            }
+            label.push_str(&format!("{title} · {when}"));
+        }
+        if label.is_empty() {
+            return None;
+        }
         if let Some(spot) = &place.spot {
             let parts: Vec<String> = spot.parts.iter().take(2).map(&name).collect();
             if parts.is_empty() {
@@ -391,7 +436,11 @@ impl Workbench {
         }
         Some(PlaceChip {
             label,
-            title: "Play this place in the clip",
+            title: if place.compare.is_some() {
+                "Play this place on both versions, side by side"
+            } else {
+                "Play this place in the clip"
+            },
             show: agent.then_some("Show"),
         })
     }

@@ -1,6 +1,7 @@
 //! The clip timeline: the clip list, the transport and exact seeking, spans,
 //! the markers comments leave, spots, the frames Send attaches, Show on an
-//! agent's comment, and the round card's verdicts and picks.
+//! agent's comment with Compare, and the round card's verdicts, options and
+//! picks.
 
 #![expect(
     clippy::unwrap_used,
@@ -22,6 +23,7 @@ use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::panels::review::Reviewer;
 use catchlight_editor_workbench::room::clips::{ClipCamera, ClipRef, Looping, MarkerState, Speed};
 use catchlight_editor_workbench::room::round::Verdict;
+use catchlight_editor_workbench::room::view::{Side, ViewMode, Which};
 use catchlight_editor_workbench::room::{Instrument, LookTool};
 use catchlight_editor_workbench::workspace::DockPanel;
 use catchlight_editor_workbench::{PointerEvent, Workbench, camera};
@@ -903,6 +905,257 @@ fn a_comment_aims_at_what_the_held_version_shows_and_inspect_reveals_a_pick() {
     let reveal = view.reveal.unwrap();
     assert_eq!(view.rows[reveal].node, held);
     assert_eq!(reveal, view.rows.len() - 1);
+}
+
+/// As the render thread does each frame: every pane advanced to `ms` on
+/// its own clock under the compare's link, its results handed over.
+fn advance_panes(bench: &mut Bench, ms: u64) {
+    let panes = bench.workbench.viewport_panes();
+    {
+        let _step = panes.link.as_ref().map(|link| link.hold());
+        for pane in &panes.panes {
+            let mut scene = pane.scene.lock();
+            scene.advance(Duration::from_millis(ms));
+            let results = scene.frame_results();
+            drop(scene);
+            pane.scene.publish(results);
+        }
+    }
+    bench.workbench.pump();
+}
+
+fn side_at(wb: &Workbench, session: SessionId, which: Which) -> Option<(f32, bool)> {
+    let at = wb.side_replica(session, which)?.clip_at()?;
+    Some((at.time, at.playing))
+}
+
+/// An agent's comment on `clip`'s span from 1 s to 2 s, pointing at
+/// `version` and naming `compare` to show beside it.
+fn shown_beside(
+    bench: &mut Bench,
+    session: SessionId,
+    clip: u64,
+    version: Option<u64>,
+    compare: u64,
+) -> (ThreadId, u64) {
+    let asked = body(bench.agent(Command::ReviewThreadAdd {
+        session,
+        target: ReviewTarget::Model,
+        author: claude(),
+        body: "It settles in two swings now.".into(),
+        pose: Vec::new(),
+        images: Vec::new(),
+        key: None,
+        version,
+        place: Some(ReviewPlace {
+            moment: Some(ClipMoment {
+                clip,
+                revision: 1,
+                from: 1.0,
+                to: Some(2.0),
+            }),
+            camera: None,
+            spot: None,
+            compare: Some(compare),
+        }),
+        options: Vec::new(),
+    }));
+    let ResponseBody::ReviewThread { thread } = asked else {
+        panic!()
+    };
+    bench.workbench.pump();
+    (thread.thread, thread.comments[0].comment)
+}
+
+#[test]
+fn show_with_a_version_to_compare_plays_the_span_on_both_in_step() {
+    let (mut bench, session, _dir) = lan();
+    bench.workbench.place_viewport([800, 600], 1.0);
+    let v1 = save_version(&mut bench, session, "before");
+    let v2 = save_version(&mut bench, session, "after");
+    let clip = put(
+        &bench,
+        session,
+        "Hair in motion",
+        Some(v2),
+        None,
+        Vec::new(),
+    );
+    let (thread, comment) = shown_beside(&mut bench, session, clip, Some(v2), v1);
+
+    let wb = &mut bench.workbench;
+    let chip = wb
+        .review_panel(session)
+        .unwrap()
+        .threads
+        .into_iter()
+        .find(|t| t.thread == thread)
+        .unwrap()
+        .comments[0]
+        .place
+        .clone()
+        .unwrap();
+    assert_eq!(
+        chip.label,
+        format!("Beside v{v1} · Hair in motion · 1.00–2.00 s")
+    );
+    assert_eq!(chip.show, Some("Show"));
+    wb.show_place(session, thread, comment).unwrap();
+    assert_eq!(wb.view_mode(session), Some(ViewMode::Compare));
+    assert_eq!(
+        wb.comparing(session),
+        Some((Side::Version(v1), Side::Version(v2))),
+        "the version named to compare as A, the comment's own as B"
+    );
+    bench.settle();
+    let wb = &bench.workbench;
+    let (a, b) = (
+        side_at(wb, session, Which::A).unwrap(),
+        side_at(wb, session, Which::B).unwrap(),
+    );
+    assert!(a.1 && b.1, "playing on both once both opened");
+    assert_eq!(a.0, b.0);
+    let transport = wb.clip_timeline(session).unwrap().transport.unwrap();
+    let span = transport.span.unwrap();
+    assert_eq!((span.from, span.to), (1.0, 2.0));
+    assert!(transport.loops[2].active, "looping the span");
+
+    for frame in 0..=40 {
+        advance_panes(&mut bench, frame * 16);
+    }
+    let wb = &bench.workbench;
+    let (a, b) = (
+        side_at(wb, session, Which::A).unwrap(),
+        side_at(wb, session, Which::B).unwrap(),
+    );
+    assert!(a.0 > 1.3 && a.0 <= 2.0, "on through the span: {a:?}");
+    assert_eq!(a, b, "one moment on both versions");
+
+    // A comment pointing at no version compares against Live.
+    let (thread, comment) = shown_beside(&mut bench, session, clip, None, v1);
+    bench
+        .workbench
+        .show_place(session, thread, comment)
+        .unwrap();
+    assert_eq!(
+        bench.workbench.comparing(session),
+        Some((Side::Version(v1), Side::Live))
+    );
+    bench.settle();
+    let wb = &bench.workbench;
+    assert_eq!(
+        side_at(wb, session, Which::A).map(|(t, _)| t),
+        side_at(wb, session, Which::B).map(|(t, _)| t)
+    );
+    assert!(side_at(wb, session, Which::B).unwrap().1);
+}
+
+#[test]
+fn choosing_an_option_shows_it_against_the_other_before_a_pick() {
+    let (mut bench, session, _dir) = lan();
+    bench.workbench.place_viewport([800, 600], 1.0);
+    let v1 = save_version(&mut bench, session, "less bounce");
+    let v2 = save_version(&mut bench, session, "slower");
+    let clip = put(
+        &bench,
+        session,
+        "Hair in motion",
+        Some(v2),
+        None,
+        Vec::new(),
+    );
+    let asked = body(bench.agent(Command::ReviewThreadAdd {
+        session,
+        target: ReviewTarget::Model,
+        author: claude(),
+        body: "How calm should the fringe be?".into(),
+        pose: Vec::new(),
+        images: Vec::new(),
+        key: None,
+        version: None,
+        place: Some(ReviewPlace {
+            moment: Some(ClipMoment {
+                clip,
+                revision: 1,
+                from: 1.0,
+                to: Some(2.0),
+            }),
+            camera: None,
+            spot: None,
+            compare: None,
+        }),
+        options: vec![v1, v2],
+    }));
+    let ResponseBody::ReviewThread { thread: question } = asked else {
+        panic!()
+    };
+    let comment = question.comments[0].comment;
+    bench.workbench.pump();
+
+    let wb = &mut bench.workbench;
+    let asked = &wb.round_card(session).unwrap().questions[0];
+    assert_eq!(
+        asked.plays.as_deref(),
+        Some("Each option plays “Hair in motion” 1.00–2.00 s")
+    );
+    assert_eq!(
+        (asked.pick.label.as_str(), asked.pick.version),
+        ("Pick", None)
+    );
+    assert!(asked.options.iter().all(|o| !o.looking && !o.picked));
+
+    wb.look_at_option(session, comment, v2).unwrap();
+    assert_eq!(
+        wb.comparing(session),
+        Some((Side::Version(v1), Side::Version(v2))),
+        "in the options' order"
+    );
+    let asked = &wb.round_card(session).unwrap().questions[0];
+    assert!(asked.options[1].looking && !asked.options[0].looking);
+    assert_eq!(asked.pick.version, Some(v2));
+    assert_eq!(asked.pick.label, format!("Pick B · v{v2}"));
+    assert!(asked.picked.is_none(), "choosing shows; it picks nothing");
+    let thread = wb
+        .review_panel(session)
+        .unwrap()
+        .threads
+        .into_iter()
+        .find(|t| t.thread == question.thread)
+        .unwrap();
+    assert_eq!(thread.comments.len(), 1);
+
+    bench.settle();
+    let wb = &bench.workbench;
+    let (a, b) = (
+        side_at(wb, session, Which::A).unwrap(),
+        side_at(wb, session, Which::B).unwrap(),
+    );
+    assert!(
+        a.1 && b.1 && a.0 == b.0,
+        "the question's clip on both: {a:?} {b:?}"
+    );
+    let transport = wb.clip_timeline(session).unwrap().transport.unwrap();
+    assert_eq!(transport.span.map(|s| (s.from, s.to)), Some((1.0, 2.0)));
+
+    let wb = &mut bench.workbench;
+    wb.look_at_option(session, comment, v1).unwrap();
+    assert_eq!(
+        wb.comparing(session),
+        Some((Side::Version(v1), Side::Version(v2)))
+    );
+    let asked = &wb.round_card(session).unwrap().questions[0];
+    assert_eq!(asked.pick.label, format!("Pick A · v{v1}"));
+    assert!(wb.look_at_option(session, comment, 99).is_err());
+
+    let pick = asked.pick.version.unwrap();
+    wb.pick_option(session, question.thread, pick).unwrap();
+    let asked = &wb.round_card(session).unwrap().questions[0];
+    assert_eq!(asked.picked, Some(v1));
+    assert!(asked.options[0].picked && asked.options[0].looking);
+    assert_eq!(asked.pick.version, None, "picked once");
+    wb.look_at_option(session, comment, v2).unwrap();
+    let asked = &wb.round_card(session).unwrap().questions[0];
+    assert_eq!(asked.pick.version, Some(v2), "a change of mind");
 }
 
 #[test]

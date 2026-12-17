@@ -539,23 +539,41 @@ impl View {
         for question in &card.questions {
             let thread = question.thread;
             let mut options = row().gap(px(4.0)).flex_wrap();
+            let asked = question.comment;
             for option in &question.options {
                 let version = option.version;
-                options = options.child(
-                    Button::new(
-                        id(format!("question {} option {version}", question.comment)),
-                        option.label.clone(),
-                    )
-                    .compact(true)
-                    .selected(option.picked)
-                    .tooltip(option.title.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.act(cx, |workbench| {
-                            drop(workbench.pick_option(session, thread, version));
-                        });
-                    })),
-                );
+                let mut chip = Button::new(
+                    id(format!("question {asked} option {version}")),
+                    option.label.clone(),
+                )
+                .compact(true)
+                .selected(option.looking)
+                .tooltip(option.title.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(cx, |workbench| {
+                        drop(workbench.look_at_option(session, asked, version));
+                    });
+                }));
+                if option.picked {
+                    chip = chip.icon(Icon::Check);
+                }
+                options = options.child(chip);
             }
+            let picks = question.pick.version;
+            options = options.child(
+                Button::new(id(format!("question {asked} pick")), question.pick.label.clone())
+                    .compact(true)
+                    .variant(ButtonVariant::Primary)
+                    .disabled(picks.is_none())
+                    .tooltip(question.pick.title)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(version) = picks {
+                            this.act(cx, |workbench| {
+                                drop(workbench.pick_option(session, thread, version));
+                            });
+                        }
+                    })),
+            );
             questions = questions.child(
                 column()
                     .gap(px(4.0))
@@ -570,6 +588,12 @@ impl View {
                             .text_size(px(12.5))
                             .text_color(t.text_secondary)
                             .child(question.body.clone()),
+                    )
+                    .children(
+                        question
+                            .plays
+                            .clone()
+                            .map(|plays| Label::hint(plays).small(true)),
                     )
                     .child(options),
             );

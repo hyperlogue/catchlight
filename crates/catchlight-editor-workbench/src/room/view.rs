@@ -1246,6 +1246,28 @@ impl Workbench {
         self.link_camera(session, leader);
     }
 
+    /// Looks through `camera` on the view shown: in a compare, on both
+    /// sides while the camera is linked, and on sides still opening.
+    pub(crate) fn put_view_camera(&mut self, session: SessionId, camera: Camera) {
+        let Some(compare) = self.comparing_mut(session) else {
+            if let Some(shown) = self.shown_mut(session) {
+                shown.set_camera(camera);
+            }
+            return;
+        };
+        compare.start_camera = Some(camera);
+        let sides = if compare.camera {
+            vec![Which::A, Which::B]
+        } else {
+            vec![compare.focus]
+        };
+        for which in sides {
+            if let Some(side) = self.side_replica_mut(session, which) {
+                side.set_camera(camera);
+            }
+        }
+    }
+
     /// The other side takes `from`'s camera while the camera is linked.
     pub(crate) fn link_camera(&mut self, session: SessionId, from: Which) {
         if !self.comparing_state(session).is_some_and(|c| c.camera) {

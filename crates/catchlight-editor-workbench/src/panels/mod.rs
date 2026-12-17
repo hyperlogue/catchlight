@@ -35,6 +35,7 @@ pub struct PanelState {
     pub versions: versions::State,
     pub inspect: crate::room::inspect::State,
     pub history: crate::room::history::State,
+    pub round: crate::room::round::State,
     pub pose: crate::room::pose::State,
     pub view: crate::room::view::State,
     pub timeline: crate::room::clips::State,
