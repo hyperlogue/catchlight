@@ -27,6 +27,8 @@ catchlight-ui = { path = "../catchlight-ui" }
 catchlight-wgpu.workspace = true
 anyhow.workspace = true
 async-channel = "2"
+# Plays a review clip's sound in step with it; the app's alone.
+cpal = "0.18.2"
 pollster.workspace = true
 profiling = { version = "1", optional = true }
 rpassword = "7.5.5"

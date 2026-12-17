@@ -28,6 +28,7 @@ mod render;
 mod room;
 mod schedule;
 mod shell;
+mod sound;
 mod timings;
 mod versions;
 mod view;

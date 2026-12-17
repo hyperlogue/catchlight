@@ -88,6 +88,24 @@ const NEVER_IN_THE_CLIENT: [&str; 10] = [
     "wgpu",
 ];
 
+/// The audio output the native Editor plays a clip's sound through.
+const SOUND_OUTPUT: &str = "cpal";
+
+/// Sound plays from the native Editor's window alone: the player and core
+/// load and seek a voice without a device, and the workbench and host run
+/// headless, where none may be.
+const NEVER_PLAY_SOUND: [&str; 9] = [
+    "catchlight-core",
+    "catchlight-player",
+    "catchlight-player-wasm",
+    "catchlight-editor-view",
+    "catchlight-editor-server",
+    "catchlight-editor-workbench",
+    "catchlight-editor-frame",
+    "catchlight-editor-cli",
+    "catchlight-ui",
+];
+
 const ABOVE_THE_LINE: [&str; 4] = [
     "catchlight-editor-protocol",
     "catchlight-editor-server",
@@ -130,6 +148,14 @@ fn the_editor_workbench_never_depends_on_a_ui_toolkit_or_a_browser() {
 #[test]
 fn the_editor_frame_never_depends_on_a_ui_toolkit_or_a_browser() {
     never_depends(FRAME, &NEVER_IN_THE_FRAME);
+}
+
+#[test]
+fn only_the_native_editor_plays_sound() {
+    let metadata = metadata();
+    for crate_name in NEVER_PLAY_SOUND {
+        never_depends_in(&metadata, crate_name, &[SOUND_OUTPUT], Edges::WithTests);
+    }
 }
 
 #[test]

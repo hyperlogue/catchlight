@@ -21,6 +21,7 @@ pub struct Bench {
     timer: WakeTimer,
     timer_task: Option<Task<()>>,
     shown: Shown,
+    sound: crate::sound::Sound,
     _waking: Task<()>,
 }
 
@@ -78,6 +79,7 @@ impl Bench {
                 timer: WakeTimer::default(),
                 timer_task: None,
                 shown: Shown::default(),
+                sound: crate::sound::Sound::default(),
                 _waking: waking,
             }
         })
@@ -112,6 +114,11 @@ impl Bench {
             let _timed = crate::frames::timed("pump");
             self.workbench.pump();
         }
+        let cue = self
+            .workbench
+            .active()
+            .and_then(|session| self.workbench.clip_sound(session));
+        self.sound.follow(cue);
         if self.workbench.take_raise() {
             cx.defer(|cx| {
                 cx.activate(true);

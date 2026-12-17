@@ -49,8 +49,9 @@
           libxi
           libxrandr
         ]);
-        # gpui's text and windowing stack links these on top.
-        editorLibs = runtimeLibs ++ lib.optionals isLinux (with pkgs; [fontconfig freetype libxcb]);
+        # gpui's text and windowing stack links these on top, and the
+        # Editor plays review clips' sound through ALSA.
+        editorLibs = runtimeLibs ++ lib.optionals isLinux (with pkgs; [fontconfig freetype libxcb alsa-lib]);
 
         craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
 

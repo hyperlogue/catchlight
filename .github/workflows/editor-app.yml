@@ -58,12 +58,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # gpui links these for its text and windowing stack.
+      # gpui links these for its text and windowing stack, and the Editor
+      # ALSA for review clips' sound.
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev \
-            libfreetype-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+            libfreetype-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libasound2-dev
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -208,11 +210,12 @@ jobs:
           (cd dist/editor-app && sha256sum -- * > SHA256SUMS)
           cat dist/editor-app/SHA256SUMS
       # --verify runs the linux-x64 editor, which links gpui's X11 keyboard
-      # libraries and fails to load without them, even for --version.
+      # libraries and ALSA and fails to load without them, even for --version.
       - name: Editor runtime libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libxkbcommon0 libxkbcommon-x11-0 libxcb1
+          sudo apt-get install -y --no-install-recommends libxkbcommon0 libxkbcommon-x11-0 libxcb1 \
+            libasound2-dev
       - name: npm packages
         run: node scripts/npm/editor-app.mjs dist/binaries --verify
       - uses: actions/upload-artifact@v4
