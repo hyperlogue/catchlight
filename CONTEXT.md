@@ -652,7 +652,9 @@ _Avoid_: attachment (that's the way in), body
 
 **Presence**:
 A session's shared pose, camera and selection, as last published by any
-client. Published, never saved, never undone.
+client. Published, never saved, never undone. An agent's presence names the
+agent; a view **following** an agent takes up each pose and camera it
+publishes until the person moves either themselves.
 
 **Review**:
 A session's threads, its review clips, and the agents attending to them.

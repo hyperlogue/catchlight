@@ -17,7 +17,7 @@ use crate::clock::Clock;
 use crate::host::timed;
 use crate::modes::ModeState;
 use crate::panels::PanelState;
-use crate::presence::Outgoing;
+use crate::presence::{Attending, Outgoing};
 use crate::scene::{FrameResults, Scene, SceneHandle};
 use crate::tools::ToolState;
 use crate::workbench::Refusal;
@@ -52,6 +52,7 @@ pub struct Replica {
     /// The scene's frame results as last heard or last changed here.
     results: FrameResults,
     pub(crate) presence: Outgoing,
+    pub(crate) attending: Attending,
     clock: Arc<dyn Clock>,
     changes: Changes,
 }
@@ -100,6 +101,7 @@ impl Replica {
             mode: ModeState::default(),
             panels: PanelState::default(),
             presence: Outgoing::default(),
+            attending: Attending::default(),
             clock,
             changes,
         })
@@ -272,6 +274,7 @@ impl Replica {
     fn pose(&mut self, change: impl FnOnce(&mut EditorView) -> bool) -> bool {
         let posed = self.change_scene(|scene| change(scene.view_mut()));
         if posed {
+            self.unfollow();
             self.presence.pose_changed(self.clock.now());
             self.recheck_recording();
             self.changes.bump();
@@ -384,7 +387,14 @@ impl Replica {
         self.results = heard;
     }
 
+    /// The person's move: following an agent stops.
     pub fn set_camera(&mut self, camera: Camera) {
+        self.unfollow();
+        self.put_camera(camera);
+    }
+
+    /// A move the person did not make, such as a fit to a resized viewport.
+    pub(crate) fn put_camera(&mut self, camera: Camera) {
         self.with_scene(|scene| scene.set_camera(camera));
     }
 
@@ -398,6 +408,7 @@ impl Replica {
     /// selection if it has one. Not published back.
     pub(crate) fn adopt(&mut self, presence: Presence) {
         self.presence.changed(&presence);
+        self.hear_presence(&presence);
         self.change_scene(|scene| {
             for ParamPose { param, value } in &presence.pose {
                 scene.view_mut().set_param(param, *value);

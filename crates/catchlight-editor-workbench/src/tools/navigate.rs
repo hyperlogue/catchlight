@@ -65,6 +65,7 @@ impl Replica {
         let Some(bounds) = mesh.or_else(|| self.posed_bounds()) else {
             return false;
         };
+        self.unfollow();
         self.fit_to(bounds)
     }
 
@@ -74,7 +75,7 @@ impl Replica {
             return false;
         };
         self.tools.fitting.last = Some((fitted, bounds));
-        self.set_camera(fitted);
+        self.put_camera(fitted);
         true
     }
 

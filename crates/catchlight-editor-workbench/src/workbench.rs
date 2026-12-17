@@ -200,6 +200,13 @@ impl Workbench {
         let heard = inbox.clone();
         // Runs inside `Editor::handle`, on whichever thread sent the command.
         let events = host.subscribe(Box::new(move |event| {
+            // A person's presence, this window's own included, shows nothing
+            // here; only an agent's is followed.
+            if let Event::PresenceChanged { presence, .. } = event
+                && presence.agent.is_none()
+            {
+                return;
+            }
             heard.push(Message::Host(event.clone()));
         }));
         let mut workbench = Self {
@@ -296,7 +303,11 @@ impl Workbench {
                 Message::Host(Event::CharacterJobChanged { session }) => {
                     self.character_job_changed(session);
                 }
-                Message::Host(Event::PresenceChanged { .. }) => {}
+                Message::Host(Event::PresenceChanged { session, presence }) => {
+                    if let Some(replica) = self.replicas.get_mut(&session) {
+                        replica.hear_presence(&presence);
+                    }
+                }
                 Message::Job(id, completion) => {
                     // A completion sees every event that came before it.
                     self.apply(&mut heard);
