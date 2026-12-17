@@ -1471,9 +1471,10 @@ mod tests {
         let events = f.version_events();
         match f.accept(Some(1)) {
             Reply::Ok {
-                body: ResponseBody::Versions {
-                    versions, accepted, ..
-                },
+                body:
+                    ResponseBody::Versions {
+                        versions, accepted, ..
+                    },
                 ..
             } => {
                 assert_eq!(accepted, Some(1));

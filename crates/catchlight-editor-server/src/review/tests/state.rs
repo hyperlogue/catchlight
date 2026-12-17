@@ -243,9 +243,16 @@ fn only_a_persons_comment_not_yet_sent_takes_new_words() {
         body: body.into(),
     };
     let events = f.review_events();
-    match f.ok(edit(mine.thread, 1, "  I changed the shirt's opacity by hand ")) {
+    match f.ok(edit(
+        mine.thread,
+        1,
+        "  I changed the shirt's opacity by hand ",
+    )) {
         ResponseBody::ReviewThread { thread } => {
-            assert_eq!(thread.comments[0].body, "I changed the shirt's opacity by hand");
+            assert_eq!(
+                thread.comments[0].body,
+                "I changed the shirt's opacity by hand"
+            );
             assert_eq!(deliveries(&thread), [ReviewDelivery::Unsent]);
         }
         other => panic!("{other:?}"),
