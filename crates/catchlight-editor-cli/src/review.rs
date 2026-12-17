@@ -322,6 +322,11 @@ struct PlaceArgs {
     #[arg(long, value_name = "cx,cy,height", allow_hyphen_values = true,
           value_parser = parse_camera)]
     camera: Option<Camera>,
+    /// A saved version to compare with: the person's "Show" plays the
+    /// clip on it beside the comment's `--version`, or beside the live
+    /// model.
+    #[arg(long, value_name = "N")]
+    compare: Option<u64>,
 }
 
 fn parse_box(s: &str) -> Result<[f32; 4]> {
@@ -368,11 +373,13 @@ impl PlaceArgs {
         if spot.is_none() && !self.parts.is_empty() {
             bail!("--part names what lies under a --spot or a --box");
         }
-        let somewhere = moment.is_some() || spot.is_some() || self.camera.is_some();
+        let somewhere =
+            moment.is_some() || spot.is_some() || self.camera.is_some() || self.compare.is_some();
         Ok(Ok(somewhere.then_some(ReviewPlace {
             moment,
             camera: self.camera,
             spot,
+            compare: self.compare,
         })))
     }
 }
@@ -1199,6 +1206,9 @@ fn describe_place(out: &mut String, place: &ReviewPlace) {
             camera.center[0], camera.center[1], camera.height
         );
     }
+    if let Some(version) = place.compare {
+        let _ = writeln!(out, "    compared with version {version}");
+    }
 }
 
 fn describe_image(image: &ReviewImage) -> String {
@@ -1703,6 +1713,7 @@ mod tests {
                 max: [10.0, 20.0],
                 parts: vec!["hair/fringe".parse().unwrap()],
             }),
+            compare: Some(6),
         });
         thread.comments[0].options = vec![7, 8];
         let text = describe(&ResponseBody::ReviewThread { thread }, true, None).unwrap();
@@ -1714,6 +1725,7 @@ mod tests {
             text.contains("spot at (10, 20) over hair/fringe\n"),
             "{text}"
         );
+        assert!(text.contains("compared with version 6\n"), "{text}");
         assert!(
             text.contains("options version 7, version 8: the pick is a reply with `--version N`"),
             "{text}"
@@ -1747,15 +1759,18 @@ mod tests {
             "3",
             "--option",
             "5",
+            "--compare",
+            "2",
         ])
         else {
-            panic!("a span, a box and two options");
+            panic!("a span, a box, two options and a version to compare");
         };
         assert_eq!(
             (place.clip, place.from, place.to, place.area),
             (Some(4), Some(1.2), Some(1.8), Some([0.0, 0.0, 10.0, 20.0]))
         );
         assert_eq!(options, [3, 5]);
+        assert_eq!(place.compare, Some(2));
         assert!(
             parse(&[
                 "open", "--model", "-m", "x", "--clip", "4", "--at", "2", "--spot", "1,2"

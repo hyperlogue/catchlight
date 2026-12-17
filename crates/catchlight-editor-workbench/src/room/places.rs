@@ -112,6 +112,7 @@ impl Workbench {
             }),
             camera: Some(shown.scene().lock().camera()),
             spot: None,
+            compare: None,
         })
     }
 

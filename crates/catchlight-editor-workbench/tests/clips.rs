@@ -629,6 +629,7 @@ fn show_on_an_agents_comment_plays_its_span_through_its_camera() {
             }),
             camera: Some(look),
             spot: None,
+            compare: None,
         }),
         options: Vec::new(),
     }));

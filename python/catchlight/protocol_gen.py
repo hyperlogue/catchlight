@@ -4937,6 +4937,10 @@ class ReviewPlace:
     moment: ClipMoment | None = None
     camera: Camera | None = None
     spot: ReviewSpot | None = None
+    # A saved version to show beside the comment's own: "Show" compares
+    # it, as A, with the comment's version, or with Live when it has none,
+    # as B.
+    compare: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

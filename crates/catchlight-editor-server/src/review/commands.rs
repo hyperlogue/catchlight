@@ -171,6 +171,7 @@ impl Editor {
             } => {
                 self.check_version(session, version)?;
                 self.check_versions(session, &options)?;
+                self.check_version(session, place.as_ref().and_then(|p| p.compare))?;
                 self.review_session(session, |review, model, rev| {
                     let (thread, wrote) = review.open(
                         model,
@@ -217,6 +218,7 @@ impl Editor {
             } => {
                 self.check_version(session, version)?;
                 self.check_versions(session, &options)?;
+                self.check_version(session, place.as_ref().and_then(|p| p.compare))?;
                 self.review_session(session, |review, model, rev| {
                     let (thread, wrote) = review.reply(
                         model,

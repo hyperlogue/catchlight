@@ -311,6 +311,7 @@ pub(super) fn moment(clip: u64, revision: u64, from: f32, to: Option<f32>) -> Re
         }),
         camera: None,
         spot: None,
+        compare: None,
     }
 }
 
@@ -458,6 +459,60 @@ fn an_agents_options_make_a_question_the_person_answers_with_a_pick() {
     assert_eq!(
         code(f.at(None, vec![1, 1], agent("claude"))),
         ErrorCode::BadRequest
+    );
+}
+
+#[test]
+fn an_agents_comment_names_a_saved_version_to_compare_with() {
+    let mut f = Fixture::new();
+    let session = f.session;
+    f.put_clip(put(session, None, "hair in motion", None), None)
+        .unwrap();
+    f.ok(Command::VersionSave {
+        session,
+        label: Some("calmer".into()),
+        summary: None,
+        author: agent("claude"),
+        key: None,
+    });
+    let shown = ReviewPlace {
+        compare: Some(1),
+        ..moment(1, 1, 1.2, Some(1.8))
+    };
+    let thread = match f.at(Some(shown.clone()), Vec::new(), agent("claude")) {
+        Reply::Ok {
+            body: ResponseBody::ReviewThread { thread },
+            ..
+        } => thread,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(thread.comments[0].place, Some(shown));
+
+    let alone = ReviewPlace {
+        compare: Some(1),
+        moment: None,
+        ..moment(1, 1, 0.0, None)
+    };
+    let thread = match f.at(Some(alone.clone()), Vec::new(), agent("claude")) {
+        Reply::Ok {
+            body: ResponseBody::ReviewThread { thread },
+            ..
+        } => thread,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        thread.comments[0].place,
+        Some(alone),
+        "a version to compare is a place of its own"
+    );
+
+    let missing = ReviewPlace {
+        compare: Some(9),
+        ..moment(1, 1, 0.5, None)
+    };
+    assert_eq!(
+        code(f.at(Some(missing), Vec::new(), agent("claude"))),
+        ErrorCode::NoVersion
     );
 }
 

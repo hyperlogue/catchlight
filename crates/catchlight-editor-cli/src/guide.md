@@ -415,8 +415,11 @@ one comment; their pick comes back as a reply pointing at one with
 `--version`:
 
 ```sh
-catchlight-editor-cli review reply <thread> -m "Which sway?" --option 4 --option 5
+catchlight-editor-cli review reply <thread> -m "Which sway?" --option 4 --option 5 --clip 3 --from 0 --to 4
 ```
+
+Each option the user chooses plays the comment's clip on that version
+beside the other, before they pick.
 
 ## 8. Review clips
 
@@ -462,6 +465,13 @@ moment or span to see what they saw.
 
 ```sh
 catchlight-editor-cli review open --model -m "The fringe lags here." --clip 2 --from 1.2 --to 1.8
+```
+
+To show a change, reply with the version that holds it and `--compare N`,
+the version before: the user's "Show" plays the clip on both side by side.
+
+```sh
+catchlight-editor-cli review reply <thread> --version 8 --compare 7 --clip 2 --from 1.2 --to 1.8 -m "It settles in two swings now."
 ```
 
 When the user asks you to review for them, write as them with `--human`:

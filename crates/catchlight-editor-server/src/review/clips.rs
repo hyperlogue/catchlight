@@ -389,7 +389,11 @@ impl ReviewState {
             spot.min = [min[0].min(max[0]), min[1].min(max[1])];
             spot.max = [min[0].max(max[0]), min[1].max(max[1])];
         }
-        if place.moment.is_none() && place.camera.is_none() && place.spot.is_none() {
+        if place.moment.is_none()
+            && place.camera.is_none()
+            && place.spot.is_none()
+            && place.compare.is_none()
+        {
             draft.place = None;
         }
         Ok(())

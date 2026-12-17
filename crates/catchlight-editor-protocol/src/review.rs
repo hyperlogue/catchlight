@@ -129,6 +129,11 @@ pub struct ReviewPlace {
     pub camera: Option<Camera>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spot: Option<ReviewSpot>,
+    /// A saved version to show beside the comment's own: "Show" compares
+    /// it, as A, with the comment's version, or with Live when it has none,
+    /// as B.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare: Option<u64>,
 }
 
 /// A moment of a review clip, or with `to` the span from it to a later one.

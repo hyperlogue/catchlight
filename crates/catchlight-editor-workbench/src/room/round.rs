@@ -122,6 +122,7 @@ fn whole(info: &ReviewClipInfo) -> ReviewPlace {
         }),
         camera: None,
         spot: None,
+        compare: None,
     }
 }
 

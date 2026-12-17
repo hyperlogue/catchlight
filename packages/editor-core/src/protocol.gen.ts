@@ -1952,6 +1952,12 @@ export type ReviewPlace = {
   moment?: ClipMoment | null,
   camera?: Camera | null,
   spot?: ReviewSpot | null,
+  /**
+   * A saved version to show beside the comment's own: "Show" compares
+   * it, as A, with the comment's version, or with Live when it has none,
+   * as B.
+   */
+  compare?: number | null,
 };
 
 /**
