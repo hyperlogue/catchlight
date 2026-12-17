@@ -234,8 +234,11 @@ fn connect(cli: &Cli) -> Result<(transport::Transport, transport::Endpoint)> {
 }
 
 /// Edits are this agent's, as its review comments are, with `--note`.
+/// The name is `CATCHLIGHT_AGENT`'s: a global `--name` would take the
+/// value of every subcommand's own `name`, such as `param add <NAME>`.
 fn stamp(cli: &Cli) -> EditStamp {
-    let who = review::agent(cli.name.as_deref());
+    let name = std::env::var("CATCHLIGHT_AGENT").ok();
+    let who = review::agent(name.as_deref());
     EditStamp {
         author: Some(ReviewAuthor::Agent {
             id: who.id,

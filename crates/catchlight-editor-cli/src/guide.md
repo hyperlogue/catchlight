@@ -165,7 +165,7 @@ Say why with every edit. `--note "<why>"` goes with any edit command, a
 batch included, as one line of at most 280 bytes; the editor keeps it in
 history beside your name and shows the user "claude: calmer hair sway" as
 the change lands. Your edits carry the identity your review comments do
-(section 6); `--name` changes only the name shown.
+(section 6), named by `CATCHLIGHT_AGENT` when it is set.
 
 ```sh
 catchlight-editor-cli param set hair.sway --default 0.25 --note "calmer hair sway"

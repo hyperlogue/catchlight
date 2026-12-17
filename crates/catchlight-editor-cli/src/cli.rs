@@ -29,7 +29,8 @@ Working with a running editor (a person may be watching the same session):
      carries the session's new `rev`; `--if-rev <rev>` refuses an edit if the
      model changed since that read, including edits the person made.
   4. `edit <file.json>` applies a JSON array of edits as one undo step;
-     `request -` sends any protocol command from stdin.
+     `request -` sends any protocol command from stdin. Say why with each
+     edit: `--note \"<one line>\"` is kept in history beside your name.
   5. `preview --out view.png` renders the model as it is now, posed by
      `--param`, `--control`, `--expression` or `--viseme`, framed by
      `--camera`; `undo` reverts. `presence set --camera … --param …` shows
@@ -94,9 +95,6 @@ pub struct Cli {
     /// to the person beside your name, e.g. `--note "calmer hair sway"`.
     #[arg(long, global = true, value_name = "WHY")]
     pub(crate) note: Option<String>,
-    /// The name the person sees on your edits; as for `review`.
-    #[arg(long, global = true, env = "CATCHLIGHT_AGENT")]
-    pub(crate) name: Option<String>,
     /// The editor's HTTP door, e.g. <http://127.0.0.1:7323>.
     #[arg(long, global = true, env = "CATCHLIGHT_EDITOR_URL")]
     pub(crate) server: Option<String>,
@@ -305,41 +303,15 @@ mod tests {
     }
 
     #[test]
-    fn a_note_and_a_name_go_before_or_after_any_command() {
+    fn a_note_goes_before_or_after_any_command() {
         for args in [
-            &[
-                "cli",
-                "--note",
-                "calmer hair",
-                "--name",
-                "Ada",
-                "param",
-                "delete",
-                "sway",
-            ][..],
-            &[
-                "cli",
-                "param",
-                "delete",
-                "sway",
-                "--note",
-                "calmer hair",
-                "--name",
-                "Ada",
-            ],
-            &[
-                "cli",
-                "edit",
-                "batch.json",
-                "--note",
-                "calmer hair",
-                "--name",
-                "Ada",
-            ],
+            &["cli", "--note", "calmer hair", "param", "delete", "sway"][..],
+            &["cli", "param", "delete", "sway", "--note", "calmer hair"],
+            &["cli", "edit", "batch.json", "--note", "calmer hair"],
+            &["cli", "param", "add", "Smile", "--note", "calmer hair"],
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
             assert_eq!(cli.note.as_deref(), Some("calmer hair"), "{args:?}");
-            assert_eq!(cli.name.as_deref(), Some("Ada"), "{args:?}");
         }
     }
 
