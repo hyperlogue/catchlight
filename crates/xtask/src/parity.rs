@@ -108,6 +108,11 @@ const SERVER_ITEMS: &[(&str, &str)] = &[
         "the host's limit on a comment's images",
     ),
     (
+        "lanes_of",
+        "reads a review clip's lanes, as `review_clip_get` answers them, into lanes the \
+         player seeks through; reaches no session",
+    ),
+    (
         "user_state_dir",
         "finds the user's state folder, where the window keeps its own state; no session",
     ),
