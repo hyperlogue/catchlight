@@ -446,8 +446,8 @@ mod tests {
             mapped.push(control);
         }
         mapped.sort_unstable();
-        // The fixture has no brows, legs or closed-eye art, so their controls
-        // stay unmapped.
+        // The fixture has no brows or legs, so their controls stay unmapped,
+        // but for the inner brow heights that the upper lids follow.
         let wanted = [
             "blush",
             "body_move_x",
@@ -455,14 +455,18 @@ mod tests {
             "body_pitch",
             "body_roll",
             "body_yaw",
+            "brow_left_inner_height",
+            "brow_right_inner_height",
             "cheek_left_raise",
             "cheek_right_raise",
             "eye_left_gaze_x",
             "eye_left_gaze_y",
             "eye_left_open",
+            "eye_left_squint",
             "eye_right_gaze_x",
             "eye_right_gaze_y",
             "eye_right_open",
+            "eye_right_squint",
             "head_pitch",
             "head_roll",
             "head_yaw",
@@ -636,7 +640,7 @@ mod tests {
         let expressions = model.extension::<Expressions>().unwrap();
         assert_eq!(expressions.count(Group::Viseme), 0);
         let names: Vec<String> = expressions.all(Group::Expression).map(|e| e.name).collect();
-        // Without a mouth rig or brows, angry and surprised set nothing.
-        assert_eq!(names, ["happy", "sad", "relaxed"]);
+        // Without a mouth rig or brows, every emotion still sets the lids.
+        assert_eq!(names, ["happy", "angry", "sad", "relaxed", "surprised"]);
     }
 }

@@ -40,7 +40,9 @@ const EMOTION_SETTINGS: [&[(&str, f32)]; 5] = [
     &[
         ("brow_left_height", 0.91),
         ("brow_right_height", 0.96),
-        ("mouth_open", 0.58),
+        ("eye_left_open", 0.8),
+        ("eye_right_open", 0.75),
+        ("mouth_open", 0.72),
         ("mouth_funnel", 0.58),
     ],
 ];

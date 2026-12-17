@@ -77,6 +77,10 @@ fn param(id: String, min: f64, max: f64, default: f64) -> Param {
     }
 }
 
+fn brow_inner(side: &str) -> Param {
+    param(format!("brow_{}_inner_height", long(side)), -1.0, 1.0, 0.0)
+}
+
 fn cheek_raise(side: &str) -> Param {
     param(format!("cheek_{}_raise", long(side)), 0.0, 1.0, 0.0)
 }
@@ -453,6 +457,16 @@ const CLOSED_ART: [(&str, &str); 2] = [
     ("eyelid-crease", "eyelid-fold-closed"),
 ];
 const LASH_HANDOFF: f64 = 0.19;
+/// The `eye_*_open` value of the widest eye; 1 is the drawing.
+const WIDE: f64 = 1.2;
+/// How far the upper and lower lids part past the drawing at the widest,
+/// at the eye's middle, as shares of the opening's height.
+const WIDE_PART: [f64; 2] = [0.22, 0.08];
+/// How much of the opening a full squint closes.
+const SQUINT: f64 = 0.45;
+/// The share of its way to closing that the upper lid's inner end travels
+/// with a full inner brow raise or frown.
+const LID_FOLLOW: f64 = 0.3;
 
 struct Lids<'a> {
     roll: Roll,
@@ -462,9 +476,45 @@ struct Lids<'a> {
     stack: &'a Stack,
     side: &'static str,
     open: Param,
+    squint: Param,
 }
 
 impl<'a> Lids<'a> {
+    /// `closing`, partly closed by the squint. Past the drawing the lids part
+    /// wider, holding the corners where the lash meets the white's edge.
+    fn squinted(&self, closing: Deform<'a>) -> Deform<'a> {
+        let open = closing.axes.into_iter().next();
+        let mut keys = open.map_or_else(|| UNIT.to_vec(), |axis| axis.keys);
+        keys.push(WIDE);
+        let axes = [
+            Axis::new(&self.open, keys),
+            Axis::new(&self.squint, [0.0, 0.5, 1.0]),
+        ];
+        let field = closing.field;
+        let (roll, opening, closure) = (self.roll, self.opening, self.closure.clone());
+        Deform::new(axes, move |points, v| {
+            let posed = field(points, &[v[0].min(1.0) * (1.0 - SQUINT * v[1])]);
+            let wide = ((v[0] - 1.0) / (WIDE - 1.0)).max(0.0);
+            if wide == 0.0 {
+                return posed;
+            }
+            let h = opening.h();
+            points
+                .iter()
+                .zip(posed)
+                .map(|(&p, q)| {
+                    let a = roll.to_aligned(p);
+                    let u = (a.x - opening.x0) / opening.w();
+                    let middle = (4.0 * u * (1.0 - u)).clamp(0.0, 1.0);
+                    let upper = smoothstep((closure.y(a.x) - a.y) / (0.3 * h) + 0.5);
+                    let part = WIDE_PART[0] * upper - WIDE_PART[1] * (1.0 - upper);
+                    let lifted = dvec2(a.x, a.y - part * h * middle * wide);
+                    q + roll.to_canvas(lifted) - p
+                })
+                .collect()
+        })
+    }
+
     fn get(&self, kind: &str) -> Option<&'a Layer> {
         self.stack.get(&format!("{kind}-{}", self.side))
     }
@@ -738,7 +788,8 @@ impl<'a> Builder<'a> {
             },
             stack: self.stack,
             side,
-            open: param(format!("eye_{}_open", long(side)), 0.0, 1.0, 1.0),
+            open: param(format!("eye_{}_open", long(side)), 0.0, WIDE, 1.0),
+            squint: param(format!("eye_{}_squint", long(side)), 0.0, 1.0, 0.0),
         };
         let mut members = self.lids(&lids)?;
         let closure = lids.closure.clone();
@@ -747,12 +798,33 @@ impl<'a> Builder<'a> {
             let lift = closure.smile_lift(p, opening.h(), v[1]);
             dvec2(p.x, p.y - v[0] * lift)
         });
+        // The upper lid follows the inner brow, lowering under a frown and
+        // lifting with a worried brow, so the eyes carry the brow's mood even
+        // where the fringe hides the brow.
+        let closure = lids.closure.clone();
+        let inward = if side == "r" { 1.0 } else { -1.0 };
+        let followed = [
+            Axis::new(&brow_inner(side), ENDS),
+            Axis::new(&lids.open, UNIT),
+        ];
+        let follow = self.aligned(followed, move |p, v| {
+            let across = ((p.x - opening.cx()) / (opening.w() / 2.0) * inward).clamp(-1.0, 1.0);
+            let inner = if v[0] < 0.0 {
+                0.65 + 0.35 * across
+            } else {
+                smoothstep((across + 0.2) / 1.2)
+            };
+            let shut = closure.y(p.x) - p.y;
+            let above = smoothstep(shut / (0.25 * opening.h()));
+            dvec2(p.x, p.y - shut * LID_FOLLOW * v[0] * inner * above * v[1])
+        });
         // Move the lid and its clipping mask together. The white underneath
         // extends beyond both corners and would fold under the same bend.
         for part in &mut members {
             if !part.layer.tag.starts_with("eyelid-crease-") {
                 part.deforms.push(smile.clone());
             }
+            part.deforms.push(follow.clone());
         }
         members.extend(self.take_side(Detail::Feature, &["eyewhite", "eye-close"], side));
         let drawn_shut = lids.get("eyelash-closed").is_some();
@@ -815,8 +887,8 @@ impl<'a> Builder<'a> {
                     }
                 }
                 let target = closed.and_then(|layer| lids.profile(layer));
-                part.deforms
-                    .push(lids.closing(drawn, target, lash, squash, share));
+                let closing = lids.closing(drawn, target, lash, squash, share);
+                part.deforms.push(lids.squinted(closing));
                 if closed.is_some() {
                     part.fades.push(lids.handoff(lash, false));
                 } else if fades {
@@ -853,11 +925,11 @@ impl<'a> Builder<'a> {
                     (edge(x) - unit, edge(x) + unit)
                 });
                 let (edge, closure) = (Rc::clone(&edge), lids.closure.clone());
-                part.deforms
-                    .push(self.aligned(lids.axis(&UNIT), move |p, v| {
-                        let shut = closure.y(p.x) - edge(p.x);
-                        dvec2(p.x, p.y + shut * (1.0 - v[0]))
-                    }));
+                let closing = self.aligned(lids.axis(&UNIT), move |p, v| {
+                    let shut = closure.y(p.x) - edge(p.x);
+                    dvec2(p.x, p.y + shut * (1.0 - v[0]))
+                });
+                part.deforms.push(lids.squinted(closing));
                 let axis = lids.axis(&[0.0, 0.03, 0.06, 1.0]);
                 part.fades
                     .push(Fade::new(axis, |v| smoothstep(v[0] / 0.06)));
@@ -1953,6 +2025,7 @@ mod tests {
             stack: &rig.stack,
             side: "r",
             open: Param::new("eye_right_open", 0.0, 1.0, 1.0),
+            squint: Param::new("eye_right_squint", 0.0, 1.0, 0.0),
         };
         let stroke = lids.profile(lids.get("eyelash").unwrap()).unwrap();
         let x = eye.opening.x0;
@@ -2007,6 +2080,72 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn the_lid_opens_wide_squints_and_follows_a_frowning_brow() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let id = |name: &str| ParamId::new(name).unwrap();
+        let (open, squint, frown) = (
+            id("eye_right_open"),
+            id("eye_right_squint"),
+            id("brow_right_inner_height"),
+        );
+        let parts = ["eyelash-r", "eyelash-l"].map(|name| NodeId::new(name).unwrap());
+        let [lash, other] = &parts;
+        let pose = |values: &[(&ParamId, f64)]| {
+            crate::rigmeasure::geometry(&model, values, &parts).unwrap()
+        };
+        let rest = pose(&[]);
+        // Model space points up: a positive rise lifts the lash.
+        let rise = |posed: &crate::rigmeasure::Geometry| -> Vec<f64> {
+            posed[lash]
+                .iter()
+                .zip(&rest[lash])
+                .map(|(a, b)| a.y - b.y)
+                .collect()
+        };
+        let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
+
+        let xs: Vec<f64> = rest[lash].iter().map(|p| p.x).collect();
+        let (lo, hi) = xs
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+        let wide = rise(&pose(&[(&open, WIDE)]));
+        let band = |from: f64, to: f64| -> Vec<f64> {
+            let span = from * (hi - lo) + lo..to * (hi - lo) + lo;
+            xs.iter()
+                .zip(&wide)
+                .filter(|(x, _)| span.contains(x))
+                .map(|(_, r)| *r)
+                .collect()
+        };
+        let middle = mean(&band(0.4, 0.6));
+        assert!(middle > 1.0, "{middle}");
+        for corner in [band(0.0, 0.03), band(0.97, 1.01)] {
+            assert!(mean(&corner).abs() < 0.2 * middle);
+        }
+
+        let blink = mean(&rise(&pose(&[(&open, 0.0)])));
+        let squinted = mean(&rise(&pose(&[(&squint, 1.0)])));
+        assert!(
+            squinted < 0.0 && squinted > 0.7 * blink,
+            "{squinted} of {blink}"
+        );
+
+        let frowned = pose(&[(&frown, -1.0)]);
+        assert_eq!(frowned[other], rest[other]);
+        let centre = mean(&rest[other].iter().map(|p| p.x).collect::<Vec<_>>());
+        let inner_end = |p: &DVec2| (p.x - centre).abs() < (f64::midpoint(lo, hi) - centre).abs();
+        let (inner, outer): (Vec<_>, Vec<_>) = rest[lash]
+            .iter()
+            .zip(rise(&frowned))
+            .partition(|(p, _)| inner_end(p));
+        let drop =
+            |side: Vec<(&DVec2, f64)>| mean(&side.into_iter().map(|(_, r)| r).collect::<Vec<_>>());
+        let (inner, outer) = (drop(inner), drop(outer));
+        assert!(inner < outer && outer < 0.0, "inner {inner}, outer {outer}");
     }
 
     #[test]

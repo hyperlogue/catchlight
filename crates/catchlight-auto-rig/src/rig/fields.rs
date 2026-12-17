@@ -123,10 +123,10 @@ tuning! {
     /// Iris travel up and down, as a share of the eye opening's height.
     gaze_y: 0.1,
     /// Brow travel up and down, as a share of the face's half height.
-    brow_lift: 0.035,
+    brow_lift: 0.07,
     /// Extra travel at the brow's inner end, as a share of the face's half
     /// height.
-    brow_inner: 0.07,
+    brow_inner: 0.12,
     /// Multiplier on both brow travels.
     brow_scale: 1.0,
     /// The share of the gap between a brow and the eye that a lowered brow
