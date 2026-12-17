@@ -796,6 +796,11 @@ export type Command =
     thread: ThreadId,
     comment: number,
     body: string,
+    /**
+     * Images from [`Command::ReviewImageAdd`], each usable once, added
+     * after those it has.
+     */
+    images?: Array<number>,
   }
   | {
     "cmd": "review_comment_delete",
@@ -907,6 +912,12 @@ export type Command =
      * Draw this saved version's model rather than the live one.
      */
     version?: number | null,
+    /**
+     * Draw the model as it was at this revision, which the session's
+     * history still keeps, rather than the live one; not with
+     * `version`.
+     */
+    revision?: number | null,
     /**
      * In place of the clip's own camera. With neither, each frame is
      * framed on what the clip's first frame draws.

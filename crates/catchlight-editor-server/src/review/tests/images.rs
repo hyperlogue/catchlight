@@ -72,6 +72,49 @@ fn an_image_rides_on_one_comment_and_reads_back_byte_for_byte() {
 }
 
 #[test]
+fn an_unsent_comment_takes_more_images_up_to_the_limit() {
+    let mut f = Fixture::new();
+    let session = f.session;
+    let first = f.image(PNG);
+    let thread = match f.say(vec![first.image], "the fringe") {
+        Reply::Ok {
+            body: ResponseBody::ReviewThread { thread },
+            ..
+        } => thread,
+        other => panic!("{other:?}"),
+    };
+    let comment = thread.comments[0].comment;
+    let added = f.image(PNG);
+    let edit = |images: Vec<u64>| Command::ReviewCommentEdit {
+        session,
+        thread: thread.thread,
+        comment,
+        body: "the fringe".into(),
+        images,
+    };
+    let events = f.review_events();
+    match f.send(edit(vec![added.image])) {
+        Reply::Ok {
+            body: ResponseBody::ReviewThread { thread },
+            ..
+        } => assert_eq!(thread.comments[0].images, vec![first, added.clone()]),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.review_events(), events + 1);
+    assert!(f.bytes(added.image).is_ok());
+
+    let more: Vec<u64> = (0..3).map(|_| f.image(PNG).image).collect();
+    assert_eq!(limit(f.send(edit(more.clone()))), "review_comment_images");
+    assert_eq!(
+        f.review().threads[0].comments[0].images.len(),
+        2,
+        "a refused edit adds none"
+    );
+    f.send(edit(more[..2].to_vec()));
+    assert_eq!(f.review().threads[0].comments[0].images.len(), 4);
+}
+
+#[test]
 fn a_refused_comment_leaves_its_images_held() {
     let mut f = Fixture::new();
     let image = f.image(PNG).image;

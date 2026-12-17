@@ -240,8 +240,10 @@ impl Editor {
                 thread,
                 comment,
                 body,
+                images,
             } => self.review_session(session, |review, model, _| {
-                let (thread, changed) = review.edit_comment(model, thread, comment, body)?;
+                let (thread, changed) =
+                    review.edit_comment(model, thread, comment, body, &images)?;
                 Ok((ResponseBody::ReviewThread { thread }, changed))
             }),
             Command::ReviewCommentDelete {

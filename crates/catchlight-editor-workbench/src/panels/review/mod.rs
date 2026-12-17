@@ -619,6 +619,7 @@ impl Workbench {
             thread,
             comment,
             body: body.trim().to_owned(),
+            images: Vec::new(),
         })
         .map(drop)
     }

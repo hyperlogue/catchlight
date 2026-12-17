@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::EditorError;
 
 use super::clips::StoredClip;
-use super::images::Image;
+use super::images::{Image, MAX_COMMENT_IMAGES};
 
 /// A `review watch` polls about once a second; a few missed beats is a gone
 /// agent, not a slow one.
@@ -716,11 +716,13 @@ impl ReviewState {
         id: ThreadId,
         comment: u64,
         body: String,
+        added: &[u64],
     ) -> Result<(ReviewThread, bool), EditorError> {
-        let thread = self.thread_mut(id)?;
-        let found = thread
+        self.check_images(added)?;
+        let found = self
+            .thread_mut(id)?
             .comments
-            .iter_mut()
+            .iter()
             .find(|c| c.comment == comment)
             .ok_or(EditorError::NoComment(comment))?;
         if matches!(found.author, ReviewAuthor::Agent { .. }) {
@@ -733,10 +735,26 @@ impl ReviewState {
                 "a comment already sent cannot be edited".into(),
             ));
         }
-        let images: Vec<u64> = found.images.iter().map(|i| i.image).collect();
+        let mut images: Vec<u64> = found.images.iter().map(|i| i.image).collect();
+        images.extend_from_slice(added);
+        if images.len() > MAX_COMMENT_IMAGES {
+            return Err(EditorError::Limit {
+                resource: "review_comment_images",
+                limit: MAX_COMMENT_IMAGES as u64,
+                requested: images.len() as u64,
+            });
+        }
         let body = body_of(body, &images)?;
-        let changed = found.body != body;
+        let claimed = self.claim(added);
+        let thread = self.thread_mut(id)?;
+        let found = thread
+            .comments
+            .iter_mut()
+            .find(|c| c.comment == comment)
+            .ok_or(EditorError::NoComment(comment))?;
+        let changed = found.body != body || !claimed.is_empty();
         found.body = body;
+        found.images.extend(claimed);
         Ok((thread.wire(model), changed))
     }
 

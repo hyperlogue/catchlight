@@ -2219,8 +2219,8 @@ class ReviewCommentAdd:
 
 @dataclass(frozen=True, kw_only=True)
 class ReviewCommentEdit:
-    """Change the words of a person's comment that is not yet sent; an
-    agent's comment, or one already sent, is refused.
+    """Change the words of a person's comment that is not yet sent, and add
+    images to it; an agent's comment, or one already sent, is refused.
     """
 
     TAG_FIELD: ClassVar[str] = "cmd"
@@ -2232,6 +2232,9 @@ class ReviewCommentEdit:
     thread: ThreadId
     comment: int
     body: str
+    # Images from [`Command::ReviewImageAdd`], each usable once, added
+    # after those it has.
+    images: list[int] = field(default_factory=list)
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -2545,6 +2548,10 @@ class ClipRender:
     frames: ClipFrames
     # Draw this saved version's model rather than the live one.
     version: int | None = None
+    # Draw the model as it was at this revision, which the session's
+    # history still keeps, rather than the live one; not with
+    # `version`.
+    revision: int | None = None
     # In place of the clip's own camera. With neither, each frame is
     # framed on what the clip's first frame draws.
     camera: Camera | None = None

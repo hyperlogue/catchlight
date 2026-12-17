@@ -1107,8 +1107,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         options: Vec<u64>,
     },
-    /// Change the words of a person's comment that is not yet sent; an
-    /// agent's comment, or one already sent, is refused.
+    /// Change the words of a person's comment that is not yet sent, and add
+    /// images to it; an agent's comment, or one already sent, is refused.
     #[serde(rename = "review_comment_edit")]
     #[command(Review)]
     ReviewCommentEdit {
@@ -1116,6 +1116,10 @@ pub enum Command {
         thread: ThreadId,
         comment: u64,
         body: String,
+        /// Images from [`Command::ReviewImageAdd`], each usable once, added
+        /// after those it has.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<u64>,
     },
     /// Removing a thread's only comment removes the thread.
     #[serde(rename = "review_comment_delete")]
@@ -1272,6 +1276,11 @@ pub enum Command {
         /// Draw this saved version's model rather than the live one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<u64>,
+        /// Draw the model as it was at this revision, which the session's
+        /// history still keeps, rather than the live one; not with
+        /// `version`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
         /// In place of the clip's own camera. With neither, each frame is
         /// framed on what the clip's first frame draws.
         #[serde(default, skip_serializing_if = "Option::is_none")]

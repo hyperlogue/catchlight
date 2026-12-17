@@ -241,6 +241,7 @@ fn only_a_persons_comment_not_yet_sent_takes_new_words() {
         thread,
         comment,
         body: body.into(),
+        images: Vec::new(),
     };
     let events = f.review_events();
     match f.ok(edit(

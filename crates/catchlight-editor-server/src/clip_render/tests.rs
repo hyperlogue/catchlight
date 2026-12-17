@@ -82,6 +82,15 @@ impl Bench {
     }
 
     fn render(&mut self, clip: u64, frames: ClipFrames) -> (ClipRenderInfo, Vec<u8>) {
+        self.render_at(clip, frames, None)
+    }
+
+    fn render_at(
+        &mut self,
+        clip: u64,
+        frames: ClipFrames,
+        revision: Option<u64>,
+    ) -> (ClipRenderInfo, Vec<u8>) {
         self.next += 1;
         let command = Command::ClipRender {
             session: self.session,
@@ -89,6 +98,7 @@ impl Bench {
             animation: None,
             frames,
             version: None,
+            revision,
             camera: None,
             size: Some(SIZE),
             columns: None,
@@ -177,6 +187,37 @@ fn a_time_draws_the_same_frame_however_it_is_reached() {
         pixels(&straight),
         "a sheet's cell is the frame at its time"
     );
+}
+
+#[test]
+fn a_revision_draws_the_model_as_it_was_then() {
+    let _gpu = super::test_gpu();
+    let mut b = Bench::new();
+    let clip = b.put(head_turn(), None);
+    let then = b.at(clip, 1.0);
+    let (rev, node) = b
+        .editor
+        .with_model_status(b.session, |model, status| {
+            let root = model.root().unwrap();
+            (status.rev, model.node(root).unwrap().children()[0].clone())
+        })
+        .unwrap();
+    b.next += 1;
+    let hide = Command::NodeSet {
+        session: b.session,
+        node,
+        patch: NodePatch {
+            enabled: Some(false),
+            ..NodePatch::default()
+        },
+    };
+    assert!(matches!(
+        b.editor.handle(Request::new(b.next, hide)),
+        Reply::Ok { .. }
+    ));
+    assert_ne!(b.at(clip, 1.0), then, "the live model changed");
+    let (_, png) = b.render_at(clip, ClipFrames::At { time: 1.0 }, Some(rev));
+    assert_eq!(png, then);
 }
 
 /// A vowel on a 120 Hz voice, `seconds` long.

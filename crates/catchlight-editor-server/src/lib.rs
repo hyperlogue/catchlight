@@ -60,7 +60,7 @@ pub use image_model::{ImageModel, ImageModelChange, ImageServiceStatus};
 pub use preview::PreviewError;
 pub use project::ProjectPlan;
 pub use query::{extension_value_info, model_query, replica_query, replica_reply};
-pub use review::MAX_COMMENT_IMAGES;
+pub use review::{MAX_COMMENT_IMAGES, lanes_of};
 pub use see_through::{ArtRequests, NamedBytes, SplitStep, expression_art_requests};
 #[cfg(not(target_arch = "wasm32"))]
 pub use see_through::{SplitBody, split_drawing_with};

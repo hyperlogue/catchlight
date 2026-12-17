@@ -351,6 +351,7 @@ impl RenderArgs {
             animation: self.source.animation.clone(),
             frames: self.frames(),
             version: self.version,
+            revision: None,
             camera: self.camera_height.map(|height| Camera {
                 center: self.camera_center.unwrap_or([0.0, 0.0]),
                 height,

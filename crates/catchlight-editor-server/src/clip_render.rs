@@ -105,6 +105,7 @@ pub struct RenderAsk {
     pub(crate) animation: Option<String>,
     pub(crate) frames: ClipFrames,
     pub(crate) version: Option<u64>,
+    pub(crate) revision: Option<u64>,
     pub(crate) camera: Option<Camera>,
     pub(crate) size: Option<[u32; 2]>,
     pub(crate) columns: Option<u32>,
@@ -195,11 +196,18 @@ impl Editor {
         if width == 0 || height == 0 {
             return Err(bad("a frame is at least one pixel each way"));
         }
-        let live = self.with_session_captured(session, |s| Ok(s.model.clone()))?;
+        let live = self.with_session_captured(session, |s| match ask.revision {
+            None => Ok(s.model.clone()),
+            Some(revision) => {
+                let entry = s.history.resolve(revision)?;
+                Ok(s.history.model_at(entry)?.clone())
+            }
+        })?;
         let rev = live.rev;
-        let model = match ask.version {
-            None => live.value,
-            Some(version) => match self.seeks.version_model(session, version) {
+        let model = match (ask.version, ask.revision) {
+            (None, _) => live.value,
+            (Some(_), Some(_)) => return Err(bad("draw a version or a revision, one of them")),
+            (Some(version), None) => match self.seeks.version_model(session, version) {
                 Some(model) => model,
                 None => {
                     let (_, bytes) =

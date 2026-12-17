@@ -433,6 +433,7 @@ impl Workbench {
                 thread,
                 comment,
                 body: text,
+                images: Vec::new(),
             })?;
             return Ok(());
         }
