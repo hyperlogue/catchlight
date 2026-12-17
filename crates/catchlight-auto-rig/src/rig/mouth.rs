@@ -218,13 +218,20 @@ impl Mouth {
         let gate = smoothstep(opening / 0.18);
         let strength = value.min(1.0);
         if self.guide.is_some() {
+            // The lips pucker; the paint beyond them, such as a drawn shadow
+            // under the lower lip, eases back to rest instead of being drawn
+            // into a point.
+            let (upper, lower, _) = edges(centre);
+            let lips = ((lower - upper) / 2.0).max(self.hole.span() * 0.08);
             let pucker = |p: &DVec2| {
                 let (upper, lower, u) = edges(p.x);
                 let side = smoothstep(u.abs());
                 let off = p.y - f64::midpoint(upper, lower);
+                let near = 1.0 - smoothstep((off.abs() / lips - 1.0) / 2.0);
+                let width = 1.0 + (funnel_width(side, value, gate) - 1.0) * near;
                 dvec2(
-                    centre + (p.x - centre) * funnel_width(side, value, gate),
-                    p.y + strength * gate * (0.12 - 0.44 * side) * off,
+                    centre + (p.x - centre) * width,
+                    p.y + strength * gate * (0.12 - 0.44 * side) * off * near,
                 )
             };
             return points.iter().map(pucker).collect();
@@ -755,6 +762,23 @@ mod tests {
         assert_eq!(funnel_width(1.0, 0.0, 1.0), 1.0);
         assert!(funnel_width(1.0, 1.0, 1.0) < 0.7);
         assert!(funnel_width(1.0, 2.0, 1.0) < funnel_width(1.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn a_pucker_rounds_the_lips_and_leaves_paint_well_below_them() {
+        let roll = measure(&portrait()).unwrap().roll;
+        let mouth = Mouth::new(roll, hole(), Some(guide()));
+        let (upper, lower, _) = mouth.neutral_edges(1.0)(10.0);
+        let lip = dvec2(18.0, lower);
+        let shadow = [
+            dvec2(4.0, lower + 3.0 * (lower - upper)),
+            dvec2(16.0, lower + 3.0 * (lower - upper)),
+        ];
+        let moved = mouth.funnel(&[lip, shadow[0], shadow[1]], 1.0, 1.0);
+        assert!(moved[0].x < lip.x - 1.0, "{}", moved[0]);
+        for (before, after) in shadow.iter().zip(&moved[1..]) {
+            assert!(before.distance(*after) < 0.05, "{before} {after}");
+        }
     }
 
     #[test]

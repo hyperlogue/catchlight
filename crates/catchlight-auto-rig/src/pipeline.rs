@@ -229,6 +229,9 @@ impl Character {
             }
             merged.apply(&self.stack, &mut guides)?;
         }
+        if guides.mouth.is_none() {
+            guides.mouth = crate::pictures::drawn_mouth(&self.stack, &self.anchors);
+        }
         Ok(guides)
     }
 
@@ -601,7 +604,34 @@ mod tests {
     }
 
     #[test]
-    fn a_model_without_art_has_no_visemes() {
+    fn a_drawn_mouth_line_speaks_without_mouth_art() {
+        let mut stack = character();
+        let at = stack.position("mouth").unwrap();
+        let line = crate::grid::Rgba8::from_fn(9, 101, |y, x| {
+            let u = (x as f64 - 50.0) / 48.0;
+            let on = u.abs() <= 1.0 && (y as f64 - 4.0 + u * u).abs() < 1.5;
+            [70, 30, 30, if on { 255 } else { 0 }]
+        });
+        stack.layers[at] = crate::rig::layers::Layer::new("mouth", [140.0, 129.0, 20.0, 1.8], line);
+        let stack = Stack::new(stack.world, stack.layers);
+        let reference = expressions::reference(&expressions::tests::layers(&stack));
+        let character = Character::from_stack(stack, reference, false).unwrap();
+        let guides = character.guides(&ExpressionArt::default()).unwrap();
+        let mouth = guides.mouth.as_ref().unwrap();
+        assert!(
+            mouth[crate::MouthName::Round].width < 0.8
+                && mouth[crate::MouthName::Open].width > 0.95
+        );
+        let model = character.build_with_guides(&guides).unwrap();
+        let expressions = model.extension::<Expressions>().unwrap();
+        assert_eq!(expressions.count(Group::Viseme), 21);
+        let surprised = expressions.get(Group::Expression, "surprised").unwrap();
+        let opens = |s: &catchlight_extension_expressions::Setting| matches!(&s.target, Target::Control(c) if c == "mouth_open");
+        assert!(surprised.settings.iter().any(opens));
+    }
+
+    #[test]
+    fn a_model_whose_mouth_shows_no_line_has_no_visemes() {
         let model = portrait().build(&ExpressionArt::default()).unwrap();
         let expressions = model.extension::<Expressions>().unwrap();
         assert_eq!(expressions.count(Group::Viseme), 0);

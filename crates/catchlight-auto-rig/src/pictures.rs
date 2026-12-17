@@ -4,16 +4,18 @@ use std::collections::BTreeMap;
 
 use glam::{DVec2, dvec2};
 
+use crate::drawn_mouth;
 use crate::expressions::{decode, small_enough};
 use crate::grid::Rgba8;
 use crate::mouthsheet::teeth_share;
 use crate::ops::filter::{Edge, gaussian_1d};
 use crate::ops::math::{interp, linspace};
 use crate::ops::pil;
+use crate::rig::expr;
 use crate::rig::expression_guides::{
     ClosedEye, Contour, ExpressionGuides, MouthArtwork, MouthGuide, MouthName, MouthShape,
 };
-use crate::rig::frame::SIDES;
+use crate::rig::frame::{Anchors, SIDES};
 use crate::rig::layers::Stack;
 use crate::{Result, RigError};
 
@@ -133,65 +135,85 @@ fn expressive(base: &MouthShape, form: f64, height: f64) -> MouthShape {
     }
 }
 
+/// The mouth guide from pictures keyed by shape: Open, and Closed unless the
+/// stack's mouth layer stands for it.
+fn mouth_guide(mut pictures: BTreeMap<MouthName, Rgba8>, stack: &Stack) -> Result<MouthGuide> {
+    use MouthName::{Closed, ClosedHappy, ClosedSad, Half, HalfHappy, HalfSad, Open, Round, Wide};
+    let open_image = pictures
+        .remove(&Open)
+        .ok_or_else(|| refused("mouth pictures need an open mouth"))?;
+    let closed_image = match pictures.remove(&Closed) {
+        Some(picture) => picture,
+        None => stack
+            .get("mouth")
+            .ok_or_else(|| refused("missing closed mouth"))?
+            .image
+            .clone(),
+    };
+    let seam = Stroke::measure(&closed_image, "closed mouth")?;
+    let aperture = Stroke::measure(&open_image, "open mouth")?;
+    let reference_width = seam.width();
+    let closed = seam.shape(&closed_image, Closed, reference_width);
+    let open = aperture.shape(&open_image, Open, reference_width);
+    let height = open
+        .lower
+        .iter()
+        .zip(&open.upper)
+        .map(|(a, b)| a - b)
+        .fold(0.0, f64::max);
+    let read = |name, fallback| -> Result<MouthShape> {
+        let Some(picture) = pictures.get(&name) else {
+            return Ok(fallback);
+        };
+        let label = format!("{name:?} mouth");
+        Ok(Stroke::measure(picture, &label)?.shape(picture, name, reference_width))
+    };
+    let half = read(Half, between(&closed, &open, 0.5, 1.0))?;
+    let mut guide = MouthGuide {
+        shapes: std::array::from_fn(|_| closed.clone()),
+        art: MouthArtwork {
+            open_image,
+            closed_image,
+            open_corners: aperture.corners,
+            closed_corners: seam.corners,
+            reference_width,
+            line_width: (reference_width * 0.018).max(1.0),
+        },
+    };
+    guide[Round] = read(Round, between(&closed, &open, 0.85, 0.68))?;
+    guide[Wide] = read(Wide, between(&closed, &open, 0.32, 1.18))?;
+    guide[ClosedHappy] = read(ClosedHappy, expressive(&closed, 1.0, height))?;
+    guide[ClosedSad] = read(ClosedSad, expressive(&closed, -1.0, height))?;
+    guide[HalfHappy] = read(HalfHappy, expressive(&half, 1.0, height))?;
+    guide[HalfSad] = read(HalfSad, expressive(&half, -1.0, height))?;
+    guide[Half] = half;
+    guide[Open] = open;
+    Ok(guide)
+}
+
+/// A mouth guide drawn from the stack's own closed mouth, for a character
+/// given no mouth art: see [`crate::drawn_mouth`]. `None` when the mouth
+/// shows no line to part or its opening could not be placed.
+pub fn drawn_mouth(stack: &Stack, anchors: &Anchors) -> Option<MouthGuide> {
+    let lips = stack.get("mouth")?;
+    let bounds = anchors.mouth.as_ref()?;
+    let guide = mouth_guide(drawn_mouth::pictures(&lips.image)?.into(), stack).ok()?;
+    expr::sheet_hole(Some(lips), &anchors.roll, bounds, &guide[MouthName::Open])?;
+    let guides = ExpressionGuides {
+        mouth: Some(guide),
+        closed_eyes: None,
+    };
+    guides.check().ok()?;
+    guides.mouth
+}
+
 impl ExpressionPictures {
     fn mouth(&self, stack: &Stack) -> Result<MouthGuide> {
-        use MouthName::{
-            Closed, ClosedHappy, ClosedSad, Half, HalfHappy, HalfSad, Open, Round, Wide,
-        };
-        let open_image = image(
-            self.mouths
-                .get(&Open)
-                .ok_or_else(|| refused("mouth pictures need an open mouth"))?,
-            "open mouth",
-        )?;
-        let closed_image = match self.mouths.get(&Closed) {
-            Some(bytes) => image(bytes, "closed mouth")?,
-            None => stack
-                .get("mouth")
-                .ok_or_else(|| refused("missing closed mouth"))?
-                .image
-                .clone(),
-        };
-        let seam = Stroke::measure(&closed_image, "closed mouth")?;
-        let aperture = Stroke::measure(&open_image, "open mouth")?;
-        let reference_width = seam.width();
-        let closed = seam.shape(&closed_image, Closed, reference_width);
-        let open = aperture.shape(&open_image, Open, reference_width);
-        let height = open
-            .lower
-            .iter()
-            .zip(&open.upper)
-            .map(|(a, b)| a - b)
-            .fold(0.0, f64::max);
-        let read = |name, fallback| -> Result<MouthShape> {
-            let Some(bytes) = self.mouths.get(&name) else {
-                return Ok(fallback);
-            };
-            let label = format!("{name:?} mouth");
-            let picture = image(bytes, &label)?;
-            Ok(Stroke::measure(&picture, &label)?.shape(&picture, name, reference_width))
-        };
-        let half = read(Half, between(&closed, &open, 0.5, 1.0))?;
-        let mut guide = MouthGuide {
-            shapes: std::array::from_fn(|_| closed.clone()),
-            art: MouthArtwork {
-                open_image,
-                closed_image,
-                open_corners: aperture.corners,
-                closed_corners: seam.corners,
-                reference_width,
-                line_width: (reference_width * 0.018).max(1.0),
-            },
-        };
-        guide[Round] = read(Round, between(&closed, &open, 0.85, 0.68))?;
-        guide[Wide] = read(Wide, between(&closed, &open, 0.32, 1.18))?;
-        guide[ClosedHappy] = read(ClosedHappy, expressive(&closed, 1.0, height))?;
-        guide[ClosedSad] = read(ClosedSad, expressive(&closed, -1.0, height))?;
-        guide[HalfHappy] = read(HalfHappy, expressive(&half, 1.0, height))?;
-        guide[HalfSad] = read(HalfSad, expressive(&half, -1.0, height))?;
-        guide[Half] = half;
-        guide[Open] = open;
-        Ok(guide)
+        let mut pictures = BTreeMap::new();
+        for (&name, bytes) in &self.mouths {
+            pictures.insert(name, image(bytes, &format!("{name:?} mouth"))?);
+        }
+        mouth_guide(pictures, stack)
     }
 
     pub(crate) fn apply(&self, stack: &Stack, guides: &mut ExpressionGuides) -> Result<()> {

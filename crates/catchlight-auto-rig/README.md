@@ -70,4 +70,7 @@ or `guides_with_pictures`. For example, `"mouths": {"open": "open.png",
 "round": "round.png"}` uses the neutral `mouth` layer as the closed shape and
 infers the remaining poses. `"blinks": ["left.png", "right.png"]` gives the
 closed lashes in character left, right order. The editor also accepts
-`mouth:open`, `mouth:half`, `blink:l` and `blink:r` attachments.
+`mouth:open`, `mouth:half`, `blink:l` and `blink:r` attachments. Without a
+mouth sheet or mouth pictures, the open and rounded mouths are drawn from the
+`mouth` layer itself: its line parts into the opening's edges, with a cavity,
+teeth and tongue between them.
