@@ -27,6 +27,41 @@ impl Framing {
     }
 }
 
+/// What a frame is drawn over: a straight-alpha colour, its components sRGB
+/// in 0..1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Background {
+    pub srgb: [f32; 3],
+    pub alpha: f32,
+}
+
+impl Background {
+    pub const WHITE: Self = Self {
+        srgb: [1.0; 3],
+        alpha: 1.0,
+    };
+    pub const TRANSPARENT: Self = Self {
+        srgb: [0.0; 3],
+        alpha: 0.0,
+    };
+
+    /// The premultiplied linear colour a target is cleared to.
+    #[must_use]
+    pub fn clear_color(self) -> wgpu::Color {
+        let alpha = f64::from(self.alpha);
+        let [r, g, b] = self.srgb.map(|c| linear(f64::from(c)) * alpha);
+        wgpu::Color { r, g, b, a: alpha }
+    }
+}
+
+fn linear(srgb: f64) -> f64 {
+    if srgb <= 0.04045 {
+        srgb / 12.92
+    } else {
+        ((srgb + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 #[derive(Debug)]
 pub struct RenderContext {
     pub renderer: WgpuRenderer,
@@ -104,6 +139,28 @@ impl RenderContext {
             ));
         self.render(render_list, clear);
         self.read_rgba()
+    }
+
+    /// Tightly packed straight-alpha RGBA8 drawn over `background`, as an
+    /// image file holds it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_straight_rgba(
+        &mut self,
+        render_list: &RenderList,
+        camera: Framing,
+        width: u32,
+        height: u32,
+        background: Background,
+    ) -> RendererResult<Vec<u8>> {
+        let mut pixels = self.render_rgba(
+            render_list,
+            camera,
+            width,
+            height,
+            Some(background.clear_color()),
+        )?;
+        catchlight_core::texture::unpremultiply_linear_from_srgb_inplace(&mut pixels);
+        Ok(pixels)
     }
 
     pub fn render(&mut self, render_list: &RenderList, clear: Option<wgpu::Color>) -> RenderStats {
