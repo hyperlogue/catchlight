@@ -185,6 +185,9 @@ pub enum ErrorCode {
     /// The image service is rate-limiting, overloaded or too slow; trying
     /// again later may work.
     ImageBusy,
+    /// Rigging again would replace changes made to the model by hand since
+    /// its last rig; the command takes `replace_hand_edits` to rig anyway.
+    HandEdited,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -305,6 +308,32 @@ pub enum ResponseBody {
     ImageModel {
         model: String,
         key: ApiKeySource,
+    },
+    /// The session's character job; `None` when its model has none.
+    CharacterJob {
+        job: Option<Box<CharacterJobInfo>>,
+    },
+    /// The version of the job's file `key` now current; for `layers/`, the
+    /// layer set.
+    CharacterJobFile {
+        key: String,
+        version: u32,
+    },
+    /// The run as it starts, and what it asks for.
+    CharacterJobRun {
+        run: JobRunInfo,
+        plan: JobPlanInfo,
+    },
+    /// The job's model, rigged.
+    CharacterJobRigged {
+        /// The job's name.
+        name: String,
+        /// What did not stop the rig but went unused, such as a head graph
+        /// that could not be read.
+        warnings: Vec<String>,
+        /// The version the model was saved as first, when it held anything.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved: Option<VersionInfo>,
     },
     Saved {
         path: String,
@@ -494,6 +523,9 @@ pub enum Event {
     ReviewChanged { session: SessionId },
     /// The session's versions changed; re-read [`Command::VersionList`].
     VersionsChanged { session: SessionId },
+    /// The session's character job changed, or its run moved on; re-read
+    /// [`Command::CharacterJobGet`].
+    CharacterJobChanged { session: SessionId },
 }
 
 /// Why a session takes no edits.

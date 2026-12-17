@@ -32,6 +32,7 @@ pub fn default_socket_path() -> PathBuf {
 }
 
 pub fn serve_unix(editor: Arc<Editor>, path: &Path) -> std::io::Result<()> {
+    editor.allow_runs();
     let listener = bind_unix_listener(path)?;
     let connections = Arc::new(ConnectionLimiter::default());
     for mut stream in accepted(listener.incoming()) {

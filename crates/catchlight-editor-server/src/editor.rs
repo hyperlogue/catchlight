@@ -164,6 +164,8 @@ pub struct Editor {
     pub(crate) version_limits: versions::VersionLimits,
     /// What its character jobs keep in memory.
     pub(crate) job_caches: crate::character_job::Caches,
+    /// This editor, once [`Self::allow_runs`] was told it is shared.
+    pub(crate) shared: std::sync::OnceLock<Weak<Self>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) preview: Mutex<Option<PreviewRenderer>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -274,6 +276,7 @@ impl Editor {
             instance: mint_instance(),
             version_limits: versions::VersionLimits::default(),
             job_caches: crate::character_job::Caches::default(),
+            shared: std::sync::OnceLock::new(),
             #[cfg(not(target_arch = "wasm32"))]
             preview: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
@@ -287,6 +290,13 @@ impl Editor {
     pub fn with_image_model(mut self, image_model: Option<crate::ImageModel>) -> Self {
         self.image_model = image_model;
         self
+    }
+
+    /// Lets a character job's run go on, on a thread of its own, after the
+    /// command that started it is answered; that thread shares the editor.
+    /// Whoever shares it calls this once.
+    pub fn allow_runs(self: &Arc<Self>) {
+        let _ = self.shared.set(Arc::downgrade(self));
     }
 
     /// [`Self::handle_with`] with nothing attached; byte-bearing commands are
@@ -474,6 +484,17 @@ impl Editor {
             Command::ExpressionArtDraw { .. }
             | Command::ImageModelGet { .. }
             | Command::ImageModelSet { .. } => Err(EditorError::NativeOnly),
+            command @ (Command::CharacterJobGet { .. }
+            | Command::CharacterJobCreate { .. }
+            | Command::CharacterJobSettingsSet { .. }
+            | Command::CharacterJobRun { .. }
+            | Command::CharacterJobCancel { .. }
+            | Command::CharacterJobFileSelect { .. }
+            | Command::CharacterJobFileGive { .. }
+            | Command::CharacterJobFileGet { .. }
+            | Command::CharacterJobRig { .. }) => {
+                self.character_jobs().command(command, attachments, payload)
+            }
             Command::SessionOpen { path, unlocked } => self.open_session(path, unlocked),
             Command::SessionFork {
                 session,

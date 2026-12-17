@@ -335,6 +335,205 @@ class ImageModelSet:
 
 
 @dataclass(frozen=True, kw_only=True)
+class CharacterJobGet:
+    """The session's character job, if its model has one."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "character_job_get"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CharacterJobCreate:
+    """Start the session's character job, named after the session. Attach
+    a `drawing`; or layers: `psd`, or `info` with each layer as
+    `texture:<layer>`, with any of `drawing`, `head`, `mouth_sheet`,
+    `closed_eyes` and `head_graph`; or each file of a folder of layers as
+    `folder:<folder>/<file>`, which the editor sorts. Nothing attached
+    starts an empty job. `file_name` is where they came from.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "character_job_create"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    file_name: str | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CharacterJobSettingsSet:
+    """Change the job's rig settings, services, prompts and the units a
+    run of the whole job asks for, all or none.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "character_job_settings_set"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    blush: bool | None = None
+    hair_shadow: bool | None = None
+    clothing_shadows: bool | None = None
+    tune_hair: bool | None = None
+    # Every tuning value goes back to the rig's own before `tuning`.
+    tuning_reset: bool = False
+    tuning: list[JobTuningValue] = field(default_factory=list)
+    # Which service draws each picture; the split is always Gemini's.
+    services: list[JobServiceChoice] = field(default_factory=list)
+    prompts: list[JobPromptChoice] = field(default_factory=list)
+    # The units a run of the whole job asks for, when they still lack
+    # their files; all five until set.
+    units: list[JobUnit] | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CharacterJobRun:
+    """Start a run of `units` and the units they need, or of the whole job
+    when empty, and answer at once; [`Command::CharacterJobGet`] tells
+    how it goes. Each request is paid, and each reply is kept in the
+    session's Project before the next is sent. One run goes at a time.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "character_job_run"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    units: list[JobUnit] = field(default_factory=list)
+    # For this run only, in place of the job's own choice.
+    services: list[JobServiceChoice] = field(default_factory=list)
+    # Refused with [`ErrorCode::RevisionConflict`] unless the job is
+    # still at this revision.
+    if_revision: int | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CharacterJobCancel:
+    """Stop the session's run before its next request; what it paid for is
+    kept.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "character_job_cancel"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CharacterJobFileSelect:
+    """Make `version` of the file `key` current; with `layers/`, make the
+    layer set `version` current.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "character_job_file_select"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    key: str
+    version: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CharacterJobFileGive:
+    """Add attachment `file` as the current, given version of the file
+    `key`. With `layers/`, the layers attached as for
+    [`Command::CharacterJobCreate`] become the current layer set. A
+    layer is as large as the canvas or as its current box.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "character_job_file_give"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    key: str
+    file_name: str | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CharacterJobFileGet:
+    """A file's bytes as the reply's payload: `version`, else the current
+    one. A layer's current version comes on its whole canvas, an older
+    one in its own box; `layers/` is the layer set `version`, else the
+    current one, put together.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "character_job_file_get"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    key: str
+    version: int | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CharacterJobRig:
+    """Rig the job's current files with its settings into the session's
+    model, as one undoable edit. A model that held anything is saved as
+    a version first. A model changed by hand since its last rig is
+    [`ErrorCode::HandEdited`] unless `replace_hand_edits`.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "character_job_rig"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.EDIT
+
+    session: SessionId
+    replace_hand_edits: bool = False
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class SessionOpen:
     """Open what the server's store holds at `path`.
 
@@ -2163,6 +2362,15 @@ Command = (
     | ExpressionArtDraw
     | ImageModelGet
     | ImageModelSet
+    | CharacterJobGet
+    | CharacterJobCreate
+    | CharacterJobSettingsSet
+    | CharacterJobRun
+    | CharacterJobCancel
+    | CharacterJobFileSelect
+    | CharacterJobFileGive
+    | CharacterJobFileGet
+    | CharacterJobRig
     | SessionOpen
     | SessionFork
     | ModelExport
@@ -2267,6 +2475,15 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "expression_art_draw": ExpressionArtDraw,
     "image_model_get": ImageModelGet,
     "image_model_set": ImageModelSet,
+    "character_job_get": CharacterJobGet,
+    "character_job_create": CharacterJobCreate,
+    "character_job_settings_set": CharacterJobSettingsSet,
+    "character_job_run": CharacterJobRun,
+    "character_job_cancel": CharacterJobCancel,
+    "character_job_file_select": CharacterJobFileSelect,
+    "character_job_file_give": CharacterJobFileGive,
+    "character_job_file_get": CharacterJobFileGet,
+    "character_job_rig": CharacterJobRig,
     "session_open": SessionOpen,
     "session_fork": SessionFork,
     "model_export": ModelExport,
@@ -2384,6 +2601,15 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "expression_art_draw": CommandKind.SERVER_QUERY,
     "image_model_get": CommandKind.SERVER_QUERY,
     "image_model_set": CommandKind.SERVER_QUERY,
+    "character_job_get": CommandKind.SERVER_QUERY,
+    "character_job_create": CommandKind.SERVER_QUERY,
+    "character_job_settings_set": CommandKind.SERVER_QUERY,
+    "character_job_run": CommandKind.SERVER_QUERY,
+    "character_job_cancel": CommandKind.SERVER_QUERY,
+    "character_job_file_select": CommandKind.SERVER_QUERY,
+    "character_job_file_give": CommandKind.SERVER_QUERY,
+    "character_job_file_get": CommandKind.SERVER_QUERY,
+    "character_job_rig": CommandKind.EDIT,
     "session_open": CommandKind.EDIT,
     "session_fork": CommandKind.EDIT,
     "model_export": CommandKind.SERVER_QUERY,
@@ -2529,6 +2755,39 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
         ),
         False,
     ),
+    "character_job_create": CommandBytes(
+        (
+            Attachment(AttachmentKind.OPTIONAL, "drawing"),
+            Attachment(AttachmentKind.OPTIONAL, "psd"),
+            Attachment(AttachmentKind.OPTIONAL, "info"),
+            Attachment(AttachmentKind.FAMILY, "texture"),
+            Attachment(AttachmentKind.OPTIONAL, "head"),
+            Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
+            Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
+            Attachment(AttachmentKind.OPTIONAL, "head_graph"),
+            Attachment(AttachmentKind.FAMILY, "folder"),
+        ),
+        False,
+    ),
+    "character_job_file_give": CommandBytes(
+        (
+            Attachment(AttachmentKind.OPTIONAL, "file"),
+            Attachment(AttachmentKind.OPTIONAL, "drawing"),
+            Attachment(AttachmentKind.OPTIONAL, "psd"),
+            Attachment(AttachmentKind.OPTIONAL, "info"),
+            Attachment(AttachmentKind.FAMILY, "texture"),
+            Attachment(AttachmentKind.OPTIONAL, "head"),
+            Attachment(AttachmentKind.OPTIONAL, "mouth_sheet"),
+            Attachment(AttachmentKind.OPTIONAL, "closed_eyes"),
+            Attachment(AttachmentKind.OPTIONAL, "head_graph"),
+            Attachment(AttachmentKind.FAMILY, "folder"),
+        ),
+        False,
+    ),
+    "character_job_file_get": CommandBytes(
+        (),
+        True,
+    ),
     "model_export": CommandBytes(
         (),
         True,
@@ -2583,6 +2842,7 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
 # that must reach the editor that owns the model.
 EditCommand = (
     SessionNew
+    | CharacterJobRig
     | SessionOpen
     | SessionFork
     | SessionClose
@@ -2700,6 +2960,14 @@ ServerQueryCommand = (
     ExpressionArtDraw
     | ImageModelGet
     | ImageModelSet
+    | CharacterJobGet
+    | CharacterJobCreate
+    | CharacterJobSettingsSet
+    | CharacterJobRun
+    | CharacterJobCancel
+    | CharacterJobFileSelect
+    | CharacterJobFileGive
+    | CharacterJobFileGet
     | ModelExport
     | SessionList
     | ExportClm
@@ -4602,6 +4870,9 @@ class ErrorCode(StrEnum):
     # The image service is rate-limiting, overloaded or too slow; trying
     # again later may work.
     IMAGE_BUSY = "image_busy"
+    # Rigging again would replace changes made to the model by hand since
+    # its last rig; the command takes `replace_hand_edits` to rig anyway.
+    HAND_EDITED = "hand_edited"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4929,6 +5200,72 @@ class ResponseBodyImageModel:
 
     model: str
     key: ApiKeySource
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyCharacterJob:
+    """The session's character job; `None` when its model has none."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "character_job"
+
+    job: CharacterJobInfo | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyCharacterJobFile:
+    """The version of the job's file `key` now current; for `layers/`, the
+    layer set.
+    """
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "character_job_file"
+
+    key: str
+    version: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyCharacterJobRun:
+    """The run as it starts, and what it asks for."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "character_job_run"
+
+    run: JobRunInfo
+    plan: JobPlanInfo
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyCharacterJobRigged:
+    """The job's model, rigged."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "character_job_rigged"
+
+    # The job's name.
+    name: str
+    # What did not stop the rig but went unused, such as a head graph
+    # that could not be read.
+    warnings: list[str]
+    # The version the model was saved as first, when it held anything.
+    saved: VersionInfo | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -5387,6 +5724,10 @@ ResponseBody = (
     | ResponseBodyPreview
     | ResponseBodyExpressionArt
     | ResponseBodyImageModel
+    | ResponseBodyCharacterJob
+    | ResponseBodyCharacterJobFile
+    | ResponseBodyCharacterJobRun
+    | ResponseBodyCharacterJobRigged
     | ResponseBodySaved
     | ResponseBodyPresence
     | ResponseBodySlots
@@ -5444,6 +5785,10 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "preview": ResponseBodyPreview,
     "expression_art": ResponseBodyExpressionArt,
     "image_model": ResponseBodyImageModel,
+    "character_job": ResponseBodyCharacterJob,
+    "character_job_file": ResponseBodyCharacterJobFile,
+    "character_job_run": ResponseBodyCharacterJobRun,
+    "character_job_rigged": ResponseBodyCharacterJobRigged,
     "saved": ResponseBodySaved,
     "presence": ResponseBodyPresence,
     "slots": ResponseBodySlots,
@@ -5542,11 +5887,28 @@ class EventVersionsChanged:
         return _wire_fields(self)
 
 
+@dataclass(frozen=True, kw_only=True)
+class EventCharacterJobChanged:
+    """The session's character job changed, or its run moved on; re-read
+    [`Command::CharacterJobGet`].
+    """
+
+    TAG_FIELD: ClassVar[str] = "event"
+    TAG: ClassVar[str] = "character_job_changed"
+
+    session: SessionId
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
 Event = (
     EventModelChanged
     | EventSessionsChanged
     | EventReviewChanged
     | EventVersionsChanged
+    | EventCharacterJobChanged
 )
 
 EVENT_VARIANTS: dict[str, type[Event]] = {
@@ -5554,6 +5916,7 @@ EVENT_VARIANTS: dict[str, type[Event]] = {
     "sessions_changed": EventSessionsChanged,
     "review_changed": EventReviewChanged,
     "versions_changed": EventVersionsChanged,
+    "character_job_changed": EventCharacterJobChanged,
 }
 
 
@@ -5823,6 +6186,456 @@ class ImageService(StrEnum):
     OPENAI = "openai"
     GEMINI = "gemini"
 
+
+class JobUnit(StrEnum):
+    """One paid request a character job can run."""
+
+    # The drawing's body layers, from Gemini.
+    BODY = "body"
+    # The face's layers, from Gemini, and the layer set made from both.
+    FACE = "face"
+    MOUTH_SHEET = "mouth_sheet"
+    CLOSED_EYES = "closed_eyes"
+    HEAD_GRAPH = "head_graph"
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobTuningValue:
+    """A tuning value in place of the rig's own; `None` is the rig's own again."""
+
+    key: str
+    value: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobServiceChoice:
+    """The service a picture is drawn by; `None` is the default again: Gemini,
+    unless only OpenAI has a key.
+    """
+
+    unit: JobUnit
+    service: ImageService | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobPromptChoice:
+    """The prompt a unit is sent with; `None`, a blank one or the default is
+    the default again.
+    """
+
+    unit: JobUnit
+    prompt: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobSettings:
+    """The rig settings, prompts and unit choices a job keeps. Each absent
+    field is left as it is.
+    """
+
+    blush: bool | None = None
+    hair_shadow: bool | None = None
+    clothing_shadows: bool | None = None
+    tune_hair: bool | None = None
+    # Every tuning value goes back to the rig's own before `tuning`.
+    tuning_reset: bool = False
+    tuning: list[JobTuningValue] = field(default_factory=list)
+    # Which service draws each picture; the split is always Gemini's.
+    services: list[JobServiceChoice] = field(default_factory=list)
+    prompts: list[JobPromptChoice] = field(default_factory=list)
+    # The units a run of the whole job asks for, when they still lack
+    # their files; all five until set.
+    units: list[JobUnit] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class CharacterJobInfo:
+    """A session's character job, as [`Command::CharacterJobGet`] reads it."""
+
+    # The session's title.
+    name: str
+    # Raised by every change to the job.
+    revision: int
+    # The drawing, the current layer set's info and layers back to front,
+    # the head and the pictures.
+    files: list[JobFileInfo]
+    # Oldest first.
+    layer_sets: list[JobLayerSetInfo]
+    # In run order.
+    units: list[JobUnitInfo]
+    # What a run of the whole job asks for now.
+    whole: JobPlanInfo
+    # The session's latest run, going or ended, since the editor started.
+    run: JobRunInfo | None = None
+    rig: JobRigInfo
+    # Each service's model and where its key comes from; never the key.
+    providers: list[JobProviderInfo]
+    spent: JobSpentInfo
+    # Every paid reply, oldest first.
+    responses: list[JobResponseInfo]
+
+
+class JobFileState(StrEnum):
+    """Whether a file holds a version, and where its current one came from."""
+
+    # Empty, and nothing can make it yet: it waits for a file.
+    AWAITING_FILE = "awaiting_file"
+    # Empty, and a run can make it now.
+    READY_TO_GENERATE = "ready_to_generate"
+    # Its current version came from an image model.
+    GENERATED = "generated"
+    # Its current version is a file the person or an agent gave.
+    GIVEN = "given"
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobFileInfo:
+    # `drawing`, `layers/info`, `layers/<tag>`, `head`, `mouth_sheet`,
+    # `closed_eyes` or `head_graph`.
+    key: str
+    state: JobFileState
+    optional: bool
+    current: int | None = None
+    # The current version was made from what is no longer current.
+    outdated: bool
+    # Oldest first.
+    versions: list[JobFileVersionInfo]
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobFileVersionInfo:
+    version: int
+    # Milliseconds since the Unix epoch.
+    time: int
+    origin: JobOrigin
+    outdated: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobOriginGenerated:
+    """Made from these paid replies."""
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "generated"
+
+    service: ImageService
+    model: str
+    responses: list[int]
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobOriginGiven:
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "given"
+
+    file_name: str
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+# Where a version or a layer set came from.
+JobOrigin = (
+    JobOriginGenerated
+    | JobOriginGiven
+)
+
+JOB_ORIGIN_VARIANTS: dict[str, type[JobOrigin]] = {
+    "generated": JobOriginGenerated,
+    "given": JobOriginGiven,
+}
+
+
+def parse_job_origin(message: Mapping[str, Any]) -> JobOrigin:
+    """One JSON object as the JobOrigin it is, by its "kind" tag."""
+    tag = message.get("kind")
+    found = JOB_ORIGIN_VARIANTS.get(tag) if isinstance(tag, str) else None
+    if found is None:
+        raise ValueError(f"no JobOrigin carries the kind {tag!r}")
+    return _decode_class(found, message)
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobLayerSetInfo:
+    set: int
+    # Milliseconds since the Unix epoch.
+    time: int
+    origin: JobOrigin
+    # Made from a drawing version that is no longer current.
+    outdated: bool
+    current: bool
+    # The canvas's width and height.
+    size: tuple[int, int]
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobUnitStateIdle:
+    """No run since the editor started asked for it."""
+
+    TAG_FIELD: ClassVar[str] = "state"
+    TAG: ClassVar[str] = "idle"
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobUnitStateWaiting:
+    """In the run, after the units it needs."""
+
+    TAG_FIELD: ClassVar[str] = "state"
+    TAG: ClassVar[str] = "waiting"
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobUnitStateRunning:
+    """Asked for at `since`, milliseconds since the Unix epoch, `seconds`
+    ago; one usually takes `expected` seconds.
+    """
+
+    TAG_FIELD: ClassVar[str] = "state"
+    TAG: ClassVar[str] = "running"
+
+    since: int
+    seconds: int
+    expected: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobUnitStateDone:
+    """Its reply is kept, and so is whatever was made from it."""
+
+    TAG_FIELD: ClassVar[str] = "state"
+    TAG: ClassVar[str] = "done"
+
+    seconds: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobUnitStateFailed:
+    TAG_FIELD: ClassVar[str] = "state"
+    TAG: ClassVar[str] = "failed"
+
+    code: ErrorCode
+    message: str
+    # The paid reply that is kept but could not be used.
+    kept: int | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobUnitStateStopped:
+    """Stopped before it started."""
+
+    TAG_FIELD: ClassVar[str] = "state"
+    TAG: ClassVar[str] = "stopped"
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobUnitStateSkipped:
+    """Not started, because a unit it needed failed."""
+
+    TAG_FIELD: ClassVar[str] = "state"
+    TAG: ClassVar[str] = "skipped"
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+# How a unit goes in the session's latest run.
+JobUnitState = (
+    JobUnitStateIdle
+    | JobUnitStateWaiting
+    | JobUnitStateRunning
+    | JobUnitStateDone
+    | JobUnitStateFailed
+    | JobUnitStateStopped
+    | JobUnitStateSkipped
+)
+
+JOB_UNIT_STATE_VARIANTS: dict[str, type[JobUnitState]] = {
+    "idle": JobUnitStateIdle,
+    "waiting": JobUnitStateWaiting,
+    "running": JobUnitStateRunning,
+    "done": JobUnitStateDone,
+    "failed": JobUnitStateFailed,
+    "stopped": JobUnitStateStopped,
+    "skipped": JobUnitStateSkipped,
+}
+
+
+def parse_job_unit_state(message: Mapping[str, Any]) -> JobUnitState:
+    """One JSON object as the JobUnitState it is, by its "state" tag."""
+    tag = message.get("state")
+    found = JOB_UNIT_STATE_VARIANTS.get(tag) if isinstance(tag, str) else None
+    if found is None:
+        raise ValueError(f"no JobUnitState carries the state {tag!r}")
+    return _decode_class(found, message)
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobUnitInfo:
+    unit: JobUnit
+    # The service it asks: the job's choice, else the default.
+    service: ImageService
+    # A run of the whole job asks for it, when its files are missing.
+    included: bool
+    # Why it cannot run now.
+    unavailable: str | None = None
+    # The files it makes.
+    files: list[str]
+    state: JobUnitState
+    # One request's rough price in US dollars, where it is known.
+    usd: float | None = None
+    # How long one request usually takes.
+    seconds: int
+    # The job's own prompt rather than the default.
+    prompt_edited: bool
+    prompt: str
+    # Its latest paid reply is kept but could not be used, and why.
+    unusable: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobPlannedUnit:
+    unit: JobUnit
+    service: ImageService
+    # One paid request; a face reply already paid for is only put
+    # together.
+    paid: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobPlanInfo:
+    """What a run asks for, in run order, and roughly what it costs."""
+
+    units: list[JobPlannedUnit]
+    # The paid requests.
+    requests: int
+    # The rough price in US dollars of the requests whose price is known.
+    usd: float
+    # Paid requests to a service whose price is not known.
+    unpriced: int
+    # About how long it takes.
+    seconds: int
+    # Why it cannot run now; `units` is then empty.
+    unavailable: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobRunUnitInfo:
+    unit: JobUnit
+    service: ImageService
+    state: JobUnitState
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobRunInfo:
+    """A run of a job's units, which goes on in the editor."""
+
+    # Unique within the editor.
+    run: int
+    going: bool
+    # Asked to stop: it stops before its next request.
+    stopping: bool
+    # When it started, in milliseconds since the Unix epoch.
+    time: int
+    # In run order.
+    units: list[JobRunUnitInfo]
+    # Roughly how many seconds are left while it goes.
+    seconds_left: int | None = None
+    # Why the run as a whole stopped, when it did.
+    error: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobTuningInfo:
+    key: str
+    # In place of the rig's own, when the job sets one.
+    value: float | None = None
+    default: float
+    min: float | None = None
+    max: float | None = None
+    doc: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobRigInfo:
+    """What the next rig is built with, and how the model stands to it."""
+
+    options: RigOptions
+    # Every tuning key, with the job's value where it sets one.
+    tuning: list[JobTuningInfo]
+    # What rigging still needs.
+    unavailable: str | None = None
+    # When the model was last rigged, in milliseconds since the Unix epoch.
+    rigged: int | None = None
+    # The model was rigged from files or settings no longer current.
+    outdated: bool
+    # The model holds changes the last rig did not make, which a rig now
+    # replaces; see [`ErrorCode::HandEdited`].
+    hand_edited: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobProviderInfo:
+    service: ImageService
+    model: str
+    key: ApiKeySource
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobSpentInfo:
+    """The paid requests the job has made, and roughly what they cost."""
+
+    requests: int
+    # The rough price in US dollars of those whose price is known.
+    usd: float
+    # Requests to a service whose price is not known.
+    unpriced: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobResponseInfo:
+    response: int
+    # Milliseconds since the Unix epoch.
+    time: int
+    unit: JobUnit
+    service: ImageService
+    model: str
+    # How many images the reply holds.
+    images: int
+    # Why it could not be used; it stays kept.
+    unusable: str | None = None
+    # Sent with the job's own prompt rather than the default.
+    prompt_edited: bool
+
 __all__ = [
     "Clear",
     "CLEAR",
@@ -5839,6 +6652,15 @@ __all__ = [
     "ExpressionArtDraw",
     "ImageModelGet",
     "ImageModelSet",
+    "CharacterJobGet",
+    "CharacterJobCreate",
+    "CharacterJobSettingsSet",
+    "CharacterJobRun",
+    "CharacterJobCancel",
+    "CharacterJobFileSelect",
+    "CharacterJobFileGive",
+    "CharacterJobFileGet",
+    "CharacterJobRig",
     "SessionOpen",
     "SessionFork",
     "ModelExport",
@@ -6129,6 +6951,10 @@ __all__ = [
     "ResponseBodyPreview",
     "ResponseBodyExpressionArt",
     "ResponseBodyImageModel",
+    "ResponseBodyCharacterJob",
+    "ResponseBodyCharacterJobFile",
+    "ResponseBodyCharacterJobRun",
+    "ResponseBodyCharacterJobRigged",
     "ResponseBodySaved",
     "ResponseBodyPresence",
     "ResponseBodySlots",
@@ -6165,6 +6991,7 @@ __all__ = [
     "EventSessionsChanged",
     "EventReviewChanged",
     "EventVersionsChanged",
+    "EventCharacterJobChanged",
     "Event",
     "EVENT_VARIANTS",
     "parse_event",
@@ -6190,4 +7017,39 @@ __all__ = [
     "PreviewInfo",
     "ApiKeySource",
     "ImageService",
+    "JobUnit",
+    "JobTuningValue",
+    "JobServiceChoice",
+    "JobPromptChoice",
+    "JobSettings",
+    "CharacterJobInfo",
+    "JobFileState",
+    "JobFileInfo",
+    "JobFileVersionInfo",
+    "JobOriginGenerated",
+    "JobOriginGiven",
+    "JobOrigin",
+    "JOB_ORIGIN_VARIANTS",
+    "parse_job_origin",
+    "JobLayerSetInfo",
+    "JobUnitStateIdle",
+    "JobUnitStateWaiting",
+    "JobUnitStateRunning",
+    "JobUnitStateDone",
+    "JobUnitStateFailed",
+    "JobUnitStateStopped",
+    "JobUnitStateSkipped",
+    "JobUnitState",
+    "JOB_UNIT_STATE_VARIANTS",
+    "parse_job_unit_state",
+    "JobUnitInfo",
+    "JobPlannedUnit",
+    "JobPlanInfo",
+    "JobRunUnitInfo",
+    "JobRunInfo",
+    "JobTuningInfo",
+    "JobRigInfo",
+    "JobProviderInfo",
+    "JobSpentInfo",
+    "JobResponseInfo",
 ]

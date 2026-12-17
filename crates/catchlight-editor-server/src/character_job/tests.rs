@@ -17,6 +17,8 @@ use catchlight_editor_protocol::{
 use super::record::Record;
 use super::*;
 
+mod commands;
+
 fn png(image: &image::RgbaImage) -> Vec<u8> {
     let mut out = Cursor::new(Vec::new());
     image.write_to(&mut out, image::ImageFormat::Png).unwrap();

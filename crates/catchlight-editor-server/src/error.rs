@@ -108,6 +108,11 @@ pub enum EditorError {
     /// A character job's run was asked for a plan its job no longer gives.
     #[error("the character job changed since its run was shown: {0}")]
     JobChanged(String),
+    /// A rig would replace changes made to the model by hand.
+    #[error(
+        "the model has changes made by hand since it was last rigged, which rigging again replaces; rig with replace_hand_edits to replace them, after the model is saved as a version"
+    )]
+    HandEdited,
     /// `said` is the image service's own reason.
     #[error("{said}")]
     ImageService {
@@ -149,6 +154,7 @@ impl EditorError {
             Self::Operation { source, .. } => source.code(),
             Self::Limit { .. } => ErrorCode::LimitExceeded,
             Self::RevisionConflict | Self::JobChanged(_) => ErrorCode::RevisionConflict,
+            Self::HandEdited => ErrorCode::HandEdited,
             Self::NoSession(_) => ErrorCode::NoSession,
             Self::SessionPoisoned(_) => ErrorCode::SessionPoisoned,
             Self::NoNode(_) => ErrorCode::NoNode,

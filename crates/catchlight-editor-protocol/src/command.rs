@@ -158,6 +158,130 @@ pub enum Command {
         #[serde(default)]
         remove_key: bool,
     },
+    /// The session's character job, if its model has one.
+    #[serde(rename = "character_job_get")]
+    #[command(ServerQuery)]
+    CharacterJobGet {
+        session: SessionId,
+    },
+    /// Start the session's character job, named after the session. Attach
+    /// a `drawing`; or layers: `psd`, or `info` with each layer as
+    /// `texture:<layer>`, with any of `drawing`, `head`, `mouth_sheet`,
+    /// `closed_eyes` and `head_graph`; or each file of a folder of layers as
+    /// `folder:<folder>/<file>`, which the editor sorts. Nothing attached
+    /// starts an empty job. `file_name` is where they came from.
+    #[serde(rename = "character_job_create")]
+    #[command(
+        ServerQuery,
+        attach(
+            Optional("drawing"),
+            Optional("psd"),
+            Optional("info"),
+            Family("texture"),
+            Optional("head"),
+            Optional("mouth_sheet"),
+            Optional("closed_eyes"),
+            Optional("head_graph"),
+            Family("folder"),
+        )
+    )]
+    CharacterJobCreate {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_name: Option<String>,
+    },
+    /// Change the job's rig settings, services, prompts and the units a
+    /// run of the whole job asks for, all or none.
+    #[serde(rename = "character_job_settings_set")]
+    #[command(ServerQuery)]
+    CharacterJobSettingsSet {
+        session: SessionId,
+        #[serde(flatten)]
+        settings: JobSettings,
+    },
+    /// Start a run of `units` and the units they need, or of the whole job
+    /// when empty, and answer at once; [`Command::CharacterJobGet`] tells
+    /// how it goes. Each request is paid, and each reply is kept in the
+    /// session's Project before the next is sent. One run goes at a time.
+    #[serde(rename = "character_job_run")]
+    #[command(ServerQuery)]
+    CharacterJobRun {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        units: Vec<JobUnit>,
+        /// For this run only, in place of the job's own choice.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        services: Vec<JobServiceChoice>,
+        /// Refused with [`ErrorCode::RevisionConflict`] unless the job is
+        /// still at this revision.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        if_revision: Option<u64>,
+    },
+    /// Stop the session's run before its next request; what it paid for is
+    /// kept.
+    #[serde(rename = "character_job_cancel")]
+    #[command(ServerQuery)]
+    CharacterJobCancel {
+        session: SessionId,
+    },
+    /// Make `version` of the file `key` current; with `layers/`, make the
+    /// layer set `version` current.
+    #[serde(rename = "character_job_file_select")]
+    #[command(ServerQuery)]
+    CharacterJobFileSelect {
+        session: SessionId,
+        key: String,
+        version: u32,
+    },
+    /// Add attachment `file` as the current, given version of the file
+    /// `key`. With `layers/`, the layers attached as for
+    /// [`Command::CharacterJobCreate`] become the current layer set. A
+    /// layer is as large as the canvas or as its current box.
+    #[serde(rename = "character_job_file_give")]
+    #[command(
+        ServerQuery,
+        attach(
+            Optional("file"),
+            Optional("drawing"),
+            Optional("psd"),
+            Optional("info"),
+            Family("texture"),
+            Optional("head"),
+            Optional("mouth_sheet"),
+            Optional("closed_eyes"),
+            Optional("head_graph"),
+            Family("folder"),
+        )
+    )]
+    CharacterJobFileGive {
+        session: SessionId,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_name: Option<String>,
+    },
+    /// A file's bytes as the reply's payload: `version`, else the current
+    /// one. A layer's current version comes on its whole canvas, an older
+    /// one in its own box; `layers/` is the layer set `version`, else the
+    /// current one, put together.
+    #[serde(rename = "character_job_file_get")]
+    #[command(ServerQuery, payload)]
+    CharacterJobFileGet {
+        session: SessionId,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u32>,
+    },
+    /// Rig the job's current files with its settings into the session's
+    /// model, as one undoable edit. A model that held anything is saved as
+    /// a version first. A model changed by hand since its last rig is
+    /// [`ErrorCode::HandEdited`] unless `replace_hand_edits`.
+    #[serde(rename = "character_job_rig")]
+    #[command(Edit)]
+    CharacterJobRig {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace_hand_edits: bool,
+    },
     /// Open what the server's store holds at `path`.
     ///
     /// A `.clp` Project opens to be edited, one session per model it holds,
@@ -1120,6 +1244,15 @@ impl Command {
             | Self::ExpressionArtDraw { .. }
             | Self::ImageModelGet { .. }
             | Self::ImageModelSet { .. } => None,
+            Self::CharacterJobGet { session }
+            | Self::CharacterJobCreate { session, .. }
+            | Self::CharacterJobSettingsSet { session, .. }
+            | Self::CharacterJobRun { session, .. }
+            | Self::CharacterJobCancel { session }
+            | Self::CharacterJobFileSelect { session, .. }
+            | Self::CharacterJobFileGive { session, .. }
+            | Self::CharacterJobFileGet { session, .. }
+            | Self::CharacterJobRig { session, .. } => Some(*session),
             Self::SessionClose { session, .. }
             | Self::ExportClm { session, .. }
             | Self::EditApply { session, .. }

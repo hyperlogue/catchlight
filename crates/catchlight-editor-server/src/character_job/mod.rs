@@ -7,10 +7,16 @@
 //! files, each named by the SHA-256 of its bytes and never changed once
 //! written. Pictures made from them for showing are kept in memory only.
 
+mod commands;
+mod estimate;
+mod info;
 mod record;
 mod run;
 #[cfg(not(target_arch = "wasm32"))]
 mod running;
+#[cfg(not(target_arch = "wasm32"))]
+mod runs;
+mod settings;
 mod source;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
@@ -28,18 +34,24 @@ use catchlight_auto_rig::ops::pil;
 use catchlight_auto_rig::{Override, RigError, Tuning, TuningKey};
 use catchlight_core::Model;
 use catchlight_editor_protocol::{
-    Event, ExpressionArtKind, ImageService, ReviewAuthor, SessionId, VersionInfo,
+    Event, ExpressionArtKind, ImageService, JobUnit, ReviewAuthor, SessionId, VersionInfo,
 };
 
 use crate::editor::lock;
 use crate::kept::KeptFiles;
 use crate::project::Placed;
 use crate::{Editor, EditorError};
+pub use estimate::{
+    PICTURE_PRICE, Progress, SPLIT_REQUEST_PRICE, expected, seconds_left, usd as unit_usd,
+};
 pub use record::RigSettings;
 use record::{Fingerprint, Origin, Record, Rigging, Track, Version};
 pub use run::{
     Cost, Hired, ImageServices, PlannedUnit, RunOutcome, RunPlan, UnitEnd, UnitEvent, UnitFailure,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use runs::{RunRecord, RunState, UnitState};
+pub use settings::{PROMPT_WHILE_GENERATING, check_service, tuning_value};
 
 pub const DRAWING: &str = "drawing";
 /// See-through's head cut-out, which only the person gives.
@@ -151,6 +163,30 @@ impl Unit {
     }
 }
 
+impl From<JobUnit> for Unit {
+    fn from(unit: JobUnit) -> Self {
+        match unit {
+            JobUnit::Body => Self::Body,
+            JobUnit::Face => Self::Face,
+            JobUnit::MouthSheet => Self::MouthSheet,
+            JobUnit::ClosedEyes => Self::ClosedEyes,
+            JobUnit::HeadGraph => Self::HeadGraph,
+        }
+    }
+}
+
+impl From<Unit> for JobUnit {
+    fn from(unit: Unit) -> Self {
+        match unit {
+            Unit::Body => Self::Body,
+            Unit::Face => Self::Face,
+            Unit::MouthSheet => Self::MouthSheet,
+            Unit::ClosedEyes => Self::ClosedEyes,
+            Unit::HeadGraph => Self::HeadGraph,
+        }
+    }
+}
+
 /// A file's state, derived from its versions and the job's other files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileState {
@@ -244,6 +280,8 @@ pub struct Rigged {
     pub warnings: Vec<String>,
     /// The version saved of the model it replaced, when that held anything.
     pub saved: Option<VersionInfo>,
+    /// The session's revision with the model installed.
+    pub rev: Option<u64>,
 }
 
 /// Layers the person gives, named as
@@ -622,6 +660,54 @@ impl CharacterJob {
         keys
     }
 
+    /// No file `unit` makes is held yet.
+    #[must_use]
+    pub fn missing(&self, unit: Unit) -> bool {
+        match unit.picture_key() {
+            Some(key) => self
+                .record
+                .track(key)
+                .is_none_or(|track| track.current.is_none()),
+            None => self.record.current_set.is_none(),
+        }
+    }
+
+    /// Whether a run of the whole job asks for `unit` when its files are
+    /// missing.
+    #[must_use]
+    pub fn included(&self, unit: Unit) -> bool {
+        self.record
+            .units
+            .as_ref()
+            .is_none_or(|units| units.contains(&unit))
+    }
+
+    /// The service the job chose to draw `unit`, if it chose one.
+    #[must_use]
+    pub fn chosen_service(&self, unit: Unit) -> Option<ImageService> {
+        self.record.services.get(&unit).copied()
+    }
+
+    /// What a run of the whole job asks for, as `available` says the units
+    /// can run: every unit it includes that can run and whose files are
+    /// still missing, the body only when no paid body is kept to frame the
+    /// face on, as the face brings it then anyway.
+    #[must_use]
+    pub fn whole(&self, available: &[(Unit, Result<(), String>)]) -> Vec<Unit> {
+        let body_kept = self.has_usable_body();
+        let can = |unit: Unit| {
+            available
+                .iter()
+                .find(|(u, _)| *u == unit)
+                .is_none_or(|(_, can)| can.is_ok())
+        };
+        Unit::ALL
+            .into_iter()
+            .filter(|&unit| self.included(unit) && can(unit) && self.missing(unit))
+            .filter(|&unit| unit != Unit::Body || !body_kept)
+            .collect()
+    }
+
     /// Whether the job can be rigged: a layer set, mouth shapes and closed
     /// eyes.
     pub fn can_rig(&self) -> Result<(), String> {
@@ -711,6 +797,8 @@ pub(crate) struct Caches {
     composed: Mutex<Recent<Composed, Vec<u8>>>,
     /// Thumbnails by content and largest side.
     thumbnails: Mutex<Recent<(String, usize), Vec<u8>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) runs: runs::Runs,
 }
 
 impl Default for Caches {
@@ -719,6 +807,8 @@ impl Default for Caches {
             drawable: Mutex::new(Recent::new(RECENT)),
             composed: Mutex::new(Recent::new(RECENT)),
             thumbnails: Mutex::new(Recent::new(THUMBNAILS)),
+            #[cfg(not(target_arch = "wasm32"))]
+            runs: runs::Runs::default(),
         }
     }
 }
@@ -778,7 +868,7 @@ impl<'a> CharacterJobs<'a> {
         change: impl FnOnce(&mut Record, &mut Writer<'_>) -> Result<R, EditorError>,
     ) -> Result<(R, Option<Arc<Placed>>), EditorError> {
         let now = self.now();
-        self.editor.with_session(session, |s| {
+        let changed = self.editor.with_session(session, |s| {
             s.writable()?;
             let held = read_record(&s.files)?;
             let mut record = match (held, create) {
@@ -806,7 +896,9 @@ impl<'a> CharacterJobs<'a> {
             write_record(&mut s.files, &record)?;
             s.hand_files_to_project();
             Ok((changed, s.placed.as_ref().map(|(placed, _)| placed.clone())))
-        })
+        })?;
+        self.editor.notify(Event::CharacterJobChanged { session });
+        Ok(changed)
     }
 
     fn update<R>(
@@ -1082,14 +1174,16 @@ impl<'a> CharacterJobs<'a> {
         unit: Unit,
         prompt: Option<&str>,
     ) -> Result<(), EditorError> {
-        let prompt = prompt.filter(|p| !p.trim().is_empty() && *p != unit.default_prompt());
-        self.update(session, |record, _| {
-            match prompt {
-                Some(prompt) => record.prompts.insert(unit, prompt.to_owned()),
-                None => record.prompts.remove(&unit),
-            };
-            Ok(())
-        })
+        self.set_settings(
+            session,
+            &catchlight_editor_protocol::JobSettings {
+                prompts: vec![catchlight_editor_protocol::JobPromptChoice {
+                    unit: unit.into(),
+                    prompt: prompt.map(str::to_owned),
+                }],
+                ..Default::default()
+            },
+        )
     }
 
     /// Remembers what the next rig is built with.
@@ -1125,6 +1219,20 @@ impl<'a> CharacterJobs<'a> {
     /// model in the job's session; see [`Self::rig_with`].
     pub fn rig(&self, session: SessionId) -> Result<Rigged, EditorError> {
         self.rig_with(session, crate::see_through::user_face_landmarker)
+    }
+
+    /// [`Self::rig`], refused with [`EditorError::HandEdited`] while the
+    /// model holds changes made by hand since its last rig, unless
+    /// `replace_hand_edits`.
+    pub fn rig_unless_hand_edited(
+        &self,
+        session: SessionId,
+        replace_hand_edits: bool,
+    ) -> Result<Rigged, EditorError> {
+        if !replace_hand_edits && self.hand_edited(session)? {
+            return Err(EditorError::HandEdited);
+        }
+        self.rig(session)
     }
 
     /// [`Self::rig`], reading a head graph with the landmarker `landmarker`
@@ -1172,10 +1280,12 @@ impl<'a> CharacterJobs<'a> {
             model: String::new(),
         };
         let saved = self.install(session, &model, rigging)?;
+        self.editor.notify(Event::CharacterJobChanged { session });
         Ok(Rigged {
             name: job.name,
             warnings,
-            saved,
+            saved: saved.value,
+            rev: saved.rev,
         })
     }
 
@@ -1184,7 +1294,7 @@ impl<'a> CharacterJobs<'a> {
         session: SessionId,
         model: &catchlight_project::ProjectModel,
         mut rigging: Rigging,
-    ) -> Result<Option<VersionInfo>, EditorError> {
+    ) -> Result<crate::session::Captured<Option<VersionInfo>>, EditorError> {
         let editor = self.editor;
         let now = self.now();
         let saved = editor.edit_session_captured(session, |s| {
@@ -1215,7 +1325,7 @@ impl<'a> CharacterJobs<'a> {
         if saved.value.is_some() {
             editor.notify(Event::VersionsChanged { session });
         }
-        Ok(saved.value)
+        Ok(saved)
     }
 
     /// [`CharacterJob::units`], with each picture checked against the
@@ -1432,4 +1542,21 @@ fn check_picture(bytes: &[u8], key: &str) -> Result<(), EditorError> {
     decode(bytes, &name, small_enough, pil::decode_rgba)
         .map(|_| ())
         .map_err(|e| crate::see_through::refused(&e))
+}
+
+#[cfg(target_arch = "wasm32")]
+impl CharacterJobs<'_> {
+    /// Runs are native.
+    #[expect(clippy::unused_self, reason = "as the native one")]
+    pub(crate) const fn generating(&self, _: SessionId) -> bool {
+        false
+    }
+
+    #[expect(clippy::unused_self, reason = "as the native one")]
+    pub(crate) const fn run_info(
+        &self,
+        _: SessionId,
+    ) -> Option<catchlight_editor_protocol::JobRunInfo> {
+        None
+    }
 }

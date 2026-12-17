@@ -129,6 +129,7 @@ pub fn bind_http(
     addr: SocketAddr,
     options: HttpOptions,
 ) -> io::Result<HttpServer> {
+    editor.allow_runs();
     if !addr.ip().is_loopback() && !options.allow_remote {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

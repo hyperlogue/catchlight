@@ -10,6 +10,7 @@ pub use catchlight_core::id::{ExtensionKey, NodeId, ParamId, SlotId, TexId};
 pub use catchlight_core::{MotionResponse, ResponseInput, ResponseSource};
 use serde::{Deserialize, Serialize};
 
+mod character_job;
 mod command;
 mod connection;
 mod edit;
@@ -18,6 +19,7 @@ mod reply;
 mod review;
 mod vocab;
 
+pub use character_job::*;
 pub use command::*;
 pub use connection::*;
 pub use edit::*;

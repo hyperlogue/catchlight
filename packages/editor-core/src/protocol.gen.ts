@@ -45,6 +45,79 @@ export type Command =
     remove_key: boolean,
   }
   | {
+    "cmd": "character_job_get",
+    session: SessionId,
+  }
+  | {
+    "cmd": "character_job_create",
+    session: SessionId,
+    file_name?: string | null,
+  }
+  | {
+    "cmd": "character_job_settings_set",
+    session: SessionId,
+    blush?: boolean | null,
+    hair_shadow?: boolean | null,
+    clothing_shadows?: boolean | null,
+    tune_hair?: boolean | null,
+    /**
+     * Every tuning value goes back to the rig's own before `tuning`.
+     */
+    tuning_reset?: boolean,
+    tuning?: Array<JobTuningValue>,
+    /**
+     * Which service draws each picture; the split is always Gemini's.
+     */
+    services?: Array<JobServiceChoice>,
+    prompts?: Array<JobPromptChoice>,
+    /**
+     * The units a run of the whole job asks for, when they still lack
+     * their files; all five until set.
+     */
+    units?: Array<JobUnit> | null,
+  }
+  | {
+    "cmd": "character_job_run",
+    session: SessionId,
+    units?: Array<JobUnit>,
+    /**
+     * For this run only, in place of the job's own choice.
+     */
+    services?: Array<JobServiceChoice>,
+    /**
+     * Refused with [`ErrorCode::RevisionConflict`] unless the job is
+     * still at this revision.
+     */
+    if_revision?: number | null,
+  }
+  | {
+    "cmd": "character_job_cancel",
+    session: SessionId,
+  }
+  | {
+    "cmd": "character_job_file_select",
+    session: SessionId,
+    key: string,
+    version: number,
+  }
+  | {
+    "cmd": "character_job_file_give",
+    session: SessionId,
+    key: string,
+    file_name?: string | null,
+  }
+  | {
+    "cmd": "character_job_file_get",
+    session: SessionId,
+    key: string,
+    version?: number | null,
+  }
+  | {
+    "cmd": "character_job_rig",
+    session: SessionId,
+    replace_hand_edits?: boolean,
+  }
+  | {
     "cmd": "session_open",
     path: string,
     unlocked?: boolean,
@@ -1870,7 +1943,8 @@ export type ErrorCode =
   | "extension_unread"
   | "image_key"
   | "image_credit"
-  | "image_busy";
+  | "image_busy"
+  | "hand_edited";
 
 export type ResponseBody =
   | {
@@ -2012,6 +2086,36 @@ export type ResponseBody =
     "result": "image_model",
     model: string,
     key: ApiKeySource,
+  }
+  | {
+    "result": "character_job",
+    job: CharacterJobInfo | null,
+  }
+  | {
+    "result": "character_job_file",
+    key: string,
+    version: number,
+  }
+  | {
+    "result": "character_job_run",
+    run: JobRunInfo,
+    plan: JobPlanInfo,
+  }
+  | {
+    "result": "character_job_rigged",
+    /**
+     * The job's name.
+     */
+    name: string,
+    /**
+     * What did not stop the rig but went unused, such as a head graph
+     * that could not be read.
+     */
+    warnings: Array<string>,
+    /**
+     * The version the model was saved as first, when it held anything.
+     */
+    saved?: VersionInfo | null,
   }
   | {
     "result": "saved",
@@ -2227,6 +2331,10 @@ export type Event =
   }
   | {
     "event": "versions_changed",
+    session: SessionId,
+  }
+  | {
+    "event": "character_job_changed",
     session: SessionId,
   };
 
@@ -2457,6 +2565,416 @@ export type ImageService =
   | "gemini";
 
 /**
+ * One paid request a character job can run.
+ */
+export type JobUnit =
+  | "body"
+  | "face"
+  | "mouth_sheet"
+  | "closed_eyes"
+  | "head_graph";
+
+/**
+ * A tuning value in place of the rig's own; `None` is the rig's own again.
+ */
+export type JobTuningValue = {
+  key: string,
+  value: number | null,
+};
+
+/**
+ * The service a picture is drawn by; `None` is the default again: Gemini,
+ * unless only OpenAI has a key.
+ */
+export type JobServiceChoice = {
+  unit: JobUnit,
+  service: ImageService | null,
+};
+
+/**
+ * The prompt a unit is sent with; `None`, a blank one or the default is
+ * the default again.
+ */
+export type JobPromptChoice = {
+  unit: JobUnit,
+  prompt: string | null,
+};
+
+/**
+ * The rig settings, prompts and unit choices a job keeps. Each absent
+ * field is left as it is.
+ */
+export type JobSettings = {
+  blush?: boolean | null,
+  hair_shadow?: boolean | null,
+  clothing_shadows?: boolean | null,
+  tune_hair?: boolean | null,
+  /**
+   * Every tuning value goes back to the rig's own before `tuning`.
+   */
+  tuning_reset?: boolean,
+  tuning?: Array<JobTuningValue>,
+  /**
+   * Which service draws each picture; the split is always Gemini's.
+   */
+  services?: Array<JobServiceChoice>,
+  prompts?: Array<JobPromptChoice>,
+  /**
+   * The units a run of the whole job asks for, when they still lack
+   * their files; all five until set.
+   */
+  units?: Array<JobUnit> | null,
+};
+
+/**
+ * A session's character job, as [`Command::CharacterJobGet`] reads it.
+ */
+export type CharacterJobInfo = {
+  /**
+   * The session's title.
+   */
+  name: string,
+  /**
+   * Raised by every change to the job.
+   */
+  revision: number,
+  /**
+   * The drawing, the current layer set's info and layers back to front,
+   * the head and the pictures.
+   */
+  files: Array<JobFileInfo>,
+  /**
+   * Oldest first.
+   */
+  layer_sets: Array<JobLayerSetInfo>,
+  /**
+   * In run order.
+   */
+  units: Array<JobUnitInfo>,
+  /**
+   * What a run of the whole job asks for now.
+   */
+  whole: JobPlanInfo,
+  /**
+   * The session's latest run, going or ended, since the editor started.
+   */
+  run?: JobRunInfo | null,
+  rig: JobRigInfo,
+  /**
+   * Each service's model and where its key comes from; never the key.
+   */
+  providers: Array<JobProviderInfo>,
+  spent: JobSpentInfo,
+  /**
+   * Every paid reply, oldest first.
+   */
+  responses: Array<JobResponseInfo>,
+};
+
+/**
+ * Whether a file holds a version, and where its current one came from.
+ */
+export type JobFileState =
+  | "awaiting_file"
+  | "ready_to_generate"
+  | "generated"
+  | "given";
+
+export type JobFileInfo = {
+  /**
+   * `drawing`, `layers/info`, `layers/<tag>`, `head`, `mouth_sheet`,
+   * `closed_eyes` or `head_graph`.
+   */
+  key: string,
+  state: JobFileState,
+  optional: boolean,
+  current?: number | null,
+  /**
+   * The current version was made from what is no longer current.
+   */
+  outdated: boolean,
+  /**
+   * Oldest first.
+   */
+  versions: Array<JobFileVersionInfo>,
+};
+
+export type JobFileVersionInfo = {
+  version: number,
+  /**
+   * Milliseconds since the Unix epoch.
+   */
+  time: number,
+  origin: JobOrigin,
+  outdated: boolean,
+};
+
+/**
+ * Where a version or a layer set came from.
+ */
+export type JobOrigin =
+  | {
+    "kind": "generated",
+    service: ImageService,
+    model: string,
+    responses: Array<number>,
+  }
+  | {
+    "kind": "given",
+    file_name: string,
+  };
+
+export type JobLayerSetInfo = {
+  set: number,
+  /**
+   * Milliseconds since the Unix epoch.
+   */
+  time: number,
+  origin: JobOrigin,
+  /**
+   * Made from a drawing version that is no longer current.
+   */
+  outdated: boolean,
+  current: boolean,
+  /**
+   * The canvas's width and height.
+   */
+  size: [number, number],
+};
+
+/**
+ * How a unit goes in the session's latest run.
+ */
+export type JobUnitState =
+  | {
+    "state": "idle"
+  }
+  | {
+    "state": "waiting"
+  }
+  | {
+    "state": "running",
+    since: number,
+    seconds: number,
+    expected: number,
+  }
+  | {
+    "state": "done",
+    seconds: number,
+  }
+  | {
+    "state": "failed",
+    code: ErrorCode,
+    message: string,
+    /**
+     * The paid reply that is kept but could not be used.
+     */
+    kept?: number | null,
+  }
+  | {
+    "state": "stopped"
+  }
+  | {
+    "state": "skipped"
+  };
+
+export type JobUnitInfo = {
+  unit: JobUnit,
+  /**
+   * The service it asks: the job's choice, else the default.
+   */
+  service: ImageService,
+  /**
+   * A run of the whole job asks for it, when its files are missing.
+   */
+  included: boolean,
+  /**
+   * Why it cannot run now.
+   */
+  unavailable?: string | null,
+  /**
+   * The files it makes.
+   */
+  files: Array<string>,
+  state: JobUnitState,
+  /**
+   * One request's rough price in US dollars, where it is known.
+   */
+  usd?: number | null,
+  /**
+   * How long one request usually takes.
+   */
+  seconds: number,
+  /**
+   * The job's own prompt rather than the default.
+   */
+  prompt_edited: boolean,
+  prompt: string,
+  /**
+   * Its latest paid reply is kept but could not be used, and why.
+   */
+  unusable?: string | null,
+};
+
+export type JobPlannedUnit = {
+  unit: JobUnit,
+  service: ImageService,
+  /**
+   * One paid request; a face reply already paid for is only put
+   * together.
+   */
+  paid: boolean,
+};
+
+/**
+ * What a run asks for, in run order, and roughly what it costs.
+ */
+export type JobPlanInfo = {
+  units: Array<JobPlannedUnit>,
+  /**
+   * The paid requests.
+   */
+  requests: number,
+  /**
+   * The rough price in US dollars of the requests whose price is known.
+   */
+  usd: number,
+  /**
+   * Paid requests to a service whose price is not known.
+   */
+  unpriced: number,
+  /**
+   * About how long it takes.
+   */
+  seconds: number,
+  /**
+   * Why it cannot run now; `units` is then empty.
+   */
+  unavailable?: string | null,
+};
+
+export type JobRunUnitInfo = {
+  unit: JobUnit,
+  service: ImageService,
+  state: JobUnitState,
+};
+
+/**
+ * A run of a job's units, which goes on in the editor.
+ */
+export type JobRunInfo = {
+  /**
+   * Unique within the editor.
+   */
+  run: number,
+  going: boolean,
+  /**
+   * Asked to stop: it stops before its next request.
+   */
+  stopping: boolean,
+  /**
+   * When it started, in milliseconds since the Unix epoch.
+   */
+  time: number,
+  /**
+   * In run order.
+   */
+  units: Array<JobRunUnitInfo>,
+  /**
+   * Roughly how many seconds are left while it goes.
+   */
+  seconds_left?: number | null,
+  /**
+   * Why the run as a whole stopped, when it did.
+   */
+  error?: string | null,
+};
+
+export type JobTuningInfo = {
+  key: string,
+  /**
+   * In place of the rig's own, when the job sets one.
+   */
+  value?: number | null,
+  default: number,
+  min?: number | null,
+  max?: number | null,
+  doc: string,
+};
+
+/**
+ * What the next rig is built with, and how the model stands to it.
+ */
+export type JobRigInfo = {
+  options: RigOptions,
+  /**
+   * Every tuning key, with the job's value where it sets one.
+   */
+  tuning: Array<JobTuningInfo>,
+  /**
+   * What rigging still needs.
+   */
+  unavailable?: string | null,
+  /**
+   * When the model was last rigged, in milliseconds since the Unix epoch.
+   */
+  rigged?: number | null,
+  /**
+   * The model was rigged from files or settings no longer current.
+   */
+  outdated: boolean,
+  /**
+   * The model holds changes the last rig did not make, which a rig now
+   * replaces; see [`ErrorCode::HandEdited`].
+   */
+  hand_edited: boolean,
+};
+
+export type JobProviderInfo = {
+  service: ImageService,
+  model: string,
+  key: ApiKeySource,
+};
+
+/**
+ * The paid requests the job has made, and roughly what they cost.
+ */
+export type JobSpentInfo = {
+  requests: number,
+  /**
+   * The rough price in US dollars of those whose price is known.
+   */
+  usd: number,
+  /**
+   * Requests to a service whose price is not known.
+   */
+  unpriced: number,
+};
+
+export type JobResponseInfo = {
+  response: number,
+  /**
+   * Milliseconds since the Unix epoch.
+   */
+  time: number,
+  unit: JobUnit,
+  service: ImageService,
+  model: string,
+  /**
+   * How many images the reply holds.
+   */
+  images: number,
+  /**
+   * Why it could not be used; it stays kept.
+   */
+  unusable?: string | null,
+  /**
+   * Sent with the job's own prompt rather than the default.
+   */
+  prompt_edited: boolean,
+};
+
+/**
  * A command that changes a session's model, or which sessions exist.
  *
  * The session's revision moves, so every view of it re-reads. These are the
@@ -2465,6 +2983,7 @@ export type ImageService =
  */
 export type EditCommandTag =
   | "session_create"
+  | "character_job_rig"
   | "session_open"
   | "session_fork"
   | "session_close"
@@ -2596,6 +3115,14 @@ export type ServerQueryCommandTag =
   | "expression_art_draw"
   | "image_model_get"
   | "image_model_set"
+  | "character_job_get"
+  | "character_job_create"
+  | "character_job_settings_set"
+  | "character_job_run"
+  | "character_job_cancel"
+  | "character_job_file_select"
+  | "character_job_file_give"
+  | "character_job_file_get"
   | "model_export"
   | "session_list"
   | "clm_export"
@@ -2676,6 +3203,39 @@ export const COMMAND_BYTES: Record<
       { kind: "optional", name: "gemini_key" },
     ],
     payload: false,
+  },
+  character_job_create: {
+    attachments: [
+      { kind: "optional", name: "drawing" },
+      { kind: "optional", name: "psd" },
+      { kind: "optional", name: "info" },
+      { kind: "family", name: "texture" },
+      { kind: "optional", name: "head" },
+      { kind: "optional", name: "mouth_sheet" },
+      { kind: "optional", name: "closed_eyes" },
+      { kind: "optional", name: "head_graph" },
+      { kind: "family", name: "folder" },
+    ],
+    payload: false,
+  },
+  character_job_file_give: {
+    attachments: [
+      { kind: "optional", name: "file" },
+      { kind: "optional", name: "drawing" },
+      { kind: "optional", name: "psd" },
+      { kind: "optional", name: "info" },
+      { kind: "family", name: "texture" },
+      { kind: "optional", name: "head" },
+      { kind: "optional", name: "mouth_sheet" },
+      { kind: "optional", name: "closed_eyes" },
+      { kind: "optional", name: "head_graph" },
+      { kind: "family", name: "folder" },
+    ],
+    payload: false,
+  },
+  character_job_file_get: {
+    attachments: [],
+    payload: true,
   },
   model_export: {
     attachments: [],

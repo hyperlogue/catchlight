@@ -297,6 +297,7 @@ impl Workbench {
                     self.versions_changed(session);
                     self.changes.bump();
                 }
+                Message::Host(Event::CharacterJobChanged { .. }) => self.changes.bump(),
                 Message::Job(id, completion) => {
                     // A completion sees every event that came before it.
                     self.apply(&mut heard);

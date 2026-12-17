@@ -1,0 +1,841 @@
+//! The character job's protocol commands, as an agent sends them, against
+//! an editor whose paid image models are the stand-ins of the tests above:
+//! nothing here reaches a real service or spends anything.
+
+use std::sync::Condvar;
+
+use catchlight_editor_protocol::{
+    CharacterJobInfo, JobFileState, JobOrigin, JobPromptChoice, JobServiceChoice, JobSettings,
+    JobTuningValue, JobUnit, JobUnitState,
+};
+
+use super::*;
+use crate::editor::Attachments;
+
+/// Holds each split request while shut, so a run can be seen going.
+#[derive(Debug, Default)]
+struct Gate {
+    shut: Mutex<bool>,
+    opened: Condvar,
+    asked: AtomicUsize,
+}
+
+impl Gate {
+    fn shut(&self) {
+        *self.shut.lock().unwrap() = true;
+    }
+
+    fn open(&self) {
+        *self.shut.lock().unwrap() = false;
+        self.opened.notify_all();
+    }
+
+    fn pass(&self) {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        drop(
+            self.opened
+                .wait_while(self.shut.lock().unwrap(), |shut| *shut)
+                .unwrap(),
+        );
+    }
+
+    /// Until `count` split requests were made.
+    fn asked(&self, count: usize) {
+        for _ in 0..3000 {
+            if self.asked.load(Ordering::SeqCst) >= count {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never asked to split {count} times");
+    }
+}
+
+#[derive(Debug)]
+struct GatedSplitter {
+    gate: Arc<Gate>,
+    inner: Arc<Splitter>,
+}
+
+impl LayerSplitter for GatedSplitter {
+    fn ask_layers(
+        &self,
+        pictures: &[&Rgb8],
+        prompt: &str,
+        size: (usize, usize),
+    ) -> catchlight_auto_rig::Result<Reply> {
+        self.gate.pass();
+        self.inner.ask_layers(pictures, prompt, size)
+    }
+}
+
+#[derive(Debug, Default)]
+struct Gated {
+    services: Services,
+    gate: Arc<Gate>,
+}
+
+impl ImageServices for Gated {
+    fn splitter(&self) -> Result<Hired<dyn LayerSplitter + Send + Sync>, EditorError> {
+        Ok(Hired {
+            model: "splitting-model".to_owned(),
+            client: Box::new(GatedSplitter {
+                gate: self.gate.clone(),
+                inner: self.services.splitter.clone(),
+            }),
+        })
+    }
+
+    fn editor(
+        &self,
+        service: ImageService,
+    ) -> Result<Hired<dyn ImageEditor + Send + Sync>, EditorError> {
+        self.services.editor(service)
+    }
+}
+
+/// An editor driven as an agent drives it, over the protocol alone.
+struct Agent {
+    editor: Arc<Editor>,
+    services: Arc<Gated>,
+    made: AtomicUsize,
+    _dir: tempfile::TempDir,
+}
+
+impl Agent {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let editor = Arc::new(file_editor(dir.path()));
+        editor.allow_runs();
+        let services = Arc::new(Gated::default());
+        editor.set_image_services(services.clone());
+        Self {
+            editor,
+            services,
+            made: AtomicUsize::new(0),
+            _dir: dir,
+        }
+    }
+
+    fn send_with(
+        &self,
+        command: Command,
+        attached: Vec<(String, Vec<u8>)>,
+    ) -> (Answer, Option<crate::Payload>) {
+        let attachments: Attachments = attached.into_iter().collect();
+        self.editor
+            .handle_with(Request { id: 1, command }, attachments)
+    }
+
+    fn ok_with(&self, command: Command, attached: Vec<(String, Vec<u8>)>) -> ResponseBody {
+        match self.send_with(command, attached).0 {
+            Answer::Ok { body, .. } => body,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn ok(&self, command: Command) -> ResponseBody {
+        self.ok_with(command, Vec::new())
+    }
+
+    fn refused_with(
+        &self,
+        command: Command,
+        attached: Vec<(String, Vec<u8>)>,
+    ) -> (ErrorCode, String) {
+        match self.send_with(command, attached).0 {
+            Answer::Err { code, message, .. } => (code, message),
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    fn refused(&self, command: Command) -> (ErrorCode, String) {
+        self.refused_with(command, Vec::new())
+    }
+
+    /// A session kept in a project of its own.
+    fn session(&self, name: &str) -> SessionId {
+        let session = self.unsaved(name);
+        let made = self.made.fetch_add(1, Ordering::SeqCst);
+        self.ok(Command::Save {
+            session,
+            path: Some(format!("{name}-{made}.clp")),
+        });
+        session
+    }
+
+    fn unsaved(&self, name: &str) -> SessionId {
+        match self.ok(Command::SessionNew {
+            name: Some(name.to_owned()),
+            source: None,
+        }) {
+            ResponseBody::Session { session, .. } => session,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn job(&self, session: SessionId) -> CharacterJobInfo {
+        match self.ok(Command::CharacterJobGet { session }) {
+            ResponseBody::CharacterJob { job: Some(job) } => *job,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn create_from_drawing(&self, session: SessionId) {
+        let body = self.ok_with(
+            Command::CharacterJobCreate {
+                session,
+                file_name: Some("girl.png".to_owned()),
+            },
+            vec![("drawing".to_owned(), drawing(240))],
+        );
+        assert!(matches!(body, ResponseBody::Empty), "{body:?}");
+    }
+
+    fn run(&self, session: SessionId, units: &[JobUnit]) -> ResponseBody {
+        self.ok(Command::CharacterJobRun {
+            session,
+            units: units.to_vec(),
+            services: Vec::new(),
+            if_revision: None,
+        })
+    }
+
+    /// Until the session's run ends.
+    fn ended(&self, session: SessionId) -> RunState {
+        self.editor.character_jobs().run_of(session).unwrap().wait()
+    }
+
+    fn settings(
+        &self,
+        session: SessionId,
+        settings: JobSettings,
+    ) -> Result<(), (ErrorCode, String)> {
+        match self
+            .send_with(
+                Command::CharacterJobSettingsSet { session, settings },
+                Vec::new(),
+            )
+            .0
+        {
+            Answer::Ok { .. } => Ok(()),
+            Answer::Err { code, message, .. } => Err((code, message)),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn unit(job: &CharacterJobInfo, unit: JobUnit) -> &catchlight_editor_protocol::JobUnitInfo {
+    job.units.iter().find(|u| u.unit == unit).unwrap()
+}
+
+fn file<'j>(job: &'j CharacterJobInfo, key: &str) -> &'j catchlight_editor_protocol::JobFileInfo {
+    job.files.iter().find(|f| f.key == key).unwrap()
+}
+
+/// The given face as a folder's files, named from the folder's parent.
+fn face_folder() -> Vec<(String, Vec<u8>)> {
+    given_face()
+        .files
+        .into_iter()
+        .map(|(name, bytes)| {
+            let file = match name.strip_prefix("texture:") {
+                Some(layer) => format!("{layer}.png"),
+                None => "info.json".to_owned(),
+            };
+            (format!("folder:akari/{file}"), bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_job_starts_from_a_drawing_and_tells_its_files_units_plan_and_settings() {
+    let agent = Agent::new();
+    let session = agent.session("girl");
+    assert!(matches!(
+        agent.ok(Command::CharacterJobGet { session }),
+        ResponseBody::CharacterJob { job: None }
+    ));
+    agent.create_from_drawing(session);
+    let (code, why) = agent.refused_with(
+        Command::CharacterJobCreate {
+            session,
+            file_name: None,
+        },
+        vec![("drawing".to_owned(), drawing(200))],
+    );
+    assert_eq!(code, ErrorCode::BadRequest);
+    assert!(why.contains("has a character job already"), "{why}");
+
+    let job = agent.job(session);
+    assert_eq!(job.name, "girl");
+    let drawn = file(&job, DRAWING);
+    assert_eq!(drawn.state, JobFileState::Given);
+    assert_eq!(
+        drawn.versions[0].origin,
+        JobOrigin::Given {
+            file_name: "girl.png".to_owned()
+        }
+    );
+    assert_eq!(file(&job, LAYER_INFO).state, JobFileState::ReadyToGenerate);
+    assert!(file(&job, HEAD).optional);
+    assert_eq!(job.units.len(), 5);
+    assert!(job.units.iter().all(|u| u.unavailable.is_none()));
+    assert!(job.units.iter().all(|u| u.state == JobUnitState::Idle));
+    let body = unit(&job, JobUnit::Body);
+    assert_eq!((body.service, body.usd), (ImageService::Gemini, Some(0.48)));
+    assert!(!body.prompt.is_empty() && !body.prompt_edited);
+
+    // Without layers, the whole job is the split and every picture.
+    let planned: Vec<JobUnit> = job.whole.units.iter().map(|p| p.unit).collect();
+    assert_eq!(
+        planned,
+        [
+            JobUnit::Body,
+            JobUnit::Face,
+            JobUnit::MouthSheet,
+            JobUnit::ClosedEyes,
+            JobUnit::HeadGraph
+        ]
+    );
+    assert_eq!(job.whole.requests, 5);
+    assert!((job.whole.usd - (2.0 * 0.48 + 3.0 * 0.08)).abs() < 1e-9);
+    assert_eq!(job.whole.seconds, 135 + 70 + 45);
+    assert_eq!(
+        job.rig.unavailable.as_deref(),
+        Some("Rigging needs layers, mouth shapes and closed eyes.")
+    );
+    assert_eq!(job.rig.tuning.len(), tuning_keys().len());
+    assert!(job.rig.tuning.iter().all(|t| t.value.is_none()));
+    assert!(job.rig.options.blush && !job.rig.hand_edited);
+    assert!(job.providers.is_empty(), "this editor keeps no image model");
+    assert_eq!((job.spent.requests, job.responses.len()), (0, 0));
+    assert!(job.run.is_none());
+
+    // Loose pictures start no job.
+    let other = agent.session("boy");
+    let (_, why) = agent.refused_with(
+        Command::CharacterJobCreate {
+            session: other,
+            file_name: None,
+        },
+        vec![("mouth_sheet".to_owned(), drawing(10))],
+    );
+    assert!(why.contains("starts no job"), "{why}");
+    agent.ok(Command::CharacterJobCreate {
+        session: other,
+        file_name: None,
+    });
+    let empty = agent.job(other);
+    assert_eq!(file(&empty, DRAWING).state, JobFileState::AwaitingFile);
+    assert_eq!(
+        empty.whole.unavailable.as_deref(),
+        Some("There is no drawing to split yet.")
+    );
+}
+
+#[test]
+fn a_run_answers_at_once_and_its_progress_and_spending_are_read_back() {
+    let agent = Agent::new();
+    let session = agent.session("girl");
+    agent.create_from_drawing(session);
+    let heard = Arc::new(AtomicUsize::new(0));
+    let counted = heard.clone();
+    let _subscribed = agent.editor.subscribe(Box::new(move |event| {
+        if matches!(event, Event::CharacterJobChanged { .. }) {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+
+    agent.services.gate.shut();
+    let ResponseBody::CharacterJobRun { run, plan } = agent.run(session, &[JobUnit::Face]) else {
+        panic!("not a run");
+    };
+    assert!(run.going && run.run > 0);
+    let planned: Vec<_> = plan.units.iter().map(|p| (p.unit, p.paid)).collect();
+    assert_eq!(planned, [(JobUnit::Body, true), (JobUnit::Face, true)]);
+    agent.services.gate.asked(1);
+    let job = agent.job(session);
+    let going = job.run.clone().unwrap();
+    assert!(going.going && going.seconds_left.is_some());
+    assert!(
+        matches!(
+            unit(&job, JobUnit::Body).state,
+            JobUnitState::Running { expected: 135, .. }
+        ),
+        "{job:?}"
+    );
+    assert_eq!(unit(&job, JobUnit::Face).state, JobUnitState::Waiting);
+
+    // One run at a time, in this session or another.
+    let other = agent.session("boy");
+    agent.create_from_drawing(other);
+    let (_, why) = agent.refused(Command::CharacterJobRun {
+        session: other,
+        units: vec![JobUnit::Body],
+        services: Vec::new(),
+        if_revision: None,
+    });
+    assert_eq!(
+        why,
+        "girl is generating; one character generates at a time."
+    );
+    let (_, why) = agent.refused(Command::CharacterJobSettingsSet {
+        session,
+        settings: JobSettings {
+            prompts: vec![JobPromptChoice {
+                unit: JobUnit::Body,
+                prompt: Some("Split it.".to_owned()),
+            }],
+            ..JobSettings::default()
+        },
+    });
+    assert_eq!(why, PROMPT_WHILE_GENERATING);
+
+    // A stop lets the body finish and starts nothing more.
+    agent.ok(Command::CharacterJobCancel { session });
+    assert!(agent.job(session).run.unwrap().stopping);
+    agent.services.gate.open();
+    let ended = agent.ended(session);
+    assert!(!ended.going && ended.error.is_none());
+    let job = agent.job(session);
+    assert!(matches!(
+        unit(&job, JobUnit::Body).state,
+        JobUnitState::Done { .. }
+    ));
+    assert_eq!(unit(&job, JobUnit::Face).state, JobUnitState::Stopped);
+    assert_eq!(job.spent.requests, 1);
+    assert!((job.spent.usd - 0.48).abs() < 1e-9);
+    assert!(heard.load(Ordering::SeqCst) >= 3, "each step is told");
+    let (code, _) = agent.refused(Command::CharacterJobCancel { session });
+    assert_eq!(code, ErrorCode::BadRequest, "nothing goes to stop");
+
+    // The whole job: the face on the kept body, then every picture.
+    let job = agent.job(session);
+    let planned: Vec<_> = job.whole.units.iter().map(|p| p.unit).collect();
+    assert_eq!(
+        planned,
+        [
+            JobUnit::Face,
+            JobUnit::MouthSheet,
+            JobUnit::ClosedEyes,
+            JobUnit::HeadGraph
+        ]
+    );
+    agent.run(session, &[]);
+    let ended = agent.ended(session);
+    assert!(
+        ended
+            .units
+            .iter()
+            .all(|(_, _, state)| matches!(state, UnitState::Done { .. }))
+    );
+    let job = agent.job(session);
+    for key in [LAYER_INFO, MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH] {
+        assert_eq!(file(&job, key).state, JobFileState::Generated, "{key}");
+    }
+    assert_eq!(job.spent.requests, 5);
+    assert!((job.spent.usd - (2.0 * 0.48 + 3.0 * 0.08)).abs() < 1e-9);
+    assert_eq!(
+        job.whole.unavailable.as_deref(),
+        Some(info::NOTHING_MISSING)
+    );
+    let (code, why) = agent.refused(Command::CharacterJobRun {
+        session,
+        units: Vec::new(),
+        services: Vec::new(),
+        if_revision: None,
+    });
+    assert_eq!(
+        (code, why.as_str()),
+        (ErrorCode::BadRequest, info::NOTHING_MISSING)
+    );
+}
+
+#[test]
+fn a_run_is_refused_for_a_moved_revision_a_model_kept_nowhere_and_a_split_service() {
+    let agent = Agent::new();
+    let session = agent.session("girl");
+    agent.create_from_drawing(session);
+    let shown = agent.job(session).revision;
+    agent
+        .settings(
+            session,
+            JobSettings {
+                blush: Some(false),
+                ..JobSettings::default()
+            },
+        )
+        .unwrap();
+    let (code, _) = agent.refused(Command::CharacterJobRun {
+        session,
+        units: vec![JobUnit::Body],
+        services: Vec::new(),
+        if_revision: Some(shown),
+    });
+    assert_eq!(code, ErrorCode::RevisionConflict);
+    let (_, why) = agent.refused(Command::CharacterJobRun {
+        session,
+        units: vec![JobUnit::Body],
+        services: vec![JobServiceChoice {
+            unit: JobUnit::Body,
+            service: Some(ImageService::OpenAi),
+        }],
+        if_revision: None,
+    });
+    assert_eq!(why, "the layers are always split by Gemini");
+
+    let unsaved = agent.unsaved("loose");
+    agent.create_from_drawing(unsaved);
+    let (_, why) = agent.refused(Command::CharacterJobRun {
+        session: unsaved,
+        units: vec![JobUnit::Body],
+        services: Vec::new(),
+        if_revision: None,
+    });
+    assert_eq!(why, SAVE_FIRST);
+    assert_eq!(agent.services.services.splits(), 0, "nothing was asked for");
+}
+
+#[test]
+fn settings_are_checked_as_the_panel_checks_them_and_kept_all_or_none() {
+    let agent = Agent::new();
+    let session = agent.session("girl");
+    agent.create_from_drawing(session);
+    let key = tuning_keys().into_iter().next().unwrap();
+    let refused = agent.settings(
+        session,
+        JobSettings {
+            blush: Some(false),
+            tuning: vec![JobTuningValue {
+                key: "no_such_key".to_owned(),
+                value: Some(1.0),
+            }],
+            ..JobSettings::default()
+        },
+    );
+    assert_eq!(refused.unwrap_err().0, ErrorCode::BadRequest);
+    assert!(agent.job(session).rig.options.blush, "nothing was kept");
+    let refused = agent.settings(
+        session,
+        JobSettings {
+            services: vec![JobServiceChoice {
+                unit: JobUnit::Face,
+                service: Some(ImageService::OpenAi),
+            }],
+            ..JobSettings::default()
+        },
+    );
+    assert_eq!(
+        refused.unwrap_err().1,
+        "the layers are always split by Gemini"
+    );
+
+    let changed = key.default + 0.01;
+    agent
+        .settings(
+            session,
+            JobSettings {
+                hair_shadow: Some(false),
+                tuning: vec![JobTuningValue {
+                    key: key.key.to_owned(),
+                    value: Some(changed),
+                }],
+                services: vec![JobServiceChoice {
+                    unit: JobUnit::MouthSheet,
+                    service: Some(ImageService::OpenAi),
+                }],
+                prompts: vec![JobPromptChoice {
+                    unit: JobUnit::ClosedEyes,
+                    prompt: Some("Close both eyes gently.".to_owned()),
+                }],
+                units: Some(vec![JobUnit::Body, JobUnit::Face, JobUnit::MouthSheet]),
+                ..JobSettings::default()
+            },
+        )
+        .unwrap();
+    let job = agent.job(session);
+    assert!(!job.rig.options.hair_shadow && job.rig.options.blush);
+    let tuned = job.rig.tuning.iter().find(|t| t.key == key.key).unwrap();
+    assert_eq!(tuned.value, Some(changed));
+    assert_eq!(
+        unit(&job, JobUnit::MouthSheet).service,
+        ImageService::OpenAi
+    );
+    assert_eq!(
+        unit(&job, JobUnit::MouthSheet).usd,
+        None,
+        "OpenAI's price is not known"
+    );
+    let eyes = unit(&job, JobUnit::ClosedEyes);
+    assert!(eyes.prompt_edited && !eyes.included);
+    assert_eq!(eyes.prompt, "Close both eyes gently.");
+    let planned: Vec<_> = job
+        .whole
+        .units
+        .iter()
+        .map(|p| (p.unit, p.service))
+        .collect();
+    assert_eq!(
+        planned,
+        [
+            (JobUnit::Body, ImageService::Gemini),
+            (JobUnit::Face, ImageService::Gemini),
+            (JobUnit::MouthSheet, ImageService::OpenAi)
+        ]
+    );
+    assert_eq!(job.whole.unpriced, 1);
+
+    // The rig's own value is no override; a reset takes every one back.
+    agent
+        .settings(
+            session,
+            JobSettings {
+                tuning: vec![JobTuningValue {
+                    key: key.key.to_owned(),
+                    value: Some(key.default),
+                }],
+                prompts: vec![JobPromptChoice {
+                    unit: JobUnit::ClosedEyes,
+                    prompt: None,
+                }],
+                units: Some(Unit::ALL.map(JobUnit::from).to_vec()),
+                ..JobSettings::default()
+            },
+        )
+        .unwrap();
+    let job = agent.job(session);
+    assert!(job.rig.tuning.iter().all(|t| t.value.is_none()));
+    assert!(!unit(&job, JobUnit::ClosedEyes).prompt_edited);
+    assert!(job.units.iter().all(|u| u.included));
+    assert!(
+        agent.jobs_record(session).units.is_none(),
+        "every unit is the default"
+    );
+}
+
+impl Agent {
+    fn jobs_record(&self, session: SessionId) -> Record {
+        self.editor.character_jobs().open(session).unwrap().record
+    }
+}
+
+#[test]
+fn files_are_given_chosen_and_read_back_and_layers_come_as_a_folder() {
+    let agent = Agent::new();
+    let session = agent.session("akari");
+    agent.ok_with(
+        Command::CharacterJobCreate {
+            session,
+            file_name: None,
+        },
+        face_folder(),
+    );
+    let job = agent.job(session);
+    assert_eq!(job.name, "akari");
+    assert_eq!(job.layer_sets.len(), 1);
+    assert_eq!(job.layer_sets[0].size, [300, 260]);
+    assert_eq!(
+        job.layer_sets[0].origin,
+        JobOrigin::Given {
+            file_name: "akari".to_owned()
+        }
+    );
+    assert_eq!(file(&job, "layers/mouth").state, JobFileState::Given);
+
+    // A picture given twice, then the first chosen again.
+    let give = |bytes: Vec<u8>, name: &str| match agent.ok_with(
+        Command::CharacterJobFileGive {
+            session,
+            key: MOUTH_SHEET.to_owned(),
+            file_name: Some(name.to_owned()),
+        },
+        vec![("file".to_owned(), bytes)],
+    ) {
+        ResponseBody::CharacterJobFile { version, .. } => version,
+        other => panic!("{other:?}"),
+    };
+    let first = give(drawing(90), "one.png");
+    let second = give(drawing(120), "two.png");
+    assert_ne!(first, second);
+    agent.ok(Command::CharacterJobFileSelect {
+        session,
+        key: MOUTH_SHEET.to_owned(),
+        version: first,
+    });
+    let job = agent.job(session);
+    assert_eq!(file(&job, MOUTH_SHEET).current, Some(first));
+    let (reply, payload) = agent.send_with(
+        Command::CharacterJobFileGet {
+            session,
+            key: MOUTH_SHEET.to_owned(),
+            version: None,
+        },
+        Vec::new(),
+    );
+    assert!(matches!(reply, Answer::Ok { .. }));
+    let payload = payload.unwrap();
+    assert_eq!(payload.content_type, "image/png");
+    assert_eq!(payload.bytes, drawing(90));
+    let (_, why) = agent.refused_with(
+        Command::CharacterJobFileGive {
+            session,
+            key: MOUTH_SHEET.to_owned(),
+            file_name: None,
+        },
+        Vec::new(),
+    );
+    assert!(why.contains("as `file`"), "{why}");
+
+    // A layer comes on its canvas; the layers put together.
+    let (_, layer) = agent.send_with(
+        Command::CharacterJobFileGet {
+            session,
+            key: "layers/mouth".to_owned(),
+            version: None,
+        },
+        Vec::new(),
+    );
+    let layer = pil::decode_rgba(&layer.unwrap().bytes).unwrap();
+    assert_eq!(layer.shape(), (260, 300));
+    let (_, composed) = agent.send_with(
+        Command::CharacterJobFileGet {
+            session,
+            key: LAYERS.to_owned(),
+            version: None,
+        },
+        Vec::new(),
+    );
+    let composed = pil::decode_rgba(&composed.unwrap().bytes).unwrap();
+    assert_eq!(composed.shape(), (260, 300));
+
+    // Other layers by name make a second set; the first is chosen again.
+    let set = match agent.ok_with(
+        Command::CharacterJobFileGive {
+            session,
+            key: LAYERS.to_owned(),
+            file_name: Some("akari-again".to_owned()),
+        },
+        given_face().files,
+    ) {
+        ResponseBody::CharacterJobFile { version, .. } => version,
+        other => panic!("{other:?}"),
+    };
+    let job = agent.job(session);
+    assert_eq!(job.layer_sets.len(), 2);
+    assert!(job.layer_sets.iter().any(|s| s.set == set && s.current));
+    let older = job.layer_sets[0].set;
+    agent.ok(Command::CharacterJobFileSelect {
+        session,
+        key: LAYERS.to_owned(),
+        version: older,
+    });
+    assert!(agent.job(session).layer_sets[0].current);
+    let (_, why) = agent.refused_with(
+        Command::CharacterJobFileGive {
+            session,
+            key: LAYERS.to_owned(),
+            file_name: None,
+        },
+        [face_folder(), vec![("info".to_owned(), b"{}".to_vec())]].concat(),
+    );
+    assert!(why.contains("not both"), "{why}");
+}
+
+#[test]
+fn a_rig_by_command_is_one_undoable_edit_and_asks_before_replacing_hand_edits() {
+    let agent = Agent::new();
+    let session = agent.session("akari");
+    agent.ok_with(
+        Command::CharacterJobCreate {
+            session,
+            file_name: None,
+        },
+        given_face().files,
+    );
+    let (code, why) = agent.refused(Command::CharacterJobRig {
+        session,
+        replace_hand_edits: false,
+    });
+    assert_eq!(code, ErrorCode::BadRequest);
+    assert_eq!(why, "Rigging needs mouth shapes and closed eyes.");
+    let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
+    for (key, name) in [
+        (MOUTH_SHEET, "mouth-sheet.png"),
+        (CLOSED_EYES, "closed-eyes.png"),
+    ] {
+        agent.ok_with(
+            Command::CharacterJobFileGive {
+                session,
+                key: key.to_owned(),
+                file_name: Some(name.to_owned()),
+            },
+            vec![("file".to_owned(), std::fs::read(lan.join(name)).unwrap())],
+        );
+    }
+    let empty = agent.editor.revision(session).unwrap();
+    let (reply, _) = agent.send_with(
+        Command::CharacterJobRig {
+            session,
+            replace_hand_edits: false,
+        },
+        Vec::new(),
+    );
+    let Answer::Ok {
+        body: ResponseBody::CharacterJobRigged { name, saved, .. },
+        rev,
+        ..
+    } = reply
+    else {
+        panic!("{reply:?}");
+    };
+    assert_eq!(
+        (name.as_str(), saved),
+        ("akari", None),
+        "an empty model is not saved"
+    );
+    assert!(rev.is_some_and(|rev| rev > empty));
+    let rigged = agent.job(session);
+    assert!(rigged.rig.rigged.is_some() && !rigged.rig.hand_edited);
+
+    // One undo takes the rig back.
+    agent.ok(Command::Undo {
+        session,
+        if_rev: rev.unwrap(),
+    });
+    let undone = agent
+        .editor
+        .with_model(session, |model| model.authored_eq(&Model::new()).unwrap())
+        .unwrap();
+    assert!(undone, "the model is empty again");
+    agent.ok(Command::Redo {
+        session,
+        if_rev: agent.editor.revision(session).unwrap(),
+    });
+
+    // A hand edit waits for the agent to say it may go.
+    let root = match agent.ok(Command::NodeTree { session }) {
+        ResponseBody::Tree { root } => root.id,
+        other => panic!("{other:?}"),
+    };
+    agent.ok(Command::NodeAdd {
+        session,
+        parent: root,
+        kind: NodeKindArg::Group,
+        name: Some("by hand".to_owned()),
+        node: None,
+    });
+    assert!(agent.job(session).rig.hand_edited);
+    let (code, _) = agent.refused(Command::CharacterJobRig {
+        session,
+        replace_hand_edits: false,
+    });
+    assert_eq!(code, ErrorCode::HandEdited);
+    let ResponseBody::CharacterJobRigged { saved, .. } = agent.ok(Command::CharacterJobRig {
+        session,
+        replace_hand_edits: true,
+    }) else {
+        panic!("not rigged");
+    };
+    assert_eq!(saved.unwrap().label.as_deref(), Some(BEFORE_RERIG));
+}

@@ -2,7 +2,7 @@
 //! derived from it: each file's state, what is outdated, which units can
 //! run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catchlight_auto_rig::image_edit::Reading;
 use catchlight_editor_protocol::{ImageService, RigOptions};
@@ -39,6 +39,12 @@ pub struct Record {
     /// Prompts the person wrote in place of a unit's default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prompts: BTreeMap<Unit, String>,
+    /// The service chosen to draw each picture, in place of the default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub services: BTreeMap<Unit, ImageService>,
+    /// The units a run of the whole job asks for; every unit when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<BTreeSet<Unit>>,
 }
 
 /// A file's versions and which one is current.
@@ -269,6 +275,8 @@ impl Record {
             rig: RigSettings::default(),
             rigged: None,
             prompts: BTreeMap::new(),
+            services: BTreeMap::new(),
+            units: None,
         }
     }
 
