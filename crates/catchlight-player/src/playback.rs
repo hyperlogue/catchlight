@@ -564,23 +564,7 @@ impl Playback {
     /// `None` when nothing is drawn. Drawn means what the render list counts,
     /// ignoring upload state.
     pub fn bounds(&self) -> Option<Bounds2> {
-        let transforms = self.puppet.transforms();
-        let mut min = Vec2::splat(f32::INFINITY);
-        let mut max = Vec2::splat(f32::NEG_INFINITY);
-        drawables(&self.model, &self.puppet, |_, idx, part| {
-            let Some(part) = part else {
-                return;
-            };
-            for p in posed(part, transforms.get(idx)) {
-                min = min.min(p);
-                max = max.max(p);
-            }
-        });
-
-        // Only an empty sweep leaves the seeds untouched; a NaN vertex would
-        // also poison the box, and a camera fitted to NaN shows nothing at all.
-        (min.x <= max.x && min.y <= max.y && min.is_finite() && max.is_finite())
-            .then_some(Bounds2 { min, max })
+        drawn_bounds(&self.model, &self.puppet)
     }
 
     /// The edges of every drawn part's mesh in the pose of the last tick, the
@@ -596,6 +580,30 @@ impl Playback {
     pub fn motion_responses(&mut self) -> Vec<MotionResponseSample> {
         self.readout.motion_responses(&self.model, &self.puppet)
     }
+}
+
+/// World-space bounds of what `puppet`, ticked against `model`, draws in its
+/// last tick's pose; `None` when nothing is drawn. Drawn means what the render
+/// list counts, ignoring upload state.
+#[must_use]
+pub fn drawn_bounds(model: &Model, puppet: &Puppet) -> Option<Bounds2> {
+    let transforms = puppet.transforms();
+    let mut min = Vec2::splat(f32::INFINITY);
+    let mut max = Vec2::splat(f32::NEG_INFINITY);
+    drawables(model, puppet, |_, idx, part| {
+        let Some(part) = part else {
+            return;
+        };
+        for p in posed(part, transforms.get(idx)) {
+            min = min.min(p);
+            max = max.max(p);
+        }
+    });
+
+    // Only an empty sweep leaves the seeds untouched; a NaN vertex would
+    // also poison the box, and a camera fitted to NaN shows nothing at all.
+    (min.x <= max.x && min.y <= max.y && min.is_finite() && max.is_finite())
+        .then_some(Bounds2 { min, max })
 }
 
 /// Registering the same types again is a no-op, and no other type takes
