@@ -1,5 +1,9 @@
+use glam::dvec2;
+
 use super::frame::SIDES;
 use super::layers::{Layer, SOLID, Stack};
+use crate::grid::Mask;
+use crate::layers::Blend;
 use crate::ops::math::{linspace, median, quantile};
 
 pub(super) const HIP_SWING: f64 = 0.075;
@@ -80,6 +84,92 @@ impl Stance {
     }
 }
 
+/// Canvas units a leg's paint reaches on under what covers it.
+const UNDERPAINT: f64 = 8.0;
+/// Paint above a leg this opaque hides it.
+const OPAQUE: f64 = 0.99;
+
+/// `stack` with each thigh and shin painted on, by extending its edge,
+/// a little way under whatever covers it opaquely at rest. Where two cut
+/// pieces part or shear, the lower one then shows instead of a crack.
+#[must_use]
+pub fn underpaint(stack: Stack) -> Stack {
+    let mut layers = stack.layers.clone();
+    for kind in ["thigh", "shin"] {
+        for side in SIDES {
+            let Some(layer) = stack.piece(&format!("{kind}-{side}")) else {
+                continue;
+            };
+            if layer.blend != Blend::Normal {
+                continue;
+            }
+            let above = &stack.layers[layer.rank + 1..];
+            layers[layer.rank] = extended(layer, above);
+        }
+    }
+    Stack::new(stack.world, layers)
+}
+
+fn extended(layer: &Layer, above: &[Layer]) -> Layer {
+    let scale = layer.texels_per_unit();
+    let by = (UNDERPAINT * scale.x.max(scale.y)).ceil() as usize;
+    let mut image = layer.image.pad(by, by, by, by, [0; 4]);
+    let (h, w) = image.shape();
+    let [x0, y0, ..] = layer.place;
+    let corner = dvec2(x0, y0) - dvec2(by as f64, by as f64) / scale;
+    let at = |y: usize, x: usize| corner + dvec2(x as f64 + 0.5, y as f64 + 0.5) / scale;
+    let covers: Vec<&Layer> = above
+        .iter()
+        .filter(|cover| cover.blend == Blend::Normal && cover.opacity >= OPAQUE)
+        .collect();
+    let hidden = Mask::from_fn(h, w, |y, x| {
+        covers.iter().any(|cover| cover.sample(at(y, x)) >= OPAQUE)
+    });
+    let mut grew = false;
+    for _ in 0..by {
+        let mut grown = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                if image[(y, x)][3] == u8::MAX || !hidden[(y, x)] {
+                    continue;
+                }
+                let mut sum = [0.0; 3];
+                let mut count = 0.0;
+                for (dy, dx) in [(0, 1), (2, 1), (1, 0), (1, 2)] {
+                    let (ny, nx) = ((y + dy).wrapping_sub(1), (x + dx).wrapping_sub(1));
+                    if ny < h && nx < w && image[(ny, nx)][3] == u8::MAX {
+                        for (total, value) in sum.iter_mut().zip(image[(ny, nx)]) {
+                            *total += f64::from(value);
+                        }
+                        count += 1.0;
+                    }
+                }
+                if count > 0.0 {
+                    let [r, g, b] = sum.map(|total| (total / count).round() as u8);
+                    grown.push(((y, x), [r, g, b, u8::MAX]));
+                }
+            }
+        }
+        if grown.is_empty() {
+            break;
+        }
+        grew = true;
+        for (at, pixel) in grown {
+            image[at] = pixel;
+        }
+    }
+    if !grew {
+        return layer.clone();
+    }
+    let size = dvec2(w as f64, h as f64) / scale;
+    Layer {
+        place: [corner.x, corner.y, size.x, size.y],
+        alpha: image.alpha_unit(),
+        image,
+        ..layer.clone()
+    }
+}
+
 fn ink_span(layer: &Layer, y: f64) -> Option<[f64; 2]> {
     let [x0, y0, _, _] = layer.place;
     let scale = layer.texels_per_unit();
@@ -129,5 +219,32 @@ mod tests {
         assert!(Stance::measure(&pair(145.0, 35.0), roots).is_none());
         assert!(Stance::measure(&pair(76.0, 102.0), roots).is_none());
         assert!(Stance::measure(&Stack::new(world, vec![shoe("l", 102.0)]), roots).is_none());
+    }
+
+    #[test]
+    fn a_thigh_is_painted_on_under_the_other_but_not_into_the_open() {
+        let world = dvec2(200.0, 200.0);
+        let cloth = |name: &str, x: f64, colour: [u8; 3]| {
+            let [r, g, b] = colour;
+            Layer::new(
+                name,
+                [x, 50.0, 40.0, 100.0],
+                Rgba8::new(100, 40, [r, g, b, 255]),
+            )
+        };
+        let left = cloth("thigh-l", 100.0, [90, 80, 70]);
+        let right = cloth("thigh-r", 60.0, [30, 30, 30]);
+        let stack = underpaint(Stack::new(world, vec![left, right]));
+        let [left, right] = ["thigh-l", "thigh-r"].map(|name| stack.piece(name).unwrap());
+        assert_eq!(right.place, [60.0, 50.0, 40.0, 100.0]);
+        // Under the right thigh, the left one reaches on with its own paint,
+        // a little short of the cover's edge.
+        assert_eq!(left.place, [92.0, 42.0, 56.0, 116.0]);
+        let paint = |x: f64, y: f64| left.image[(y as usize, x as usize)];
+        assert_eq!(paint(8.0 - 5.0, 58.0), [90, 80, 70, 255]);
+        assert_eq!(paint(0.0, 58.0)[3], 255);
+        assert_eq!(paint(8.0, 4.0)[3], 0);
+        assert_eq!(paint(53.0, 58.0)[3], 0);
+        assert_eq!(left.alpha[(58, 3)], 1.0);
     }
 }

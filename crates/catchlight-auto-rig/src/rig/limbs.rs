@@ -89,6 +89,9 @@ pub fn piece(joint: &str) -> Option<String> {
 }
 
 const KEYS: [f64; 5] = [-1., -0.5, 0., 0.5, 1.];
+/// How far down a thigh, as a share of its height, its swing takes full
+/// effect.
+const CROTCH: f64 = 0.3;
 
 fn turn(p: DVec2, pivot: DVec2, radians: f64) -> DVec2 {
     pivot + DVec2::from_angle(radians).rotate(p - pivot)
@@ -157,13 +160,20 @@ fn joint<'a>(
     stance: Option<Stance>,
 ) -> Deform<'a> {
     let turn = move |p: DVec2, radians: f64| turn(p, pivot, radians);
+    let weight = move |p: DVec2| {
+        if blend > 0.0 {
+            smoothstep((p.y - pivot.y) / blend)
+        } else {
+            1.0
+        }
+    };
     if segment.joint == "hip"
         && let Some(stance) = stance
     {
         let i = usize::from(side == "r");
         let axes = SIDES.map(|s| axis(segment, s, stance.keys()));
         return Deform::each(axes, move |p, v| {
-            turn(p, -HIP_SWING * stance.swing([v[0], v[1]])[i])
+            turn(p, -HIP_SWING * stance.swing([v[0], v[1]])[i] * weight(p))
         });
     }
     let angle = if segment.joint == "hip" {
@@ -172,12 +182,7 @@ fn joint<'a>(
         travel(segment, side)
     };
     Deform::each([axis(segment, side, KEYS)], move |p, v| {
-        let weight = if blend > 0.0 {
-            smoothstep((p.y - pivot.y) / blend)
-        } else {
-            1.0
-        };
-        turn(p, angle * v[0] * weight)
+        turn(p, angle * v[0] * weight(p))
     })
 }
 
@@ -241,6 +246,10 @@ fn chain<'a>(
                     .is_some()
             {
                 layer.place[2].min(0.4 * layer.place[3])
+            } else if segment.joint == "hip" {
+                // The legs part below the crotch. Above it the cloth
+                // joining them stays with the pelvis and stretches.
+                CROTCH * layer.place[3]
             } else {
                 0.0
             };

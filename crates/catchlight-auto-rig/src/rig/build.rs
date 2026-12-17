@@ -195,6 +195,7 @@ impl Rig {
             .ok_or_else(|| RigError::Rig("the rig needs a visible layer".to_owned()))?;
         let roll = anchors.roll;
         let travel = dvec2(played(tuning.turn_share), played(tuning.nod_share));
+        let stack = super::legs::underpaint(stack);
         let body = Body::measure(&anchors, &stack, &tuning);
         let (stack, arms) = arm_front::split(stack, |side| {
             body.arms.get(side).and_then(|arm| arm.seam.as_ref())
@@ -2224,6 +2225,29 @@ mod tests {
             bent[&pieces[0]],
             crate::rigmeasure::geometry(&model, &[], &pieces).unwrap()[&pieces[0]]
         );
+    }
+
+    #[test]
+    fn a_swung_leg_parts_from_the_other_below_the_crotch_only() {
+        let rig = Rig::new(&character(), None).unwrap();
+        let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+        let swing = ParamId::new("leg_left_swing").unwrap();
+        let thigh = NodeId::new("thigh-l").unwrap();
+        let pose = |values: &[(&ParamId, f64)]| {
+            crate::rigmeasure::geometry(&model, values, [&thigh]).unwrap()[&thigh].clone()
+        };
+        let (rest, swung) = (pose(&[]), pose(&[(&swing, 1.0)]));
+        // Model space points up, so the waist is the highest row.
+        let ys = rest.iter().map(|p| p.y);
+        let (low, high) = ys.fold((f64::MAX, f64::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+        let moved = |p: &DVec2, q: &DVec2| p.distance(*q);
+        for (p, q) in rest.iter().zip(&swung) {
+            if p.y > high - 1.0 {
+                assert!(moved(p, q) < 0.01, "{p} at the waist moved to {q}");
+            }
+        }
+        let knee = rest.iter().zip(&swung).filter(|(p, _)| p.y < low + 1.0);
+        assert!(knee.map(|(p, q)| moved(p, q)).fold(0.0, f64::max) > 2.0);
     }
 
     #[test]
