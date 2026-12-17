@@ -195,6 +195,7 @@ impl Workbench {
         clock: Arc<dyn Clock>,
         waker: Waker,
     ) -> Self {
+        host.allow_runs();
         let inbox = Arc::new(Inbox::new(waker));
         let heard = inbox.clone();
         // Runs inside `Editor::handle`, on whichever thread sent the command.
@@ -264,11 +265,6 @@ impl Workbench {
         self.changes.bump();
     }
 
-    /// Where a job tells the views it changed what they show.
-    pub(crate) fn inbox(&self) -> Arc<Inbox> {
-        self.inbox.clone()
-    }
-
     /// Moves whenever something a view shows may have changed.
     #[must_use]
     pub fn changes(&self) -> u64 {
@@ -297,7 +293,9 @@ impl Workbench {
                     self.versions_changed(session);
                     self.changes.bump();
                 }
-                Message::Host(Event::CharacterJobChanged { .. }) => self.changes.bump(),
+                Message::Host(Event::CharacterJobChanged { session }) => {
+                    self.character_job_changed(session);
+                }
                 Message::Job(id, completion) => {
                     // A completion sees every event that came before it.
                     self.apply(&mut heard);
@@ -310,7 +308,6 @@ impl Workbench {
                     self.apply(&mut heard);
                     self.launched(session);
                 }
-                Message::Progress => self.changes.bump(),
             }
         }
         self.apply(&mut heard);

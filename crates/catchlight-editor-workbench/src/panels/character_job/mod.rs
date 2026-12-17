@@ -18,22 +18,20 @@ mod words;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use catchlight_editor_protocol::{
-    ApiKeySource, Command, ErrorCode, ExpressionArtKind, ImageService, Reply, Request,
-    ResponseBody, RigOptions, SessionId,
+    ApiKeySource, Command, ErrorCode, ExpressionArtKind, ImageService, JobServiceChoice,
+    JobSettings, JobTuningValue, Reply, Request, ResponseBody, RigOptions, SessionId,
 };
 use catchlight_editor_server::character_job::{
-    CharacterJob, CharacterJobs, Cost, DRAWING, GivenLayers, ImageServices, LAYER_INFO, LAYERS,
-    RigSettings, Rigged, RunOutcome, RunPlan, UnitEnd, UnitEvent, tuning_overrides,
+    self as host_job, CharacterJob, CharacterJobs, Cost, DRAWING, GivenLayers, ImageServices,
+    LAYER_INFO, LAYERS, RigSettings, Rigged, RunPlan, RunRecord, RunState,
 };
 use catchlight_editor_server::recent::{RecentProject, RecentProjects};
 use catchlight_editor_server::{Attachments, Editor, EditorError, Unit};
 
-use crate::inbox::Message;
 use crate::jobs::{JobId, JobKind};
 use crate::notices::NoticeLevel;
 use crate::workbench::{Refusal, Workbench, with_extension};
@@ -301,21 +299,14 @@ impl Loaded {
         self.checked.is_none()
     }
 
-    /// No file `unit` makes is held yet.
-    fn missing(&self, unit: Unit) -> bool {
-        match unit.picture_key() {
-            Some(key) => self
-                .job
-                .file_of(key)
-                .is_none_or(|file| file.current.is_none()),
-            None => !self.job.layer_sets().iter().any(|set| set.current),
-        }
+    fn availability(&self) -> &Availability {
+        self.checked.as_ref().unwrap_or(&self.recorded)
     }
 
     /// `target` holds a current version.
     fn holds(&self, target: &Target) -> bool {
         match target {
-            Target::Layers => !self.missing(Unit::Face),
+            Target::Layers => !self.job.missing(Unit::Face),
             Target::File(key) => self
                 .job
                 .file_of(key)
@@ -566,22 +557,37 @@ fn keep_recent_picture(
 /// Each unit of a run, the service it asks and how it goes.
 type Units = Vec<(Unit, ImageService, UnitState)>;
 
-type Records = Arc<Mutex<Units>>;
-
-fn records_of(records: &Records) -> Units {
-    records
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+/// The units of a run the host carries on, as the panel shows them.
+fn units_of(state: &RunState) -> Units {
+    state
+        .units
+        .iter()
+        .map(|(unit, service, at)| {
+            let shown = match at {
+                host_job::UnitState::Waiting => UnitState::Waiting,
+                host_job::UnitState::Running { since, .. } => UnitState::Running { since: *since },
+                host_job::UnitState::Done { took } => UnitState::Done { took: *took },
+                host_job::UnitState::Failed(failure) => {
+                    UnitState::Failed(Problem::of(*unit, *service, failure.code, &failure.message))
+                }
+                host_job::UnitState::Stopped => UnitState::Stopped,
+                host_job::UnitState::Skipped => UnitState::Skipped,
+            };
+            (*unit, *service, shown)
+        })
+        .collect()
 }
 
-/// A run going on one job.
+fn records_of(record: &RunRecord) -> Units {
+    units_of(&record.state())
+}
+
+/// A run going on one job, which the host carries on.
 #[derive(Debug)]
 struct Run {
     job: CharacterJobId,
     name: String,
-    cancel: Arc<AtomicBool>,
-    units: Records,
+    record: Arc<RunRecord>,
 }
 
 /// The latest run that ended, shown until dismissed or another starts.
@@ -726,12 +732,50 @@ fn tuning_value(key: &str, text: &str) -> Result<Option<f64>, String> {
     let value: f64 = text
         .parse()
         .map_err(|_| format!("{key}: “{text}” is not a number"))?;
-    tuning_overrides(&[(key.to_owned(), value)])?;
-    let default = catchlight_editor_server::character_job::tuning_keys()
-        .into_iter()
-        .find(|k| k.key == key)
-        .map(|k| k.default);
-    Ok((default != Some(value)).then_some(value))
+    host_job::tuning_value(key, value)
+}
+
+/// The settings `settings` keeps, all of them, as the protocol sets them.
+fn job_settings(settings: &RigSettings) -> JobSettings {
+    let options = settings.options;
+    JobSettings {
+        blush: Some(options.blush),
+        hair_shadow: Some(options.hair_shadow),
+        clothing_shadows: Some(options.clothing_shadows),
+        tune_hair: Some(options.tune_hair),
+        tuning_reset: true,
+        tuning: settings
+            .tuning
+            .iter()
+            .map(|(key, value)| JobTuningValue {
+                key: key.clone(),
+                value: Some(*value),
+            })
+            .collect(),
+        ..JobSettings::default()
+    }
+}
+
+/// What the host answers `command` with, or why it refused.
+fn ask(host: &Editor, command: Command) -> Result<ResponseBody, String> {
+    ask_with(host, command, Attachments::none())
+}
+
+fn ask_with(
+    host: &Editor,
+    command: Command,
+    attachments: Attachments,
+) -> Result<ResponseBody, String> {
+    match host.handle_with(Request { id: 0, command }, attachments).0 {
+        Reply::Ok { body, .. } => Ok(body),
+        Reply::Err { message, .. } => Err(message),
+        other => Err(format!("the host answered {other:?}")),
+    }
+}
+
+/// The layers `given` holds, as the protocol takes them.
+fn layer_attachments(given: &GivenLayers) -> Attachments {
+    given.files.iter().cloned().collect()
 }
 
 /// A unit's prompt as it is being edited, kept here until it is saved.
@@ -749,8 +793,6 @@ pub struct JobPanel {
     open: bool,
     /// Where the recent projects are listed; `None` lists none.
     recent: Option<Arc<RecentProjects>>,
-    /// `None`: the host's own image model, with the person's keys.
-    services: Option<Arc<dyn ImageServices>>,
     list: Vec<RecentProject>,
     listed: bool,
     selected: Option<Selected>,
@@ -802,8 +844,8 @@ pub struct JobPanel {
     confirm_rig: bool,
     /// When the views were last told a run's time moved.
     ticked: Option<Instant>,
-    /// Set when a running unit ends, so the snapshot is read again.
-    stale: Arc<AtomicBool>,
+    /// The host told the shown job changed, so the snapshot is read again.
+    stale: bool,
     /// The image models were read since the panel first opened.
     keys_read: bool,
 }
@@ -813,7 +855,6 @@ impl Default for JobPanel {
         Self {
             open: false,
             recent: None,
-            services: None,
             list: Vec::new(),
             listed: false,
             selected: None,
@@ -844,7 +885,7 @@ impl Default for JobPanel {
             error: None,
             confirm_rig: false,
             ticked: None,
-            stale: Arc::default(),
+            stale: false,
             keys_read: false,
         }
     }
@@ -860,8 +901,8 @@ const fn picture_slot(unit: Unit) -> Option<usize> {
 }
 
 /// The units pre-ticked when `target` is selected: for a held file, the
-/// one that makes it again; else every unit that can run and whose files
-/// are still missing, so the common path is one click.
+/// one that makes it again; else what a run of the whole job asks for, so
+/// the common path is one click.
 fn default_ticks(target: Option<&Target>, loaded: Option<&Loaded>) -> BTreeSet<Unit> {
     let (Some(target), Some(loaded)) = (target, loaded) else {
         return BTreeSet::new();
@@ -880,11 +921,10 @@ fn default_ticks(target: Option<&Target>, loaded: Option<&Loaded>) -> BTreeSet<U
             .filter(|unit| loaded.available(*unit).is_ok())
             .collect();
     }
-    let body_kept = loaded.job.has_usable_body();
-    Unit::ALL
+    loaded
+        .job
+        .whole(loaded.availability())
         .into_iter()
-        .filter(|&unit| loaded.available(unit).is_ok() && loaded.missing(unit))
-        .filter(|&unit| unit != Unit::Body || !body_kept)
         .collect()
 }
 
@@ -1080,9 +1120,12 @@ impl JobPanel {
         self.busy > 0
     }
 
+    /// The person's choice here, else the job's own, else the default.
     fn service_of(&self, unit: Unit) -> ImageService {
         picture_slot(unit).map_or(ImageService::Gemini, |at| {
-            self.picture_services[at].unwrap_or_else(|| self.default_service())
+            self.picture_services[at]
+                .or_else(|| self.loaded_job()?.job.chosen_service(unit))
+                .unwrap_or_else(|| self.default_service())
         })
     }
 
@@ -1233,7 +1276,7 @@ impl Workbench {
     /// in for them here. Unset, runs ask the host's image model with the
     /// person's keys.
     pub fn set_image_services(&mut self, services: Arc<dyn ImageServices>) {
-        self.panel().services = Some(services);
+        self.host().set_image_services(services);
     }
 
     /// Puts the `.clp` at `key`, as `name`, first among the recent
@@ -1832,9 +1875,13 @@ impl Workbench {
                 move |host| {
                     let bytes =
                         std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                    host.character_jobs()
-                        .give(id, &key, &bytes, &file_name(&path))
-                        .map_err(|e| e.to_string())?;
+                    let command = Command::CharacterJobFileGive {
+                        session: id,
+                        key,
+                        file_name: Some(file_name(&path)),
+                    };
+                    let attached = std::iter::once(("file".to_owned(), bytes)).collect();
+                    ask_with(host, command, attached)?;
                     Ok(Then::Stay)
                 },
             )));
@@ -1846,9 +1893,12 @@ impl Workbench {
             true,
             move |host| {
                 let given = read_layers(&paths)?;
-                host.character_jobs()
-                    .give_layers(id, &given)
-                    .map_err(|e| e.to_string())?;
+                let command = Command::CharacterJobFileGive {
+                    session: id,
+                    key: LAYERS.to_owned(),
+                    file_name: Some(given.file_name.clone()),
+                };
+                ask_with(host, command, layer_attachments(&given))?;
                 Ok(Then::Stay)
             },
         )))
@@ -1928,9 +1978,12 @@ impl Workbench {
         let key = key.to_owned();
         self.panel().viewing = None;
         Ok(self.change_jobs("Changing a file", true, move |host| {
-            host.character_jobs()
-                .make_current(id, &key, version)
-                .map_err(|e| e.to_string())?;
+            let command = Command::CharacterJobFileSelect {
+                session: id,
+                key,
+                version,
+            };
+            ask(host, command)?;
             Ok(Then::Stay)
         }))
     }
@@ -1945,9 +1998,12 @@ impl Workbench {
         };
         self.panel().viewing_set = None;
         Ok(self.change_jobs("Changing the layers", true, move |host| {
-            host.character_jobs()
-                .make_set_current(id, set)
-                .map_err(|e| e.to_string())?;
+            let command = Command::CharacterJobFileSelect {
+                session: id,
+                key: LAYERS.to_owned(),
+                version: set,
+            };
+            ask(host, command)?;
             Ok(Then::Stay)
         }))
     }
@@ -2002,13 +2058,10 @@ impl Workbench {
         unit: Unit,
         service: ImageService,
     ) -> Result<(), Refusal> {
-        let Some(at) = picture_slot(unit) else {
-            return Err(Refusal::new(
-                ErrorCode::BadRequest,
-                "the layers are always split by Gemini",
-            ));
-        };
-        self.panel().picture_services[at] = Some(service);
+        host_job::check_service(unit).map_err(|why| Refusal::new(ErrorCode::BadRequest, why))?;
+        if let Some(at) = picture_slot(unit) {
+            self.panel().picture_services[at] = Some(service);
+        }
         Ok(())
     }
 
@@ -2066,9 +2119,17 @@ impl Workbench {
         self.panel().prompt = None;
         let text = (!reset).then_some(draft.text);
         self.change_jobs("Keeping the prompt", true, move |host| {
-            host.character_jobs()
-                .set_prompt(draft.job, draft.unit, text.as_deref())
-                .map_err(|e| e.to_string())?;
+            let command = Command::CharacterJobSettingsSet {
+                session: draft.job,
+                settings: JobSettings {
+                    prompts: vec![catchlight_editor_protocol::JobPromptChoice {
+                        unit: draft.unit.into(),
+                        prompt: text,
+                    }],
+                    ..JobSettings::default()
+                },
+            };
+            ask(host, command)?;
             Ok(Then::Stay)
         });
         Ok(())
@@ -2077,7 +2138,7 @@ impl Workbench {
     /// Runs the ticked units, and those they bring, on the selected job:
     /// each paid response is committed to its project the moment it
     /// arrives, so a unit that fails, a stop or a quit loses nothing paid
-    /// for.
+    /// for. The host carries the run on; a job of the panel's waits for it.
     pub fn generate(&mut self) -> Result<JobId, Refusal> {
         if let Some(why) = self.character_jobs.generate_blocked() {
             return Err(Refusal::new(ErrorCode::BadRequest, why));
@@ -2091,74 +2152,46 @@ impl Workbench {
         };
         let id = *loaded.job.id();
         let name = loaded.job.name().to_owned();
-        let plan = loaded
-            .job
-            .plan(&panel.asked())
-            .map_err(|why| Refusal::new(ErrorCode::BadRequest, why))?;
-        let records: Records = Arc::new(Mutex::new(
-            panel
-                .closure()
-                .into_iter()
-                .map(|unit| (unit, panel.service_of(unit), UnitState::Waiting))
-                .collect(),
-        ));
-        let services = panel.services.clone();
-        let stale = panel.stale.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let inbox = self.inbox();
-        let clock = self.clock.clone();
-        let (heard, stop, job) = (records.clone(), cancel.clone(), id);
-        let label = format!("Generating {name}");
+        let services = panel
+            .asked()
+            .into_iter()
+            .filter(|(unit, _)| unit.picture().is_some())
+            .map(|(unit, service)| JobServiceChoice {
+                unit: unit.into(),
+                service: Some(service),
+            })
+            .collect();
+        let command = Command::CharacterJobRun {
+            session: id,
+            units: panel.chosen.iter().map(|&unit| unit.into()).collect(),
+            services,
+            if_revision: Some(loaded.job.revision()),
+        };
+        if let Reply::Err { code, message, .. } = self.host().handle(Request { id: 0, command }) {
+            let message = if code == ErrorCode::RevisionConflict {
+                JOB_CHANGED.to_owned()
+            } else {
+                message
+            };
+            self.panel().error = Some(message.clone());
+            return Err(Refusal::new(code, message));
+        }
+        let record = self.host().character_jobs().run_of(id);
+        let record = record.ok_or_else(|| {
+            Refusal::new(ErrorCode::BadRequest, "the run went missing as it started")
+        })?;
+        Ok(self.watch_run(id, name, record))
+    }
+
+    /// Shows the host's run `record` on `job` until it ends.
+    fn watch_run(&mut self, job: CharacterJobId, name: String, record: Arc<RunRecord>) -> JobId {
+        let waited = record.clone();
         let spawned = self.spawn_job_or(
             JobKind::CharacterJob,
-            label,
+            format!("Generating {name}"),
             None,
-            move |host| {
-                let events = |event: UnitEvent| {
-                    let now = clock.now();
-                    let mut units = heard.lock().unwrap_or_else(PoisonError::into_inner);
-                    let (unit, state) = match event {
-                        UnitEvent::Started(unit) => (unit, None),
-                        UnitEvent::Finished(unit) => (unit, Some(None)),
-                        UnitEvent::Failed(unit, failure) => (unit, Some(Some(failure))),
-                    };
-                    if let Some((_, service, at)) = units.iter_mut().find(|(u, _, _)| *u == unit) {
-                        *at = match (state, &*at) {
-                            (None, _) => UnitState::Running { since: now },
-                            (Some(None), UnitState::Running { since }) => UnitState::Done {
-                                took: now.saturating_duration_since(*since),
-                            },
-                            (Some(None), _) => UnitState::Done {
-                                took: Duration::ZERO,
-                            },
-                            (Some(Some(failure)), _) => UnitState::Failed(Problem::of(
-                                unit,
-                                *service,
-                                failure.code,
-                                &failure.message,
-                            )),
-                        };
-                    }
-                    drop(units);
-                    stale.store(true, Ordering::Relaxed);
-                    inbox.push(Message::Progress);
-                };
-                let jobs = host.character_jobs();
-                let ran = match &services {
-                    Some(services) => jobs.run(job, &plan, &**services, &events, &stop),
-                    None => match host.image_model() {
-                        Some(model) => jobs.run(job, &plan, model, &events, &stop),
-                        None => Err(EditorError::BadRequest(
-                            "this editor has nowhere to keep an image model".to_owned(),
-                        )),
-                    },
-                };
-                ran.map_err(|error| match error {
-                    EditorError::JobChanged(_) => JOB_CHANGED.to_owned(),
-                    error => error.to_string(),
-                })
-            },
-            Self::run_ended,
+            move |_| waited.wait(),
+            |workbench, ended| workbench.run_ended(Ok(ended)),
             |workbench, failure| workbench.run_ended(Err(failure)),
         );
         let panel = self.panel();
@@ -2166,52 +2199,34 @@ impl Workbench {
         panel.ran = None;
         panel.ticked = None;
         panel.regenerate = false;
-        panel.run = Some(Run {
-            job: id,
-            name,
-            cancel,
-            units: records,
-        });
-        Ok(spawned)
+        panel.run = Some(Run { job, name, record });
+        spawned
     }
 
-    fn run_ended(&mut self, outcome: Result<RunOutcome, String>) {
+    fn run_ended(&mut self, ended: Result<RunState, String>) {
         let panel = self.panel();
         let Some(run) = panel.run.take() else {
             return;
         };
         panel.ticked = None;
-        let outcome = match outcome {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                panel.error = Some(error.clone());
-                if !panel.open {
-                    let text = format!("Generating for {} stopped: {error}", run.name);
-                    self.notify(NoticeLevel::Error, None, text);
-                }
-                self.reload_jobs();
-                return;
-            }
+        let state = match ended {
+            Ok(state) => state,
+            Err(error) => RunState {
+                error: Some(error),
+                ..run.record.state()
+            },
         };
-        let mut units = records_of(&run.units);
-        for (unit, service, state) in &mut units {
-            let Some(end) = outcome.end(*unit) else {
-                continue;
-            };
-            *state = match (end, &*state) {
-                (UnitEnd::Done, UnitState::Done { took }) => UnitState::Done { took: *took },
-                (UnitEnd::Done, _) => UnitState::Done {
-                    took: Duration::ZERO,
-                },
-                (UnitEnd::Failed(_), UnitState::Failed(problem)) => {
-                    UnitState::Failed(problem.clone())
-                }
-                (UnitEnd::Failed(failure), _) => {
-                    UnitState::Failed(Problem::of(*unit, *service, failure.code, &failure.message))
-                }
-                (UnitEnd::Stopped, _) => UnitState::Stopped,
-                (UnitEnd::Skipped, _) => UnitState::Skipped,
-            };
+        if let Some(error) = state.error.clone() {
+            panel.error = Some(error.clone());
+            if !panel.open {
+                let text = format!("Generating for {} stopped: {error}", run.name);
+                self.notify(NoticeLevel::Error, None, text);
+            }
+            self.reload_jobs();
+            return;
+        }
+        let units = units_of(&state);
+        for (_, service, state) in &units {
             if let UnitState::Failed(problem) = state
                 && problem.code == ErrorCode::ImageKey
             {
@@ -2244,6 +2259,25 @@ impl Workbench {
         self.reload_jobs();
     }
 
+    /// The host told the session's job changed, or its run moved on: a run
+    /// another client started shows here as the panel's own does, and the
+    /// shown job is read again.
+    pub(crate) fn character_job_changed(&mut self, session: SessionId) {
+        self.changes.bump();
+        if self.character_jobs.run.is_none()
+            && let Some(record) = self.host().character_jobs().going()
+        {
+            let state = record.state();
+            self.watch_run(state.session, state.name, record);
+        }
+        let panel = &self.character_jobs;
+        let shown = panel.selected() == Some(&session)
+            || panel.run.as_ref().is_some_and(|run| run.job == session);
+        if shown {
+            self.panel().stale = true;
+        }
+    }
+
     /// Lets go of the jobs of sessions no longer open: a run on a closed
     /// tab's model stops before its next request, as what it is paid for
     /// could no longer be kept; what it was paid for so far is in the
@@ -2256,7 +2290,7 @@ impl Workbench {
         if let Some(run) = &panel.run
             && !open.contains(&run.job)
         {
-            run.cancel.store(true, Ordering::Relaxed);
+            run.record.stop();
         }
         if panel.selected().is_some_and(|job| !open.contains(job)) {
             panel.selected = None;
@@ -2275,7 +2309,11 @@ impl Workbench {
         let Some(run) = &self.character_jobs.run else {
             return false;
         };
-        run.cancel.store(true, Ordering::Relaxed);
+        let session = run.job;
+        let command = Command::CharacterJobCancel { session };
+        if let Reply::Err { message, .. } = self.host().handle(Request { id: 0, command }) {
+            tracing::debug!(session = session.0, "the run was not stopped: {message}");
+        }
         self.changes.bump();
         true
     }
@@ -2299,7 +2337,7 @@ impl Workbench {
     /// Tells the views the time moved, once a second while a run goes, and
     /// reads the job again once a running unit ended.
     pub(crate) fn job_panel_tick(&mut self) {
-        if self.character_jobs.stale.swap(false, Ordering::Relaxed) {
+        if std::mem::take(&mut self.character_jobs.stale) {
             self.reload_jobs();
         }
         if self.character_jobs.run.is_none() {
@@ -2471,9 +2509,11 @@ impl Workbench {
             "Keeping the rig settings",
             None,
             move |host| {
-                host.character_jobs()
-                    .set_rig_settings(id, settings)
-                    .map_err(|e| e.to_string())
+                let command = Command::CharacterJobSettingsSet {
+                    session: id,
+                    settings: job_settings(&settings),
+                };
+                ask(host, command).map(drop)
             },
             Self::rig_settings_kept,
             |workbench, failure| workbench.rig_settings_kept(Err(failure)),
@@ -2532,15 +2572,41 @@ impl Workbench {
         form.error = None;
         let label = format!("Rigging {}", loaded_name(&self.character_jobs));
         Ok(self.start_rig(label, move |host| {
-            let jobs = host.character_jobs();
-            let rigged = (|| {
-                jobs.set_rig_settings(id, settings)?;
-                if !over_hand_edits && jobs.hand_edited(id)? {
-                    return Ok(Rig::Ask);
-                }
-                Ok::<_, EditorError>(Rig::Done(id, Box::new(jobs.rig(id)?)))
-            })();
-            rigged.map_err(|e| e.to_string())
+            let command = Command::CharacterJobSettingsSet {
+                session: id,
+                settings: job_settings(&settings),
+            };
+            ask(host, command)?;
+            let command = Command::CharacterJobRig {
+                session: id,
+                replace_hand_edits: over_hand_edits,
+            };
+            match host.handle(Request { id: 0, command }) {
+                Reply::Ok {
+                    body:
+                        ResponseBody::CharacterJobRigged {
+                            name,
+                            warnings,
+                            saved,
+                        },
+                    rev,
+                    ..
+                } => Ok(Rig::Done(
+                    id,
+                    Box::new(Rigged {
+                        name,
+                        warnings,
+                        saved,
+                        rev,
+                    }),
+                )),
+                Reply::Err {
+                    code: ErrorCode::HandEdited,
+                    ..
+                } => Ok(Rig::Ask),
+                Reply::Err { message, .. } => Err(message),
+                other => Err(format!("the host answered {other:?}")),
+            }
         }))
     }
 
@@ -2648,11 +2714,7 @@ fn start_in(host: &Editor, key: &str, title: &str, start: &Start) -> Result<Sess
             }
         }
     };
-    let ask = |command| match host.handle(Request { id: 0, command }) {
-        Reply::Ok { body, .. } => Ok(body),
-        Reply::Err { message, .. } => Err(message),
-        other => Err(format!("the host answered {other:?}")),
-    };
+    let ask = |command| ask(host, command);
     let named = ask(Command::SessionNew {
         name: Some(title.to_owned()),
         source: None,
@@ -2681,19 +2743,34 @@ fn start_in(host: &Editor, key: &str, title: &str, start: &Start) -> Result<Sess
         close();
         return Err(error);
     }
-    let jobs = host.character_jobs();
-    let made = match &given {
-        Given::Drawing(bytes, name) => jobs.create_from_drawing(session, bytes, name),
-        Given::Layers(layers) => jobs.create_from_layers(session, layers),
-        Given::File(key, bytes, name) => jobs
-            .create(session)
-            .and_then(|()| jobs.give(session, key, bytes, name).map(drop)),
+    let create = |file_name: Option<&String>, attached| {
+        let command = Command::CharacterJobCreate {
+            session,
+            file_name: file_name.cloned(),
+        };
+        ask_with(host, command, attached).map(drop)
+    };
+    let made = match given {
+        Given::Drawing(bytes, name) => create(
+            Some(&name),
+            std::iter::once((DRAWING.to_owned(), bytes)).collect(),
+        ),
+        Given::Layers(layers) => create(Some(&layers.file_name), layer_attachments(&layers)),
+        Given::File(file, bytes, name) => create(None, Attachments::none()).and_then(|()| {
+            let command = Command::CharacterJobFileGive {
+                session,
+                key: file,
+                file_name: Some(name),
+            };
+            let attached = std::iter::once(("file".to_owned(), bytes)).collect();
+            ask_with(host, command, attached).map(drop)
+        }),
     };
     if let Err(error) = made {
         close();
         // The project was made for this character, and holds nothing else.
         let _ = std::fs::remove_file(key);
-        return Err(error.to_string());
+        return Err(error);
     }
     Ok(session)
 }

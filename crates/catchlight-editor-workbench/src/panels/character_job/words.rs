@@ -8,11 +8,9 @@ use catchlight_editor_server::Unit;
 use catchlight_editor_server::character_job::{
     CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, LAYER_INFO, LAYERS, MOUTH_SHEET, VersionOrigin,
 };
-
-/// Rough prices of Gemini's requests in US dollars, measured in December
-/// 2026: one of the split's two requests, and one picture.
-pub const SPLIT_REQUEST_PRICE: f64 = 0.48;
-pub const PICTURE_PRICE: f64 = 0.08;
+pub use catchlight_editor_server::character_job::{
+    PICTURE_PRICE, PROMPT_WHILE_GENERATING, SPLIT_REQUEST_PRICE,
+};
 
 pub const IMAGES: &[&str] = &["png", "jpg", "jpeg", "webp"];
 pub const PNG: &[&str] = &["png"];
@@ -75,11 +73,7 @@ pub fn unit_doing(unit: Unit, service: ImageService) -> String {
 
 /// How long the unit usually takes. Pictures are drawn in parallel.
 pub const fn expected(unit: Unit) -> Duration {
-    Duration::from_secs(match unit {
-        Unit::Body => 135,
-        Unit::Face => 70,
-        Unit::MouthSheet | Unit::ClosedEyes | Unit::HeadGraph => 45,
-    })
+    catchlight_editor_server::character_job::expected(unit)
 }
 
 /// A file's title, for its row and its preview.
@@ -361,8 +355,6 @@ pub const SAVE_PROMPT: &str = "Save";
 pub const RESET_PROMPT: &str = "Reset to default";
 pub const PROMPT_UNCHANGED: &str = "Nothing changed yet.";
 pub const PROMPT_IS_DEFAULT: &str = "This is already the default prompt.";
-pub const PROMPT_WHILE_GENERATING: &str =
-    "The prompts cannot change while this character is generating.";
 
 pub const READY_IN_ITS_TAB: &str = "The character is ready in its own tab.";
 

@@ -2,14 +2,14 @@
 //! a word or a rule of its own, and the chip that stands for a hidden run.
 
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
 use catchlight_editor_protocol::{ApiKeySource, ImageService};
 use catchlight_editor_server::Unit;
 pub use catchlight_editor_server::character_job::FileState;
 use catchlight_editor_server::character_job::{
-    CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, JobFile, LAYER_INFO, LAYERS, MOUTH_SHEET, tuning_keys,
+    CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, JobFile, LAYER_INFO, LAYERS, MOUTH_SHEET, Progress,
+    seconds_left, tuning_keys,
 };
 
 use super::words::{self, Problem, plural, service_name, unit_title};
@@ -670,37 +670,18 @@ fn seconds(time: Duration) -> String {
     }
 }
 
-/// Seconds a unit has left, from how long it usually takes.
-fn left(unit: Unit, state: &UnitState, now: Instant) -> u64 {
-    let expected = words::expected(unit);
-    match state {
-        UnitState::Waiting => expected.as_secs(),
-        UnitState::Running { since } => expected
-            .saturating_sub(now.saturating_duration_since(*since))
-            .as_secs(),
-        _ => 0,
-    }
-}
-
-/// Seconds left, pictures counted once as they run together; never less
-/// than the slowest unfinished request usually takes, which a request
-/// running late still may.
+/// Seconds left, as the host reckons a run's.
 fn time_left(units: &[(Unit, ImageService, UnitState)], now: Instant) -> u64 {
-    let mut remaining = 0;
-    let mut pictures = 0;
-    let mut slowest = 0;
-    for (unit, _, state) in units {
-        if matches!(state, UnitState::Waiting | UnitState::Running { .. }) {
-            slowest = slowest.max(words::expected(*unit).as_secs());
-        }
-        let left = left(*unit, state, now);
-        if unit.picture().is_some() {
-            pictures = pictures.max(left);
-        } else {
-            remaining += left;
-        }
-    }
-    (remaining + pictures).max(slowest)
+    seconds_left(units.iter().map(|(unit, _, state)| {
+        let progress = match state {
+            UnitState::Waiting => Progress::Waiting,
+            UnitState::Running { since } => {
+                Progress::Running(now.saturating_duration_since(*since))
+            }
+            _ => Progress::Ended,
+        };
+        (*unit, progress)
+    }))
 }
 
 fn range(range: (f64, f64)) -> Option<String> {
@@ -754,7 +735,7 @@ impl JobPanel {
     fn shown_run(&self) -> Option<(Units, bool, &str)> {
         let selected = self.selected()?;
         if let Some(run) = self.run.as_ref().filter(|run| &run.job == selected) {
-            return Some((records_of(&run.units), true, &run.name));
+            return Some((records_of(&run.record), true, &run.name));
         }
         let ran = self.ran.as_ref().filter(|ran| &ran.job == selected)?;
         Some((ran.units.clone(), false, &ran.name))
@@ -1474,11 +1455,7 @@ impl JobPanel {
 
     fn run_view(&self, now: Instant) -> Option<RunView> {
         let (units, going, name) = self.shown_run()?;
-        let stopping = going
-            && self
-                .run
-                .as_ref()
-                .is_some_and(|run| run.cancel.load(Ordering::Relaxed));
+        let stopping = going && self.run.as_ref().is_some_and(|run| run.record.stopping());
         let rows: Vec<RunRow> = units
             .iter()
             .map(|(unit, service, state)| {
@@ -1862,7 +1839,7 @@ impl JobPanel {
             return None;
         }
         if let Some(run) = &self.run {
-            let units = records_of(&run.units);
+            let units = records_of(&run.record);
             let step = units.iter().find_map(|(unit, _, state)| {
                 matches!(state, UnitState::Running { .. }).then(|| match unit {
                     Unit::Body | Unit::Face => unit_title(*unit),

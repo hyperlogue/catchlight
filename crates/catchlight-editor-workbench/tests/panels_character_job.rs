@@ -1317,6 +1317,57 @@ fn one_run_goes_at_a_time_and_a_stop_keeps_what_was_paid() {
 }
 
 #[test]
+fn a_run_an_agent_starts_shows_in_the_panel_and_its_stop_works_for_both() {
+    let mut panel = Panel::keyed();
+    let girl = panel.drawing_file("girl.png", 240);
+    panel.open_with(vec![girl]);
+    let first = panel.selected();
+    panel.services.hold();
+    let started = panel.bench.agent(Command::CharacterJobRun {
+        session: first,
+        units: vec![catchlight_editor_protocol::JobUnit::Face],
+        services: Vec::new(),
+        if_revision: None,
+    });
+    assert!(
+        matches!(
+            started,
+            catchlight_editor_protocol::Reply::Ok {
+                body: ResponseBody::CharacterJobRun { .. },
+                ..
+            }
+        ),
+        "{started:?}"
+    );
+    panel.services.asked_to_split(1);
+    panel.settle_beside_run();
+    let run = panel.run();
+    assert_eq!(run.rows[0].state, RowState::Running);
+    let view = panel.generate_view();
+    assert!(!view.generate.enabled, "one character generates at a time");
+
+    // The panel's stop is the agent's too.
+    assert!(panel.wb().stop_generating());
+    panel.services.release();
+    panel.bench.settle();
+    let run = panel.run();
+    let states: Vec<_> = run.rows.iter().map(|r| r.state).collect();
+    assert_eq!(states, [RowState::Done, RowState::Stopped]);
+    let job = panel
+        .bench
+        .agent(Command::CharacterJobGet { session: first });
+    let catchlight_editor_protocol::Reply::Ok {
+        body: ResponseBody::CharacterJob { job: Some(job) },
+        ..
+    } = job
+    else {
+        panic!("{job:?}");
+    };
+    assert!(!job.run.unwrap().going);
+    assert_eq!(job.spent.requests, 1);
+}
+
+#[test]
 fn layers_from_a_folder_start_a_job_whose_files_and_sets_switch() {
     let mut panel = Panel::new();
     let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
