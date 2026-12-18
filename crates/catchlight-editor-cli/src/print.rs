@@ -13,7 +13,12 @@ pub fn print_reply(cli: &Cli, reply: &Reply) {
         return;
     }
     match reply {
-        Reply::Err { code, message, .. } => eprintln!("error [{}]: {message}", code_name(*code)),
+        Reply::Err { code, message, .. } => {
+            eprintln!("error [{}]: {message}", code_name(*code));
+            if *code == ErrorCode::NoSession {
+                eprintln!("it may have been closed; `session list` shows the open sessions");
+            }
+        }
         Reply::Event(_) => {}
         Reply::Ok { body, .. } => print_body(body),
     }

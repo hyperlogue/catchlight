@@ -81,7 +81,7 @@ where
         }
         Route::Typed(typed) => {
             let (mut transport, endpoint) = connect(&cli)?;
-            cli.session = targeted(cli.session, &mut transport, &endpoint)?;
+            (cli.session, cli.closed) = targeted(cli.session, &mut transport, &endpoint)?;
             let reached = Reached {
                 program: name,
                 endpoint: &endpoint,
@@ -90,13 +90,13 @@ where
         }
         Route::Composed(compose) => {
             let (mut transport, endpoint) = connect(&cli)?;
-            cli.session = targeted(cli.session, &mut transport, &endpoint)?;
+            (cli.session, cli.closed) = targeted(cli.session, &mut transport, &endpoint)?;
             let sent = composed(&cli, compose, &mut transport)?;
             answer(&cli, sent, &mut transport, &endpoint)?
         }
         Route::Plain(build) => {
             let (mut transport, endpoint) = connect(&cli)?;
-            cli.session = targeted(cli.session, &mut transport, &endpoint)?;
+            (cli.session, cli.closed) = targeted(cli.session, &mut transport, &endpoint)?;
             let sent = plain(&cli, build, &mut transport)?;
             answer(&cli, sent, &mut transport, &endpoint)?
         }
@@ -257,16 +257,20 @@ fn stamp(cli: &Cli) -> EditStamp {
     }
 }
 
-/// `--session`, else the session remembered for the editor reached.
+/// `--session`, else the session remembered for the editor reached; with
+/// neither, why, when the remembered one has been closed.
 fn targeted(
     session: Option<u64>,
     transport: &mut transport::Transport,
     endpoint: &transport::Endpoint,
-) -> Result<Option<u64>> {
-    match session {
-        Some(session) => Ok(Some(session)),
-        None => Ok(current::remembered(transport, endpoint)?.map(|session| session.0)),
+) -> Result<(Option<u64>, Option<String>)> {
+    if session.is_some() {
+        return Ok((session, None));
     }
+    Ok(match current::remembered(transport, endpoint)? {
+        Ok(session) => (session.map(|s| s.0), None),
+        Err(closed) => (None, Some(closed)),
+    })
 }
 
 /// A status the platform cannot represent fails rather than passing as 0.

@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use catchlight_editor_protocol::{Command, EDITOR_DIR, Reply, Request, ResponseBody, SessionId};
+use catchlight_editor_protocol::{
+    Command, EDITOR_DIR, Reply, Request, ResponseBody, SessionId, SessionInfo,
+};
 
 use crate::transport;
 
@@ -67,25 +69,58 @@ pub fn write_current(
         .with_context(|| format!("writing {}", path.display()))
 }
 
-/// The remembered session, if the editor `transport` reached numbered it.
+/// The remembered session, if the editor `transport` reached numbered it;
+/// `Err` says it has been closed since, and what is open instead.
 pub fn remembered(
     transport: &mut transport::Transport,
     endpoint: &transport::Endpoint,
-) -> Result<Option<SessionId>> {
+) -> Result<std::result::Result<Option<SessionId>, String>> {
     let Some(current) = read_current()?.filter(|c| c.endpoint == endpoint.describe()) else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
-    let instance = instance_of(transport)?;
-    Ok((current.instance == instance).then_some(SessionId(current.session)))
+    let (instance, sessions) = listing(transport)?;
+    if current.instance != instance {
+        return Ok(Ok(None));
+    }
+    let session = SessionId(current.session);
+    if sessions.iter().any(|s| s.session == session) {
+        return Ok(Ok(Some(session)));
+    }
+    Ok(Err(closed(session, &sessions)))
+}
+
+fn closed(session: SessionId, open: &[SessionInfo]) -> String {
+    let gone = format!(
+        "session {}, the one `session use` remembered, is closed",
+        session.0
+    );
+    if open.is_empty() {
+        return format!("{gone}, and no session is open; open one with `session open <path>`");
+    }
+    let open: Vec<String> = open
+        .iter()
+        .map(|s| match &s.file {
+            Some(file) => format!("{} ({file})", s.session.0),
+            None => format!("{} ({})", s.session.0, s.title),
+        })
+        .collect();
+    format!(
+        "{gone}; open now: {}. Pick one with `session use <id>` or `--session <id>`",
+        open.join(", ")
+    )
 }
 
 fn instance_of(transport: &mut transport::Transport) -> Result<String> {
+    Ok(listing(transport)?.0)
+}
+
+fn listing(transport: &mut transport::Transport) -> Result<(String, Vec<SessionInfo>)> {
     let request = Request::new(1, Command::SessionList);
     match transport.call(request, serde_json::Map::new())? {
         Reply::Ok {
-            body: ResponseBody::Sessions { instance, .. },
+            body: ResponseBody::Sessions { instance, sessions },
             ..
-        } => Ok(instance),
+        } => Ok((instance, sessions)),
         other => bail!("session_list answered {other:?}"),
     }
 }

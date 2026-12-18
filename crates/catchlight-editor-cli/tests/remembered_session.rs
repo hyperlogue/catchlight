@@ -89,3 +89,27 @@ fn a_remembered_session_is_used_only_on_the_editor_that_numbered_it() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_closed_remembered_session_says_so_and_names_the_open_ones() {
+    let dir = std::env::temp_dir().join(format!("cl-closed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    serve(&dir, "c.sock");
+    let out = cli(&dir, "c.sock", &["session", "new"]);
+    assert!(out.status.success(), "{out:?}");
+    select(&dir, "c.sock");
+    let out = cli(&dir, "c.sock", &["session", "close"]);
+    assert!(out.status.success(), "{out:?}");
+
+    let out = cli(&dir, "c.sock", &["review", "list"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("session 1, the one `session use` remembered, is closed; open now: 2 ("),
+        "{err}"
+    );
+    let out = cli(&dir, "c.sock", &["session", "list"]);
+    assert!(out.status.success(), "listing needs no session: {out:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}

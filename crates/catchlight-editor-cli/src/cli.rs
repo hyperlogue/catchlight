@@ -115,6 +115,10 @@ pub struct Cli {
     /// A Unix socket to use instead of the default one.
     #[arg(long, global = true)]
     pub(crate) socket: Option<PathBuf>,
+    /// Why no session is targeted when `session use` remembered one that
+    /// has been closed since.
+    #[arg(skip)]
+    pub(crate) closed: Option<String>,
     #[command(subcommand)]
     pub(crate) cmd: Cmd,
 }
@@ -305,10 +309,11 @@ pub enum Cmd {
 
 /// `--session`, else the remembered session of the editor this reached.
 pub fn resolve_session(cli: &Cli) -> Result<SessionId> {
-    cli.session.map(SessionId).ok_or_else(|| {
-        anyhow!(
+    cli.session.map(SessionId).ok_or_else(|| match &cli.closed {
+        Some(closed) => anyhow!("{closed}"),
+        None => anyhow!(
             "no session selected; pass --session <id> or run `session use <id>` / `session new`"
-        )
+        ),
     })
 }
 
