@@ -359,6 +359,11 @@ impl Versions {
         self.record(version).is_ok()
     }
 
+    /// Whether a version holds a model whose `.clm` bytes have this SHA-256.
+    pub(crate) fn holds(&self, sha256: &str) -> bool {
+        self.records.iter().any(|r| r.info.sha256 == sha256)
+    }
+
     fn record(&self, version: u64) -> Result<&Record, EditorError> {
         version
             .checked_sub(1)

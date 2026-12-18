@@ -2131,3 +2131,34 @@ fn a_record_written_before_prompts_loads_with_the_defaults() {
         Unit::HeadGraph.default_prompt()
     );
 }
+
+#[test]
+fn a_rerig_keeps_only_what_nothing_else_keeps_as_whoever_asked_for_it() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    give_lans_pictures(&jobs, &id);
+    let stamp = EditStamp {
+        author: Some(ReviewAuthor::Agent {
+            id: "claude:s1".into(),
+            name: "claude".into(),
+        }),
+        note: None,
+    };
+    let rig = || {
+        jobs.jobs()
+            .stamped(&stamp)
+            .rig_with(id, no_weights)
+            .unwrap()
+    };
+    assert!(rig().saved.is_none(), "an empty model");
+    assert!(rig().saved.is_none(), "the last rig's model, unchanged");
+    assert!(jobs.versions(&id).is_empty());
+
+    jobs.hand_edit(&id, "by hand");
+    let saved = rig().saved.expect("hand edits are kept");
+    assert_eq!(Some(saved.author), stamp.author.clone(), "the requester's");
+    jobs.restore(&id, saved.version);
+    assert!(jobs.jobs().hand_edited(id).unwrap());
+    assert!(rig().saved.is_none(), "a version holds it already");
+    assert_eq!(jobs.versions(&id).len(), 1);
+}

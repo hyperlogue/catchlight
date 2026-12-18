@@ -1281,7 +1281,9 @@ impl<'a> CharacterJobs<'a> {
     /// [`Self::rig`], reading a head graph with the landmarker `landmarker`
     /// makes; it is only made for a head graph that decodes. The session's
     /// model is replaced as restoring a version replaces it, after it is
-    /// saved as a version named [`BEFORE_RERIG`] unless it is still empty.
+    /// saved as a version named [`BEFORE_RERIG`], by whoever asked for the
+    /// rig, unless it is empty, the last rig's model unchanged, or a version
+    /// already.
     /// The session is not locked while the rig is built.
     pub fn rig_with(
         &self,
@@ -1339,18 +1341,25 @@ impl<'a> CharacterJobs<'a> {
     ) -> Result<crate::session::Captured<Option<VersionInfo>>, EditorError> {
         let editor = self.editor;
         let now = self.now();
+        let author = self.stamp.author.clone();
         let saved = editor.edit_session_captured(session, self.stamp, |s| {
             let mut record = read_record(&s.files)?.ok_or_else(|| no_job(session))?;
-            let saved = if s.model.authored_eq(&Model::new())? {
+            let held = crate::lifecycle::sha256(&s.model.to_clm_bytes()?);
+            // Only what nothing else keeps: not an empty model, not the last
+            // rig's model as it made it, not a version already saved.
+            let kept = s.model.authored_eq(&Model::new())?
+                || record.rigged.as_ref().is_some_and(|r| r.model == held)
+                || s.versions.holds(&held);
+            let saved = if kept {
                 None
             } else {
                 let draft = crate::versions::Draft {
                     label: Some(BEFORE_RERIG.to_owned()),
                     summary: None,
-                    author: ReviewAuthor::Human {
+                    author: author.unwrap_or(ReviewAuthor::Human {
                         id: None,
                         name: None,
-                    },
+                    }),
                     key: None,
                 };
                 Some(editor.save_version_in(s, draft, now)?)
