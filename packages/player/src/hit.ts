@@ -121,7 +121,7 @@ export class HitTester {
 }
 
 /**
- * Decodes every texture's alpha, yielding to the page between slices.
+ * Decodes each active texture's alpha, yielding to the page between slices.
  * `abandoned` is asked after each yield; false when it answered true.
  */
 export async function prepare(wasm: WasmHitTester, abandoned: () => boolean): Promise<boolean> {

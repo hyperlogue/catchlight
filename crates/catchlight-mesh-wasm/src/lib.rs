@@ -73,10 +73,14 @@ impl MeshPlayer {
         let playback = Playback::from_clm(bytes).map_err(|e| e.to_string())?;
         let bounds = playback.bounds().ok_or("no visible geometry")?;
         let (model, puppet) = playback.model_and_puppet();
-        let encoded = model
-            .texture_ids()
+        let active = puppet.render_textures();
+        let encoded = active
             .iter()
-            .map(|id| {
+            .map(|t| {
+                let id = model
+                    .texture_ids()
+                    .get(t.0 as usize)
+                    .ok_or("invalid texture index")?;
                 model
                     .texture(id)
                     .map(EncodedTexture::from)
@@ -126,7 +130,18 @@ impl MeshPlayer {
                     continue;
                 }
             };
-            let texture = part.albedo_texture.ok_or("missing texture")?.0;
+            if puppet
+                .render_nodes()
+                .binary_search_by_key(&(slot as u32), |n| n.0)
+                .is_err()
+            {
+                layout.meshes.push(None);
+                continue;
+            }
+            let index = part.albedo_texture.ok_or("missing texture")?.0;
+            let texture = active
+                .binary_search_by_key(&index, |t| t.0)
+                .map_err(|_| "missing active texture")? as u32;
             let image = textures
                 .get(texture as usize)
                 .ok_or("invalid texture index")?;
@@ -277,8 +292,8 @@ impl MeshPlayer {
         let (model, puppet) = self.playback.model_and_puppet();
         let hits = self.hits.get_or_insert_with(|| {
             let mut hits = HitTester::new(10, 4);
-            for index in 0..model.texture_ids().len() {
-                hits.prepare(model, index);
+            for t in puppet.render_textures() {
+                hits.prepare(model, t.0 as usize);
             }
             hits
         });
@@ -367,9 +382,9 @@ impl MeshPlayer {
         let (model, puppet) = self.playback.model_and_puppet();
         let frame = EvaluatedGeometry::new(model, puppet).map_err(|e| e.to_string())?;
         self.positions.clear();
-        for (slot, mesh) in self.layout.meshes.iter().enumerate() {
+        for &idx in puppet.render_nodes().iter() {
             if !matches!(
-                mesh,
+                &self.layout.meshes[idx.0 as usize],
                 Some(Mesh {
                     surface: Surface::Part { .. },
                     ..
@@ -377,9 +392,7 @@ impl MeshPlayer {
             ) {
                 continue;
             }
-            let id = puppet
-                .node_id(NodeIdx(slot as u32))
-                .ok_or("missing mesh node")?;
+            let id = puppet.node_id(idx).ok_or("missing mesh node")?;
             let mesh = frame.mesh(id).map_err(|e| e.to_string())?;
             self.positions
                 .extend(mesh.vertices().flat_map(|v| [v.world.x, v.world.y]));
@@ -426,6 +439,51 @@ mod tests {
     fn fixture(name: &str) -> std::io::Result<Vec<u8>> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/models");
         std::fs::read(root.join(format!("{name}.clm")))
+    }
+
+    #[test]
+    fn disabled_art_needs_no_texture_decode_or_vertex_range()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use catchlight_core::{
+            Model, ModelNode, ModelNodeKind, ModelTexture, NodeId, TexId,
+            formats::clm::{TextureAlpha, TextureEncoding},
+        };
+        let mut model = Model::from_clm_bytes(&fixture("two_param_grid")?)?;
+        let mut player = MeshPlayer::new(&model.to_clm_bytes()?, 4096)?;
+        let count = player.step(0.)?;
+        let root = model.root().ok_or("missing root")?.clone();
+        let id = NodeId::new("hidden")?;
+        let mesh = model
+            .nodes_in_order()
+            .into_iter()
+            .find_map(|id| model.node_mesh(&id).cloned())
+            .ok_or("missing mesh")?;
+        model.add_node_with_id(
+            id.clone(),
+            &root,
+            ModelNode::new(
+                "hidden",
+                ModelNodeKind::Part(catchlight_core::ModelPart::new(mesh)),
+            ),
+        )?;
+        model.update_node(&id, |n| n.enabled = false)?;
+        model.add_texture_with_id(
+            TexId::new("unreadable")?,
+            &id,
+            ModelTexture {
+                data: vec![0, 1, 2].into(),
+                alpha: TextureAlpha::Straight,
+                encoding: TextureEncoding::Png,
+            },
+        )?;
+        let mut with_room = MeshPlayer::new(&model.to_clm_bytes()?, 4096)?;
+        assert_eq!(with_room.step(0.)?, count);
+        assert_eq!(with_room.positions, player.positions);
+        assert_eq!(with_room.layout.textures, player.layout.textures);
+        assert_eq!(with_room.uvs, player.uvs);
+        model.update_node(&id, |n| n.enabled = true)?;
+        assert!(MeshPlayer::new(&model.to_clm_bytes()?, 4096).is_err());
+        Ok(())
     }
 
     #[test]

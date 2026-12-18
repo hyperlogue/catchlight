@@ -1,6 +1,6 @@
 //! Compile reachability at activation time. All lists use the model's dense slots.
 use super::{HashSet, Model, NodeId, NodeIdx, NodeKind, Puppet};
-use crate::{ModelNodeKind, ResponseSource};
+use crate::{ModelNodeKind, ResponseSource, TextureIdx};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Default)]
@@ -10,6 +10,7 @@ pub(super) struct Activity {
     evaluated: Vec<bool>,
     draw: Vec<NodeIdx>,
     resources: Arc<[NodeIdx]>,
+    textures: Arc<[TextureIdx]>,
     pub slots: Vec<u32>,
     pub responses: HashSet<NodeIdx>,
 }
@@ -71,6 +72,12 @@ impl Puppet {
     #[must_use]
     pub const fn render_nodes(&self) -> &Arc<[NodeIdx]> {
         &self.activity.resources
+    }
+
+    /// Model texture slots used by colour or stencil draws, in model order.
+    #[must_use]
+    pub fn render_textures(&self) -> &[TextureIdx] {
+        &self.activity.textures
     }
 
     pub(super) fn activate(&mut self, model: &Model, plan: &super::bake::BindingPlan) {
@@ -204,6 +211,17 @@ impl Puppet {
             .copied()
             .filter(|idx| gpu.contains(idx))
             .collect();
+        let mut textures: Vec<_> = state
+            .resources
+            .iter()
+            .filter_map(|idx| match &arena.nodes[idx.0 as usize].kind {
+                NodeKind::Part(p) => p.albedo_texture,
+                _ => None,
+            })
+            .collect();
+        textures.sort_unstable_by_key(|t| t.0);
+        textures.dedup();
+        state.textures = textures.into();
         self.bindings = plan.compile(model, &state.evaluated, state.overrides.is_empty());
         if required.len() == arena.len() {
             return;

@@ -39,20 +39,21 @@ impl HitTester {
         }
     }
 
-    /// How many textures the model has now.
+    /// How many textures are needed for the active pose.
     #[must_use]
     pub fn textures(&self) -> u32 {
         let scene = self.scene.borrow();
-        scene.scene.playback().model().texture_ids().len() as u32
+        scene.scene.playback().puppet().render_textures().len() as u32
     }
 
     /// Decodes one texture's alpha. Tens of milliseconds for a large one, so a
     /// page spreads the calls over tasks.
     pub fn prepare(&self, index: u32) {
         let scene = self.scene.borrow();
-        self.tester
-            .borrow_mut()
-            .prepare(scene.scene.playback().model(), index as usize);
+        let (model, puppet) = scene.scene.playback().model_and_puppet();
+        if let Some(t) = puppet.render_textures().get(index as usize) {
+            self.tester.borrow_mut().prepare(model, t.0 as usize);
+        }
     }
 
     /// Whether the model, as posed now, draws within the radii of `(x, y)` on
