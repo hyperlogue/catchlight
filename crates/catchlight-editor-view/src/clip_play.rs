@@ -1,13 +1,13 @@
-//! A clip held on a scene: seeked on the fixed 60 Hz clock and put on the
+//! A clip held on a view: seeked on the fixed 60 Hz clock and put on the
 //! view's puppet, so a paused moment always shows the same frame, whichever
 //! frames came before it. The render thread moves a playing clip at each
 //! frame's time; the UI thread pauses, seeks and loops it.
 
 use std::sync::Arc;
 
+use crate::EditorView;
 use catchlight_core::Puppet;
 use catchlight_editor_protocol::{Camera, CameraKey, camera_at};
-use catchlight_editor_view::EditorView;
 use catchlight_extension_animations::Clip;
 use catchlight_player::{ClipSeek, Voice};
 
@@ -64,6 +64,7 @@ enum Motion {
     },
 }
 
+/// A [`Played`] clip held on an [`EditorView`]'s puppet, paused or playing.
 pub struct ClipPlay {
     held: u64,
     played: Arc<Played>,
@@ -97,13 +98,7 @@ impl std::fmt::Debug for ClipPlay {
 impl ClipPlay {
     /// Holds `played` on `view` paused at the frame nearest `at`, keeping
     /// the view's own puppet to give back.
-    pub(crate) fn new(
-        held: u64,
-        played: Arc<Played>,
-        view: &EditorView,
-        kept: Puppet,
-        at: f32,
-    ) -> Self {
+    pub fn new(held: u64, played: Arc<Played>, view: &EditorView, kept: Puppet, at: f32) -> Self {
         let model = view.model();
         let seek = ClipSeek::new(model, played.clip.clone(), played.voice.clone());
         let frame = seek.frame_at(at);
@@ -122,16 +117,19 @@ impl ClipPlay {
         }
     }
 
-    pub(crate) const fn played(&self) -> &Arc<Played> {
+    #[must_use]
+    pub const fn played(&self) -> &Arc<Played> {
         &self.played
     }
 
     /// The view's own puppet, for the next clip held on the scene.
-    pub(crate) fn into_kept(self) -> Puppet {
+    #[must_use]
+    pub fn into_kept(self) -> Puppet {
         self.kept
     }
 
-    pub(crate) const fn at(&self) -> ClipAt {
+    #[must_use]
+    pub const fn at(&self) -> ClipAt {
         ClipAt {
             held: self.held,
             frame: match self.motion {
@@ -163,20 +161,20 @@ impl ClipPlay {
     }
 
     /// Pauses on the frame nearest `seconds`.
-    pub(crate) fn seek_to(&mut self, seconds: f32) {
+    pub fn seek_to(&mut self, seconds: f32) {
         self.motion = Motion::Paused {
             frame: self.seek.frame_at(seconds),
         };
     }
 
-    pub(crate) fn pause_on(&mut self, frame: u32) {
+    pub fn pause_on(&mut self, frame: u32) {
         self.motion = Motion::Paused {
             frame: frame.min(self.last()),
         };
     }
 
     /// Plays on from `from` seconds at `speed`, from the next frame drawn.
-    pub(crate) const fn play_from(&mut self, from: f32, speed: f32) {
+    pub const fn play_from(&mut self, from: f32, speed: f32) {
         self.motion = Motion::Playing {
             from,
             speed,
@@ -184,11 +182,11 @@ impl ClipPlay {
         };
     }
 
-    pub(crate) const fn set_looping(&mut self, looping: Option<(f32, f32)>) {
+    pub const fn set_looping(&mut self, looping: Option<(f32, f32)>) {
         self.looping = looping;
     }
 
-    pub(crate) const fn set_camera(&mut self, camera: bool) {
+    pub const fn set_camera(&mut self, camera: bool) {
         self.camera = camera;
         if !camera {
             self.put_camera = None;
@@ -199,7 +197,7 @@ impl ClipPlay {
     /// clock, on the view's puppet; with no time a playing clip stays on
     /// the frame it shows. Answers whether it plays on, and the camera it
     /// puts on the scene.
-    pub(crate) fn step(&mut self, view: &mut EditorView, now_ms: Option<f64>) -> bool {
+    pub fn step(&mut self, view: &mut EditorView, now_ms: Option<f64>) -> bool {
         let model = view.model();
         let current = (model.identity(), model.generation());
         if current != self.made_for {

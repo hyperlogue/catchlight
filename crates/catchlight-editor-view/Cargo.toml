@@ -12,6 +12,7 @@ publish = false
 catchlight-core.workspace = true
 catchlight-editor-core.workspace = true
 catchlight-editor-protocol.workspace = true
+catchlight-extension-animations.workspace = true
 catchlight-player.workspace = true
 serde.workspace = true
 thiserror.workspace = true

@@ -15,12 +15,12 @@ use catchlight_extension_animations::{Animations, Clip};
 pub use catchlight_player::Voice;
 use catchlight_player::read_wav;
 
-use crate::clip_play::{ClipAt, Played};
 use crate::panels::official::no_session;
 use crate::replica::Replica;
 use crate::room::view::Which;
 use crate::scene::{SceneHandle, TimeLink};
 use crate::workbench::{Refusal, Workbench};
+use catchlight_editor_view::clip_play::{ClipAt, Played};
 
 pub use catchlight_editor_view::room::clips::{
     CameraToggle, ClipCamera, ClipGroup, ClipItem, ClipList, ClipRef, LoopChip, Looping, Marker,
@@ -122,7 +122,7 @@ impl Replica {
 
     fn change_clip<R>(
         &mut self,
-        change: impl FnOnce(&mut crate::clip_play::ClipPlay) -> R,
+        change: impl FnOnce(&mut catchlight_editor_view::clip_play::ClipPlay) -> R,
     ) -> Option<R> {
         self.with_scene(|scene| scene.change_clip(change))
     }
@@ -394,7 +394,7 @@ impl Workbench {
     fn change_held(
         &mut self,
         session: SessionId,
-        change: impl Fn(&mut crate::clip_play::ClipPlay),
+        change: impl Fn(&mut catchlight_editor_view::clip_play::ClipPlay),
     ) -> Result<(), Refusal> {
         let mut changed = false;
         self.each_clip_side(session, |replica| {

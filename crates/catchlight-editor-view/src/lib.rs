@@ -4,6 +4,7 @@
 //! [`EditorView::replace_model`]. [`room`] holds the review room's rules,
 //! which every Editor front end shows the same way.
 
+pub mod clip_play;
 mod draft;
 pub mod room;
 mod view;
