@@ -13,7 +13,8 @@ description = "Catchlight's live-streaming application: animates a puppet from a
 [dependencies]
 catchlight-core.workspace = true
 serde_json.workspace = true
-catchlight-player = { workspace = true, features = ["gpu"] }
+catchlight-player.workspace = true
+catchlight-scene-render.workspace = true
 catchlight-extension-scene.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true

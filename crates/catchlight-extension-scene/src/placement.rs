@@ -341,3 +341,76 @@ pub fn character_bounds(
         inside.or(all)
     })
 }
+
+impl Cast {
+    /// Validate against the exact model revisions the author edited.
+    pub fn validate<'a>(&self, mut model: impl FnMut(&str) -> Option<&'a Model>) -> Result<()> {
+        let scene =
+            model(&self.scene).ok_or_else(|| Error(format!("missing scene {}", self.scene)))?;
+        let layout = match scene.extension::<Scene>() {
+            Ok(data) => data.layout(),
+            Err(catchlight_core::extension::ExtensionError::Missing) => Layout::default(),
+            Err(e) => return Err(Error(e.to_string())),
+        };
+        layout.validate(scene)?;
+        let enabled = |m: &Model, map: &BTreeMap<NodeId, bool>| -> Result<()> {
+            for id in map.keys() {
+                if m.node(id).is_none() {
+                    return Err(Error(format!("unknown node {id}")));
+                }
+            }
+            Ok(())
+        };
+        enabled(scene, &self.enabled)?;
+        let mut items: HashSet<_> = layout
+            .layers()
+            .flat_map(|l| l.items.iter().map(Item::id))
+            .collect();
+        let mut occupied = HashSet::new();
+        for slot in self.cleared.iter().chain(
+            self.placements
+                .iter()
+                .filter_map(|p| p.placement.cast_slot.as_ref()),
+        ) {
+            layout.slot(slot)?;
+            if !occupied.insert(slot) {
+                return Err(Error(format!("conflicting occupancy of {slot}")));
+            }
+        }
+        for p in &self.placements {
+            if !items.insert(&p.id) {
+                return Err(Error(format!("duplicate placement {}", p.id)));
+            }
+            let m =
+                model(&p.model).ok_or_else(|| Error(format!("missing character {}", p.model)))?;
+            enabled(m, &p.placement.enabled)?;
+            let placed = layout.place(m, &p.id, &p.placement)?;
+            let mut puppet = Puppet::new(m);
+            puppet.set_enabled_overrides(m, p.placement.enabled.clone());
+            puppet.tick(m, 0.);
+            placed.matrix(m, &puppet, layout.reference_height)?;
+        }
+        self.shot.camera.validate()?;
+        for id in &self.shot.frame {
+            if !self.placements.iter().any(|p| p.id == *id) && layout.slot(id).is_err() {
+                return Err(Error(format!("unknown frame subject {id}")));
+            }
+        }
+        for m in &self.shot.moves {
+            if !m.start.is_finite()
+                || m.start < 0.
+                || !m.center.is_finite()
+                || !m.height.is_finite()
+                || m.height <= 0.
+                || std::time::Duration::try_from_secs_f64(m.duration).is_err()
+                || !matches!(
+                    m.easing.as_str(),
+                    "linear" | "ease_in" | "ease_out" | "ease_in_out"
+                )
+            {
+                return Err(Error("invalid shot camera move".into()));
+            }
+        }
+        Ok(())
+    }
+}

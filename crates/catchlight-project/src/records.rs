@@ -37,6 +37,7 @@ const FORMAT_KEY: &str = "format";
 /// One record per model, under its Id: what the Project knows of the model
 /// that the model does not say itself.
 const MODELS: &str = "models";
+pub const CASTS: &str = "casts";
 const MODEL: &str = "model";
 const ORDER: &str = "order";
 const WELDS: &str = "welds";
@@ -58,7 +59,7 @@ pub type Blobs = BTreeMap<BlobHash, Arc<[u8]>>;
 /// Everything read when a Project is opened.
 pub fn queries() -> Vec<Query> {
     [
-        META, MODELS, MODEL, NODES, PARAMS, BINDINGS, TEXTURES, EXTENSIONS, FILES,
+        META, MODELS, CASTS, MODEL, NODES, PARAMS, BINDINGS, TEXTURES, EXTENSIONS, FILES,
     ]
     .into_iter()
     .map(Query::all)
@@ -152,13 +153,13 @@ enum FileRecord {
     Blob { hash: BlobHash, len: u64 },
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>, ProjectError> {
+pub fn encode(value: &impl Serialize) -> Result<Vec<u8>, ProjectError> {
     let mut bytes = Vec::new();
     ciborium::into_writer(value, &mut bytes).map_err(|e| ProjectError::Encode(e.to_string()))?;
     Ok(bytes)
 }
 
-fn decode<T: DeserializeOwned>(key: &RecordKey, bytes: &[u8]) -> Result<T, ProjectError> {
+pub fn decode<T: DeserializeOwned>(key: &RecordKey, bytes: &[u8]) -> Result<T, ProjectError> {
     ciborium::from_reader(bytes).map_err(|e| ProjectError::BadRecord {
         collection: key.0.clone(),
         key: key.1.clone(),

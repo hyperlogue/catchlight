@@ -170,6 +170,25 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
         Cmd::Extension { action } => {
             Route::typed(move |cli, stream, _| extension::run(cli, action, stream))
         }
+        Cmd::Scene { action } => match action {
+            cli::SceneCmd::Get => Route::on_session(|session| Command::SceneGet { session }),
+            cli::SceneCmd::Set { file, if_rev } => Route::plain(move |cli| {
+                Ok(Command::SceneSet {
+                    session: resolve_session(cli)?,
+                    if_rev: *if_rev,
+                    layout: serde_json::from_str(&args::read_json(file)?)?,
+                })
+            }),
+        },
+        Cmd::Cast { action } => match action {
+            cli::CastCmd::Get => Route::on_session(|session| Command::CastGet { session }),
+            cli::CastCmd::Update { file } => Route::plain(move |cli| {
+                Ok(Command::CastUpdate {
+                    session: resolve_session(cli)?,
+                    update: serde_json::from_str(&args::read_json(file)?)?,
+                })
+            }),
+        },
         Cmd::Humanoid { action } => {
             Route::typed(move |cli, stream, _| official::humanoid(cli, action, stream))
         }

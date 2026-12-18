@@ -662,6 +662,25 @@ export type Command =
     render?: PreviewOptions | null,
   }
   | {
+    "cmd": "scene_get",
+    session: SessionId,
+  }
+  | {
+    "cmd": "scene_set",
+    session: SessionId,
+    if_rev: number,
+    layout: unknown,
+  }
+  | {
+    "cmd": "cast_get",
+    session: SessionId,
+  }
+  | {
+    "cmd": "cast_update",
+    session: SessionId,
+    update: unknown,
+  }
+  | {
     "cmd": "humanoid_map",
     session: SessionId,
     control: string,
@@ -3387,6 +3406,14 @@ export type ResponseBody =
     warnings: Array<ExtensionWarningInfo>,
   }
   | {
+    "result": "scene",
+    data: unknown,
+  }
+  | {
+    "result": "casts",
+    data: unknown,
+  }
+  | {
     "result": "humanoid_mapped",
     mapping: ControlMappingInfo,
     /**
@@ -3641,6 +3668,10 @@ export type Event =
   }
   | {
     "event": "sessions_changed"
+  }
+  | {
+    "event": "casts_changed",
+    session: SessionId,
   }
   | {
     "event": "review_changed",
@@ -4370,6 +4401,8 @@ export type EditCommandTag =
   | "extension_set"
   | "extension_delete"
   | "tuning_update"
+  | "scene_set"
+  | "cast_update"
   | "humanoid_map"
   | "humanoid_unmap"
   | "humanoid_mark_zone"
@@ -4455,6 +4488,7 @@ export type ReplicaQueryCommandTag =
   | "weld_list"
   | "extension_list"
   | "extension_warnings"
+  | "scene_get"
   | "humanoid_get"
   | "expression_list"
   | "clip_list";
@@ -4494,6 +4528,7 @@ export type ServerQueryCommandTag =
   | "extension_get"
   | "tuning_get"
   | "tuning_preview"
+  | "cast_get"
   | "review_get"
   | "review_image_get"
   | "review_clip_get"

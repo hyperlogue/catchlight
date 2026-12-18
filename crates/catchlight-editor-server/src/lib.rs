@@ -3,6 +3,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod atomic;
 mod brief;
+mod casts;
 pub mod character_job;
 #[cfg(not(target_arch = "wasm32"))]
 mod checks;

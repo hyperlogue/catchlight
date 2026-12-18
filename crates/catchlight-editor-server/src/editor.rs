@@ -610,6 +610,7 @@ impl Editor {
             | Command::Welds { session }
             | Command::Extensions { session }
             | Command::ExtensionWarnings { session }
+            | Command::SceneGet { session }
             | Command::HumanoidGet { session }
             | Command::ExpressionList { session }
             | Command::ClipList { session } => self.with_session_captured(session, |s| {
@@ -680,7 +681,10 @@ impl Editor {
             Command::RenameId { session, rename } => {
                 self.edit_session_captured(session, stamp, |s| {
                     match &rename {
-                        Rename::Node { from, to } => s.model.rename_node_id(from, to.clone())?,
+                        Rename::Node { from, to } => {
+                            s.model.rename_node_id(from, to.clone())?;
+                            s.renamed = Some((from.clone(), to.clone()));
+                        }
                         Rename::Param { from, to } => s.model.rename_param_id(from, to.clone())?,
                         Rename::Texture { from, to } => s.model.rename_tex_id(from, to.clone())?,
                         Rename::Slot { node, from, to } => {
@@ -1019,6 +1023,31 @@ impl Editor {
                     s.model.set_extension(key.clone(), value)?;
                     Ok(ResponseBody::Empty)
                 })
+            }
+            Command::SceneSet {
+                session,
+                if_rev,
+                layout,
+            } => self.edit_session_captured(session, stamp, |s| {
+                s.check_revision(Some(if_rev))?;
+                crate::casts::set(s, layout)
+            }),
+            Command::CastGet { session } => self.with_session_captured(session, |s| {
+                let (p, id) = s.placed.as_ref().ok_or_else(|| {
+                    EditorError::BadTarget("save as a Project to use casts".into())
+                })?;
+                p.casts(id, None)
+            }),
+            Command::CastUpdate { session, update } => {
+                let response = self.with_session_captured(session, |s| {
+                    s.writable()?;
+                    let (p, id) = s.placed.as_ref().ok_or_else(|| {
+                        EditorError::BadTarget("save as a Project to use casts".into())
+                    })?;
+                    p.casts(id, Some(update))
+                })?;
+                self.notify(Event::CastsChanged { session });
+                Ok(response)
             }
             Command::HumanoidMap {
                 session,

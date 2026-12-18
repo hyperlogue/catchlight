@@ -17,8 +17,8 @@ use catchlight_editor_protocol::Event;
 #[cfg(not(target_arch = "wasm32"))]
 use catchlight_project::{Autosave, ProjectError, SaveState, Timing};
 use catchlight_project::{
-    BlobHash, Change, Contents, Files, ModelId, Opening, Project, ProjectModel, ProjectStore,
-    Revision, SavePlan, Snapshot,
+    BlobHash, Change, Contents, ModelId, Opening, Project, ProjectModel, ProjectStore, Revision,
+    SavePlan, Snapshot,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,6 +39,7 @@ pub enum Standing {
 pub struct Placed {
     pub(crate) key: String,
     saver: Saver,
+    book: Mutex<crate::casts::Book>,
 }
 
 enum Saver {
@@ -110,9 +111,11 @@ impl Placed {
             // have arrived since the worker finished the save.
             tell(&observers, &Event::SessionsChanged);
         };
+        let book = Mutex::new(crate::casts::Book::new(&contents));
         let autosave = Autosave::start(store.clone(), project, contents, Timing::default(), report);
         Arc::new(Self {
             key,
+            book,
             saver: Saver::Thread { autosave, store },
         })
     }
@@ -125,6 +128,7 @@ impl Placed {
         };
         Arc::new(Self {
             key,
+            book: Mutex::new(crate::casts::Book::new(&contents)),
             saver: Saver::Pumped(Box::new(Mutex::new(Pumped {
                 standing,
                 project,
@@ -179,20 +183,43 @@ impl Placed {
         }
     }
 
-    /// `model` and `files` are what an edit left the model `id` and its
-    /// files as.
-    pub(crate) fn changed(&self, id: &ModelId, name: &str, model: &Model, files: &Files) {
-        let held = ProjectModel {
-            name: name.to_string(),
-            model: model.clone(),
-            files: files.clone(),
-        };
+    pub(crate) fn check_casts(&self, id: &ModelId, m: &Model) -> Result<(), EditorError> {
+        lock(&self.book).check(id.as_str(), m)
+    }
+    pub(crate) fn casts(
+        &self,
+        id: &ModelId,
+        update: Option<serde_json::Value>,
+    ) -> Result<catchlight_editor_protocol::ResponseBody, EditorError> {
+        let mut book = lock(&self.book);
+        if let Some(request) = update {
+            book.update(request)?;
+            self.keep(book.saved(), None);
+        }
+        Ok(book.snapshot(id.as_str()))
+    }
+    pub(crate) fn changed(
+        &self,
+        id: &ModelId,
+        held: ProjectModel,
+        rev: u64,
+        entry: u64,
+        rename: Option<(catchlight_core::NodeId, catchlight_core::NodeId)>,
+    ) {
+        let mut book = lock(&self.book);
+        book.track(id.as_str(), &held.model, rev, entry, rename);
+        self.keep(book.saved(), Some((id.clone(), held)));
+    }
+    fn keep(&self, casts: catchlight_project::Casts, model: Option<(ModelId, ProjectModel)>) {
         match &self.saver {
             #[cfg(not(target_arch = "wasm32"))]
-            Saver::Thread { autosave, .. } => autosave.changed(id.clone(), held),
+            Saver::Thread { autosave, .. } => autosave.composition_changed(casts, model),
             Saver::Pumped(pumped) => {
                 let mut pumped = lock(pumped);
-                pumped.contents.models.insert(id.clone(), held);
+                pumped.contents.casts = casts;
+                if let Some((id, held)) = model {
+                    pumped.contents.models.insert(id, held);
+                }
                 pumped.changed = true;
                 if pumped.standing == Standing::Saved {
                     pumped.standing = Standing::Unsaved;

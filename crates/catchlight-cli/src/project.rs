@@ -234,3 +234,135 @@ pub fn tuning(
     report["revision"] = current.0.into();
     Ok(report)
 }
+
+fn json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error> {
+    let input = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
+    serde_json::from_reader(std::io::BufReader::new(input))
+        .map_err(|e| Error::Scene(format!("{} {e}", path.display())))
+}
+
+pub fn scene(path: &Path, layout: Option<&Path>, check: bool) -> Result<serde_json::Value, Error> {
+    use catchlight_extension_scene::{Layout, Scene};
+    let mut clm = file::read(path)?;
+    let (mut model, _) = file::load(&clm, path)?;
+    if let Some(input) = layout {
+        match json_file::<Option<Layout>>(input)? {
+            None => {
+                model.remove_extension::<Scene>();
+            }
+            Some(value) => {
+                let scene = Scene::new(&model, value).map_err(|e| Error::Scene(e.to_string()))?;
+                *model
+                    .extension_or_default::<Scene>()
+                    .map_err(|e| Error::Scene(e.to_string()))? = scene;
+            }
+        }
+        crate::extension::store::<Scene>(&mut clm, &model)?;
+        file::write(path, &file::encode(&clm, path)?)?;
+    }
+    let value = match model.extension::<Scene>() {
+        Ok(s) => s.layout(),
+        Err(catchlight_core::extension::ExtensionError::Missing) => Layout::default(),
+        Err(e) => return Err(Error::Scene(e.to_string())),
+    };
+    if check {
+        let plan = value
+            .validate(&model)
+            .map_err(|e| Error::Scene(e.to_string()))?;
+        return Ok(
+            serde_json::json!({"planes":plan.layout.planes.len(),"warnings":plan.warnings,"nodes":plan.routes.len()}),
+        );
+    }
+    Ok(serde_json::to_value(value)?)
+}
+
+pub fn casts(path: &Path) -> Result<catchlight_project::Casts, Error> {
+    Ok(Project::open(&read(path)?).map_err(failed(path))?.1.casts)
+}
+
+fn validate_cast(
+    contents: &Contents,
+    cast: &catchlight_extension_scene::Cast,
+) -> Result<(), Error> {
+    cast.validate(|key| {
+        contents
+            .models
+            .iter()
+            .find(|(id, _)| id.as_str() == key)
+            .map(|(_, held)| &held.model)
+    })
+    .map_err(|e| Error::Scene(e.to_string()))
+}
+pub fn set_cast(
+    path: &Path,
+    id: &str,
+    input: &Path,
+    expected: u64,
+) -> Result<catchlight_project::SavedCast, Error> {
+    let store = ClpFile::open(path).map_err(|e| failed(path)(e.into()))?;
+    let (mut project, mut contents) = Project::open(&store).map_err(failed(path))?;
+    let revision = contents.casts.get(id).map_or(0, |s| s.revision);
+    if revision != expected {
+        return Err(Error::Scene(format!("cast {id} is at revision {revision}")));
+    }
+    let cast = json_file(input)?;
+    validate_cast(&contents, &cast)?;
+    let result = catchlight_project::SavedCast {
+        revision: revision
+            .checked_add(1)
+            .ok_or_else(|| Error::Scene("cast revision exhausted".into()))?,
+        cast: Some(cast),
+        missing: vec![],
+    };
+    contents.casts.insert(id.into(), result.clone());
+    project.save(&store, &contents).map_err(failed(path))?;
+    Ok(result)
+}
+
+pub fn export_cast(
+    path: &Path,
+    id: &str,
+    out: &Path,
+) -> Result<catchlight_extension_scene::Recipe, Error> {
+    let (_, contents) = Project::open(&read(path)?).map_err(failed(path))?;
+    let saved = contents
+        .casts
+        .get(id)
+        .ok_or_else(|| Error::Scene(format!("missing cast {id}")))?;
+    if !saved.missing.is_empty() {
+        return Err(Error::Scene(saved.missing.join(", ")));
+    }
+    let cast = saved
+        .cast
+        .as_ref()
+        .ok_or_else(|| Error::Scene(format!("deleted cast {id}")))?;
+    validate_cast(&contents, cast)?;
+    if out.exists() {
+        return Err(Error::Scene(format!("{} already exists", out.display())));
+    }
+    let temp = tempfile::tempdir_in(
+        out.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(".")),
+    )
+    .map_err(|e| Error::io(out, e))?;
+    let mut assets = std::collections::BTreeMap::new();
+    for (key, held) in &contents.models {
+        if key.as_str() == cast.scene || cast.placements.iter().any(|p| p.model == key.as_str()) {
+            let filename = format!("{key}.clm");
+            file::write_model(&held.model, &temp.path().join(&filename))?;
+            assets.insert(key.to_string(), filename);
+        }
+    }
+    let recipe = catchlight_extension_scene::Recipe {
+        version: 1,
+        assets,
+        cast: cast.clone(),
+    };
+    file::write(
+        &temp.path().join("scene.json"),
+        &serde_json::to_vec_pretty(&recipe)?,
+    )?;
+    std::fs::rename(temp.path(), out).map_err(|e| Error::io(out, e))?;
+    Ok(recipe)
+}

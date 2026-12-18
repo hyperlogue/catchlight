@@ -11,6 +11,7 @@ description = "The catchlight authoring Project and the storage interface behind
 
 [dependencies]
 catchlight-core.workspace = true
+catchlight-extension-scene.workspace = true
 ciborium.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true

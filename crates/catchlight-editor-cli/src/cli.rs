@@ -14,6 +14,25 @@ use crate::commands::{
 };
 use crate::{brief, character_job, extension, official, review, version};
 
+#[derive(Subcommand)]
+pub enum SceneCmd {
+    Get,
+    /// A layout JSON file or - for stdin. Use null to remove the layout.
+    Set {
+        file: String,
+        #[arg(long)]
+        if_rev: u64,
+    },
+}
+#[derive(Subcommand)]
+pub enum CastCmd {
+    Get,
+    /// A JSON object with id, action, `if_revision`, models and optional cast.
+    Update {
+        file: String,
+    },
+}
+
 const ID_HELP: &str = "\
 Nodes, params, textures and slots are named by their Id: one or more of
 the characters [A-Za-z0-9_./-], starting with none of '.', '/' or '-'. An Id is
@@ -280,6 +299,16 @@ pub enum Cmd {
     Extension {
         #[command(subcommand)]
         action: extension::ExtensionCmd,
+    },
+    /// Inspect or replace the model scene layout.
+    Scene {
+        #[command(subcommand)]
+        action: SceneCmd,
+    },
+    /// Inspect or edit casts in the current Project.
+    Cast {
+        #[command(subcommand)]
+        action: CastCmd,
     },
     /// The control mappings of `catchlight.humanoid`.
     Humanoid {

@@ -52,16 +52,29 @@ pub struct ProjectModel {
     pub files: Files,
 }
 
+/// A cast owns a revision independently of the models it uses. Missing
+/// references are kept out of playback until explicitly resolved.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct SavedCast {
+    pub revision: u64,
+    pub cast: Option<catchlight_extension_scene::Cast>,
+    #[serde(default)]
+    pub missing: Vec<String>,
+}
+pub type Casts = BTreeMap<String, SavedCast>;
+
 /// What a Project holds: its models, each under an Id that stays its own
 /// for as long as it is in the Project.
 #[derive(Debug, Clone, Default)]
 pub struct Contents {
+    pub casts: Casts,
     pub models: BTreeMap<ModelId, ProjectModel>,
 }
 
 impl From<ProjectModel> for Contents {
     fn from(held: ProjectModel) -> Self {
         Self {
+            casts: Casts::new(),
             models: BTreeMap::from([(ModelId::unchecked("m1".to_owned()), held)]),
         }
     }
@@ -256,6 +269,16 @@ impl Opening {
                 .models
                 .insert(id, ProjectModel { name, model, files });
         }
+        for (key, bytes) in self.records.iter().filter(|(k, _)| k.0 == records::CASTS) {
+            catchlight_core::id::validate_id(&key.1).map_err(|e| ProjectError::BadRecord {
+                collection: key.0.clone(),
+                key: key.1.clone(),
+                why: e.to_string(),
+            })?;
+            contents
+                .casts
+                .insert(key.1.clone(), records::decode(key, bytes)?);
+        }
         let project = Project {
             revision: self.revision,
             committed: self.records,
@@ -323,6 +346,25 @@ impl Project {
         let (meta_key, meta) = records::meta(FORMAT)?;
         if self.committed.get(&meta_key) != Some(&meta) {
             changes.push(put((&meta_key, &meta)));
+        }
+        for (id, cast) in &contents.casts {
+            catchlight_core::id::validate_id(id)
+                .map_err(|e| ProjectError::Encode(e.to_string()))?;
+            let key = (records::CASTS.to_owned(), id.clone());
+            let bytes = records::encode(cast)?;
+            if self.committed.get(&key) != Some(&bytes) {
+                changes.push(put((&key, &bytes)));
+            }
+        }
+        for key in self
+            .committed
+            .keys()
+            .filter(|k| k.0 == records::CASTS && !contents.casts.contains_key(&k.1))
+        {
+            changes.push(Change::Delete {
+                collection: key.0.clone(),
+                key: key.1.clone(),
+            });
         }
         for (id, held) in &contents.models {
             let same = self.unchanged.get(id);

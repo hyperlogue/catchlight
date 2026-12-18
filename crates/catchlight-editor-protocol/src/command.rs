@@ -938,6 +938,32 @@ pub enum Command {
         render: Option<PreviewOptions>,
     },
 
+    /// Authored and effective scene layout with resolved layer membership.
+    #[serde(rename = "scene_get")]
+    #[command(ReplicaQuery)]
+    SceneGet { session: SessionId },
+    /// Replace a validated layout or remove the extension with null.
+    #[serde(rename = "scene_set")]
+    #[command(Edit)]
+    SceneSet {
+        session: SessionId,
+        if_rev: u64,
+        #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+        layout: serde_json::Value,
+    },
+    /// Current casts and the model revisions that resolve their references.
+    #[serde(rename = "cast_get")]
+    #[command(ServerQuery)]
+    CastGet { session: SessionId },
+    /// Set, delete, undo or redo one Project cast independently of model history.
+    #[serde(rename = "cast_update")]
+    #[command(Edit)]
+    CastUpdate {
+        session: SessionId,
+        #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+        update: serde_json::Value,
+    },
+
     /// Map a humanoid control onto a param, replacing its mapping. Without
     /// `stops`, a two-sided control spans the param's min, default and max,
     /// and a one-sided control rests at the default and reaches the end of
@@ -1752,6 +1778,10 @@ impl Command {
             | Self::HumanoidUnmarkZone { session, .. }
             | Self::HumanoidMarkLandmark { session, .. }
             | Self::HumanoidUnmarkLandmark { session, .. }
+            | Self::SceneGet { session }
+            | Self::SceneSet { session, .. }
+            | Self::CastGet { session }
+            | Self::CastUpdate { session, .. }
             | Self::HumanoidGet { session }
             | Self::ExpressionSet { session, .. }
             | Self::ExpressionDelete { session, .. }

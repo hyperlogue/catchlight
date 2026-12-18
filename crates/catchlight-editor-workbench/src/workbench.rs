@@ -295,7 +295,9 @@ impl Workbench {
                     // A save flips a tab's `dirty` without an edit.
                     heard.sessions = true;
                 }
-                Message::Host(Event::SessionsChanged) => heard.sessions = true,
+                Message::Host(Event::SessionsChanged | Event::CastsChanged { .. }) => {
+                    heard.sessions = true;
+                }
                 Message::Host(Event::ReviewChanged { session }) => {
                     self.review_changed(session);
                     // The brief's budget is kept with the review.

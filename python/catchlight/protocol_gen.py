@@ -1914,6 +1914,73 @@ class TuningPreview:
 
 
 @dataclass(frozen=True, kw_only=True)
+class SceneGet:
+    """Authored and effective scene layout with resolved layer membership."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "scene_get"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.REPLICA_QUERY
+
+    session: SessionId
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class SceneSet:
+    """Replace a validated layout or remove the extension with null."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "scene_set"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.EDIT
+
+    session: SessionId
+    if_rev: int
+    layout: Any
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CastGet:
+    """Current casts and the model revisions that resolve their references."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "cast_get"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CastUpdate:
+    """Set, delete, undo or redo one Project cast independently of model history."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "cast_update"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.EDIT
+
+    session: SessionId
+    update: Any
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class HumanoidMap:
     """Map a humanoid control onto a param, replacing its mapping. Without
     `stops`, a two-sided control spans the param's min, default and max,
@@ -3102,6 +3169,10 @@ Command = (
     | TuningGet
     | TuningUpdate
     | TuningPreview
+    | SceneGet
+    | SceneSet
+    | CastGet
+    | CastUpdate
     | HumanoidMap
     | HumanoidUnmap
     | HumanoidMarkZone
@@ -3242,6 +3313,10 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "tuning_get": TuningGet,
     "tuning_update": TuningUpdate,
     "tuning_preview": TuningPreview,
+    "scene_get": SceneGet,
+    "scene_set": SceneSet,
+    "cast_get": CastGet,
+    "cast_update": CastUpdate,
     "humanoid_map": HumanoidMap,
     "humanoid_unmap": HumanoidUnmap,
     "humanoid_mark_zone": HumanoidMarkZone,
@@ -3395,6 +3470,10 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "tuning_get": CommandKind.SERVER_QUERY,
     "tuning_update": CommandKind.EDIT,
     "tuning_preview": CommandKind.SERVER_QUERY,
+    "scene_get": CommandKind.REPLICA_QUERY,
+    "scene_set": CommandKind.EDIT,
+    "cast_get": CommandKind.SERVER_QUERY,
+    "cast_update": CommandKind.EDIT,
     "humanoid_map": CommandKind.EDIT,
     "humanoid_unmap": CommandKind.EDIT,
     "humanoid_mark_zone": CommandKind.EDIT,
@@ -3675,6 +3754,8 @@ EditCommand = (
     | CommandExtensionSet
     | ExtensionDelete
     | TuningUpdate
+    | SceneSet
+    | CastUpdate
     | HumanoidMap
     | HumanoidUnmap
     | HumanoidMarkZone
@@ -3750,6 +3831,7 @@ ReplicaQueryCommand = (
     | Welds
     | Extensions
     | ExtensionWarnings
+    | SceneGet
     | HumanoidGet
     | ExpressionList
     | ClipList
@@ -3787,6 +3869,7 @@ ServerQueryCommand = (
     | ExtensionGet
     | TuningGet
     | TuningPreview
+    | CastGet
     | ReviewGet
     | ReviewImageGet
     | ReviewClipGet
@@ -7274,6 +7357,30 @@ class ResponseBodyExtensionWarnings:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ResponseBodyScene:
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "scene"
+
+    data: Any
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyCasts:
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "casts"
+
+    data: Any
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class ResponseBodyHumanoidMapped:
     TAG_FIELD: ClassVar[str] = "result"
     TAG: ClassVar[str] = "humanoid_mapped"
@@ -7852,6 +7959,8 @@ ResponseBody = (
     | ResponseBodyExtensions
     | ResponseBodyExtension
     | ResponseBodyExtensionWarnings
+    | ResponseBodyScene
+    | ResponseBodyCasts
     | ResponseBodyHumanoidMapped
     | ResponseBodyHumanoidUnmapped
     | ResponseBodyHumanoidZoneMarked
@@ -7931,6 +8040,8 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "extensions": ResponseBodyExtensions,
     "extension": ResponseBodyExtension,
     "extension_warnings": ResponseBodyExtensionWarnings,
+    "scene": ResponseBodyScene,
+    "casts": ResponseBodyCasts,
     "humanoid_mapped": ResponseBodyHumanoidMapped,
     "humanoid_unmapped": ResponseBodyHumanoidUnmapped,
     "humanoid_zone_marked": ResponseBodyHumanoidZoneMarked,
@@ -8012,6 +8123,20 @@ class EventSessionsChanged:
 
 
 @dataclass(frozen=True, kw_only=True)
+class EventCastsChanged:
+    """A Project cast changed. Read its snapshot and component revisions."""
+
+    TAG_FIELD: ClassVar[str] = "event"
+    TAG: ClassVar[str] = "casts_changed"
+
+    session: SessionId
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class EventReviewChanged:
     """The session's review changed; re-read [`Command::ReviewGet`]."""
 
@@ -8073,6 +8198,7 @@ class EventPresenceChanged:
 Event = (
     EventModelChanged
     | EventSessionsChanged
+    | EventCastsChanged
     | EventReviewChanged
     | EventVersionsChanged
     | EventCharacterJobChanged
@@ -8082,6 +8208,7 @@ Event = (
 EVENT_VARIANTS: dict[str, type[Event]] = {
     "model_changed": EventModelChanged,
     "sessions_changed": EventSessionsChanged,
+    "casts_changed": EventCastsChanged,
     "review_changed": EventReviewChanged,
     "versions_changed": EventVersionsChanged,
     "character_job_changed": EventCharacterJobChanged,
@@ -8919,6 +9046,10 @@ __all__ = [
     "TuningGet",
     "TuningUpdate",
     "TuningPreview",
+    "SceneGet",
+    "SceneSet",
+    "CastGet",
+    "CastUpdate",
     "HumanoidMap",
     "HumanoidUnmap",
     "HumanoidMarkZone",
@@ -9246,6 +9377,8 @@ __all__ = [
     "ResponseBodyExtensions",
     "ResponseBodyExtension",
     "ResponseBodyExtensionWarnings",
+    "ResponseBodyScene",
+    "ResponseBodyCasts",
     "ResponseBodyHumanoidMapped",
     "ResponseBodyHumanoidUnmapped",
     "ResponseBodyHumanoidZoneMarked",
@@ -9286,6 +9419,7 @@ __all__ = [
     "parse_response_body",
     "EventModelChanged",
     "EventSessionsChanged",
+    "EventCastsChanged",
     "EventReviewChanged",
     "EventVersionsChanged",
     "EventCharacterJobChanged",

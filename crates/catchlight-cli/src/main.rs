@@ -160,6 +160,9 @@ enum Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
+    /// Author or inspect a scene layout without decoding textures.
+    #[command(subcommand)]
+    Scene(SceneCmd),
     /// Map the standard humanoid controls onto the model's params.
     #[command(subcommand)]
     Humanoid(HumanoidCmd),
@@ -187,6 +190,23 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ProjectCmd {
+    /// List cast IDs, revisions and their current placements.
+    Casts { project: PathBuf },
+    /// Save a cast JSON file under its own Project ID.
+    CastSet {
+        project: PathBuf,
+        id: String,
+        file: PathBuf,
+        #[arg(long)]
+        if_revision: u64,
+    },
+    /// Write a scene recipe and the CLMs it needs into a new directory.
+    CastExport {
+        project: PathBuf,
+        id: String,
+        #[arg(short, long)]
+        out: PathBuf,
+    },
     /// Inspect controls, selections and manual edits, or apply a guarded JSON update.
     Tuning {
         /// The .clp to inspect or edit.
@@ -291,6 +311,16 @@ enum ExtensionCmd {
         /// The extension key.
         key: String,
     },
+}
+
+#[derive(Subcommand)]
+enum SceneCmd {
+    /// Print the authored scene layout, or the implicit layout for a plain model.
+    Get { file: PathBuf },
+    /// Validate and store the scene JSON in this CLM. A null value removes it.
+    Set { file: PathBuf, layout: PathBuf },
+    /// Validate the complete layout and report any reference warnings.
+    Check { file: PathBuf },
 }
 
 /// The control mappings, zones and landmarks of `catchlight.humanoid`.
@@ -824,6 +854,28 @@ fn run(stdout: &mut dyn Write) -> Result<u8, Error> {
         Cmd::Render(args) => args.run(stdout, &interruptible()?)?,
         Cmd::Bounds(args) => args.run(stdout, &interruptible()?)?,
         Cmd::Extension(cmd) => return run_extension(cmd, stdout),
+        Cmd::Scene(cmd) => {
+            let (file, layout, check) = match cmd {
+                SceneCmd::Get { file } => (file, None, false),
+                SceneCmd::Set { file, layout } => (file, Some(layout), false),
+                SceneCmd::Check { file } => (file, None, true),
+            };
+            print_json(stdout, &project::scene(&file, layout.as_deref(), check)?)?;
+        }
+        Cmd::Project(ProjectCmd::Casts { project: path }) => {
+            print_json(stdout, &project::casts(&path)?)?;
+        }
+        Cmd::Project(ProjectCmd::CastSet {
+            project: path,
+            id,
+            file,
+            if_revision,
+        }) => print_json(stdout, &project::set_cast(&path, &id, &file, if_revision)?)?,
+        Cmd::Project(ProjectCmd::CastExport {
+            project: path,
+            id,
+            out,
+        }) => print_json(stdout, &project::export_cast(&path, &id, &out)?)?,
         Cmd::Humanoid(cmd) => run_humanoid(cmd, stdout)?,
         Cmd::Clip(cmd) => run_clip(cmd, stdout)?,
         Cmd::Expression(cmd) => {

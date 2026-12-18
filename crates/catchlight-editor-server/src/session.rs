@@ -32,6 +32,7 @@ fn session_hex(id: SessionId) -> SeededHex {
 
 pub struct Session {
     pub(crate) model: Model,
+    pub(crate) renamed: Option<(NodeId, NodeId)>,
     pub(crate) hex: SeededHex,
     pub(crate) title: String,
     /// Opaque storage key of the Project this session is kept in, or of
@@ -73,6 +74,7 @@ impl Session {
         let history = ModelHistory::new(model.clone(), HistoryLimits::default());
         Self {
             model,
+            renamed: None,
             hex: session_hex(id),
             title,
             file,
@@ -111,8 +113,19 @@ impl Session {
     /// kept in.
     pub(crate) fn hand_to_project(&mut self) {
         self.files.take_changed();
+        let rename = self.renamed.take();
         if let Some((placed, id)) = &self.placed {
-            placed.changed(id, &self.title, &self.model, self.files.files());
+            placed.changed(
+                id,
+                catchlight_project::ProjectModel {
+                    name: self.title.clone(),
+                    model: self.model.clone(),
+                    files: self.files.files().clone(),
+                },
+                self.rev,
+                self.history.current(),
+                rename,
+            );
         }
     }
 
@@ -485,6 +498,7 @@ impl Editor {
             if moved.is_some() {
                 session.hand_to_project();
             }
+            session.renamed = None;
             let reviewed =
                 session.review.take_touched() || missing != session.review.missing(&session.model);
             session.keep_review();

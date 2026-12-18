@@ -22,7 +22,9 @@ pub use extension::{ExtensionInfo, ProjectExtension, prefix as extension_prefix}
 pub use files::{File, Files};
 pub use maintain::{Checked, check, collect_garbage};
 pub use memory::MemoryStore;
-pub use project::{Contents, Opening, Project, ProjectError, ProjectModel, SavePlan, Saved};
+pub use project::{
+    Casts, Contents, Opening, Project, ProjectError, ProjectModel, SavePlan, Saved, SavedCast,
+};
 pub use records::{FORMAT, ModelId};
 pub use store::{
     BadBlobHash, BlobHash, BlobStat, Change, ProjectStore, Query, Record, Revision, Select,

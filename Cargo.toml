@@ -21,6 +21,7 @@ members = [
     "crates/catchlight-editor",
     "crates/catchlight-editor-wasm",
     "crates/catchlight-player",
+    "crates/catchlight-scene-render",
     "crates/catchlight-player-wasm",
     "crates/catchlight-mesh-wasm",
     "crates/catchlight-editor-view",
@@ -56,6 +57,7 @@ catchlight-extension-scene = { path = "crates/catchlight-extension-scene", versi
 catchlight-extension-humanoid = { path = "crates/catchlight-extension-humanoid", version = "0.13.0" }
 catchlight-extension-expressions = { path = "crates/catchlight-extension-expressions", version = "0.13.0" }
 catchlight-auto-rig = { path = "crates/catchlight-auto-rig", version = "0.13.0" }
+catchlight-scene-render = { path = "crates/catchlight-scene-render", version = "0.13.0" }
 catchlight-player = { path = "crates/catchlight-player", version = "0.13.0" }
 catchlight-tracking = { path = "crates/catchlight-tracking", version = "0.13.0", default-features = false }
 catchlight-player-wasm = { path = "crates/catchlight-player-wasm", version = "0.13.0" }

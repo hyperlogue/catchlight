@@ -86,6 +86,7 @@ pub fn print_body(body: &ResponseBody) {
         | ResponseBody::CheckRun { .. } => {
             print!("{}", crate::checks::describe(body).unwrap_or_default());
         }
+        ResponseBody::Scene { data } | ResponseBody::Casts { data } => println!("{data}"),
         ResponseBody::ExtensionWarnings { warnings } => official::print_warnings(warnings),
         ResponseBody::Empty => println!("ok"),
         ResponseBody::Session { session, warnings } => {

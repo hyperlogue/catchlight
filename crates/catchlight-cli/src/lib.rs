@@ -35,6 +35,8 @@ pub const EXIT_DIFFERS: u8 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("scene: {0}")]
+    Scene(String),
     /// The per-element sizes are measured from the same encoding as the
     /// whole structure, so this is a bug.
     #[error("storage: element sizes exceed the structure")]

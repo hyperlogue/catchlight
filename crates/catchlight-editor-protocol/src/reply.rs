@@ -398,6 +398,14 @@ pub enum ResponseBody {
     ExtensionWarnings {
         warnings: Vec<ExtensionWarningInfo>,
     },
+    Scene {
+        #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+        data: serde_json::Value,
+    },
+    Casts {
+        #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+        data: serde_json::Value,
+    },
     HumanoidMapped {
         mapping: ControlMappingInfo,
         /// The mapping this one replaced.
@@ -650,6 +658,8 @@ pub enum Event {
     },
     /// The set of open sessions changed; re-read [`Command::SessionList`].
     SessionsChanged,
+    /// A Project cast changed. Read its snapshot and component revisions.
+    CastsChanged { session: SessionId },
     /// The session's review changed; re-read [`Command::ReviewGet`].
     ReviewChanged { session: SessionId },
     /// The session's versions changed; re-read [`Command::VersionList`].

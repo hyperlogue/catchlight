@@ -51,6 +51,7 @@ enum Message {
 
 #[derive(Debug)]
 struct Batch {
+    casts: Option<crate::Casts>,
     first: Instant,
     last: Instant,
     generation: u64,
@@ -129,6 +130,16 @@ impl Autosave {
         self.queue_edit(id, Some(held));
     }
 
+    /// Save an edit and its reference repairs in the same batch.
+    pub fn composition_changed(&self, casts: crate::Casts, model: Option<(ModelId, ProjectModel)>) {
+        let mut queue = lock(&self.queue);
+        let batch = self.batch(&mut queue);
+        batch.casts = Some(casts);
+        if let Some((id, held)) = model {
+            batch.models.insert(id, Some(held));
+        }
+    }
+
     /// The model `id` is no longer in the Project.
     pub fn removed(&self, id: ModelId) {
         self.queue_edit(id, None);
@@ -152,6 +163,7 @@ impl Autosave {
         let batch = queue.pending.get_or_insert_with(|| {
             self.send(Message::Changed);
             Batch {
+                casts: None,
                 first: now,
                 last: now,
                 generation,
@@ -275,6 +287,9 @@ impl Worker {
             queue.sealed.take().or_else(|| queue.pending.take())
         };
         let Some(batch) = batch else { return };
+        if let Some(casts) = batch.casts {
+            self.contents.casts = casts;
+        }
         for (id, model) in batch.models {
             if let Some(model) = model {
                 self.contents.models.insert(id, model);

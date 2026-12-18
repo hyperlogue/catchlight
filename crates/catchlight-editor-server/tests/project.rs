@@ -976,3 +976,111 @@ fn kept_of_unsaved(editor: &Editor, session: SessionId) -> KeptBack {
         version,
     }
 }
+
+#[test]
+fn a_cast_has_its_own_revision_and_follows_node_identity_across_model_history() {
+    use serde_json::{Value, json};
+    let store = MemoryStore::new();
+    let mut contents = Contents::default();
+    let mut model = Model::new();
+    let root = model.root().unwrap().clone();
+    let first = NodeId::new("lamp").unwrap();
+    let renamed = NodeId::new("light").unwrap();
+    model
+        .add_node_with_id(
+            first.clone(),
+            &root,
+            catchlight_core::ModelNode::new("Lamp", catchlight_core::ModelNodeKind::Group),
+        )
+        .unwrap();
+    contents.add("Studio", model);
+    Project::create(&store, &contents).unwrap();
+    let ed = Editor::new();
+    let session = open_pumped(&ed, "studio.clp", &store, None);
+    let snapshot = || -> Value {
+        let ResponseBody::Casts { data } = ok(send(&ed, Command::CastGet { session })) else {
+            panic!()
+        };
+        data["casts"]["take"].clone()
+    };
+    let change = |action: &str, revision: u64, model: u64| Command::CastUpdate {
+        session,
+        update: json!({"action":action,"models":{"m1":model},"if_revision":revision,"id":"take","cast":(action=="set").then(||json!({"scene":"m1","enabled":{"lamp":false}}))}),
+    };
+    ok(send(&ed, change("set", 0, 0)));
+    assert_eq!(ed.revision(session), Some(0));
+    refused(send(&ed, change("set", 0, 0)));
+    ok(send(
+        &ed,
+        Command::RenameId {
+            session,
+            rename: Rename::Node {
+                from: first,
+                to: renamed.clone(),
+            },
+        },
+    ));
+    assert_eq!(snapshot()["cast"]["enabled"], json!({"light":false}));
+    assert_eq!(snapshot()["revision"], 2);
+    ok(send(
+        &ed,
+        Command::NodeDelete {
+            session,
+            node: renamed.clone(),
+        },
+    ));
+    assert_eq!(snapshot()["cast"]["enabled"], json!({}));
+    assert_eq!(snapshot()["missing"].as_array().unwrap().len(), 1);
+    ok(send(
+        &ed,
+        Command::NodeAdd {
+            session,
+            parent: root,
+            kind: NodeKindArg::Group,
+            node: Some(renamed),
+            name: None,
+        },
+    ));
+    assert_eq!(snapshot()["cast"]["enabled"], json!({}));
+    for if_rev in [3, 4] {
+        ok(send(&ed, Command::Undo { session, if_rev }));
+    }
+    assert_eq!(snapshot()["cast"]["enabled"], json!({"light":false}));
+    assert_eq!(snapshot()["revision"], 4);
+    refused(send(&ed, change("undo", 4, 3)));
+    ok(send(&ed, change("undo", 4, 5)));
+    assert!(snapshot()["cast"].is_null());
+    ok(send(&ed, change("redo", 5, 5)));
+    assert_eq!(snapshot()["cast"]["enabled"], json!({"light":false}));
+    assert_eq!(ed.revision(session), Some(5));
+    let plan = ed.project_plan("studio.clp").unwrap().unwrap();
+    assert!(
+        plan.changes
+            .iter()
+            .any(|edit| matches!(edit,Change::Put(r) if r.collection=="casts"))
+    );
+}
+
+#[test]
+fn scene_edits_validate_before_publishing_and_undo_with_the_model() {
+    use serde_json::json;
+    let ed = Editor::new();
+    let session = new_session(&ed, "Scene");
+    let mut layout = json!({"reference_height":1,"planes":[{"id":"back","depth":-2,"layers":[{"id":"sky","items":[{"id":"base","remainder":true}]}]}]});
+    let set = |v| Command::SceneSet {
+        session,
+        layout: v,
+        if_rev: 0,
+    };
+    layout["planes"][0]["blur_scale"] = json!(-1);
+    refused(send(&ed, set(layout.clone())));
+    assert_eq!(ed.revision(session), Some(0));
+    layout["planes"][0]["blur_scale"] = json!(2);
+    ok(send(&ed, set(layout)));
+    assert_eq!(ed.revision(session), Some(1));
+    ok(send(&ed, Command::Undo { session, if_rev: 1 }));
+    let ResponseBody::Scene { data } = ok(send(&ed, Command::SceneGet { session })) else {
+        panic!()
+    };
+    assert!(data["layout"].is_null());
+}

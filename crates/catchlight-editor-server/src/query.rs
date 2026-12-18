@@ -142,6 +142,7 @@ fn answer(model: &Model, command: &Command, capped: bool) -> Result<ResponseBody
                 .collect(),
         }),
         Command::ExtensionWarnings { .. } => Ok(crate::official::extension_warnings(model)),
+        Command::SceneGet { .. } => crate::casts::read(model),
         Command::HumanoidGet { .. } => crate::official::humanoid_get(model),
         Command::ExpressionList { .. } => crate::official::expression_list(model),
         Command::ClipList { .. } => crate::official::clip_list(model),
