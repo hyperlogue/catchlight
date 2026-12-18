@@ -194,4 +194,6 @@ export interface WasmModule extends PlayerModule {
   /** Alternates each attachment name with the file it takes. */
   seeThroughAttachments(names: string[]): string[];
   Replica: new () => WasmReplica;
+  /** The review room's rules: one JSON ask in, its JSON answer out. See `RoomRules`. */
+  room(request: string): string;
 }

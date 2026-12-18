@@ -18,6 +18,7 @@ import type {
   ReplicaQueryCommand,
   ResponseBody,
   Review,
+  ReviewClipInfo,
   ReviewCommand,
   ReviewImage,
   ServerQueryCommand,
@@ -86,9 +87,12 @@ export interface VersionList {
   versions: VersionInfo[];
   kept: Kept;
   kept_problem?: string | null;
+  /** The version the person accepted. */
+  accepted?: number | null;
 }
 
 const NO_VERSION_LIST: VersionList = { versions: [], kept: "stored" };
+const NO_CLIPS: readonly ReviewClipInfo[] = [];
 
 /** How long a `send` waits for its `model_changed` frame before re-feeding. */
 export const CATCH_UP_TIMEOUT_MS = 4000;
@@ -121,6 +125,9 @@ export class Session extends Playback {
   #reviewRead = 0;
   #reviewTimer: ReturnType<typeof setTimeout> | undefined;
   #reviewImages = new Map<number, Promise<string>>();
+  #reviewClips: readonly ReviewClipInfo[] = NO_CLIPS;
+  #clipListeners = new Set<() => void>();
+  #clipRead = 0;
   #versions: VersionList = NO_VERSION_LIST;
   #versionListeners = new Set<() => void>();
   #versionRead = 0;
@@ -205,8 +212,8 @@ export class Session extends Playback {
     const read = ++this.#versionRead;
     const body = await this.queryServer({ cmd: "version_list" });
     if (this.#closed || read !== this.#versionRead) return;
-    const { versions, kept, kept_problem } = expectResult(body, "versions");
-    const next: VersionList = { versions, kept, kept_problem: kept_problem ?? null };
+    const { versions, kept, kept_problem, accepted } = expectResult(body, "versions");
+    const next: VersionList = { versions, kept, kept_problem: kept_problem ?? null, accepted: accepted ?? null };
     if (JSON.stringify(next) === JSON.stringify(this.#versions)) return;
     this.#versions = next;
     for (const listener of [...this.#versionListeners]) listener();
@@ -243,6 +250,29 @@ export class Session extends Playback {
       url.catch(() => this.#reviewImages.delete(image.image));
     }
     return url;
+  }
+
+  /** The review clips kept with the review, oldest first; empty until the first subscriber's read lands. */
+  getReviewClips = (): readonly ReviewClipInfo[] => this.#reviewClips;
+
+  subscribeReviewClips = (listener: () => void): Unsubscribe => {
+    const first = this.#clipListeners.size === 0;
+    this.#clipListeners.add(listener);
+    if (first) void this.refreshReviewClips().catch(() => undefined);
+    return () => {
+      this.#clipListeners.delete(listener);
+    };
+  };
+
+  async refreshReviewClips(): Promise<void> {
+    if (this.#closed) return;
+    const read = ++this.#clipRead;
+    const body = await this.queryServer({ cmd: "review_clip_list" });
+    if (this.#closed || read !== this.#clipRead) return;
+    const next = expectResult(body, "review_clips").clips;
+    if (JSON.stringify(next) === JSON.stringify(this.#reviewClips)) return;
+    this.#reviewClips = next;
+    for (const listener of [...this.#clipListeners]) listener();
   }
 
   /** Empty until the first subscriber's read lands. */
@@ -573,6 +603,11 @@ export class Session extends Playback {
     if (event.event === "review_changed") {
       if (event.session === this.id && this.#reviewListeners.size > 0)
         void this.refreshReview().catch((cause: unknown) => {
+          if (!this.#closed) this.#report(asProtocolError(cause));
+        });
+      // Review clips are kept with the review, and change with it.
+      if (event.session === this.id && this.#clipListeners.size > 0)
+        void this.refreshReviewClips().catch((cause: unknown) => {
           if (!this.#closed) this.#report(asProtocolError(cause));
         });
       return;

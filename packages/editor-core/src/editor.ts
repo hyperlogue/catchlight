@@ -19,6 +19,7 @@ import { Session } from "./session.js";
 import { Viewport, ScenePlayer, type SceneModule } from "@catchlight/player";
 import type { WasmGpu } from "@catchlight/player";
 import type { WasmModule } from "./wasm.js";
+import { RoomRules } from "./room.js";
 
 export type ExportedModel = Omit<Extract<ResponseBody, { result: "model_export" }>, "result"> & {
   readonly bytes: Uint8Array;
@@ -51,10 +52,13 @@ export class Editor {
   #adopting = new Map<SessionId, Promise<Session>>();
   #gpuListeners = new Set<() => void>();
   #closed = false;
+  /** The review room's rules, shared with the native Editor. */
+  readonly room: RoomRules;
 
   private constructor(wasm: WasmModule, backend: Backend) {
     this.#wasm = wasm;
     this.#backend = backend;
+    this.room = new RoomRules((request) => wasm.room(request));
   }
 
   /**

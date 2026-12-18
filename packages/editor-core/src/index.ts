@@ -13,6 +13,8 @@ export { Editor, opensLayers, opensModel } from "./editor.js";
 export { fileKey } from "./file-key.js";
 export type { ExportedModel, ImageModel, ImageModelChange, Layers } from "./editor.js";
 export { Session } from "./session.js";
+export { RoomRules, sameClip, sameSide } from "./room.js";
+export type * from "./room.js";
 export { MeshDraft, RecordingGesture } from "./authoring.js";
 export type {
   MeshDraftView,

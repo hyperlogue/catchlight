@@ -1568,7 +1568,14 @@ export interface FakeModule {
   failNextAcquire: string | undefined;
 }
 
-export function fakeWasm(): FakeModule {
+export { editorWasmBuilt, loadEditorWasm } from "./test/editor-module.js";
+
+const NO_ROOM = (): string => {
+  throw new Error("the room's rules come from the built wasm: run `cargo xtask build-wasm` and pass its `room` to fakeWasm");
+};
+
+/** `room` is the built wasm's own: the room's rules are never faked. */
+export function fakeWasm(options: { room?: (request: string) => string } = {}): FakeModule {
   const gpu = new FakeGpu();
   const replicas: FakeReplica[] = [];
   const viewports: FakeViewport[] = [];
@@ -1598,6 +1605,7 @@ export function fakeWasm(): FakeModule {
     failNextAcquire: undefined,
     module: {
       CatchlightEditor: FakeEditor,
+      room: options.room ?? NO_ROOM,
       seeThroughAttachments: (names: string[]): string[] => {
         const psd = names.find((name) => name.endsWith(".psd"));
         if (psd === undefined) throw new Error("expected a colour PSD");

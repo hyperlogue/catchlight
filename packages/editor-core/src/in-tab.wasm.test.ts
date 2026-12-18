@@ -1,35 +1,13 @@
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import { InTabBackend } from "./in-tab.js";
 import { MemoryProjectLibrary } from "./project-library.js";
 import { MemoryStorage } from "./storage.js";
 import { clpBuilt, loadClp } from "./test/clp-module.js";
-import type { WasmEditor } from "./wasm.js";
+import { editorWasmBuilt, loadEditorWasm } from "./test/editor-module.js";
 
-// `cargo xtask build-wasm` writes these; a bundler joins them, here by hand.
-const glue = fileURLToPath(new URL("../../wasm/catchlight_bg.js", import.meta.url));
-const wasm = fileURLToPath(new URL("../../wasm/catchlight_bg.wasm", import.meta.url));
-const built = existsSync(glue) && existsSync(wasm);
-
-let loaded: Promise<{ CatchlightEditor: new () => WasmEditor }> | undefined;
-
-/** Once: the glue is one module, and keeps hold of the instance it was given. */
-function load(): Promise<{ CatchlightEditor: new () => WasmEditor }> {
-  return (loaded ??= (async () => {
-    const bg = await import(glue);
-    const { instance } = await WebAssembly.instantiate(await Bun.file(wasm).arrayBuffer(), {
-      "./catchlight_bg.js": bg,
-    });
-    bg.__wbg_set_wasm(instance.exports);
-    (instance.exports.__wbindgen_start as () => void)();
-    return bg;
-  })());
-}
-
-test.skipIf(!built || !clpBuilt)("an explicit save upgrades an untouched legacy project once", async () => {
-  const { CatchlightEditor } = await load();
+test.skipIf(!editorWasmBuilt || !clpBuilt)("an explicit save upgrades an untouched legacy project once", async () => {
+  const { CatchlightEditor } = await loadEditorWasm();
   const projects = new MemoryProjectLibrary();
   const tab = new InTabBackend(new CatchlightEditor(), new MemoryStorage(), { projects, clp: loadClp });
   try {
@@ -57,10 +35,10 @@ test.skipIf(!built || !clpBuilt)("an explicit save upgrades an untouched legacy 
   }
 });
 
-test.skipIf(!built || !clpBuilt)(
+test.skipIf(!editorWasmBuilt || !clpBuilt)(
   "a session kept from its first edit leaves the tab as a .clp file and comes back from one",
   async () => {
-    const { CatchlightEditor } = await load();
+    const { CatchlightEditor } = await loadEditorWasm();
     const tab = (projects = new MemoryProjectLibrary()) =>
       new InTabBackend(new CatchlightEditor(), new MemoryStorage(), {
         projects,
@@ -115,10 +93,10 @@ test.skipIf(!built || !clpBuilt)(
   },
 );
 
-test.skipIf(!built || !clpBuilt)(
+test.skipIf(!editorWasmBuilt || !clpBuilt)(
   "a project download waits for its own save and retries with all the edits still in the tab",
   async () => {
-    const { CatchlightEditor } = await load();
+    const { CatchlightEditor } = await loadEditorWasm();
     const tab = (projects = new MemoryProjectLibrary()) =>
       new InTabBackend(new CatchlightEditor(), new MemoryStorage(), {
         projects,
@@ -172,8 +150,8 @@ test.skipIf(!built || !clpBuilt)(
   },
 );
 
-test.skipIf(!built)("a failed first placement recovers both edits under an unused name", async () => {
-  const { CatchlightEditor } = await load();
+test.skipIf(!editorWasmBuilt)("a failed first placement recovers both edits under an unused name", async () => {
+  const { CatchlightEditor } = await loadEditorWasm();
   const projects = new MemoryProjectLibrary();
   const tab = () => new InTabBackend(new CatchlightEditor(), new MemoryStorage(), { projects });
   const first = tab();
@@ -210,10 +188,10 @@ test.skipIf(!built)("a failed first placement recovers both edits under an unuse
   }
 });
 
-test.skipIf(!built)(
+test.skipIf(!editorWasmBuilt)(
   "the real editor's project is saved by the tab as it is edited, and opens again in another",
   async () => {
-    const { CatchlightEditor } = await load();
+    const { CatchlightEditor } = await loadEditorWasm();
     const library = new MemoryProjectLibrary();
     const tab = () =>
       new InTabBackend(new CatchlightEditor(), new MemoryStorage(), {
