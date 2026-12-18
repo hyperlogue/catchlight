@@ -732,18 +732,33 @@ impl CharacterJob {
     }
 }
 
+/// The version a rig saved first, and what it said of textures given by
+/// hand.
+type Installed = (Option<VersionInfo>, Vec<String>);
+
 /// The SHA-256 of each part's texture, by node Id.
+/// Parts often share one atlas, which is hashed once.
 fn part_textures(model: &Model) -> BTreeMap<String, String> {
+    let mut hashed: std::collections::HashMap<&catchlight_core::TexId, String> =
+        std::collections::HashMap::new();
     model
         .node_ids()
         .filter_map(|id| {
-            let texture = model.texture(albedo(model.node(id)?)?)?;
-            Some((id.to_string(), crate::lifecycle::sha256(&texture.data)))
+            let texture = albedo(model.node(id)?)?;
+            let hash = match hashed.get(texture) {
+                Some(hash) => hash.clone(),
+                None => {
+                    let hash = crate::lifecycle::sha256(&model.texture(texture)?.data);
+                    hashed.insert(texture, hash.clone());
+                    hash
+                }
+            };
+            Some((id.to_string(), hash))
         })
         .collect()
 }
 
-fn albedo(node: &catchlight_core::ModelNode) -> Option<&catchlight_core::TexId> {
+const fn albedo(node: &catchlight_core::ModelNode) -> Option<&catchlight_core::TexId> {
     match &node.kind {
         catchlight_core::ModelNodeKind::Part(part) => part.albedo(),
         _ => None,
@@ -762,6 +777,7 @@ fn carry_hand_textures(
         return Ok(Vec::new());
     };
     let now = part_textures(rigged);
+    let held = part_textures(before);
     let mut hex = catchlight_core::SeededHex::new(0);
     let mut said = Vec::new();
     for (id, was) in &last.textures {
@@ -771,12 +787,12 @@ fn carry_hand_textures(
         let Some(part) = before.node(&node) else {
             continue;
         };
+        if held.get(id).is_none_or(|hash| hash == was) {
+            continue;
+        }
         let Some(texture) = albedo(part).and_then(|t| before.texture(t)) else {
             continue;
         };
-        if crate::lifecycle::sha256(&texture.data) == *was {
-            continue;
-        }
         let name = &part.properties.name;
         if now.get(id) != Some(was) {
             said.push(format!(
@@ -1388,7 +1404,7 @@ impl<'a> CharacterJobs<'a> {
         session: SessionId,
         model: &catchlight_project::ProjectModel,
         mut rigging: Rigging,
-    ) -> Result<crate::session::Captured<(Option<VersionInfo>, Vec<String>)>, EditorError> {
+    ) -> Result<crate::session::Captured<Installed>, EditorError> {
         let editor = self.editor;
         let now = self.now();
         let author = self.stamp.author.clone();
