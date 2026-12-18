@@ -538,7 +538,40 @@ user sees it beside your name until you stop listening:
 catchlight-editor-cli review status "Fitting hair sway, 3 of 5"
 ```
 
-## 9. Report
+## 9. Checks
+
+Run `check all` before you present a round, and fix what fails first: the
+user's round card shows what it kept beside the version, one line and each
+problem under it, and a click shows the problem on the character.
+
+```sh
+catchlight-editor-cli check all --version 4 --sheet checks.png   # the version's review clips
+catchlight-editor-cli check all --version 4 --clip 2 --animation idle
+catchlight-editor-cli check show --version 4                     # what it kept
+```
+
+Each check runs alone too, on the live model or `--version N`, and prints
+a level (pass, warn, fail), numbers, and each problem with its time or pose,
+its parts and its box in world units; `--json` gives them all, `--sheet`
+draws each problem boxed at its frame.
+
+```sh
+catchlight-editor-cli check rest                       # against the character job's drawing
+catchlight-editor-cli check rest --image drawing.png   # or a drawing you give
+catchlight-editor-cli check seams                      # over the standard poses
+catchlight-editor-cli check seams --clip 2             # over every frame of a clip
+catchlight-editor-cli check motion --animation idle
+```
+
+`rest` is the share of the character's pixels that differ from the drawing
+after a 1 px allowance, by the parts that draw them. `seams` finds gaps
+(background showing where the drawing had paint), tears (two joined parts
+pulling apart) and pieces cut off a part. `motion` finds jitter, jumps, and
+motion still moving three seconds after the clip ends. A seam already
+there at rest is reported once, at rest. A bare `check` still checks the
+model's structure.
+
+## 10. Report
 
 Tell the user what you changed in their terms (which parts, params or
 motions), mention anything `check` still reports, and offer a `preview` image

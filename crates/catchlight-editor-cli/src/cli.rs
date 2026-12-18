@@ -180,8 +180,13 @@ pub enum Cmd {
     ExportManifest { path: String },
     /// Print a one-line summary of the session.
     Status,
-    /// List model problems (untextured parts, bad meshes, unfilled vertex slots, …).
-    Check,
+    /// List model problems (untextured parts, bad meshes, unfilled vertex
+    /// slots, …). `check rest|seams|motion|all` instead check how the model
+    /// looks and moves, as a person reviewing it would.
+    Check {
+        #[command(subcommand)]
+        what: Option<crate::checks::CheckCmd>,
+    },
     /// Node tree operations.
     Node {
         #[command(subcommand)]

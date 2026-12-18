@@ -1390,8 +1390,101 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<u64>,
     },
+    /// Draw the rest pose at the drawing's size and count the character's
+    /// pixels that differ from it, grouped by the part that draws them.
+    /// Against the character job's drawing, or with `image` against
+    /// attachment `image`, a PNG laid over `rect` of the world. With
+    /// `sheet`, the payload is a PNG of the drawing, the rest pose and where
+    /// they differ, side by side.
+    #[serde(rename = "check_rest")]
+    #[command(ServerQuery, attach(Optional("image")), payload)]
+    CheckRest {
+        session: SessionId,
+        /// Check this saved version's model rather than the live one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        image: bool,
+        /// Where `image` lies: `[x, y, width, height]` of its bottom-left
+        /// corner and size in world units. Without it, one pixel is one unit
+        /// and its centre is the world's origin, as the auto-rig places a
+        /// drawing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rect: Option<[f32; 4]>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sheet: bool,
+    },
+    /// Find gaps, tears and detached pieces in every frame of review clip
+    /// `clip` or the model's `animation`, played on the fixed 60 Hz clock,
+    /// or with neither in each of the standard poses. With `sheet`, the
+    /// payload is a review sheet of the problems, each boxed at its frame.
+    #[serde(rename = "check_seams")]
+    #[command(ServerQuery, payload)]
+    CheckSeams {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        animation: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sheet: bool,
+    },
+    /// Find parts that jitter, motion responses that never settle and parts
+    /// that jump over review clip `clip` or the model's `animation`, played
+    /// on the fixed clock and held at its end until it should be still.
+    #[serde(rename = "check_motion")]
+    #[command(ServerQuery, payload)]
+    CheckMotion {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        animation: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sheet: bool,
+    },
+    /// Every check: the rest pose, seams over the standard poses and each
+    /// clip, and motion over each clip. With `version`, what it finds is
+    /// kept beside that version, replacing what was kept, and the person's
+    /// round card shows it. Without `clips`, the review clips written for
+    /// `version`.
+    #[serde(rename = "check_all")]
+    #[command(Version, attach(Optional("image")), payload)]
+    CheckAll {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clips: Vec<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        animations: Vec<String>,
+        /// As for [`Command::CheckRest`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        image: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rect: Option<[f32; 4]>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sheet: bool,
+    },
+    /// What [`Command::CheckAll`] last kept beside `version`, if it ran.
+    #[serde(rename = "check_get")]
+    #[command(ServerQuery)]
+    CheckGet {
+        session: SessionId,
+        version: u64,
+    },
 }
 }
+
+/// What a check that draws no sheet carries: the image it may be sent.
+const CHECK_IMAGE: CommandBytes = CommandBytes {
+    attachments: &[Attachment::Optional("image")],
+    payload: false,
+};
 
 /// What applying a [`Command`] does to the model it addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1452,6 +1545,12 @@ impl Command {
                 ExtensionSet::Bytes | ExtensionSet::Maintained { value: None, .. }
             ),
             Self::TuningPreview { render, .. } => render.is_some(),
+            Self::CheckRest { image, sheet, .. } | Self::CheckAll { image, sheet, .. }
+                if !sheet =>
+            {
+                return image.then_some(&CHECK_IMAGE);
+            }
+            Self::CheckSeams { sheet, .. } | Self::CheckMotion { sheet, .. } => *sheet,
             _ => true,
         };
         self.bytes().filter(|_| carrying)
@@ -1586,7 +1685,12 @@ impl Command {
             | Self::VersionRestore { session, .. }
             | Self::VersionOpen { session, .. }
             | Self::ModelDiff { session, .. }
-            | Self::VersionAccept { session, .. } => Some(*session),
+            | Self::VersionAccept { session, .. }
+            | Self::CheckRest { session, .. }
+            | Self::CheckSeams { session, .. }
+            | Self::CheckMotion { session, .. }
+            | Self::CheckAll { session, .. }
+            | Self::CheckGet { session, .. } => Some(*session),
         }
     }
 }

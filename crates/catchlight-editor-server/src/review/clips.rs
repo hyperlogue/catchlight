@@ -168,7 +168,7 @@ impl ReviewState {
         Ok(&self.clips[self.clip_at(id)?])
     }
 
-    pub(super) fn clip_list(&self) -> Vec<ReviewClipInfo> {
+    pub(crate) fn clip_list(&self) -> Vec<ReviewClipInfo> {
         self.clips
             .iter()
             .map(|stored| {

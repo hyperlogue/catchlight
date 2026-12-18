@@ -773,6 +773,20 @@ however it is reached: the clip is simulated from its start on a fixed
 60 Hz clock.
 _Avoid_: contact sheet, strip, filmstrip
 
+**Check**:
+A judgement an agent runs on its own work before a round: the rest pose
+against the drawing, seams over a clip's frames or the standard poses, or
+motion over a clip. Each says pass, warn or fail with numbers, and where
+each problem is: a time or pose, parts and a box in world units. `check
+all` keeps what it found beside a version, never in the model.
+_Avoid_: lint, validation (that's the model check of its structure)
+
+**Standard pose**:
+One of the poses seams are checked over when no clip is given: rest, then
+each mapped control at its half and full values, the head's corners, and
+the face's.
+_Avoid_: keyframe, sweep (that's a param swept through its range)
+
 **Keep**:
 Rendering a chosen few parts and nothing else, over transparency. Masks
 still clip the kept parts unless they are stripped too.

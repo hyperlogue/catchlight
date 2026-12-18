@@ -546,6 +546,28 @@ pub enum ResponseBody {
         /// 0.89`.
         summary: Vec<String>,
     },
+    CheckRest {
+        check: Box<RestCheck>,
+    },
+    /// With a sheet, what each of its cells shows.
+    CheckSeams {
+        check: Box<SeamsCheck>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sheet: Vec<CheckSheetCell>,
+    },
+    CheckMotion {
+        check: Box<MotionCheck>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sheet: Vec<CheckSheetCell>,
+    },
+    /// What [`Command::CheckAll`] found, or kept for [`Command::CheckGet`];
+    /// `None` when it has not run for that version.
+    CheckRun {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<Box<CheckRun>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sheet: Vec<CheckSheetCell>,
+    },
 }
 
 /// A retained authored state, identified by its creation revision.

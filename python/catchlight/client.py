@@ -17,7 +17,20 @@ from typing import Any, TypeVar
 
 from .protocol_gen import (
     Camera,
+    CheckAll,
+    CheckGet,
+    CheckMotion,
+    CheckRest,
+    CheckRun,
+    CheckSeams,
     Command,
+    MotionCheck,
+    ResponseBodyCheckMotion,
+    ResponseBodyCheckRest,
+    ResponseBodyCheckRun,
+    ResponseBodyCheckSeams,
+    RestCheck,
+    SeamsCheck,
     ErrorCode,
     EditApply,
     EditCommand,
@@ -1990,6 +2003,144 @@ class Client:
         if not isinstance(body, ResponseBodyVersions):
             raise ProtocolError(ErrorCode.BAD_REQUEST, f"version_accept answered {body!r}")
         return body.accepted
+
+    # -- checks
+
+    def _check(
+        self,
+        command: Command,
+        image: bytes | str | os.PathLike[str] | None,
+        sheet: str | os.PathLike[str] | None,
+    ) -> ResponseBody:
+        attachments = None
+        if image is not None:
+            data = image if isinstance(image, bytes) else Path(_absolute(image)).read_bytes()
+            attachments = {"image": data}
+        body, payload = self.send_with(command, attachments)
+        if sheet is not None and payload is not None:
+            Path(_absolute(sheet)).write_bytes(payload)
+        return body
+
+    def check_rest(
+        self,
+        session: SessionId,
+        *,
+        version: int | None = None,
+        image: bytes | str | os.PathLike[str] | None = None,
+        rect: tuple[float, float, float, float] | None = None,
+        sheet: str | os.PathLike[str] | None = None,
+    ) -> RestCheck:
+        """The rest pose against the character job's drawing, or `image`
+        laid over `rect` of the world: the share of the character's pixels
+        that differ after a 1 px allowance, grouped by part. `sheet` writes
+        the drawing, the rest pose and where they differ side by side."""
+        body = self._check(
+            CheckRest(
+                session=session,
+                version=version,
+                image=image is not None,
+                rect=rect,
+                sheet=sheet is not None,
+            ),
+            image,
+            sheet,
+        )
+        if not isinstance(body, ResponseBodyCheckRest):
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"check_rest answered {body!r}")
+        return body.check
+
+    def check_seams(
+        self,
+        session: SessionId,
+        *,
+        version: int | None = None,
+        clip: int | None = None,
+        animation: str | None = None,
+        sheet: str | os.PathLike[str] | None = None,
+    ) -> SeamsCheck:
+        """Gaps, tears and detached pieces over every frame of review clip
+        `clip` or `animation`, or over the standard poses. `sheet` writes a
+        review sheet of the problems, each boxed at its frame."""
+        body = self._check(
+            CheckSeams(
+                session=session,
+                version=version,
+                clip=clip,
+                animation=animation,
+                sheet=sheet is not None,
+            ),
+            None,
+            sheet,
+        )
+        if not isinstance(body, ResponseBodyCheckSeams):
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"check_seams answered {body!r}")
+        return body.check
+
+    def check_motion(
+        self,
+        session: SessionId,
+        *,
+        version: int | None = None,
+        clip: int | None = None,
+        animation: str | None = None,
+        sheet: str | os.PathLike[str] | None = None,
+    ) -> MotionCheck:
+        """Jitter, motion that never settles and parts that jump over review
+        clip `clip` or `animation`, held at its end until it should be
+        still."""
+        body = self._check(
+            CheckMotion(
+                session=session,
+                version=version,
+                clip=clip,
+                animation=animation,
+                sheet=sheet is not None,
+            ),
+            None,
+            sheet,
+        )
+        if not isinstance(body, ResponseBodyCheckMotion):
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"check_motion answered {body!r}")
+        return body.check
+
+    def check_all(
+        self,
+        session: SessionId,
+        *,
+        version: int | None = None,
+        clips: Sequence[int] = (),
+        animations: Sequence[str] = (),
+        image: bytes | str | os.PathLike[str] | None = None,
+        rect: tuple[float, float, float, float] | None = None,
+        sheet: str | os.PathLike[str] | None = None,
+    ) -> CheckRun:
+        """Every check. With `version`, what it finds is kept beside that
+        version for the person's round card; without `clips`, it checks the
+        review clips written for that version. Run it before presenting a
+        round."""
+        body = self._check(
+            CheckAll(
+                session=session,
+                version=version,
+                clips=list(clips),
+                animations=list(animations),
+                image=image is not None,
+                rect=rect,
+                sheet=sheet is not None,
+            ),
+            image,
+            sheet,
+        )
+        if not isinstance(body, ResponseBodyCheckRun) or body.run is None:
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"check_all answered {body!r}")
+        return body.run
+
+    def check_get(self, session: SessionId, version: int) -> CheckRun | None:
+        """What `check_all` kept beside `version`, if it ran."""
+        body = self.send(CheckGet(session=session, version=version))
+        if not isinstance(body, ResponseBodyCheckRun):
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"check_get answered {body!r}")
+        return body.run
 
 
 ReviewAttachment = bytes | bytearray | str | os.PathLike[str]

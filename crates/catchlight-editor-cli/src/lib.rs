@@ -7,6 +7,7 @@ use std::process::ExitCode;
 mod args;
 mod changes;
 mod character_job;
+mod checks;
 mod cli;
 mod clips;
 mod commands;
@@ -141,7 +142,8 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
             path: path.clone(),
         }),
         Cmd::Status => Route::on_session(|session| Command::Status { session }),
-        Cmd::Check => Route::on_session(|session| Command::Check { session }),
+        Cmd::Check { what: None } => Route::on_session(|session| Command::Check { session }),
+        Cmd::Check { what: Some(what) } => checks::route(what),
         Cmd::Node { action } => node::route(action),
         Cmd::Rename { action } => rename::route(action),
         Cmd::Texture { action } => texture::route(action),

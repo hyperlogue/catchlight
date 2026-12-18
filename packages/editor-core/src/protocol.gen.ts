@@ -996,6 +996,57 @@ export type Command =
     "cmd": "version_accept",
     session: SessionId,
     version?: number | null,
+  }
+  | {
+    "cmd": "check_rest",
+    session: SessionId,
+    /**
+     * Check this saved version's model rather than the live one.
+     */
+    version?: number | null,
+    image?: boolean,
+    /**
+     * Where `image` lies: `[x, y, width, height]` of its bottom-left
+     * corner and size in world units. Without it, one pixel is one unit
+     * and its centre is the world's origin, as the auto-rig places a
+     * drawing.
+     */
+    rect?: [number, number, number, number] | null,
+    sheet?: boolean,
+  }
+  | {
+    "cmd": "check_seams",
+    session: SessionId,
+    version?: number | null,
+    clip?: number | null,
+    animation?: string | null,
+    sheet?: boolean,
+  }
+  | {
+    "cmd": "check_motion",
+    session: SessionId,
+    version?: number | null,
+    clip?: number | null,
+    animation?: string | null,
+    sheet?: boolean,
+  }
+  | {
+    "cmd": "check_all",
+    session: SessionId,
+    version?: number | null,
+    clips?: Array<number>,
+    animations?: Array<string>,
+    /**
+     * As for [`Command::CheckRest`].
+     */
+    image?: boolean,
+    rect?: [number, number, number, number] | null,
+    sheet?: boolean,
+  }
+  | {
+    "cmd": "check_get",
+    session: SessionId,
+    version: number,
   };
 
 export type NodeKindArg =
@@ -1863,6 +1914,243 @@ export type FieldChange = {
    * Absent where the `to` model has no such field.
    */
   after?: string | null,
+};
+
+/**
+ * How a check, or one problem it found, came out; the worst last.
+ */
+export type CheckLevel =
+  | "pass"
+  | "warn"
+  | "fail";
+
+/**
+ * What a check played or posed the model through.
+ */
+export type CheckSource =
+  | {
+    "kind": "clip",
+    clip: number,
+    revision: number,
+  }
+  | {
+    "kind": "animation",
+    name: string,
+  }
+  | {
+    "kind": "poses"
+  };
+
+/**
+ * What sort of problem a check found.
+ */
+export type CheckProblemKind =
+  | "differs"
+  | "gap"
+  | "tear"
+  | "detached"
+  | "jitter"
+  | "unsettled"
+  | "jump";
+
+/**
+ * One problem a check found, and where it is.
+ */
+export type CheckProblem = {
+  kind: CheckProblemKind,
+  level: CheckLevel,
+  /**
+   * One plain line, such as `tear between "thigh-l" and "thigh-r", 40
+   * long, 2 wide`.
+   */
+  line: string,
+  /**
+   * What showed it; absent for the rest pose.
+   */
+  source?: CheckSource | null,
+  /**
+   * Seconds from the clip's start to the frame it is worst in.
+   */
+  time?: number | null,
+  /**
+   * The first and last times it shows at, when it shows at more than one.
+   */
+  span?: [number, number] | null,
+  /**
+   * The standard pose it is worst in, as a preview takes controls.
+   */
+  controls?: Array<LiveInput>,
+  /**
+   * The same pose's params, for a model that maps no controls.
+   */
+  params?: Array<ParamPose>,
+  /**
+   * The parts it is about, the main one first.
+   */
+  parts?: Array<NodeId>,
+  /**
+   * A box round it at that frame, in world units with Y up.
+   */
+  min: [number, number],
+  max: [number, number],
+  /**
+   * How much: differing pixels at the drawing's size; square world units
+   * of a gap, tear or detached piece; world units a part shook, kept
+   * moving or jumped.
+   */
+  size: number,
+};
+
+/**
+ * One clip, animation or the standard poses a check went over.
+ */
+export type CheckedRun = {
+  source: CheckSource,
+  /**
+   * Frames, or poses, looked at.
+   */
+  frames: number,
+};
+
+/**
+ * What the rest pose was held against.
+ */
+export type RestReference =
+  | "drawing"
+  | "image";
+
+/**
+ * [`Command::CheckRest`]: the rest pose, every param at its default and
+ * motion responses still, drawn at the drawing's size against it.
+ */
+export type RestCheck = {
+  /**
+   * Pass at 1 % or less, warn to 3 %, fail above.
+   */
+  level: CheckLevel,
+  against: RestReference,
+  /**
+   * Percent of the character's pixels whose colour on white differs from
+   * the drawing's by more than 32 of 255 in a channel, and from every
+   * drawing pixel within 1 px: the benchmark's rest number.
+   */
+  differs: number,
+  /**
+   * The same without the 1 px allowance.
+   */
+  differs_unshifted: number,
+  /**
+   * Pixels the drawing paints or the rest pose draws.
+   */
+  character_pixels: number,
+  /**
+   * Of those, the ones `differs` counts.
+   */
+  differing_pixels: number,
+  /**
+   * Pixels per world unit the rest pose was drawn at.
+   */
+  scale: number,
+  /**
+   * The differing pixels grouped by the part that draws them, most first.
+   */
+  problems: Array<CheckProblem>,
+};
+
+/**
+ * [`Command::CheckSeams`]: gaps, tears and detached pieces over every
+ * frame of a clip, or over the standard poses.
+ */
+export type SeamsCheck = {
+  /**
+   * Fail when a problem shows at the size a person sees the character.
+   */
+  level: CheckLevel,
+  gaps: number,
+  tears: number,
+  detached: number,
+  runs: Array<CheckedRun>,
+  /**
+   * Pixels per world unit the frames were drawn at.
+   */
+  scale: number,
+  /**
+   * Each found once, at the frame it is worst in, the worst first.
+   */
+  problems: Array<CheckProblem>,
+};
+
+/**
+ * [`Command::CheckMotion`]: unsteadiness over a clip, played on to rest.
+ */
+export type MotionCheck = {
+  level: CheckLevel,
+  jitters: number,
+  unsettled: number,
+  jumps: number,
+  runs: Array<CheckedRun>,
+  /**
+   * The worst first.
+   */
+  problems: Array<CheckProblem>,
+};
+
+/**
+ * What [`Command::CheckAll`] found, as it keeps it beside a version.
+ */
+export type CheckRun = {
+  /**
+   * The version checked; absent for the live model.
+   */
+  version?: number | null,
+  /**
+   * The session's revision when the live model was checked.
+   */
+  rev?: number | null,
+  /**
+   * Milliseconds since the Unix epoch; 0 where the editor has no clock.
+   */
+  time: number,
+  /**
+   * The worst of the checks'.
+   */
+  level: CheckLevel,
+  /**
+   * One line for a person, such as `rest 1.0 %, seams 0, motion 1 warn`.
+   */
+  line: string,
+  rest?: RestCheck | null,
+  /**
+   * Why there is no rest check, such as a model with no drawing.
+   */
+  rest_skipped?: string | null,
+  seams: SeamsCheck,
+  /**
+   * Absent when no clip was checked.
+   */
+  motion?: MotionCheck | null,
+};
+
+/**
+ * One cell of a check's review sheet: a problem's frame, drawn round its
+ * box, which is marked.
+ */
+export type CheckSheetCell = {
+  /**
+   * Which of the reply's problems, in the order they are listed; for
+   * [`Command::CheckAll`], counted through rest, seams and motion in turn.
+   */
+  problem: number,
+  /**
+   * Its top-left corner in the PNG, in pixels.
+   */
+  x: number,
+  y: number,
+  size: [number, number],
+  /**
+   * What it was drawn through.
+   */
+  camera: Camera,
 };
 
 /**
@@ -3141,6 +3429,25 @@ export type ResponseBody =
      * 0.89`.
      */
     summary: Array<string>,
+  }
+  | {
+    "result": "check_rest",
+    check: RestCheck,
+  }
+  | {
+    "result": "check_seams",
+    check: SeamsCheck,
+    sheet?: Array<CheckSheetCell>,
+  }
+  | {
+    "result": "check_motion",
+    check: MotionCheck,
+    sheet?: Array<CheckSheetCell>,
+  }
+  | {
+    "result": "check_run",
+    run?: CheckRun | null,
+    sheet?: Array<CheckSheetCell>,
   };
 
 export type Event =
@@ -3919,7 +4226,8 @@ export type ReviewCommand = Extract<Command, { cmd: ReviewCommandTag }>;
  */
 export type VersionCommandTag =
   | "version_save"
-  | "version_accept";
+  | "version_accept"
+  | "check_all";
 export type VersionCommand = Extract<Command, { cmd: VersionCommandTag }>;
 
 /**
@@ -3986,7 +4294,11 @@ export type ServerQueryCommandTag =
   | "clip_render"
   | "version_list"
   | "version_get"
-  | "model_diff";
+  | "model_diff"
+  | "check_rest"
+  | "check_seams"
+  | "check_motion"
+  | "check_get";
 export type ServerQueryCommand = Extract<Command, { cmd: ServerQueryCommandTag }>;
 
 /**
@@ -4156,6 +4468,26 @@ export const COMMAND_BYTES: Record<
   },
   version_get: {
     attachments: [],
+    payload: true,
+  },
+  check_rest: {
+    attachments: [
+      { kind: "optional", name: "image" },
+    ],
+    payload: true,
+  },
+  check_seams: {
+    attachments: [],
+    payload: true,
+  },
+  check_motion: {
+    attachments: [],
+    payload: true,
+  },
+  check_all: {
+    attachments: [
+      { kind: "optional", name: "image" },
+    ],
     payload: true,
   },
 };

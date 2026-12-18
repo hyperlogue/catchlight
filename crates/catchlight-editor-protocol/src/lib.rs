@@ -11,6 +11,7 @@ pub use catchlight_core::{MotionResponse, ResponseInput, ResponseSource};
 use serde::{Deserialize, Serialize};
 
 mod character_job;
+mod check;
 mod command;
 mod connection;
 mod edit;
@@ -20,6 +21,7 @@ mod review;
 mod vocab;
 
 pub use character_job::*;
+pub use check::*;
 pub use command::*;
 pub use connection::*;
 pub use edit::*;

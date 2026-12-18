@@ -83,7 +83,7 @@ impl PreviewRenderer {
         clippy::too_many_arguments,
         reason = "the inputs are independent, with no type that groups them"
     )]
-    fn render_rgba(
+    pub(super) fn render_rgba(
         &mut self,
         session: SessionId,
         model: &Model,

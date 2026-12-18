@@ -2740,6 +2740,129 @@ class VersionAccept:
         return _wire_fields(self)
 
 
+@dataclass(frozen=True, kw_only=True)
+class CheckRest:
+    """Draw the rest pose at the drawing's size and count the character's
+    pixels that differ from it, grouped by the part that draws them.
+    Against the character job's drawing, or with `image` against
+    attachment `image`, a PNG laid over `rect` of the world. With
+    `sheet`, the payload is a PNG of the drawing, the rest pose and where
+    they differ, side by side.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "check_rest"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    # Check this saved version's model rather than the live one.
+    version: int | None = None
+    image: bool = False
+    # Where `image` lies: `[x, y, width, height]` of its bottom-left
+    # corner and size in world units. Without it, one pixel is one unit
+    # and its centre is the world's origin, as the auto-rig places a
+    # drawing.
+    rect: tuple[float, float, float, float] | None = None
+    sheet: bool = False
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckSeams:
+    """Find gaps, tears and detached pieces in every frame of review clip
+    `clip` or the model's `animation`, played on the fixed 60 Hz clock,
+    or with neither in each of the standard poses. With `sheet`, the
+    payload is a review sheet of the problems, each boxed at its frame.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "check_seams"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    version: int | None = None
+    clip: int | None = None
+    animation: str | None = None
+    sheet: bool = False
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckMotion:
+    """Find parts that jitter, motion responses that never settle and parts
+    that jump over review clip `clip` or the model's `animation`, played
+    on the fixed clock and held at its end until it should be still.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "check_motion"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    version: int | None = None
+    clip: int | None = None
+    animation: str | None = None
+    sheet: bool = False
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckAll:
+    """Every check: the rest pose, seams over the standard poses and each
+    clip, and motion over each clip. With `version`, what it finds is
+    kept beside that version, replacing what was kept, and the person's
+    round card shows it. Without `clips`, the review clips written for
+    `version`.
+    """
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "check_all"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.VERSION
+
+    session: SessionId
+    version: int | None = None
+    clips: list[int] = field(default_factory=list)
+    animations: list[str] = field(default_factory=list)
+    # As for [`Command::CheckRest`].
+    image: bool = False
+    rect: tuple[float, float, float, float] | None = None
+    sheet: bool = False
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckGet:
+    """What [`Command::CheckAll`] last kept beside `version`, if it ran."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "check_get"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    version: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
 Command = (
     SessionNew
     | ExpressionArtDraw
@@ -2867,6 +2990,11 @@ Command = (
     | VersionOpen
     | ModelDiff
     | VersionAccept
+    | CheckRest
+    | CheckSeams
+    | CheckMotion
+    | CheckAll
+    | CheckGet
 )
 
 COMMAND_VARIANTS: dict[str, type[Command]] = {
@@ -2996,6 +3124,11 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "version_open": VersionOpen,
     "model_diff": ModelDiff,
     "version_accept": VersionAccept,
+    "check_rest": CheckRest,
+    "check_seams": CheckSeams,
+    "check_motion": CheckMotion,
+    "check_all": CheckAll,
+    "check_get": CheckGet,
 }
 
 
@@ -3138,6 +3271,11 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "version_open": CommandKind.EDIT,
     "model_diff": CommandKind.SERVER_QUERY,
     "version_accept": CommandKind.VERSION,
+    "check_rest": CommandKind.SERVER_QUERY,
+    "check_seams": CommandKind.SERVER_QUERY,
+    "check_motion": CommandKind.SERVER_QUERY,
+    "check_all": CommandKind.VERSION,
+    "check_get": CommandKind.SERVER_QUERY,
 }
 
 
@@ -3290,6 +3428,26 @@ COMMAND_BYTES: dict[str, CommandBytes] = {
         (),
         True,
     ),
+    "check_rest": CommandBytes(
+        (
+            Attachment(AttachmentKind.OPTIONAL, "image"),
+        ),
+        True,
+    ),
+    "check_seams": CommandBytes(
+        (),
+        True,
+    ),
+    "check_motion": CommandBytes(
+        (),
+        True,
+    ),
+    "check_all": CommandBytes(
+        (
+            Attachment(AttachmentKind.OPTIONAL, "image"),
+        ),
+        True,
+    ),
 }
 
 # A command that changes a session's model, or which sessions exist.
@@ -3394,6 +3552,7 @@ ReviewCommand = (
 VersionCommand = (
     VersionSave
     | VersionAccept
+    | CheckAll
 )
 
 # A read that is a pure function of the model.
@@ -3457,6 +3616,10 @@ ServerQueryCommand = (
     | VersionList
     | VersionGet
     | ModelDiff
+    | CheckRest
+    | CheckSeams
+    | CheckMotion
+    | CheckGet
 )
 
 # A command that reads, whoever answers it.
@@ -4851,6 +5014,245 @@ class FieldChange:
     before: str | None = None
     # Absent where the `to` model has no such field.
     after: str | None = None
+
+
+class CheckLevel(StrEnum):
+    """How a check, or one problem it found, came out; the worst last."""
+
+    PASS = "pass"
+    WARN = "warn"
+    FAIL = "fail"
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckSourceClip:
+    """A review clip, at the revision played."""
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "clip"
+
+    clip: int
+    revision: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckSourceAnimation:
+    """One of the model's animations."""
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "animation"
+
+    name: str
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckSourcePoses:
+    """The standard poses, each held still: every control the model maps
+    at its ends and halfway, the head turned and nodded together, a
+    blink, the mouth open; every param at its ends when it maps none.
+    """
+
+    TAG_FIELD: ClassVar[str] = "kind"
+    TAG: ClassVar[str] = "poses"
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+# What a check played or posed the model through.
+CheckSource = (
+    CheckSourceClip
+    | CheckSourceAnimation
+    | CheckSourcePoses
+)
+
+CHECK_SOURCE_VARIANTS: dict[str, type[CheckSource]] = {
+    "clip": CheckSourceClip,
+    "animation": CheckSourceAnimation,
+    "poses": CheckSourcePoses,
+}
+
+
+def parse_check_source(message: Mapping[str, Any]) -> CheckSource:
+    """One JSON object as the CheckSource it is, by its "kind" tag."""
+    tag = message.get("kind")
+    found = CHECK_SOURCE_VARIANTS.get(tag) if isinstance(tag, str) else None
+    if found is None:
+        raise ValueError(f"no CheckSource carries the kind {tag!r}")
+    return _decode_class(found, message)
+
+
+class CheckProblemKind(StrEnum):
+    """What sort of problem a check found."""
+
+    # The rest pose's paint differs from the drawing.
+    DIFFERS = "differs"
+    # Background showing through inside the figure where the drawing had
+    # paint.
+    GAP = "gap"
+    # A part's outline split from its neighbour's at a join they shared
+    # at rest, with background between them.
+    TEAR = "tear"
+    # A piece of paint cut off from the figure it joined at rest.
+    DETACHED = "detached"
+    # A part shaking back and forth from one frame to the next.
+    JITTER = "jitter"
+    # A motion response still moving long after its clip holds still.
+    UNSETTLED = "unsettled"
+    # A part moving much further in one frame than in those around it.
+    JUMP = "jump"
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckProblem:
+    """One problem a check found, and where it is."""
+
+    kind: CheckProblemKind
+    level: CheckLevel
+    # One plain line, such as `tear between "thigh-l" and "thigh-r", 40
+    # long, 2 wide`.
+    line: str
+    # What showed it; absent for the rest pose.
+    source: CheckSource | None = None
+    # Seconds from the clip's start to the frame it is worst in.
+    time: float | None = None
+    # The first and last times it shows at, when it shows at more than one.
+    span: tuple[float, float] | None = None
+    # The standard pose it is worst in, as a preview takes controls.
+    controls: list[LiveInput] = field(default_factory=list)
+    # The same pose's params, for a model that maps no controls.
+    params: list[ParamPose] = field(default_factory=list)
+    # The parts it is about, the main one first.
+    parts: list[NodeId] = field(default_factory=list)
+    # A box round it at that frame, in world units with Y up.
+    min: tuple[float, float]
+    max: tuple[float, float]
+    # How much: differing pixels at the drawing's size; square world units
+    # of a gap, tear or detached piece; world units a part shook, kept
+    # moving or jumped.
+    size: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckedRun:
+    """One clip, animation or the standard poses a check went over."""
+
+    source: CheckSource
+    # Frames, or poses, looked at.
+    frames: int
+
+
+class RestReference(StrEnum):
+    """What the rest pose was held against."""
+
+    # The character job's current drawing.
+    DRAWING = "drawing"
+    # The image sent with the check.
+    IMAGE = "image"
+
+
+@dataclass(frozen=True, kw_only=True)
+class RestCheck:
+    """[`Command::CheckRest`]: the rest pose, every param at its default and
+    motion responses still, drawn at the drawing's size against it.
+    """
+
+    # Pass at 1 % or less, warn to 3 %, fail above.
+    level: CheckLevel
+    against: RestReference
+    # Percent of the character's pixels whose colour on white differs from
+    # the drawing's by more than 32 of 255 in a channel, and from every
+    # drawing pixel within 1 px: the benchmark's rest number.
+    differs: float
+    # The same without the 1 px allowance.
+    differs_unshifted: float
+    # Pixels the drawing paints or the rest pose draws.
+    character_pixels: int
+    # Of those, the ones `differs` counts.
+    differing_pixels: int
+    # Pixels per world unit the rest pose was drawn at.
+    scale: float
+    # The differing pixels grouped by the part that draws them, most first.
+    problems: list[CheckProblem]
+
+
+@dataclass(frozen=True, kw_only=True)
+class SeamsCheck:
+    """[`Command::CheckSeams`]: gaps, tears and detached pieces over every
+    frame of a clip, or over the standard poses.
+    """
+
+    # Fail when a problem shows at the size a person sees the character.
+    level: CheckLevel
+    gaps: int
+    tears: int
+    detached: int
+    runs: list[CheckedRun]
+    # Pixels per world unit the frames were drawn at.
+    scale: float
+    # Each found once, at the frame it is worst in, the worst first.
+    problems: list[CheckProblem]
+
+
+@dataclass(frozen=True, kw_only=True)
+class MotionCheck:
+    """[`Command::CheckMotion`]: unsteadiness over a clip, played on to rest."""
+
+    level: CheckLevel
+    jitters: int
+    unsettled: int
+    jumps: int
+    runs: list[CheckedRun]
+    # The worst first.
+    problems: list[CheckProblem]
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckRun:
+    """What [`Command::CheckAll`] found, as it keeps it beside a version."""
+
+    # The version checked; absent for the live model.
+    version: int | None = None
+    # The session's revision when the live model was checked.
+    rev: int | None = None
+    # Milliseconds since the Unix epoch; 0 where the editor has no clock.
+    time: int
+    # The worst of the checks'.
+    level: CheckLevel
+    # One line for a person, such as `rest 1.0 %, seams 0, motion 1 warn`.
+    line: str
+    rest: RestCheck | None = None
+    # Why there is no rest check, such as a model with no drawing.
+    rest_skipped: str | None = None
+    seams: SeamsCheck
+    # Absent when no clip was checked.
+    motion: MotionCheck | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckSheetCell:
+    """One cell of a check's review sheet: a problem's frame, drawn round its
+    box, which is marked.
+    """
+
+    # Which of the reply's problems, in the order they are listed; for
+    # [`Command::CheckAll`], counted through rest, seams and motion in turn.
+    problem: int
+    # Its top-left corner in the PNG, in pixels.
+    x: int
+    y: int
+    size: tuple[int, int]
+    # What it was drawn through.
+    camera: Camera
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -7018,6 +7420,63 @@ class ResponseBodyModelDiff:
         return _wire_fields(self)
 
 
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyCheckRest:
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "check_rest"
+
+    check: RestCheck
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyCheckSeams:
+    """With a sheet, what each of its cells shows."""
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "check_seams"
+
+    check: SeamsCheck
+    sheet: list[CheckSheetCell] = field(default_factory=list)
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyCheckMotion:
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "check_motion"
+
+    check: MotionCheck
+    sheet: list[CheckSheetCell] = field(default_factory=list)
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResponseBodyCheckRun:
+    """What [`Command::CheckAll`] found, or kept for [`Command::CheckGet`];
+    `None` when it has not run for that version.
+    """
+
+    TAG_FIELD: ClassVar[str] = "result"
+    TAG: ClassVar[str] = "check_run"
+
+    run: CheckRun | None = None
+    sheet: list[CheckSheetCell] = field(default_factory=list)
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
 ResponseBody = (
     ResponseBodyMeshInfo
     | ResponseBodyModelStructure
@@ -7087,6 +7546,10 @@ ResponseBody = (
     | ResponseBodyVersion
     | ResponseBodyVersions
     | ResponseBodyModelDiff
+    | ResponseBodyCheckRest
+    | ResponseBodyCheckSeams
+    | ResponseBodyCheckMotion
+    | ResponseBodyCheckRun
 )
 
 RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
@@ -7158,6 +7621,10 @@ RESPONSE_BODY_VARIANTS: dict[str, type[ResponseBody]] = {
     "version": ResponseBodyVersion,
     "versions": ResponseBodyVersions,
     "model_diff": ResponseBodyModelDiff,
+    "check_rest": ResponseBodyCheckRest,
+    "check_seams": ResponseBodyCheckSeams,
+    "check_motion": ResponseBodyCheckMotion,
+    "check_run": ResponseBodyCheckRun,
 }
 
 
@@ -8135,6 +8602,11 @@ __all__ = [
     "VersionOpen",
     "ModelDiff",
     "VersionAccept",
+    "CheckRest",
+    "CheckSeams",
+    "CheckMotion",
+    "CheckAll",
+    "CheckGet",
     "Command",
     "COMMAND_VARIANTS",
     "parse_command",
@@ -8258,6 +8730,22 @@ __all__ = [
     "ModelChangeKind",
     "ModelChange",
     "FieldChange",
+    "CheckLevel",
+    "CheckSourceClip",
+    "CheckSourceAnimation",
+    "CheckSourcePoses",
+    "CheckSource",
+    "CHECK_SOURCE_VARIANTS",
+    "parse_check_source",
+    "CheckProblemKind",
+    "CheckProblem",
+    "CheckedRun",
+    "RestReference",
+    "RestCheck",
+    "SeamsCheck",
+    "MotionCheck",
+    "CheckRun",
+    "CheckSheetCell",
     "ReadOnlyModel",
     "ReadOnlyOpenElsewhere",
     "ReadOnly",
@@ -8418,6 +8906,10 @@ __all__ = [
     "ResponseBodyVersion",
     "ResponseBodyVersions",
     "ResponseBodyModelDiff",
+    "ResponseBodyCheckRest",
+    "ResponseBodyCheckSeams",
+    "ResponseBodyCheckMotion",
+    "ResponseBodyCheckRun",
     "ResponseBody",
     "RESPONSE_BODY_VARIANTS",
     "parse_response_body",

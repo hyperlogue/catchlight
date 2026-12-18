@@ -828,6 +828,18 @@ impl Editor {
             | Command::VersionOpen { .. }
             | Command::VersionAccept { .. }) => self.version(command, stamp, payload),
             Command::ModelDiff { session, from, to } => self.model_diff(session, from, to),
+            #[cfg(not(target_arch = "wasm32"))]
+            command @ (Command::CheckRest { .. }
+            | Command::CheckSeams { .. }
+            | Command::CheckMotion { .. }
+            | Command::CheckAll { .. }
+            | Command::CheckGet { .. }) => self.check(command, attachments, payload),
+            #[cfg(target_arch = "wasm32")]
+            Command::CheckRest { .. }
+            | Command::CheckSeams { .. }
+            | Command::CheckMotion { .. }
+            | Command::CheckAll { .. }
+            | Command::CheckGet { .. } => Err(EditorError::NativeOnly),
             Command::PresenceGet { session } => self.with_session_captured(session, |s| {
                 Ok(ResponseBody::Presence {
                     presence: s.presence.clone(),
