@@ -399,9 +399,10 @@ version is the user's call: `version list` marks the accepted one, and run
 
 `diff` says what changed between two of the session's models: a version
 (`v3`), a revision `history` lists (`r12`), or `live`, the default `--to`.
-It prints at most twenty plain lines, such as `hair-back: motion response
-stiffness 0.4 → 0.25` or `added expression "smile"`; `--json` gives every
-changed item with its fields before and after. Tuning is compared too.
+It prints at most twenty plain lines that name items as the user does,
+such as `hair back: motion damping 0.69 → 0.89` or `added expression
+"smile"`; `--json` gives every changed item by its Id, with its fields
+before and after. Tuning is compared too.
 
 ```sh
 catchlight-editor-cli diff --from v3               # what changed since version 3

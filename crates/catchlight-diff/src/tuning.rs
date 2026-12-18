@@ -16,6 +16,7 @@ pub fn tuning(a: Option<&TuningSummary>, b: Option<&TuningSummary>) -> Diff {
             changes.push(Change {
                 kind: Kind::Tuning,
                 item: Some(id.clone()),
+                name: Some(descriptor.name.clone()),
                 what: What::Added,
                 fields: fields(b, id, descriptor)
                     .into_iter()
@@ -33,6 +34,7 @@ pub fn tuning(a: Option<&TuningSummary>, b: Option<&TuningSummary>) -> Diff {
             changes.push(Change {
                 kind: Kind::Tuning,
                 item: Some(id.clone()),
+                name: Some(before.name.clone()),
                 what: What::Removed,
                 fields: fields(a, id, before)
                     .into_iter()
@@ -59,6 +61,7 @@ pub fn tuning(a: Option<&TuningSummary>, b: Option<&TuningSummary>) -> Diff {
             changes.push(Change {
                 kind: Kind::Tuning,
                 item: Some(id.clone()),
+                name: Some(after.name.clone()),
                 what: What::Changed,
                 fields: changed,
             });

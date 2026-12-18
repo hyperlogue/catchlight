@@ -6733,8 +6733,9 @@ class ResponseBodyModelDiff:
     # By kind, and within a kind added items first, then the rest by
     # key. Empty when the two models are the same.
     changes: list[ModelChange]
-    # The same for a person, in at most twenty plain lines such as
-    # `hair-back: motion response stiffness 0.4 → 0.25`.
+    # The same for a person, in at most twenty plain lines that name
+    # items by their names, such as `hair back: motion damping 0.69 →
+    # 0.89`.
     summary: list[str]
 
     def to_wire(self) -> dict[str, Any]:

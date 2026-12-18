@@ -23,6 +23,7 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
         node_kind,
         keyed(&a.doc.nodes, |n| n.id.to_string()),
         keyed(&b.doc.nodes, |n| n.id.to_string()),
+        |n| Some(n.name.clone()),
         node_fields,
         &mut out,
     );
@@ -31,6 +32,7 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
         |_| Kind::Param,
         keyed(&a.doc.params, |p| p.id.to_string()),
         keyed(&b.doc.params, |p| p.id.to_string()),
+        |p| Some(p.name.clone()),
         param_fields,
         &mut out,
     );
@@ -39,6 +41,7 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
         |_| Kind::Texture,
         keyed(&a.textures, |t| t.id.to_string()),
         keyed(&b.textures, |t| t.id.to_string()),
+        |_| None,
         texture_fields,
         &mut out,
     );
@@ -47,6 +50,7 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
         |_| Kind::Binding,
         keyed(&a.doc.bindings, binding_key),
         keyed(&b.doc.bindings, binding_key),
+        |_| None,
         binding_fields,
         &mut out,
     );
@@ -55,6 +59,7 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
         |_| Kind::Weld,
         keyed(&a.doc.welds, weld_key),
         keyed(&b.doc.welds, weld_key),
+        |_| None,
         weld_fields,
         &mut out,
     );
@@ -73,6 +78,7 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
         |_| Kind::Animation,
         keyed(&clips_a, |clip| clip.name.clone()),
         keyed(&clips_b, |clip| clip.name.clone()),
+        |_| None,
         animation_fields,
         &mut out,
     );
@@ -93,6 +99,7 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
             |_| kind,
             keyed(&members_a, |member| member.name.clone()),
             keyed(&members_b, |member| member.name.clone()),
+            |_| None,
             expression_fields,
             &mut out,
         );
@@ -104,6 +111,7 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
         out.push(Change {
             kind: Kind::Model,
             item: None,
+            name: None,
             what: What::Changed,
             fields: Vec::new(),
         });
@@ -191,18 +199,21 @@ fn keyed<T>(items: &[T], key: impl Fn(&T) -> String) -> Keyed<'_, T> {
 
 type Fields = BTreeMap<String, String>;
 
-/// `category` is what a reorder is reported as; `kind` is each item's own.
+/// `category` is what a reorder is reported as; `kind` is each item's own,
+/// and `name` what a person calls it, if anything.
 fn compare<T: PartialEq>(
     category: Kind,
     kind: impl Fn(&T) -> Kind,
     a: Keyed<'_, T>,
     b: Keyed<'_, T>,
+    name: impl Fn(&T) -> Option<String>,
     fields: impl Fn(&T) -> Fields,
     out: &mut Vec<Change>,
 ) {
-    let change = |kind, key: &String, what, fields| Change {
+    let change = |kind, key: &String, item: &T, what, fields| Change {
         kind,
         item: Some(key.clone()),
+        name: name(item),
         what,
         fields,
     };
@@ -216,7 +227,7 @@ fn compare<T: PartialEq>(
                     after: Some(value),
                 })
                 .collect();
-            out.push(change(kind(right), key, What::Added, listed));
+            out.push(change(kind(right), key, right, What::Added, listed));
         }
     }
     for (key, left) in &a.by_key {
@@ -230,7 +241,7 @@ fn compare<T: PartialEq>(
                         after: None,
                     })
                     .collect();
-                out.push(change(kind(left), key, What::Removed, listed));
+                out.push(change(kind(left), key, left, What::Removed, listed));
             }
             Some(right) if left != right => {
                 let own = if kind(right) == Kind::MotionResponse {
@@ -249,10 +260,10 @@ fn compare<T: PartialEq>(
                     }
                 }
                 if !mine.is_empty() || mesh.is_empty() {
-                    out.push(change(own, key, What::Changed, mine));
+                    out.push(change(own, key, right, What::Changed, mine));
                 }
                 if !mesh.is_empty() {
-                    out.push(change(Kind::Mesh, key, What::Changed, mesh));
+                    out.push(change(Kind::Mesh, key, right, What::Changed, mesh));
                 }
             }
             Some(_) => {}
@@ -270,6 +281,7 @@ fn compare<T: PartialEq>(
         out.push(Change {
             kind: category,
             item: None,
+            name: None,
             what: What::Reordered,
             fields: Vec::new(),
         });
@@ -306,6 +318,7 @@ fn extensions(a: &ClmStructure, b: &ClmStructure, out: &mut Vec<Change>) {
         |key: &str, what, before: Option<&ClmExtension>, after: Option<&ClmExtension>| Change {
             kind: Kind::Extension,
             item: Some(key.to_owned()),
+            name: None,
             what,
             fields: vec![Field {
                 name: "value".to_owned(),

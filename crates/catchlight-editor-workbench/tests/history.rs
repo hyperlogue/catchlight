@@ -12,29 +12,18 @@
 mod common;
 
 use catchlight_editor_protocol::{
-    Command, EditStamp, NodeId, NodeKindArg, Request, ResponseBody, ReviewAuthor, SessionId,
+    Command, EditStamp, Request, ResponseBody, ReviewAuthor, SessionId,
 };
 use catchlight_editor_workbench::room::history::FIRST_CHANGES;
 use catchlight_editor_workbench::room::{InspectTab, LookTool};
 use catchlight_editor_workbench::workspace::LeftTab;
 
-use common::{Bench, body, gated, root};
+use common::{Bench, add_group, body, gated, root};
 
 fn claude() -> ReviewAuthor {
     ReviewAuthor::Agent {
         id: "claude:s1".into(),
         name: "Claude".into(),
-    }
-}
-
-/// A group under `parent` whose Id is its name, so changes name it.
-fn add_group(session: SessionId, parent: NodeId, name: &str) -> Command {
-    Command::NodeAdd {
-        session,
-        parent,
-        kind: NodeKindArg::Group,
-        name: Some(name.into()),
-        node: Some(NodeId::new(name.to_lowercase().replace(' ', "-")).unwrap()),
     }
 }
 
@@ -137,15 +126,12 @@ fn the_round_card_says_what_changed_since_the_round_before() {
         .changed
         .unwrap();
     assert_eq!(changed.lines.len(), count);
-    for added in ["hair", "fringe", "scarf", "bow-4"] {
-        assert!(
-            changed.lines.iter().any(|l| l.ends_with(added)),
-            "{added}: {:?}",
-            changed.lines
-        );
+    for added in ["Hair", "Fringe", "Scarf", "Bow 4"] {
+        let line = format!("added node {added}");
+        assert!(changed.lines.contains(&line), "{line}: {:?}", changed.lines);
     }
     assert!(
-        !changed.lines.iter().any(|l| l.ends_with("hat")),
+        !changed.lines.iter().any(|l| l.ends_with("Hat")),
         "after v2"
     );
     assert_eq!(changed.more.unwrap().label, "Show fewer");
@@ -185,7 +171,7 @@ fn the_round_card_says_what_changed_since_the_round_before() {
         .unwrap();
     assert_eq!(changed.notes, ["Claude: tidy the hat"]);
     assert_eq!(changed.lines.len(), 1);
-    assert!(changed.lines[0].ends_with("hat"), "{:?}", changed.lines);
+    assert_eq!(changed.lines, ["added node Hat"], "by its name");
     assert!(changed.more.is_none() && changed.note.is_none());
 }
 

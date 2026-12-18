@@ -12,9 +12,10 @@ const MOST_LINES: usize = 20;
 const MOST_FIELDS: usize = 3;
 
 impl Diff {
-    /// Lines such as `added expression "smile"` or `hair: motion response
-    /// period_s 0.4 → 0.25`, at most twenty. A raw extension value is left
-    /// out where its animations, expressions or visemes say what changed.
+    /// Lines such as `added expression "smile"` or `Hair: motion period 0.4
+    /// → 0.25 s`, at most twenty, naming nodes, params and tuning controls
+    /// by their names. A raw extension value is left out where its
+    /// animations, expressions or visemes say what changed.
     #[must_use]
     pub fn summary(&self) -> Vec<String> {
         let mut lines: Vec<String> = Vec::new();
@@ -50,7 +51,7 @@ impl Diff {
 
 fn describe(change: &Change) -> Vec<String> {
     let noun = change.kind.noun();
-    let item = change.label();
+    let item = change.called();
     match change.what {
         What::Added => vec![format!("added {noun} {item}")],
         What::Removed => vec![format!("removed {noun} {item}")],
@@ -63,12 +64,13 @@ fn describe(change: &Change) -> Vec<String> {
         }
         What::Changed if change.fields.is_empty() => vec![format!("{item}: {noun} changed")],
         What::Changed if change.fields.len() > MOST_FIELDS => {
-            let named: Vec<&str> = change.fields[..MOST_FIELDS]
+            let named: Vec<String> = change.fields[..MOST_FIELDS]
                 .iter()
-                .map(|f| f.name.as_str())
+                .map(|f| plain_field(change.kind, &f.name).0)
                 .collect();
             vec![format!(
-                "{item}: {noun} {} and {} more changed",
+                "{item}: {}{} and {} more changed",
+                what_of(change.kind),
                 named.join(", "),
                 change.fields.len() - MOST_FIELDS
             )]
@@ -76,23 +78,100 @@ fn describe(change: &Change) -> Vec<String> {
         What::Changed => change
             .fields
             .iter()
-            .map(|field| format!("{item}: {noun} {}", field_change(field)))
+            .map(|field| {
+                format!(
+                    "{item}: {}{}",
+                    what_of(change.kind),
+                    field_change(change.kind, field)
+                )
+            })
             .collect(),
     }
 }
 
-/// `name before → after`, without the digests that tell large values apart.
-fn field_change(field: &Field) -> String {
-    let show = |value: &Option<String>| {
-        value
-            .as_deref()
-            .map_or_else(|| "(none)".to_owned(), |v| undigested(v).to_owned())
+/// The word before a changed field: none for a node, whose name says it.
+const fn what_of(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Node => "",
+        Kind::MotionResponse => "motion ",
+        Kind::Mesh => "mesh ",
+        Kind::Param => "param ",
+        Kind::Texture => "texture ",
+        Kind::Binding => "binding ",
+        Kind::Weld => "weld ",
+        Kind::Animation => "animation ",
+        Kind::Expression => "expression ",
+        Kind::Viseme => "viseme ",
+        Kind::Extension => "extension ",
+        Kind::Tuning => "tuning ",
+        Kind::Model => "model ",
+    }
+}
+
+/// A node's field as a person says it, with the unit its values are in:
+/// `damping_ratio` as `damping`, `period_s` as `period` in seconds,
+/// `translation.x` as `translation x`. Other kinds' fields name controls
+/// and params by Id, so they stay as they are.
+fn plain_field(kind: Kind, name: &str) -> (String, &'static str) {
+    if !matches!(kind, Kind::Node | Kind::Mesh | Kind::MotionResponse) {
+        return (name.to_owned(), "");
+    }
+    match (name, name.strip_suffix("_s")) {
+        ("damping_ratio", _) => ("damping".to_owned(), ""),
+        (_, Some(name)) => (name.replace(['_', '.'], " "), " s"),
+        (name, None) => (name.replace(['_', '.'], " "), ""),
+    }
+}
+
+/// `name before → after`, without the digests that tell large values apart
+/// and with numbers to a few figures, as many more as tell the two apart.
+fn field_change(kind: Kind, field: &Field) -> String {
+    let (name, unit) = plain_field(kind, &field.name);
+    let before = field.before.as_deref().map(undigested);
+    let after = field.after.as_deref().map(undigested);
+    if before != after {
+        for extra in 0..=MORE_PLACES {
+            let show = |value: Option<&str>| {
+                value.map_or_else(|| "(none)".to_owned(), |v| rounded(v, extra))
+            };
+            let (was, is) = (show(before), show(after));
+            if was != is {
+                return format!("{name} {was} → {is}{unit}");
+            }
+        }
+    }
+    format!("{name} changed")
+}
+
+/// How many more places a number may show past its first few, to differ
+/// from the other side's.
+const MORE_PLACES: usize = 6;
+
+/// A number to two places from 1 up and to two significant figures below
+/// it, with `extra` places more; any other value as it is.
+fn rounded(value: &str, extra: usize) -> String {
+    let Ok(number) = value.parse::<f64>() else {
+        return value.to_owned();
     };
-    let (before, after) = (show(&field.before), show(&field.after));
-    if before == after {
-        format!("{} changed", field.name)
+    if !number.is_finite() || number == 0.0 {
+        return value.to_owned();
+    }
+    let mut places = 2;
+    if number.abs() < 1.0 {
+        places = 1;
+        let mut scaled = number.abs();
+        while scaled < 1.0 && places < 20 {
+            scaled *= 10.0;
+            places += 1;
+        }
+    }
+    let places = places + extra;
+    let text = format!("{number:.places$}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" {
+        "0".to_owned()
     } else {
-        format!("{} {before} → {after}", field.name)
+        text.to_owned()
     }
 }
 

@@ -223,11 +223,11 @@ fn a_version_and_the_live_model_differ_by_each_edit_since() {
         (Some("0"), Some("1"))
     );
     for line in [
-        "added param smile",
-        "added node hair",
+        "added param Smile",
+        "added node Hair",
         "added animation \"grin\"",
         "added expression \"happy\"",
-        "shift: tuning value 0 → 1",
+        "Shift: tuning value 0 → 1",
     ] {
         assert!(
             summary.iter().any(|l| l == line),
@@ -286,7 +286,7 @@ fn two_revisions_differ_by_the_edits_between_them_tuning_included() {
             ModelChangeKind::Added
         )]
     );
-    assert_eq!(summary, ["added param smile"]);
+    assert_eq!(summary, ["added param Smile"]);
 
     let last = rev(&editor, session);
     let tuned = diff(
@@ -296,7 +296,7 @@ fn two_revisions_differ_by_the_edits_between_them_tuning_included() {
         Some(ModelAt::Revision { revision: last }),
     );
     assert!(
-        tuned.1.iter().any(|l| l == "shift: tuning value 0 → 1"),
+        tuned.1.iter().any(|l| l == "Shift: tuning value 0 → 1"),
         "{tuned:#?}"
     );
 
@@ -310,7 +310,7 @@ fn two_revisions_differ_by_the_edits_between_them_tuning_included() {
     );
     let (_, summary) = diff(&editor, session, ModelAt::Revision { revision: last }, None);
     assert!(
-        summary.iter().any(|l| l == "shift: tuning value 1 → 0"),
+        summary.iter().any(|l| l == "Shift: tuning value 1 → 0"),
         "{summary:#?}"
     );
 }

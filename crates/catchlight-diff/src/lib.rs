@@ -100,6 +100,9 @@ pub struct Change {
     pub kind: Kind,
     /// Its Id, key or name; absent for a reorder and for [`Kind::Model`].
     pub item: Option<String>,
+    /// What a person calls it where that is not its key: a node's, param's
+    /// or tuning control's name, as the side that still has it names it.
+    pub name: Option<String>,
     pub what: What,
     /// Every field of an added or removed item; the fields that differ of a
     /// changed one, none when its difference has no field of its own.
@@ -114,6 +117,14 @@ impl Change {
         match self.kind {
             Kind::Animation | Kind::Expression | Kind::Viseme => format!("{item:?}"),
             _ => item.to_owned(),
+        }
+    }
+
+    /// Its item as a person reads it: by its name where it has one.
+    fn called(&self) -> String {
+        match self.name.as_deref() {
+            Some(name) if !name.trim().is_empty() => name.to_owned(),
+            _ => self.label(),
         }
     }
 }

@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "a test aborts on a broken model")]
 //! The kinds a model diff names beyond `catchlight-cli diff`'s own tests,
-//! and the summary it reads as.
+//! and the summary a person reads it as: by names, in plain words.
 
 use std::collections::BTreeMap;
 
@@ -8,7 +8,7 @@ use catchlight_core::formats::clm::{ClmFile, ClmMesh, ClmNodeKind};
 use catchlight_core::{
     Model, ModelNode, ModelNodeKind, ModelParam, ModelPart, MotionResponse, Name, NodeId, ParamId,
 };
-use catchlight_diff::{Change, Field, Kind, What, files, tuning};
+use catchlight_diff::{Change, Diff, Field, Kind, What, files, tuning};
 use catchlight_extension_expressions::{Expression, Expressions, Group, Setting};
 use catchlight_project::tuning::{Control, Descriptor, TuningSummary, TuningValue};
 
@@ -86,14 +86,60 @@ fn a_motion_response_is_its_own_kind_and_still_a_node_in_a_line() {
         [Change {
             kind: Kind::MotionResponse,
             item: Some("hair".into()),
+            name: Some("Hair".into()),
             what: What::Changed,
             fields: vec![field("period_s", "0.4", "0.25")],
         }]
     );
     assert_eq!(diff.lines(), ["~ node hair period_s: 0.4 -> 0.25"]);
+    assert_eq!(diff.summary(), ["Hair: motion period 0.4 → 0.25 s"]);
+}
+
+#[test]
+fn a_summary_shows_numbers_to_a_few_figures_and_more_where_they_would_read_the_same() {
+    let of = |change| {
+        let mut diff = Diff::default();
+        diff.changes = vec![change];
+        diff
+    };
+    let hair = |fields| Change {
+        kind: Kind::MotionResponse,
+        item: Some("motion/back_hair_chain_1_link_1".into()),
+        name: Some("hair back".into()),
+        what: What::Changed,
+        fields,
+    };
+    let changed = |fields| of(hair(fields));
     assert_eq!(
-        diff.summary(),
-        ["hair: motion response period_s 0.4 → 0.25"]
+        changed(vec![
+            field("damping_ratio", "0.6868657", "0.8929254"),
+            field("period_s", "0.5876374", "0.9402198"),
+        ])
+        .summary(),
+        [
+            "hair back: motion damping 0.69 → 0.89",
+            "hair back: motion period 0.59 → 0.94 s"
+        ]
+    );
+    assert_eq!(
+        changed(vec![field("damping_ratio", "0.6868657", "0.6871")]).summary(),
+        ["hair back: motion damping 0.6869 → 0.6871"]
+    );
+    assert_eq!(
+        changed(vec![field("period_s", "0.0055555557", "12.3456")]).summary(),
+        ["hair back: motion period 0.0056 → 12.35 s"]
+    );
+    assert_eq!(
+        changed(vec![field("period_s", "0.5", "0.5000000001")]).summary(),
+        ["hair back: motion period changed"]
+    );
+    let unnamed = of(Change {
+        name: None,
+        ..hair(Vec::new())
+    });
+    assert_eq!(
+        unnamed.summary(),
+        ["motion/back_hair_chain_1_link_1: motion response changed"]
     );
 }
 
@@ -133,8 +179,8 @@ fn a_mesh_is_its_own_change_and_its_node_s_fields_in_a_line() {
     assert_eq!(
         diff.summary(),
         [
-            "body: node z_order 0 → 2",
-            "body: mesh verts 0 values → 8 values"
+            "Body: z order 0 → 2",
+            "Body: mesh verts 0 values → 8 values"
         ]
     );
 }
@@ -182,6 +228,7 @@ fn expressions_and_visemes_are_named_and_their_extension_left_out_of_the_summary
         Change {
             kind: Kind::Expression,
             item: Some("smile".into()),
+            name: None,
             what: What::Changed,
             fields: vec![field("control mouth.smile", "0.5", "1")],
         }
@@ -217,7 +264,7 @@ fn an_added_item_carries_its_fields_as_they_are() {
         after: Some("1".into()),
     }));
     assert_eq!(diff.lines(), ["+ param brow"]);
-    assert_eq!(diff.summary(), ["added param brow"]);
+    assert_eq!(diff.summary(), ["added param Brow"]);
 }
 
 fn sway(selected: Option<f64>) -> TuningSummary {
@@ -248,17 +295,18 @@ fn a_tuning_value_is_its_selection_else_its_default() {
         [Change {
             kind: Kind::Tuning,
             item: Some("hair_sway".into()),
+            name: Some("Hair sway".into()),
             what: What::Changed,
             fields: vec![field("value", "0.4", "0.25")],
         }]
     );
     assert_eq!(diff.lines(), ["~ tuning hair_sway value: 0.4 -> 0.25"]);
-    assert_eq!(diff.summary(), ["hair_sway: tuning value 0.4 → 0.25"]);
+    assert_eq!(diff.summary(), ["Hair sway: tuning value 0.4 → 0.25"]);
 
     assert!(tuning(Some(&sway(None)), Some(&sway(Some(0.4)))).is_empty());
     assert!(tuning(None, None).is_empty());
     let added = tuning(None, Some(&sway(None)));
-    assert_eq!(added.summary(), ["added tuning hair_sway"]);
+    assert_eq!(added.summary(), ["added tuning Hair sway"]);
 }
 
 #[test]
@@ -280,6 +328,6 @@ fn a_long_summary_says_how_much_it_left_out() {
     }
     let summary = files(&file(&base), &file(&changed)).summary();
     assert_eq!(summary.len(), 20);
-    assert_eq!(summary[0], "added param p00");
+    assert_eq!(summary[0], "added param P");
     assert_eq!(summary[19], "and 11 more changes");
 }

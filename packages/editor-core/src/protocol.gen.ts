@@ -2970,8 +2970,9 @@ export type ResponseBody =
      */
     changes: Array<ModelChange>,
     /**
-     * The same for a person, in at most twenty plain lines such as
-     * `hair-back: motion response stiffness 0.4 → 0.25`.
+     * The same for a person, in at most twenty plain lines that name
+     * items by their names, such as `hair back: motion damping 0.69 →
+     * 0.89`.
      */
     summary: Array<string>,
   };
