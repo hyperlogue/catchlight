@@ -173,6 +173,12 @@ Operation names follow the commands. A shape the editor does not accept is
 refused before anything changes, with the reason. `request -` sends any
 protocol command as JSON on stdin when no typed command fits.
 
+`mesh get <node>` prints a mesh as the JSON `mesh set <node> --file`
+reads back. `deform get --node <node> --param <id>` prints the per-vertex
+offsets of a deform binding, such as a mesh group's, cell by cell, and
+`deform scale --node <node> --param <id> --by 0.5` scales them in one edit
+(`--by 1,0.5` scales only the vertical part; `--cell x,y` picks one cell).
+
 `node response <node> response.json` sets a motion response's inputs,
 period and damping as `node info` prints them. `structure import
 <structure.json> --parent <node> --texture <id>=<file.png>` adds the nodes of
