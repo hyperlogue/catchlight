@@ -269,9 +269,15 @@ pub fn scene(path: &Path, layout: Option<&Path>, check: bool) -> Result<serde_js
         let plan = value
             .validate(&model)
             .map_err(|e| Error::Scene(e.to_string()))?;
-        return Ok(
-            serde_json::json!({"planes":plan.layout.planes.len(),"warnings":plan.warnings,"nodes":plan.routes.len()}),
-        );
+        let mut warnings = plan.warnings.clone();
+        for id in plan.mismatched_slots(&model).keys() {
+            warnings.push(format!(
+                "cast slot {id} preset differs from its embedded occupant"
+            ));
+        }
+        return Ok(serde_json::json!({
+            "planes": plan.layout.planes.len(), "warnings": warnings, "nodes": plan.routes.len(),
+        }));
     }
     Ok(serde_json::to_value(value)?)
 }

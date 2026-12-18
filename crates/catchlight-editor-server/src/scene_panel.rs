@@ -250,6 +250,15 @@ pub(crate) fn panel(s: &Session, selection: Option<&NodeId>) -> Result<Panel> {
             literal("depth", "Depth", &json!(0)),
         ],
     );
+    if layout
+        .layers()
+        .flat_map(|l| &l.items)
+        .filter(|i| matches!(i, Item::Remainder { .. }))
+        .count()
+        != 1
+    {
+        base.form("Repair remainder", "", "repair_remainder", vec![]);
+    }
     if s.model.extension::<Scene>().is_ok() {
         base.form("Remove scene layout", "", "clear", vec![]);
     }
@@ -816,8 +825,18 @@ pub(crate) fn command(
             update: json!({"id":v["id"],"cast":cast,"models":models,"if_revision":0,"action":"set"}),
         });
     }
-    let mut layout = json!(layout(s)?);
-    form.apply(&mut layout)?;
+    let authored = layout(s)?;
+    let layout = if form.op == "repair_remainder" {
+        json!(
+            authored
+                .repair_remainder(&s.model)
+                .map_err(|e| EditorError::BadTarget(e.to_string()))?
+        )
+    } else {
+        let mut data = json!(authored);
+        form.apply(&mut data)?;
+        data
+    };
     Ok(Command::SceneSet {
         session,
         if_rev,

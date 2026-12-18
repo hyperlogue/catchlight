@@ -184,6 +184,16 @@ fn zone_swap_missing_and_explicit_override() {
         .extension_or_default::<Humanoid>()
         .unwrap()
         .set_zone("studio.forearms", [wrist]);
+    let mut warnings = vec![];
+    let view = layout
+        .preview_placement(&model, "guest", &placement, &mut warnings)
+        .unwrap();
+    assert_eq!(view.routes.layers[&id("wrist")], "characters");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("wrist") && w.contains("studio.forearms"))
+    );
     let error = layout.place(&model, "guest", &placement).unwrap_err().0;
     assert!(error.contains("studio.forearms") && error.contains("wrist") && error.contains("arm"));
     assert!(
@@ -204,5 +214,95 @@ fn recipe_round_trips_slot_and_zone_defaults() {
     assert_eq!(
         recipe,
         serde_json::from_value(serde_json::to_value(&recipe).unwrap()).unwrap()
+    );
+}
+
+#[test]
+fn a_new_cross_plane_dependency_recovers_only_its_conflicting_assignments() {
+    use catchlight_core::{
+        MaskMode, ModelMeshGroup, ModelPart, ModelWeld, SlotId, SlotPair,
+        formats::clm::{ClmIndices, ClmMesh},
+    };
+    let mesh = ClmMesh {
+        verts: vec![0., 0., 1., 0., 0., 1.],
+        uvs: vec![0., 0., 1., 0., 0., 1.],
+        indices: ClmIndices::U16(vec![0, 1, 2]),
+        origin: [0.; 2],
+    };
+    for link in ["mask", "weld", "mesh_group"] {
+        let mut m = Model::new();
+        let root = m.root().unwrap().clone();
+        let part = || ModelNodeKind::Part(ModelPart::new(mesh.clone()));
+        let a = child(&mut m, &root, "table", part());
+        let b = child(&mut m, &root, "beam", part());
+        let group = child(
+            &mut m,
+            &root,
+            "grid",
+            ModelNodeKind::MeshGroup(ModelMeshGroup::new(mesh.clone())),
+        );
+        child(&mut m, &root, "other", part());
+        let layout:Layout = serde_json::from_value(json!({"reference_height": 100, "planes":[
+            {"id":"people","depth":0,"layers":[{"id":"middle","items":[{"id":"rest","remainder":true}]}]},
+            {"id":"desk","depth":0,"layers":[{"id":"front","items":[
+                {"id":"wood","nodes":["table"]},{"id":"lamp","nodes":["other"]}
+            ]}]}
+        ]})).unwrap();
+        layout.validate(&m).unwrap();
+        match link {
+            "mask" => m.mask_add(&a, &b, MaskMode::Mask).unwrap(),
+            "weld" => {
+                let slot = SlotId::new("seam").unwrap();
+                for n in [&a, &b] {
+                    m.slot_add(n, slot.clone()).unwrap();
+                    m.slot_fill(n, &slot, 0).unwrap();
+                }
+                m.set_welds(vec![ModelWeld::new(
+                    a.clone(),
+                    b.clone(),
+                    vec![SlotPair {
+                        a: slot.clone(),
+                        b: slot,
+                        weight: 0.5,
+                    }],
+                )])
+                .unwrap();
+            }
+            _ => m.reparent(&a, &group).unwrap(),
+        };
+        assert!(layout.validate(&m).is_err());
+        let plan = layout.resolve(&m).unwrap();
+        assert!(plan.warnings.iter().any(|w| w.contains("table")));
+        assert_eq!(plan.routes[&a].layer, "middle");
+        assert_eq!(plan.routes[&id("other")].layer, "front");
+        assert!(layout.validate(&m).is_err());
+    }
+}
+
+#[test]
+fn remainder_repair_preserves_file_order_and_uses_the_first_zero_plane() {
+    let m = set();
+    let mut layout = studio();
+    layout.planes[0].depth = 0.;
+    let first = layout.planes[1].layers[0].items.remove(0);
+    let repaired = layout.repair_remainder(&m).unwrap();
+    assert!(repaired.validate(&m).is_ok());
+    assert!(matches!(
+        repaired.planes[0].layers[0].items[0],
+        Item::Remainder { .. }
+    ));
+    layout.planes[0].layers[0].items.push(first);
+    layout.planes[1].layers[0].items.push(Item::Remainder {
+        id: "duplicate".into(),
+        remainder: true,
+        blend_mode: catchlight_core::BlendMode::Normal,
+    });
+    layout.planes[0].depth = 2.;
+    assert_eq!(layout.resolve(&m).unwrap().warnings.len(), 1);
+    let repaired = layout.repair_remainder(&m).unwrap();
+    assert_eq!(repaired.planes[0].id, "sky");
+    assert_eq!(
+        repaired.validate(&m).unwrap().routes[m.root().unwrap()].owner,
+        "unassigned"
     );
 }

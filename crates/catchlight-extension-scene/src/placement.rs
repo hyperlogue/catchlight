@@ -184,6 +184,29 @@ impl Layout {
         id: &str,
         placement: &Placement,
     ) -> Result<ResolvedPlacement> {
+        self.place_with(model, id, placement, true, &mut Vec::new())
+    }
+
+    /// Re-evaluate a previously valid Project placement after a rig edit.
+    /// A broken binding inherits its parent until the author repairs it.
+    pub fn preview_placement(
+        &self,
+        model: &Model,
+        id: &str,
+        placement: &Placement,
+        warnings: &mut Vec<String>,
+    ) -> Result<ResolvedPlacement> {
+        self.place_with(model, id, placement, false, warnings)
+    }
+
+    fn place_with(
+        &self,
+        model: &Model,
+        id: &str,
+        placement: &Placement,
+        strict: bool,
+        warnings: &mut Vec<String>,
+    ) -> Result<ResolvedPlacement> {
         check_id("placement", id)?;
         let mut defaults = vec![];
         let (layer, mut transform) = match (&placement.cast_slot, &placement.layer) {
@@ -274,8 +297,8 @@ impl Layout {
                 defaults: &defaults,
                 explicit: &placement.bindings,
             },
-            true,
-            &mut vec![],
+            strict,
+            warnings,
         )?;
         Ok(ResolvedPlacement {
             layer,

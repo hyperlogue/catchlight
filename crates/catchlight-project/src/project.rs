@@ -85,7 +85,17 @@ impl Contents {
     pub fn add(&mut self, name: impl Into<String>, model: Model) -> ModelId {
         let id = (1u64..)
             .map(|nth| ModelId::unchecked(format!("m{nth}")))
-            .find(|id| !self.models.contains_key(id))
+            .find(|id| {
+                !self.models.contains_key(id)
+                    && !self
+                        .casts
+                        .values()
+                        .filter_map(|saved| saved.cast.as_ref())
+                        .any(|cast| {
+                            cast.scene == id.as_str()
+                                || cast.placements.iter().any(|p| p.model == id.as_str())
+                        })
+            })
             .unwrap_or_else(|| ModelId::unchecked("m0".to_string()));
         let held = ProjectModel {
             name: name.into(),

@@ -128,6 +128,17 @@ pub struct Plan {
     pub warnings: Vec<String>,
 }
 
+impl Plan {
+    fn sorted(mut self) -> Self {
+        self.layout.planes.sort_by(|a, b| {
+            a.depth
+                .partial_cmp(&b.depth)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        self
+    }
+}
+
 impl Layout {
     pub fn plane_of(&self, layer: &str) -> Result<&Plane> {
         self.planes
@@ -154,13 +165,59 @@ impl Layout {
     }
 
     pub fn validate(&self, model: &Model) -> Result<Plan> {
-        self.compile(model, true)
+        let plan = self.compile(model, true)?;
+        self.dependencies(model, &plan.routes, true, &mut vec![])?;
+        Ok(plan.sorted())
     }
 
     /// Recovery is view-only. A caller that cannot obtain a plan should
     /// report the diagnostic and play the unmodified model.
     pub fn resolve(&self, model: &Model) -> Result<Plan> {
-        self.compile(model, false)
+        let mut plan = self.compile(model, false)?;
+        loop {
+            let conflicts =
+                plan.layout
+                    .dependencies(model, &plan.routes, false, &mut plan.warnings)?;
+            if conflicts.is_empty() {
+                return Ok(plan.sorted());
+            }
+            // Drop both conflicting overrides together. Re-evaluating inheritance
+            // can expose another conflict one level up the original tree.
+            let mut changed = false;
+            for item in plan
+                .layout
+                .planes
+                .iter_mut()
+                .flat_map(|p| &mut p.layers)
+                .flat_map(|l| &mut l.items)
+            {
+                if !conflicts.contains(item.id()) {
+                    continue;
+                }
+                match item {
+                    Item::Local { nodes, .. } => {
+                        changed |= !nodes.is_empty();
+                        nodes.clear();
+                    }
+                    Item::Slot { cast_slot, .. } => {
+                        changed |= cast_slot.default_occupant.take().is_some();
+                    }
+                    Item::Remainder { .. } => {}
+                }
+            }
+            if !changed {
+                return Err(Error("unresolvable plane dependencies".into()));
+            }
+            let mut next = plan.layout.compile(model, false)?;
+            plan.warnings.append(&mut next.warnings);
+            next.warnings = plan.warnings;
+            plan = next;
+        }
+    }
+
+    /// Preserve authored order and assignments. Dependency recovery stays view-only.
+    pub fn repair_remainder(&self, model: &Model) -> Result<Self> {
+        Ok(self.compile(model, false)?.layout)
     }
 
     fn compile(&self, model: &Model, strict: bool) -> Result<Plan> {
@@ -267,11 +324,6 @@ impl Layout {
             }
             Route { owner: id, layer }
         };
-        layout.planes.sort_by(|a, b| {
-            a.depth
-                .partial_cmp(&b.depth)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
         let mut routes = HashMap::new();
         let mut stack: Vec<_> = model
             .roots()
@@ -324,7 +376,13 @@ impl Layout {
                 }
             }
         }
-        layout.dependencies(model, &routes)?;
+        if !strict {
+            for layer in layout.planes.iter_mut().flat_map(|p| &mut p.layers) {
+                layer.items.retain(|item| {
+                    !matches!(item, Item::Remainder { .. }) || item.id() == remainder.owner
+                });
+            }
+        }
         Ok(Plan {
             layout,
             routes,
@@ -332,12 +390,24 @@ impl Layout {
         })
     }
 
-    fn dependencies(&self, model: &Model, routes: &HashMap<NodeId, Route>) -> Result<()> {
-        let same = |a: &NodeId, b: &NodeId, what: &str| -> Result<()> {
+    fn dependencies(
+        &self,
+        model: &Model,
+        routes: &HashMap<NodeId, Route>,
+        strict: bool,
+        warnings: &mut Vec<String>,
+    ) -> Result<HashSet<String>> {
+        let mut conflicts = HashSet::new();
+        let mut same = |a: &NodeId, b: &NodeId, what: &str| -> Result<()> {
             if let (Some(x), Some(y)) = (routes.get(a), routes.get(b))
                 && self.plane_of(&x.layer)?.id != self.plane_of(&y.layer)?.id
             {
-                return Err(Error(format!("{what} crosses planes between {a} and {b}")));
+                issue(
+                    strict,
+                    warnings,
+                    format!("{what} crosses planes between {a} and {b}"),
+                )?;
+                conflicts.extend([x.owner.clone(), y.owner.clone()]);
             }
             Ok(())
         };
@@ -362,7 +432,7 @@ impl Layout {
         for weld in model.welds() {
             same(weld.a(), weld.b(), "weld")?;
         }
-        Ok(())
+        Ok(conflicts)
     }
 }
 fn unique<'a>(set: &mut HashSet<&'a str>, kind: &str, id: &'a str) -> Result<()> {
