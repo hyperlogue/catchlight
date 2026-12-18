@@ -1091,7 +1091,7 @@ fn both_editors_can_author_a_cast_through_the_same_panel() {
     let store = MemoryStore::new();
     let mut contents = Contents::default();
     contents.add("Studio", Model::new());
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/models/mip_checker.clm");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/models/two_param_grid.clm");
     contents.add(
         "Guest",
         Model::from_clm_bytes(&std::fs::read(path).unwrap()).unwrap(),
