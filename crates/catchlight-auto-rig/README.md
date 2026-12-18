@@ -29,6 +29,11 @@ the model’s `catchlight.tuning` controls where available. Inspect them with
 `catchlight_project::tuning::read`, change one with `select`, or restore its
 default with `reset`. Playback exports contain only the resulting pose and art.
 
+To test changes without building the desktop editor, run
+`cargo run --release -p catchlight-auto-rig --example catchlight-auto-rig -- portrait.layers -o portrait.clp`.
+The example accepts repeated `--tune name=value` options. For `--head-graph`
+set `CATCHLIGHT_HRNETV2` to a local copy of the face landmark weights.
+
 For already repaired artwork, start with `Character::from_stack` before the
 head, chest and neck joins. Read the expression art once with
 `Character::guides` and reuse it with `build_with_guides` on clones of that

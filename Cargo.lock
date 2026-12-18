@@ -1884,6 +1884,7 @@ dependencies = [
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
  "catchlight-project",
+ "catchlight-project-file",
  "glam",
  "image",
  "rayon",
