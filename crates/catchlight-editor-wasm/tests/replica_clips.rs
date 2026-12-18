@@ -161,7 +161,9 @@ fn a_held_clip_shows_the_frame_it_is_seeked_to_whatever_frames_pass() {
 #[test]
 fn a_playing_clip_steps_on_frame_times_and_stops_at_its_end() {
     let mut replica = holding_review();
-    replica.change_clip(|clip| clip.play_from(0.0, 1.0)).unwrap();
+    replica
+        .change_clip(|clip| clip.play_from(0.0, 1.0))
+        .unwrap();
     assert!(replica.frame(1000.0), "starts on the first frame drawn");
     assert_eq!(replica.clip_status().unwrap().frame, 0);
     assert!(replica.frame(1250.0));
@@ -256,7 +258,10 @@ fn an_unplayable_clip_is_refused_with_its_reason() {
     let refused = replica
         .hold_review_clip(&review(vec![nameless]), None, 1, 0.0)
         .unwrap_err();
-    assert!(refused.starts_with("“Wave” cannot be played: "), "{refused}");
+    assert!(
+        refused.starts_with("“Wave” cannot be played: "),
+        "{refused}"
+    );
     assert!(replica.hold_review_clip("{", None, 1, 0.0).is_err());
     assert_eq!(
         replica.hold_animation("nope", 1, 0.0).unwrap_err(),
