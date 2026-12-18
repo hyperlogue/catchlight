@@ -17,6 +17,7 @@ use catchlight_editor_protocol::{
 use catchlight_editor_server::Attachments;
 use catchlight_editor_workbench::panels::review::Reviewer;
 use catchlight_editor_workbench::panels::versions::{LABEL_MAX, VersionsView, relative_time};
+use catchlight_editor_workbench::room::view::ViewMode;
 use catchlight_editor_workbench::{Answer, Guarded, Mode, PromptKind, Workbench};
 
 use common::{Bench, add_group, body, gated, root};
@@ -261,6 +262,23 @@ fn showing_another_version_replaces_the_first_and_back_closes_it() {
         wb.notices().last().unwrap().text,
         "Version 9 is not among this model's versions."
     );
+}
+
+#[test]
+fn going_back_while_a_version_opens_closes_its_viewer() {
+    let (mut bench, session) = bench();
+    save(&mut bench, session, "first");
+    let wb = &mut bench.workbench;
+    let job = wb.open_version(session, 1).unwrap().unwrap();
+    assert_eq!(wb.open_version(session, 1).unwrap(), Some(job));
+    wb.set_view_mode(session, ViewMode::Live).unwrap();
+    bench.settle();
+
+    assert!(bench.workbench.viewing(session).is_none());
+    let ResponseBody::Sessions { sessions, .. } = body(bench.agent(Command::SessionList)) else {
+        panic!("expected a session list");
+    };
+    assert!(sessions.iter().all(|s| s.viewing.is_none()));
 }
 
 #[test]

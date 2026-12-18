@@ -13,7 +13,7 @@ use catchlight_editor_protocol::{
 use catchlight_player::LiveInputValues;
 
 use crate::jobs::JobId;
-use crate::panels::versions::{Opening, Viewing};
+use crate::panels::versions::Viewing;
 use crate::replica::Replica;
 use crate::scene::{Pane, Panes, PixelRect, TimeLink};
 use crate::workbench::{Refusal, Workbench};
@@ -99,18 +99,11 @@ pub(crate) struct CompareSide {
     pub side: Side,
     /// A version's read-only session, once open; Live needs none.
     pub opened: Option<Viewing>,
-    /// Counts the versions asked for on this side, so an older answer is
-    /// dropped.
-    pub asked: u64,
 }
 
 impl CompareSide {
     const fn new(side: Side) -> Self {
-        Self {
-            side,
-            opened: None,
-            asked: 0,
-        }
+        Self { side, opened: None }
     }
 
     const fn ready(&self) -> bool {
@@ -555,7 +548,8 @@ impl Workbench {
     /// shows, else the newest; Compare compares the held version with
     /// Live, else [`Self::compare_default`].
     pub fn set_view_mode(&mut self, session: SessionId, mode: ViewMode) -> Result<(), Refusal> {
-        if self.view_mode(session) == Some(mode) {
+        // Live can still be showing while a version opens. Choosing it cancels that hold.
+        if mode != ViewMode::Live && self.view_mode(session) == Some(mode) {
             return Ok(());
         }
         match mode {
@@ -676,15 +670,15 @@ impl Workbench {
         } else {
             Which::A
         };
-        replica.panels.versions.asked += 1;
+        replica.panels.versions.pending_hold = None;
         replica.panels.view.compare = Some(Comparing {
             a: CompareSide {
+                side: a,
                 opened: a_open,
-                ..CompareSide::new(a)
             },
             b: CompareSide {
+                side: b,
                 opened: b_open,
-                ..CompareSide::new(b)
             },
             layout,
             wipe: 0.5,
@@ -715,30 +709,9 @@ impl Workbench {
         };
         let side = compare.side(which);
         if let (Side::Version(version), None) = (side.side, &side.opened) {
-            self.open_version_for(session, version, Opening::Side(which))?;
+            self.open_version_job(session, version)?;
         }
         Ok(())
-    }
-
-    /// The asked-for count for a side about to open, after bumping it.
-    pub(crate) fn ask_side(&mut self, session: SessionId, which: Which) -> Option<u64> {
-        let side = self.comparing_mut(session)?.side_mut(which);
-        side.asked += 1;
-        Some(side.asked)
-    }
-
-    /// Whether an answer opening `version` on a side is still wanted.
-    pub(crate) fn side_wants(
-        &self,
-        session: SessionId,
-        which: Which,
-        version: u64,
-        asked: u64,
-    ) -> bool {
-        self.comparing_state(session).is_some_and(|compare| {
-            let side = compare.side(which);
-            side.asked == asked && side.side == Side::Version(version) && side.opened.is_none()
-        })
     }
 
     /// A side's version opened: it takes the compare's camera and pose.
@@ -799,7 +772,6 @@ impl Workbench {
             return Ok(());
         }
         let was = std::mem::replace(compare.side_mut(which), CompareSide::new(side));
-        compare.side_mut(which).asked = was.asked;
         if let Some(viewing) = was.opened {
             self.close_viewer(viewing.session);
         }

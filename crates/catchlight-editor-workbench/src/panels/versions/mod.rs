@@ -9,6 +9,7 @@
 mod view;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use catchlight_editor_protocol::{
@@ -21,7 +22,7 @@ use crate::jobs::JobId;
 use crate::modes::Guarded;
 use crate::notices::NoticeLevel;
 use crate::replica::Replica;
-use crate::room::view::Which;
+use crate::room::view::{Side, Which};
 use crate::workbench::{Refusal, Workbench};
 
 pub use view::{
@@ -80,8 +81,10 @@ pub struct State {
     saving: usize,
     restoring: bool,
     pub(crate) viewing: Option<Viewing>,
-    /// Counts the versions asked to be held, so an older answer is dropped.
-    pub(crate) asked: u64,
+    /// The host shares a viewer for each version. Two jobs could return the
+    /// same session, letting a superseded request close the current viewer.
+    opening: HashMap<u64, JobId>,
+    pub(crate) pending_hold: Option<u64>,
     /// The checks kept beside a version, as last read, and which version.
     pub(crate) checks: RefCell<Option<(u64, Option<Arc<CheckRun>>)>>,
     /// The problem a round card's checks are showing.
@@ -90,7 +93,7 @@ pub struct State {
 
 /// Where a version opened read-only goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Opening {
+enum Opening {
     /// Held in place of the live model.
     Hold,
     /// One side of a compare.
@@ -259,9 +262,8 @@ impl Workbench {
         ))
     }
 
-    /// Holds a saved version read-only in place of the live model, opening
-    /// it on a job; a compare showing it hands its session over instead.
-    /// Holding another, or the same again, replaces it.
+    /// Holds a saved version read-only in place of the live model. Reuses
+    /// an open viewer or the job already opening the requested version.
     pub fn open_version(
         &mut self,
         session: SessionId,
@@ -276,9 +278,17 @@ impl Workbench {
             let text = format!("Version {version} is not among this model's versions.");
             return Err(self.refuse(session, &text));
         }
+        let state = self.versions_state(session)?;
+        state.pending_hold = None;
+        if state
+            .viewing
+            .as_ref()
+            .is_some_and(|v| v.version.version == version)
+        {
+            return Ok(None);
+        }
         if let Some(viewing) = self.end_compare(session, Some(version)) {
             let state = self.versions_state(session)?;
-            state.asked += 1;
             if let Some(was) = state.viewing.replace(viewing) {
                 self.close_viewer(was.session);
             }
@@ -286,28 +296,19 @@ impl Workbench {
             return Ok(None);
         }
         self.lay_out_view(session);
-        self.open_version_for(session, version, Opening::Hold)
-            .map(Some)
+        self.versions_state(session)?.pending_hold = Some(version);
+        self.open_version_job(session, version).map(Some)
     }
 
-    /// Opens `version` read-only on a job, for `opening`.
-    pub(crate) fn open_version_for(
+    pub(crate) fn open_version_job(
         &mut self,
         session: SessionId,
         version: u64,
-        opening: Opening,
     ) -> Result<JobId, Refusal> {
-        let asked = match opening {
-            Opening::Hold => {
-                let state = self.versions_state(session)?;
-                state.asked += 1;
-                state.asked
-            }
-            Opening::Side(which) => self
-                .ask_side(session, which)
-                .ok_or_else(|| Refusal::new(ErrorCode::BadRequest, "nothing is being compared"))?,
-        };
-        Ok(self.spawn_job(
+        if let Some(&job) = self.versions_state(session)?.opening.get(&version) {
+            return Ok(job);
+        }
+        let job = self.spawn_job_or(
             crate::JobKind::OpenVersion,
             format!("Opening version {version}"),
             Some(session),
@@ -318,19 +319,36 @@ impl Workbench {
                 ))
             },
             move |workbench, reply| {
-                workbench.version_opened(session, version, opening, asked, reply);
+                workbench.version_opened(session, version, reply);
             },
-        ))
+            move |workbench, failure| {
+                if workbench.finish_opening(session, version).is_some() {
+                    workbench.notify(NoticeLevel::Error, Some(session), failure);
+                }
+            },
+        );
+        self.versions_state(session)?.opening.insert(version, job);
+        Ok(job)
     }
 
-    fn version_opened(
-        &mut self,
-        session: SessionId,
-        version: u64,
-        opening: Opening,
-        asked: u64,
-        reply: Reply,
-    ) {
+    // A compare may have swapped sides, become a hold or ended since the job started.
+    fn finish_opening(&mut self, session: SessionId, version: u64) -> Option<Opening> {
+        let state = self.versions_state(session).ok()?;
+        state.opening.remove(&version)?;
+        if state.pending_hold == Some(version) {
+            state.pending_hold = None;
+            return Some(Opening::Hold);
+        }
+        let compare = self.comparing_state(session)?;
+        [Which::A, Which::B].into_iter().find_map(|which| {
+            let side = compare.side(which);
+            (side.side == Side::Version(version) && side.opened.is_none())
+                .then_some(Opening::Side(which))
+        })
+    }
+
+    fn version_opened(&mut self, session: SessionId, version: u64, reply: Reply) {
+        let opening = self.finish_opening(session, version);
         let opened = match reply {
             Reply::Ok {
                 body:
@@ -340,7 +358,9 @@ impl Workbench {
                 ..
             } => opened,
             Reply::Err { message, .. } => {
-                self.notify(NoticeLevel::Error, Some(session), message);
+                if opening.is_some() {
+                    self.notify(NoticeLevel::Error, Some(session), message);
+                }
                 return;
             }
             other => {
@@ -354,14 +374,7 @@ impl Workbench {
             .iter()
             .find(|v| v.version == version)
             .cloned();
-        let current = match opening {
-            Opening::Hold => self
-                .replica(session)
-                .is_some_and(|r| r.panels.versions.asked == asked),
-            Opening::Side(which) => self.side_wants(session, which, version, asked),
-        };
-        let (true, Some(info)) = (current, info) else {
-            // Asked again meanwhile, or the tab closed.
+        let (Some(opening), Some(info)) = (opening, info) else {
             self.close_viewer(opened);
             return;
         };
@@ -373,6 +386,7 @@ impl Workbench {
         ) {
             Ok(replica) => replica,
             Err(refusal) => {
+                self.close_viewer(opened);
                 self.notify(NoticeLevel::Error, Some(session), refusal.message);
                 return;
             }
@@ -413,7 +427,7 @@ impl Workbench {
     /// or a compare.
     pub fn back_to_current(&mut self, session: SessionId) -> Result<(), Refusal> {
         let state = self.versions_state(session)?;
-        state.asked += 1;
+        state.pending_hold = None;
         if let Some(was) = state.viewing.take() {
             self.close_viewer(was.session);
         }

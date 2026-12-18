@@ -17,8 +17,8 @@ use catchlight_editor_workbench::room::view::{
     CompareLayout, Link, NOT_FLIPPING, SAME_SIDES, Side, ViewMode, Which,
 };
 use catchlight_editor_workbench::{
-    Button, Key, KeyEvent, Modifiers, PixelRect, PointerEvent, Replica, WheelEvent, WheelUnit,
-    Workbench,
+    Button, JobKind, Key, KeyEvent, Modifiers, PixelRect, PointerEvent, Replica, WheelEvent,
+    WheelUnit, Workbench,
 };
 
 use common::{Bench, add_group, add_param, gated, root};
@@ -529,6 +529,14 @@ fn the_rounds_strip_and_the_banner_start_a_compare() {
 
     // A held version's banner offers the rest.
     wb.hold(session, 2).unwrap();
+    assert_eq!(
+        wb.jobs()
+            .iter()
+            .filter(|job| job.kind == JobKind::OpenVersion)
+            .count(),
+        2,
+        "one open per version, even as the destination changes"
+    );
     bench.settle();
     let wb = &mut bench.workbench;
     let banner = wb.versions_view(session, 0).unwrap().banner.unwrap();
@@ -540,6 +548,18 @@ fn the_rounds_strip_and_the_banner_start_a_compare() {
     assert_eq!(wb.comparing(session), Some((V1, V2)));
     assert_eq!(wb.side_replica(session, Which::B).unwrap().session(), held);
     assert!(wb.viewing(session).is_none());
+}
+
+#[test]
+fn versions_still_opening_follow_a_swap() {
+    let (mut bench, session, _) = rounds();
+    let wb = &mut bench.workbench;
+    wb.compare(session, V1, V2, CompareLayout::SideBySide)
+        .unwrap();
+    wb.set_compare_side(session, Which::A, V2).unwrap();
+    bench.settle();
+    assert_eq!(names(&bench.workbench, session, Which::A), ["Hat", "Head"]);
+    assert_eq!(names(&bench.workbench, session, Which::B), ["Head"]);
 }
 
 #[test]
