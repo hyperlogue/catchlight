@@ -380,6 +380,29 @@ into the same run: a face without a usable body response brings the body, a
 body brings the face, and a picture without a layer set brings both.
 _Avoid_: step, task
 
+**Brief**:
+What the person gives a new character for an agent to make it from: the
+drawing or layer set handed to its character job, a few words, what the
+character is for (streaming, a game, a video or something else) and its
+budget. Kept with the review, never in the model, and not carried into a
+fork. Outside manual mode the Editor starts every character from one.
+_Avoid_: prompt (that's what a job unit sends), form, wizard
+
+**Budget**:
+The most paid image requests a character job may make, all its runs
+together, set by the person in the brief; 0 allows none. A run asking for
+more than it leaves is refused before anything is asked for, and the agent
+asks the person to raise it, with the estimate. A job with no brief has
+none.
+_Avoid_: limit, quota, credits
+
+**Taste note**:
+A short note of what one person wants in their characters, kept in their
+own configuration folder rather than any Project, and read by agents at the
+start of every character. When a correction repeats, an agent asks to add
+it; only the person's yes changes the note.
+_Avoid_: preferences, profile, memory
+
 **Manifest**:
 A JSON description of a model as loose textures, params and nodes, with
 meshes generated from the textures rather than authored. Written by hand or

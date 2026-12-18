@@ -39,8 +39,7 @@ closed-eye and head-graph art it also takes. `--gpt` (OpenAI) or `--gemini`
 (Gemini) draws that art with up to three paid image edits. Ask the user first.
 Reading a head graph fetches a 39 MB face landmark network once. Only the
 user sets the key, with `catchlight-editor config set-key [--gemini]` or in
-the Editor under **File › New Character from Drawing…**. Never ask for the
-key itself. The Editor keeps the drawing, layers and paid responses in the
+the Editor's character job, in Manual mode. Never ask for the key itself. The Editor keeps the drawing, layers and paid responses in the
 character's `.clp` project. The command below writes a standalone model.
 
 ```sh
@@ -56,7 +55,7 @@ catchlight-editor rig portrait-layers -o portrait.clm
 ```
 
 Inside an editor the same work is the session's character job, which the
-Editor shows under **File › New Character from Drawing…**. It keeps every
+person starts from a brief under **File › New Character…**. It keeps every
 version of the drawing, layers, pictures and paid replies in the session's
 project, so save the session to a `.clp` first. A job starts from a drawing,
 from layers (a colour PSD, a See-through folder or a layer folder with
@@ -66,9 +65,10 @@ run of the whole job would ask for, the latest run, the rig settings and
 what was spent; `get --tuning` lists every rig tuning key with its range and
 what it does. Layers are enough to rig: without mouth shapes the rig opens
 the drawn mouth, and without closed eyes it closes the drawn lids.
-`run` asks the paid image models and answers at once: ask the user before
-each run, and follow it with `--wait` or `get`. One character generates at a
-time. A file given by `give` is a new version, so mouth shapes and closed
+`run` asks the paid image models and answers at once; follow it with
+`--wait` or `get`. Run within the brief's budget, below; with no brief, ask
+the user before each run. One character generates at a time. A file given
+by `give` is a new version, so mouth shapes and closed
 eyes can come from a file instead of a paid run.
 
 ```sh
@@ -77,7 +77,7 @@ catchlight-editor-cli character-job get
 catchlight-editor-cli character-job give mouth_sheet mouths.png    # or layers/ with a PSD or folder
 catchlight-editor-cli character-job select layers/ 1               # an earlier version
 catchlight-editor-cli character-job set --blush off --tune <key>=0.3 --service mouth_sheet=openai
-catchlight-editor-cli character-job run --wait                     # paid: ask first
+catchlight-editor-cli character-job run --wait                     # paid: within the budget
 catchlight-editor-cli character-job run face --wait                # a unit and those it needs
 catchlight-editor-cli character-job cancel                         # paid replies are kept
 catchlight-editor-cli character-job copy layers/ --out layers.png  # a file, or the layers put together
@@ -96,7 +96,38 @@ layers/<tag> x.png`), so every later rig starts from it.
 `character-job image-model [--service gemini]` says which model draws for a
 service and where its key comes from; `--model <name>` changes it. `character-job
 draw mouth_sheet --psd layers.psd --out mouths.png` draws one picture outside
-any job, a paid edit: ask first.
+any job, a paid edit outside any budget: ask first.
+
+### The brief, its budget and the taste note
+
+The person starts a character with a brief: the drawing or layers they
+handed over, a few words, what the character is for and a budget of paid
+image requests for its character job. It is kept with the review in the
+project, never in the model. Read the brief and the person's taste note
+before you start on every character, and work to both:
+
+```sh
+catchlight-editor-cli brief get
+catchlight-editor-cli taste get
+```
+
+A run that asks for more paid requests than the budget leaves is refused
+with `over_budget`, and nothing is asked for. Do not work around it. Open
+the question with what the job needs and what it costs; the person raises
+the budget in the Editor, or gives you the pictures as files instead:
+
+```sh
+catchlight-editor-cli brief ask-budget --key budget-1   # --print shows it and opens nothing
+```
+
+The budget is the person's, as the keys are: never raise it yourself.
+`brief set` keeps what the person tells you in words (`--words`, `--for
+streaming|game|video|other`, `--art drawing|layers[@N]`).
+
+The taste note is the person's own, kept in their configuration folder for
+every character they make. When they correct the same thing a second time,
+ask in a review thread whether to add it to the note, and run `taste add
+"<line>"` only once they say yes. Never change it unasked.
 
 ## 2. Pick the session
 
@@ -472,7 +503,7 @@ would write and writes nothing:
 catchlight-editor-cli review clip standard                 # the standard clips
 catchlight-editor-cli review clip standard --only head,body --list
 catchlight-editor-cli review clip talk --sound line.wav --text "Hello there" --expression happy@0.5-3:0.8
-catchlight-editor-cli review clip use --for streaming      # or game, video; --seconds N, or --sound line.wav
+catchlight-editor-cli review clip use                     # the brief's use, or --for game; --seconds N, or --sound line.wav
 catchlight-editor-cli review clip replay --commented       # for the new version
 ```
 
