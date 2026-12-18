@@ -440,6 +440,29 @@ pub fn fit(a: &Anchors, rest: &[DVec2; POINTS], views: &[View], start: &Tuning) 
         found = problem.unit(&problem.tuning(&found), &poses);
         sorted = nodes;
     }
+    // A shallow but legible nod can round to the middle row in every
+    // column. That leaves no view defining a full nod in this direction,
+    // so playback would extrapolate well past every measured pose.
+    let poses = problem.poses(&found, &sorted);
+    let mut anchored = false;
+    for direction in [-1.0, 1.0] {
+        if sorted.iter().any(|pose| pose.pitch == direction) {
+            continue;
+        }
+        for (node, pose) in sorted.iter_mut().zip(&poses) {
+            if direction * pose.pitch >= CLEAR {
+                node.pitch = direction;
+                anchored = true;
+            }
+        }
+    }
+    if anchored {
+        found = minimise(
+            |unit| problem.residual(unit, &home, &sorted),
+            &found,
+            SOFT * a.ry,
+        );
+    }
     let fitted = problem.tuning(&found);
     let poses = problem.poses(&found, &sorted);
     let after = problem.rms(&fitted, &poses);
@@ -578,6 +601,32 @@ pub(crate) mod tests {
         let mut tuning = start.clone();
         tuning.apply(&fit.tuning);
         tuning
+    }
+
+    #[test]
+    fn a_shallow_but_readable_nod_sets_the_end_of_travel() {
+        let a = frame::measure(&portrait()).unwrap();
+        let marks = rest(&a);
+        let start = Tuning {
+            nod_degrees: 25.0,
+            nod_down: 0.3,
+            ..fields::single_image_tuning(&a)
+        };
+        let views = drawn_at(&a, &marks, &start, |cell| Pose {
+            pitch: if cell.pitch > 0.0 { 0.42 } else { cell.pitch },
+            ..cell
+        });
+        let fit = fit(&a, &marks, &views, &start);
+        let up = Pose {
+            yaw: 0.0,
+            pitch: 1.0,
+        };
+        let view = views.iter().find(|view| view.cell == up).unwrap();
+        let shown = posed(&a, 2, marks[2], up, &fitted(&start, &fit), None);
+        let drawn = view.points[2].unwrap().0;
+        assert!(fit.uncovered().is_empty());
+        assert!((pose_of(&fit, up).pitch - 1.0).abs() < 0.1);
+        assert!(shown.distance(drawn) < 1.0, "{shown:?} vs {drawn:?}");
     }
 
     #[test]
