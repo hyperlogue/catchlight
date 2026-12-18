@@ -27,6 +27,9 @@ pub use catchlight_extension_expressions as expressions;
 /// onto params.
 pub use catchlight_extension_humanoid as humanoid;
 
+/// Scene planes, local artwork and cast slots.
+pub use catchlight_extension_scene as scene;
+
 /// GPU rendering backend. Requires the `wgpu` feature.
 #[cfg(feature = "wgpu")]
 pub use catchlight_wgpu as wgpu;

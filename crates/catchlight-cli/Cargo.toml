@@ -15,6 +15,7 @@ catchlight-diff.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
+catchlight-extension-scene.workspace = true
 catchlight-project.workspace = true
 catchlight-project-file.workspace = true
 clap.workspace = true

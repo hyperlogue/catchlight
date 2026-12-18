@@ -770,6 +770,7 @@ pub fn register_official_extensions() -> Result<(), EditorError> {
             catchlight_core::extension::register_official::<Animations>()
                 .and_then(|()| catchlight_core::extension::register_official::<Humanoid>())
                 .and_then(|()| catchlight_core::extension::register_official::<Expressions>())
+.and_then(|()| catchlight_core::extension::register_official::<catchlight_extension_scene::Scene>())
                 .map_err(|e| e.to_string())
         })
         .clone()

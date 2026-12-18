@@ -611,5 +611,8 @@ pub fn drawn_bounds(model: &Model, puppet: &Puppet) -> Option<Bounds2> {
 fn register_extensions() {
     let _ = catchlight_core::extension::register_official::<Animations>()
         .and_then(|()| catchlight_core::extension::register_official::<Humanoid>())
-        .and_then(|()| catchlight_core::extension::register_official::<Expressions>());
+        .and_then(|()| catchlight_core::extension::register_official::<Expressions>())
+        .and_then(|()| {
+            catchlight_core::extension::register_official::<catchlight_extension_scene::Scene>()
+        });
 }

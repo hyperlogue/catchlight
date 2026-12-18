@@ -25,6 +25,7 @@ catchlight-auto-rig.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
+catchlight-extension-scene.workspace = true
 catchlight-player.workspace = true
 # Maps and steadies a tracked face as Stage does.
 catchlight-tracking.workspace = true

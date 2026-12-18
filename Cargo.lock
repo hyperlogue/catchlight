@@ -1870,6 +1870,7 @@ dependencies = [
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
+ "catchlight-extension-scene",
  "catchlight-wgpu",
 ]
 
@@ -1918,6 +1919,7 @@ dependencies = [
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
+ "catchlight-extension-scene",
  "catchlight-project",
  "catchlight-project-file",
  "catchlight-wgpu",
@@ -2064,6 +2066,7 @@ dependencies = [
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
+ "catchlight-extension-scene",
  "catchlight-player",
  "catchlight-project",
  "catchlight-project-file",
@@ -2185,6 +2188,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "catchlight-extension-scene"
+version = "0.13.0"
+dependencies = [
+ "catchlight-core",
+ "catchlight-extension-humanoid",
+ "glam",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "catchlight-frame-share"
 version = "0.13.0"
 dependencies = [
@@ -2249,6 +2264,7 @@ dependencies = [
  "catchlight-extension-animations",
  "catchlight-extension-expressions",
  "catchlight-extension-humanoid",
+ "catchlight-extension-scene",
  "image",
  "serde",
 ]

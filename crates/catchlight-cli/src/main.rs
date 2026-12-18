@@ -754,6 +754,7 @@ fn run(stdout: &mut dyn Write) -> Result<u8, Error> {
     catchlight_core::extension::register_official::<Animations>()?;
     catchlight_core::extension::register_official::<Humanoid>()?;
     catchlight_core::extension::register_official::<Expressions>()?;
+    catchlight_core::extension::register_official::<catchlight_extension_scene::Scene>()?;
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     match cli.cmd {

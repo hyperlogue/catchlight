@@ -13,6 +13,7 @@ catchlight-core.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
+catchlight-extension-scene.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

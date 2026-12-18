@@ -5,6 +5,7 @@ members = [
     "crates/catchlight-core",
     "crates/catchlight-extension-animations",
     "crates/catchlight-extension-humanoid",
+    "crates/catchlight-extension-scene",
     "crates/catchlight-extension-expressions",
     "crates/catchlight-importer",
     "crates/catchlight-auto-rig",
@@ -51,6 +52,7 @@ categories = ["graphics", "game-development"]
 # `cargo deny check bans` rejects. Keep it in step with `workspace.package`.
 catchlight-core = { path = "crates/catchlight-core", version = "0.13.0" }
 catchlight-extension-animations = { path = "crates/catchlight-extension-animations", version = "0.13.0" }
+catchlight-extension-scene = { path = "crates/catchlight-extension-scene", version = "0.13.0" }
 catchlight-extension-humanoid = { path = "crates/catchlight-extension-humanoid", version = "0.13.0" }
 catchlight-extension-expressions = { path = "crates/catchlight-extension-expressions", version = "0.13.0" }
 catchlight-auto-rig = { path = "crates/catchlight-auto-rig", version = "0.13.0" }
