@@ -868,27 +868,24 @@ fn sample_row(image: &Grid<[f32; 4]>, y: usize, x: f64) -> [f64; 4] {
     std::array::from_fn(|c| a[c] * (1.0 - f) + b[c] * f)
 }
 
-// Ear fragments and stray jaw ink in a separated neck are hidden at
-// rest but can turn into spurs and dark streaks when the cheek moves.
-// Trace each side up from the throat and carry its ink around a smooth
-// taper, blending out in the undisturbed paint below.
-fn smooth_neck_cap(out: &mut Grid<[f32; 4]>, neck: &Layer, face: &Layer, extra: usize, head: Rect) {
-    use crate::ops::color::luma;
-    use crate::ops::filter::{Edge, gaussian_1d};
+// The short edge behind an ear is often part of the jaw or an ear
+// fragment. Read both outlines farther down the throat, then carry their
+// brush strokes around a rounded cap hidden inside the head.
+fn neck_cap(neck: &Layer, face: &Layer, head: Rect) -> Option<Layer> {
     if neck.rank >= face.rank {
-        return;
+        return None;
     }
     let texels = neck.texels_per_unit();
     let height = head.h() * texels.y;
     let at = neck.to_texel(dvec2(head.cx(), head.y1));
-    let row = |up: f64| ((at.y + extra as f64 - up * height) as usize).min(out.h());
-    // A short neck can start just above the chin. Sample below the
-    // rounded top of the source so the fringe belongs to a clean side.
+    let extra = (2.0 + 2.0 * height / 3.0 - at.y).ceil() as usize;
+    let row = |up: f64| ((at.y + extra as f64 - up * height) as usize).min(neck.image.h() + extra);
     let start = ((head.y1 - neck.place[1]) / head.h() - 0.065).clamp(0.115, 0.18);
-    let (top, base, end) = (row(0.43), row(start), row(start - 0.05));
-    if end < base + 3 || base <= top || !(0.0..out.w() as f64).contains(&at.x) {
-        return;
+    let (top, base, end) = (row(2.0 / 3.0), row(start), row(start - 0.05));
+    if end < base + 4 || base <= top || !(0.0..neck.image.w() as f64).contains(&at.x) {
+        return None;
     }
+    let mut out = floats(&neck.image).pad(extra, 0, 0, 0, [0.0; 4]);
     let cx = at.x as usize;
     for inward in [1.0, -1.0] {
         let limit = if inward > 0.0 { cx + 1 } else { out.w() - cx };
@@ -896,64 +893,74 @@ fn smooth_neck_cap(out: &mut Grid<[f32; 4]>, neck: &Layer, face: &Layer, extra: 
         let span = |y| {
             (0..limit)
                 .take_while(|&d| out[(y, column(d))][3] >= 128.)
-                .count()
+                .count() as f64
         };
-        let widths: Vec<_> = (top..end).map(|y| span(y) as f64).collect();
-        let radius = math::median(&widths[base - top..]);
-        if radius < 12. || radius >= 0.44 * head.w() * texels.x {
-            continue;
-        }
-        let mut taper = widths.clone();
-        let mut live = radius;
-        let mut defect = false;
-        for width in taper.iter_mut().rev() {
-            live = live.min(*width);
-            defect |= *width > live + (0.02 * radius).max(1.0);
-            *width = live;
-        }
-        let dark = |y| {
-            let light = |r: f64| {
-                let [r, g, b, _] = out[(y, column((radius * r) as usize))];
-                luma([r, g, b])
-            };
-            widths[y - top] > 0.95 * radius
-                && (74..90)
-                    .filter(|&d| light(f64::from(d) / 100.) < 0.65 * light(0.55))
-                    .count()
-                    >= 3
-        };
-        if !defect && !(top..base).any(dark) {
-            continue;
+        let widths: Vec<_> = (top..end).map(span).collect();
+        let band = &widths[base - top..];
+        let radius = math::median(band);
+        if radius < 12.
+            || radius >= 0.44 * head.w() * texels.x
+            || band
+                .iter()
+                .any(|width| (width - radius).abs() > 0.1 * radius)
+        {
+            return None;
         }
         let depth = (0.075 * radius).ceil() as usize;
-        let Some(ink) = side_outline(out, base..end, (0, out.w()), inward, depth, end - base)
-        else {
-            continue;
-        };
-        let taper = gaussian_1d(&taper, 0.02 * height, Edge::Nearest);
+        let ink = side_outline(&out, base..end, (0, out.w()), inward, depth, end - base)?;
+        // Use the shaded skin, inset from any ear ink. Preserve the
+        // drawn cast and muscle shading as the fill meets the original.
+        let inset = (0.55 * radius) as usize;
+        let strip: Vec<_> = (0..=inset)
+            .map(|d| {
+                let from = base.saturating_sub(end - base);
+                let samples: Vec<_> = (from..end)
+                    .filter(|&y| out[(y, column(d))][3] >= 250.)
+                    .map(|y| out[(y, column(d))])
+                    .collect();
+                if samples.is_empty() {
+                    return None;
+                }
+                let mut tone = math::median_rgb(&samples);
+                tone[3] = 255.;
+                Some(tone)
+            })
+            .collect::<Option<_>>()?;
         for y in top..end {
             let amount = smoothstep((end - y) as f64 / (end - base) as f64);
             let raw = widths[y - top];
-            let width = raw + (taper[y - top] - raw) * amount;
-            if width < 0.48 * radius {
-                continue;
-            }
+            let rise = (base.saturating_sub(y) as f64 / (base - top) as f64).clamp(0., 1.);
+            let taper = radius * (1.0 - rise.powi(4)).sqrt();
+            // Carry the stroke past seams in the sampled strip. Let the
+            // interior blend sooner so the jaw shadow keeps its shape.
+            let outline = smoothstep((end - y) as f64 / (0.4 * (end - base) as f64));
+            let width = raw + (taper - raw) * outline;
             // Replace the old rim right through its antialiased fringe.
-            // Clipping the repair to the face can leave a detached sliver.
+            // Clip only additions. Clipping a removal leaves a sliver.
             let to = ((raw.max(width) + OUTSIDE + ink.depth()).ceil() as usize).min(limit);
-            let sample = (0.48 * width) as usize..(0.62 * width) as usize;
-            let tone = math::median_rgb(&sample.map(|d| out[(y, column(d))]).collect::<Vec<_>>());
-            for d in (0.6 * width) as usize..to {
+            let row = y as f64 - extra as f64 + 0.5;
+            let cover = smoothstep(1.0 - row / (0.06 * height));
+            for d in 0..to {
                 let x = column(d);
                 let inside = width - d as f64 - 0.5;
+                let pixel = &mut out[(y, x)];
                 if inside <= -OUTSIDE {
-                    out[(y, x)] = [0.; 4];
+                    *pixel = [0.; 4];
+                    continue;
+                }
+                if width > raw
+                    && pixel[3] < 128.
+                    && face.sample(neck.to_canvas(dvec2(x as f64 + 0.5, row))) < 0.95
+                {
                     continue;
                 }
                 let stroke = ink.across(inside);
                 let body = smoothstep((inside / ink.depth() - 0.35) / 0.65);
-                let weight = amount * smoothstep((d as f64 / width - 0.60) / 0.13);
-                let pixel = &mut out[(y, x)];
+                let rim = smoothstep((d as f64 / radius - 0.60) / 0.13);
+                let line = outline * (1.0 - body);
+                let weight =
+                    line.max(amount * rim.max(cover).max(1.0 - f64::from(pixel[3]) / 255.));
+                let tone = strip[d.min(inset)];
                 for i in 0..4 {
                     let paint = stroke[i] * (1.0 - body) + f64::from(tone[i]) * body;
                     pixel[i] += (paint as f32 - pixel[i]) * weight as f32;
@@ -961,6 +968,14 @@ fn smooth_neck_cap(out: &mut Grid<[f32; 4]>, neck: &Layer, face: &Layer, extra: 
             }
         }
     }
+    let [x, y, w, h] = neck.place;
+    let grown = extra as f64 / texels.y;
+    Some(Layer {
+        place: [x, y - grown, w, h + grown],
+        image: out.map(|pixel| pixel.map(|v| v as u8)),
+        alpha: out.map(|pixel| pixel[3] / 255.0),
+        ..neck.clone()
+    })
 }
 
 fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
@@ -968,6 +983,11 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
     let (neck, face) = (&stack.layers[index], stack.get("face")?);
     neck.bbox(SOLID)?;
     let bounds = face.bbox(SOLID)?;
+    if let Some(neck) = neck_cap(neck, face, bounds) {
+        return Some((index, neck));
+    }
+    // A small or interrupted layer may lack a reliable throat section.
+    // Follow only the outlines that are present in that case.
     let target = bounds.y0 + 0.55 * bounds.h();
     let texels = neck.texels_per_unit();
     let extra = (((neck.place[1] - target) * texels.y).ceil() + 2.0).max(0.0) as usize;
@@ -1103,7 +1123,6 @@ fn grown_neck(stack: &Stack) -> Option<(usize, Layer)> {
             }
         }
     }
-    smooth_neck_cap(&mut out, neck, face, extra, bounds);
     let [x, y, w, height] = neck.place;
     let grown = extra as f64 / texels.y;
     let neck = Layer {
@@ -1305,6 +1324,18 @@ mod tests {
         let stack = with_neck_under_face(Stack::new(dvec2(140., 192.), vec![neck, face]));
         let neck = stack.get("neck").unwrap();
         let added = neck.image.h() - image.h();
+        // The cap reaches one third of the way down the head, with
+        // enough width behind the temples to carry the upper outline.
+        let tip = neck.bbox(SOLID).unwrap().y0;
+        assert!((52.0..55.0).contains(&tip), "top at {tip}");
+        for y in 60..96 {
+            let row = neck.image.row(added + y - 96);
+            assert_eq!(row[70], skin);
+            if y >= 80 {
+                assert_eq!(row[40], skin);
+                assert_eq!(row[99], skin);
+            }
+        }
         for y in 10..28 {
             let row = neck.image.row(y + added);
             assert!(row[29][3] < 32 && row[110][3] < 32);

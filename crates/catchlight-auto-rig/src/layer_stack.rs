@@ -551,7 +551,8 @@ mod tests {
         let model = &project.models.values().next().unwrap().model;
         let parts = ["neck", "face", "back-hair", "ears-l"].map(|name| node(name).unwrap());
         let (_, alpha) = textured(model, &parts[0]).unwrap();
-        assert_eq!((alpha[(13, 114)], alpha[(95, 5)]), (0, 255));
+        let start = alpha.h() - 105;
+        assert_eq!((alpha[(start + 13, 114)], alpha[(start + 95, 5)]), (0, 255));
 
         // The first two points sit under the cheeks. The third lies at
         // the centre of the ear and in the hair immediately behind it.
