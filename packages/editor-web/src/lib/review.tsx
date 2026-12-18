@@ -11,6 +11,7 @@ import type {
   ReviewAuthor,
   ReviewComment,
   ReviewImage,
+  ReviewPlace,
   ReviewTarget,
   ReviewThread,
   Session,
@@ -75,10 +76,13 @@ export interface ReviewState {
   busy: boolean;
   /** What the composer is aimed at; `undefined` while it is closed. */
   composing: ReviewTarget | undefined;
-  compose(target: ReviewTarget | undefined): void;
+  /** Where in a review clip the comment being written is about. */
+  placing: ReviewPlace | undefined;
+  /** Opens the composer on `target`, at `place` in a review clip when given. */
+  compose(target: ReviewTarget | undefined, place?: ReviewPlace): void;
   focused: ThreadId | undefined;
   focus(thread: ThreadId | undefined): void;
-  open(target: ReviewTarget, body: string, images?: readonly Blob[]): Promise<boolean>;
+  open(target: ReviewTarget, body: string, images?: readonly Blob[], place?: ReviewPlace): Promise<boolean>;
   reply(thread: ThreadId, body: string, images?: readonly Blob[]): Promise<boolean>;
   /** Reports a failure the way a failed command is reported. */
   fail(cause: unknown): void;
@@ -104,6 +108,8 @@ export interface ReviewProviderProps {
   onAttention?: () => void;
   /** Shows a saved version a comment points at, such as the one holding a fix. */
   onOpenVersion?: (version: number) => void;
+  /** Runs before the review is sent, as attaching the frames comments name. */
+  onBeforeSend?: (session: Session) => Promise<void>;
   children?: ReactNode;
 }
 
@@ -113,6 +119,7 @@ export function ReviewProvider({
   reviewer,
   onAttention,
   onOpenVersion,
+  onBeforeSend,
   children,
 }: ReviewProviderProps) {
   const review = useSyncExternalStore(
@@ -121,15 +128,20 @@ export function ReviewProvider({
     session?.getReview ?? noReview,
   );
   const [pending, setPending] = useState(0);
-  const [aim, setAim] = useState<{ session: Session | undefined; target?: ReviewTarget; thread?: ThreadId }>({
+  const [aim, setAim] = useState<{
+    session: Session | undefined;
+    target?: ReviewTarget;
+    place?: ReviewPlace;
+    thread?: ThreadId;
+  }>({
     session,
   });
   const here = aim.session === session ? aim : { session };
   // By value: a host passing a fresh object each render must not churn the context.
   const reviewerId = reviewer?.id;
   const reviewerName = reviewer?.name;
-  const live = useRef({ session, onError, onAttention, reviewer });
-  live.current = { session, onError, onAttention, reviewer };
+  const live = useRef({ session, onError, onAttention, reviewer, onBeforeSend });
+  live.current = { session, onError, onAttention, reviewer, onBeforeSend };
   const person = (): ReviewAuthor => {
     const who = live.current.reviewer;
     return who ? { role: "human", id: who.id, name: who.name } : { role: "human" };
@@ -155,10 +167,11 @@ export function ReviewProvider({
       fail(cause: unknown): void {
         live.current.onError(cause);
       },
-      compose(target: ReviewTarget | undefined): void {
+      compose(target: ReviewTarget | undefined, place?: ReviewPlace): void {
         setAim((was) => ({
           session: live.current.session,
           ...(target ? { target } : {}),
+          ...(target && place ? { place } : {}),
           ...(was.thread !== undefined && was.session === live.current.session ? { thread: was.thread } : {}),
         }));
         if (target) live.current.onAttention?.();
@@ -167,11 +180,12 @@ export function ReviewProvider({
         setAim((was) => ({
           session: live.current.session,
           ...(was.target && was.session === live.current.session ? { target: was.target } : {}),
+          ...(was.place && was.session === live.current.session ? { place: was.place } : {}),
           ...(thread !== undefined ? { thread } : {}),
         }));
         if (thread !== undefined) live.current.onAttention?.();
       },
-      open: (target: ReviewTarget, body: string, images: readonly Blob[] = []) =>
+      open: (target: ReviewTarget, body: string, images: readonly Blob[] = [], place?: ReviewPlace) =>
         run(async (session) => {
           const reply = await session.sendReview({
             cmd: "review_thread_add",
@@ -180,6 +194,7 @@ export function ReviewProvider({
             body,
             pose: readPose(session),
             images: await upload(session, images),
+            ...(place ? { place } : {}),
           });
           setAim({
             session,
@@ -202,7 +217,11 @@ export function ReviewProvider({
         run((session) => session.sendReview({ cmd: "review_thread_delete", thread })),
       removeComment: (thread: ThreadId, comment: number) =>
         run((session) => session.sendReview({ cmd: "review_comment_delete", thread, comment })),
-      send: () => run((session) => session.sendReview({ cmd: "review_submit" })),
+      send: () =>
+        run(async (session) => {
+          await live.current.onBeforeSend?.(session);
+          return session.sendReview({ cmd: "review_submit" });
+        }),
     }),
     [run],
   );
@@ -227,11 +246,12 @@ export function ReviewProvider({
       replied: open.filter(agentSpokeLast).length,
       busy: pending > 0,
       composing: here.target,
+      placing: here.target ? here.place : undefined,
       focused: here.thread,
       openVersion: onOpenVersion,
       ...actions,
     };
-  }, [session, review, pending, here.target, here.thread, actions, reviewerId, reviewerName, onOpenVersion]);
+  }, [session, review, pending, here.target, here.place, here.thread, actions, reviewerId, reviewerName, onOpenVersion]);
 
   return <ReviewContext.Provider value={value}>{children}</ReviewContext.Provider>;
 }
@@ -438,9 +458,24 @@ export interface ReviewPanelProps {
   connect?: ReactNode;
   /** A picture of what the person is looking at, offered as an attachment. */
   capture?: () => Promise<Blob>;
+  /** Where a comment is about in a review clip, as a chip on it. */
+  placeOf?: (thread: ThreadId, comment: number) => PlaceChipView | undefined;
+  /** Plays the place a comment names. */
+  onShowPlace?: (thread: ThreadId, comment: number) => void;
+  /** What the comment being written is about, as in "Hair in motion · 1.20–1.80 s". */
+  placingLabel?: string | undefined;
+  /** Shown above the threads, as the review room's round card. */
+  children?: ReactNode;
 }
 
-export function ReviewPanel({ session, connect, capture }: ReviewPanelProps) {
+/** A comment's place, as the room's rules name it. */
+export interface PlaceChipView {
+  label: string;
+  title: string;
+  show: string | null;
+}
+
+export function ReviewPanel({ session, connect, capture, placeOf, onShowPlace, placingLabel, children }: ReviewPanelProps) {
   const review = useReview();
   const { node, select } = useSelection();
   const editing = useEditing();
@@ -530,6 +565,7 @@ export function ReviewPanel({ session, connect, capture }: ReviewPanelProps) {
       {connect && (phase === "absent" || phase === "away") && (
         <div data-catchlight-review-connect="">{connect}</div>
       )}
+      {children}
       <div data-catchlight-review-tabs="" role="tablist">
         {(["open", "resolved"] as const).map((status) => (
           <button
@@ -547,8 +583,9 @@ export function ReviewPanel({ session, connect, capture }: ReviewPanelProps) {
       </div>
       {review.composing ? (
         <ReviewComposer
-          key={JSON.stringify(review.composing)}
+          key={JSON.stringify([review.composing, review.placing])}
           target={review.composing}
+          placingLabel={review.placing ? placingLabel : undefined}
           offers={offers}
           label={label}
           busy={review.busy}
@@ -556,7 +593,7 @@ export function ReviewPanel({ session, connect, capture }: ReviewPanelProps) {
           onError={review.fail}
           onTarget={review.compose}
           onCancel={() => review.compose(undefined)}
-          onSubmit={(body, images) => review.open(review.composing!, body, images)}
+          onSubmit={(body, images) => review.open(review.composing!, body, images, review.placing)}
         />
       ) : (
         <button
@@ -590,6 +627,8 @@ export function ReviewPanel({ session, connect, capture }: ReviewPanelProps) {
             onDelete={() => void review.removeThread(thread.thread)}
             onDeleteComment={(comment) => void review.removeComment(thread.thread, comment)}
             onOpenVersion={review.openVersion}
+            placeOf={placeOf}
+            onShowPlace={onShowPlace}
           />
         ))}
       </ol>
@@ -658,6 +697,7 @@ function submitOnModEnter(event: KeyboardEvent<HTMLTextAreaElement>, submit: () 
 
 function ReviewComposer({
   target,
+  placingLabel,
   offers,
   label,
   busy,
@@ -668,6 +708,7 @@ function ReviewComposer({
   onSubmit,
 }: {
   target: ReviewTarget;
+  placingLabel: string | undefined;
   offers: ReviewTarget[];
   label: (target: ReviewTarget) => TargetLabel;
   busy: boolean;
@@ -715,6 +756,12 @@ function ReviewComposer({
           );
         })}
       </div>
+      {placingLabel && (
+        <p data-catchlight-review-placing="">
+          <Icon name="film" width="13" height="13" />
+          {placingLabel}
+        </p>
+      )}
       <textarea
         autoFocus
         rows={3}
@@ -764,6 +811,8 @@ function ReviewThreadCard({
   onDelete,
   onDeleteComment,
   onOpenVersion,
+  placeOf,
+  onShowPlace,
 }: {
   thread: ReviewThread;
   label: TargetLabel;
@@ -780,6 +829,8 @@ function ReviewThreadCard({
   onDelete: () => void;
   onDeleteComment: (comment: number) => void;
   onOpenVersion: ((version: number) => void) | undefined;
+  placeOf: ((thread: ThreadId, comment: number) => PlaceChipView | undefined) | undefined;
+  onShowPlace: ((thread: ThreadId, comment: number) => void) | undefined;
 }) {
   const [reply, setReply] = useState("");
   const [replying, setReplying] = useState(false);
@@ -851,6 +902,27 @@ function ReviewThreadCard({
               />
             )}
           </header>
+          {(() => {
+            const chip = placeOf?.(thread.thread, comment.comment);
+            if (!chip) return null;
+            return (
+              <p data-catchlight-review-place="" title={chip.title}>
+                <Icon name="film" width="12" height="12" />
+                <span>{chip.label}</span>
+                {onShowPlace && (
+                  <button
+                    type="button"
+                    data-catchlight-review-show=""
+                    title={chip.title}
+                    onClick={() => onShowPlace(thread.thread, comment.comment)}
+                  >
+                    <Icon name="play" width="11" height="11" />
+                    {chip.show ?? "Play"}
+                  </button>
+                )}
+              </p>
+            );
+          })()}
           {comment.body && <p>{comment.body}</p>}
           {comment.version != null && (
             <VersionChip version={comment.version} onOpen={onOpenVersion} />
