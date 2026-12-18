@@ -319,9 +319,10 @@ Then, for every thread printed:
 Reply to every open thread you were given, even when the answer is a
 question or "not done, because …": the thread shows as yours until you do.
 A thread the user resolved comes with their last words on it and needs no
-reply. Never resolve
-a thread; the user does that when they are satisfied. `review list` shows the
-open threads, who is working on each and which agents are around, and
+reply. Never resolve a thread; the user does that when they are satisfied.
+`review list` shows the open threads, who is working on each and which
+agents are around, `review show <thread>` one thread with every comment on
+it, numbered in order, and
 `review open --node <id> -m "…"` (or `--param`, `--texture`, `--slot <node>
 <slot>`, `--model`) starts one of your own when you need to ask about
 something.
@@ -521,16 +522,18 @@ When the user asks you to review for them, write as them with `--human`:
 their comments wait unsent until `review send`, as from their Editor. A
 thread keeps the pose it was opened at (`--pose <file>|-`, a JSON array of
 `{"param", "value"}`); any comment takes a place, with `--part <node>` for
-what lies under its spot and `--camera <centre x>,<centre y>,<height>` for
-the view. The pick of an option is a reply with `--version N`.
+what lies under its spot, or for what a span or moment is about without one,
+and `--camera <centre x>,<centre y>,<height>` for the view. The pick of an
+option is a reply with `--version N`.
 
 ```sh
 catchlight-editor-cli review open --node fringe --human --pose pose.json --clip 2 --from 1.2 --to 1.8 --spot -10,140 --part fringe -m "It snaps back here."
 catchlight-editor-cli review reply <thread> --human --version 5 -m "This one."
 catchlight-editor-cli review send
 catchlight-editor-cli review resolve <thread>      # or reopen
-catchlight-editor-cli review edit <thread> --comment <id> -m "…"   # while it is unsent
-catchlight-editor-cli review delete <thread> --comment <id>   # a comment; without it, the thread
+catchlight-editor-cli review edit <thread> -m "…"     # your last unsent comment on it
+catchlight-editor-cli review edit <thread> 2 -m "…"   # the second comment, as `review show` numbers it
+catchlight-editor-cli review delete <thread> 2        # a comment; without a number, the thread
 ```
 
 While you work through a long batch, say what you are on in one line; the

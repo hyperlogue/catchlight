@@ -129,6 +129,10 @@ pub struct ReviewPlace {
     pub camera: Option<Camera>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spot: Option<ReviewSpot>,
+    /// Parts the comment is about, front to back, when no spot names what
+    /// lies under it: on a span, say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<NodeId>,
     /// A saved version to show beside the comment's own: "Show" compares
     /// it, as A, with the comment's version, or with Live when it has none,
     /// as B.

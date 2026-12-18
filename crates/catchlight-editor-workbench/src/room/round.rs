@@ -154,6 +154,7 @@ fn whole(info: &ReviewClipInfo) -> ReviewPlace {
         }),
         camera: None,
         spot: None,
+        parts: Vec::new(),
         compare: None,
     }
 }

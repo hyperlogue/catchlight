@@ -157,6 +157,7 @@ impl Workbench {
             }),
             camera: Some(shown.scene().lock().camera()),
             spot: None,
+            parts: Vec::new(),
             compare: None,
         })
     }
@@ -443,6 +444,9 @@ impl Workbench {
             } else {
                 label.push_str(&format!(" · spot on {}", parts.join(", ")));
             }
+        } else if !place.parts.is_empty() {
+            let parts: Vec<String> = place.parts.iter().take(2).map(&name).collect();
+            label.push_str(&format!(" · on {}", parts.join(", ")));
         }
         Some(PlaceChip {
             label,

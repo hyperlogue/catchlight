@@ -311,6 +311,7 @@ pub(super) fn moment(clip: u64, revision: u64, from: f32, to: Option<f32>) -> Re
         }),
         camera: None,
         spot: None,
+        parts: Vec::new(),
         compare: None,
     }
 }
@@ -504,6 +505,23 @@ fn an_agents_comment_names_a_saved_version_to_compare_with() {
         thread.comments[0].place,
         Some(alone),
         "a version to compare is a place of its own"
+    );
+
+    let named = ReviewPlace {
+        parts: vec![NodeId::new("fringe").unwrap()],
+        ..moment(1, 1, 1.2, Some(1.8))
+    };
+    let thread = match f.at(Some(named.clone()), Vec::new(), agent("claude")) {
+        Reply::Ok {
+            body: ResponseBody::ReviewThread { thread },
+            ..
+        } => thread,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        thread.comments[0].place,
+        Some(named),
+        "a span names its parts without a spot"
     );
 
     let missing = ReviewPlace {

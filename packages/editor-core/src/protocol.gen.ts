@@ -2255,6 +2255,11 @@ export type ReviewPlace = {
   camera?: Camera | null,
   spot?: ReviewSpot | null,
   /**
+   * Parts the comment is about, front to back, when no spot names what
+   * lies under it: on a span, say.
+   */
+  parts?: Array<NodeId>,
+  /**
    * A saved version to show beside the comment's own: "Show" compares
    * it, as A, with the comment's version, or with Live when it has none,
    * as B.

@@ -378,16 +378,17 @@ impl ReviewState {
                 "a camera's centre is finite and its height a positive number",
             ));
         }
+        let named = place.parts.len() + place.spot.as_ref().map_or(0, |s| s.parts.len());
+        if named > MAX_SPOT_PARTS {
+            return Err(EditorError::Limit {
+                resource: "review_spot_parts",
+                limit: MAX_SPOT_PARTS as u64,
+                requested: named as u64,
+            });
+        }
         if let Some(spot) = &mut place.spot {
             if !(finite(&spot.min) && finite(&spot.max)) {
                 return Err(bad("a spot's corners are finite"));
-            }
-            if spot.parts.len() > MAX_SPOT_PARTS {
-                return Err(EditorError::Limit {
-                    resource: "review_spot_parts",
-                    limit: MAX_SPOT_PARTS as u64,
-                    requested: spot.parts.len() as u64,
-                });
             }
             let (min, max) = (spot.min, spot.max);
             spot.min = [min[0].min(max[0]), min[1].min(max[1])];
@@ -396,6 +397,7 @@ impl ReviewState {
         if place.moment.is_none()
             && place.camera.is_none()
             && place.spot.is_none()
+            && place.parts.is_empty()
             && place.compare.is_none()
         {
             draft.place = None;

@@ -99,6 +99,13 @@ enum ReviewCmd {
         #[arg(long, value_name = "DIR")]
         attachments_dir: Option<PathBuf>,
     },
+    /// Print one thread, open or resolved, with every comment on it.
+    Show {
+        thread: u64,
+        /// Save the thread's images here and print each one's path.
+        #[arg(long, value_name = "DIR")]
+        attachments_dir: Option<PathBuf>,
+    },
     /// Wait until the person sends comments, then print and acknowledge
     /// them. Exits 0 once they are delivered, 3 if `--timeout` passes first,
     /// 4 if they changed before the acknowledgment (fetch again), 1 if they
@@ -197,19 +204,30 @@ enum ReviewCmd {
     Resolve { thread: u64 },
     /// Open a resolved thread again.
     Reopen { thread: u64 },
-    /// Delete a thread, or with `--comment` one of its comments; deleting a
+    /// Delete a thread, or one of its comments, by its place in the thread
+    /// as listed (1 for the first) or by `--comment <id>`; deleting a
     /// thread's only comment deletes the thread.
     Delete {
         thread: u64,
-        #[arg(long, value_name = "N")]
+        /// The comment's place in the thread, as `review show` numbers it.
+        #[arg(value_name = "N", conflicts_with = "comment")]
+        position: Option<usize>,
+        /// The comment's Id, as `review show` prints it.
+        #[arg(long, value_name = "ID")]
         comment: Option<u64>,
     },
-    /// Change the words of the person's comment N, while it is not yet
-    /// sent. The message is read from stdin when `-m` is absent.
+    /// Change the words of the person's comment while it is not yet sent:
+    /// the one at place N in the thread as listed, the one `--comment`
+    /// names by Id, or else the person's last unsent comment on it. The
+    /// message is read from stdin when `-m` is absent.
     Edit {
         thread: u64,
-        #[arg(long, value_name = "N")]
-        comment: u64,
+        /// The comment's place in the thread, as `review show` numbers it.
+        #[arg(value_name = "N", conflicts_with = "comment")]
+        position: Option<usize>,
+        /// The comment's Id, as `review show` prints it.
+        #[arg(long, value_name = "ID")]
+        comment: Option<u64>,
         #[arg(short, long)]
         message: Option<String>,
     },
@@ -314,7 +332,8 @@ struct PlaceArgs {
     #[arg(long = "box", value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true,
           value_parser = parse_box)]
     area: Option<[f32; 4]>,
-    /// A part under the spot or box, front to back (repeatable).
+    /// A part the comment is about (repeatable): with `--spot` or `--box`,
+    /// what lies under it, front to back; else on its own, as on a span.
     #[arg(long = "part", value_name = "NODE")]
     parts: Vec<NodeId>,
     /// The camera the frame was seen through: its centre and the height it
@@ -370,15 +389,21 @@ impl PlaceArgs {
                 max: [x1, y1],
                 parts: self.parts.clone(),
             });
-        if spot.is_none() && !self.parts.is_empty() {
-            bail!("--part names what lies under a --spot or a --box");
-        }
-        let somewhere =
-            moment.is_some() || spot.is_some() || self.camera.is_some() || self.compare.is_some();
+        let parts = if spot.is_none() {
+            self.parts.clone()
+        } else {
+            Vec::new()
+        };
+        let somewhere = moment.is_some()
+            || spot.is_some()
+            || !parts.is_empty()
+            || self.camera.is_some()
+            || self.compare.is_some();
         Ok(Ok(somewhere.then_some(ReviewPlace {
             moment,
             camera: self.camera,
             spot,
+            parts,
             compare: self.compare,
         })))
     }
@@ -608,6 +633,12 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
             };
             review.answer(command, *all, attachments_dir.as_deref())
         }),
+        ReviewCmd::Show {
+            thread,
+            attachments_dir,
+        } => remote(args, move |review, _| {
+            review.show(ThreadId(*thread), attachments_dir.as_deref())
+        }),
         ReviewCmd::Watch {
             timeout,
             attachments_dir,
@@ -784,29 +815,54 @@ pub fn route(args: &ReviewArgs) -> Route<'_> {
             };
             review.answer(command, true, None)
         }),
-        ReviewCmd::Delete { thread, comment } => remote(args, move |review, _| {
+        ReviewCmd::Delete {
+            thread,
+            position,
+            comment,
+        } => remote(args, move |review, _| {
+            let thread = ThreadId(*thread);
+            let comment = match (position, comment) {
+                (None, None) => None,
+                (_, Some(id)) => Some(*id),
+                (Some(at), None) => match review.comment_at(thread, Pick::At(*at))? {
+                    Ok(id) => Some(id),
+                    Err(refused) => return Ok(finish(review.cli, &refused, true, None)),
+                },
+            };
             let command = match comment {
                 Some(comment) => Command::ReviewCommentDelete {
                     session: review.session,
-                    thread: ThreadId(*thread),
-                    comment: *comment,
+                    thread,
+                    comment,
                 },
                 None => Command::ReviewThreadDelete {
                     session: review.session,
-                    thread: ThreadId(*thread),
+                    thread,
                 },
             };
             review.answer(command, true, None)
         }),
         ReviewCmd::Edit {
             thread,
+            position,
             comment,
             message: text,
         } => remote(args, move |review, _| {
+            let thread = ThreadId(*thread);
+            let comment = match comment {
+                Some(id) => *id,
+                None => {
+                    let pick = position.map_or(Pick::LastUnsent, Pick::At);
+                    match review.comment_at(thread, pick)? {
+                        Ok(id) => id,
+                        Err(refused) => return Ok(finish(review.cli, &refused, true, None)),
+                    }
+                }
+            };
             let command = Command::ReviewCommentEdit {
                 session: review.session,
-                thread: ThreadId(*thread),
-                comment: *comment,
+                thread,
+                comment,
                 body: message(text, &[])?,
                 images: Vec::new(),
             };
@@ -873,7 +929,103 @@ fn remote<'a>(
     })
 }
 
+/// Which comment of a thread a command means.
+#[derive(Debug, Clone, Copy)]
+enum Pick {
+    /// Its place in the thread as listed, from 1.
+    At(usize),
+    /// The person's last comment not yet sent.
+    LastUnsent,
+}
+
+/// The Id of the comment `pick` names on `thread`, or why there is none.
+fn pick_comment(thread: &ReviewThread, pick: Pick) -> std::result::Result<u64, String> {
+    let id = thread.thread.0;
+    match pick {
+        Pick::At(at) => at
+            .checked_sub(1)
+            .and_then(|i| thread.comments.get(i))
+            .map(|c| c.comment)
+            .ok_or_else(|| {
+                format!(
+                    "thread {id} has comments 1 to {}; `review show {id}` numbers them",
+                    thread.comments.len()
+                )
+            }),
+        Pick::LastUnsent => thread
+            .comments
+            .iter()
+            .rev()
+            .find(|c| {
+                matches!(c.author, ReviewAuthor::Human { .. })
+                    && c.delivery == ReviewDelivery::Unsent
+            })
+            .map(|c| c.comment)
+            .ok_or_else(|| {
+                format!(
+                    "thread {id} holds no unsent comment of the person's; only those can be edited"
+                )
+            }),
+    }
+}
+
 impl Reviewer<'_> {
+    /// The review, or the reply that refused it.
+    fn read(&mut self) -> Result<std::result::Result<Review, Reply>> {
+        let reply = self.client.send(Command::ReviewGet {
+            session: self.session,
+        })?;
+        Ok(match reply {
+            Reply::Ok {
+                body: ResponseBody::Review { review },
+                ..
+            } => Ok(review),
+            other => Err(other),
+        })
+    }
+
+    fn show(&mut self, thread: ThreadId, save_to: Option<&Path>) -> Result<i32> {
+        let review = match self.read()? {
+            Ok(review) => review,
+            Err(refused) => return Ok(finish(self.cli, &refused, true, None)),
+        };
+        let Some(found) = review.threads.into_iter().find(|t| t.thread == thread) else {
+            bail!("no thread {}; `review list --all` lists them", thread.0);
+        };
+        let saved = save_to
+            .map(|dir| self.client.download(self.session, dir, &[&found]))
+            .transpose()?;
+        let body = ResponseBody::ReviewThread { thread: found };
+        if self.cli.json {
+            println!("{}", serde_json::to_string(&body)?);
+        } else {
+            print!(
+                "{}",
+                describe(&body, true, saved.as_ref()).unwrap_or_default()
+            );
+        }
+        Ok(0)
+    }
+
+    /// The Id of the comment `pick` names, read from the review; `Err` is
+    /// the reply that refused the read.
+    fn comment_at(
+        &mut self,
+        thread: ThreadId,
+        pick: Pick,
+    ) -> Result<std::result::Result<u64, Reply>> {
+        let review = match self.read()? {
+            Ok(review) => review,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        let found = review
+            .threads
+            .iter()
+            .find(|t| t.thread == thread)
+            .ok_or_else(|| anyhow!("no thread {}; `review list --all` lists them", thread.0))?;
+        Ok(Ok(pick_comment(found, pick).map_err(|why| anyhow!(why))?))
+    }
+
     /// Sends `command`, saves the images of the threads it shows under
     /// `save_to` and prints the reply; the exit code.
     fn answer(&mut self, command: Command, all: bool, save_to: Option<&Path>) -> Result<i32> {
@@ -1205,6 +1357,10 @@ fn describe_place(out: &mut String, place: &ReviewPlace) {
             parts => writeln!(out, " over {}", parts.join(", ")),
         };
     }
+    if !place.parts.is_empty() {
+        let parts: Vec<String> = place.parts.iter().map(ToString::to_string).collect();
+        let _ = writeln!(out, "    about {}", parts.join(", "));
+    }
     if let Some(camera) = &place.camera {
         let _ = writeln!(
             out,
@@ -1252,7 +1408,7 @@ fn describe_thread(out: &mut String, thread: &ReviewThread, fetched: bool, saved
             .collect();
         let _ = writeln!(out, "  opened at pose: {}", pose.join(" "));
     }
-    for comment in &thread.comments {
+    for (at, comment) in thread.comments.iter().enumerate() {
         let who = match &comment.author {
             ReviewAuthor::Human { name: None, .. } => "[human]".to_owned(),
             ReviewAuthor::Human {
@@ -1269,10 +1425,18 @@ fn describe_thread(out: &mut String, thread: &ReviewThread, fetched: bool, saved
         let _ = match comment.version {
             Some(version) => writeln!(
                 out,
-                "  {who}{mark} at rev {}, pointing at version {version}:",
-                comment.rev
+                "  {}. {who}{mark} at rev {}, comment {}, pointing at version {version}:",
+                at + 1,
+                comment.rev,
+                comment.comment
             ),
-            None => writeln!(out, "  {who}{mark} at rev {}:", comment.rev),
+            None => writeln!(
+                out,
+                "  {}. {who}{mark} at rev {}, comment {}:",
+                at + 1,
+                comment.rev,
+                comment.comment
+            ),
         };
         if let Some(place) = &comment.place {
             describe_place(out, place);
@@ -1406,7 +1570,7 @@ mod tests {
         thread.comments[0].version = Some(3);
         let text = describe(&ResponseBody::ReviewThread { thread }, true, None).unwrap();
         assert!(
-            text.contains("at rev 4, pointing at version 3:\n"),
+            text.contains("1. [human] at rev 4, comment 1, pointing at version 3:\n"),
             "{text}"
         );
     }
@@ -1487,7 +1651,7 @@ mod tests {
         let bare = describe(&body, false, None).unwrap();
         assert!(
             bare.contains(
-                "\x20 [human] at rev 4:\n\
+                "\x20 1. [human] at rev 4, comment 1:\n\
                  \x20   image 7 (image/png, 3 KiB): fetch with --attachments-dir <dir>\n\
                  \x20   image 8 (image/webp, 900 B): fetch with --attachments-dir <dir>\n"
             ),
@@ -1719,6 +1883,7 @@ mod tests {
                 max: [10.0, 20.0],
                 parts: vec!["hair/fringe".parse().unwrap()],
             }),
+            parts: Vec::new(),
             compare: Some(6),
         });
         thread.comments[0].options = vec![7, 8];
@@ -1873,16 +2038,33 @@ mod tests {
             Ok(Cmd::Review(ReviewArgs {
                 action: ReviewCmd::Delete {
                     thread: 3,
+                    position: None,
                     comment: Some(9)
                 },
                 ..
             }))
         ));
+        assert!(matches!(
+            parse(&["edit", "3", "2", "-m", "x"]),
+            Ok(Cmd::Review(ReviewArgs {
+                action: ReviewCmd::Edit {
+                    thread: 3,
+                    position: Some(2),
+                    comment: None,
+                    ..
+                },
+                ..
+            }))
+        ));
+        assert!(
+            parse(&["edit", "3", "2", "--comment", "9", "-m", "x"]).is_err(),
+            "a comment is named by its place or its Id, not both"
+        );
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_place_keeps_its_camera_and_needs_a_spot_for_its_parts() {
+    fn a_place_keeps_its_camera_and_may_name_parts_alone() {
         let (near, _far) = std::os::unix::net::UnixStream::pair().unwrap();
         let mut stream = transport::Transport::socket(std::io::BufReader::new(near));
         let mut client = Client {
@@ -1908,11 +2090,14 @@ mod tests {
             .expect("a camera alone is a place");
         assert!(place.moment.is_none() && place.spot.is_none());
         assert_eq!(place.camera.map(|c| c.height), Some(2.0));
-        assert!(
-            parse(&["--part", "hair"])
-                .place(&mut client, session)
-                .is_err()
-        );
+        let named = parse(&["--part", "hair"])
+            .place(&mut client, session)
+            .unwrap()
+            .unwrap()
+            .expect("a part alone is a place");
+        assert!(named.spot.is_none());
+        assert_eq!(named.parts, ["hair".parse::<NodeId>().unwrap()]);
+
         assert!(
             parse(&[])
                 .place(&mut client, session)
@@ -1939,5 +2124,58 @@ mod tests {
         assert!(verify(&path, &image("image/jpeg", png.len() as u32)).is_err());
         assert!(verify(&dir.join("missing.png"), &image("image/png", 1)).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod picks {
+    use super::*;
+
+    fn said(comment: u64, author: ReviewAuthor, delivery: ReviewDelivery) -> ReviewComment {
+        ReviewComment {
+            comment,
+            author,
+            body: "x".into(),
+            delivery,
+            rev: 1,
+            images: Vec::new(),
+            version: None,
+            place: None,
+            options: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_comment_is_picked_by_its_place_or_as_the_last_unsent() {
+        let human = ReviewAuthor::Human {
+            id: None,
+            name: None,
+        };
+        let agent = ReviewAuthor::Agent {
+            id: "a".into(),
+            name: "a".into(),
+        };
+        let thread = ReviewThread {
+            thread: ThreadId(5),
+            target: ReviewTarget::Model,
+            target_missing: false,
+            status: ThreadStatus::Open,
+            pose: Vec::new(),
+            comments: vec![
+                said(11, human.clone(), ReviewDelivery::Delivered),
+                said(14, human.clone(), ReviewDelivery::Unsent),
+                said(20, agent, ReviewDelivery::Delivered),
+            ],
+            holder: None,
+        };
+        assert_eq!(pick_comment(&thread, Pick::At(1)), Ok(11));
+        assert_eq!(pick_comment(&thread, Pick::At(3)), Ok(20));
+        assert_eq!(pick_comment(&thread, Pick::LastUnsent), Ok(14));
+        let past = pick_comment(&thread, Pick::At(4)).unwrap_err();
+        assert!(past.contains("comments 1 to 3"), "{past}");
+        assert!(pick_comment(&thread, Pick::At(0)).is_err());
+        let mut sent = thread;
+        sent.comments[1].delivery = ReviewDelivery::Sent;
+        assert!(pick_comment(&sent, Pick::LastUnsent).is_err());
     }
 }

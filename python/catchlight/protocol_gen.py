@@ -5382,6 +5382,9 @@ class ReviewPlace:
     moment: ClipMoment | None = None
     camera: Camera | None = None
     spot: ReviewSpot | None = None
+    # Parts the comment is about, front to back, when no spot names what
+    # lies under it: on a span, say.
+    parts: list[NodeId] = field(default_factory=list)
     # A saved version to show beside the comment's own: "Show" compares
     # it, as A, with the comment's version, or with Live when it has none,
     # as B.
