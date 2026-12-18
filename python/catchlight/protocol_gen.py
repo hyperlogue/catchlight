@@ -8071,10 +8071,14 @@ class ResponseBodyModelDiff:
     # By kind, and within a kind added items first, then the rest by
     # key. Empty when the two models are the same.
     changes: list[ModelChange]
-    # The same for a person, in at most twenty plain lines that name
-    # items by their names, such as `hair back: motion damping 0.69 →
-    # 0.89`.
+    # The same in at most twenty lines that name items by their
+    # names, such as `hair back: motion damping 0.69 → 0.89`.
     summary: list[str]
+    # The same as the person reviewing says it: at most twenty lines,
+    # one per part, control, clip or expression, such as `Jacket
+    # lapels repainted` or `Hair swing: livelier → looser`, with no
+    # Id, size or count.
+    plain: list[str] = field(default_factory=list)
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""

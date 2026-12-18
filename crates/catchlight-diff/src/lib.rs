@@ -10,6 +10,7 @@
 //! is always decided on the values themselves.
 
 mod files;
+mod person;
 mod summary;
 mod tuning;
 
@@ -101,7 +102,8 @@ pub struct Change {
     /// Its Id, key or name; absent for a reorder and for [`Kind::Model`].
     pub item: Option<String>,
     /// What a person calls it where that is not its key: a node's, param's
-    /// or tuning control's name, as the side that still has it names it.
+    /// or tuning control's name, as the side that still has it names it; a
+    /// texture's parts', a binding's node's, and a weld's two parts'.
     pub name: Option<String>,
     pub what: What,
     /// Every field of an added or removed item; the fields that differ of a

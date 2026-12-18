@@ -17,6 +17,7 @@ use crate::{Change, Diff, Field, Kind, NONE, What};
 #[must_use]
 pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
     let mut out = Vec::new();
+    let names = Names::of(a, b);
 
     compare(
         Kind::Node,
@@ -41,7 +42,7 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
         |_| Kind::Texture,
         keyed(&a.textures, |t| t.id.to_string()),
         keyed(&b.textures, |t| t.id.to_string()),
-        |_| None,
+        |t| names.painting(t.id.as_ref()),
         texture_fields,
         &mut out,
     );
@@ -50,7 +51,7 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
         |_| Kind::Binding,
         keyed(&a.doc.bindings, binding_key),
         keyed(&b.doc.bindings, binding_key),
-        |_| None,
+        |binding| names.node(binding.node.as_str()),
         binding_fields,
         &mut out,
     );
@@ -59,7 +60,13 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
         |_| Kind::Weld,
         keyed(&a.doc.welds, weld_key),
         keyed(&b.doc.welds, weld_key),
-        |_| None,
+        |weld| {
+            Some(format!(
+                "{} and {}",
+                names.node(weld.a.as_str())?,
+                names.node(weld.b.as_str())?
+            ))
+        },
         weld_fields,
         &mut out,
     );
@@ -136,6 +143,59 @@ pub fn files(a: &ClmFile, b: &ClmFile) -> Diff {
     .map(|(key, ..)| key.to_owned())
     .collect();
     Diff { changes: out, read }
+}
+
+/// What a person calls the items a texture, binding or weld belongs to:
+/// nodes by their names, the newer side's first.
+struct Names {
+    nodes: BTreeMap<String, String>,
+    /// A texture's parts, by their names.
+    paints: BTreeMap<String, Vec<String>>,
+}
+
+impl Names {
+    fn of(a: &ClmFile, b: &ClmFile) -> Self {
+        let mut names = Self {
+            nodes: BTreeMap::new(),
+            paints: BTreeMap::new(),
+        };
+        for file in [b, a] {
+            for node in &file.doc.nodes {
+                let name = node.name.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                names
+                    .nodes
+                    .entry(node.id.to_string())
+                    .or_insert_with(|| name.to_owned());
+                if let ClmNodeKind::Part(part) = &node.kind
+                    && let Some(texture) = &part.albedo
+                {
+                    let parts = names.paints.entry(texture.to_string()).or_default();
+                    if !parts.iter().any(|p| p == name) {
+                        parts.push(name.to_owned());
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    fn node(&self, id: &str) -> Option<String> {
+        self.nodes.get(id).cloned()
+    }
+
+    /// The parts a texture paints, as in `Torso` or `Torso and Arm`.
+    fn painting(&self, texture: &str) -> Option<String> {
+        let parts = self.paints.get(texture)?;
+        Some(match parts.as_slice() {
+            [] => return None,
+            [one] => one.clone(),
+            [first, rest @ ..] if rest.len() == 1 => format!("{first} and {}", rest[0]),
+            [first, rest @ ..] => format!("{first} and {} more", rest.len()),
+        })
+    }
 }
 
 /// A motion response node is one on either side.

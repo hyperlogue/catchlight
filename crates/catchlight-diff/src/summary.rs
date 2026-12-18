@@ -87,7 +87,7 @@ impl Diff {
         lines
     }
 
-    fn said_by_items(&self, change: &Change) -> bool {
+    pub(crate) fn said_by_items(&self, change: &Change) -> bool {
         let Some(key) = change.item.as_deref() else {
             return false;
         };
@@ -203,7 +203,7 @@ const MORE_PLACES: usize = 6;
 
 /// A number to two places from 1 up and to two significant figures below
 /// it, with `extra` places more; any other value as it is.
-fn rounded(value: &str, extra: usize) -> String {
+pub fn rounded(value: &str, extra: usize) -> String {
     let Ok(number) = value.parse::<f64>() else {
         return value.to_owned();
     };

@@ -119,7 +119,9 @@ fn diff(
     to: Option<ModelAt>,
 ) -> (Vec<ModelChange>, Vec<String>) {
     match ok(editor, Command::ModelDiff { session, from, to }) {
-        ResponseBody::ModelDiff { changes, summary } => (changes, summary),
+        ResponseBody::ModelDiff {
+            changes, summary, ..
+        } => (changes, summary),
         other => panic!("{other:?}"),
     }
 }
@@ -287,6 +289,20 @@ fn two_revisions_differ_by_the_edits_between_them_tuning_included() {
         )]
     );
     assert_eq!(summary, ["added param Smile"]);
+    let plain = match ok(
+        &editor,
+        Command::ModelDiff {
+            session,
+            from: ModelAt::Revision {
+                revision: opened_at,
+            },
+            to: Some(ModelAt::Revision { revision: param_at }),
+        },
+    ) {
+        ResponseBody::ModelDiff { plain, .. } => plain,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(plain, ["Smile: control added"]);
 
     let last = rev(&editor, session);
     let tuned = diff(

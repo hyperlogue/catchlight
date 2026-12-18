@@ -96,7 +96,7 @@ impl Editor {
             a_tuning.as_ref(),
             b_tuning.as_ref(),
         ));
-        let summary = match rigs {
+        let rebuilt = match rigs {
             (Some(was), Some(now)) if was.at != now.at => {
                 let from = match (was.layers == now.layers, was.settings == now.settings) {
                     (true, true) => "",
@@ -104,14 +104,19 @@ impl Editor {
                     (true, false) => " with other rig settings",
                     (false, false) => " from other layers and rig settings",
                 };
-                diff.rebuilt_summary(&format!("rig rebuilt{from}"))
+                Some(format!("rig rebuilt{from}"))
             }
-            _ => diff.summary(),
+            _ => None,
+        };
+        let (summary, plain) = match &rebuilt {
+            Some(what) => (diff.rebuilt_summary(what), diff.rebuilt_for_person(what)),
+            None => (diff.summary(), diff.for_person()),
         };
         Ok(Captured {
             value: ResponseBody::ModelDiff {
                 changes: diff.changes.into_iter().map(wire).collect(),
                 summary,
+                plain,
             },
             rev: captured.rev,
         })

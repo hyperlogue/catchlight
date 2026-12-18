@@ -3804,11 +3804,17 @@ export type ResponseBody =
      */
     changes: Array<ModelChange>,
     /**
-     * The same for a person, in at most twenty plain lines that name
-     * items by their names, such as `hair back: motion damping 0.69 →
-     * 0.89`.
+     * The same in at most twenty lines that name items by their
+     * names, such as `hair back: motion damping 0.69 → 0.89`.
      */
     summary: Array<string>,
+    /**
+     * The same as the person reviewing says it: at most twenty lines,
+     * one per part, control, clip or expression, such as `Jacket
+     * lapels repainted` or `Hair swing: livelier → looser`, with no
+     * Id, size or count.
+     */
+    plain?: Array<string>,
   }
   | {
     "result": "check_rest",

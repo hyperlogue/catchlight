@@ -4,9 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use catchlight_core::formats::clm::{ClmFile, ClmMesh, ClmNodeKind};
+use catchlight_core::formats::clm::{
+    ClmFile, ClmMesh, ClmNodeKind, ClmTexture, TextureAlpha, TextureEncoding,
+};
 use catchlight_core::{
     Model, ModelNode, ModelNodeKind, ModelParam, ModelPart, MotionResponse, Name, NodeId, ParamId,
+    TexId,
 };
 use catchlight_diff::{Change, Diff, Field, Kind, What, files, tuning};
 use catchlight_extension_expressions::{Expression, Expressions, Group, Setting};
@@ -371,5 +374,221 @@ fn a_rebuild_is_summed_up_by_kind_with_each_tuning_change_in_full() {
     assert_eq!(
         files(&base, &base).rebuilt_summary("rig rebuilt"),
         ["rig rebuilt, the same as before"]
+    );
+}
+
+/// `base` with `body` named `name` and painted by a texture `tex-1` of
+/// `bytes`.
+fn painted(base: &ClmFile, name: &str, bytes: Vec<u8>) -> ClmFile {
+    let mut file = base.clone();
+    let texture = TexId::new("tex-1").unwrap();
+    let body = file
+        .doc
+        .nodes
+        .iter_mut()
+        .find(|n| n.id.as_str() == "body")
+        .unwrap();
+    body.name = name.into();
+    if let ClmNodeKind::Part(part) = &mut body.kind {
+        part.albedo = Some(texture.clone());
+    }
+    file.textures.push(ClmTexture {
+        id: texture,
+        encoding: TextureEncoding::Png,
+        alpha: TextureAlpha::Straight,
+        data: bytes,
+    });
+    file
+}
+
+#[test]
+fn a_repainted_texture_is_told_by_the_part_it_paints() {
+    let base = file(&model());
+    let before = painted(&base, "jacket-lapels", vec![1, 2, 3]);
+    let after = painted(&base, "jacket-lapels", vec![1, 2, 4]);
+    let diff = files(&before, &after);
+    assert_eq!(diff.for_person(), ["Jacket lapels repainted"]);
+    let summary = diff.summary();
+    assert!(
+        summary.iter().all(|l| !l.contains("tex-1")),
+        "the summary names the part: {summary:?}"
+    );
+    let lines = diff.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("~ texture tex-1 data: 3 bytes"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_person_reads_one_line_per_part_in_plain_words() {
+    let base = file(&model());
+    let mut changed = base.clone();
+    let body = changed
+        .doc
+        .nodes
+        .iter_mut()
+        .find(|n| n.id.as_str() == "body")
+        .unwrap();
+    body.z_order = 2.0;
+    body.transform.translation[0] = 4.0;
+    let ClmNodeKind::Part(part) = &mut body.kind else {
+        panic!("body is a part");
+    };
+    part.mesh.verts = vec![0.0; 8];
+    let lines = files(&base, &changed).for_person();
+    assert_eq!(lines, ["Body: shape changed, moved, layer order changed"]);
+    assert!(
+        lines
+            .iter()
+            .all(|l| !l.contains("values") && !l.contains("body"))
+    );
+
+    let mut moved = base.clone();
+    moved
+        .doc
+        .nodes
+        .iter_mut()
+        .find(|n| n.id.as_str() == "body")
+        .unwrap()
+        .transform
+        .translation[1] = 1.0;
+    assert_eq!(files(&base, &moved).for_person(), ["Body moved"]);
+}
+
+#[test]
+fn a_person_reads_swing_and_tuning_as_what_they_do() {
+    let base = model();
+    let mut changed = base.clone();
+    changed
+        .set_motion_response(
+            &node("hair"),
+            MotionResponse {
+                period_s: 0.8,
+                ..MotionResponse::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        files(&file(&base), &file(&changed)).for_person(),
+        ["Hair: swings slower"]
+    );
+
+    let swing = |choice: &str| TuningSummary {
+        controls: BTreeMap::from([(
+            "hair_swing".to_owned(),
+            Descriptor {
+                name: "Hair swing".into(),
+                description: "How the hair follows a turn".into(),
+                control: Control::Choice {
+                    options: vec!["livelier".into(), "looser".into()],
+                    default: "livelier".into(),
+                },
+            },
+        )]),
+        selections: BTreeMap::from([("hair_swing".to_owned(), TuningValue::Choice(choice.into()))]),
+    };
+    assert_eq!(
+        tuning(Some(&swing("livelier")), Some(&swing("looser"))).for_person(),
+        ["Hair swing: livelier → looser"]
+    );
+    assert!(
+        tuning(
+            Some(&sway(Some(0.099_999_988_8))),
+            Some(&sway(Some(0.099_999_879_1)))
+        )
+        .for_person()
+        .is_empty(),
+        "a value that reads the same says nothing"
+    );
+}
+
+#[test]
+fn a_person_reads_an_added_part_once_and_expressions_by_name() {
+    let base = file(&model());
+    let mut added = painted(&base, "Ribbon", vec![1]);
+    added.doc.nodes.retain(|n| n.id.as_str() != "hair");
+    assert_eq!(
+        files(&base, &added).for_person(),
+        ["Ribbon repainted and renamed", "Hair removed"]
+    );
+
+    let base = model();
+    let mut changed = base.clone();
+    changed
+        .extension_or_default::<Expressions>()
+        .unwrap()
+        .insert(
+            Group::Expression,
+            Expression::new("smile", vec![Setting::control("mouth.smile", 0.5)]),
+        );
+    assert_eq!(
+        files(&file(&base), &file(&changed)).for_person(),
+        ["Expression “smile” added"]
+    );
+}
+
+#[test]
+fn a_person_reads_a_part_s_copies_as_the_part_and_a_rework_of_movement_as_one_line() {
+    let changed = |kind, name: &str, fields| Change {
+        kind,
+        item: Some(name.replace(' ', "-")),
+        name: Some(name.into()),
+        what: What::Changed,
+        fields,
+    };
+    let mut diff = Diff::default();
+    diff.changes = vec![
+        changed(Kind::Mesh, "forearm-l", vec![field("verts", "a", "b")]),
+        changed(
+            Kind::Mesh,
+            "forearm-l front pitch back",
+            vec![field("verts", "a", "b")],
+        ),
+        changed(
+            Kind::Texture,
+            "forearm-l front",
+            vec![field("data", "a", "b")],
+        ),
+        changed(Kind::Texture, "forearm-r", vec![field("data", "a", "b")]),
+    ];
+    for part in ["arm", "leg", "neck", "head", "hip", "chest", "tail"] {
+        diff.changes
+            .push(changed(Kind::Binding, part, vec![field("cells", "a", "b")]));
+    }
+    assert_eq!(
+        diff.for_person(),
+        [
+            "Forearm l: repainted, shape changed",
+            "Forearm r repainted",
+            "Movement reworked on 7 parts and controls",
+        ]
+    );
+}
+
+#[test]
+fn a_person_reads_a_rebuild_once_and_then_what_they_see_or_chose() {
+    let base = file(&model());
+    let before = painted(&base, "jacket-lapels", vec![1, 2, 3]);
+    let mut after = painted(&base, "jacket-lapels", vec![1, 2, 4]);
+    let body = after
+        .doc
+        .nodes
+        .iter_mut()
+        .find(|n| n.id.as_str() == "body")
+        .unwrap();
+    if let ClmNodeKind::Part(part) = &mut body.kind {
+        part.mesh.verts = vec![0.0; 8];
+    }
+    let diff = files(&before, &after).and(tuning(Some(&sway(Some(0.6))), Some(&sway(Some(0.25)))));
+    assert_eq!(
+        diff.rebuilt_for_person("rig rebuilt from other layers"),
+        [
+            "Rig rebuilt from other layers",
+            "Jacket lapels repainted",
+            "Hair sway: 0.6 → 0.25",
+        ],
+        "shapes made again are the rebuild's, not said part by part"
     );
 }
