@@ -86,8 +86,15 @@ window.start = async () => {
 
   player.setBlinking(true);
   result.blinked = [0];
-  for (const until = performance.now() + 7000; performance.now() < until;) {
-    result.blinked[0] = Math.max(result.blinked[0], await moved());
+  // Playback caps a frame at 100 ms. On a busy renderer, seven wall
+  // seconds can end before the first blink, or two frames can span it.
+  let previous = await new Promise(requestAnimationFrame);
+  for (let elapsed = 0; elapsed < 7000 && result.blinked[0] <= 20;) {
+    const now = await new Promise(requestAnimationFrame);
+    elapsed += Math.min(now - previous, 100);
+    previous = now;
+    const frame = await canvas[READBACK]();
+    result.blinked[0] = Math.max(result.blinked[0], changed(rest, frame.rgba));
   }
   player.setBlinking(false);
   await sleep(200);
