@@ -64,6 +64,10 @@ const SERVER_ITEMS: &[(&str, &str)] = &[
         "ImageModel",
         "makes the host, with the person's image models and keys",
     ),
+    (
+        "Taste",
+        "makes the host, with where the person's taste note is kept",
+    ),
     ("Attachments", "a command's bytes"),
     ("Payload", "a reply's bytes"),
     (

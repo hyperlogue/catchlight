@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use catchlight_editor_protocol::{CommandKind, Connection, EditStamp, Reply, Request};
+use catchlight_editor_protocol::{Connection, EditStamp, Reply, Request};
 use serde_json::{Map, Value};
 
 use super::MAX_COMMAND_BYTES;
@@ -222,14 +222,15 @@ impl Transport {
         }
     }
 
-    /// Its edits are recorded as `stamp`'s, unless they carry their own.
+    /// Its edits, and the character job settings it sets, are recorded as
+    /// `stamp`'s, unless they carry their own.
     #[must_use]
     pub fn stamped(self, stamp: EditStamp) -> Self {
         Self { stamp, ..self }
     }
 
     pub fn call(&mut self, mut req: Request, siblings: Map<String, Value>) -> Result<Reply> {
-        if req.stamp.is_empty() && req.command.kind() == CommandKind::Edit {
+        if req.stamp.is_empty() && req.command.takes_stamp() {
             req.stamp = self.stamp.clone();
         }
         let carries_payload = req.command.carries_bytes().is_some_and(|b| b.payload);

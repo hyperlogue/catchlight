@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catchlight_auto_rig::image_edit::Reading;
-use catchlight_editor_protocol::{ImageService, RigOptions};
+use catchlight_editor_protocol::{ImageService, ReviewAuthor, RigOptions};
 use serde::{Deserialize, Serialize};
 
 use super::{CLOSED_EYES, DRAWING, HEAD, HEAD_GRAPH, LAYER_INFO, LAYERS, MOUTH_SHEET, Unit};
@@ -48,6 +48,10 @@ pub struct Record {
     /// The units a run of the whole job asks for; every unit when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units: Option<BTreeSet<Unit>>,
+    /// Who set each setting that is not the default, by its name as
+    /// [`catchlight_editor_protocol::JobSettingBy`] gives it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_by: BTreeMap<String, ReviewAuthor>,
 }
 
 /// A file's versions and which one is current.
@@ -308,6 +312,7 @@ impl Record {
             prompts: BTreeMap::new(),
             services: BTreeMap::new(),
             units: None,
+            set_by: BTreeMap::new(),
         }
     }
 

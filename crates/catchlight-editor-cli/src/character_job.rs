@@ -792,6 +792,21 @@ fn job(job: &CharacterJobInfo) -> String {
         );
     }
     let _ = writeln!(out, "spent {}", spent(&job.spent));
+    if let Some(budget) = job.budget {
+        let left = budget.saturating_sub(job.spent.requests);
+        let _ = writeln!(
+            out,
+            "budget {} in the brief, {left} left; a run asking for more is refused",
+            requests(budget)
+        );
+    }
+    for set in &job.set_by {
+        let who = match &set.by {
+            ReviewAuthor::Agent { name, .. } => name.as_str(),
+            ReviewAuthor::Human { .. } => "the person",
+        };
+        let _ = writeln!(out, "  {} set by {who}", set.setting);
+    }
     out
 }
 

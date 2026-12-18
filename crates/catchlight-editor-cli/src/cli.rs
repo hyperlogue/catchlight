@@ -12,7 +12,7 @@ use crate::commands::{
     node::NodeCmd, param::ParamCmd, presence::PresenceCmd, rename::RenameCmd, session::SessionCmd,
     slot::SlotCmd, texture::TextureCmd, tuning::TuningCmd, weld::WeldCmd,
 };
-use crate::{character_job, extension, official, review, version};
+use crate::{brief, character_job, extension, official, review, version};
 
 const ID_HELP: &str = "\
 Nodes, params, textures and slots are named by their Id: one or more of
@@ -258,6 +258,16 @@ pub enum Cmd {
     /// Saved versions: numbered snapshots of the model to compare, restore or
     /// point a reply at.
     Version(version::VersionArgs),
+    /// The session's brief: the art the person handed over, their words,
+    /// what the character is for and the budget of paid image requests.
+    /// Read it at the start of work on a character.
+    Brief(brief::BriefArgs),
+    /// The person's taste note, kept in their configuration folder and in
+    /// no project. Read it at the start of every character.
+    Taste {
+        #[command(subcommand)]
+        action: brief::TasteCmd,
+    },
     /// The session's character job: a new character made from a drawing or
     /// layers by paid image models, then rigged into its model.
     #[command(alias = "job")]

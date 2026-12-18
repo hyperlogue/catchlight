@@ -10,6 +10,7 @@ pub use catchlight_core::id::{ExtensionKey, NodeId, ParamId, SlotId, TexId};
 pub use catchlight_core::{MotionResponse, ResponseInput, ResponseSource};
 use serde::{Deserialize, Serialize};
 
+mod brief;
 mod character_job;
 mod check;
 mod command;
@@ -20,6 +21,7 @@ mod reply;
 mod review;
 mod vocab;
 
+pub use brief::*;
 pub use character_job::*;
 pub use check::*;
 pub use command::*;
@@ -46,7 +48,8 @@ pub struct ThreadId(pub u64);
 pub struct Request {
     pub id: u64,
     /// Who sends an edit and why, kept with it in the session's history and
-    /// told with the change. Every other command ignores it.
+    /// told with the change, and who set a character job's settings; see
+    /// [`Command::takes_stamp`]. Every other command ignores it.
     #[serde(default, skip_serializing_if = "EditStamp::is_empty")]
     pub stamp: EditStamp,
     #[serde(flatten)]

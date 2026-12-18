@@ -158,6 +158,26 @@ pub enum Command {
         #[serde(default)]
         remove_key: bool,
     },
+    /// The person's taste note: a few short lines such as "subtle hair,
+    /// never noodle arms", kept in their own configuration folder and in no
+    /// project, which agents read at the start of every character.
+    #[serde(rename = "taste_get")]
+    #[command(ServerQuery)]
+    TasteGet,
+    /// Replace the person's taste note with `note`; a blank one clears it.
+    /// The note is the person's: an agent writes it only when they say so.
+    #[serde(rename = "taste_set")]
+    #[command(ServerQuery)]
+    TasteSet {
+        note: String,
+    },
+    /// Add `line` to the end of the person's taste note; an agent adds one
+    /// only once the person agrees to it.
+    #[serde(rename = "taste_add")]
+    #[command(ServerQuery)]
+    TasteAdd {
+        line: String,
+    },
     /// The session's character job, if its model has one.
     #[serde(rename = "character_job_get")]
     #[command(ServerQuery)]
@@ -1307,6 +1327,33 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
     },
+    /// The session's brief, if it has one: the art, the person's words, what
+    /// the character is for and the budget of paid image requests.
+    #[serde(rename = "brief_get")]
+    #[command(ServerQuery)]
+    BriefGet {
+        session: SessionId,
+    },
+    /// Change the session's brief, kept with its review and never in the
+    /// model; each absent field is left as it is, and a brief begun here
+    /// has a budget of 0. `art` names the character job's `drawing` or
+    /// `layers/`, at `art_version`, else the current one. The budget is the
+    /// person's to set: an agent changes it only when they say so.
+    #[serde(rename = "brief_set")]
+    #[command(Review)]
+    BriefSet {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        art: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        art_version: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        words: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<CharacterUse>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget: Option<u32>,
+    },
     /// Draw review clip `clip`, or the model's own `animation`, as the
     /// reply's PNG payload: one frame, or a review sheet. The clip plays from
     /// its start on the fixed 60 Hz clock, with its sound's lip sync, so a
@@ -1598,6 +1645,15 @@ impl Command {
         self.bytes().filter(|_| carrying)
     }
 
+    /// Whether the request's [`EditStamp`] is kept with what this command
+    /// does: an edit's in history, and the author of a character job's
+    /// settings.
+    #[must_use]
+    pub const fn takes_stamp(&self) -> bool {
+        matches!(self.kind(), CommandKind::Edit)
+            || matches!(self, Self::CharacterJobSettingsSet { .. })
+    }
+
     /// The session this command addresses; `None` for editor-level commands.
     #[must_use]
     pub const fn session(&self) -> Option<SessionId> {
@@ -1607,7 +1663,10 @@ impl Command {
             | Self::SessionList
             | Self::ExpressionArtDraw { .. }
             | Self::ImageModelGet { .. }
-            | Self::ImageModelSet { .. } => None,
+            | Self::ImageModelSet { .. }
+            | Self::TasteGet
+            | Self::TasteSet { .. }
+            | Self::TasteAdd { .. } => None,
             Self::CharacterJobGet { session }
             | Self::CharacterJobCreate { session, .. }
             | Self::CharacterJobSettingsSet { session, .. }
@@ -1721,6 +1780,8 @@ impl Command {
             | Self::ReviewClipRemove { session, .. }
             | Self::ReviewClipSoundGet { session, .. }
             | Self::ReviewClipMake { session, .. }
+            | Self::BriefGet { session }
+            | Self::BriefSet { session, .. }
             | Self::ClipRender { session, .. }
             | Self::VersionSave { session, .. }
             | Self::VersionList { session }

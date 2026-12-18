@@ -105,8 +105,26 @@ pub struct CharacterJobInfo {
     /// Each service's model and where its key comes from; never the key.
     pub providers: Vec<JobProviderInfo>,
     pub spent: JobSpentInfo,
+    /// The paid requests the session's brief allows the job, all its runs
+    /// together, when it has a brief.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<u32>,
     /// Every paid reply, oldest first.
     pub responses: Vec<JobResponseInfo>,
+    /// Who set each setting the job holds, as their requests said: the
+    /// person or an agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_by: Vec<JobSettingBy>,
+}
+
+/// Who set one of a job's settings, while it holds other than the default.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct JobSettingBy {
+    /// `blush`, `hair_shadow`, `clothing_shadows`, `tune_hair`, `units`,
+    /// `service:<unit>`, `prompt:<unit>` or `tuning:<key>`.
+    pub setting: String,
+    pub by: ReviewAuthor,
 }
 
 /// Whether a file holds a version, and where its current one came from.

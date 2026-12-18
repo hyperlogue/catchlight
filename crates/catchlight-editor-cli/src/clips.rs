@@ -95,9 +95,9 @@ pub enum ReviewClipCmd {
     /// two, for you to `get`, edit and `put` back with `--clip`.
     Use {
         /// streaming (head and shoulders, 20 s), game (full body, 12 s) or
-        /// video (waist up, 20 s).
+        /// video (waist up, 20 s); the use the brief names when absent.
         #[arg(long = "for", value_name = "USE", value_parser = args::wire_enum::<ClipUse>)]
-        purpose: ClipUse,
+        purpose: Option<ClipUse>,
         /// Its length, 2 to 600; with `--sound`, the sound's.
         #[arg(long, value_name = "N")]
         seconds: Option<f32>,
@@ -918,7 +918,7 @@ mod tests {
             made(&["use", "--for", "game", "--seconds", "8"]),
             Ok(Command::ReviewClipMake {
                 recipe: ClipRecipe::Use {
-                    purpose: ClipUse::Game,
+                    purpose: Some(ClipUse::Game),
                     seconds: Some(8.0),
                 },
                 ..

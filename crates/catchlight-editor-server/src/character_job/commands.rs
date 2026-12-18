@@ -309,6 +309,13 @@ impl CharacterJobs<'_> {
             Self::service_of(&job, unit, this_run, default)
         };
         let plan = Self::plan_for(&job, &units, chosen, &available).map_err(bad)?;
+        let planned = super::info::plan_info(&plan);
+        let refused = self.editor.with_session(session, |s| {
+            crate::brief::over_budget(&s.files, planned.requests, &super::info::estimate(&planned))
+        })?;
+        if let Some(why) = refused {
+            return Err(EditorError::OverBudget(why));
+        }
         let record = self.start(session, job.name().to_owned(), plan.clone())?;
         Ok(ResponseBody::CharacterJobRun {
             run: record.info(),

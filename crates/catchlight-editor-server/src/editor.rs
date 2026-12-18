@@ -166,6 +166,8 @@ pub struct Editor {
     pub(crate) seeks: crate::clip_render::Seeks,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) image_model: Option<crate::ImageModel>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) taste: Option<crate::Taste>,
 }
 
 /// Reads no lock, so it is safe while a session is held.
@@ -279,6 +281,8 @@ impl Editor {
             seeks: crate::clip_render::Seeks::default(),
             #[cfg(not(target_arch = "wasm32"))]
             image_model: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            taste: None,
         }
     }
 
@@ -287,6 +291,14 @@ impl Editor {
     #[must_use]
     pub fn with_image_model(mut self, image_model: Option<crate::ImageModel>) -> Self {
         self.image_model = image_model;
+        self
+    }
+
+    /// Where the person's taste note is kept; without this, there is none.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn with_taste(mut self, taste: Option<crate::Taste>) -> Self {
+        self.taste = taste;
         self
     }
 
@@ -490,7 +502,39 @@ impl Editor {
             #[cfg(target_arch = "wasm32")]
             Command::ExpressionArtDraw { .. }
             | Command::ImageModelGet { .. }
-            | Command::ImageModelSet { .. } => Err(EditorError::NativeOnly),
+            | Command::ImageModelSet { .. }
+            | Command::TasteGet
+            | Command::TasteSet { .. }
+            | Command::TasteAdd { .. } => Err(EditorError::NativeOnly),
+            #[cfg(not(target_arch = "wasm32"))]
+            command @ (Command::TasteGet | Command::TasteSet { .. } | Command::TasteAdd { .. }) => {
+                self.taste_command(&command)
+            }
+            Command::BriefGet { session } => self.with_session_captured(session, |s| {
+                Ok(ResponseBody::Brief {
+                    brief: crate::brief::brief_of(&s.files)?,
+                })
+            }),
+            Command::BriefSet {
+                session,
+                art,
+                art_version,
+                words,
+                purpose,
+                budget,
+            } => {
+                let change = crate::brief::BriefChange {
+                    art,
+                    art_version,
+                    words,
+                    purpose,
+                    budget,
+                };
+                let brief = self.set_brief(session, change)?;
+                Ok(Captured::unscoped(ResponseBody::Brief {
+                    brief: Some(brief),
+                }))
+            }
             command @ (Command::CharacterJobGet { .. }
             | Command::CharacterJobCreate { .. }
             | Command::CharacterJobSettingsSet { .. }

@@ -190,6 +190,10 @@ pub enum ErrorCode {
     /// Rigging again would replace changes made to the model by hand since
     /// its last rig; the command takes `replace_hand_edits` to rig anyway.
     HandEdited,
+    /// A character job's run asks for more paid image requests than its
+    /// brief's budget leaves, so nothing was asked for. The person raises
+    /// the budget; an agent asks them to, with the estimate.
+    OverBudget,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -329,6 +333,14 @@ pub enum ResponseBody {
     ImageModel {
         model: String,
         key: ApiKeySource,
+    },
+    /// The person's taste note; empty when they have none.
+    Taste {
+        note: String,
+    },
+    /// The session's brief; `None` when it has none.
+    Brief {
+        brief: Option<BriefInfo>,
     },
     /// The session's character job; `None` when its model has none.
     CharacterJob {

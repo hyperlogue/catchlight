@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use catchlight_editor_protocol::{
     CharacterJobInfo, ImageService, JobFileInfo, JobFileState, JobFileVersionInfo, JobLayerSetInfo,
     JobOrigin, JobPlanInfo, JobPlannedUnit, JobProviderInfo, JobResponseInfo, JobRigInfo,
-    JobSpentInfo, JobTuningInfo, JobUnitInfo, JobUnitState, SessionId,
+    JobSettingBy, JobSpentInfo, JobTuningInfo, JobUnitInfo, JobUnitState, SessionId,
 };
 
 use super::estimate::{expected, usd};
@@ -74,6 +74,17 @@ pub fn plan_info(plan: &RunPlan) -> JobPlanInfo {
         seconds: plan.seconds(),
         unavailable: None,
     }
+}
+
+/// What `plan` asks for and roughly costs, in words: "3 paid requests,
+/// about $0.39".
+#[must_use]
+pub fn estimate(plan: &JobPlanInfo) -> String {
+    let price = match plan.unpriced {
+        0 => format!("about ${:.2}", plan.usd),
+        n => format!("about ${:.2} and {n} of unknown price", plan.usd),
+    };
+    format!("{}, {price}", crate::brief::requests_text(plan.requests))
 }
 
 impl CharacterJobs<'_> {
@@ -287,6 +298,17 @@ impl CharacterJobs<'_> {
             },
             providers: self.providers(),
             spent,
+            budget: self
+                .editor
+                .with_session(session, |s| crate::brief::budget(&s.files))?,
+            set_by: job
+                .set_by()
+                .iter()
+                .map(|(setting, by)| JobSettingBy {
+                    setting: setting.clone(),
+                    by: by.clone(),
+                })
+                .collect(),
             responses: responses
                 .iter()
                 .map(|response| JobResponseInfo {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use catchlight_editor_protocol::{Command, EditStamp, Request};
-use catchlight_editor_server::{Editor, GrantedStorage, ImageModel};
+use catchlight_editor_server::{Editor, GrantedStorage, ImageModel, Taste};
 
 /// A direct host call on the UI thread taking longer than this is logged, so
 /// we learn whether calling the host there hurts.
@@ -35,7 +35,9 @@ impl Grants for GrantedStorage {
 #[must_use]
 pub fn native_host() -> (Arc<Editor>, Arc<GrantedStorage>) {
     let storage = Arc::new(GrantedStorage::unrooted());
-    let editor = Editor::with_storage(storage.clone()).with_image_model(ImageModel::for_user());
+    let editor = Editor::with_storage(storage.clone())
+        .with_image_model(ImageModel::for_user())
+        .with_taste(Taste::for_user());
     (Arc::new(editor), storage)
 }
 

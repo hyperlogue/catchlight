@@ -70,8 +70,8 @@ impl LayerSplitter for GatedSplitter {
 }
 
 #[derive(Debug, Default)]
-struct Gated {
-    services: Services,
+pub(super) struct Gated {
+    pub(super) services: Services,
     gate: Arc<Gate>,
 }
 
@@ -95,15 +95,15 @@ impl ImageServices for Gated {
 }
 
 /// An editor driven as an agent drives it, over the protocol alone.
-struct Agent {
-    editor: Arc<Editor>,
-    services: Arc<Gated>,
+pub(super) struct Agent {
+    pub(super) editor: Arc<Editor>,
+    pub(super) services: Arc<Gated>,
     made: AtomicUsize,
     _dir: tempfile::TempDir,
 }
 
 impl Agent {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let editor = Arc::new(file_editor(dir.path()));
         editor.allow_runs();
@@ -117,7 +117,12 @@ impl Agent {
         }
     }
 
-    fn send_with(
+    /// The folder the editor's store serves.
+    pub(super) fn root(&self) -> &Path {
+        self._dir.path()
+    }
+
+    pub(super) fn send_with(
         &self,
         command: Command,
         attached: Vec<(String, Vec<u8>)>,
@@ -127,18 +132,22 @@ impl Agent {
             .handle_with(Request::new(1, command), attachments)
     }
 
-    fn ok_with(&self, command: Command, attached: Vec<(String, Vec<u8>)>) -> ResponseBody {
+    pub(super) fn ok_with(
+        &self,
+        command: Command,
+        attached: Vec<(String, Vec<u8>)>,
+    ) -> ResponseBody {
         match self.send_with(command, attached).0 {
             Answer::Ok { body, .. } => body,
             other => panic!("{other:?}"),
         }
     }
 
-    fn ok(&self, command: Command) -> ResponseBody {
+    pub(super) fn ok(&self, command: Command) -> ResponseBody {
         self.ok_with(command, Vec::new())
     }
 
-    fn refused_with(
+    pub(super) fn refused_with(
         &self,
         command: Command,
         attached: Vec<(String, Vec<u8>)>,
@@ -149,12 +158,12 @@ impl Agent {
         }
     }
 
-    fn refused(&self, command: Command) -> (ErrorCode, String) {
+    pub(super) fn refused(&self, command: Command) -> (ErrorCode, String) {
         self.refused_with(command, Vec::new())
     }
 
     /// A session kept in a project of its own.
-    fn session(&self, name: &str) -> SessionId {
+    pub(super) fn session(&self, name: &str) -> SessionId {
         let session = self.unsaved(name);
         let made = self.made.fetch_add(1, Ordering::SeqCst);
         self.ok(Command::Save {
@@ -164,7 +173,7 @@ impl Agent {
         session
     }
 
-    fn unsaved(&self, name: &str) -> SessionId {
+    pub(super) fn unsaved(&self, name: &str) -> SessionId {
         match self.ok(Command::SessionNew {
             name: Some(name.to_owned()),
             source: None,
@@ -174,14 +183,14 @@ impl Agent {
         }
     }
 
-    fn job(&self, session: SessionId) -> CharacterJobInfo {
+    pub(super) fn job(&self, session: SessionId) -> CharacterJobInfo {
         match self.ok(Command::CharacterJobGet { session }) {
             ResponseBody::CharacterJob { job: Some(job) } => *job,
             other => panic!("{other:?}"),
         }
     }
 
-    fn create_from_drawing(&self, session: SessionId) {
+    pub(super) fn create_from_drawing(&self, session: SessionId) {
         let body = self.ok_with(
             Command::CharacterJobCreate {
                 session,
@@ -192,7 +201,7 @@ impl Agent {
         assert!(matches!(body, ResponseBody::Empty), "{body:?}");
     }
 
-    fn run(&self, session: SessionId, units: &[JobUnit]) -> ResponseBody {
+    pub(super) fn run(&self, session: SessionId, units: &[JobUnit]) -> ResponseBody {
         self.ok(Command::CharacterJobRun {
             session,
             units: units.to_vec(),
@@ -202,11 +211,11 @@ impl Agent {
     }
 
     /// Until the session's run ends.
-    fn ended(&self, session: SessionId) -> RunState {
+    pub(super) fn ended(&self, session: SessionId) -> RunState {
         self.editor.character_jobs().run_of(session).unwrap().wait()
     }
 
-    fn settings(
+    pub(super) fn settings(
         &self,
         session: SessionId,
         settings: JobSettings,

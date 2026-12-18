@@ -2,6 +2,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod atomic;
+mod brief;
 pub mod character_job;
 #[cfg(not(target_arch = "wasm32"))]
 mod checks;
@@ -44,6 +45,8 @@ mod state_dir;
 #[cfg(not(target_arch = "wasm32"))]
 mod still;
 mod storage;
+#[cfg(not(target_arch = "wasm32"))]
+mod taste;
 #[cfg(unix)]
 mod transport;
 mod tuning;
@@ -74,5 +77,7 @@ pub use state_dir::user_state_dir;
 pub use storage::{FileStorage, GrantedStorage};
 pub use storage::{NoStorage, Storage};
 pub(crate) use storage::{join_key, key_stem, parent_key};
+#[cfg(not(target_arch = "wasm32"))]
+pub use taste::{MAX_TASTE_BYTES, Taste};
 #[cfg(unix)]
 pub use transport::{default_socket_path, serve_unix};

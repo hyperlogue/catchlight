@@ -437,6 +437,47 @@ pub(crate) fn restore_record(files: &mut KeptFiles, bytes: &[u8]) -> Result<(), 
 
 const PLAIN: [&str; 5] = [DRAWING, HEAD, MOUTH_SHEET, CLOSED_EYES, HEAD_GRAPH];
 
+/// The paid requests the job `files` hold has made: every paid reply it
+/// keeps, usable or not. 0 without a job.
+pub(crate) fn spent(files: &KeptFiles) -> Result<u32, EditorError> {
+    let count = read_record(files)?.map_or(0, |record| record.responses.len());
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+/// The job's drawing version or layer set `version` names under `key`,
+/// `drawing` or `layers/`, else its current one, with the name it was
+/// given as; `None` while the job has none.
+pub(crate) fn art(
+    files: &KeptFiles,
+    key: &str,
+    version: Option<u32>,
+) -> Result<Option<(u32, Option<String>)>, EditorError> {
+    let Some(record) = read_record(files)? else {
+        return Err(bad("this model has no character job to take the art from"));
+    };
+    let given = |origin: &Origin| match origin {
+        Origin::Given { file_name } => Some(file_name.clone()),
+        Origin::Generated { .. } => None,
+    };
+    if key == DRAWING {
+        let found = match version {
+            Some(id) => record.drawing.version(id),
+            None => record.drawing.current(),
+        };
+        return Ok(found.map(|v| (v.id, given(&v.origin))));
+    }
+    if key == LAYERS || key == "layers" {
+        let found = match version {
+            Some(id) => record.set(id),
+            None => record.current_set(),
+        };
+        return Ok(found.map(|set| (set.id, given(&set.origin))));
+    }
+    Err(bad(format!(
+        "a brief's art is the job's `{DRAWING}` or `{LAYERS}`, not `{key}`"
+    )))
+}
+
 impl CharacterJob {
     /// The session whose model the job makes.
     #[must_use]
@@ -487,6 +528,12 @@ impl CharacterJob {
     #[must_use]
     pub const fn rig_settings(&self) -> &RigSettings {
         &self.record.rig
+    }
+
+    /// Who set each setting the job holds other than the default.
+    #[must_use]
+    pub const fn set_by(&self) -> &BTreeMap<String, ReviewAuthor> {
+        &self.record.set_by
     }
 
     fn origin(&self, origin: &Origin) -> VersionOrigin {

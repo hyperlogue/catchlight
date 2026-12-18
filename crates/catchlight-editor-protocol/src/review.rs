@@ -463,9 +463,11 @@ pub enum ClipRecipe {
     },
     /// A template of the character at its use, for the agent to edit:
     /// talking (to the attachment `sound` when there is one), idling,
-    /// glancing and an expression or two.
+    /// glancing and an expression or two. Without `purpose`, the use the
+    /// session's brief names.
     Use {
-        purpose: ClipUse,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<ClipUse>,
         /// The length; without a sound, the use's own, and with one, the
         /// sound's.
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -202,7 +202,7 @@ fn a_talk_clip_carries_its_sound_and_the_visemes_lip_sync_read_from_it() {
     let (used, _) = f
         .make(
             ClipRecipe::Use {
-                purpose: ClipUse::Streaming,
+                purpose: Some(ClipUse::Streaming),
                 seconds: None,
             },
             None,
@@ -320,5 +320,37 @@ fn a_replay_puts_the_commented_clips_again_for_the_new_version_and_keeps_their_c
             .collect::<Vec<_>>(),
         [replayed[0].clip],
         "a resolved thread's clip is not replayed; an open one's newest replay is"
+    );
+}
+
+#[test]
+fn a_use_clip_named_by_no_use_takes_the_brief_s() {
+    let mut f = Fixture::of(&figure(true));
+    let session = f.session;
+    let from_brief = || ClipRecipe::Use {
+        purpose: None,
+        seconds: Some(4.0),
+    };
+    assert_eq!(
+        f.make(from_brief(), None, true, None),
+        Err(ErrorCode::BadRequest),
+        "no brief names a use"
+    );
+    let brief = |purpose| Command::BriefSet {
+        session,
+        art: None,
+        art_version: None,
+        words: None,
+        purpose: Some(purpose),
+        budget: None,
+    };
+    f.ok(brief(CharacterUse::Game));
+    let (made, _) = f.make(from_brief(), None, true, None).unwrap();
+    assert_eq!(made[0].name, "game");
+    f.ok(brief(CharacterUse::Other));
+    assert_eq!(
+        f.make(from_brief(), None, true, None),
+        Err(ErrorCode::BadRequest),
+        "other is no use clip's"
     );
 }

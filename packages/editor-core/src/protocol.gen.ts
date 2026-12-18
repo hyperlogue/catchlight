@@ -45,6 +45,17 @@ export type Command =
     remove_key: boolean,
   }
   | {
+    "cmd": "taste_get"
+  }
+  | {
+    "cmd": "taste_set",
+    note: string,
+  }
+  | {
+    "cmd": "taste_add",
+    line: string,
+  }
+  | {
     "cmd": "character_job_get",
     session: SessionId,
   }
@@ -940,6 +951,19 @@ export type Command =
      * Write nothing; answer with what would be written.
      */
     dry_run?: boolean,
+  }
+  | {
+    "cmd": "brief_get",
+    session: SessionId,
+  }
+  | {
+    "cmd": "brief_set",
+    session: SessionId,
+    art?: string | null,
+    art_version?: number | null,
+    words?: string | null,
+    purpose?: CharacterUse | null,
+    budget?: number | null,
   }
   | {
     "cmd": "clip_render",
@@ -2435,7 +2459,7 @@ export type ClipRecipe =
   }
   | {
     "kind": "use",
-    purpose: ClipUse,
+    purpose?: ClipUse | null,
     /**
      * The length; without a sound, the use's own, and with one, the
      * sound's.
@@ -2469,6 +2493,59 @@ export type ClipUse =
   | "streaming"
   | "game"
   | "video";
+
+/**
+ * What a character is for, as its brief says.
+ */
+export type CharacterUse =
+  | "streaming"
+  | "game"
+  | "video"
+  | "other";
+
+/**
+ * The art a brief hands over: a version of the character job's drawing,
+ * or one of its layer sets.
+ */
+export type BriefArt = {
+  /**
+   * `drawing`, or `layers/` for a layer set.
+   */
+  key: string,
+  /**
+   * The drawing's version, or the layer set.
+   */
+  version: number,
+};
+
+/**
+ * A session's brief, as [`crate::Command::BriefGet`] reads it.
+ */
+export type BriefInfo = {
+  art?: BriefArt | null,
+  /**
+   * The file or folder the art was given as, while the job keeps it.
+   */
+  art_name?: string | null,
+  /**
+   * A few words, such as "shy, lively hair".
+   */
+  words: string,
+  purpose?: CharacterUse | null,
+  /**
+   * The most paid image requests the character's job may make, all its
+   * runs together; 0 allows none.
+   */
+  budget: number,
+  /**
+   * The paid requests the job has made.
+   */
+  spent: number,
+  /**
+   * When it last changed, in milliseconds since the Unix epoch.
+   */
+  changed: number,
+};
 
 /**
  * An expression faded in at `from` and out at `to`, in seconds from the
@@ -3055,7 +3132,8 @@ export type ErrorCode =
   | "image_key"
   | "image_credit"
   | "image_busy"
-  | "hand_edited";
+  | "hand_edited"
+  | "over_budget";
 
 export type ResponseBody =
   | {
@@ -3214,6 +3292,14 @@ export type ResponseBody =
     "result": "image_model",
     model: string,
     key: ApiKeySource,
+  }
+  | {
+    "result": "taste",
+    note: string,
+  }
+  | {
+    "result": "brief",
+    brief: BriefInfo | null,
   }
   | {
     "result": "character_job",
@@ -3881,9 +3967,19 @@ export type CharacterJobInfo = {
   providers: Array<JobProviderInfo>,
   spent: JobSpentInfo,
   /**
+   * The paid requests the session's brief allows the job, all its runs
+   * together, when it has a brief.
+   */
+  budget?: number | null,
+  /**
    * Every paid reply, oldest first.
    */
   responses: Array<JobResponseInfo>,
+  /**
+   * Who set each setting the job holds, as their requests said: the
+   * person or an agent.
+   */
+  set_by?: Array<JobSettingBy>,
 };
 
 /**
@@ -4190,6 +4286,18 @@ export type JobResponseInfo = {
 };
 
 /**
+ * Who set one of a job's settings, while it holds other than the default.
+ */
+export type JobSettingBy = {
+  /**
+   * `blush`, `hair_shadow`, `clothing_shadows`, `tune_hair`, `units`,
+   * `service:<unit>`, `prompt:<unit>` or `tuning:<key>`.
+   */
+  setting: string,
+  by: ReviewAuthor,
+};
+
+/**
  * A command that changes a session's model, or which sessions exist.
  *
  * The session's revision moves, so every view of it re-reads. These are the
@@ -4289,7 +4397,8 @@ export type ReviewCommandTag =
   | "review_status"
   | "review_clip_put"
   | "review_clip_remove"
-  | "review_clip_make";
+  | "review_clip_make"
+  | "brief_set";
 export type ReviewCommand = Extract<Command, { cmd: ReviewCommandTag }>;
 
 /**
@@ -4340,6 +4449,9 @@ export type ServerQueryCommandTag =
   | "expression_art_draw"
   | "image_model_get"
   | "image_model_set"
+  | "taste_get"
+  | "taste_set"
+  | "taste_add"
   | "character_job_get"
   | "character_job_create"
   | "character_job_settings_set"
@@ -4366,6 +4478,7 @@ export type ServerQueryCommandTag =
   | "review_clip_get"
   | "review_clip_list"
   | "review_clip_sound_get"
+  | "brief_get"
   | "clip_render"
   | "version_list"
   | "version_get"

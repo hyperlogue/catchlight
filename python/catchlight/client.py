@@ -211,6 +211,11 @@ from .protocol_gen import (
     IndexRange,
     Interpolate,
     JobServiceChoice,
+    BriefGet,
+    BriefInfo,
+    BriefSet,
+    CharacterJobSettingsSet,
+    CharacterUse,
     JobSettings,
     JobUnit,
     MaskAdd,
@@ -240,6 +245,7 @@ from .protocol_gen import (
     RenameId,
     ResponseBodyBindingCells,
     ResponseBodyBindings,
+    ResponseBodyBrief,
     ResponseBodyCharacterJob,
     ResponseBodyCharacterJobFile,
     ResponseBodyCharacterJobRigged,
@@ -263,6 +269,7 @@ from .protocol_gen import (
     ResponseBodySlot,
     ResponseBodySlots,
     ResponseBodyStatus,
+    ResponseBodyTaste,
     ResponseBodyTextureBytes,
     ResponseBodyTextures,
     ResponseBodyTree,
@@ -292,6 +299,9 @@ from .protocol_gen import (
     SlotPair,
     Slots,
     StatusInfo,
+    TasteAdd,
+    TasteGet,
+    TasteSet,
     TexInfo,
     TextureGet,
     TextureList,
@@ -382,9 +392,10 @@ class Client:
             self._note = before
 
     def _wire(self, command: Command, note: str | None) -> dict[str, Any]:
-        """An edit goes with who sends it and why; any other command alone."""
+        """An edit, or a character job's settings, goes with who sends it
+        and why; any other command alone."""
         wire = command.to_wire()
-        if isinstance(command, EditCommand):
+        if isinstance(command, (EditCommand, CharacterJobSettingsSet)):
             stamp: dict[str, Any] = {"author": _author(self.agent).to_wire()}
             if (why := note or self._note) is not None:
                 stamp["note"] = why
@@ -1823,6 +1834,56 @@ class Client:
         return payload
 
     # -- character jobs
+
+    def brief(self, session: SessionId) -> BriefInfo | None:
+        """The session's brief: the art the person handed over, their words,
+        what the character is for and the budget of paid image requests, with
+        what is spent. Read it at the start of work on a character."""
+        return self._expect(BriefGet(session=session), ResponseBodyBrief).brief
+
+    def brief_set(
+        self,
+        session: SessionId,
+        *,
+        art: str | None = None,
+        art_version: int | None = None,
+        words: str | None = None,
+        purpose: CharacterUse | None = None,
+        budget: int | None = None,
+    ) -> BriefInfo:
+        """Changes the brief; what is not given stays. `art` is the job's
+        `drawing` or `layers/`, at `art_version` or the current one. The
+        budget is the person's: set it only to the number they give."""
+        brief = self._expect(
+            BriefSet(
+                session=session,
+                art=art,
+                art_version=art_version,
+                words=words,
+                purpose=purpose,
+                budget=budget,
+            ),
+            ResponseBodyBrief,
+        ).brief
+        if brief is None:
+            raise ProtocolError(ErrorCode.BAD_REQUEST, "brief_set answered with no brief")
+        return brief
+
+    def taste(self) -> str:
+        """The person's taste note, kept in their configuration folder and in
+        no project; empty when they have none. Read it at the start of every
+        character."""
+        return self._expect(TasteGet(), ResponseBodyTaste).note
+
+    def taste_set(self, note: str) -> str:
+        """Replaces the person's taste note; a blank one clears it. Only when
+        the person asks."""
+        return self._expect(TasteSet(note=note), ResponseBodyTaste).note
+
+    def taste_add(self, line: str) -> str:
+        """Adds `line` to the end of the person's taste note, once they
+        agreed to it."""
+        return self._expect(TasteAdd(line=line), ResponseBodyTaste).note
 
     def character_job(self, session: SessionId) -> CharacterJobInfo | None:
         """The session's character job, if its model has one."""

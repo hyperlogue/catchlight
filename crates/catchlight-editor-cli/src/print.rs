@@ -3,7 +3,7 @@
 use catchlight_editor_protocol::*;
 
 use crate::cli::Cli;
-use crate::{changes, character_job, official, review};
+use crate::{brief, changes, character_job, official, review};
 
 pub fn print_reply(cli: &Cli, reply: &Reply) {
     if cli.json {
@@ -56,6 +56,9 @@ pub fn print_body(body: &ResponseBody) {
         | ResponseBody::ClipSet { .. }
         | ResponseBody::ClipRemoved { .. } => {
             println!("{}", serde_json::to_string_pretty(body).unwrap_or_default());
+        }
+        ResponseBody::Brief { .. } | ResponseBody::Taste { .. } => {
+            print!("{}", brief::describe(body));
         }
         ResponseBody::CharacterJob { .. }
         | ResponseBody::CharacterJobFile { .. }

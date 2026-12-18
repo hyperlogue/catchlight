@@ -13,7 +13,7 @@ use std::process::Output;
 use std::sync::Arc;
 
 use catchlight_editor_protocol::{Command, ParamId, Reply, Request, ResponseBody, SessionId};
-use catchlight_editor_server::{Editor, FileStorage, HttpOptions, ImageModel, bind_http};
+use catchlight_editor_server::{Editor, FileStorage, HttpOptions, ImageModel, Taste, bind_http};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
@@ -35,7 +35,8 @@ fn serve(tag: &str, image_models: bool) -> Served {
     let dir = std::env::temp_dir().join(format!("cl-seat-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut editor = Editor::with_storage(Arc::new(FileStorage::new(&dir).unwrap()));
+    let mut editor = Editor::with_storage(Arc::new(FileStorage::new(&dir).unwrap()))
+        .with_taste(Some(Taste::in_dir(dir.join("config"))));
     if image_models {
         editor = editor.with_image_model(Some(ImageModel::in_dir(dir.join("models"))));
     }
@@ -329,4 +330,97 @@ fn image_models_are_read_and_chosen_and_nothing_draws_without_one() {
     let why = bare.refused(&["character-job", "draw", "mouth-sheet", "--out", "m.png"]);
     assert!(why.contains("image model"), "{why}");
     assert!(!bare.dir.join("m.png").exists());
+}
+
+/// A white drawing, 4 by 4 pixels.
+const DRAWING: [u8; 72] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 4, 8, 2, 0,
+    0, 0, 38, 147, 9, 41, 0, 0, 0, 15, 73, 68, 65, 84, 120, 156, 99, 248, 143, 4, 24, 136, 227, 0,
+    0, 219, 144, 47, 209, 110, 69, 176, 178, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+#[test]
+fn a_brief_holds_paid_runs_to_its_budget_and_asks_the_person_to_raise_it() {
+    let s = serve("brief", false);
+    s.ok(&["save", "seat.clp"]);
+    std::fs::write(s.dir.join("girl.png"), DRAWING).unwrap();
+    s.ok(&["character-job", "create", "--drawing", "girl.png"]);
+    let set = s.ok(&[
+        "brief",
+        "set",
+        "--art",
+        "drawing",
+        "--words",
+        "shy, lively hair",
+        "--for",
+        "streaming",
+        "--budget",
+        "0",
+    ]);
+    assert!(set.contains("for: streaming"), "{set}");
+    let got = s.ok(&["brief", "get"]);
+    assert!(
+        got.contains("art: drawing version 1, given as girl.png"),
+        "{got}"
+    );
+    assert!(got.contains("words: shy, lively hair"), "{got}");
+    assert!(
+        got.contains("budget: 0 paid image requests, 0 spent, 0 left"),
+        "{got}"
+    );
+
+    let why = s.refused(&["character-job", "run"]);
+    assert!(why.contains("[over_budget]"), "{why}");
+    assert!(why.contains("brief ask-budget"), "{why}");
+    let job = s.ok(&["character-job", "get"]);
+    assert!(
+        job.contains("budget 0 paid requests in the brief, 0 left"),
+        "{job}"
+    );
+
+    let drafted = s.ok(&["brief", "ask-budget", "--print"]);
+    assert!(drafted.contains("needs 5 paid image requests"), "{drafted}");
+    assert!(drafted.contains("A · Raise the budget to 5"), "{drafted}");
+    assert!(
+        s.json(&["review", "list"])["review"]["threads"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    s.ok(&["brief", "ask-budget", "--key", "budget-1"]);
+    s.ok(&["brief", "ask-budget", "--key", "budget-1"]);
+    let threads = s.json(&["review", "list"])["review"]["threads"].clone();
+    assert_eq!(
+        threads.as_array().unwrap().len(),
+        1,
+        "a retry opens nothing twice"
+    );
+    let asked = &threads[0]["comments"][0];
+    assert_eq!(asked["author"]["role"], "agent");
+    assert!(
+        asked["body"].as_str().unwrap().contains("about $1.20"),
+        "{asked}"
+    );
+
+    s.ok(&["character-job", "set", "--blush", "off"]);
+    let job = s.ok(&["character-job", "get"]);
+    assert!(job.contains("  blush set by "), "{job}");
+}
+
+#[test]
+fn the_taste_note_is_read_and_added_to_outside_any_project() {
+    let s = serve("taste", false);
+    assert!(s.ok(&["taste", "get"]).contains("no taste note yet"));
+    s.ok(&["taste", "add", "subtle hair"]);
+    assert_eq!(
+        s.ok(&["taste", "add", "never noodle arms"]),
+        "subtle hair\nnever noodle arms\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("config/taste.md")).unwrap(),
+        "subtle hair\nnever noodle arms\n"
+    );
+    let note = s.write("note.md", "bold eyes\n");
+    assert_eq!(s.ok(&["taste", "set", "--file", &note]), "bold eyes\n");
+    assert_eq!(s.json(&["taste", "get"])["note"], "bold eyes");
 }

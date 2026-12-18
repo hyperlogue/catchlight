@@ -17,6 +17,7 @@ use catchlight_editor_protocol::{
 use super::record::Record;
 use super::*;
 
+mod brief;
 mod commands;
 
 fn png(image: &image::RgbaImage) -> Vec<u8> {

@@ -186,6 +186,9 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::ClipRecipe,
         proto::StandardClip,
         proto::ClipUse,
+        proto::CharacterUse,
+        proto::BriefArt,
+        proto::BriefInfo,
         proto::ExpressionCue,
         proto::MadeClip,
         proto::ClipMark,
@@ -262,6 +265,7 @@ pub fn declarations(cfg: &Config) -> Vec<Decl> {
         proto::JobProviderInfo,
         proto::JobSpentInfo,
         proto::JobResponseInfo,
+        proto::JobSettingBy,
     ]
 }
 

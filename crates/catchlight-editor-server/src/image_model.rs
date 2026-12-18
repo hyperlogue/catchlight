@@ -81,7 +81,7 @@ impl std::fmt::Debug for ImageModelChange {
 
 /// `CATCHLIGHT_CONFIG_DIR`, else this user's `catchlight` configuration
 /// directory, else `None`.
-fn config_dir(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+pub fn config_dir(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     let absolute = |name: &str| {
         var(name)
             .map(PathBuf::from)
