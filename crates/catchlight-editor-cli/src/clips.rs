@@ -34,7 +34,9 @@ pub enum ReviewClipCmd {
     Get {
         clip: u64,
     },
-    /// Print every clip: its revision, length, sound and note.
+    /// Print every clip: its revision, length, camera, sound, the version
+    /// it was written for and its note. A clip written for an older
+    /// version than the newest any clip names is marked as such.
     List,
     Remove {
         clip: u64,
@@ -440,6 +442,7 @@ pub fn describe(body: &ResponseBody, out: Option<&str>) -> Option<String> {
             if clips.is_empty() {
                 let _ = writeln!(text, "(no review clips)");
             }
+            let newest = clips.iter().filter_map(|c| c.version).max();
             for clip in clips {
                 let _ = write!(
                     text,
@@ -452,20 +455,26 @@ pub fn describe(body: &ResponseBody, out: Option<&str>) -> Option<String> {
                     1.0 / clip.timestep,
                     clip.lanes.len()
                 );
-                match clip.camera.len() {
-                    0 => {}
-                    1 => {
-                        let _ = write!(text, ", a still camera");
+                let _ = match clip.camera.as_slice() {
+                    [] => Ok(()),
+                    [_] => write!(text, ", a fixed camera"),
+                    [first, rest @ ..]
+                        if rest
+                            .iter()
+                            .all(|k| k.center == first.center && k.height == first.height) =>
+                    {
+                        write!(text, ", a fixed camera")
                     }
-                    _ => {
-                        let _ = write!(text, ", a moving camera");
-                    }
-                }
+                    keys => write!(text, ", a moving camera ({} keys)", keys.len()),
+                };
                 if let Some(sound) = &clip.sound {
                     let _ = write!(text, ", {}", describe_sound(sound));
                 }
                 if let Some(version) = clip.version {
                     let _ = write!(text, ", for version {version}");
+                    if let Some(newest) = newest.filter(|n| *n > version) {
+                        let _ = write!(text, " (older: the newest clips are for {newest})");
+                    }
                 }
                 if let Some(replays) = clip.replays {
                     let _ = write!(
@@ -885,5 +894,55 @@ mod tests {
             }) if clips == &[3, 5]
         ));
         assert!(made(&["replay"]).is_err(), "nothing to replay");
+    }
+}
+
+#[cfg(test)]
+mod listed {
+    use super::*;
+
+    fn info(clip: u64, camera: Vec<CameraKey>, version: Option<u64>) -> ReviewClipInfo {
+        ReviewClipInfo {
+            clip,
+            title: format!("clip {clip}"),
+            revision: 1,
+            timestep: 1.0 / 30.0,
+            length: 30,
+            lanes: Vec::new(),
+            camera,
+            sound: None,
+            author: ReviewAuthor::Agent {
+                id: "a".into(),
+                name: "a".into(),
+            },
+            version,
+            note: None,
+            replays: None,
+        }
+    }
+
+    fn key(frame: u32, height: f32) -> CameraKey {
+        CameraKey {
+            frame,
+            center: [0.0, 100.0],
+            height,
+        }
+    }
+
+    #[test]
+    fn a_list_tells_a_fixed_camera_and_an_older_version() {
+        let clips = vec![
+            info(1, vec![key(0, 400.0)], Some(3)),
+            info(2, vec![key(0, 400.0), key(20, 400.0)], Some(5)),
+            info(3, vec![key(0, 400.0), key(20, 200.0)], Some(5)),
+            info(4, Vec::new(), None),
+        ];
+        let text = describe(&ResponseBody::ReviewClips { clips }, None).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].contains(", a fixed camera, for version 3 (older: the newest clips are for 5)"), "{text}");
+        assert!(lines[1].contains(", a fixed camera, for version 5"), "{text}");
+        assert!(!lines[1].contains("older"), "{text}");
+        assert!(lines[2].contains(", a moving camera (2 keys)"), "{text}");
+        assert!(!lines[3].contains("camera"), "{text}");
     }
 }
