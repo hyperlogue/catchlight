@@ -149,6 +149,10 @@ export class InTabBackend implements Backend {
     this.#dispatch(editor);
 
     const reply = readReply(answer.reply, command.cmd);
+    // A clean session can still prepare a project migration on explicit save.
+    if (command.cmd === "session_save" && reply.body.result === "saved") {
+      await this.#finishSave(reply.body.path);
+    }
     if (reply.body.result === "sessions") {
       for (const info of reply.body.sessions) {
         const failure = this.#unkept.get(info.session);
@@ -415,10 +419,14 @@ export class InTabBackend implements Backend {
     this.#unkept.delete(session);
     this.#kept.set(key, { store, saving: Promise.resolve() });
     this.#dispatch(this.#live());
+    await this.#finishSave(key);
+    return reply;
+  }
+
+  async #finishSave(key: string): Promise<void> {
     await this.#save(key);
     const problem = this.#sessions(this.#live()).find((info) => info.file === key && info.save_problem)?.save_problem;
     if (problem) throw new ProtocolError({ code: "io", message: problem });
-    return reply;
   }
 
   /** Lets go of the stores no session is kept in any more. */

@@ -28,6 +28,35 @@ function load(): Promise<{ CatchlightEditor: new () => WasmEditor }> {
   })());
 }
 
+test.skipIf(!built || !clpBuilt)("an explicit save upgrades an untouched legacy project once", async () => {
+  const { CatchlightEditor } = await load();
+  const projects = new MemoryProjectLibrary();
+  const tab = new InTabBackend(new CatchlightEditor(), new MemoryStorage(), { projects, clp: loadClp });
+  try {
+    const file = Bun.file(new URL("../../../tests/projects/single-model-v1.clp", import.meta.url));
+    const opened = await tab.library.importClp(new Uint8Array(await file.arrayBuffer()), "old.clp");
+    if (opened.body.result !== "session") throw new Error("not a session");
+    const store = projects.stores.get("old.clp")!;
+    await tab.flush();
+    expect((await store.read([])).revision).toBe(1);
+    const session = opened.body.session;
+    const commit = store.commit.bind(store);
+    store.commit = () => Promise.reject(new Error("storage full"));
+    await expect(tab.send({ cmd: "session_save", session, path: null })).rejects.toMatchObject({
+      code: "io",
+      message: "storage full",
+    });
+    expect((await store.read([])).revision).toBe(1);
+    store.commit = commit;
+    await tab.send({ cmd: "session_save", session, path: null });
+    expect((await store.read([])).revision).toBe(2);
+    await tab.send({ cmd: "session_save", session, path: "old.clp" });
+    expect((await store.read([])).revision).toBe(2);
+  } finally {
+    tab.close();
+  }
+});
+
 test.skipIf(!built || !clpBuilt)(
   "a session kept from its first edit leaves the tab as a .clp file and comes back from one",
   async () => {

@@ -29,8 +29,8 @@ use crate::files::{File, Files};
 use crate::project::ProjectError;
 use crate::store::{BlobHash, Query};
 
-/// Raised when a record changes in a way an older catchlight would misread.
-pub const FORMAT: u32 = 1;
+mod migrate;
+pub use migrate::{FORMAT, migrate};
 
 const META: &str = "meta";
 const FORMAT_KEY: &str = "format";
@@ -226,8 +226,8 @@ pub type TextureHashes = Hashes<TexId>;
 pub type FileHashes = Hashes<String>;
 
 /// The record every Project has, whatever it holds.
-pub fn meta() -> Result<(RecordKey, Vec<u8>), ProjectError> {
-    Ok((at(META, FORMAT_KEY), encode(&Meta { format: FORMAT })?))
+pub fn meta(format: u32) -> Result<(RecordKey, Vec<u8>), ProjectError> {
+    Ok((at(META, FORMAT_KEY), encode(&Meta { format })?))
 }
 
 /// The models `records` hold.

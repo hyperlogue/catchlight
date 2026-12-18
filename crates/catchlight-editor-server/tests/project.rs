@@ -153,6 +153,31 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 #[test]
+fn an_untouched_legacy_project_is_upgraded_on_save_but_not_on_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.clp");
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/single-model-v1.clp");
+    std::fs::copy(fixture, &path).unwrap();
+    let ed = editor(dir.path());
+    let session = open(&ed, "old.clp", false);
+    assert!(!info(&ed, session).dirty);
+    ok(close(&ed, session, false));
+    let read = || {
+        Project::open(&ClpFile::open_read_only(&path).unwrap())
+            .unwrap()
+            .0
+    };
+    assert!(read().needs_migration());
+
+    let session = open(&ed, "old.clp", false);
+    ok(save(&ed, session, None));
+    assert!(!read().needs_migration());
+    ok(save(&ed, session, None));
+    assert_eq!(read().revision(), Revision(2));
+}
+
+#[test]
 fn a_session_given_a_place_is_saved_there_as_it_is_edited() {
     let dir = tempfile::tempdir().unwrap();
     let ed = editor(dir.path());

@@ -4,7 +4,6 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::project::{Opening, ProjectError};
-use crate::records::FORMAT;
 use crate::store::{BlobHash, BlobStat, ProjectStore, Revision, StoreError};
 
 /// What [`check`] found. A Project with no `problems` opens.
@@ -84,11 +83,11 @@ pub fn check(store: &dyn ProjectStore) -> Result<Checked, ProjectError> {
 
 /// Deletes the blobs no record names, and returns them.
 ///
-/// Refused for a Project in another format: its records may name blobs in
-/// ways this catchlight does not know to look for.
+/// Refused until a migration is saved. The records still in the store
+/// may name blobs the migrated records no longer need.
 pub fn collect_garbage(store: &dyn ProjectStore) -> Result<Vec<BlobStat>, ProjectError> {
     let opening = Opening::new(store.read(&Opening::queries())?)?;
-    if opening.format() != FORMAT {
+    if opening.needs_migration() {
         return Err(ProjectError::OlderFormat {
             found: opening.format(),
         });

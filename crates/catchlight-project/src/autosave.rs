@@ -61,6 +61,8 @@ struct Batch {
 #[derive(Debug)]
 struct Queue {
     generation: u64,
+    /// The first batch takes responsibility for any upgrade, including retries.
+    migration: bool,
     state: SaveState,
     /// Each batch has exactly one Changed message. A flush seals the current
     /// batch so that an edit after the flush cannot replace an edit before it.
@@ -97,6 +99,7 @@ impl Autosave {
         let (sender, receiver) = mpsc::channel();
         let queue = Arc::new(Mutex::new(Queue {
             generation: 0,
+            migration: project.needs_migration(),
             state: SaveState::Saved(project.revision()),
             sealed: None,
             pending: None,
@@ -133,7 +136,14 @@ impl Autosave {
 
     fn queue_edit(&self, id: ModelId, model: Option<ProjectModel>) {
         let mut queue = lock(&self.queue);
+        let replaced = self.batch(&mut queue).models.insert(id, model);
+        drop(queue);
+        drop(replaced);
+    }
+
+    fn batch<'a>(&self, queue: &'a mut Queue) -> &'a mut Batch {
         let now = Instant::now();
+        queue.migration = false;
         queue.generation += 1;
         let generation = queue.generation;
         if matches!(queue.state, SaveState::Saved(_)) {
@@ -150,15 +160,25 @@ impl Autosave {
         });
         batch.last = now;
         batch.generation = generation;
-        let replaced = batch.models.insert(id, model);
-        drop(queue);
-        drop(replaced);
+        batch
     }
 
     /// Includes edits the worker has not picked up yet, even during a save.
     #[must_use]
     pub fn state(&self) -> SaveState {
         lock(&self.queue).state.clone()
+    }
+
+    /// An explicit save includes a pending migration even without edits.
+    /// Merely flushing on close leaves an untouched Project alone.
+    pub fn save(&self) -> Result<Revision, ProjectError> {
+        {
+            let mut queue = lock(&self.queue);
+            if queue.migration {
+                self.batch(&mut queue);
+            }
+        }
+        self.flush()
     }
 
     /// Save everything handed over up to this request. Later edits can

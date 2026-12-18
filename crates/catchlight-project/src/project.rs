@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use catchlight_core::{LoadError, Model, ModelError};
 
 use crate::files::Files;
-use crate::records::{self, FORMAT, FileHashes, ModelId, Records, TextureHashes};
+use crate::records::{self, FORMAT, FileHashes, ModelId, RecordKey, Records, TextureHashes};
 use crate::store::{BlobHash, Change, ProjectStore, Query, Record, Revision, Snapshot, StoreError};
 
 #[derive(Debug, thiserror::Error)]
@@ -39,7 +39,7 @@ pub enum ProjectError {
     AlreadyAProject,
     #[error("the project is in format {found}; this catchlight reads up to {FORMAT}")]
     NewerFormat { found: u32 },
-    #[error("the project is in format {found}, older than {FORMAT}; open and save it first")]
+    #[error("the project needs migration from format {found}; open and save it first")]
     OlderFormat { found: u32 },
 }
 
@@ -132,7 +132,10 @@ impl Unchanged {
 #[derive(Debug, Default)]
 pub struct Project {
     revision: Revision,
+    /// The committed snapshot in the current format. Until the next commit,
+    /// the store differs at the keys in `migration`.
     committed: Records,
+    migration: Vec<RecordKey>,
     unchanged: HashMap<ModelId, Unchanged>,
     textures: HashMap<ModelId, TextureHashes>,
     files: HashMap<ModelId, FileHashes>,
@@ -180,6 +183,7 @@ pub struct Opening {
     format: u32,
     revision: Revision,
     records: Records,
+    migration: Vec<RecordKey>,
     blobs: Vec<BlobHash>,
     file_blobs: Vec<BlobHash>,
 }
@@ -191,20 +195,19 @@ impl Opening {
         records::queries()
     }
 
-    /// From the answer to [`queries`](Self::queries).
+    /// From the answer to [`queries`](Self::queries). Older records are
+    /// migrated in memory and written with the next save.
     pub fn new(snapshot: Snapshot) -> Result<Self, ProjectError> {
-        let records: Records = snapshot
+        let mut records: Records = snapshot
             .records
             .into_iter()
             .map(|record| ((record.collection, record.key), record.value))
             .collect();
-        let format = match records::format(&records)? {
-            None => return Err(ProjectError::NoProject),
-            Some(found) if found > FORMAT => return Err(ProjectError::NewerFormat { found }),
-            Some(found) => found,
-        };
+        let format = records::format(&records)?.ok_or(ProjectError::NoProject)?;
+        let migration = records::migrate(&mut records, format)?;
         Ok(Self {
             format,
+            migration,
             revision: snapshot.revision,
             blobs: records::model_blobs(&records)?,
             file_blobs: records::file_blobs(&records)?,
@@ -216,6 +219,12 @@ impl Opening {
     #[must_use]
     pub const fn format(&self) -> u32 {
         self.format
+    }
+
+    /// Whether a save must upgrade records in the store.
+    #[must_use]
+    pub const fn needs_migration(&self) -> bool {
+        !self.migration.is_empty()
     }
 
     /// The blobs [`finish`](Self::finish) needs the bytes of.
@@ -250,6 +259,7 @@ impl Opening {
         let project = Project {
             revision: self.revision,
             committed: self.records,
+            migration: self.migration,
             ..Project::default()
         };
         Ok((project, contents))
@@ -274,6 +284,8 @@ impl Project {
         Ok(project)
     }
 
+    /// Open without writing to the store. Any migration is committed
+    /// together with the first [`save`](Self::save).
     pub fn open(store: &dyn ProjectStore) -> Result<(Self, Contents), ProjectError> {
         let opening = Opening::new(store.read(&Opening::queries())?)?;
         let mut blobs = HashMap::with_capacity(opening.blobs().len());
@@ -288,13 +300,19 @@ impl Project {
         self.revision
     }
 
+    /// Whether the next save has an upgrade to commit even without edits.
+    #[must_use]
+    pub const fn needs_migration(&self) -> bool {
+        !self.migration.is_empty()
+    }
+
     /// What saving `contents` must write, or `None` when the store has it
     /// all.
     pub fn plan(&mut self, contents: &Contents) -> Result<Option<SavePlan>, ProjectError> {
         let mut changes = Vec::new();
         let mut blobs = BTreeMap::new();
         let mut unchanged = Vec::new();
-        let put = |(key, value): (&records::RecordKey, &Vec<u8>)| {
+        let put = |(key, value): (&RecordKey, &Vec<u8>)| {
             Change::Put(Record {
                 collection: key.0.clone(),
                 key: key.1.clone(),
@@ -302,7 +320,7 @@ impl Project {
             })
         };
 
-        let (meta_key, meta) = records::meta()?;
+        let (meta_key, meta) = records::meta(FORMAT)?;
         if self.committed.get(&meta_key) != Some(&meta) {
             changes.push(put((&meta_key, &meta)));
         }
@@ -364,6 +382,31 @@ impl Project {
                 });
             }
         }
+        if self.needs_migration() {
+            let edits = std::mem::take(&mut changes);
+            let edited: HashSet<_> = edits
+                .iter()
+                .map(|change| match change {
+                    Change::Put(Record {
+                        collection, key, ..
+                    })
+                    | Change::Delete { collection, key } => (collection, key),
+                })
+                .collect();
+            for key in &self.migration {
+                if edited.contains(&(&key.0, &key.1)) {
+                    continue;
+                }
+                changes.push(match self.committed.get(key) {
+                    Some(value) => put((key, value)),
+                    None => Change::Delete {
+                        collection: key.0.clone(),
+                        key: key.1.clone(),
+                    },
+                });
+            }
+            changes.extend(edits);
+        }
         if changes.is_empty() {
             return Ok(None);
         }
@@ -381,6 +424,7 @@ impl Project {
 
     /// `plan` was committed as `revision`.
     pub fn saved(&mut self, plan: SavePlan, revision: Revision) {
+        self.migration = Vec::new();
         for change in plan.changes {
             match change {
                 Change::Put(record) => {

@@ -56,8 +56,18 @@ struct Pumped {
     contents: Contents,
     /// Taken by the host and not yet answered for.
     taken: Option<SavePlan>,
-    /// Whether `contents` changed since the last plan was made.
+    /// An edit or an explicit migration request since the last plan.
     changed: bool,
+}
+
+impl Pumped {
+    fn ensure_saved(&self) -> Result<(), EditorError> {
+        match &self.standing {
+            Standing::Saved => Ok(()),
+            Standing::Unsaved => Err(EditorError::Unsaved(String::new())),
+            Standing::Failed(why) => Err(EditorError::Unsaved(why.clone())),
+        }
+    }
 }
 
 impl std::fmt::Debug for Placed {
@@ -191,17 +201,30 @@ impl Placed {
         }
     }
 
+    /// An explicit save also requests any upgrade deferred when opening.
+    pub(crate) fn save(&self) -> Result<(), EditorError> {
+        match &self.saver {
+            #[cfg(not(target_arch = "wasm32"))]
+            Saver::Thread { autosave, .. } => autosave.save().map(|_| ()).map_err(Into::into),
+            Saver::Pumped(pumped) => {
+                let mut pumped = lock(pumped);
+                pumped.ensure_saved()?;
+                if pumped.project.needs_migration() {
+                    pumped.changed = true;
+                    pumped.standing = Standing::Unsaved;
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Returns once the store has every edit handed over. A pumped Project
     /// is saved by its host, in its own time: this only says whether it has.
     pub(crate) fn flush(&self) -> Result<(), EditorError> {
         match &self.saver {
             #[cfg(not(target_arch = "wasm32"))]
             Saver::Thread { autosave, .. } => autosave.flush().map(|_| ()).map_err(Into::into),
-            Saver::Pumped(_) => match self.standing() {
-                Standing::Saved => Ok(()),
-                Standing::Unsaved => Err(EditorError::Unsaved(String::new())),
-                Standing::Failed(why) => Err(EditorError::Unsaved(why)),
-            },
+            Saver::Pumped(pumped) => lock(pumped).ensure_saved(),
         }
     }
 }

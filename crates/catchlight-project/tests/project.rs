@@ -8,8 +8,8 @@ use catchlight_core::formats::clm::{TextureAlpha, TextureEncoding};
 use catchlight_core::id::TexId;
 use catchlight_core::{Model, ModelNodeKind, ModelTexture, NodeId};
 use catchlight_project::{
-    BlobHash, Change, Contents, File, Files, MemoryStore, ModelId, Opening, Project, ProjectError,
-    ProjectStore, Query, Record, Revision, StoreError,
+    BlobHash, Change, Contents, FORMAT, File, Files, MemoryStore, ModelId, Opening, Project,
+    ProjectError, ProjectStore, Query, Record, Revision, StoreError,
 };
 
 fn models() -> PathBuf {
@@ -199,23 +199,26 @@ fn create_wants_an_empty_store_and_open_a_project() {
 }
 
 #[test]
-fn a_project_in_a_newer_format_is_refused() {
+fn invalid_and_future_project_formats_are_refused() {
     let store = MemoryStore::new();
-    Project::create(&store, &one(&model("welded_seam.clm"))).unwrap();
-    let mut newer = Vec::new();
-    // CBOR `{"format": 2}`.
-    newer.extend_from_slice(&[0xa1, 0x66]);
-    newer.extend_from_slice(b"format");
-    newer.push(0x02);
-    let put = Change::Put(Record {
-        collection: "meta".to_string(),
-        key: "format".to_string(),
-        value: newer,
-    });
-    store.commit(Revision(1), &[put]).unwrap();
+    let put = |format: u32| {
+        let mut value = Vec::new();
+        ciborium::into_writer(&serde_json::json!({ "format": format }), &mut value).unwrap();
+        Change::Put(Record {
+            collection: "meta".to_string(),
+            key: "format".to_string(),
+            value,
+        })
+    };
+    store.commit(Revision(0), &[put(0)]).unwrap();
     assert!(matches!(
         Project::open(&store),
-        Err(ProjectError::NewerFormat { found: 2 })
+        Err(ProjectError::BadRecord { .. })
+    ));
+    store.commit(Revision(1), &[put(FORMAT + 1)]).unwrap();
+    assert!(matches!(
+        Project::open(&store),
+        Err(ProjectError::NewerFormat { found }) if found == FORMAT + 1
     ));
 }
 

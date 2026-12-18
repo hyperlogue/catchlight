@@ -514,7 +514,7 @@ impl Editor {
                 let (placed, _) = s.placed.clone().ok_or(EditorError::NoSavePath)?;
                 Ok((placed, s.rev))
             })?;
-            placed.flush()?;
+            placed.save()?;
             let path = placed.key.clone();
             return Ok(Captured::at(ResponseBody::Saved { path }, rev));
         };
@@ -540,7 +540,7 @@ impl Editor {
         if let Some(held) = &held
             && held.key == key
         {
-            held.flush()?;
+            held.save()?;
             return Ok(Captured::at(ResponseBody::Saved { path: key }, rev));
         }
         if !self.sessions_of_file(&key).is_empty() {
