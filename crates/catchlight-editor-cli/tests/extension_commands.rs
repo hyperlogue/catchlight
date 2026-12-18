@@ -224,6 +224,17 @@ fn the_typed_commands_print_what_the_file_cli_prints() {
         stderr.contains("warning: catchlight.humanoid/shared-param"),
         "an edit prints the extension's warnings: {stderr}"
     );
+    let out = s.run(&["humanoid", "map", "arm_left_raise", "turn", "--nonstandard"]);
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("nonstandard-control") && !stderr.contains("shared-param"),
+        "only what this edit found: {stderr}"
+    );
+    let out = s.run(&["humanoid", "unmap", "arm_left_raise"]);
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("warning"), "said once: {stderr}");
     let why = s.refused(&["humanoid", "map", "mouth_opn", "jaw"]);
     assert!(
         why.contains("nonstandard_control") && why.contains("mouth_open"),

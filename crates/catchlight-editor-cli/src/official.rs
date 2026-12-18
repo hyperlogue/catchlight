@@ -538,6 +538,12 @@ fn execute(
         Plan::Edit(command, key) => (command.clone(), Some(*key)),
         Plan::Read(command, _, key) => (command.clone(), *key),
     };
+    // An edit says only what it found new, so a run of edits says each
+    // warning once.
+    let before = match &plan {
+        Plan::Edit(_, key) if !cli.json => warnings(stream, session, key)?,
+        _ => Vec::new(),
+    };
     let reply = stream.call(Request::new(1, command), serde_json::Map::new())?;
     let Reply::Ok { body, .. } = &reply else {
         print_reply(cli, &reply);
@@ -554,7 +560,7 @@ fn execute(
     match plan {
         Plan::Edit(..) => {
             println!("{}", edit_json(body));
-            for w in &warnings {
+            for w in warnings.iter().filter(|w| !before.contains(w)) {
                 eprintln!("warning: {}: {}", w.code, w.message);
             }
         }
