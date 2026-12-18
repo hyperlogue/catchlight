@@ -236,8 +236,15 @@ fn drop_scraps(torso: &mut Layer, neck: &Layer) {
     torso.alpha = torso.image.alpha_unit();
 }
 
+/// Texels of a sleeve's drawn outline inside its last solid texel.
+const OUTLINE: usize = 3;
+/// Cover this opaque hides a sleeve's edge outright.
+const HIDDEN: f64 = 0.99;
+
 // Two edges meeting exactly expose the background when filtered down.
-// Carry only the sleeve's touching edge a short way behind the shirt.
+// Carry the sleeve's touching edge a short way behind the shirt: its soft
+// outline moves out and the cloth inside fills the gap, so the edge still
+// reads as drawn once a swing shows it.
 fn under_shirt(sleeve: &mut Layer, shirt: &Layer) {
     let scale = sleeve.texels_per_unit().x;
     let extra = (shirt.place[2] * 0.015 * scale)
@@ -250,7 +257,8 @@ fn under_shirt(sleeve: &mut Layer, shirt: &Layer) {
     let left = if right { 0 } else { extra };
     let mut padded = sleeve.image.pad(0, 0, left, extra - left, [0; 4]);
     let mut changed = false;
-    let step = if right { 1.0 } else { -1.0 };
+    let step: isize = if right { 1 } else { -1 };
+    let width = sleeve.image.w() as isize;
     for y in 0..sleeve.image.h() {
         let row = sleeve.image.row(y);
         let solid = |p: &[u8; 4]| p[3] == 255;
@@ -260,14 +268,58 @@ fn under_shirt(sleeve: &mut Layer, shirt: &Layer) {
             row.iter().position(solid)
         };
         let Some(x) = edge else { continue };
-        for i in 1..=extra {
-            let at = x as f64 + step * i as f64;
-            let point = sleeve.to_canvas(dvec2(at + 0.5, y as f64 + 0.5));
-            if shirt.sample(point) < 0.5 {
+        // Offsets `k` count outward from the edge; texels beyond the row
+        // are clear.
+        let at = |k: isize| x as isize + step * k;
+        let texel = |k: isize| {
+            let i = at(k);
+            if (0..width).contains(&i) {
+                row[i as usize]
+            } else {
+                [0; 4]
+            }
+        };
+        let cover = |k: isize| {
+            let point = sleeve.to_canvas(dvec2(at(k) as f64 + 0.5, y as f64 + 0.5));
+            shirt.sample(point)
+        };
+        let reach = (1..=extra as isize)
+            .take_while(|&k| cover(k) >= 0.5)
+            .count() as isize;
+        let mut put = |k: isize, pixel: [u8; 4]| {
+            padded[(y, (at(k) + left as isize) as usize)] = pixel;
+            changed = true;
+        };
+        let outline = OUTLINE as isize;
+        let inner = texel(-outline);
+        if reach == 0 || !solid(&inner) {
+            for k in 1..=reach {
+                put(k, row[x]);
+            }
+            continue;
+        }
+        // Only paint the shirt hides outright is changed. Where the shirt's
+        // soft edge shows the sleeve, the last solid texel is repeated.
+        let soft = (1..=extra as isize)
+            .take_while(|&k| texel(k)[3] > 0)
+            .count() as isize;
+        let hidden = (1 - outline..=0).all(|k| cover(k) >= HIDDEN);
+        let from = if hidden { 1 - outline } else { 1 };
+        for k in from..=reach + soft {
+            let shown = cover(k) < HIDDEN;
+            if k > reach && shown {
                 break;
             }
-            padded[(y, (at + left as f64) as usize)] = row[x];
-            changed = true;
+            put(
+                k,
+                if shown {
+                    row[x]
+                } else if k <= reach - outline {
+                    inner
+                } else {
+                    texel(k - reach)
+                },
+            );
         }
     }
     if !changed {
@@ -447,6 +499,29 @@ mod tests {
         assert!(alpha.w() >= 56, "{}", alpha.w());
         let (_, alpha) = textured(model, &node("torso").unwrap()).unwrap();
         assert_eq!((alpha[(2, 60)], alpha[(12, 60)]), (0, 255));
+    }
+
+    #[test]
+    fn a_sleeve_edge_carried_under_the_shirt_keeps_its_drawn_outline() {
+        const SOFT: [u8; 4] = [20, 20, 20, 128];
+        const INK: [u8; 4] = [20, 20, 20, 255];
+        const CLOTH: [u8; 4] = [100, 100, 150, 255];
+        let shirt = Layer::new("torso", [0.0, 0.0, 150.0, 40.0], Rgba8::new(40, 150, CLOTH));
+        let image = Rgba8::from_fn(40, 60, |_, x| match x {
+            0 => SOFT,
+            1..=3 => INK,
+            _ => CLOTH,
+        });
+        let mut sleeve = Layer::new("upper-arm-l", [140.0, 0.0, 60.0, 40.0], image);
+        under_shirt(&mut sleeve, &shirt);
+        assert_eq!(sleeve.place, [137.0, 0.0, 63.0, 40.0]);
+        for y in [0, 39] {
+            let row = sleeve.image.row(y);
+            // The soft outline moved three texels out, with cloth behind it
+            // in place of a solid run of ink.
+            assert_eq!(&row[..7], &[SOFT, INK, INK, INK, CLOTH, CLOTH, CLOTH]);
+            assert_eq!(sleeve.alpha[(y, 0)], 128.0 / 255.0);
+        }
     }
 
     #[test]
