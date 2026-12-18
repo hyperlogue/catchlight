@@ -5,6 +5,20 @@ use anyhow::{Context, Result, anyhow, bail};
 use catchlight_auto_rig::{ArtRequest, Character, Drawing, ExpressionArt, Override};
 use catchlight_editor_server::{FileStorage, ImageModel, ImageService, Storage, face_landmarker};
 
+fn confirm_face_download(source: &str) -> bool {
+    use std::io::{self, IsTerminal as _, Write as _};
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return false;
+    }
+    eprint!(
+        "Download and cache the 39 MB face landmark model for head fitting from {source}? [y/N] "
+    );
+    let mut answer = String::new();
+    io::stderr().flush().is_ok()
+        && io::stdin().read_line(&mut answer).is_ok()
+        && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
 const USAGE: &str = "\
 usage: catchlight-editor rig <source> -o <project.clp> [options]
 
@@ -34,10 +48,10 @@ Use `catchlight-editor split --help` to prepare an unlayered drawing.
                                by three: turned left, ahead and right across,
                                looking up, level and down, every cell seen by
                                one fixed camera. The head's turn and nod are
-                               fitted to it, and --tune still wins. Reading
-                               one fetches a 39 MB face landmark network
-                               once and keeps it; CATCHLIGHT_HRNETV2 names a
-                               local copy instead";
+                               fitted to it, and --tune still wins. Asks before
+                               downloading a 39 MB model from Hugging Face.
+                               Set CATCHLIGHT_HRNETV2 to a local copy
+                               for unattended runs.";
 
 #[derive(Debug, PartialEq)]
 struct Draw {
@@ -218,10 +232,8 @@ impl Rig {
             })?;
         }
         if let Some(graph) = &head_graph {
-            let fitted = face_landmarker(|source| {
-                eprintln!("fetching the face landmark network, 39 MB, once: {source}");
-            })
-            .and_then(|landmarker| character.fit_head(graph, &landmarker));
+            let fitted = face_landmarker(confirm_face_download)
+                .and_then(|landmarker| character.fit_head(graph, &landmarker));
             match fitted {
                 Ok(fit) => {
                     eprintln!(

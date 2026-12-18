@@ -1372,7 +1372,7 @@ impl<'a> CharacterJobs<'a> {
     /// Rigs the job's current files with its rig settings and installs the
     /// model in the job's session; see [`Self::rig_with`].
     pub fn rig(&self, session: SessionId) -> Result<Rigged, EditorError> {
-        self.rig_with(session, crate::see_through::user_face_landmarker)
+        self.rig_with(session, || self.editor.user_face_landmarker())
     }
 
     /// [`Self::rig`], refused with [`EditorError::HandEdited`] while the

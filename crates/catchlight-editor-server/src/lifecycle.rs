@@ -142,14 +142,18 @@ impl Editor {
                 (model, name)
             }
             Some(SessionSource::LayerStack { tune_hair }) => {
-                let (model, unused) =
-                    crate::see_through::rig_layer_stack(tune_hair.unwrap_or(true), attachments)?;
+                let (model, unused) = crate::see_through::rig_layer_stack(
+                    tune_hair.unwrap_or(true),
+                    attachments,
+                    || self.user_face_landmarker(),
+                )?;
                 warnings = unused;
                 files = model.files;
                 (model.model, None)
             }
             Some(SessionSource::SeeThrough { options }) => {
-                let (model, unused) = rig_see_through(options, attachments)?;
+                let (model, unused) =
+                    rig_see_through(options, attachments, || self.user_face_landmarker())?;
                 warnings = unused;
                 files = model.files;
                 (model.model, None)

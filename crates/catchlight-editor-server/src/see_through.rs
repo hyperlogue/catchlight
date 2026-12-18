@@ -51,30 +51,18 @@ fn fit_head(
     character.fit_head(graph, &landmarker()?)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn user_face_landmarker() -> Result<FaceLandmarker, RigError> {
-    crate::face_landmarker(|source| {
-        tracing::info!(source, "fetching the face landmark network, 39 MB, once");
-    })
-}
-
 #[cfg(target_arch = "wasm32")]
-pub fn user_face_landmarker() -> Result<FaceLandmarker, RigError> {
-    Err(RigError::Expression(
-        "a head graph is only read by an editor on a computer".to_owned(),
-    ))
+impl crate::Editor {
+    pub(crate) fn user_face_landmarker(&self) -> Result<FaceLandmarker, RigError> {
+        Err(RigError::Expression(
+            "a head graph is only read by an editor on a computer".to_owned(),
+        ))
+    }
 }
 
 /// The rigged model, and why a head graph given with the layers went
 /// unused: it never fails the rig.
 pub fn rig_see_through(
-    options: Option<RigOptions>,
-    attachments: &mut Attachments,
-) -> Result<(ProjectModel, Vec<String>), EditorError> {
-    rig_see_through_with(options, attachments, user_face_landmarker)
-}
-
-fn rig_see_through_with(
     options: Option<RigOptions>,
     attachments: &mut Attachments,
     landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
@@ -88,6 +76,7 @@ fn rig_see_through_with(
 pub fn rig_layer_stack(
     tune_hair: bool,
     attachments: &mut Attachments,
+    landmarker: impl FnOnce() -> Result<FaceLandmarker, RigError>,
 ) -> Result<(ProjectModel, Vec<String>), EditorError> {
     let character = Character::from_layer_stack(
         &required_attachment(attachments, "layers")?,
@@ -96,7 +85,7 @@ pub fn rig_layer_stack(
         tune_hair,
     )
     .map_err(|error| refused(&error))?;
-    rig_attachments(character, attachments, user_face_landmarker)
+    rig_attachments(character, attachments, landmarker)
 }
 
 fn rig_attachments(
@@ -523,7 +512,7 @@ mod tests {
         let graph = png(&image::RgbaImage::from_pixel(64, 64, image::Rgba([255; 4])));
         let mut attachments = export();
         attachments.insert("head_graph", graph);
-        let (_, warnings) = rig_see_through_with(None, &mut attachments, no_weights).unwrap();
+        let (_, warnings) = rig_see_through(None, &mut attachments, no_weights).unwrap();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("no weights in a test"), "{warnings:?}");
 
@@ -532,10 +521,10 @@ mod tests {
         let never = || -> Result<FaceLandmarker, RigError> {
             panic!("weights are fetched for a graph that does not decode")
         };
-        let (_, warnings) = rig_see_through_with(None, &mut attachments, never).unwrap();
+        let (_, warnings) = rig_see_through(None, &mut attachments, never).unwrap();
         assert!(warnings[0].contains("usual motion"), "{warnings:?}");
 
-        let (_, warnings) = rig_see_through_with(None, &mut export(), never).unwrap();
+        let (_, warnings) = rig_see_through(None, &mut export(), never).unwrap();
         assert!(warnings.is_empty());
     }
 

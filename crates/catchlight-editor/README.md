@@ -24,5 +24,10 @@ a `.clm` for playback.
 `catchlight-editor split`, `rig` and `config` work without a window; see
 `catchlight-editor --help`.
 
+The Editor asks before downloading the 39 MB face landmark model from
+Hugging Face to fit a head graph. For unattended rigging, set
+`CATCHLIGHT_HRNETV2` to a local copy or use the model cached after
+a confirmed download.
+
 Licensed under MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT),
 [LICENSE-APACHE](LICENSE-APACHE), and [third-party notices](THIRD-PARTY-NOTICES.md).

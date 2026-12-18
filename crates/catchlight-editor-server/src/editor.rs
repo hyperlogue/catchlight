@@ -165,6 +165,8 @@ pub struct Editor {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) seeks: crate::clip_render::Seeks,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) face_download: std::sync::OnceLock<crate::face_weights::ConfirmDownload>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) image_model: Option<crate::ImageModel>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) taste: Option<crate::Taste>,
@@ -279,6 +281,8 @@ impl Editor {
             preview: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]
             seeks: crate::clip_render::Seeks::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            face_download: std::sync::OnceLock::new(),
             #[cfg(not(target_arch = "wasm32"))]
             image_model: None,
             #[cfg(not(target_arch = "wasm32"))]

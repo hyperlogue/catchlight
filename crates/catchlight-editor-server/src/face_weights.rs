@@ -53,7 +53,7 @@ fn weights(
     kept: Option<&Path>,
     source: &str,
     sha256: &[u8; 32],
-    fetching: impl FnOnce(&str),
+    confirm: impl FnOnce(&str) -> bool,
 ) -> io::Result<Vec<u8>> {
     if let Some(local) = local {
         return std::fs::read(local).map_err(|error| named(local, error));
@@ -69,7 +69,14 @@ fn weights(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(named(kept, error)),
     }
-    fetching(source);
+    if !confirm(source) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "Downloading the 39 MB face landmark model from {source} requires confirmation. Run catchlight-editor rig in a terminal or set {LOCAL_FACE_WEIGHTS} to a local copy."
+            ),
+        ));
+    }
     let bytes = fetch(source)?;
     if !expected(&bytes) {
         return Err(io::Error::other(
@@ -91,17 +98,28 @@ fn kept_path() -> Option<PathBuf> {
     )
 }
 
-/// The face landmarker a head graph is read with. Its weights come from
-/// [`LOCAL_FACE_WEIGHTS`] when that is set, else from this user's kept copy,
-/// which is fetched first, after `fetching` is told from where, when there
-/// is none.
-pub fn face_landmarker(fetching: impl FnOnce(&str)) -> Result<FaceLandmarker, RigError> {
+/// Reads local weights first. Only a positive response to the exact source URL permits a download.
+pub fn face_landmarker(confirm: impl FnOnce(&str) -> bool) -> Result<FaceLandmarker, RigError> {
     let local = std::env::var_os(LOCAL_FACE_WEIGHTS)
         .filter(|path| !path.is_empty())
         .map(PathBuf::from);
     let kept = kept_path();
-    let bytes = weights(local.as_deref(), kept.as_deref(), SOURCE, &SHA256, fetching)?;
+    let bytes = weights(local.as_deref(), kept.as_deref(), SOURCE, &SHA256, confirm)?;
     FaceLandmarker::from_safetensors(&bytes)
+}
+
+pub(crate) type ConfirmDownload = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+impl crate::Editor {
+    /// Installs a prompt for missing or corrupt face weights. Without a prompt
+    /// the editor can only use local weights.
+    pub fn on_face_download(&self, confirm: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        self.face_download.get_or_init(|| Box::new(confirm));
+    }
+
+    pub(crate) fn user_face_landmarker(&self) -> Result<FaceLandmarker, RigError> {
+        face_landmarker(|source| self.face_download.get().is_some_and(|ask| ask(source)))
+    }
 }
 
 #[cfg(test)]
@@ -110,6 +128,34 @@ mod tests {
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
     use std::thread::{self, JoinHandle};
+
+    #[test]
+    fn declining_never_contacts_the_server_or_replaces_a_bad_cache() {
+        let dir = dir("decline");
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join(FILE);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let source = format!("http://{}/weights", listener.local_addr().unwrap());
+        for corrupt in [false, true] {
+            if corrupt {
+                std::fs::write(&kept, b"corrupt").unwrap();
+            }
+            let error = weights(None, Some(&kept), &source, &digest(b"weights"), |url| {
+                assert_eq!(url, source);
+                false
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert_eq!(kept.exists(), corrupt);
+        }
+        assert_eq!(std::fs::read(&kept).unwrap(), b"corrupt");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn serve(body: &'static [u8]) -> (String, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -154,7 +200,10 @@ mod tests {
         let kept = dir.join("models").join(FILE);
         let (address, server) = serve(BODY);
         let mut told = Vec::new();
-        let tell = |source: &str| told.push(source.to_owned());
+        let tell = |source: &str| {
+            told.push(source.to_owned());
+            true
+        };
         let fetched = weights(None, Some(&kept), &address, &digest(BODY), tell).unwrap();
         server.join().unwrap();
         assert_eq!(
@@ -173,7 +222,8 @@ mod tests {
         let dir = dir("refused");
         let kept = dir.join(FILE);
         let (address, server) = serve(b"something else");
-        let error = weights(None, Some(&kept), &address, &digest(b"weights"), |_| {}).unwrap_err();
+        let error =
+            weights(None, Some(&kept), &address, &digest(b"weights"), |_| true).unwrap_err();
         server.join().unwrap();
         assert!(
             error.to_string().contains("not the expected file"),
@@ -191,7 +241,7 @@ mod tests {
         let never = |_: &str| panic!("a local copy is fetched");
         let read = weights(Some(&local), None, "http://127.0.0.1:9/", &[0; 32], never).unwrap();
         assert_eq!(read, b"mine");
-        let missing = weights(None, None, "http://127.0.0.1:9/", &[0; 32], |_| {}).unwrap_err();
+        let missing = weights(None, None, "http://127.0.0.1:9/", &[0; 32], |_| true).unwrap_err();
         assert!(
             missing.to_string().contains(LOCAL_FACE_WEIGHTS),
             "{missing}"

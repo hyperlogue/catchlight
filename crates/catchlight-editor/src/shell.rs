@@ -132,6 +132,40 @@ impl std::fmt::Debug for Shell {
 }
 
 impl Shell {
+    fn face_download_prompt(
+        host: &catchlight_editor_server::Editor,
+        window: &Window,
+        cx: &App,
+    ) -> Task<()> {
+        use catchlight_ui::gpui::PromptLevel;
+        use std::sync::mpsc;
+
+        let (ask, requests) = async_channel::bounded::<mpsc::Sender<bool>>(1);
+        let ui = std::thread::current().id();
+        host.on_face_download(move |_| {
+            // Rig jobs run off the UI thread. Never wait for a window on its own thread.
+            if std::thread::current().id() == ui {
+                return false;
+            }
+            let (answer, receive) = mpsc::channel();
+            ask.try_send(answer).is_ok() && receive.recv() == Ok(true)
+        });
+        window.spawn(cx, async move |cx| {
+            while let Ok(answer) = requests.recv().await {
+                let Ok(choice) = cx.update(|window, cx| {
+                    window.prompt(
+                        PromptLevel::Info,
+                        "Download the 39 MB face landmark model from Hugging Face?",
+                        Some("Catchlight saves the model for future rigs. If you cancel, the rig keeps its default head motion."),
+                        &["Cancel", "Download"],
+                        cx,
+                    )
+                }) else { break };
+                let _ = answer.send(matches!(choice.await, Ok(1)));
+            }
+        })
+    }
+
     pub fn new(
         bench: Entity<Bench>,
         files: Vec<PathBuf>,
@@ -139,7 +173,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        let mut tasks = Vec::new();
+        let mut tasks = vec![Self::face_download_prompt(
+            bench.read(cx).workbench().host(),
+            window,
+            cx,
+        )];
         let (viewport, unavailable) = match Viewport::new(window, cx) {
             Ok(viewport) => (Some(viewport), None),
             Err(error) => (None, Some(unavailable(&error.to_string()))),

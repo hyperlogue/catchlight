@@ -37,7 +37,9 @@ This command runs without a window.
 `catchlight-editor rig --help` lists the steps it can skip and the mouth,
 closed-eye and head-graph art it also takes. `--gpt` (OpenAI) or `--gemini`
 (Gemini) draws that art with up to three paid image edits. Ask the user first.
-Reading a head graph fetches a 39 MB face landmark network once. Only the
+Fitting a head graph needs a 39 MB face landmark model. The editor asks
+before downloading it from Hugging Face. Unattended runs need a cached
+model or a local copy named by `CATCHLIGHT_HRNETV2`. Only the
 user sets the key, with `catchlight-editor config set-key [--gemini]` or in
 the Editor's character job, in Manual mode. Never ask for the key itself. The Editor keeps the drawing, layers and paid responses in the
 character's `.clp` project. The command below writes a standalone model.

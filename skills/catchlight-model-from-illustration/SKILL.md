@@ -66,8 +66,9 @@ Keep the drawing, the split and the model together in one working directory.
    OpenAI or Gemini image edits; ask the user first unless they already
    cleared paid image edits. The pictures are kept beside the output: pass
    them back with `--mouth-sheet`, `--closed-eyes` and `--head-graph` to rig
-   again without paying. Reading a head graph downloads a 39 MB landmark
-   network once unless `CATCHLIGHT_HRNETV2` names a local copy. Only the
+   again without paying. The editor asks before downloading the 39 MB face
+   landmark model from Hugging Face. Unattended runs need a cached model
+   or a local copy named by `CATCHLIGHT_HRNETV2`. Only the
    user sets the key
    (`catchlight-editor config set-key [--gemini]`); never ask for the key
    itself. Done when the `.clm` is written.
