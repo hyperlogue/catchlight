@@ -195,7 +195,7 @@ impl Rig {
             .ok_or_else(|| RigError::Rig("the rig needs a visible layer".to_owned()))?;
         let roll = anchors.roll;
         let travel = dvec2(played(tuning.turn_share), played(tuning.nod_share));
-        let stack = super::legs::underpaint(stack);
+        let stack = super::legs::underpaint(super::legs::parted(stack));
         let body = Body::measure(&anchors, &stack, &tuning);
         let (stack, arms) = arm_front::split(stack, |side| {
             body.arms.get(side).and_then(|arm| arm.seam.as_ref())
