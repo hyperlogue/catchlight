@@ -69,19 +69,16 @@ closed moments, and the `head` extremes.
 
 ## 3. "The neck stretches on nod up" or "a step under the ear" (14 of 16)
 
-The rig now tips the head back on a nod up instead of lifting it, which
-removed most of the long neck. If the nod still reads as a stretch, give
-less nod: `character-job set --tune nod_degrees=7` (9 by default), then
-rig.
-
-A square corner or a notch where the jaw meets the neck at the
-turn-and-nod corners is the neck layer's top corner showing from behind
-the jaw. Round the neck's top where the head covers it at rest: `copy
-layers/neck`, paint the hidden top corners away along the drawn outline,
-`give layers/neck`, rig. A dark wedge under the chin on a nod up is the
-chin shadow: fill the neck under the chin with the shadow's colour in the
-same layer. Check: the `head` clip's `head_pitch +1` and both corners, and
-`check seams`.
+The rig now tips the head back on a nod up instead of lifting it, keeps the
+upper neck under the jaw on turns and tilts, lets the jaw slide past the
+neck's sides and paints the upper neck clean around them. A model rigged
+before that shows the long neck or the step under the ear: rig it again.
+If a current rig's nod still reads as a stretch for this character, give
+it less nod: `character-job set --tune nod_degrees=7` (9 by default), then
+rig. A step that a current rig still shows comes from the neck layer
+itself: look at `copy layers/neck` and report the layer and the moment.
+Check: the `head` clip's `head_pitch +1` and both corners, and `check
+seams`.
 
 ## 4. "Arms vanish behind the torso on elbow bend" (13 of 16)
 
@@ -154,13 +151,10 @@ Check: the `body` clip's leg moments and `check seams`.
 
 ## 8. "Rounded visemes pinch the lip" or "the mouths all look alike" (8 of 16)
 
-The rig now eases the pucker off beyond the lips, so a rounded viseme no
-longer drags the lower lip into a point. If it still pinches, halve the
-pucker's reach:
-
-```sh
-catchlight-editor-cli --note "softer pucker" humanoid map mouth_funnel mouth_funnel --stops 0,0,1.2
-```
+The rig now traces the mouth opening apart from the lip shading, eases the
+pucker off beyond the lips, spreads the lower lip along the opening and
+keeps pursed lips full, so a rounded viseme no longer drags the lower lip
+into a point. A model rigged before that pinches: rig it again.
 
 For look-alike shapes, set the visemes apart with `viseme set <name>
 --control mouth_open=… --control mouth_width=… --control mouth_funnel=…`
