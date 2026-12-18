@@ -158,7 +158,7 @@ impl StageWindow {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open model".into()),
+            prompt: Some("Open CLM model or JSON scene recipe".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else {
@@ -400,7 +400,7 @@ impl Render for StageWindow {
                     .child(Label::heading("Model"))
                     .child(Label::new(model))
                     .child(
-                        Button::new("open-model", "Open model…").on_click(cx.listener(
+                        Button::new("open-model", "Open model or scene…").on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.choose_model(window, cx);
                             },

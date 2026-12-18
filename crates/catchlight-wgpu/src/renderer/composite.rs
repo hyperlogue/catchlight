@@ -47,7 +47,7 @@ impl WgpuRenderer {
         render_pass.draw(0..3, 0..1);
     }
 
-    fn blit_composite(
+    pub(super) fn blit_composite(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         blit: Blit<'_>,
@@ -88,7 +88,7 @@ impl WgpuRenderer {
 
     /// Blends `blit` onto `ctx`'s target in the shader, against a snapshot of
     /// the target taken from the frame's pool. The caller rewinds the pool.
-    fn blit_composite_dst_in_shader(
+    pub(super) fn blit_composite_dst_in_shader(
         &self,
         ctx: &mut PassCtx<'_>,
         blit: Blit<'_>,

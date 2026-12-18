@@ -12,6 +12,9 @@ description = "Catchlight's live-streaming application: animates a puppet from a
 
 [dependencies]
 catchlight-core.workspace = true
+serde_json.workspace = true
+catchlight-player = { workspace = true, features = ["gpu"] }
+catchlight-extension-scene.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
@@ -38,8 +41,6 @@ nokhwa = { version = "0.10.11", default-features = false, features = ["input-nat
 # one, which can abort the process.
 nokhwa-bindings-macos = "0.2.4"
 
-[dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

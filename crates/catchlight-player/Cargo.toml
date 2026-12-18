@@ -8,7 +8,12 @@ repository.workspace = true
 description = "Plays a catchlight model: its puppet posed by live inputs, clips and a voice, with nothing that edits"
 publish = false
 
+[features]
+gpu = ["dep:catchlight-wgpu", "dep:wgpu"]
+
 [dependencies]
+catchlight-wgpu = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
 catchlight-core.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
@@ -17,6 +22,7 @@ catchlight-extension-scene.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 image.workspace = true
 
 [lints]

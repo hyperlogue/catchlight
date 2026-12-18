@@ -1,0 +1,777 @@
+//! Resolved, independently playable instances in a single ordered scene.
+use crate::{HitTester, Playback};
+use catchlight_core::{
+    BlendMode, Mat4, Model, NodeId, NodeKind, Puppet, Vec2,
+    camera::{CameraEasing, CameraMotion, CameraTransition, Framing},
+    extension::ExtensionError,
+    geometry::Bounds2,
+};
+use catchlight_extension_scene::{
+    Binding, Camera, CameraMove, Cast, CastMember, Effects, Error, Item, Layout, Placement, Plan,
+    Recipe, Routes, Scene, character_bounds,
+};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    time::Duration,
+};
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Contribution {
+    pub instance: usize,
+    pub owner: String,
+    pub plane: usize,
+    pub layer: String,
+    pub blend_mode: BlendMode,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Hit {
+    pub owner: String,
+    pub layer: String,
+    pub node: NodeId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Occupancy {
+    Empty,
+    Embedded,
+    External,
+}
+
+#[derive(Debug)]
+struct Instance {
+    id: String,
+    playback: Playback,
+    root: Mat4,
+    enabled: BTreeMap<NodeId, bool>,
+    routes: Routes,
+    parts: HashMap<NodeId, usize>,
+    hit: Option<HitTester>,
+}
+
+fn check_enabled(model: &Model, enabled: &BTreeMap<NodeId, bool>) -> Result<()> {
+    if let Some(id) = enabled.keys().find(|id| model.node(id).is_none()) {
+        return Err(Error(format!("unknown enabled override {id}")));
+    }
+    Ok(())
+}
+
+impl Instance {
+    fn new(
+        id: String,
+        model: Model,
+        enabled: BTreeMap<NodeId, bool>,
+        routes: Routes,
+        root: Mat4,
+    ) -> Self {
+        let mut playback = Playback::from_model(model);
+        playback.configure(root, enabled.clone());
+        Self {
+            id,
+            playback,
+            root,
+            enabled,
+            routes,
+            parts: HashMap::new(),
+            hit: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Composition {
+    plan: Plan,
+    cast: Cast,
+    instances: Vec<Instance>,
+    contributions: Vec<Contribution>,
+    occupants: HashMap<String, Option<usize>>,
+    pub view: View,
+}
+
+impl Composition {
+    pub fn from_recipe(
+        recipe: &Recipe,
+        models: &BTreeMap<String, Model>,
+        aspect: f32,
+    ) -> Result<Self> {
+        if recipe.version != 1 {
+            return Err(Error(format!(
+                "unsupported scene recipe version {}",
+                recipe.version
+            )));
+        }
+        Self::new(
+            recipe.cast.clone(),
+            |key| {
+                recipe
+                    .assets
+                    .contains_key(key)
+                    .then(|| models.get(key))
+                    .flatten()
+                    .cloned()
+            },
+            aspect,
+        )
+    }
+
+    /// Construct a complete candidate before changing a live cast.
+    pub fn new(
+        cast: Cast,
+        mut model: impl FnMut(&str) -> Option<Model>,
+        aspect: f32,
+    ) -> Result<Self> {
+        let mut load = |key: &str| model(key).ok_or_else(|| Error(format!("missing model {key}")));
+        let set = load(&cast.scene)?;
+        let plan = match set.extension::<Scene>() {
+            Ok(s) => s.resolve(&set)?,
+            Err(ExtensionError::Missing) => Layout::default().resolve(&set)?,
+            Err(e) => return Err(Error(e.to_string())),
+        };
+        check_enabled(&set, &cast.enabled)?;
+        cast.shot.camera.validate()?;
+        let mut enabled = cast.enabled.clone();
+        let mut occupants = HashMap::new();
+        let mut ids = HashSet::new();
+        let mut taken = HashSet::new();
+        let mut members = Vec::new();
+        let mut roots = HashMap::new();
+        for item in plan.layout.layers().flat_map(|l| &l.items) {
+            ids.insert(item.id());
+            if let Item::Slot { id, cast_slot } = item {
+                let root = cast_slot.default_occupant.as_ref().map(|o| o.node.clone());
+                if let Some(node) = root {
+                    roots.insert(id.clone(), node);
+                }
+                occupants.insert(id.clone(), roots.contains_key(id).then_some(0));
+            }
+        }
+        for id in &cast.cleared {
+            plan.layout.slot(id)?;
+            if !taken.insert(id) {
+                return Err(Error(format!("duplicate cleared cast slot {id}")));
+            }
+            occupants.insert(id.clone(), None);
+        }
+        for member in &cast.placements {
+            let id = &member.id;
+            if !ids.insert(id) {
+                return Err(Error(format!("duplicate placement or item {id}")));
+            }
+            let place = &member.placement;
+            let model = load(&member.model)?;
+            check_enabled(&model, &place.enabled)?;
+            let resolved = plan.layout.place(&model, id, place)?;
+            if let Some(slot) = &place.cast_slot {
+                if !taken.insert(slot) {
+                    return Err(Error(format!("duplicate occupant of {slot}")));
+                }
+                occupants.insert(slot.clone(), Some(members.len() + 1));
+            }
+            let mut overrides = place.enabled.clone();
+            if let Some(root) = &resolved.root {
+                let mut child = root;
+                while let Some(parent) = model.node(child).and_then(|n| n.parent()) {
+                    if let Some(n) = model.node(parent) {
+                        for sibling in n.children().iter().filter(|s| *s != child) {
+                            overrides.insert(sibling.clone(), false);
+                        }
+                    }
+                    child = parent;
+                }
+            }
+            let mut rest = Puppet::new(&model);
+            rest.set_enabled_overrides(&model, overrides.clone());
+            rest.tick(&model, 0.);
+            let matrix = resolved.matrix(&model, &rest, plan.layout.reference_height)?;
+            members.push(Instance::new(
+                id.clone(),
+                model,
+                overrides,
+                resolved.routes,
+                matrix,
+            ));
+        }
+        for slot in taken {
+            if let Some(root) = roots.get(slot) {
+                enabled.insert(root.clone(), false);
+            }
+        }
+        let mut instances = vec![Instance::new(
+            String::new(),
+            set,
+            enabled,
+            Routes::default(),
+            Mat4::IDENTITY,
+        )];
+        instances.extend(members);
+        let view = View::new(cast.shot.camera);
+        let mut out = Self {
+            plan,
+            cast,
+            instances,
+            contributions: Vec::new(),
+            occupants,
+            view,
+        };
+        out.order()?;
+        let mut initial = out.cast.shot.camera;
+        if !out.cast.shot.frame.is_empty()
+            && let Some(f) = out.framing(&out.cast.shot.frame, None, aspect)?
+        {
+            initial.center = f.center;
+            initial.height = f.height;
+        }
+        out.view = View::timeline(initial, &out.cast.shot.moves)?;
+        Ok(out)
+    }
+
+    fn order(&mut self) -> Result<()> {
+        let mut owners = Vec::new();
+        let mut routes: HashMap<(usize, String, String), Vec<NodeId>> = HashMap::new();
+        for (node, r) in &self.plan.routes {
+            routes
+                .entry((0, r.owner.clone(), r.layer.clone()))
+                .or_default()
+                .push(node.clone());
+        }
+        for (idx, actor) in self.instances.iter().enumerate().skip(1) {
+            for (node, layer) in &actor.routes.layers {
+                routes
+                    .entry((idx, actor.id.clone(), layer.clone()))
+                    .or_default()
+                    .push(node.clone());
+            }
+        }
+        for layer in self.plan.layout.layers() {
+            let free = |before: Option<&str>| {
+                self.cast
+                    .placements
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| {
+                        (p.placement.layer.as_deref() == Some(&layer.id)
+                            && p.placement.before.as_deref() == before)
+                            .then_some((i + 1, p.id.clone(), layer.id.clone(), BlendMode::Normal))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            for item in &layer.items {
+                owners.extend(free(Some(item.id())));
+                let idx = match self.occupants.get(item.id()) {
+                    Some(None) => continue,
+                    Some(Some(idx)) => *idx,
+                    None => 0,
+                };
+                let id = if idx == 0 {
+                    item.id().to_owned()
+                } else {
+                    self.instances[idx].id.clone()
+                };
+                owners.push((idx, id, layer.id.clone(), item.blend_mode()));
+            }
+            owners.extend(free(None));
+        }
+        for (plane, p) in self.plan.layout.planes.iter().enumerate() {
+            for l in &p.layers {
+                for (idx, owner, base, mode) in owners
+                    .iter()
+                    .filter(|o| o.2 == l.id)
+                    .chain(owners.iter().filter(|o| o.2 != l.id))
+                {
+                    let Some(nodes) = routes.remove(&(*idx, owner.clone(), l.id.clone())) else {
+                        continue;
+                    };
+                    for node in nodes {
+                        self.instances[*idx]
+                            .parts
+                            .insert(node, self.contributions.len());
+                    }
+                    self.contributions.push(Contribution {
+                        instance: *idx,
+                        owner: owner.clone(),
+                        plane,
+                        layer: l.id.clone(),
+                        blend_mode: if base == &l.id {
+                            *mode
+                        } else {
+                            BlendMode::Normal
+                        },
+                    });
+                }
+            }
+        }
+        if let Some(((_, id, layer), _)) = routes
+            .iter()
+            .find(|((idx, id, _), _)| *idx != 0 || !self.occupants.contains_key(id))
+        {
+            return Err(Error(format!("unassigned item {id} on {layer}")));
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn plan(&self) -> &Plan {
+        &self.plan
+    }
+    #[must_use]
+    pub const fn cast(&self) -> &Cast {
+        &self.cast
+    }
+    #[must_use]
+    pub fn contributions(&self) -> &[Contribution] {
+        &self.contributions
+    }
+    pub fn instances(&self) -> impl ExactSizeIterator<Item = (&Playback, &HashMap<NodeId, usize>)> {
+        self.instances.iter().map(|a| (&a.playback, &a.parts))
+    }
+    pub fn occupancy(&self, slot: &str) -> Result<Occupancy> {
+        Ok(
+            match self
+                .occupants
+                .get(slot)
+                .ok_or_else(|| Error(format!("unknown cast slot {slot}")))?
+            {
+                None => Occupancy::Empty,
+                Some(0) => Occupancy::Embedded,
+                Some(_) => Occupancy::External,
+            },
+        )
+    }
+    fn index(&self, id: &str) -> Result<Option<usize>> {
+        if let Some(o) = self.occupants.get(id) {
+            return Ok(*o);
+        }
+        self.instances
+            .iter()
+            .position(|a| a.id == id)
+            .map(Some)
+            .ok_or_else(|| Error(format!("unknown subject {id}")))
+    }
+    pub fn playback_mut(&mut self, id: &str) -> Result<&mut Playback> {
+        let idx = self
+            .index(id)?
+            .ok_or_else(|| Error(format!("empty cast slot {id}")))?;
+        if idx == 0 && !id.is_empty() {
+            return Err(Error(format!(
+                "{id} is embedded and shares the scene timeline"
+            )));
+        }
+        Ok(&mut self.instances[idx].playback)
+    }
+    pub fn frame_at(&mut self, now_ms: f64, elapsed: f64) -> bool {
+        let mut moving = self.view.advance(elapsed);
+        for actor in &mut self.instances {
+            moving |= actor.playback.frame(now_ms);
+        }
+        moving
+    }
+
+    pub fn tick(&mut self, dt: f32) -> bool {
+        let mut moving = self.view.advance(f64::from(dt));
+        for actor in &mut self.instances {
+            moving |= actor.playback.tick(dt);
+        }
+        moving
+    }
+    pub fn candidate(
+        &self,
+        cast: Cast,
+        models: &BTreeMap<String, Model>,
+        aspect: f32,
+    ) -> Result<Self> {
+        let mut next = Self::new(cast, |key| models.get(key).cloned(), aspect)?;
+        if next.cast.shot == self.cast.shot {
+            next.view = self.view.clone();
+        }
+        Ok(next)
+    }
+    /// Swap only after the caller has prepared the candidate on its device.
+    pub fn install(&mut self, mut next: Self) {
+        for a in &mut next.instances {
+            if let Some(prev) = self.instances.iter_mut().find(|p| {
+                a.id == p.id
+                    && a.playback.model().identity() == p.playback.model().identity()
+                    && a.playback.model().generation() == p.playback.model().generation()
+            }) {
+                std::mem::swap(&mut a.playback, &mut prev.playback);
+                a.playback.configure(a.root, a.enabled.clone());
+                if prev.enabled == a.enabled {
+                    a.hit = prev.hit.take();
+                }
+            }
+        }
+        *self = next;
+    }
+    #[must_use]
+    pub fn placing(&self, id: String, model: String, placement: Placement) -> Cast {
+        let mut cast = self.cast.clone();
+        if let Some(slot) = &placement.cast_slot {
+            cast.cleared.retain(|s| s != slot);
+            cast.placements
+                .retain(|m| m.placement.cast_slot.as_ref() != Some(slot));
+        }
+        cast.placements.push(CastMember {
+            id,
+            model,
+            placement,
+        });
+        cast
+    }
+    pub fn slot_change(&self, slot: &str, reset: bool) -> Result<Cast> {
+        self.plan.layout.slot(slot)?;
+        let mut cast = self.cast.clone();
+        cast.placements
+            .retain(|p| p.placement.cast_slot.as_deref() != Some(slot));
+        cast.cleared.retain(|s| s != slot);
+        if !reset {
+            cast.cleared.push(slot.into());
+        }
+        Ok(cast)
+    }
+    pub fn binding(&self, id: &str, binding: Binding, remove: bool) -> Result<Cast> {
+        let mut cast = self.cast.clone();
+        let p = cast
+            .placements
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| Error(format!("unknown external placement {id}")))?;
+        p.placement.bindings.retain(|old| match (old, &binding) {
+            (Binding::Node { node: a, .. }, Binding::Node { node: b, .. }) => a != b,
+            (Binding::Zone { zone: a, .. }, Binding::Zone { zone: b, .. }) => a != b,
+            _ => true,
+        });
+        if !remove {
+            p.placement.bindings.push(binding);
+        }
+        Ok(cast)
+    }
+    pub fn framing(
+        &self,
+        ids: &[String],
+        zone: Option<&str>,
+        aspect: f32,
+    ) -> Result<Option<Framing>> {
+        if !aspect.is_finite() || aspect <= 0. {
+            return Err(Error("invalid viewport aspect".into()));
+        }
+        let mut union = None;
+        for id in ids {
+            let Some(i) = self.index(id)? else { continue };
+            let a = &self.instances[i];
+            let routes;
+            let subset = if i == 0 {
+                routes = Routes {
+                    layers: self
+                        .plan
+                        .routes
+                        .iter()
+                        .filter(|(_, r)| r.owner == *id)
+                        .map(|(n, r)| (n.clone(), r.layer.clone()))
+                        .collect(),
+                };
+                &routes
+            } else {
+                &a.routes
+            };
+            let mut rest = Puppet::new(a.playback.model());
+            rest.set_enabled_overrides(a.playback.model(), a.enabled.clone());
+            rest.tick_with_root(a.playback.model(), a.root, 0.);
+            if let Some(bounds) = character_bounds(a.playback.model(), &rest, subset, zone)? {
+                union = Some(union.map_or(bounds, |a| Bounds2::union(a, bounds)));
+            }
+        }
+        if ids.is_empty() {
+            for a in &self.instances {
+                if let Some(b) = a.playback.bounds() {
+                    union = Some(union.map_or(b, |a| Bounds2::union(a, b)));
+                }
+            }
+        }
+        Ok(union.and_then(|b| {
+            let size = b.max - b.min;
+            let height = size.y.max(size.x / aspect) * 1.05;
+            (height > 0. && height.is_finite()).then_some(Framing {
+                center: (b.min + b.max) * 0.5,
+                height,
+            })
+        }))
+    }
+    pub fn effects(&self, plane: usize, viewport_height: f32) -> Result<Effects> {
+        let p = self
+            .plan
+            .layout
+            .planes
+            .get(plane)
+            .ok_or_else(|| Error("unknown plane".into()))?;
+        self.view
+            .camera()
+            .effects(p, self.plan.layout.reference_height, viewport_height)
+    }
+    pub fn coordinates(
+        &self,
+        plane: Option<&str>,
+        point: Vec2,
+        size: Vec2,
+        inverse: bool,
+    ) -> Result<Vec2> {
+        if !size.is_finite() || size.min_element() <= 0. || !point.is_finite() {
+            return Err(Error("invalid viewport or point".into()));
+        }
+        let camera = self.view.camera();
+        let e = if let Some(id) = plane {
+            let i = self
+                .plan
+                .layout
+                .planes
+                .iter()
+                .position(|p| p.id == id)
+                .ok_or_else(|| Error(format!("unknown plane {id}")))?;
+            self.effects(i, size.y)?
+        } else {
+            Effects {
+                offset: -camera.observer * self.plan.layout.reference_height,
+                sigma: 0.,
+            }
+        };
+        Ok(if inverse {
+            camera.world_at(point, size, e)
+        } else {
+            camera.canvas_at(point, size, e)
+        })
+    }
+    pub fn look_at(&mut self, id: &str, point: Option<Vec2>, size: Vec2) -> Result<()> {
+        let i = self
+            .index(id)?
+            .ok_or_else(|| Error(format!("empty cast slot {id}")))?;
+        let c = self
+            .contributions
+            .iter()
+            .find(|c| c.instance == i && (i != 0 || c.owner == id))
+            .ok_or_else(|| Error(format!("no character plane for {id}")))?;
+        let plane = &self.plan.layout.planes[c.plane].id;
+        let target = point
+            .map(|p| self.coordinates(Some(plane), p, size, true))
+            .transpose()?;
+        let a = &mut self.instances[i];
+        a.playback
+            .look_at(target.map(|p| a.root.inverse().transform_point3(p.extend(0.)).truncate()));
+        Ok(())
+    }
+    pub fn pick(&mut self, point: Vec2, size: Vec2) -> Result<Option<Hit>> {
+        for (index, c) in self.contributions.iter().enumerate().rev() {
+            let p = self.coordinates(
+                Some(&self.plan.layout.planes[c.plane].id),
+                point,
+                size,
+                true,
+            )?;
+            let a = &mut self.instances[c.instance];
+            let (m, puppet) = a.playback.model_and_puppet();
+            let tester = a.hit.get_or_insert_with(|| {
+                let mut h = HitTester::new(1, 1);
+                for &idx in puppet.render_nodes().iter() {
+                    if let Some(n) = puppet.get(idx)
+                        && let NodeKind::Part(part) = &n.kind
+                        && let Some(t) = part.albedo_texture
+                    {
+                        h.prepare(m, t.0 as usize);
+                    }
+                }
+                h
+            });
+            let parts = tester.parts_in(m, puppet, p, |idx| {
+                puppet.node_id(idx).and_then(|id| a.parts.get(id)) == Some(&index)
+            });
+            if let Some(node) = parts.first().and_then(|idx| puppet.node_id(*idx)) {
+                return Ok(Some(Hit {
+                    owner: c.owner.clone(),
+                    layer: c.layer.clone(),
+                    node: node.clone(),
+                }));
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct View {
+    initial: Camera,
+    motion: CameraMotion,
+    moves: Vec<(f64, Framing, CameraTransition)>,
+    time: f64,
+    pub paused: bool,
+}
+const fn frame(c: Camera) -> Framing {
+    Framing {
+        center: c.center,
+        height: c.height,
+    }
+}
+
+pub fn transition(duration: f64, easing: &str) -> Result<CameraTransition> {
+    let duration = Duration::try_from_secs_f64(duration)
+        .map_err(|_| Error("invalid camera duration".into()))?;
+    let easing = match easing {
+        "linear" => CameraEasing::Linear,
+        "ease_in" => CameraEasing::EaseIn,
+        "ease_out" => CameraEasing::EaseOut,
+        "ease_in_out" => CameraEasing::EaseInOut,
+        _ => return Err(Error(format!("unknown camera easing {easing}"))),
+    };
+    Ok(CameraTransition { duration, easing })
+}
+impl View {
+    #[must_use]
+    pub const fn new(c: Camera) -> Self {
+        Self {
+            initial: c,
+            motion: CameraMotion::new(Framing {
+                center: c.center,
+                height: c.height,
+            }),
+            moves: Vec::new(),
+            time: 0.,
+            paused: false,
+        }
+    }
+    pub fn timeline(camera: Camera, moves: &[CameraMove]) -> Result<Self> {
+        camera.validate()?;
+        let mut view = Self::new(camera);
+        for m in moves {
+            if !m.start.is_finite()
+                || m.start < 0.
+                || !m.center.is_finite()
+                || !m.height.is_finite()
+                || m.height <= 0.
+            {
+                return Err(Error("invalid camera move".into()));
+            }
+            view.moves.push((
+                m.start,
+                Framing {
+                    center: m.center,
+                    height: m.height,
+                },
+                transition(m.duration, &m.easing)?,
+            ));
+        }
+        view.moves.sort_by(|a, b| a.0.total_cmp(&b.0));
+        view.seek(0.)?;
+        Ok(view)
+    }
+    pub fn seek(&mut self, seconds: f64) -> Result<()> {
+        if !seconds.is_finite() || seconds < 0. {
+            return Err(Error("invalid camera time".into()));
+        }
+        self.time = seconds;
+        self.motion = CameraMotion::new(frame(self.initial));
+        let mut elapsed = 0.;
+        for &(start, target, curve) in self.moves.iter().take_while(|m| m.0 <= seconds) {
+            self.motion.advance(start - elapsed);
+            self.motion.move_to(target, curve);
+            elapsed = start;
+        }
+        self.motion.advance(seconds - elapsed);
+        Ok(())
+    }
+    #[must_use]
+    pub const fn camera(&self) -> Camera {
+        let current = self.motion.framing();
+        Camera {
+            center: current.center,
+            height: current.height,
+            ..self.initial
+        }
+    }
+    pub fn set_camera(&mut self, c: Camera) -> Result<()> {
+        c.validate()?;
+        if frame(c) == self.motion.framing() {
+            self.initial = Camera {
+                center: self.initial.center,
+                height: self.initial.height,
+                ..c
+            };
+        } else {
+            self.moves.clear();
+            self.motion = CameraMotion::new(frame(c));
+            self.initial = c;
+        }
+        Ok(())
+    }
+    pub fn move_to(&mut self, target: Framing, curve: CameraTransition) -> Result<()> {
+        let from = self.camera();
+        if !self.motion.move_to(target, curve) {
+            return Err(Error("invalid scene camera target".into()));
+        }
+        self.initial = from;
+        self.time = 0.;
+        self.moves = vec![(0., target, curve)];
+        Ok(())
+    }
+    pub fn advance(&mut self, dt: f64) -> bool {
+        if self.paused || !dt.is_finite() || self.moves.is_empty() {
+            return false;
+        }
+        let time = self.time + dt.max(0.);
+        if self.moves.iter().any(|m| m.0 > self.time && m.0 <= time) {
+            let _ = self.seek(time);
+        } else {
+            self.time = time;
+            self.motion.advance(dt);
+        }
+        self.motion.moving() || self.moves.last().is_some_and(|m| m.0 > time)
+    }
+}
+
+#[cfg(feature = "gpu")]
+impl Composition {
+    fn sources(&self) -> Vec<catchlight_wgpu::SceneInstance<'_>> {
+        self.instances()
+            .map(|(p, routes)| catchlight_wgpu::SceneInstance {
+                model: p.model(),
+                puppet: p.puppet(),
+                routes,
+            })
+            .collect()
+    }
+    pub fn prepare(&self, renderer: &mut catchlight_wgpu::SceneRenderer) -> Result<()> {
+        renderer
+            .prepare(&self.sources())
+            .map_err(|e| Error(e.to_string()))
+    }
+    pub fn render(
+        &self,
+        renderer: &mut catchlight_wgpu::SceneRenderer,
+        target: catchlight_wgpu::RenderTarget<'_>,
+        height: u32,
+        clear: wgpu::Color,
+    ) -> Result<catchlight_wgpu::SceneStats> {
+        let items = self
+            .contributions
+            .iter()
+            .map(|c| {
+                let effect = self.effects(c.plane, height as f32)?;
+                Ok(catchlight_wgpu::SceneItem {
+                    plane: c.plane,
+                    offset: effect.offset,
+                    sigma: effect.sigma,
+                    blend_mode: c.blend_mode,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        renderer
+            .render(
+                &self.sources(),
+                &items,
+                frame(self.view.camera()),
+                target,
+                clear,
+            )
+            .map_err(|e| Error(e.to_string()))
+    }
+}

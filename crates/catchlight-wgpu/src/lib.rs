@@ -25,7 +25,7 @@
 //! # }
 //! ```
 
-mod camera;
+use catchlight_core::camera;
 mod collect;
 mod gpu;
 mod headless;
@@ -41,9 +41,9 @@ pub use gpu::{Acquired, GpuContext, SurfaceContext};
 pub use headless::{Background, RenderContext};
 pub use render_cache::{CacheStats, PrepareOptions, RenderCache, collect};
 pub use renderer::{
-    CAMERA_RING_SLOTS, DeformSet, Frame, FrameStats, FrameTargets, PipelineOptions, Pipelines,
-    Recorded, RenderStats, RenderTarget, RendererError, RendererResult, StencilMode, Submission,
-    WgpuRenderer,
+    BlurTier, CAMERA_RING_SLOTS, DeformSet, Frame, FrameStats, FrameTargets, PipelineOptions,
+    Pipelines, Recorded, RenderStats, RenderTarget, RendererError, RendererResult, SceneInstance,
+    SceneItem, SceneRenderer, SceneStats, StencilMode, Submission, WgpuRenderer,
 };
 
 #[must_use]

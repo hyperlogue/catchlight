@@ -14,10 +14,13 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 catchlight-core.workspace = true
 catchlight-player.workspace = true
+catchlight-extension-scene.workspace = true
+serde.workspace = true
 catchlight-extension-expressions.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+catchlight-player = { workspace = true, features = ["gpu"] }
 wasm-bindgen.workspace = true
 console_error_panic_hook = "0.1"
 # Browser-only: a wgpu surface comes from a canvas.

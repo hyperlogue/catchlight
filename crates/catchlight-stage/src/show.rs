@@ -7,8 +7,8 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use catchlight_core::{ModelFormat, load_model};
 use catchlight_extension_animations::LiveInputs;
+use catchlight_player::Playback;
 use catchlight_ui::viewport::ViewportTarget;
 use catchlight_wgpu::CameraTransition;
 use glam::Vec2;
@@ -344,14 +344,67 @@ impl Stage {
             .map_err(|error| format!("no GPU: {error}"))
             .and_then(|gpu| {
                 let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-                let model =
-                    load_model(&bytes, ModelFormat::Clm).map_err(|error| error.to_string())?;
+                if path
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("json"))
+                {
+                    let recipe: catchlight_extension_scene::Recipe =
+                        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                    let root = path.canonicalize().map_err(|e| e.to_string())?;
+                    let root = root.parent().ok_or("missing recipe directory")?;
+                    let mut models = std::collections::BTreeMap::new();
+                    for (key, file) in &recipe.assets {
+                        let local = Path::new(file);
+                        if !local
+                            .components()
+                            .all(|c| matches!(c, std::path::Component::Normal(_)))
+                            || !local
+                                .extension()
+                                .is_some_and(|s| s.eq_ignore_ascii_case("clm"))
+                        {
+                            return Err(format!("expected a relative CLM asset for {key}"));
+                        }
+                        let asset = root
+                            .join(local)
+                            .canonicalize()
+                            .map_err(|e| format!("{file} {e}"))?;
+                        if !asset.starts_with(root) {
+                            return Err(format!("asset outside recipe folder {file}"));
+                        }
+                        let data = std::fs::read(asset).map_err(|e| e.to_string())?;
+                        models.insert(
+                            key.clone(),
+                            Playback::from_clm(&data)
+                                .map_err(|e| format!("{file} {e}"))?
+                                .model()
+                                .clone(),
+                        );
+                    }
+                    return Performance::from_recipe(
+                        &recipe,
+                        &models,
+                        &gpu.device,
+                        &gpu.queue,
+                        self.size.0,
+                        self.size.1,
+                    )
+                    .map_err(|e| e.to_string());
+                }
+                let model = Playback::from_clm(&bytes)
+                    .map_err(|e| e.to_string())?
+                    .model()
+                    .clone();
                 Performance::new(model, &gpu.device, &gpu.queue, self.size.0, self.size.1)
                     .map_err(|error| error.to_string())
             });
         match opened {
             Ok(mut performance) => {
-                performance.frame(&self.shot);
+                if !path
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("json"))
+                {
+                    performance.frame(&self.shot);
+                }
                 let subjects = performance.subjects().clone();
                 self.running = Some(performance);
                 self.report(Report::Opened(path.to_owned(), subjects));

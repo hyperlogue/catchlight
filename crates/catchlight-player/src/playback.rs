@@ -63,6 +63,7 @@ const GAZE_REACH: f32 = 1.5;
 /// A model and its puppet. Live inputs and the playing clip are never
 /// written to the model.
 pub struct Playback {
+    root: catchlight_core::Mat4,
     model: Model,
     puppet: Puppet,
     /// The last tick's animation-frame timestamp, in milliseconds.
@@ -124,9 +125,28 @@ impl Playback {
         Ok(playback)
     }
 
+    #[must_use]
+    pub fn from_model(model: Model) -> Self {
+        let mut playback = Self::of(model);
+        playback.tick(0.);
+        playback
+    }
+
+    pub(crate) fn configure(
+        &mut self,
+        root: catchlight_core::Mat4,
+        enabled: BTreeMap<catchlight_core::NodeId, bool>,
+    ) {
+        self.root = root;
+        self.puppet.set_enabled_overrides(&self.model, enabled);
+        self.head = None;
+        self.tick(0.);
+    }
+
     fn of(model: Model) -> Self {
         let puppet = Puppet::new(&model);
         let mut playback = Self {
+            root: catchlight_core::Mat4::IDENTITY,
             model,
             puppet,
             last_frame_ms: None,
@@ -497,6 +517,10 @@ impl Playback {
         !self.held && !self.motion_paused
     }
 
+    pub fn set_live_inputs(&mut self, inputs: &LiveInputs) {
+        self.inputs.clone_from(inputs);
+    }
+
     fn apply_motion(&mut self) {
         self.puppet
             .set_motion_responses_enabled(self.motion_running());
@@ -535,7 +559,7 @@ impl Playback {
         };
         self.player
             .advance_with(&mut self.puppet, dt, Rig::of(&self.model), inputs);
-        let motion = self.puppet.tick(&self.model, dt);
+        let motion = self.puppet.tick_with_root(&self.model, self.root, dt);
         motion.motion_responses
             || self.player.is_playing()
             || self.voice.is_some()

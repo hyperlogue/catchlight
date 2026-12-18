@@ -12,6 +12,7 @@ mod offscreen_culling;
 mod rebuild_release;
 mod render_cache_gates;
 mod renderer_lifecycle;
+mod scene;
 mod shared_cache_puppets;
 mod texture_reuse;
 mod viewport;

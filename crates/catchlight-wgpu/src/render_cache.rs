@@ -145,6 +145,16 @@ impl RenderCache {
         options: PrepareOptions,
         puppet: &Puppet,
     ) -> RendererResult<Self> {
+        Self::prepare_many(renderer, model, options, HashMap::new(), puppet)
+    }
+
+    pub(crate) fn prepare_many(
+        renderer: &mut WgpuRenderer,
+        model: &Model,
+        options: PrepareOptions,
+        users: HashMap<DeformSet, Arc<[NodeIdx]>>,
+        puppet: &Puppet,
+    ) -> RendererResult<Self> {
         let mut cache = Self {
             identity: model.identity(),
             generation: model.generation(),
@@ -152,7 +162,7 @@ impl RenderCache {
             node_ids: Vec::new(),
             mesh_of_node: Vec::new(),
             texture_count: 0,
-            users: HashMap::new(),
+            users,
             resident: HashSet::new(),
             texture_slots: Vec::new(),
             uploaded: Vec::new(),
@@ -164,7 +174,13 @@ impl RenderCache {
         cache.rebuild(
             renderer,
             model,
-            puppet.render_nodes().iter().copied().collect(),
+            cache
+                .users
+                .values()
+                .flat_map(|v| v.iter())
+                .chain(puppet.render_nodes().iter())
+                .copied()
+                .collect(),
         )?;
         Ok(cache)
     }
@@ -324,6 +340,14 @@ impl RenderCache {
         renderer.upload_deforms(set, active)
     }
 
+    pub(crate) fn node_of(&self, drawable: &crate::DrawableInfo) -> Option<&NodeId> {
+        match drawable {
+            crate::DrawableInfo::Part { mesh_id, .. } => {
+                self.meshes.get(*mesh_id as usize).map(|m| &m.id)
+            }
+            crate::DrawableInfo::Composite { node_id, .. } => self.node_ids.get(*node_id as usize),
+        }
+    }
     pub fn collect_into(&mut self, puppet: &Puppet, render_list: &mut RenderList) {
         let mut collector = std::mem::take(&mut self.collector);
         collector.collect_into(

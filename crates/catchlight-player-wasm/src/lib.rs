@@ -17,7 +17,7 @@ pub use hit::HitTester;
 #[cfg(target_arch = "wasm32")]
 mod player;
 #[cfg(target_arch = "wasm32")]
-pub use player::{Drawn, Player, Scene, SharedScene};
+pub use player::{CastPlayer, Drawn, Player, Scene, SharedScene};
 
 #[cfg(target_arch = "wasm32")]
 mod viewport;

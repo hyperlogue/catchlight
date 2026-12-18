@@ -35,3 +35,5 @@ export type {
   WasmPlayer,
   WasmViewport,
 } from "./wasm.js";
+export { SceneActor, SceneCamera, ScenePlayer } from "./scene.js";
+export type { LayerBinding, Placement, SceneHit, SceneInfo, SceneModel, SceneModule, SceneRecipe } from "./scene.js";

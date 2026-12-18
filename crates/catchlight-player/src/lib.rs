@@ -2,6 +2,7 @@
 //! clip seeked to any frame. Nothing here edits a model or knows about a
 //! browser.
 
+pub mod composition;
 mod coverage;
 mod hit;
 mod playback;

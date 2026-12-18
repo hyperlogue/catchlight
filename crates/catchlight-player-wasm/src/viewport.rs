@@ -656,8 +656,8 @@ impl Inner {
             self.dirty = true;
         }
 
-        let needs_copy =
-            matches!(self.target, Target::Main(_)) && self.list.needs_copyable_target();
+        let needs_copy = matches!(self.target, Target::Main(_))
+            && (scene.composed() || self.list.needs_copyable_target());
         match &mut self.target {
             Target::Extra(extra) => {
                 extra.ensure(&self.device, rendered);
@@ -708,6 +708,7 @@ impl Inner {
             (Target::Main(_), None) => RenderTarget::new(&view),
         };
 
+        let composed = scene.compose(target, rendered.1, self.background)?;
         let renderer = scene
             .renderer_mut()
             .ok_or("this viewport's player lost its renderer")?;
@@ -717,12 +718,16 @@ impl Inner {
         let device = renderer.device.clone();
         let queue = renderer.queue.clone();
         renderer.update_camera(view_proj);
-        let mut done = renderer.frame().render(
-            &[&self.list],
-            target,
-            &mut self.targets,
-            Some(self.background),
-        );
+        let mut done = if composed {
+            renderer.frame().presentation()
+        } else {
+            renderer.frame().render(
+                &[&self.list],
+                target,
+                &mut self.targets,
+                Some(self.background),
+            )
+        };
         // The surface, written in the same submission as the frame that fills
         // it, so what is presented is this frame and not the last.
         match (&self.target, &self.offscreen) {

@@ -113,8 +113,16 @@ pub struct CameraMove {
     pub start: f64,
     pub center: Vec2,
     pub height: f32,
+    #[serde(default = "duration")]
     pub duration: f64,
+    #[serde(default = "easing")]
     pub easing: String,
+}
+const fn duration() -> f64 {
+    1.2
+}
+fn easing() -> String {
+    "ease_in_out".into()
 }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

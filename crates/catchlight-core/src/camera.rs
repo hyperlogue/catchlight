@@ -107,13 +107,13 @@ impl CameraTransition {
 }
 
 /// A single view's framing, independent of the puppet's clock.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CameraMotion {
     current: Framing,
     active: Option<Move>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Move {
     from: Framing,
     to: Framing,

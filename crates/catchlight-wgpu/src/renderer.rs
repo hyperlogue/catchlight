@@ -19,6 +19,8 @@ mod parts;
 mod pass;
 mod pipelines;
 mod resources;
+mod scene;
+pub use scene::{BlurTier, SceneInstance, SceneItem, SceneRenderer, SceneStats};
 mod targets;
 #[cfg(test)]
 mod tests;
@@ -67,6 +69,8 @@ pub enum MeshError {
 
 #[derive(Debug, Error)]
 pub enum RendererError {
+    #[error("invalid scene pass: {0}")]
+    Scene(String),
     #[error("texture dimensions {width}x{height} are outside the supported range 1..={limit}")]
     TextureDimensionsOutOfRange { width: u32, height: u32, limit: u32 },
 

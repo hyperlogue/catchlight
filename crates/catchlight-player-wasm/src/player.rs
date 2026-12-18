@@ -12,7 +12,11 @@ use wasm_bindgen::prelude::*;
 
 use crate::{Gpu, Playback, Viewport};
 
+mod cast;
+pub use cast::CastPlayer;
+
 struct Render {
+    composition: Option<cast::Active>,
     renderer: WgpuRenderer,
     cache: Option<RenderCache>,
 }
@@ -64,6 +68,28 @@ impl<S: Scene + ?Sized> std::fmt::Debug for Drawn<S> {
 }
 
 impl<S: Scene + ?Sized> Drawn<S> {
+    pub(crate) fn composed(&self) -> bool {
+        self.render
+            .as_ref()
+            .is_some_and(|r| r.composition.is_some())
+    }
+
+    pub(crate) fn compose(
+        &mut self,
+        target: catchlight_wgpu::RenderTarget<'_>,
+        height: u32,
+        background: wgpu::Color,
+    ) -> Result<bool, String> {
+        if let Some(active) = self.render.as_mut().and_then(|r| r.composition.as_mut()) {
+            active
+                .cast
+                .render(&mut active.renderer, target, height, background)
+                .map_err(|e| e.to_string())?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub(crate) fn renderer_mut(&mut self) -> Option<&mut WgpuRenderer> {
         self.render.as_mut().map(|r| &mut r.renderer)
     }
@@ -98,6 +124,7 @@ impl<S: Scene + ?Sized> Drawn<S> {
                 )),
             ),
             cache: None,
+            composition: None,
         });
         if render.renderer.device != gpu.context.device {
             return Err("this player is already drawing on another device; \
@@ -117,6 +144,17 @@ impl<S: Scene + ?Sized> Drawn<S> {
     /// Advance to `now_ms` (at most one tick per timestamp) and fill this
     /// viewport's `list`. Returns whether the puppet is still moving.
     pub(crate) fn frame(&mut self, now_ms: f64, list: &mut RenderList) -> Result<bool, String> {
+        if let Some(active) = self.render.as_mut().and_then(|r| r.composition.as_mut()) {
+            let elapsed = active
+                .last_ms
+                .replace(now_ms)
+                .map_or(0., |ms| (now_ms - ms).max(0.) / 1000.);
+            let moving = active.cast.frame_at(now_ms, elapsed);
+            if !moving {
+                active.last_ms = None;
+            }
+            return Ok(moving);
+        }
         let moving = self.scene.playback_mut().frame(now_ms);
         let render = self
             .render

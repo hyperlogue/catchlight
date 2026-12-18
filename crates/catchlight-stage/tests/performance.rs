@@ -542,3 +542,37 @@ fn lan_at_rest_draws_the_same_with_her_extensions_as_without() {
         rest
     );
 }
+
+#[test]
+fn a_recipe_reuses_one_rig_in_two_positions_and_follows_the_lead() {
+    use catchlight_extension_scene::Recipe;
+    let gpu = gpu();
+    let recipe:Recipe=serde_json::from_value(serde_json::json!({
+        "version":1,"assets":{"set":"studio.clm","guest":"lan.clm"},"scene":"set",
+        "placements":[
+            {"id":"left","model":"guest","layer":"characters","position":[-0.35,0.]},
+            {"id":"right","model":"guest","layer":"characters","position":[0.35,0.],"flip_x":true}
+        ],
+        "shot":{"frame":["left","right"],"moves":[{"start":0.,"center":[0.,0.5],"height":0.9,"duration":1.}]}
+    })).unwrap();
+    let models = [("set".into(), Model::new()), ("guest".into(), lan())].into();
+    let mut perf =
+        Performance::from_recipe(&recipe, &models, &gpu.device, &gpu.queue, 256, 192).unwrap();
+    let pixels = drawn(&mut perf, &LiveInputs::default());
+    for side in [0, 128] {
+        assert!(pixels.as_chunks::<1024>().0.iter().any(|row| {
+            row[side * 4..side * 4 + 512]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] > 180)
+        }));
+    }
+    perf.frame(&Shot {
+        follow: true,
+        ..Shot::of(Subject::Head)
+    });
+    let tracked = drawn(&mut perf, &LiveInputs::default());
+    assert_ne!(pixels, tracked);
+    assert!(perf.framing().center.x < 0.);
+}

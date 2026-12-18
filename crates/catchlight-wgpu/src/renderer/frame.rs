@@ -55,6 +55,15 @@ pub struct Frame<'r> {
 }
 
 impl<'r> Frame<'r> {
+    /// Record a presentation blit or readback after a separately submitted scene.
+    pub fn presentation(self) -> Recorded<'r> {
+        Recorded {
+            renderer: self.renderer,
+            encoder: Some(self.encoder),
+            stats: RenderStats::default(),
+        }
+    }
+
     pub fn render(
         mut self,
         lists: &[&crate::collect::RenderList],
@@ -62,9 +71,14 @@ impl<'r> Frame<'r> {
         targets: &mut FrameTargets,
         clear_color: Option<wgpu::Color>,
     ) -> Recorded<'r> {
-        let stats =
-            self.renderer
-                .record_frame(0, lists, &mut self.encoder, target, targets, clear_color);
+        let stats = self.renderer.record_frame(
+            Some(0),
+            lists,
+            &mut self.encoder,
+            target,
+            targets,
+            clear_color,
+        );
         Recorded {
             renderer: self.renderer,
             encoder: Some(self.encoder),
@@ -176,7 +190,7 @@ impl WgpuRenderer {
         }
         let slot = submission.views;
         submission.views += 1;
-        Ok(self.record_frame(slot, lists, encoder, target, targets, clear_color))
+        Ok(self.record_frame(Some(slot), lists, encoder, target, targets, clear_color))
     }
 
     /// Lists record back to back under one camera slot. A later view of the
@@ -184,7 +198,7 @@ impl WgpuRenderer {
     /// buffers. Only the first list may consume `clear_color`.
     pub(super) fn record_frame(
         &mut self,
-        camera_slot: u32,
+        camera_slot: Option<u32>,
         lists: &[&crate::collect::RenderList],
         encoder: &mut wgpu::CommandEncoder,
         target: RenderTarget<'_>,
@@ -224,7 +238,9 @@ impl WgpuRenderer {
         // Must precede the camera write, this frame's first queue write.
         self.frame_stats = FrameStats::default();
         self.frame_sizing_closed = false;
-        self.write_camera(camera_slot);
+        if let Some(slot) = camera_slot {
+            self.write_camera(slot);
+        }
         self.current_stats = RenderStats::default();
         self.frame_render_passes.store(0, Ordering::Relaxed);
         self.frame_draw_calls.store(0, Ordering::Relaxed);
@@ -252,7 +268,7 @@ impl WgpuRenderer {
         // Sized over every list; mid-frame growth would strand earlier passes.
         let total_instances: usize = lists.iter().map(|l| l.total_instance_count()).sum();
         // Later views of one submit keep the bytes of the earlier ones.
-        let continues = camera_slot > 0;
+        let continues = camera_slot != Some(0);
         self.begin_frame_instances(total_instances, continues);
         // One slot per drawable, composite child and mask source, plus one per
         // dst-in-shader part and masked dst-in-shader composite.

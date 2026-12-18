@@ -226,7 +226,21 @@ impl HitTester {
     /// never one, and neither is anything under it that it takes below the
     /// threshold.
     pub fn parts_at(&mut self, model: &Model, puppet: &Puppet, point: Vec2) -> Vec<NodeIdx> {
+        self.parts_in(model, puppet, point, |_| true)
+    }
+
+    pub(crate) fn parts_in(
+        &mut self,
+        model: &Model,
+        puppet: &Puppet,
+        point: Vec2,
+        keep: impl Fn(NodeIdx) -> bool,
+    ) -> Vec<NodeIdx> {
         self.renew(model, puppet);
+        let mut all = std::mem::take(&mut self.posed.drawables);
+        self.posed
+            .drawables
+            .extend(all.iter().filter(|d| keep(d.node)).cloned());
         self.touched.place(HitArea {
             center: point,
             radius: Vec2::ZERO,
@@ -246,6 +260,7 @@ impl HitTester {
         let mut parts = Vec::new();
         query.list(None, &mut [0.0], &mut parts);
         parts.reverse();
+        std::mem::swap(&mut self.posed.drawables, &mut all);
         parts
     }
 
