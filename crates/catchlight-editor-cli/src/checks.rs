@@ -85,7 +85,13 @@ pub struct CheckDrawing {
     /// Where the image lies in the world, `x,y,width,height` of its
     /// bottom-left corner; by default one pixel a unit, centred on the
     /// origin, as the auto-rig places a drawing.
-    #[arg(long, value_parser = parse_rect, requires = "image")]
+    #[arg(
+        long,
+        allow_hyphen_values = true,
+        value_parser = parse_rect,
+        value_name = "X,Y,W,H",
+        requires = "image"
+    )]
     rect: Option<[f32; 4]>,
 }
 

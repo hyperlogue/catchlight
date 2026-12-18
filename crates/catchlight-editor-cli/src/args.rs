@@ -469,6 +469,30 @@ mod tests {
             "stops",
             &[-30.0, 0.0, 30.0],
         ),
+        (
+            &[
+                "check",
+                "rest",
+                "--image",
+                "d.png",
+                "--rect",
+                "-512,-512,1024,1024",
+            ],
+            "rect",
+            &[-512.0, -512.0, 1024.0, 1024.0],
+        ),
+        (
+            &[
+                "check",
+                "all",
+                "--image",
+                "d.png",
+                "--rect",
+                "-512,-512,1024,1024",
+            ],
+            "rect",
+            &[-512.0, -512.0, 1024.0, 1024.0],
+        ),
     ];
 
     fn leaf(mut matches: &clap::ArgMatches) -> (Vec<&str>, &clap::ArgMatches) {
