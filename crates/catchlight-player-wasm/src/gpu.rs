@@ -51,13 +51,7 @@ impl Gpu {
             Ok(gpu) => return Ok(gpu),
             Err(message) => message,
         };
-        let gl = match Self::request_gl(canvas).await {
-            Ok(gpu) => return Ok(gpu),
-            Err(message) => message,
-        };
-        Err(JsValue::from_str(&format!(
-            "{NEEDS_WEBGPU_OR_WEBGL2} (WebGPU: {webgpu}. WebGL2: {gl})"
-        )))
+        Self::request_gl(canvas, &webgpu).await
     }
 
     /// `"webgpu"` or `"webgl2"`, for status lines and bug reports; nothing above
@@ -93,18 +87,32 @@ impl Gpu {
 
     /// Phase two: WebGL2, whose adapter is `canvas`'s context, so the surface
     /// exists before the adapter and is the only one this device presents to.
-    async fn request_gl(canvas: web_sys::HtmlCanvasElement) -> Result<Self, String> {
+    async fn request_gl(canvas: web_sys::HtmlCanvasElement, webgpu: &str) -> Result<Self, JsValue> {
+        let unavailable = |gl: String| {
+            JsValue::from_str(&format!(
+                "{NEEDS_WEBGPU_OR_WEBGL2} (WebGPU: {webgpu}. WebGL2: {gl})"
+            ))
+        };
         let instance = instance_for(wgpu::Backends::GL);
-        let surface = canvas_surface(&instance, canvas.clone())?;
-        let adapter = request_adapter(&instance, Some(&surface)).await?;
-        let context = request_device(instance, adapter).await?;
+        let surface = canvas_surface(&instance, canvas.clone()).map_err(unavailable)?;
+        // Let wgpu choose the context attributes first. A disposed canvas still
+        // returns its lost context, which traps glow during adapter enumeration.
+        if GlStage::canvas_context(&canvas).is_some_and(|gl| gl.is_context_lost()) {
+            return Err("WebGL2 context lost. Create the player with a fresh canvas".into());
+        }
+        let adapter = request_adapter(&instance, Some(&surface))
+            .await
+            .map_err(unavailable)?;
+        let context = request_device(instance, adapter)
+            .await
+            .map_err(unavailable)?;
         let (width, height) = crate::viewport::fit_device(
             (canvas.width(), canvas.height()),
             context.device.limits().max_texture_dimension_2d,
         );
         let surface = context
             .configure_surface(surface, width, height)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| unavailable(e.to_string()))?;
         let stage = GlStage::new(canvas, surface, &context.device);
         Ok(Self {
             context,

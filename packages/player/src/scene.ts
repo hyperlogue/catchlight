@@ -272,6 +272,7 @@ export class ScenePlayer {
   pick(point: XY): SceneHit | null { return this.#command("pick", { point }); }
   worldAt(point: XY, plane?: string): XY { return this.#command("coordinates", { point, plane, inverse: true }); }
   canvasAt(point: XY, plane?: string): XY { return this.#command("coordinates", { point, plane, inverse: false }); }
+  /** Releases the canvas's WebGL2 context. Switch scenes with setScene or setRecipe to keep using it. */
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;

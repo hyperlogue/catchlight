@@ -61,11 +61,12 @@ assert.equal(themeStylesheet, '@catchlight/editor-web/theme.css');
   writeFileSync(resolve(dir, 'smoke.ts'), `
 import { Editor, InTabBackend, MemoryStorage, type WasmModule } from '@catchlight/editor-core';
 import init, * as wasm from '@catchlight/editor-core/wasm';
-import type { Player, PlayerModule } from '@catchlight/player';
+import { startLipSync, type Player, type SceneActor, type SceneModule } from '@catchlight/player';
 import * as playerWasm from '@catchlight/player/wasm';
 import { CatchlightEditor, EditorProvider, type CatchlightEditorProps } from '@catchlight/editor-web';
 export const component: (props: CatchlightEditorProps) => React.JSX.Element = CatchlightEditor;
-export const modules: PlayerModule[] = [playerWasm, wasm];
+export const modules: SceneModule[] = [playerWasm, wasm];
+export const speak = (actor: SceneActor, source: HTMLAudioElement) => startLipSync(actor, source);
 export type Plays = Player;
 export type Host = { editor: Editor; wasm: WasmModule; provider: typeof EditorProvider };
 export async function createEditor() {

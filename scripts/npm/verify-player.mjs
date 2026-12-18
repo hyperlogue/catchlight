@@ -15,7 +15,7 @@ const TIERS = {
 };
 
 const PAGE = `
-import { Player, READBACK, encodeImage } from '@catchlight/player';
+import { Player, READBACK, ScenePlayer, encodeImage } from '@catchlight/player';
 import init, * as wasm from '@catchlight/player/wasm';
 
 const sleep = ms => new Promise(done => setTimeout(done, ms));
@@ -40,9 +40,9 @@ window.start = async () => {
   player.setMotionPaused(true);
   await sleep(1000);
   // A readback advances nothing, so a pose shows only after a frame.
-  const picture = async () => {
+  const picture = async (target = canvas) => {
     for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
-    return (await canvas[READBACK]()).rgba;
+    return (await target[READBACK]()).rgba;
   };
   const rest = await picture();
   const changed = (a, b) => {
@@ -120,6 +120,51 @@ window.start = async () => {
     touches: [tester.touch(1, 1) ?? null, tester.touch(...at) ?? null],
   };
   player.dispose();
+
+  if (result.tier === 'webgl2') {
+    // The browser keeps returning the released context for this element.
+    result.reuse = await ScenePlayer.create(wasm, canvas).then(scene => scene.dispose(), String);
+  }
+  const stage = canvas.cloneNode(false);
+  canvas.replaceWith(stage);
+  const scene = await ScenePlayer.create(wasm, stage);
+  await scene.setScene(await (await fetch('/set.clm')).arrayBuffer());
+  const lan = scene.loadModel(clm);
+  const place = (x) => scene.place(lan, { layer: 'characters', position: [x, 0], height: 1, anchor: 'center' });
+  const left = await place(-0.28);
+  const right = await place(0.28);
+  scene.camera.frame([left.id, right.id], { zone: 'head' });
+  left.setVisemeWeight('pp', 1);
+  right.setVisemeWeight('pp', 1);
+  const closed = await picture(stage);
+  left.setVisemeWeight('pp');
+  left.setVisemeWeight('ae', 1);
+  const open = await picture(stage);
+  right.setVisemeWeight('pp');
+  right.setVisemeWeight('ae', 1);
+  const both = await picture(stage);
+  const halves = (a, b) => {
+    const counts = [0, 0];
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) counts[Number((i >> 2) % stage.width >= stage.width / 2)]++;
+    }
+    return counts;
+  };
+  const [first, second] = left.clips();
+  left.play(first);
+  right.play(second);
+  const samples = new Float32Array(2048);
+  left.pushVoice(samples, 48000);
+  right.pushVoice(samples, 48000, 'formants');
+  const together = left.playing()?.name === first && right.playing()?.name === second && left.voice() && right.voice();
+  left.stop();
+  left.clearVoice();
+  result.cast = {
+    left: halves(closed, open), right: halves(open, both),
+    together: !!together,
+    independent: !left.playing() && !left.voice() && right.playing()?.name === second && !!right.voice(),
+  };
+  scene.dispose();
   return result;
 };
 `;
@@ -149,6 +194,7 @@ export async function playerDraws(root, output, releases) {
     const { chromium } = require('playwright-core');
     await build({ root: dir, configFile: false, envDir: false, logLevel: 'warn', build: { target: 'es2022' } });
     copyFileSync(model, resolve(dir, 'dist/lan.clm'));
+    copyFileSync(resolve(root, 'tests/models/quad_over_bg.clm'), resolve(dir, 'dist/set.clm'));
     assert(existsSync(resolve(dir, 'dist/index.html')));
     const server = await preview({ root: dir, configFile: false, envDir: false, logLevel: 'warn',
       preview: { host: '127.0.0.1', port: 0 } });
@@ -163,10 +209,18 @@ export async function playerDraws(root, output, releases) {
           page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
           await page.goto(server.resolvedUrls.local[0]);
           await page.waitForFunction(() => typeof window.start === 'function');
-          const result = await page.evaluate(() => window.start());
+          // A WASM trap can leave the in-flight promise unsettled.
+          const result = await Promise.race([
+            new Promise((_, reject) => page.once('pageerror', reject)),
+            page.evaluate(() => window.start()),
+          ]);
           console.log(`player on ${tier}:`, JSON.stringify(result));
           assert.deepEqual(errors, []);
           assert.equal(result.tier, tier);
+          if (tier === 'webgl2') assert.match(result.reuse, /^WebGL2 context lost.*fresh canvas/);
+          assert(result.cast.left[0] > 0 && !result.cast.left[1], 'Only the left actor opens her mouth');
+          assert(!result.cast.right[0] && result.cast.right[1] > 0, 'Only the right actor opens her mouth');
+          assert(result.cast.together && result.cast.independent, 'Each placement has its own clip and voice');
           assert.deepEqual(result.corner, [255, 0, 0, 255]);
           assert(result.drawn > result.pixels / 20, 'The model must be drawn');
           assert.equal(result.still, 0, 'Nothing else may move the model');

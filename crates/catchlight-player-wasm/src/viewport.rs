@@ -70,12 +70,7 @@ impl Drop for GlStage {
     /// and wgpu never gives one back; a page holding too many has its oldest
     /// taken, which may be one still drawing.
     fn drop(&mut self) {
-        let lose = self
-            .canvas
-            .get_context("webgl2")
-            .ok()
-            .flatten()
-            .and_then(|context| context.dyn_into::<web_sys::WebGl2RenderingContext>().ok())
+        let lose = Self::canvas_context(&self.canvas)
             .and_then(|context| context.get_extension("WEBGL_lose_context").ok().flatten());
         if let Some(lose) = lose {
             lose.unchecked_into::<web_sys::WebglLoseContext>()
@@ -85,6 +80,12 @@ impl Drop for GlStage {
 }
 
 impl GlStage {
+    pub(crate) fn canvas_context(
+        canvas: &web_sys::HtmlCanvasElement,
+    ) -> Option<web_sys::WebGl2RenderingContext> {
+        canvas.get_context("webgl2").ok()??.dyn_into().ok()
+    }
+
     pub(crate) fn new(
         canvas: web_sys::HtmlCanvasElement,
         surface: SurfaceContext,
