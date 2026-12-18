@@ -8,12 +8,12 @@ use catchlight_editor_protocol::{Command, Reply, ResponseBody};
 use crate::Workbench;
 use crate::host::{by_person, timed};
 
-/// The skill that teaches an agent the review loop.
-pub const SKILL: &str = "edit-catchlight-model";
+/// The skill that teaches an agent to author a character in rounds.
+pub const SKILL: &str = "author-catchlight-character";
 
 /// The command that installs [`SKILL`] for every supported harness.
 pub const SKILL_INSTALL: &str =
-    "npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global";
+    "npx skills add hyperlogue/catchlight --skill author-catchlight-character --global";
 
 /// What opens the card, where no agent attends.
 pub const OPEN: &str = "Connect an agent…";
@@ -79,8 +79,9 @@ fn prompt(title: Option<&str>) -> String {
         |title| format!("“{title}”, which is open in my Catchlight Editor"),
     );
     format!(
-        "Use the {SKILL} skill to work on {model}. Run `catchlight-editor-cli guide` first, then \
-         `catchlight-editor-cli review listen`, and act on the comments I send you."
+        "Use the {SKILL} skill to work on {model}. Run `catchlight-editor-cli guide` first, read \
+         the brief and my taste note, then `catchlight-editor-cli review listen`. Show your work \
+         as rounds of review clips and act on the comments I send you."
     )
 }
 

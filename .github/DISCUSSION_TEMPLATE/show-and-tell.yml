@@ -14,7 +14,7 @@ body:
       options:
         - New Character from Drawing in the Editor
         - CLI (catchlight-editor split and rig)
-        - AI agent (catchlight-model-from-illustration skill)
+        - AI agent (author-catchlight-character skill)
         - Rigged by hand in the Editor
         - Other
     validations:

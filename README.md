@@ -107,13 +107,13 @@ languages.
 ### Built to work with AI coding agents
 
 `catchlight-editor-cli` connects automatically to the running Editor so an agent
-can edit the model right in front of you. Three bundled skills teach agents the
-full workflow: editing a model (`edit-catchlight-model`), building one from a
-single illustration (`catchlight-model-from-illustration`), and rendering it
+can build and edit the character right in front of you. Two bundled skills
+teach agents the work: authoring a character from a drawing in rounds of
+review clips you comment on (`author-catchlight-character`), and rendering it
 into a video (`film-with-catchlight-model`).
 
 ```sh
-npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
+npx skills add hyperlogue/catchlight --skill author-catchlight-character --global
 ```
 
 ### Open source and ready to ship

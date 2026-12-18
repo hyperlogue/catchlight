@@ -78,10 +78,10 @@ Catchlight Editor は macOS・Windows・Linux 向けのネイティブアプリ�
 
 ### AI コーディングエージェントとの連携
 
-`catchlight-editor-cli` は起動中のエディターに自動で接続するため、画面で開いているモデルをエージェントがそのまま編集できます。モデルの編集（`edit-catchlight-model`）、1 枚のイラストからのモデル作成（`catchlight-model-from-illustration`）、モデルの動画書き出し（`film-with-catchlight-model`）の 3 つのスキルを同梱しています。
+`catchlight-editor-cli` は起動中のエディターに自動で接続するため、画面で開いているモデルをエージェントがそのまま編集できます。イラストからキャラクターを作り、あなたがコメントするレビュークリップで仕上げていくスキル（`author-catchlight-character`）と、モデルの動画書き出し（`film-with-catchlight-model`）の 2 つのスキルを同梱しています。
 
 ```sh
-npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
+npx skills add hyperlogue/catchlight --skill author-catchlight-character --global
 ```
 
 ### 商用利用も安心

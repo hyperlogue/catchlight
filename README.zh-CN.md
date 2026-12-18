@@ -78,10 +78,10 @@ Catchlight Editor 是面向 macOS、Windows 和 Linux 的原生桌面应用。�
 
 ### 原生支持 AI 编程助手
 
-`catchlight-editor-cli` 会自动连接正在运行的编辑器，让 AI 助手直接修改你眼前打开的模型。仓库内置三个 Skill，覆盖常见工作流：编辑模型（`edit-catchlight-model`）、从单张立绘生成模型（`catchlight-model-from-illustration`），以及将模型渲染成视频（`film-with-catchlight-model`）。
+`catchlight-editor-cli` 会自动连接正在运行的编辑器，让 AI 助手直接修改你眼前打开的模型。仓库内置两个 Skill：从立绘制作角色、并按你在审阅片段上的评论逐轮修改（`author-catchlight-character`），以及将模型渲染成视频（`film-with-catchlight-model`）。
 
 ```sh
-npx skills add hyperlogue/catchlight --skill edit-catchlight-model --global
+npx skills add hyperlogue/catchlight --skill author-catchlight-character --global
 ```
 
 ### 开源免费，放心商用

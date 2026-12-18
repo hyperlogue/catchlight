@@ -11,7 +11,7 @@ import moved from "./made/move.webp";
 import talk from "./made/talk.mp4";
 import talked from "./made/talk.webp";
 
-const SKILL = "https://github.com/hyperlogue/catchlight/tree/main/skills/catchlight-model-from-illustration";
+const SKILL = "https://github.com/hyperlogue/catchlight/tree/main/skills/author-catchlight-character";
 const { counts } = made;
 const count = (value: number) => value.toLocaleString("en");
 

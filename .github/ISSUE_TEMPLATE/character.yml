@@ -14,7 +14,7 @@ body:
         - New Character from Drawing in the Editor
         - CLI (catchlight-editor split, then rig)
         - CLI (catchlight-editor rig on See-through or custom layers)
-        - AI agent (catchlight-model-from-illustration skill)
+        - AI agent (author-catchlight-character skill)
     validations:
       required: true
   - type: dropdown
