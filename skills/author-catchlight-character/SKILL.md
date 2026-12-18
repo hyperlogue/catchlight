@@ -39,9 +39,9 @@ catchlight-editor-cli review listen
 The brief is this character: the art handed over, the person's words, what
 it is for (streaming, a game, a video) and its budget of paid image
 requests. The taste note is what the person wants in every character.
-Where the two disagree, the brief wins for this character; say so in round
-1. `listen` returns at once, and a notice arrives each time the person
-sends comments. If it exits 5, or you are a subagent, run `review watch
+Where the two disagree, the brief wins for this character; say so in the
+first round. `listen` returns at once, and a notice arrives each time the
+person sends comments. If it exits 5, or you are a subagent, run `review watch
 --attachments-dir review-images` in the background instead. Done when you
 can say the use, the budget and each taste line that bears on this
 character.
@@ -76,8 +76,8 @@ catchlight-editor-cli check all --version 1 --sheet checks.png
 
 `line.wav` is a line the character might say in its use; clips.md says how
 to make one. `check all` runs every check over every frame of the
-version's clips and keeps what it finds on the round card. Ten clips take about four
-minutes, so run it in the background. Meanwhile draw each clip's review
+version's clips and keeps what it finds on the round card. Ten clips take
+about four minutes, so run it in the background. Meanwhile draw each clip's review
 sheet with the `clip render` line `standard` printed, and look at every
 cell against [signatures.md](references/signatures.md), the failures people
 named most. For a fail, or a signature you see, fix it, save the next
@@ -114,6 +114,8 @@ When a notice arrives, run the `review fetch` it names, with
   same frames without hair and cloth motion.
 - Open every image the comment carries, and every render you make.
 - A spot names the parts under it, front to back: start with the first.
+- A reference video the person gives ("move like this") becomes a clip
+  through `review clip video` (clips.md).
 - <!-- NUDGE: a nudge (per-part target offsets at a moment) lands here. -->
 - Find the matching entry in [playbooks.md](references/playbooks.md).
 
