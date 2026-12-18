@@ -1,3 +1,4 @@
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{NodeIdx, Vec2, meshgroup::GroupSample};
@@ -54,7 +55,7 @@ struct GroupMemo {
 pub struct DeformStack {
     vert_count: usize,
     sources: Sources,
-    combined: Vec<Vec2>,
+    combined: OnceLock<Vec<Vec2>>,
     // The least and greatest of `combined`, per axis; zero while it is empty.
     span: (Vec2, Vec2),
     dirty: bool,
@@ -83,7 +84,7 @@ impl DeformStack {
         Self {
             vert_count,
             sources: SmallVec::new(),
-            combined: vec![Vec2::ZERO; vert_count],
+            combined: OnceLock::new(),
             span: (Vec2::ZERO, Vec2::ZERO),
             dirty: false,
             last_combined_mask: Some(0),
@@ -342,31 +343,32 @@ impl DeformStack {
         if !self.dirty && mask.is_some() && mask == self.last_combined_mask {
             return;
         }
-        if self.combined.len() != self.vert_count {
-            self.combined = vec![Vec2::ZERO; self.vert_count];
-        }
+        let _ = self.combined();
+        let Some(combined) = self.combined.get_mut() else {
+            return;
+        };
         // Copy-first for the common single-source case; fall back to zip-add when a
         // source is not exactly vert_count long (copy_from_slice would panic).
         let mut active = self.sources.iter().filter(|s| s.active);
         match active.next() {
-            Some(first) if first.offsets.len() == self.combined.len() => {
-                self.combined.copy_from_slice(&first.offsets);
+            Some(first) if first.offsets.len() == combined.len() => {
+                combined.copy_from_slice(&first.offsets);
                 for slot in active {
-                    for (out, d) in self.combined.iter_mut().zip(slot.offsets.iter()) {
+                    for (out, d) in combined.iter_mut().zip(slot.offsets.iter()) {
                         *out += *d;
                     }
                 }
             }
             _ => {
-                self.combined.fill(Vec2::ZERO);
+                combined.fill(Vec2::ZERO);
                 for slot in self.sources.iter().filter(|s| s.active) {
-                    for (out, d) in self.combined.iter_mut().zip(slot.offsets.iter()) {
+                    for (out, d) in combined.iter_mut().zip(slot.offsets.iter()) {
                         *out += *d;
                     }
                 }
             }
         }
-        self.span = span_of(&self.combined);
+        self.span = span_of(combined);
         self.dirty = false;
         self.last_combined_mask = mask;
         self.generation = next_deform_generation();
@@ -399,7 +401,8 @@ impl DeformStack {
 
     #[must_use]
     pub fn combined(&self) -> &[Vec2] {
-        &self.combined
+        self.combined
+            .get_or_init(|| vec![Vec2::ZERO; self.vert_count])
     }
 
     /// The least and the greatest offset in [`Self::combined`], per axis: a

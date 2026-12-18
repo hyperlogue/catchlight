@@ -24,7 +24,8 @@ pub(super) struct DeformSetState {
     pub(super) staged: DenseMap<Option<u64>>,
     // Mirror changes survive skipped draws and later views of the same set.
     pending: DenseMap<()>,
-    pub(super) still_active: DenseMap<()>,
+    active: Vec<u32>,
+    still_active: DenseMap<()>,
     /// Per-mesh max absolute deform component. Deform is added in local
     /// space, so expanding the local AABB by this bounds the deformed geometry.
     pub(super) max: DenseMap<f32>,
@@ -45,13 +46,66 @@ impl DeformSetState {
     pub(super) fn invalidate(&mut self) {
         self.staged.clear();
         self.pending.clear();
+        self.active.clear();
         self.still_active.clear();
         self.max.clear();
         self.needs_clear = true;
     }
 }
 
+pub struct SavedDeforms {
+    mirror: Vec<u8>,
+    staged: Vec<(usize, usize, usize, f32)>,
+}
+
 impl WgpuRenderer {
+    // A second user's activation can repack the atlas after the first user
+    // has already collected a list for this frame. Keep that pose drawable.
+    pub(crate) fn save_deforms(&mut self) -> SavedDeforms {
+        let mut staged = Vec::new();
+        for (index, state) in self.deform_sets.iter().enumerate() {
+            let base = self.deform_base(index as u32);
+            for &slot in &state.active {
+                let slot = slot as usize;
+                if let Some(mesh) = self.mesh_buffers.get(slot) {
+                    staged.push((
+                        index,
+                        slot,
+                        (base + mesh.deform_offset) as usize,
+                        state.max.get(slot).copied().unwrap_or(0.),
+                    ));
+                }
+            }
+        }
+        SavedDeforms {
+            mirror: std::mem::take(&mut self.deform_upload_mirror),
+            staged,
+        }
+    }
+
+    pub(crate) fn restore_deforms(&mut self, saved: SavedDeforms) {
+        self.ensure_deform_sets_sized();
+        for state in self.deform_sets.iter_mut().filter(|s| s.live) {
+            state.needs_clear = false;
+            for slot in self.mesh_buffers.keys() {
+                state.pending.insert(slot, ());
+            }
+        }
+        for (index, slot, old, reach) in saved.staged {
+            let Some(mesh) = self.mesh_buffers.get(slot) else {
+                continue;
+            };
+            let start = (self.deform_base(index as u32) + mesh.deform_offset) as usize;
+            let size = mesh.deform_size as usize;
+            self.deform_upload_mirror[start..start + size]
+                .copy_from_slice(&saved.mirror[old..old + size]);
+            let state = &mut self.deform_sets[index];
+            state.active.push(slot as u32);
+            state.max.insert(slot, reach);
+            state.staged.insert(slot, None);
+        }
+    }
+
     /// The mirror includes pending changes. Only legal between frames.
     pub(super) fn ensure_deform_buffer_capacity(&mut self, needed: u64) {
         let needed = needed.max(8);
@@ -202,7 +256,11 @@ impl WgpuRenderer {
             tracing::warn!(set = set.index, "upload_deforms: no such deform set");
             return Ok(());
         };
-        state.still_active.clear();
+        for &id in &state.active {
+            state.still_active.remove(id as usize);
+        }
+        self.deform_inactive_scratch.clear();
+        std::mem::swap(&mut state.active, &mut self.deform_inactive_scratch);
 
         if state.needs_clear {
             state.needs_clear = false;
@@ -227,6 +285,7 @@ impl WgpuRenderer {
                 );
                 continue;
             }
+            state.active.push(mesh_id);
             if state.staged.get(mesh_id as usize).copied() == Some(Some(generation)) {
                 state.still_active.insert(mesh_id as usize, ());
                 continue;
@@ -243,14 +302,10 @@ impl WgpuRenderer {
             state.max.insert(mesh_id as usize, reach);
         }
 
-        self.deform_inactive_scratch.clear();
-        for i in state.staged.keys() {
-            if !state.still_active.contains(i) {
-                self.deform_inactive_scratch.push(i as u32);
+        for &mesh_id in &self.deform_inactive_scratch {
+            if state.still_active.contains(mesh_id as usize) {
+                continue;
             }
-        }
-        for i in 0..self.deform_inactive_scratch.len() {
-            let mesh_id = self.deform_inactive_scratch[i];
             state.staged.remove(mesh_id as usize);
             state.max.remove(mesh_id as usize);
             let Some(buf) = self.mesh_buffers.get(mesh_id as usize) else {

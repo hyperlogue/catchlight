@@ -27,12 +27,11 @@ use catchlight_core::{
 use crate::collect::{Collector, DrawSource, NO_SLOT, RenderList};
 use crate::renderer::{DeformSet, RendererResult, WgpuRenderer};
 
-/// A slot in the renderer's mesh table — dense, handed out as meshes upload.
+/// Mesh slot in model order. Inactive parts leave holes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MeshIdx(pub(crate) u32);
 
-/// A slot in the renderer's texture table — a position in
-/// `Model::texture_ids()`, which is also what a baked part's albedo names.
+/// A resident texture keeps its model slot until the next model edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TexIdx(pub(crate) u32);
 
@@ -56,7 +55,7 @@ impl Default for PrepareOptions {
     }
 }
 
-/// Cumulative since prepare. `texture_uploads + textures_kept` is the model's
+/// Cumulative since prepare. `texture_uploads + textures_kept` is the resident
 /// texture count summed over `rebuilds`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CacheStats {
@@ -95,6 +94,16 @@ impl UploadedTexture {
     }
 }
 
+/// Decoded and checked in full before any live model table is replaced.
+pub struct Rebuild {
+    resident: HashSet<NodeIdx>,
+    nodes: Vec<NodeId>,
+    uploaded: Vec<UploadedTexture>,
+    moved: Vec<(u32, u32)>,
+    fresh_slots: Vec<usize>,
+    prepped: Vec<catchlight_core::texture::PreppedTexture>,
+}
+
 pub struct RenderCache {
     identity: u64,
     generation: u64,
@@ -103,8 +112,6 @@ pub struct RenderCache {
     node_ids: Vec<NodeId>,
     /// Indexed by `NodeIdx.0`; `None` when the node has no uploaded mesh.
     mesh_of_node: Vec<Option<MeshIdx>>,
-    /// A `TexIdx` at or above this names nothing, which culls an unmapped part.
-    texture_count: u32,
     texture_slots: Vec<Option<TexIdx>>,
     users: HashMap<DeformSet, Arc<[NodeIdx]>>,
     resident: HashSet<NodeIdx>,
@@ -124,8 +131,8 @@ impl std::fmt::Debug for RenderCache {
             .field("generation", &self.generation)
             .field("options", &self.options)
             .field("nodes", &self.node_ids.len())
-            .field("meshes", &self.mesh_of_node.iter().flatten().count())
-            .field("textures", &self.texture_count)
+            .field("meshes", &self.meshes.len())
+            .field("textures", &self.texture_count())
             .finish_non_exhaustive()
     }
 }
@@ -161,7 +168,6 @@ impl RenderCache {
             options,
             node_ids: Vec::new(),
             mesh_of_node: Vec::new(),
-            texture_count: 0,
             users,
             resident: HashSet::new(),
             texture_slots: Vec::new(),
@@ -171,7 +177,7 @@ impl RenderCache {
             collector: Collector::default(),
             retained_scratch: Vec::new(),
         };
-        cache.rebuild(
+        let initial = cache.stage(
             renderer,
             model,
             cache
@@ -182,6 +188,9 @@ impl RenderCache {
                 .copied()
                 .collect(),
         )?;
+        if let Some(initial) = initial {
+            cache.install(renderer, model, initial)?;
+        }
         Ok(cache)
     }
 
@@ -197,7 +206,7 @@ impl RenderCache {
 
     #[must_use]
     pub const fn texture_count(&self) -> usize {
-        self.texture_count as usize
+        self.uploaded.len()
     }
 
     #[must_use]
@@ -206,8 +215,8 @@ impl RenderCache {
     }
 
     #[must_use]
-    pub fn mesh_count(&self) -> usize {
-        self.mesh_of_node.iter().flatten().count()
+    pub const fn mesh_count(&self) -> usize {
+        self.meshes.len()
     }
 
     /// The mesh slot a [`RenderList`]'s `mesh_id` carries for `node`'s part.
@@ -271,8 +280,19 @@ impl RenderCache {
         next: HashMap<DeformSet, Arc<[NodeIdx]>>,
     ) -> RendererResult<()> {
         let resident = next.values().flat_map(|v| v.iter().copied()).collect();
-        if self.generation != model.generation() || self.resident != resident {
-            self.rebuild(renderer, model, resident)?;
+        let staged = self.stage(renderer, model, resident)?;
+        self.commit_users(renderer, model, next, staged)
+    }
+
+    pub(crate) fn commit_users(
+        &mut self,
+        renderer: &mut WgpuRenderer,
+        model: &Model,
+        next: HashMap<DeformSet, Arc<[NodeIdx]>>,
+        staged: Option<Rebuild>,
+    ) -> RendererResult<()> {
+        if let Some(staged) = staged {
+            self.install(renderer, model, staged)?;
         }
         self.users = next;
         Ok(())
@@ -342,9 +362,17 @@ impl RenderCache {
 
     pub(crate) fn node_of(&self, drawable: &crate::DrawableInfo) -> Option<&NodeId> {
         match drawable {
-            crate::DrawableInfo::Part { mesh_id, .. } => {
-                self.meshes.get(*mesh_id as usize).map(|m| &m.id)
-            }
+            crate::DrawableInfo::Part { mesh_id, .. } => self
+                .meshes
+                .get(*mesh_id as usize)
+                .filter(|m| m.slot == *mesh_id)
+                .or_else(|| {
+                    self.meshes
+                        .binary_search_by_key(mesh_id, |m| m.slot)
+                        .ok()
+                        .map(|i| &self.meshes[i])
+                })
+                .map(|m| &m.id),
             crate::DrawableInfo::Composite { node_id, .. } => self.node_ids.get(*node_id as usize),
         }
     }
@@ -368,15 +396,12 @@ impl RenderCache {
     ) {
         let retained = &mut self.retained_scratch;
         retained.clear();
-        for (id, mesh) in self.node_ids.iter().zip(&self.mesh_of_node) {
-            let Some(MeshIdx(slot)) = *mesh else {
-                continue;
-            };
-            let slot = slot as usize;
+        for mesh in &self.meshes {
+            let slot = mesh.slot as usize;
             if retained.len() <= slot {
                 retained.resize(slot + 1, false);
             }
-            retained[slot] = keep(id);
+            retained[slot] = keep(&mesh.id);
         }
         let retained = &*retained;
         let retain = |drawable: &crate::DrawableInfo| match drawable {
@@ -412,12 +437,18 @@ impl RenderCache {
 
     /// Whole-cache: `Model::generation` cannot tell a transform from a tree
     /// change.
-    fn rebuild(
-        &mut self,
-        renderer: &mut WgpuRenderer,
+    pub(crate) fn stage(
+        &self,
+        renderer: &WgpuRenderer,
         model: &Model,
         resident: HashSet<NodeIdx>,
-    ) -> RendererResult<()> {
+    ) -> RendererResult<Option<Rebuild>> {
+        if self.stats.rebuilds > 0
+            && self.generation == model.generation()
+            && self.resident == resident
+        {
+            return Ok(None);
+        }
         let _span = tracing::trace_span!("render_cache::rebuild").entered();
 
         let nodes = model.nodes_in_order();
@@ -432,11 +463,12 @@ impl RenderCache {
                 }
             })
             .collect();
-        let wanted: Vec<(&TexId, &ModelTexture)> = model
+        let wanted: Vec<_> = model
             .texture_ids()
             .iter()
-            .filter(|id| textures.contains(id))
-            .filter_map(|id| Some((id, model.texture(id)?)))
+            .enumerate()
+            .filter(|(_, id)| textures.contains(id))
+            .filter_map(|(slot, id)| Some((id, model.texture(id)?, slot as u32)))
             .collect();
         debug_assert_eq!(
             wanted.len(),
@@ -457,21 +489,21 @@ impl RenderCache {
         let mut limits = LoadLimits::default();
         limits.decoded_texture_bytes = self.options.max_decoded_texture_bytes;
         let mut budget = LoadBudget::new(limits);
-        for (slot, (id, texture)) in wanted.iter().enumerate() {
-            match previous.get(*id) {
+        for (index, &(id, texture, slot)) in wanted.iter().enumerate() {
+            match previous.get(id) {
                 Some(up) if up.holds(texture) => {
                     let [width, height] = up.source_size;
                     budget.check_texture_dimensions(width, height)?;
-                    moved.push((up.slot, slot as u32));
+                    moved.push((up.slot, slot));
                     kept.push(Some(UploadedTexture {
-                        slot: slot as u32,
+                        slot,
                         ..(*up).clone()
                     }));
                 }
                 _ => {
                     kept.push(None);
-                    fresh_slots.push(slot);
-                    fresh.push((*texture).into());
+                    fresh_slots.push(index);
+                    fresh.push(texture.into());
                 }
             }
         }
@@ -489,44 +521,60 @@ impl RenderCache {
             renderer.validate_texture_upload(&prep.texture)?;
         }
 
-        renderer.retain_textures(&moved);
-        renderer.upload_textures(
-            fresh_slots
-                .iter()
-                .zip(&prepped)
-                .map(|(&slot, prep)| (slot as u32, &prep.texture)),
-        )?;
-        self.texture_count = wanted.len() as u32;
-        self.stats.rebuilds += 1;
-        self.stats.texture_uploads += fresh_slots.len() as u64;
-        self.stats.textures_kept += (wanted.len() - fresh_slots.len()) as u64;
-
         for (&slot, prep) in fresh_slots.iter().zip(prepped.iter()) {
             kept[slot] = Some(UploadedTexture {
                 id: wanted[slot].0.clone(),
-                slot: slot as u32,
+                slot: wanted[slot].2,
                 payload: wanted[slot].1.data.clone(),
                 uv_crop: prep.uv_crop,
                 source_size: prep.source_size,
             });
         }
-        let uv_crops: Vec<Option<UvCrop>> = kept
-            .iter()
-            .map(|up| up.as_ref().and_then(|up| up.uv_crop))
-            .collect();
-        self.uploaded = kept.into_iter().flatten().collect();
-        debug_assert_eq!(self.uploaded.len(), wanted.len());
+        Ok(Some(Rebuild {
+            resident,
+            nodes,
+            uploaded: kept.into_iter().flatten().collect(),
+            moved,
+            fresh_slots,
+            prepped,
+        }))
+    }
 
-        let tex_slot_of_id: HashMap<_, u32> = wanted
-            .iter()
-            .enumerate()
-            .map(|(slot, (id, _))| ((*id).clone(), slot as u32))
-            .collect();
+    fn install(
+        &mut self,
+        renderer: &mut WgpuRenderer,
+        model: &Model,
+        staged: Rebuild,
+    ) -> RendererResult<()> {
+        let Rebuild {
+            resident,
+            nodes,
+            uploaded,
+            moved,
+            fresh_slots,
+            prepped,
+        } = staged;
+        renderer.retain_textures(&moved);
+        renderer.upload_textures(
+            fresh_slots
+                .iter()
+                .zip(&prepped)
+                .map(|(&index, prep)| (uploaded[index].slot, &prep.texture)),
+        )?;
+        self.stats.rebuilds += 1;
+        self.stats.texture_uploads += fresh_slots.len() as u64;
+        self.stats.textures_kept += (uploaded.len() - fresh_slots.len()) as u64;
 
+        self.uploaded = uploaded;
+        let texture_of_id: HashMap<_, _> = self
+            .uploaded
+            .iter()
+            .map(|texture| (&texture.id, texture))
+            .collect();
         self.texture_slots = model
             .texture_ids()
             .iter()
-            .map(|id| tex_slot_of_id.get(id).copied().map(TexIdx))
+            .map(|id| texture_of_id.get(id).map(|t| TexIdx(t.slot)))
             .collect();
         self.resident = resident;
         self.node_ids = nodes;
@@ -535,10 +583,8 @@ impl RenderCache {
         let mut meshes = Vec::new();
         let mut kept_meshes = Vec::new();
         let mut fresh_meshes = Vec::new();
+        let mut mesh_count = 0;
         for (slot, id) in self.node_ids.iter().enumerate() {
-            if !self.resident.contains(&NodeIdx(slot as u32)) {
-                continue;
-            }
             let Some(node) = model.node(id) else {
                 continue;
             };
@@ -549,12 +595,14 @@ impl RenderCache {
             if authored.verts.is_empty() {
                 continue;
             }
+            let next_mesh = mesh_count;
+            mesh_count += 1;
+            if !self.resident.contains(&NodeIdx(slot as u32)) {
+                continue;
+            }
             let uv_crop = part
                 .albedo()
-                .and_then(|tex| tex_slot_of_id.get(tex))
-                .and_then(|&s| uv_crops.get(s as usize).copied())
-                .flatten();
-            let next_mesh = meshes.len() as u32;
+                .and_then(|tex| texture_of_id.get(tex)?.uv_crop);
             // Serialized structure pushes have fresh storage for unchanged meshes.
             if let Some(up) = previous.get(id).filter(|up| {
                 up.uv_crop == uv_crop
@@ -563,7 +611,7 @@ impl RenderCache {
             }) {
                 kept_meshes.push((up.slot, next_mesh));
             } else {
-                fresh_meshes.push((slot, next_mesh));
+                fresh_meshes.push((slot, meshes.len()));
             }
             self.mesh_of_node[slot] = Some(MeshIdx(next_mesh));
             meshes.push(UploadedMesh {
@@ -576,10 +624,13 @@ impl RenderCache {
         let layout_changed = !fresh_meshes.is_empty()
             || meshes.len() != self.meshes.len()
             || kept_meshes.iter().any(|(a, b)| a != b);
+        let deforms =
+            (layout_changed && self.generation == model.generation() && !self.users.is_empty())
+                .then(|| renderer.save_deforms());
         renderer.retain_meshes(&kept_meshes, meshes.len());
         self.stats.meshes_kept += kept_meshes.len() as u64;
-        for (node_slot, mesh_slot) in fresh_meshes {
-            let up = &meshes[mesh_slot as usize];
+        for (node_slot, index) in fresh_meshes {
+            let up = &meshes[index];
             let authored = &up.mesh;
             let uv_crop = up.uv_crop;
             let mesh = build_mesh(authored, uv_crop);
@@ -590,7 +641,7 @@ impl RenderCache {
                 );
             }
             // One bad mesh must not blank every other part.
-            match renderer.upload_mesh(mesh_slot, &mesh) {
+            match renderer.upload_mesh(up.slot, &mesh) {
                 Ok(()) => self.stats.mesh_uploads += 1,
                 Err(error) => {
                     self.mesh_of_node[node_slot] = None;
@@ -598,6 +649,9 @@ impl RenderCache {
                     tracing::warn!(node = %up.id, "skipping mesh that failed upload: {error}");
                 }
             }
+        }
+        if let Some(deforms) = deforms {
+            renderer.restore_deforms(deforms);
         }
         meshes.retain(|up| renderer.has_mesh(up.slot));
         if layout_changed {
@@ -739,6 +793,9 @@ impl DrawSource for CacheSource<'_> {
     }
 
     fn has_texture(&self, slot: u32) -> bool {
-        slot < self.cache.texture_count
+        self.cache
+            .texture_slots
+            .get(slot as usize)
+            .is_some_and(Option::is_some)
     }
 }

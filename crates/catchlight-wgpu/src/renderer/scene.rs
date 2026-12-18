@@ -213,33 +213,79 @@ impl SceneRenderer {
             options,
         }
     }
+    /// Cumulative uploads and current resident texture count for one model.
+    pub fn cache_stats(&self, model: &Model) -> Option<(crate::CacheStats, usize)> {
+        let cache = &self.tables.get(&model.identity())?.cache;
+        Some((cache.stats(), cache.texture_count()))
+    }
+
     /// Prepare every changed model before publishing any of its table changes.
     pub fn prepare(&mut self, instances: &[SceneInstance<'_>]) -> RendererResult<()> {
-        let mut groups: HashMap<u64, Vec<_>> = HashMap::new();
+        let mut groups: HashMap<u64, Vec<&SceneInstance<'_>>> = HashMap::new();
         for p in instances {
+            let group = groups.entry(p.model.identity()).or_default();
             if p.model.identity() != p.puppet.model_identity()
                 || p.model.generation() != p.puppet.baked_generation()
+                || group
+                    .first()
+                    .is_some_and(|a| a.model.generation() != p.model.generation())
             {
                 return Err(RendererError::Scene("stale scene instance".into()));
             }
-            groups.entry(p.model.identity()).or_default().push(p);
+            group.push(p);
         }
-        let mut pending = Vec::new();
+        let mut new_tables = Vec::new();
+        let mut changes = Vec::new();
         for (&id, actors) in &groups {
-            if let Some(table) = self.tables.get(&id)
-                && table.cache.generation() == actors[0].model.generation()
+            let Some(table) = self.tables.get(&id) else {
+                new_tables.push((id, Table::new(&self.base, actors, self.options)?));
+                continue;
+            };
+            let model = actors[0].model;
+            if table.cache.generation() == model.generation()
                 && table.users.len() == actors.len()
-                && table.users.iter().zip(actors).all(|((_, active), a)| {
-                    Arc::ptr_eq(active, a.puppet.render_nodes())
-                        || active == a.puppet.render_nodes()
-                })
+                && table
+                    .users
+                    .iter()
+                    .zip(actors)
+                    .all(|((_, active), a)| Arc::ptr_eq(active, a.puppet.render_nodes()))
             {
                 continue;
             }
-            pending.push((id, Table::new(&self.base, actors, self.options)?));
+            let resident = actors
+                .iter()
+                .flat_map(|a| a.puppet.render_nodes().iter().copied())
+                .collect();
+            let staged = table.cache.stage(&table.renderer, model, resident)?;
+            changes.push((id, actors, staged));
+        }
+        for (id, actors, staged) in changes {
+            let table = self
+                .tables
+                .get_mut(&id)
+                .ok_or_else(|| RendererError::Scene("missing model table".into()))?;
+            for (set, _) in table.users.drain(actors.len().min(table.users.len())..) {
+                table.renderer.release_deform_set(set)?;
+            }
+            for (i, actor) in actors.iter().enumerate() {
+                let nodes = actor.puppet.render_nodes().clone();
+                if let Some((_, prior)) = table.users.get_mut(i) {
+                    *prior = nodes;
+                } else {
+                    table
+                        .users
+                        .push((table.renderer.acquire_deform_set(), nodes));
+                }
+            }
+            table.cache.commit_users(
+                &mut table.renderer,
+                actors[0].model,
+                table.users.iter().cloned().collect(),
+                staged,
+            )?;
         }
         self.tables.retain(|id, _| groups.contains_key(id));
-        self.tables.extend(pending);
+        self.tables.extend(new_tables);
         Ok(())
     }
     fn pieces(
@@ -264,9 +310,8 @@ impl SceneRenderer {
                 .get_mut(&id)
                 .ok_or_else(|| RendererError::Scene("missing model table".into()))?;
             let count = next.entry(id).or_default();
-            let (set, active) = &mut table.users[*count];
+            let (set, _) = &table.users[*count];
             *count += 1;
-            *active = p.puppet.render_nodes().clone();
             let mut list = RenderList::default();
             table
                 .cache

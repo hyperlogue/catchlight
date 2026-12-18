@@ -287,8 +287,7 @@ impl Puppet {
         self.located = vec![Located::REST; params.len()];
         self.params = params;
         self.slot_of_param = slot_of_param;
-        self.bindings = bindings;
-        self.activate(model);
+        self.activate(model, &bindings);
         let max_vertices = self
             .bindings
             .iter()

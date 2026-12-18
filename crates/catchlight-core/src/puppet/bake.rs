@@ -51,7 +51,7 @@ pub(super) struct Baked {
     pub(super) id_of_node: Arc<Vec<NodeId>>,
     pub(super) params: Arc<Vec<BakedParam>>,
     pub(super) slot_of_param: Arc<HashMap<ParamId, u32>>,
-    pub(super) bindings: Arc<Vec<BakedBinding>>,
+    pub(super) bindings: Arc<BindingPlan>,
 }
 
 /// A model's bake, held by the model it was baked from. [`Model::bump`]
@@ -185,12 +185,28 @@ fn bake(model: &Model) -> Baked {
         });
     }
 
-    let mut bindings: Vec<BakedBinding> = Vec::new();
+    let mut bindings = BindingPlan::default();
     for b in model.bindings() {
-        let index = bindings.len() as u32;
-        if let Some(baked) = bake_binding(model, b.key(), index, &node_of_id, &slot_of_param) {
-            bindings.push(baked);
-        }
+        let key = b.key();
+        let (Some(&node), Some(&x)) =
+            (node_of_id.get(&key.node), slot_of_param.get(key.params.x()))
+        else {
+            continue;
+        };
+        let y = if let Some(p) = key.params.y() {
+            let Some(&slot) = slot_of_param.get(p) else {
+                continue;
+            };
+            Some(slot)
+        } else {
+            None
+        };
+        bindings.inputs.push(BindingInput {
+            node,
+            x,
+            y,
+            key: key.clone(),
+        });
     }
 
     Baked {
@@ -211,19 +227,48 @@ fn model_masks(node: &crate::model::ModelNode) -> &[crate::model::ModelMask] {
     }
 }
 
-fn bake_binding(
-    model: &Model,
-    key: &BindingKey,
-    index: u32,
-    node_of_id: &HashMap<NodeId, NodeIdx>,
-    slot_of_param: &HashMap<ParamId, u32>,
-) -> Option<BakedBinding> {
-    let node = *node_of_id.get(&key.node)?;
-    let x = *slot_of_param.get(key.params.x())?;
-    let y = match key.params.y() {
-        Some(p) => Some(*slot_of_param.get(p)?),
-        None => None,
-    };
+/// Reachability only needs the endpoints. Expanding grids for hidden art can
+/// otherwise allocate a vertex array at every interpolation key.
+#[derive(Default)]
+pub(super) struct BindingPlan {
+    pub(super) inputs: Vec<BindingInput>,
+    authored: OnceLock<Arc<Vec<BakedBinding>>>,
+}
+
+pub(super) struct BindingInput {
+    pub(super) node: NodeIdx,
+    pub(super) x: u32,
+    pub(super) y: Option<u32>,
+    key: BindingKey,
+}
+
+impl BindingPlan {
+    pub(super) fn compile(
+        &self,
+        model: &Model,
+        evaluated: &[bool],
+        authored: bool,
+    ) -> Arc<Vec<BakedBinding>> {
+        let build = || {
+            Arc::new(
+                self.inputs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, input)| evaluated[input.node.0 as usize])
+                    .filter_map(|(index, input)| bake_binding(model, input, index as u32))
+                    .collect(),
+            )
+        };
+        if authored {
+            self.authored.get_or_init(build).clone()
+        } else {
+            build()
+        }
+    }
+}
+
+fn bake_binding(model: &Model, input: &BindingInput, index: u32) -> Option<BakedBinding> {
+    let key = &input.key;
     let (width, height) = model.binding_grid(key).ok()?;
     let (width, height) = (width as usize, height as usize);
     let grid = model.binding_dense(key)?.clone();
@@ -240,10 +285,10 @@ fn bake_binding(
     Some(BakedBinding {
         index,
         key_positions: model.binding(key)?.key_positions().to_vec(),
-        node,
+        node: input.node,
         target: key.target,
-        x,
-        y,
+        x: input.x,
+        y: input.y,
         width,
         height,
         mode: model.binding(key)?.interpolate_mode(),

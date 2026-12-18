@@ -539,4 +539,5 @@ fn only_active_consumers_keep_a_bound_spring_chain_awake() {
     assert!(p.tick(&m, 0.02).motion_responses);
     assert!(p.response_trace(&nid("upper")).is_some());
     assert!(!p.is_visible(p.node_idx(&room).unwrap()));
+    assert_eq!(p.hidden_dependencies().collect::<Vec<_>>(), [&room]);
 }

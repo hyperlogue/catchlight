@@ -176,3 +176,243 @@ fn padding_preserves_the_kernel_on_small_devices() {
     assert_eq!(tier.size, (2070, 1230));
     assert!(BlurTier::choose((3840, 2160), 50., 4096, 1).is_err());
 }
+
+#[test]
+fn reflection_about_a_placement_anchor_keeps_a_deformed_weld_and_hidden_mask() {
+    use catchlight_core::{
+        BindingKey, BindingTarget, MaskMode, Mat4, ModelMeshGroup, ModelNodeKind, ModelParam,
+        ModelWeld, Name, ParamId, SlotId, SlotPair, Vec3,
+    };
+    let mut b = common::Build::new();
+    let root = b.root();
+    let group = b.node(
+        &root,
+        "lattice",
+        0.,
+        ModelNodeKind::MeshGroup(ModelMeshGroup::new(common::quad(2., 2.))),
+    );
+    let red = b.texture(common::solid_texture(8, 8, [255, 0, 0, 255]));
+    let green = b.texture(common::solid_texture(8, 8, [0, 255, 0, 255]));
+    // Keep the seam inside solid texels so texture edge filtering cannot
+    // imitate a geometric crack.
+    let mut square = common::quad(20. / 32., 28. / 32.);
+    for uv in &mut square.uvs {
+        *uv = 0.25 + *uv * 0.5;
+    }
+    let left = b.part(&group, "left", 0., square.clone(), &red, |_| {});
+    let right = b.part(&root, "right", 1., square, &green, |_| {});
+    let mask = b.part(
+        &root,
+        "cutout",
+        2.,
+        common::quad(28. / 32., 18. / 32.),
+        &green,
+        |_| {},
+    );
+    for (id, x, y) in [(&left, -10., 0.), (&right, 10., 0.), (&mask, 2., 2.)] {
+        b.model
+            .update_node(id, |n| {
+                n.transform.translation = [x / 32., y / 32., 0.];
+                n.enabled = id != &mask;
+            })
+            .unwrap();
+    }
+    for part in [&left, &right] {
+        b.model.mask_add(part, &mask, MaskMode::Mask).unwrap();
+    }
+    let mut pairs = vec![];
+    for (name, l, r) in [("bottom", 1, 0), ("top", 2, 3)] {
+        let slot = SlotId::new(name).unwrap();
+        for (node, vertex) in [(&left, l), (&right, r)] {
+            b.model.slot_add(node, slot.clone()).unwrap();
+            b.model.slot_fill(node, &slot, vertex).unwrap();
+        }
+        pairs.push(SlotPair {
+            a: slot.clone(),
+            b: slot,
+            weight: 0.5,
+        });
+    }
+    b.model
+        .set_welds(vec![ModelWeld::new(left.clone(), right.clone(), pairs)])
+        .unwrap();
+    let param = ParamId::new("pull").unwrap();
+    b.model
+        .add_param_with_id(
+            param.clone(),
+            ModelParam::new(Name::truncated("pull"), 0., 1., 0.),
+        )
+        .unwrap();
+    let binding = BindingKey::new(param.clone(), group, BindingTarget::Deform);
+    b.model.add_binding(&binding).unwrap();
+    b.model
+        .set_deform_vertices(&binding, [0, 0], vec![0.; 8])
+        .unwrap();
+    b.model
+        .set_deform_vertices(&binding, [1, 0], [-4. / 32., 0.].repeat(4))
+        .unwrap();
+    let ctx = target();
+    let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
+    let mut puppet = Puppet::new(&b.model);
+    let routes = HashMap::from([(left, 0), (right, 1)]);
+    let view = ctx.target().create_view(&Default::default());
+    let mut draw = |sign, pull| {
+        let transform = Mat4::from_scale(Vec3::new(sign, 1., 1.))
+            * Mat4::from_translation(Vec3::new(-4. / 32., 0., 0.));
+        puppet.set_param_value(&param, pull);
+        puppet.tick_with_root(&b.model, transform, 0.);
+        renderer
+            .render(
+                &[SceneInstance {
+                    model: &b.model,
+                    puppet: &puppet,
+                    routes: &routes,
+                }],
+                &[item(0, BlendMode::Normal, 0.); 2],
+                Framing::centered(2.),
+                RenderTarget::copyable(&view),
+                wgpu::Color::TRANSPARENT,
+            )
+            .unwrap();
+        ctx.read_rgba().unwrap()
+    };
+    let rest = draw(1., 0.);
+    let pose = draw(1., 1.);
+    let mirrored = draw(-1., 1.);
+    let at = |x: usize, y: usize| (y * 64 + x) * 4;
+    // The lattice pulls one side four pixels left. The weld shares
+    // that motion, so the seam moves from x=28 to x=26.
+    assert_eq!(rest[at(27, 32)], 255);
+    assert_eq!(pose[at(25, 32)], 255);
+    assert_eq!(pose[at(26, 32) + 1], 255);
+    assert_eq!(pose[at(15, 32) + 3], 0);
+    assert_eq!(pose[at(44, 32) + 3], 0);
+    assert_eq!(pose[at(26, 20) + 3], 0);
+    for y in 22..38 {
+        for x in 17..43 {
+            assert_eq!(pose[at(x, y) + 3], 255, "hole at {x} {y}");
+        }
+    }
+    for y in 0..64 {
+        for x in 0..64 {
+            for i in 0..4 {
+                assert!(
+                    pose[at(x, y) + i].abs_diff(mirrored[at(63 - x, y) + i]) <= 2,
+                    "{x} {y} channel {i}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_characters_internal_multiply_cannot_darken_another_contribution() {
+    let ctx = target();
+    let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
+    let mut b = common::Build::new();
+    let below = art(&mut b, 2., [220, 0, 0, 255]);
+    let black = b.texture(common::solid_texture(8, 8, [0, 0, 0, 255]));
+    let shadow = b.part(
+        &b.root(),
+        "internal shadow",
+        1.,
+        common::quad(1., 1.),
+        &black,
+        |part| part.blend_mode = BlendMode::Multiply,
+    );
+    let mut puppet = Puppet::new(&b.model);
+    puppet.tick(&b.model, 0.);
+    let routes = HashMap::from([(below, 0), (shadow, 1)]);
+    let view = ctx.target().create_view(&Default::default());
+    for sigma in [0., 2.] {
+        let stats = renderer
+            .render(
+                &[SceneInstance {
+                    model: &b.model,
+                    puppet: &puppet,
+                    routes: &routes,
+                }],
+                &[item(0, BlendMode::Normal, sigma); 2],
+                Framing::centered(2.),
+                RenderTarget::copyable(&view),
+                wgpu::Color::TRANSPARENT,
+            )
+            .unwrap();
+        assert_eq!(stats.isolations, 1);
+        assert!(ctx.read_rgba().unwrap()[32 * 64 * 4 + 32 * 4] > 210);
+    }
+}
+
+#[test]
+fn activation_shares_resident_art_and_failure_leaves_all_models_intact() {
+    let ctx = target();
+    let mut renderer = SceneRenderer::new(
+        &ctx.renderer,
+        PrepareOptions {
+            max_decoded_texture_bytes: 2 * 8 * 8 * 4,
+            ..PrepareOptions::default()
+        },
+    );
+    let mut a = common::Build::new();
+    art(&mut a, 1., [255; 4]);
+    let extra = art(&mut a, 1., [128; 4]);
+    let mut b = common::Build::new();
+    art(&mut b, 1., [100; 4]);
+    let more = art(&mut b, 1., [110; 4]);
+    let excess = art(&mut b, 1., [120; 4]);
+    let hidden = |model: &catchlight_core::Model, nodes: &[NodeId]| {
+        let mut p = Puppet::new(model);
+        p.set_enabled_overrides(model, nodes.iter().map(|id| (id.clone(), false)).collect());
+        p.tick(model, 0.);
+        p
+    };
+    let one = hidden(&a.model, &[extra]);
+    let two = hidden(&a.model, &[]);
+    let other = hidden(&b.model, &[more, excess]);
+    let over = hidden(&b.model, &[]);
+    let routes = HashMap::new();
+    let first = |p| SceneInstance {
+        model: &a.model,
+        puppet: p,
+        routes: &routes,
+    };
+    let second = |p| SceneInstance {
+        model: &b.model,
+        puppet: p,
+        routes: &routes,
+    };
+    renderer.prepare(&[first(&one), second(&other)]).unwrap();
+    let initial = renderer.cache_stats(&a.model).unwrap();
+    assert_eq!(initial.1, 1);
+    renderer
+        .prepare(&[first(&one), first(&one), second(&other)])
+        .unwrap();
+    assert_eq!(renderer.cache_stats(&a.model).unwrap(), initial);
+    assert!(
+        renderer
+            .prepare(&[first(&one), first(&two), second(&over)])
+            .is_err()
+    );
+    assert_eq!(renderer.cache_stats(&a.model).unwrap(), initial);
+    assert_eq!(renderer.cache_stats(&b.model).unwrap().1, 1);
+    renderer
+        .prepare(&[first(&one), first(&two), second(&other)])
+        .unwrap();
+    let (stats, count) = renderer.cache_stats(&a.model).unwrap();
+    assert_eq!(
+        (
+            count,
+            stats.texture_uploads,
+            stats.mesh_uploads,
+            stats.textures_kept
+        ),
+        (2, 2, 2, 1)
+    );
+    renderer.prepare(&[first(&one)]).unwrap();
+    let (stats, count) = renderer.cache_stats(&a.model).unwrap();
+    assert_eq!(
+        (count, stats.texture_uploads, stats.mesh_uploads),
+        (1, 2, 2)
+    );
+    assert!(renderer.cache_stats(&b.model).is_none());
+}

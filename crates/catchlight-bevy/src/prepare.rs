@@ -218,8 +218,8 @@ fn unique_formats(
     unique
 }
 
-fn release(renderer: &mut WgpuRenderer, set: DeformSet) {
-    if let Err(error) = renderer.release_deform_set(set) {
+fn release(gpu: &mut ModelGpu, set: DeformSet) {
+    if let Err(error) = gpu.cache.release_puppet(&mut gpu.renderer, &gpu.model, set) {
         tracing::error!("catchlight: releasing a deform set failed: {error}");
     }
 }
@@ -328,7 +328,7 @@ pub fn prepare_puppets(
                     let released = puppet.deform_set;
                     puppet.deform_set = model_gpu.renderer.acquire_deform_set();
                     if let Some(old_gpu) = gpus.get_mut(&old) {
-                        release(&mut old_gpu.renderer, released);
+                        release(old_gpu, released);
                     }
                 }
                 None => {
@@ -363,7 +363,7 @@ pub fn prepare_puppets(
             live_models.insert(puppet.model);
         } else {
             if let Some(gpu) = gpus.get_mut(&puppet.model) {
-                release(&mut gpu.renderer, puppet.deform_set);
+                release(gpu, puppet.deform_set);
             }
         }
         live

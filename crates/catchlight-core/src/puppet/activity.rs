@@ -44,6 +44,23 @@ impl Puppet {
             .unwrap_or(false)
     }
 
+    /// Disabled roots that remain dependencies of live geometry or motion.
+    pub fn hidden_dependencies(&self) -> impl Iterator<Item = &NodeId> {
+        self.arena
+            .active
+            .iter()
+            .copied()
+            .filter(|&i| {
+                !self.is_visible(i)
+                    && self
+                        .arena
+                        .tree
+                        .get_parent(i)
+                        .is_none_or(|p| self.is_visible(p))
+            })
+            .filter_map(|i| self.node_id(i))
+    }
+
     /// Parent-first traversal, excluding dependencies used solely for evaluation or masking.
     #[must_use]
     pub fn visible_nodes(&self) -> &[NodeIdx] {
@@ -56,7 +73,7 @@ impl Puppet {
         &self.activity.resources
     }
 
-    pub(super) fn activate(&mut self, model: &Model) {
+    pub(super) fn activate(&mut self, model: &Model, plan: &super::bake::BindingPlan) {
         let arena = &mut self.arena;
         let state = &mut self.activity;
         for (id, enabled) in &state.overrides {
@@ -117,8 +134,8 @@ impl Puppet {
                 }
             }
         }
-        let bound: HashSet<_> = self
-            .bindings
+        let bound: HashSet<_> = plan
+            .inputs
             .iter()
             .flat_map(|b| std::iter::once(b.x).chain(b.y))
             .collect();
@@ -142,7 +159,7 @@ impl Puppet {
                     required.extend([w.a, w.b]);
                 }
             }
-            for binding in self.bindings.iter().filter(|b| required.contains(&b.node)) {
+            for binding in plan.inputs.iter().filter(|b| required.contains(&b.node)) {
                 slots.insert(binding.x);
                 slots.extend(binding.y);
             }
@@ -187,6 +204,7 @@ impl Puppet {
             .copied()
             .filter(|idx| gpu.contains(idx))
             .collect();
+        self.bindings = plan.compile(model, &state.evaluated, state.overrides.is_empty());
         if required.len() == arena.len() {
             return;
         }
@@ -204,6 +222,113 @@ impl Puppet {
                     .retain(|id, _| required.contains(id));
             }
         }
-        Arc::make_mut(&mut self.bindings).retain(|b| required.contains(&b.node));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        BindingKey, BindingTarget, ModelNode, ModelParam, ModelPart, Name, ParamId, ScalarTarget,
+        formats::clm::{ClmIndices, ClmMesh},
+    };
+
+    fn fixture(hidden: usize) -> (Model, Puppet, ParamId) {
+        let mut model = Model::new();
+        let root = model.root().unwrap().clone();
+        let room = NodeId::new("room").unwrap();
+        if hidden > 0 {
+            let group = ModelNode::new("room", ModelNodeKind::Group);
+            model.add_node_with_id(room.clone(), &root, group).unwrap();
+            model.update_node(&room, |n| n.enabled = false).unwrap();
+        }
+        let drive = ParamId::new("pan").unwrap();
+        model
+            .add_param_with_id(
+                drive.clone(),
+                ModelParam::new(Name::truncated("pan"), -1., 1., 0.),
+            )
+            .unwrap();
+        for i in 0..=hidden {
+            let node = NodeId::new(format!("part{i}")).unwrap();
+            let mesh = ClmMesh {
+                verts: vec![0., 0., 1., 0., 0., 1.],
+                uvs: vec![0., 0., 1., 0., 0., 1.],
+                indices: ClmIndices::U16(vec![0, 1, 2]),
+                origin: [0.; 2],
+            };
+            model
+                .add_node_with_id(
+                    node.clone(),
+                    if i == 0 { &root } else { &room },
+                    ModelNode::new("part", ModelNodeKind::Part(ModelPart::new(mesh))),
+                )
+                .unwrap();
+            let param = if i == 0 {
+                drive.clone()
+            } else {
+                let id = ParamId::new(format!("hidden{i}")).unwrap();
+                model
+                    .add_param_with_id(
+                        id.clone(),
+                        ModelParam::new(Name::truncated(format!("hidden{i}")), -1., 1., 0.),
+                    )
+                    .unwrap();
+                id
+            };
+            model
+                .add_binding(&BindingKey::new(
+                    param,
+                    node,
+                    BindingTarget::Scalar(ScalarTarget::Tx),
+                ))
+                .unwrap();
+        }
+        let mut puppet = Puppet::new(&model);
+        puppet.tick(&model, 0.);
+        (model, puppet, drive)
+    }
+
+    #[test]
+    fn inactive_art_adds_no_pose_visits_or_bindings() {
+        for count in [0, 128] {
+            let (m, mut p, param) = fixture(count);
+            p.set_param_value(&param, 0.8);
+            p.tick(&m, 1. / 60.);
+            assert_eq!(p.arena.active.len(), 2);
+            assert_eq!(p.bindings.len(), 1);
+            assert_eq!(p.activity.slots.len(), 1);
+            assert_eq!(p.visible_nodes().len(), 2);
+            assert_eq!(p.render_nodes().len(), 1);
+            assert_eq!(p.iter_deform_nodes().count(), 1);
+        }
+    }
+
+    #[test]
+    #[ignore = "release-mode timing comparison, run without competing workloads"]
+    fn time_inactive_scenery() {
+        use std::{hint::black_box, time::Instant};
+        let mut cases = [fixture(0), fixture(1000)];
+        const FRAMES: u32 = 100_000;
+        let mut samples = [Vec::new(), Vec::new()];
+        for round in 0..11 {
+            for i in [round % 2, 1 - round % 2] {
+                let (model, puppet, param) = &mut cases[i];
+                let start = Instant::now();
+                for frame in 0..FRAMES {
+                    puppet.set_param_value(param, (frame % 60) as f32 / 60.);
+                    black_box(puppet.tick(model, 1. / 60.));
+                }
+                samples[i].push(start.elapsed() / FRAMES);
+            }
+        }
+        for (i, sample) in samples.iter_mut().enumerate() {
+            sample.sort_unstable();
+            println!(
+                "{} hidden parts and bindings, median {:?} per tick",
+                i * 1000,
+                sample[sample.len() / 2]
+            );
+        }
     }
 }

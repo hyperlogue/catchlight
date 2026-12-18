@@ -265,3 +265,58 @@ fn one_frame_of_many_puppets_takes_one_write_per_frame_buffer() {
     assert_eq!(frame.late_buffer_reallocs, 0, "{frame:?}");
     assert_eq!(frame.instance_slots_written, 8, "{frame:?}");
 }
+
+#[test]
+fn a_second_activation_keeps_a_collected_pose_and_its_slots_valid() {
+    let mut build = common::Build::new();
+    let mut parts = vec![];
+    for rgba in [[0, 255, 0, 255], [255, 0, 0, 255]] {
+        let tex = build.texture(common::solid_texture(4, 4, rgba));
+        let id = build.part(
+            &build.root(),
+            "quad",
+            0.,
+            common::quad(20., 20.),
+            &tex,
+            |_| {},
+        );
+        parts.push(id);
+    }
+    let mut model = build.model;
+    model.update_node(&parts[0], |n| n.enabled = false).unwrap();
+    let mut ctx = ctx();
+    let mut cache =
+        RenderCache::prepare(&mut ctx.renderer, &model, PrepareOptions::default()).unwrap();
+    let a = posed(&model, SHIFT);
+    let mut b = Puppet::new(&model);
+    b.set_enabled_overrides(&model, [(parts[0].clone(), true)].into());
+    b.tick(&model, 0.);
+    let first = ctx.renderer.acquire_deform_set();
+    let second = ctx.renderer.first_deform_set();
+    let mut list = RenderList::default();
+    cache
+        .refresh_puppet(&mut ctx.renderer, &model, &a, first, &mut list)
+        .unwrap();
+    ctx.render(&list, Some(CLEAR));
+    let before = ctx.read_rgba().unwrap();
+    assert!(drawn_span(&before).unwrap().0 > W / 2);
+    let node = a.node_idx(&parts[1]).unwrap().0;
+    let slot = cache.mesh_slot_of_node(node);
+    cache
+        .refresh_puppet(
+            &mut ctx.renderer,
+            &model,
+            &b,
+            second,
+            &mut RenderList::default(),
+        )
+        .unwrap();
+    assert_eq!(cache.mesh_slot_of_node(node), slot);
+    ctx.render(&list, Some(CLEAR));
+    assert_eq!(ctx.read_rgba().unwrap(), before);
+    cache
+        .release_puppet(&mut ctx.renderer, &model, second)
+        .unwrap();
+    ctx.render(&list, Some(CLEAR));
+    assert_eq!(ctx.read_rgba().unwrap(), before);
+}
