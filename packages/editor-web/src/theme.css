@@ -4571,3 +4571,43 @@
     }
   }
 }
+
+@layer catchlight {
+  .catchlight [data-catchlight-scene-panel] {
+    padding: 8px 12px;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .catchlight [data-catchlight-scene-panel] summary {
+    cursor: pointer;
+    padding-block: 6px;
+    color: var(--cl-accent);
+  }
+  .catchlight [data-catchlight-scene-actions] {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    margin-block: 6px;
+  }
+  .catchlight [data-catchlight-scene-actions] button {
+    background: var(--cl-surface-raised);
+    border: 1px solid var(--cl-border);
+    border-radius: 5px;
+    padding: 4px 9px;
+    cursor: pointer;
+  }
+  .catchlight [data-catchlight-scene-actions] button:hover {
+    background: var(--cl-accent-soft);
+  }
+  .catchlight [data-catchlight-scene-form] label {
+    display: grid;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+  .catchlight [data-catchlight-scene-preview] {
+    width: 100%;
+    height: min(50vh, 480px);
+    display: block;
+    background: repeating-conic-gradient(#282f36 0 25%, #343c43 0 50%) 0 0 / 20px 20px;
+  }
+}

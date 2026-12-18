@@ -38,6 +38,7 @@ mod query;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod recent;
 mod review;
+pub mod scene_panel;
 mod see_through;
 mod session;
 pub mod split;

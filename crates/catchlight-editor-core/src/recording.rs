@@ -17,6 +17,8 @@ pub enum RecordingError {
     NodeGone,
     #[error("The selected node has no pose.")]
     NoPose,
+    #[error("Enable {0} to edit this node in the viewport.")]
+    Inactive(String),
     #[error("The selected param no longer exists.")]
     ParamGone,
     #[error("Choose a normalized recording position within 0..1.")]
@@ -139,8 +141,19 @@ impl Recording {
         position: [f32; 2],
     ) -> Result<Self, RecordingError> {
         let base = model.node(node).ok_or(RecordingError::NodeGone)?;
+        let mut at = Some(node);
+        while let Some(id) = at {
+            let ancestor = model.node(id).ok_or(RecordingError::NodeGone)?;
+            if !ancestor.properties.enabled {
+                return Err(RecordingError::Inactive(
+                    ancestor.properties.name.to_string(),
+                ));
+            }
+            at = ancestor.parent();
+        }
         let posed = puppet
             .node_idx(node)
+            .filter(|&idx| puppet.is_visible(idx))
             .and_then(|i| puppet.get(i))
             .ok_or(RecordingError::NoPose)?;
         for (axis, id) in params.iter().enumerate() {

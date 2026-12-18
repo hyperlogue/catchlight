@@ -17,6 +17,7 @@ pub mod official;
 pub mod params;
 pub mod properties;
 pub mod review;
+pub mod scene;
 pub mod structure;
 pub mod versions;
 
@@ -32,6 +33,7 @@ pub struct PanelState {
     pub params: params::State,
     pub properties: properties::State,
     pub review: review::State,
+    pub(crate) scene: scene::CachedPanel,
     pub structure: structure::State,
     pub versions: versions::State,
     pub inspect: crate::room::inspect::State,

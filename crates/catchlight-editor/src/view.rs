@@ -180,6 +180,7 @@ const fn dock_icon(tab: DockTab) -> Option<Icon> {
         DockTab::Controls => Icon::Control,
         DockTab::Expressions => Icon::Face,
         DockTab::Animations => Icon::Film,
+        DockTab::Scene => Icon::Composite,
     })
 }
 

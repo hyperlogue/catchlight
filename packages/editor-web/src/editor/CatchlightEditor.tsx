@@ -3,6 +3,7 @@ import { opensLayers, opensModel, ProtocolError } from "@catchlight/editor-core"
 import type { Editor, ParamId, Session, SessionInfo } from "@catchlight/editor-core";
 import {
   AnimationsPanel,
+  ScenePanel,
   AssetsPanel,
   EditingProvider,
   useEditing,
@@ -494,7 +495,7 @@ function Workspace({
   const [right, setRight] = useState<"properties" | "model" | "review">("properties");
   const review = useReview();
   const [dock, setDock] = useState<
-    "params" | "bindings" | "controls" | "expressions" | "animations"
+    "params" | "bindings" | "controls" | "expressions" | "animations" | "scene"
   >("params");
   const [dockOpen, setDockOpen] = useState(true);
   const [focus, setFocus] = useState(false);
@@ -1549,6 +1550,17 @@ function Workspace({
                     <Icon name="film" width="14" height="14" />
                     Animations
                   </button>
+                  <button
+                    type="button"
+                    data-active={dock === "scene" ? "" : undefined}
+                    onClick={() => {
+                      setDock("scene");
+                      setDockOpen(true);
+                    }}
+                  >
+                    <Icon name="composite" width="14" height="14" />
+                    Scene
+                  </button>
                 </>
               )}
             </div>
@@ -1626,6 +1638,8 @@ function Workspace({
                   />
                 ) : dock === "expressions" ? (
                   <ExpressionsPanel key={session.id} session={session} onError={onError} />
+                ) : dock === "scene" ? (
+                  <ScenePanel key={session.id} session={session} selected={node} onError={onError} />
                 ) : dock === "animations" ? (
                   <AnimationsPanel key={session.id} session={session} onError={onError} />
                 ) : (

@@ -354,6 +354,7 @@ fn replica_commands(session: SessionId, node: NodeId) -> Vec<Command> {
         Command::Extensions { session },
         Command::ExtensionWarnings { session },
         Command::HumanoidGet { session },
+        Command::SceneGet { session },
         Command::ExpressionList { session },
         Command::ClipList { session },
     ]

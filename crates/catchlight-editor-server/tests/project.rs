@@ -1084,3 +1084,115 @@ fn scene_edits_validate_before_publishing_and_undo_with_the_model() {
     };
     assert!(data["layout"].is_null());
 }
+
+#[test]
+fn both_editors_can_author_a_cast_through_the_same_panel() {
+    use serde_json::json;
+    let store = MemoryStore::new();
+    let mut contents = Contents::default();
+    contents.add("Studio", Model::new());
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/models/mip_checker.clm");
+    contents.add(
+        "Guest",
+        Model::from_clm_bytes(&std::fs::read(path).unwrap()).unwrap(),
+    );
+    Project::create(&store, &contents).unwrap();
+    let ed = Editor::new();
+    let session = open_pumped(&ed, "studio.clp", &store, None);
+    let read = || {
+        let ResponseBody::Scene { data } = ok(send(
+            &ed,
+            Command::ScenePanel {
+                session,
+                selection: None,
+            },
+        )) else {
+            panic!()
+        };
+        serde_json::from_value::<catchlight_editor_server::scene_panel::Panel>(data).unwrap()
+    };
+    let form = |name: &str, values: &[(&str, &str)]| {
+        let panel = read();
+        let (g, mut form) = panel
+            .groups
+            .iter()
+            .find_map(|g| {
+                g.forms
+                    .iter()
+                    .find(|f| f.title == name)
+                    .map(|f| (g, f.clone()))
+            })
+            .unwrap();
+        for (key, v) in values {
+            form.fields
+                .iter_mut()
+                .find(|f| f.name == *key)
+                .unwrap()
+                .value = (*v).into();
+        }
+        let revision = g.cast.as_ref().map_or(0, |k| panel.casts[k].revision);
+        Command::SceneApply {
+            session,
+            if_rev: panel.rev,
+            change: json!({"revision":revision,"cast":g.cast,"models":panel.models,"form":form}),
+        }
+    };
+    let add = form("Add plane", &[("id", "sky"), ("depth", "-2")]);
+    ok(send(&ed, add.clone()));
+    refused(send(&ed, add));
+    ok(send(
+        &ed,
+        form(
+            "Plane settings",
+            &[("parallax_depth", "-1"), ("blur_scale", "0")],
+        ),
+    ));
+    ok(send(&ed, form("Add layer", &[("id", "hands")])));
+    ok(send(&ed, form("Add cast slot", &[("id", "guest")])));
+    ok(send(
+        &ed,
+        form(
+            "Bind optional zone",
+            &[("zone", "studio.forearms"), ("layer", "hands")],
+        ),
+    ));
+    ok(send(&ed, form("Create cast", &[("id", "take")])));
+    ok(send(
+        &ed,
+        form(
+            "Place character",
+            &[("model", "m2"), ("id", "actor"), ("cast_slot", "guest")],
+        ),
+    ));
+    let stale = form("Undo cast", &[]);
+    ok(send(&ed, form("Add camera move", &[("height", "2")])));
+    refused(send(&ed, stale));
+    let panel = read();
+    let cast = panel.casts["take"].cast.as_ref().unwrap();
+    assert_eq!(cast.shot.moves.len(), 1);
+    assert_eq!(cast.placements[0].model, "m2");
+    assert!(panel.groups.iter().any(|g| {
+        g.notes
+            .iter()
+            .any(|n| n.contains("studio.forearms") && n.contains("absent"))
+    }));
+    refused(send(
+        &ed,
+        Command::SceneAsset {
+            session,
+            model: "m2".into(),
+            if_rev: 1,
+        },
+    ));
+    ok(send(&ed, form("Undo cast", &[])));
+    let panel = read();
+    assert!(
+        panel.casts["take"]
+            .cast
+            .as_ref()
+            .unwrap()
+            .shot
+            .moves
+            .is_empty()
+    );
+}

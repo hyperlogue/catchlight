@@ -1024,6 +1024,47 @@ impl Editor {
                     Ok(ResponseBody::Empty)
                 })
             }
+            Command::ScenePanel { session, selection } => {
+                self.with_session_captured(session, |s| {
+                    Ok(ResponseBody::Scene {
+                        data: serde_json::json!(crate::scene_panel::panel(s, selection.as_ref())?),
+                    })
+                })
+            }
+            Command::SceneApply {
+                session,
+                if_rev,
+                change,
+            } => {
+                let cmd = self.with_session(session, |s| {
+                    s.check_revision(Some(if_rev))?;
+                    crate::scene_panel::command(session, s, if_rev, change)
+                })?;
+                self.dispatch(cmd, stamp, attachments, payload)
+            }
+            Command::SceneAsset {
+                session,
+                model,
+                if_rev,
+            } => {
+                let held = self.with_session_captured(session, |s| {
+                    crate::scene_panel::asset(s, &model, if_rev)
+                })?;
+                let bytes = held.value.to_clm_bytes()?;
+                let value = ResponseBody::ModelExport {
+                    format: ModelFormat::Clm,
+                    byte_length: bytes.len() as u64,
+                    sha256: crate::lifecycle::sha256(&bytes),
+                };
+                *payload = Some(Payload {
+                    content_type: "application/octet-stream",
+                    bytes,
+                });
+                Ok(Captured {
+                    value,
+                    rev: held.rev,
+                })
+            }
             Command::SceneSet {
                 session,
                 if_rev,

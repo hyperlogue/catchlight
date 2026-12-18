@@ -662,6 +662,23 @@ export type Command =
     render?: PreviewOptions | null,
   }
   | {
+    "cmd": "scene_panel",
+    session: SessionId,
+    selection: NodeId | null,
+  }
+  | {
+    "cmd": "scene_apply",
+    session: SessionId,
+    if_rev: number,
+    change: unknown,
+  }
+  | {
+    "cmd": "scene_asset",
+    session: SessionId,
+    model: string,
+    if_rev: number,
+  }
+  | {
     "cmd": "scene_get",
     session: SessionId,
   }
@@ -4401,6 +4418,7 @@ export type EditCommandTag =
   | "extension_set"
   | "extension_delete"
   | "tuning_update"
+  | "scene_apply"
   | "scene_set"
   | "cast_update"
   | "humanoid_map"
@@ -4528,6 +4546,8 @@ export type ServerQueryCommandTag =
   | "extension_get"
   | "tuning_get"
   | "tuning_preview"
+  | "scene_panel"
+  | "scene_asset"
   | "cast_get"
   | "review_get"
   | "review_image_get"

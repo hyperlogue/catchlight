@@ -18,6 +18,7 @@ catchlight-editor-view.workspace = true
 catchlight-extension-animations.workspace = true
 catchlight-extension-expressions.workspace = true
 catchlight-extension-humanoid.workspace = true
+catchlight-extension-scene.workspace = true
 catchlight-player.workspace = true
 # The web shows WebP review images; the lock already holds its decoder.
 image = { workspace = true, features = ["jpeg", "webp"] }

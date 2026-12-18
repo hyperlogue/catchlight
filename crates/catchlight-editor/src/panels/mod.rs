@@ -44,6 +44,7 @@ pub enum Slot {
     Controls,
     Expressions,
     Animations,
+    Scene,
     RecordKeys,
     /// The bar over the viewport outside arrange mode.
     EditingBar,
@@ -100,6 +101,7 @@ impl Slot {
             DockPanel::Controls => Self::Controls,
             DockPanel::Expressions => Self::Expressions,
             DockPanel::Animations => Self::Animations,
+            DockPanel::Scene => Self::Scene,
             DockPanel::RecordKeys => Self::RecordKeys,
             DockPanel::Pose => Self::Pose,
             DockPanel::Timeline => Self::Timeline,
@@ -144,6 +146,7 @@ hosted! {
     Controls => controls,
     Expressions => expressions,
     Animations => animations,
+    Scene => scene,
     Model => model,
     Review => review,
     EditingBar => editing_bar,

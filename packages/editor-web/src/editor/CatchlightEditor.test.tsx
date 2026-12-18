@@ -290,7 +290,7 @@ describe("the assembled editor", () => {
     const { container: view, unmount } = await mount(<CatchlightEditor editor={editor} />);
     await settle();
 
-    expect(dockTabs(view)).toEqual(["Params", "Bindings", "Controls", "Expressions", "Animations"]);
+    expect(dockTabs(view)).toEqual(["Params", "Bindings", "Controls", "Expressions", "Animations", "Scene"]);
     await run(() => dockTab(view, "Controls").click());
     await settle();
     expect(dockTab(view, "Controls").hasAttribute("data-active")).toBe(true);

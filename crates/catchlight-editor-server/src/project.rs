@@ -39,7 +39,7 @@ pub enum Standing {
 pub struct Placed {
     pub(crate) key: String,
     saver: Saver,
-    book: Mutex<crate::casts::Book>,
+    pub(crate) book: Mutex<crate::casts::Book>,
 }
 
 enum Saver {

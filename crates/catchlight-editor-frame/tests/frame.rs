@@ -985,3 +985,43 @@ fn a_picture_leaves_the_live_frame_as_it_was() {
     }
     assert_eq!(frame(&mut renderer, &scene, &target, 1.0), before);
 }
+
+#[test]
+fn a_cast_preview_draws_over_clear_or_white_and_keeps_the_edit_camera() {
+    use catchlight_editor_workbench::panels::scene::Action;
+    let mut bench = Bench::new();
+    let (session, scene) = bench.open("assets/characters/lan.clm");
+    let size = [272, 264];
+    let target = Offscreen::new(size);
+    let mut renderer = renderer();
+    bench
+        .workbench
+        .replica_mut(session)
+        .unwrap()
+        .set_viewport(size);
+    let before = scene.lock().camera();
+    let controls = bench.workbench.scene_controls(session).unwrap().unwrap();
+    let mut preview = |action| {
+        bench
+            .workbench
+            .preview_scene(session, &controls.panel, &action)
+            .unwrap();
+    };
+    preview(Action::Play(None));
+    let clear = frame(&mut renderer, &scene, &target, 1.);
+    let style = OverlayStyle::default();
+    assert_eq!(clear.at(1, 1), opaque(style.checker));
+    assert_ne!(clear.at(136, 132), opaque(style.checker));
+    preview(Action::Background);
+    let white = frame(&mut renderer, &scene, &target, 1.);
+    assert_eq!(white.at(1, 1), [255; 4]);
+    assert_ne!(white.at(136, 132), [255; 4]);
+    preview(Action::Focus(1.));
+    preview(Action::Blur(0.005));
+    preview(Action::Observe(0.05));
+    let moved = frame(&mut renderer, &scene, &target, 1.);
+    assert_ne!(moved.rgba, white.rgba);
+    preview(Action::Stop);
+    assert!(scene.lock().preview().is_none());
+    assert_eq!(scene.lock().camera(), before);
+}

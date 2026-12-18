@@ -65,3 +65,44 @@ fn clear_all_scratch_ends_every_deform_and_transform() {
         "the transform is gone"
     );
 }
+
+#[test]
+fn a_hidden_parent_blocks_pose_gestures_but_not_mesh_inspection() {
+    use catchlight_core::BindingParams;
+    let mut view = lan();
+    let (part, _) = two_parts(&view);
+    let mut model = view.model().clone();
+    let parent = model
+        .node(&part)
+        .expect("part")
+        .parent()
+        .expect("parent")
+        .clone();
+    let name = model
+        .node(&parent)
+        .expect("group")
+        .properties
+        .name
+        .to_string();
+    model
+        .update_node(&parent, |n| n.enabled = false)
+        .expect("hide");
+    view.replace_model(&model);
+    view.tick(0.);
+    assert!(view.node_vertices(&part).is_none());
+    assert!(view.node_world_transform(&part).is_none());
+    assert!(
+        view.translation_after_world_delta(&part, Vec2::ONE)
+            .is_none()
+    );
+    assert!(view.mesh_draft(&part).is_ok());
+    let param = model
+        .param_ids()
+        .first()
+        .expect("lan has parameters")
+        .clone();
+    let failure = view
+        .recording(&part, BindingParams::One(param), [0.; 2])
+        .expect_err("hidden");
+    assert!(failure.to_string().contains(&name));
+}

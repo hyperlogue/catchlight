@@ -152,10 +152,11 @@ impl Replica {
     }
 
     pub(super) fn start_pan(&mut self, event: &PointerEvent) {
+        let start = self.scene().lock().camera();
         self.tools.gesture = Gesture::Pan(Pan {
             button: event.button,
             from: event.position,
-            start: self.camera(),
+            start,
         });
         self.changed();
     }

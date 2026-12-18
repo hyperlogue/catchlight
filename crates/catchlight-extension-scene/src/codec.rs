@@ -74,7 +74,15 @@ impl Extension for Scene {
     }
     fn check(&self, model: &Model) -> Vec<Warning> {
         let messages = match self.resolve(model) {
-            Ok(plan) => plan.warnings,
+            Ok(mut plan) => {
+                for (slot, t) in plan.mismatched_slots(model) {
+                    plan.warnings.push(format!(
+                        "Cast slot {slot} differs from its embedded occupant at {} with height {}",
+                        t.position, t.height
+                    ));
+                }
+                plan.warnings
+            }
             Err(e) => vec![e.0],
         };
         messages

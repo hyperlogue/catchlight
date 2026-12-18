@@ -16,7 +16,7 @@ import type {
 import type { Attachment, Backend, BackendLibrary, OkReply, OkReplyWithPayload, Unsubscribe } from "./backend.js";
 import { asProtocolError, expectResult, ProtocolError } from "./backend.js";
 import { Session } from "./session.js";
-import { Viewport } from "@catchlight/player";
+import { Viewport, ScenePlayer, type SceneModule } from "@catchlight/player";
 import type { WasmGpu } from "@catchlight/player";
 import type { WasmModule } from "./wasm.js";
 
@@ -302,6 +302,18 @@ export class Editor {
 
   session(id: SessionId): Session | undefined {
     return this.#sessions.get(id);
+  }
+
+  /** Scene previews have independent playback and a dedicated canvas. */
+  attachScene(canvas: HTMLCanvasElement): Promise<ScenePlayer> {
+    if (!("CastPlayer" in this.#wasm)) throw new Error("This editor build cannot preview scenes.");
+    return ScenePlayer.create(this.#wasm as SceneModule, canvas);
+  }
+
+  onSceneChanged(listener: () => void): Unsubscribe {
+    return this.#backend.onEvent((event) => {
+      if (event.event === "casts_changed" || event.event === "model_changed") listener();
+    });
   }
 
   /** Fires on open, close, edit, or save anywhere. */

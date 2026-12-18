@@ -85,7 +85,7 @@ impl EditorView {
     }
 
     pub fn clear_scratch_deform(&mut self, node: &NodeId) -> bool {
-        let Some(idx) = self.node_idx(node) else {
+        let Some(idx) = self.puppet().node_idx(node) else {
             return false;
         };
         if !self.playback.puppet_mut().clear_scratch_deform(idx) {
@@ -107,7 +107,7 @@ impl EditorView {
     }
 
     pub fn clear_scratch_transform(&mut self, node: &NodeId) -> bool {
-        let Some(idx) = self.node_idx(node) else {
+        let Some(idx) = self.puppet().node_idx(node) else {
             return false;
         };
         self.playback.puppet_mut().clear_scratch_transform(idx)
@@ -138,7 +138,7 @@ impl EditorView {
 
     /// Evaluated part vertices in world coordinates, as the GPU draws them.
     pub fn node_vertices(&self, node: &NodeId) -> Option<Vec<Vec2>> {
-        let idx = self.puppet().node_idx(node)?;
+        let idx = self.node_idx(node)?;
         let NodeKind::Part(part) = &self.puppet().get(idx)?.kind else {
             let mut vertices = Vec::new();
             let mut pending = self.puppet().tree().get_children(idx);
@@ -244,6 +244,7 @@ impl EditorView {
     /// preview and commit agree. A collapsed parent scale leaves the node where
     /// it is rather than at NaN.
     pub fn translation_after_world_delta(&self, node: &NodeId, delta: Vec2) -> Option<Vec3> {
+        self.node_idx(node)?;
         let authored = Vec3::from_array(self.model().node(node)?.properties.transform.translation);
         let parent = self
             .model()
@@ -263,7 +264,9 @@ impl EditorView {
     }
 
     fn node_idx(&self, node: &NodeId) -> Option<NodeIdx> {
-        self.puppet().node_idx(node)
+        self.puppet()
+            .node_idx(node)
+            .filter(|&idx| self.puppet().is_visible(idx))
     }
 }
 

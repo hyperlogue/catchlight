@@ -99,10 +99,16 @@ fn background(in: Full) -> @location(0) vec4f {
     return finish(vec4f(color, 1.0));
 }
 
-// The stage is opaque: the background was drawn into it under the model.
+// Transparent scene previews keep the checkerboard out of the blend passes.
 @fragment
 fn model(in: Full) -> @location(0) vec4f {
-    let color = textureLoad(picture, vec2i(in.position.xy - frame.origin), 0);
+    var color = textureLoad(picture, vec2i(in.position.xy - frame.origin), 0);
+    if (frame.background == 2u && color.a < 1.0) {
+        let tile = floor((in.position.xy - frame.origin) / (frame.scale * CHECKER_TILE * 0.5));
+        let alternate = (u32(tile.x + tile.y) & 1u) != 0u;
+        let checker = select(frame.checker.rgb, frame.checker_alt.rgb, alternate);
+        color = vec4f(color.rgb + (1.0 - color.a) * decode(checker), 1.0);
+    }
     if (srgb_target) {
         return vec4f(color.rgb, 1.0);
     }

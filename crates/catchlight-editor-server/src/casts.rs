@@ -142,13 +142,13 @@ struct History {
 }
 
 pub struct Book {
-    models: BTreeMap<String, Model>,
-    revisions: BTreeMap<String, u64>,
+    pub(crate) models: BTreeMap<String, Model>,
+    pub(crate) revisions: BTreeMap<String, u64>,
     next: u64,
     names: Index,
     snapshots: HashMap<(String, u64), Names>,
     histories: BTreeMap<String, History>,
-    saved: Casts,
+    pub(crate) saved: Casts,
 }
 
 impl Book {

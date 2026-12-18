@@ -126,10 +126,12 @@ impl Replica {
             // picking, the gizmo and a gesture's commit read this revision
             // before the render thread's next frame.
             self.change_scene(|scene| {
+                scene.preview = None;
                 scene.view_mut().replace_model(&model);
                 scene.view_mut().tick(0.0);
             });
             self.model = model;
+            self.panels.scene = Default::default();
             self.queries.get_mut().clear();
             self.model_installed();
             changed = true;
@@ -226,6 +228,7 @@ impl Replica {
 
     pub(crate) fn set_selection(&mut self, node: Option<NodeId>) {
         if self.selection != node {
+            self.panels.scene = Default::default();
             self.panels.bindings.node_selected();
         }
         self.selection = node;

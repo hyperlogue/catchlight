@@ -68,6 +68,10 @@ const SERVER_ITEMS: &[(&str, &str)] = &[
         "Taste",
         "makes the host, with where the person's taste note is kept",
     ),
+    (
+        "scene_panel",
+        "the Form and Panel data types decoded from the scene_panel reply",
+    ),
     ("Attachments", "a command's bytes"),
     ("Payload", "a reply's bytes"),
     (

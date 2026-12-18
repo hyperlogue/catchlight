@@ -295,7 +295,11 @@ impl Workbench {
                     // A save flips a tab's `dirty` without an edit.
                     heard.sessions = true;
                 }
-                Message::Host(Event::SessionsChanged | Event::CastsChanged { .. }) => {
+                Message::Host(Event::CastsChanged { .. }) => {
+                    self.changes.bump();
+                    heard.sessions = true;
+                }
+                Message::Host(Event::SessionsChanged) => {
                     heard.sessions = true;
                 }
                 Message::Host(Event::ReviewChanged { session }) => {
@@ -374,6 +378,9 @@ impl Workbench {
         let mut models = std::mem::take(&mut heard.models);
         if std::mem::take(&mut heard.sessions) {
             self.refresh_tabs();
+            for replica in self.replicas.values_mut() {
+                replica.panels.scene = Default::default();
+            }
             // A Project's save flips `dirty` and `save_problem` with no
             // model change: the session list is all that tells of it.
             models.extend(self.replicas.keys().copied());

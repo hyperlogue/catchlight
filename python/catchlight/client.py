@@ -42,6 +42,15 @@ from .protocol_gen import (
     ModelDiff,
     LimitInfo,
     ModelExport,
+    SceneGet,
+    SceneSet,
+    ScenePanel,
+    SceneApply,
+    SceneAsset,
+    CastGet,
+    CastUpdate,
+    ResponseBodyScene,
+    ResponseBodyCasts,
     Undo,
     Redo,
     Status,
@@ -1065,6 +1074,42 @@ class Client:
         if len(payload) != body.byte_length:
             raise ProtocolError(ErrorCode.BAD_REQUEST, "model_export byte length mismatch")
         return payload
+
+    def scene(self, session: SessionId) -> dict[str, Any]:
+        return self._expect(SceneGet(session=session), ResponseBodyScene).data
+
+    def scene_set(
+        self, session: SessionId, layout: dict[str, Any] | None, *, if_rev: int | None = None,
+    ) -> dict[str, Any]:
+        command = SceneSet(
+            session=session, if_rev=self.require_revision(session, if_rev), layout=layout,
+        )
+        return self._expect(command, ResponseBodyScene).data
+
+    def casts(self, session: SessionId) -> dict[str, Any]:
+        return self._expect(CastGet(session=session), ResponseBodyCasts).data
+
+    def cast_update(self, session: SessionId, update: dict[str, Any]) -> dict[str, Any]:
+        command = CastUpdate(session=session, update=update)
+        return self._expect(command, ResponseBodyCasts).data
+
+    def scene_panel(self, session: SessionId, selection: NodeId | None = None) -> dict[str, Any]:
+        command = ScenePanel(session=session, selection=selection)
+        return self._expect(command, ResponseBodyScene).data
+
+    def scene_apply(
+        self, session: SessionId, change: dict[str, Any], *, if_rev: int,
+    ) -> dict[str, Any]:
+        body = self.send(SceneApply(session=session, if_rev=if_rev, change=change))
+        if not isinstance(body, (ResponseBodyScene, ResponseBodyCasts)):
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"scene_apply answered {body!r}")
+        return body.data
+
+    def scene_asset(self, session: SessionId, model: str, *, if_rev: int) -> bytes:
+        body, data = self.send_with(SceneAsset(session=session, model=model, if_rev=if_rev))
+        if not isinstance(body, ResponseBodyModelExport) or data is None or len(data) != body.byte_length:
+            raise ProtocolError(ErrorCode.BAD_REQUEST, f"invalid scene_asset reply {body!r}")
+        return data
 
     # -- atomic edits and branching history
 

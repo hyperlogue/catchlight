@@ -20,6 +20,7 @@ use crate::tools::vertices::MeshOverlay;
 /// decides.
 #[derive(Debug)]
 pub struct Scene {
+    pub(crate) preview: Option<crate::panels::scene::Preview>,
     view: EditorView,
     camera: Camera,
     /// In physical pixels; `[0, 0]` until a viewport reports its size.
@@ -100,6 +101,7 @@ impl Scene {
     pub(crate) fn new(view: EditorView) -> Self {
         let camera = fitted_camera(&view);
         Self {
+            preview: None,
             view,
             camera,
             viewport: [0, 0],
@@ -130,12 +132,31 @@ impl Scene {
         &mut self.view
     }
 
-    pub const fn camera(&self) -> Camera {
+    pub const fn preview(&self) -> Option<&crate::panels::scene::Preview> {
+        self.preview.as_ref()
+    }
+
+    pub fn camera(&self) -> Camera {
+        if let Some(p) = &self.preview {
+            let c = p.lock().view.camera();
+            return Camera {
+                center: c.center.to_array(),
+                height: c.height,
+            };
+        }
         self.camera
     }
 
-    pub const fn set_camera(&mut self, camera: Camera) {
-        self.camera = camera;
+    pub fn set_camera(&mut self, camera: Camera) {
+        if let Some(p) = &self.preview {
+            let mut c = p.lock();
+            let mut next = c.view.camera();
+            next.center = camera.center.into();
+            next.height = camera.height;
+            let _ = c.view.set_camera(next);
+        } else {
+            self.camera = camera;
+        }
     }
 
     pub const fn viewport(&self) -> [u32; 2] {
@@ -278,6 +299,13 @@ impl Scene {
     /// puppet is still moving; a sweep keeps it moving.
     pub fn advance(&mut self, now: Duration) -> bool {
         let now_ms = now.as_secs_f64() * 1000.0;
+        if let Some(p) = &mut self.preview {
+            let elapsed = p
+                .now
+                .replace(now)
+                .map_or(0., |then| now.saturating_sub(then).as_secs_f64());
+            return p.lock().frame_at(now_ms, elapsed);
+        }
         if let Some(clip) = &mut self.clip {
             let moving = clip.step(&mut self.view, Some(now_ms));
             if let Some(camera) = clip.at().camera {

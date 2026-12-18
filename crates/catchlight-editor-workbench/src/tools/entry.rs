@@ -52,6 +52,10 @@ impl Workbench {
         if !matches!(replica.tools.gesture, Gesture::Idle) {
             return Ok(());
         }
+        if replica.scene().lock().preview.is_some() {
+            replica.start_pan(&event);
+            return Ok(());
+        }
         if replica.mesh().is_some() {
             if replica.pans(&event, tool) {
                 replica.start_pan(&event);

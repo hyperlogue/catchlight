@@ -120,6 +120,7 @@ impl Replica {
             return;
         }
         self.cancel_gesture();
+        self.with_scene(|scene| scene.preview = None);
         let previous = std::mem::replace(
             &mut self.mode,
             match next {

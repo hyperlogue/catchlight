@@ -172,6 +172,27 @@ fn route<'a>(cmd: &'a Cmd, matches: &'a ArgMatches) -> Route<'a> {
         }
         Cmd::Scene { action } => match action {
             cli::SceneCmd::Get => Route::on_session(|session| Command::SceneGet { session }),
+            cli::SceneCmd::Panel { selection } => {
+                Route::on_session(move |session| Command::ScenePanel {
+                    session,
+                    selection: selection.clone(),
+                })
+            }
+            cli::SceneCmd::Apply { file, if_rev } => Route::plain(move |cli| {
+                Ok(Command::SceneApply {
+                    session: resolve_session(cli)?,
+                    if_rev: *if_rev,
+                    change: serde_json::from_str(&args::read_json(file)?)?,
+                })
+            }),
+            cli::SceneCmd::Asset { model, if_rev, out } => Route::plain(move |cli| {
+                let command = Command::SceneAsset {
+                    session: resolve_session(cli)?,
+                    model: model.clone(),
+                    if_rev: *if_rev,
+                };
+                Ok(route::Call::from(command).sibling("out", absolute(out)?))
+            }),
             cli::SceneCmd::Set { file, if_rev } => Route::plain(move |cli| {
                 Ok(Command::SceneSet {
                     session: resolve_session(cli)?,

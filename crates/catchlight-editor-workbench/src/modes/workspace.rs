@@ -72,6 +72,7 @@ pub enum DockTab {
     Controls,
     Expressions,
     Animations,
+    Scene,
 }
 
 /// The tabs the person chose and focus mode: the window's, as the web
@@ -134,6 +135,7 @@ pub enum DockPanel {
     Controls,
     Expressions,
     Animations,
+    Scene,
     /// [`Replica::record_dock`]'s key shelf, in place of the bindings.
     RecordKeys,
     /// The review room's Pose instrument ([`Replica::pose_view`]).
@@ -285,6 +287,7 @@ fn dock_tabs(chosen: DockTab, mode: Mode) -> Vec<TabButton<DockTab>> {
             tab(DockTab::Controls, "Controls"),
             tab(DockTab::Expressions, "Expressions"),
             tab(DockTab::Animations, "Animations"),
+            tab(DockTab::Scene, "Scene"),
         ]);
     }
     tabs
@@ -318,6 +321,7 @@ impl Replica {
             (_, DockTab::Controls) => DockPanel::Controls,
             (_, DockTab::Expressions) => DockPanel::Expressions,
             (_, DockTab::Animations) => DockPanel::Animations,
+            (_, DockTab::Scene) => DockPanel::Scene,
         };
         Workspace {
             mode,

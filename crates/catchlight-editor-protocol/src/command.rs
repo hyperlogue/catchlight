@@ -938,6 +938,23 @@ pub enum Command {
         render: Option<PreviewOptions>,
     },
 
+    /// Controls for the current layout and Project casts.
+    #[serde(rename = "scene_panel")]
+    #[command(ServerQuery)]
+    ScenePanel { session: SessionId, selection: Option<NodeId> },
+    /// Apply one panel action against the snapshot it came from.
+    #[serde(rename = "scene_apply")]
+    #[command(Edit)]
+    SceneApply {
+        session: SessionId,
+        if_rev: u64,
+        #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+        change: serde_json::Value,
+    },
+    /// Fetch one model for a cast preview without writing a file.
+    #[serde(rename = "scene_asset")]
+    #[command(ServerQuery)]
+    SceneAsset { session: SessionId, model: String, if_rev: u64 },
     /// Authored and effective scene layout with resolved layer membership.
     #[serde(rename = "scene_get")]
     #[command(ReplicaQuery)]
@@ -1778,6 +1795,9 @@ impl Command {
             | Self::HumanoidUnmarkZone { session, .. }
             | Self::HumanoidMarkLandmark { session, .. }
             | Self::HumanoidUnmarkLandmark { session, .. }
+            | Self::ScenePanel { session, .. }
+            | Self::SceneApply { session, .. }
+            | Self::SceneAsset { session, .. }
             | Self::SceneGet { session }
             | Self::SceneSet { session, .. }
             | Self::CastGet { session }

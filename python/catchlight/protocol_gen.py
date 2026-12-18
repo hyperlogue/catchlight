@@ -1914,6 +1914,59 @@ class TuningPreview:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ScenePanel:
+    """Controls for the current layout and Project casts."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "scene_panel"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    selection: NodeId | None = None
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class SceneApply:
+    """Apply one panel action against the snapshot it came from."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "scene_apply"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.EDIT
+
+    session: SessionId
+    if_rev: int
+    change: Any
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class SceneAsset:
+    """Fetch one model for a cast preview without writing a file."""
+
+    TAG_FIELD: ClassVar[str] = "cmd"
+    TAG: ClassVar[str] = "scene_asset"
+    CMD: ClassVar[str] = TAG
+    KIND: ClassVar[CommandKind] = CommandKind.SERVER_QUERY
+
+    session: SessionId
+    model: str
+    if_rev: int
+
+    def to_wire(self) -> dict[str, Any]:
+        """This value, as one JSON object: its tag, then every field it set."""
+        return _wire_fields(self)
+
+
+@dataclass(frozen=True, kw_only=True)
 class SceneGet:
     """Authored and effective scene layout with resolved layer membership."""
 
@@ -3169,6 +3222,9 @@ Command = (
     | TuningGet
     | TuningUpdate
     | TuningPreview
+    | ScenePanel
+    | SceneApply
+    | SceneAsset
     | SceneGet
     | SceneSet
     | CastGet
@@ -3313,6 +3369,9 @@ COMMAND_VARIANTS: dict[str, type[Command]] = {
     "tuning_get": TuningGet,
     "tuning_update": TuningUpdate,
     "tuning_preview": TuningPreview,
+    "scene_panel": ScenePanel,
+    "scene_apply": SceneApply,
+    "scene_asset": SceneAsset,
     "scene_get": SceneGet,
     "scene_set": SceneSet,
     "cast_get": CastGet,
@@ -3470,6 +3529,9 @@ COMMAND_KINDS: dict[str, CommandKind] = {
     "tuning_get": CommandKind.SERVER_QUERY,
     "tuning_update": CommandKind.EDIT,
     "tuning_preview": CommandKind.SERVER_QUERY,
+    "scene_panel": CommandKind.SERVER_QUERY,
+    "scene_apply": CommandKind.EDIT,
+    "scene_asset": CommandKind.SERVER_QUERY,
     "scene_get": CommandKind.REPLICA_QUERY,
     "scene_set": CommandKind.EDIT,
     "cast_get": CommandKind.SERVER_QUERY,
@@ -3754,6 +3816,7 @@ EditCommand = (
     | CommandExtensionSet
     | ExtensionDelete
     | TuningUpdate
+    | SceneApply
     | SceneSet
     | CastUpdate
     | HumanoidMap
@@ -3869,6 +3932,8 @@ ServerQueryCommand = (
     | ExtensionGet
     | TuningGet
     | TuningPreview
+    | ScenePanel
+    | SceneAsset
     | CastGet
     | ReviewGet
     | ReviewImageGet
@@ -9046,6 +9111,9 @@ __all__ = [
     "TuningGet",
     "TuningUpdate",
     "TuningPreview",
+    "ScenePanel",
+    "SceneApply",
+    "SceneAsset",
     "SceneGet",
     "SceneSet",
     "CastGet",

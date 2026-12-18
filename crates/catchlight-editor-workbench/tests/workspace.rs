@@ -118,7 +118,8 @@ fn arrange_mode_offers_every_panel() {
             "Bindings",
             "Controls",
             "Expressions",
-            "Animations"
+            "Animations",
+            "Scene"
         ]
     );
     assert!(arrange.side_tabs.iter().all(|t| t.enabled));
@@ -153,7 +154,7 @@ fn mesh_mode_holds_the_structure_and_the_dock() {
     assert!(!mesh.side_tabs[1].enabled);
     assert_eq!(
         mesh.dock_tabs.len(),
-        5,
+        6,
         "the tabs stay; their panels are held"
     );
     assert_eq!(mesh.dock, DockPanel::Held(MESH_HOLDS));
@@ -435,7 +436,8 @@ fn with_no_model_open_the_panels_keep_their_tabs_and_take_nothing() {
             "Bindings",
             "Controls",
             "Expressions",
-            "Animations"
+            "Animations",
+            "Scene"
         ]
     );
     assert!(shown.dock_open && !shown.reset_pose);

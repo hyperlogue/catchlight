@@ -29,9 +29,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use catchlight_core::{EncodedTexture, Model, Puppet, TexId, Vec2};
+use catchlight_editor_workbench::panels::scene::Preview;
 use catchlight_editor_workbench::{
     Backdrop, Background, Content, Look, OverlayStyle, Primitive, Scene,
 };
+use catchlight_scene_render::RenderComposition as _;
 use catchlight_wgpu::{
     FrameTargets, PipelineOptions, PrepareOptions, RenderCache, RenderList, RenderTarget,
     RendererError, WgpuRenderer, create_orthographic_camera_at,
@@ -48,6 +50,8 @@ pub const KEPT_SCENES: usize = 4;
 pub enum FrameError {
     #[error(transparent)]
     Render(#[from] RendererError),
+    #[error("{0}")]
+    Preview(String),
 }
 
 /// Where a frame is drawn.
@@ -154,6 +158,7 @@ struct SceneState {
     identity: u64,
     /// Each scene has its own: a renderer holds one model's textures.
     renderer: WgpuRenderer,
+    preview: Option<catchlight_wgpu::SceneRenderer>,
     cache: Option<RenderCache>,
     /// A copy of the model, sharing its texture bytes, for phase two to
     /// build the cache from with the scene unlocked.
@@ -189,6 +194,7 @@ struct Image {
 /// What phase one copied out of the scene for phase two.
 #[derive(Debug, Default)]
 struct Prepared {
+    preview: Option<Preview>,
     scene: Option<usize>,
     model: bool,
     camera_center: Vec2,
@@ -212,7 +218,7 @@ struct Shown {
 }
 
 impl Shown {
-    const fn of(scene: &Scene) -> Self {
+    fn of(scene: &Scene) -> Self {
         let camera = scene.camera();
         Self {
             background: scene.background(),
@@ -374,11 +380,30 @@ impl FrameRenderer {
         prepared.background = shown.background;
         prepared.style = Some(scene.style());
         prepared.primitives.clear();
-        overlay(scene, &mut prepared.primitives);
+        prepared.preview = if picture {
+            None
+        } else {
+            scene.preview().cloned()
+        };
+        if prepared.preview.is_none() {
+            overlay(scene, &mut prepared.primitives);
+        }
 
         let state = &mut self.scenes[index];
         state.used = self.clock;
         prepared.pending.clear();
+        if let Some(preview) = &prepared.preview {
+            prepared.model = true;
+            prepared.background = if preview.clear {
+                Background::Checker
+            } else {
+                Background::Plain
+            };
+            return Ok(false);
+        }
+        if !picture {
+            state.preview = None;
+        }
         let model = scene.view().model();
         for primitive in &prepared.primitives {
             let Primitive::Image { texture, .. } = primitive else {
@@ -527,27 +552,47 @@ impl FrameRenderer {
         });
         let staged = if prepared.model {
             let stage = Stage::ensure(stage, device, shared, size);
-            let for_stage = pipelines_for(pipelines, device, shared, STAGE_FORMAT);
-            full_pass(
-                &mut encoder,
-                &stage.view,
-                &for_stage.background,
-                stage_bind_group,
-            );
-            state.renderer.update_camera(create_orthographic_camera_at(
-                prepared.camera_height,
-                size[0] as f32 / size[1] as f32,
-                prepared.camera_center,
-            ));
-            let mut submission = state.renderer.submission();
-            state.renderer.render_into(
-                &mut submission,
-                &[&state.list],
-                &mut encoder,
-                RenderTarget::copyable(&stage.view),
-                targets,
-                None,
-            )?;
+            if let Some(preview) = &prepared.preview {
+                let renderer = state.preview.get_or_insert_with(|| {
+                    catchlight_wgpu::SceneRenderer::new(&state.renderer, PrepareOptions::default())
+                });
+                let clear = if preview.clear {
+                    wgpu::Color::TRANSPARENT
+                } else {
+                    wgpu::Color::WHITE
+                };
+                preview
+                    .lock()
+                    .render(
+                        renderer,
+                        RenderTarget::copyable(&stage.view),
+                        size[1],
+                        clear,
+                    )
+                    .map_err(|e| FrameError::Preview(e.to_string()))?;
+            } else {
+                let for_stage = pipelines_for(pipelines, device, shared, STAGE_FORMAT);
+                full_pass(
+                    &mut encoder,
+                    &stage.view,
+                    &for_stage.background,
+                    stage_bind_group,
+                );
+                state.renderer.update_camera(create_orthographic_camera_at(
+                    prepared.camera_height,
+                    size[0] as f32 / size[1] as f32,
+                    prepared.camera_center,
+                ));
+                let mut submission = state.renderer.submission();
+                state.renderer.render_into(
+                    &mut submission,
+                    &[&state.list],
+                    &mut encoder,
+                    RenderTarget::copyable(&stage.view),
+                    targets,
+                    None,
+                )?;
+            }
             Some(&stage.bind_group)
         } else {
             None
@@ -632,6 +677,7 @@ impl FrameRenderer {
             key,
             identity,
             renderer,
+            preview: None,
             cache: None,
             waiting: None,
             failed: None,

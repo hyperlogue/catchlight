@@ -17,6 +17,25 @@ use crate::{brief, character_job, extension, official, review, version};
 #[derive(Subcommand)]
 pub enum SceneCmd {
     Get,
+    /// Inspect the editor controls for a selected subtree.
+    Panel {
+        #[arg(long)]
+        selection: Option<catchlight_editor_protocol::NodeId>,
+    },
+    /// Apply a scene panel change from JSON.
+    Apply {
+        file: String,
+        #[arg(long)]
+        if_rev: u64,
+    },
+    /// Export a cast model at the revision from scene panel.
+    Asset {
+        model: String,
+        #[arg(long)]
+        if_rev: u64,
+        #[arg(long)]
+        out: String,
+    },
     /// A layout JSON file or - for stdin. Use null to remove the layout.
     Set {
         file: String,

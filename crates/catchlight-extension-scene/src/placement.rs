@@ -46,6 +46,17 @@ impl Transform {
         Ok(())
     }
 
+    fn anchor_point(&self, bounds: Bounds2, landmark: Option<Vec2>) -> Vec2 {
+        let size = bounds.max - bounds.min;
+        match &self.anchor {
+            Anchor::Named(s) if s == "origin" => Vec2::ZERO,
+            Anchor::Named(s) if s == "center" => bounds.min + size * 0.5,
+            Anchor::Named(_) => bounds.min + size * Vec2::new(0.5, 0.),
+            Anchor::Point(p) => bounds.min + size * *p,
+            Anchor::Landmark { fallback, .. } => landmark.unwrap_or(bounds.min + size * *fallback),
+        }
+    }
+
     pub fn matrix(
         &self,
         reference_height: f32,
@@ -55,13 +66,7 @@ impl Transform {
         self.validate()?;
         let size = bounds.max - bounds.min;
         let scale = reference_height * self.height / size.y;
-        let anchor = match &self.anchor {
-            Anchor::Named(s) if s == "origin" => Vec2::ZERO,
-            Anchor::Named(s) if s == "center" => bounds.min + size * 0.5,
-            Anchor::Named(_) => bounds.min + size * Vec2::new(0.5, 0.),
-            Anchor::Point(p) => bounds.min + size * *p,
-            Anchor::Landmark { fallback, .. } => landmark.unwrap_or(bounds.min + size * *fallback),
-        };
+        let anchor = self.anchor_point(bounds, landmark);
         let sx = if self.flip_x { -scale } else { scale };
         let m = Mat4::from_translation(self.position.extend(0.))
             * Mat4::from_scale(glam::Vec3::new(sx, scale, 1.))
@@ -127,10 +132,20 @@ fn easing() -> String {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Shot {
+    pub frame_all: bool,
     pub frame: Vec<String>,
     pub moves: Vec<CameraMove>,
     #[serde(flatten)]
     pub camera: Camera,
+}
+
+impl Shot {
+    fn frame_all() -> Self {
+        Self {
+            frame_all: true,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -142,7 +157,7 @@ pub struct Cast {
     pub enabled: BTreeMap<NodeId, bool>,
     #[serde(default)]
     pub cleared: Vec<String>,
-    #[serde(default)]
+    #[serde(default = "Shot::frame_all")]
     pub shot: Shot,
 }
 
@@ -272,22 +287,91 @@ impl Layout {
 }
 
 impl ResolvedPlacement {
+    fn landmark(&self, model: &Model, rest: &Puppet) -> Result<Option<Vec2>> {
+        Ok(
+            if let Anchor::Landmark { landmark, .. } = &self.transform.anchor
+                && let Some((part, _)) = model
+                    .extension::<Humanoid>()
+                    .ok()
+                    .and_then(|h| h.landmark(landmark))
+                && self.routes.layers.contains_key(&part)
+            {
+                let g = EvaluatedGeometry::new(model, rest).map_err(|e| Error(e.to_string()))?;
+                Body::landmark_named(model, &g, landmark).map_err(|e| Error(e.to_string()))?
+            } else {
+                None
+            },
+        )
+    }
+
     pub fn matrix(&self, model: &Model, rest: &Puppet, reference_height: f32) -> Result<Mat4> {
         let bounds = character_bounds(model, rest, &self.routes, None)?
             .ok_or_else(|| Error("character has no visible artwork".into()))?;
-        let landmark = if let Anchor::Landmark { landmark, .. } = &self.transform.anchor
-            && let Some((part, _)) = model
-                .extension::<Humanoid>()
-                .ok()
-                .and_then(|h| h.landmark(landmark))
-            && self.routes.layers.contains_key(&part)
-        {
-            let g = EvaluatedGeometry::new(model, rest).map_err(|e| Error(e.to_string()))?;
-            Body::landmark_named(model, &g, landmark).map_err(|e| Error(e.to_string()))?
-        } else {
-            None
-        };
+        let landmark = self.landmark(model, rest)?;
         self.transform.matrix(reference_height, bounds, landmark)
+    }
+}
+
+impl Plan {
+    /// Rest measurements for the editor and model checker. Embedded artwork
+    /// keeps its authored transform even when it disagrees with the preset.
+    pub fn mismatched_slots(&self, model: &Model) -> BTreeMap<String, Transform> {
+        let mut rest = None;
+        let mut mismatches = BTreeMap::new();
+        let height = self.layout.reference_height;
+        for layer in self.layout.layers() {
+            for item in &layer.items {
+                let Item::Slot { id, cast_slot } = item else {
+                    continue;
+                };
+                let Some(occupant) = &cast_slot.default_occupant else {
+                    continue;
+                };
+                let rest = rest.get_or_insert_with(|| {
+                    let mut p = Puppet::new(model);
+                    p.tick(model, 0.);
+                    p
+                });
+                let placement = ResolvedPlacement {
+                    layer: layer.id.clone(),
+                    root: Some(occupant.node.clone()),
+                    transform: cast_slot.transform(),
+                    routes: Routes {
+                        layers: self
+                            .routes
+                            .iter()
+                            .filter(|(_, r)| r.owner == *id)
+                            .map(|(n, r)| (n.clone(), r.layer.clone()))
+                            .collect(),
+                    },
+                };
+                let Ok(Some(bounds)) = character_bounds(model, rest, &placement.routes, None)
+                else {
+                    continue;
+                };
+                let Ok(landmark) = placement.landmark(model, rest) else {
+                    continue;
+                };
+                let position = placement.transform.anchor_point(bounds, landmark);
+                let ratio = (bounds.max.y - bounds.min.y) / height;
+                if (position.distance(cast_slot.position) > 0.001 * height
+                    || (ratio - cast_slot.height).abs() > 0.001)
+                    && ratio.is_finite()
+                    && ratio > 0.
+                    && position.is_finite()
+                {
+                    mismatches.insert(
+                        id.clone(),
+                        Transform {
+                            position,
+                            height: ratio,
+                            ..placement.transform
+                        },
+                    );
+                }
+            }
+        }
+        mismatches
     }
 }
 
