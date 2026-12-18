@@ -526,12 +526,14 @@ impl View {
                 t.text_dim
             }))
             .children(line.how.map(|how| {
-                Button::new("review-brief-how", how)
-                    .compact(true)
-                    .variant(ButtonVariant::Text)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.act(cx, |workbench| workbench.open_how_it_was_made(session));
-                    }))
+                row().child(
+                    Button::new("review-brief-how", how)
+                        .compact(true)
+                        .variant(ButtonVariant::Text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.act(cx, |workbench| workbench.open_how_it_was_made(session));
+                        })),
+                )
             }))
     }
 

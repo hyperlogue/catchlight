@@ -5,7 +5,8 @@
 //! changes them.
 
 use catchlight_editor_protocol::{
-    BriefInfo, CharacterJobInfo, Command, JobUnit, Reply, ResponseBody, ReviewAuthor, SessionId,
+    BriefInfo, CharacterJobInfo, Command, JobFileState, JobUnit, Reply, ResponseBody, ReviewAuthor,
+    SessionId,
 };
 use catchlight_editor_server::Unit;
 
@@ -24,6 +25,8 @@ pub struct How {
     read: Option<Read>,
     error: Option<String>,
     all_tunings: bool,
+    /// The unit whose whole prompt shows.
+    whole_prompt: Option<JobUnit>,
 }
 
 #[derive(Debug)]
@@ -36,14 +39,19 @@ struct Read {
 /// One unit of the job: what makes a part of the character.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HowUnit {
+    pub unit: JobUnit,
     pub title: &'static str,
     /// As in "Gemini · gemini-3-pro-image-preview".
     pub service: String,
     /// As in "Asked once", "Not asked yet".
     pub asked: String,
+    /// Its prompt as one paragraph, cut short unless it shows whole.
     pub prompt: String,
     /// "Default prompt" or "Edited prompt".
     pub prompt_label: &'static str,
+    /// "Show the whole prompt" or "Show less", when it is long.
+    pub prompt_toggle: Option<&'static str>,
+    pub prompt_whole: bool,
     /// Who chose its service or prompt, when someone did.
     pub by: Option<String>,
     /// An agent chose them.
@@ -92,6 +100,9 @@ pub struct HowView {
     pub change: Option<&'static str>,
     pub close: &'static str,
 }
+
+/// The characters of a prompt shown until the person asks for all of it.
+const PROMPT_SHOWN: usize = 240;
 
 const fn unit_name(unit: JobUnit) -> &'static str {
     match unit {
@@ -144,7 +155,7 @@ impl Read {
         })
     }
 
-    fn units(&self, job: &CharacterJobInfo) -> Vec<HowUnit> {
+    fn units(&self, job: &CharacterJobInfo, whole: Option<JobUnit>) -> Vec<HowUnit> {
         job.units
             .iter()
             .map(|unit| {
@@ -156,14 +167,40 @@ impl Read {
                     .map(|provider| provider.model.clone());
                 let by = self.by(&[format!("service:{name}"), format!("prompt:{name}")]);
                 let asked = job.responses.iter().filter(|r| r.unit == unit.unit).count();
+                let given = asked == 0
+                    && !unit.files.is_empty()
+                    && unit.files.iter().all(|key| {
+                        job.files
+                            .iter()
+                            .any(|file| &file.key == key && file.state == JobFileState::Given)
+                    });
+                let paragraph = unit.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+                let long = paragraph.chars().count() > PROMPT_SHOWN;
+                let shows_whole = whole == Some(unit.unit);
                 HowUnit {
+                    unit: unit.unit,
                     title: unit_title(Unit::from(unit.unit)),
                     service: model.map_or_else(
                         || service_name(unit.service).to_owned(),
                         |model| format!("{} · {model}", service_name(unit.service)),
                     ),
-                    asked: times(asked),
-                    prompt: unit.prompt.clone(),
+                    asked: if given {
+                        "Given as files, never asked for".to_owned()
+                    } else {
+                        times(asked)
+                    },
+                    prompt: if long && !shows_whole {
+                        let cut: String = paragraph.chars().take(PROMPT_SHOWN).collect();
+                        format!("{}…", cut.trim_end())
+                    } else {
+                        paragraph
+                    },
+                    prompt_toggle: long.then_some(if shows_whole {
+                        "Show less"
+                    } else {
+                        "Show the whole prompt"
+                    }),
+                    prompt_whole: shows_whole,
                     prompt_label: if unit.prompt_edited {
                         "Edited prompt"
                     } else {
@@ -240,6 +277,7 @@ impl Workbench {
         how.open = Some(session);
         how.error = None;
         how.all_tunings = false;
+        how.whole_prompt = None;
         if how
             .read
             .as_ref()
@@ -259,6 +297,12 @@ impl Workbench {
     /// Shows every tuning, or only the changed ones.
     pub fn show_all_tunings(&mut self, all: bool) {
         self.how().all_tunings = all;
+    }
+
+    /// Shows `unit`'s whole prompt, or cuts it short again.
+    pub fn toggle_whole_prompt(&mut self, unit: JobUnit) {
+        let how = self.how();
+        how.whole_prompt = (how.whole_prompt != Some(unit)).then_some(unit);
     }
 
     /// Opens the character job's own panel on the character, in manual
@@ -379,7 +423,7 @@ impl Workbench {
         };
         let changed = job.rig.tuning.iter().filter(|t| t.value.is_some()).count();
         let total = job.rig.tuning.len();
-        view.units = read.units(job);
+        view.units = read.units(job, how.whole_prompt);
         view.rig = read.rig(job);
         view.tunings_heading = format!("Tunings · {changed} of {total} changed");
         view.tunings = read.tunings(job, how.all_tunings);

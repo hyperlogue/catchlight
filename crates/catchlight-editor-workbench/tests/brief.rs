@@ -342,6 +342,13 @@ fn how_it_was_made_reads_the_job_and_says_who_set_each_setting() {
             .all(|u| u.asked == "Not asked yet" && !u.prompt.is_empty())
     );
     assert!(how.units[0].service.starts_with("Gemini"));
+    let body = &how.units[0];
+    assert!(body.prompt.ends_with('…') && !body.prompt.contains('\n'));
+    assert_eq!(body.prompt_toggle, Some("Show the whole prompt"));
+    room.wb().toggle_whole_prompt(body.unit);
+    let whole = room.how();
+    assert!(whole.units[0].prompt_whole && whole.units[0].prompt.len() > body.prompt.len());
+    assert_eq!(whole.units[0].prompt_toggle, Some("Show less"));
     let blush = how.rig.iter().find(|row| row.label == "Blush").unwrap();
     assert_eq!(blush.value, "Off");
     assert_eq!(

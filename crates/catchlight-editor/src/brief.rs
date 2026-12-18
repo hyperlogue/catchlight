@@ -329,18 +329,16 @@ impl Shell {
                         .child(
                             view.units
                                 .iter()
-                                .fold(section(), |list, unit| list.child(how_unit(unit))),
+                                .fold(section(), |list, unit| list.child(how_unit(unit, cx))),
                         ),
                 )
                 .child(
                     column()
                         .gap(px(6.0))
                         .child(heading(view.rig_heading))
-                        .child(
-                            view.rig
-                                .iter()
-                                .fold(section(), |list, setting| list.child(how_row(setting))),
-                        ),
+                        .child(view.rig.iter().fold(section(), |list, setting| {
+                            list.child(how_row(setting, false))
+                        })),
                 );
             let toggle = view.tunings_toggle.clone().map(|label| {
                 let all = label.starts_with("Show all");
@@ -356,7 +354,7 @@ impl Shell {
             } else {
                 view.tunings
                     .iter()
-                    .fold(section(), |list, tuning| list.child(how_row(tuning)))
+                    .fold(section(), |list, tuning| list.child(how_row(tuning, true)))
                     .into_any_element()
             };
             body = body.child(
@@ -402,7 +400,19 @@ impl Shell {
     }
 }
 
-fn how_unit(unit: &HowUnit) -> Div {
+fn how_unit(unit: &HowUnit, cx: &mut Context<Shell>) -> Div {
+    let which = unit.unit;
+    let toggle = unit.prompt_toggle.map(|label| {
+        Button::new(
+            SharedString::from(format!("how-prompt-{}", unit.title)),
+            label,
+        )
+        .compact(true)
+        .variant(ButtonVariant::Text)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.act(cx, |wb| wb.toggle_whole_prompt(which));
+        }))
+    });
     line()
         .child(
             column()
@@ -425,21 +435,25 @@ fn how_unit(unit: &HowUnit) -> Div {
                     div()
                         .text_size(px(11.5))
                         .text_color(TOKENS.text_secondary)
-                        .line_clamp(3)
                         .child(unit.prompt.clone()),
-                ),
+                )
+                .children(toggle.map(|toggle| row().child(toggle))),
         )
         .children(by(unit.by.as_ref(), unit.agent))
 }
 
-fn how_row(setting: &HowRow) -> Div {
+fn how_row(setting: &HowRow, key: bool) -> Div {
     line()
         .child(
             column()
                 .flex_1()
                 .min_w_0()
                 .gap(px(1.0))
-                .child(Label::mono(setting.label.clone()))
+                .child(if key {
+                    Label::mono(setting.label.clone())
+                } else {
+                    Label::new(setting.label.clone())
+                })
                 .when(!setting.doc.is_empty(), |c| {
                     c.child(dim(setting.doc.clone()))
                 }),
