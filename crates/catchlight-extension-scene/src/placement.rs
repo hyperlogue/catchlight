@@ -118,11 +118,29 @@ pub struct CameraMove {
     pub start: f64,
     pub center: Vec2,
     pub height: f32,
+    /// Omission keeps the magnification at the start of the move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dolly: Option<f32>,
     #[serde(default = "duration")]
     pub duration: f64,
     #[serde(default = "easing")]
     pub easing: String,
 }
+impl CameraMove {
+    pub fn validate(&self) -> Result<()> {
+        if !self.start.is_finite() || self.start < 0. {
+            return Err(Error("invalid camera move start".into()));
+        }
+        Camera {
+            center: self.center,
+            height: self.height,
+            dolly: self.dolly.unwrap_or_default(),
+            ..Camera::default()
+        }
+        .validate()
+    }
+}
+
 const fn duration() -> f64 {
     1.2
 }
@@ -504,12 +522,8 @@ impl Cast {
             }
         }
         for m in &self.shot.moves {
-            if !m.start.is_finite()
-                || m.start < 0.
-                || !m.center.is_finite()
-                || !m.height.is_finite()
-                || m.height <= 0.
-                || std::time::Duration::try_from_secs_f64(m.duration).is_err()
+            m.validate()?;
+            if std::time::Duration::try_from_secs_f64(m.duration).is_err()
                 || !matches!(
                     m.easing.as_str(),
                     "linear" | "ease_in" | "ease_out" | "ease_in_out"

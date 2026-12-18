@@ -20,6 +20,7 @@ const fn item(plane: usize, mode: BlendMode, sigma: f32) -> SceneItem {
         blend_mode: mode,
         sigma,
         offset: Vec2::ZERO,
+        scale: 1.,
     }
 }
 fn art(build: &mut common::Build, width: f32, rgba: [u8; 4]) -> NodeId {
@@ -805,4 +806,111 @@ fn disk_aperture_matches_a_circular_convolution_and_switches_without_reloading()
         }
     }
     assert_eq!(draw(BlurMode::Gaussian, 4., 1), gaussian);
+}
+
+#[test]
+fn small_zoom_and_dolly_reproject_from_the_original_blur_without_drift() {
+    let mut ctx = target();
+    ctx.resize(512, 256);
+    let view = ctx.target().create_view(&Default::default());
+    let mut model = common::Build::new();
+    let routes = HashMap::from([(art(&mut model, 320., [255; 4]), 0)]);
+    let mut puppet = Puppet::new(&model.model);
+    puppet.tick(&model.model, 0.);
+    let sources = [SceneInstance {
+        model: &model.model,
+        puppet: &puppet,
+        routes: &routes,
+    }];
+    let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
+    let draw = |renderer: &mut SceneRenderer, zoom: f32, scale: f32, pan: f32, sigma: f32| {
+        let layer = SceneItem {
+            scale,
+            offset: Vec2::new(8., 0.),
+            ..item(0, BlendMode::Normal, sigma * zoom)
+        };
+        let stats = renderer
+            .render(
+                &sources,
+                &[layer],
+                Framing {
+                    height: 256. / zoom,
+                    center: Vec2::new(16. + pan, 0.),
+                },
+                RenderTarget::copyable(&view),
+                wgpu::Color::TRANSPARENT,
+            )
+            .unwrap();
+        assert_eq!(stats.filters + stats.blur_cache_hits, 1);
+        stats.blur_cache_hits
+    };
+    for mode in [BlurMode::Gaussian, BlurMode::Disk] {
+        renderer.blur_mode = mode;
+        for _ in 0..2 {
+            assert_eq!(draw(&mut renderer, 1., 1., 0., 2.), 0);
+        }
+        let original = ctx.read_rgba().unwrap();
+        let alpha = |pixels: &[u8], x: usize| f32::from(pixels[(128 * 512 + x) * 4 + 3]);
+        for (zoom, scale) in [(1.008, 1.), (1.004, 1.004), (1., 1.008), (0.992, 1.)] {
+            assert_eq!(draw(&mut renderer, zoom, scale, 0., 2.), 1);
+            let current = ctx.read_rgba().unwrap();
+            assert!(current != original);
+            for x in 8..504 {
+                let source = 255.5 + (x as f32 - 255.5) / (zoom * scale);
+                let left = source.floor() as usize;
+                let expected = alpha(&original, left) * (1. - source.fract())
+                    + alpha(&original, left + 1) * source.fract();
+                assert!(
+                    (alpha(&current, x) - expected).abs() <= 1.,
+                    "{mode:?} {zoom} {scale} {x}"
+                );
+            }
+        }
+        // Stationary sky while the reference plane moves.
+        assert_eq!(draw(&mut renderer, 1.004, 1. / 1.004, 0., 2.), 1);
+        assert!(ctx.read_rgba().unwrap() == original);
+        // A wider crop consumes some of the eight pixels of available margin.
+        assert_eq!(draw(&mut renderer, 0.992, 1., 7., 2.), 0);
+        assert_eq!(draw(&mut renderer, 1., 1., 7., 2.), 1);
+        assert_eq!(draw(&mut renderer, 1.004, 1., 7., 2.), 0);
+        assert_eq!(draw(&mut renderer, 1.004, 1., 7., 2.), 0);
+        assert_eq!(draw(&mut renderer, 1.004, 1., 7., 2.), 1);
+        assert_eq!(draw(&mut renderer, 1.004, 1., 7., 2.01), 0);
+    }
+}
+
+#[test]
+fn zoom_reversals_refresh_pixels_without_reallocating_textures() {
+    let ctx = target();
+    let view = ctx.target().create_view(&Default::default());
+    let mut model = common::Build::new();
+    let routes = HashMap::from([(art(&mut model, 1., [255; 4]), 0)]);
+    let mut puppet = Puppet::new(&model.model);
+    puppet.tick(&model.model, 0.);
+    let sources = [SceneInstance {
+        model: &model.model,
+        puppet: &puppet,
+        routes: &routes,
+    }];
+    let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
+    let mut draw = |zoom: f32| {
+        renderer
+            .render(
+                &sources,
+                &[item(0, BlendMode::Normal, 2. * zoom)],
+                Framing::centered(2. / zoom),
+                RenderTarget::copyable(&view),
+                wgpu::Color::TRANSPARENT,
+            )
+            .unwrap()
+    };
+    draw(1.05);
+    draw(1.05);
+    for zoom in [0.95, 1.05, 0.95, 1.05] {
+        for hits in [0, 0, 1] {
+            let stats = draw(zoom);
+            assert_eq!(stats.blur_cache_hits, hits);
+            assert_eq!(stats.intermediates_created, 0);
+        }
+    }
 }

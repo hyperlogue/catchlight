@@ -188,6 +188,8 @@ function ScenePreview({ session, preview }: { session: Session; preview: Preview
         onClick={() => adjust(p => { p.camera.defocusStrength = Math.max(0, p.camera.defocusStrength + d * 0.0025); })}>Blur {d < 0 ? "−" : "+"}</button>)}
       {[-1, 1].map(d => <button key={"eye" + d} type="button"
         onClick={() => adjust(p => { const [x,y] = p.camera.observer; p.camera.observer = [x + d * 0.05, y]; })}>Observer {d < 0 ? "←" : "→"}</button>)}
+      {[-1, 1].map(d => <button key={"dolly" + d} type="button"
+        onClick={() => adjust(p => { p.camera.dolly = Math.max(-0.95, p.camera.dolly + d * 0.05); })}>Dolly {d < 0 ? "out" : "in"}</button>)}
       {[-1, 1].map(d => <button key={"zoom" + d} type="button"
         onClick={() => adjust(p => { const {center,height} = p.camera.current; p.camera.moveTo({ center, height: height * 2 ** -d }); })}>Zoom {d < 0 ? "−" : "+"}</button>)}
     </div>}

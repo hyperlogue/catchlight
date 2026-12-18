@@ -538,7 +538,11 @@ impl Composition {
         if !aspect.is_finite() || aspect <= 0. {
             return Err(Error("invalid viewport aspect".into()));
         }
-        let mut union = None;
+        let mut planes = vec![None; self.plan.layout.planes.len()];
+        let mut include = |plane: usize, b: Bounds2| {
+            let slot = &mut planes[plane];
+            *slot = Some(slot.map_or(b, |prior| Bounds2::union(prior, b)));
+        };
         for id in ids {
             let Some(i) = self.index(id)? else { continue };
             let a = &self.instances[i];
@@ -546,25 +550,61 @@ impl Composition {
             let mut rest = Puppet::new(a.playback.model());
             rest.set_enabled_overrides(a.playback.model(), a.enabled.clone());
             rest.tick_with_root(a.playback.model(), a.root, 0.);
-            if let Some(bounds) = character_bounds(a.playback.model(), &rest, &subset, zone)? {
-                union = Some(union.map_or(bounds, |a| Bounds2::union(a, bounds)));
+            if let Some(bounds) = character_bounds(a.playback.model(), &rest, &subset, zone)?
+                && let Some(c) = self
+                    .contributions
+                    .iter()
+                    .find(|c| c.instance == i && (i != 0 || c.owner == *id))
+            {
+                include(c.plane, bounds);
             }
         }
         if ids.is_empty() {
             for a in &self.instances {
-                if let Some(b) = a.playback.bounds() {
-                    union = Some(union.map_or(b, |a| Bounds2::union(a, b)));
-                }
+                let puppet = a.playback.puppet();
+                crate::readout::drawables(a.playback.model(), puppet, |_, idx, part| {
+                    let Some(part) = part else { return };
+                    let Some(slot) = puppet.node_id(idx).and_then(|node| a.parts.get(node)) else {
+                        return;
+                    };
+                    let plane = self.contributions[*slot].plane;
+                    for point in crate::readout::posed(part, puppet.transforms().get(idx)) {
+                        include(
+                            plane,
+                            Bounds2 {
+                                min: point,
+                                max: point,
+                            },
+                        );
+                    }
+                });
             }
         }
-        Ok(union.and_then(|b| {
-            let size = b.max - b.min;
-            let height = size.y.max(size.x / aspect) * 1.05;
-            (height > 0. && height.is_finite()).then_some(Framing {
-                center: (b.min + b.max) * 0.5,
-                height,
-            })
-        }))
+        // The camera center is in world units. Find it before scaling each
+        // plane about that center, then fit the furthest projected edge.
+        let mut projected = Vec::new();
+        for (i, bounds) in planes.into_iter().enumerate() {
+            let Some(b) = bounds else { continue };
+            let effect = self.effects(i, 1.)?;
+            projected.push((
+                Bounds2 {
+                    min: b.min + effect.offset,
+                    max: b.max + effect.offset,
+                },
+                effect.scale,
+            ));
+        }
+        let Some(union) = projected.iter().map(|(b, _)| *b).reduce(Bounds2::union) else {
+            return Ok(None);
+        };
+        let center = (union.min + union.max) * 0.5;
+        let half = projected
+            .into_iter()
+            .fold(Vec2::ZERO, |extent, (b, scale)| {
+                extent.max((center - b.min).max(b.max - center) * scale)
+            });
+        let height = half.y.max(half.x / aspect) * 2. * 1.05;
+        Ok((height > 0. && height.is_finite()).then_some(Framing { center, height }))
     }
     pub fn effects(&self, plane: usize, viewport_height: f32) -> Result<Effects> {
         let p = self
@@ -600,6 +640,7 @@ impl Composition {
         } else {
             Effects {
                 offset: -camera.observer * self.plan.layout.reference_height,
+                scale: 1. + camera.dolly,
                 sigma: 0.,
             }
         };
@@ -682,10 +723,34 @@ impl Composition {
 pub struct View {
     initial: Camera,
     motion: CameraMotion,
-    moves: Vec<(f64, Framing, CameraTransition)>,
+    moves: Vec<TimedMove>,
+    dolly: Option<DollyMove>,
     time: f64,
     pub paused: bool,
 }
+#[derive(Debug, Clone, Copy)]
+struct TimedMove {
+    start: f64,
+    target: Framing,
+    dolly: Option<f32>,
+    curve: CameraTransition,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DollyMove {
+    start: f64,
+    from: f32,
+    to: f32,
+    curve: CameraTransition,
+}
+
+impl DollyMove {
+    fn at(self, time: f64) -> f32 {
+        let t = self.curve.progress(time - self.start);
+        (f64::from(self.from) * (1. - t) + f64::from(self.to) * t) as f32
+    }
+}
+
 const fn frame(c: Camera) -> Framing {
     Framing {
         center: c.center,
@@ -715,6 +780,7 @@ impl View {
                 height: c.height,
             }),
             moves: Vec::new(),
+            dolly: None,
             time: 0.,
             paused: false,
         }
@@ -723,24 +789,18 @@ impl View {
         camera.validate()?;
         let mut view = Self::new(camera);
         for m in moves {
-            if !m.start.is_finite()
-                || m.start < 0.
-                || !m.center.is_finite()
-                || !m.height.is_finite()
-                || m.height <= 0.
-            {
-                return Err(Error("invalid camera move".into()));
-            }
-            view.moves.push((
-                m.start,
-                Framing {
+            m.validate()?;
+            view.moves.push(TimedMove {
+                start: m.start,
+                target: Framing {
                     center: m.center,
                     height: m.height,
                 },
-                transition(m.duration, &m.easing)?,
-            ));
+                dolly: m.dolly,
+                curve: transition(m.duration, &m.easing)?,
+            });
         }
-        view.moves.sort_by(|a, b| a.0.total_cmp(&b.0));
+        view.moves.sort_by(|a, b| a.start.total_cmp(&b.start));
         view.seek(0.)?;
         Ok(view)
     }
@@ -750,60 +810,100 @@ impl View {
         }
         self.time = seconds;
         self.motion = CameraMotion::new(frame(self.initial));
+        self.dolly = None;
         let mut elapsed = 0.;
-        for &(start, target, curve) in self.moves.iter().take_while(|m| m.0 <= seconds) {
-            self.motion.advance(start - elapsed);
-            self.motion.move_to(target, curve);
-            elapsed = start;
+        for m in self.moves.iter().take_while(|m| m.start <= seconds) {
+            self.motion.advance(m.start - elapsed);
+            self.motion.move_to(m.target, m.curve);
+            let from = self.dolly.map_or(self.initial.dolly, |d| d.at(m.start));
+            self.dolly = Some(DollyMove {
+                start: m.start,
+                from,
+                to: m.dolly.unwrap_or(from),
+                curve: m.curve,
+            });
+            elapsed = m.start;
         }
         self.motion.advance(seconds - elapsed);
         Ok(())
     }
     #[must_use]
-    pub const fn camera(&self) -> Camera {
+    pub fn camera(&self) -> Camera {
         let current = self.motion.framing();
         Camera {
             center: current.center,
             height: current.height,
+            dolly: self.dolly.map_or(self.initial.dolly, |d| d.at(self.time)),
             ..self.initial
         }
     }
     pub fn set_camera(&mut self, c: Camera) -> Result<()> {
         c.validate()?;
         if frame(c) == self.motion.framing() {
+            // An observer update must not interrupt an in-flight dolly.
+            if c.dolly != self.camera().dolly {
+                self.dolly = None;
+                self.initial.dolly = c.dolly;
+            }
             self.initial = Camera {
                 center: self.initial.center,
                 height: self.initial.height,
+                dolly: self.initial.dolly,
                 ..c
             };
         } else {
             self.moves.clear();
+            self.dolly = None;
             self.motion = CameraMotion::new(frame(c));
             self.initial = c;
         }
         Ok(())
     }
     pub fn move_to(&mut self, target: Framing, curve: CameraTransition) -> Result<()> {
+        self.move_to_with_dolly(target, None, curve)
+    }
+    pub fn move_to_with_dolly(
+        &mut self,
+        target: Framing,
+        dolly: Option<f32>,
+        curve: CameraTransition,
+    ) -> Result<()> {
         let from = self.camera();
-        if !self.motion.move_to(target, curve) {
-            return Err(Error("invalid scene camera target".into()));
+        Camera {
+            center: target.center,
+            height: target.height,
+            dolly: dolly.unwrap_or(from.dolly),
+            ..from
         }
+        .validate()?;
         self.initial = from;
-        self.time = 0.;
-        self.moves = vec![(0., target, curve)];
-        Ok(())
+        self.moves = vec![TimedMove {
+            start: 0.,
+            target,
+            dolly,
+            curve,
+        }];
+        self.seek(0.)
     }
     pub fn advance(&mut self, dt: f64) -> bool {
         if self.paused || !dt.is_finite() || self.moves.is_empty() {
             return false;
         }
         let time = self.time + dt.max(0.);
-        if self.moves.iter().any(|m| m.0 > self.time && m.0 <= time) {
+        if self
+            .moves
+            .iter()
+            .any(|m| m.start > self.time && m.start <= time)
+        {
             let _ = self.seek(time);
         } else {
             self.time = time;
             self.motion.advance(dt);
         }
-        self.motion.moving() || self.moves.last().is_some_and(|m| m.0 > time)
+        self.motion.moving()
+            || self
+                .dolly
+                .is_some_and(|d| d.from != d.to && d.curve.progress(time - d.start) < 1.)
+            || self.moves.last().is_some_and(|m| m.start > time)
     }
 }

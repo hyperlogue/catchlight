@@ -64,6 +64,16 @@ impl CameraTransition {
         easing: CameraEasing::Linear,
     };
 
+    /// Eased fraction shared by framing and scene camera controls.
+    #[must_use]
+    pub fn progress(self, elapsed: f64) -> f64 {
+        if self.duration.is_zero() || self.duration.as_secs_f64() - elapsed < 0.5e-9 {
+            return 1.;
+        }
+        self.easing
+            .progress((elapsed / self.duration.as_secs_f64()).max(0.))
+    }
+
     /// The framing at an elapsed time in seconds. Both heights must be positive.
     /// Interpolate in log space so doubling and halving take the same time.
     #[must_use]
@@ -79,14 +89,13 @@ impl CameraTransition {
     }
 
     fn interpolate(self, from: Framing, to: Framing, elapsed: f64, path: Path) -> Framing {
-        let seconds = self.duration.as_secs_f64();
-        if elapsed >= seconds || self.duration.is_zero() {
+        let t = self.progress(elapsed);
+        if t >= 1. {
             return to;
         }
-        if elapsed <= 0.0 {
+        if t <= 0.0 {
             return from;
         }
-        let t = self.easing.progress(elapsed / seconds);
         let ratio = f64::from(to.height) / f64::from(from.height);
         let scale = ratio.powf(t);
         // On a fit, interpolate all four frame edges by the same fraction

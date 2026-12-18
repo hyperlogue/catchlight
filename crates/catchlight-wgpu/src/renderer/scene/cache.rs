@@ -10,12 +10,42 @@ struct Optics {
     reduction: u32,
     size: (u32, u32),
     height: f32,
+    scale: f32,
+}
+
+impl Optics {
+    fn pixels_per_unit(self) -> f32 {
+        self.size.1 as f32 / self.height * self.scale
+    }
+
+    // Compare against the original raster, never the previous crop. A long
+    // sequence of individually small zoom steps must eventually refresh.
+    fn reusable_for(self, next: Self) -> bool {
+        if self == next {
+            return true;
+        }
+        if self.plane != next.plane
+            || self.blend != next.blend
+            || self.mode != next.mode
+            || self.reduction != next.reduction
+            || self.size != next.size
+        {
+            return false;
+        }
+        let zoom = next.pixels_per_unit() / self.pixels_per_unit();
+        // Sigma tracks reference magnification. A focus or aperture edit
+        // changes the world-space radius even inside the zoom dead zone.
+        let predicted = self.sigma * (self.height / next.height);
+        let same_focus = self.sigma == next.sigma
+            || (predicted - next.sigma).abs() <= 4. * f32::EPSILON * next.sigma;
+        same_focus && (zoom - 1.).abs() <= 0.01 && (self.sigma * zoom - next.sigma).abs() <= 0.1
+    }
 }
 
 pub(super) struct Entry {
     optics: Optics,
     draws: Vec<RenderList>,
-    anchor: Vec2,
+    anchor: Option<Vec2>,
     image: Option<CompositeTexture>,
 }
 
@@ -122,9 +152,11 @@ impl SceneRenderer {
             if cost > remaining
                 || output.0.max(output.1) > limit
                 || !BlurTier::fits(padded, limit, self.scratch_budget)
-                || !run
-                    .iter()
-                    .all(|p| p.item.offset == item.offset && p.rigid(&self.tables))
+                || !run.iter().all(|p| {
+                    p.item.offset == item.offset
+                        && p.item.scale == item.scale
+                        && p.rigid(&self.tables)
+                })
             {
                 *slot = None;
                 continue;
@@ -137,6 +169,7 @@ impl SceneRenderer {
                 reduction: tier.reduction,
                 size,
                 height: frame.height,
+                scale: item.scale,
             };
             let center = frame.center - item.offset;
             // Require two matching frames before paying for overscan.
@@ -144,36 +177,55 @@ impl SceneRenderer {
             let entry = slot.get_or_insert_with(|| Entry {
                 optics,
                 draws: Vec::new(),
-                anchor: center,
+                anchor: None,
                 image: None,
             });
             if !entry.draws.iter().eq(run.iter().map(|p| &p.list)) {
                 entry.draws.clear();
                 entry.draws.extend(run.iter().map(|p| p.list.clone()));
                 entry.optics = optics;
+                entry.anchor = None;
                 entry.image = None;
                 continue;
             }
-            if entry.optics != optics {
+            if !entry.optics.reusable_for(optics) {
+                // Repeated zoom reversals can outpace browser GPU garbage
+                // collection. Invalidate the contents and reuse the storage.
+                if entry
+                    .image
+                    .as_ref()
+                    .is_some_and(|i| (i.texture.width(), i.texture.height()) == output)
+                {
+                    remaining -= cost;
+                } else {
+                    entry.image = None;
+                }
                 entry.optics = optics;
-                entry.image = None;
+                entry.anchor = None;
                 continue;
             }
             remaining -= cost;
-            let delta =
-                (center - entry.anchor) * Vec2::new(1., -1.) * (size.1 as f32 / frame.height);
-            let hit = entry.image.is_some() && delta.abs().max_element() <= margin as f32;
-            if !hit {
-                entry.anchor = center;
-            }
-            let shift = if hit { delta } else { Vec2::ZERO };
+            let pixels = entry.optics.pixels_per_unit();
+            let delta = (center - entry.anchor.unwrap_or(center)) * Vec2::new(1., -1.) * pixels;
+            let view = Vec2::new(size.0 as f32, size.1 as f32);
             let extent = Vec2::new(output.0 as f32, output.1 as f32);
+            let mut crop = view * (pixels / optics.pixels_per_unit());
+            let mut origin = (extent - crop) * 0.5 + delta;
+            let hit = entry.anchor.is_some()
+                && origin.min_element() >= 0.
+                && (origin + crop).cmple(extent).all();
+            if !hit {
+                entry.anchor = Some(center);
+                entry.optics = optics;
+                crop = view;
+                origin = Vec2::splat(margin as f32);
+            }
             run[0].tier.size = padded;
             run[0].crop = Some(Crop {
                 image: buffer(&self.base, &mut entry.image, stats, output),
                 hit,
-                origin: (Vec2::splat(margin as f32) + shift) / extent,
-                scale: Vec2::new(size.0 as f32, size.1 as f32) / extent,
+                origin: origin / extent,
+                scale: crop / extent,
             });
         }
         self.blurred.truncate(used);

@@ -226,3 +226,63 @@ fn focus_and_observer_motion_pick_the_sharp_silhouette_on_each_plane() {
         node("mark")
     );
 }
+
+#[test]
+fn dolly_moves_seek_interrupt_and_keep_observer_updates_independent() {
+    use catchlight_core::camera::Framing;
+    use catchlight_player::composition::{View, transition};
+    let moves = serde_json::from_value::<Vec<_>>(json!([
+        {"start":0,"center":[0,0],"height":2,"dolly":0.5,"duration":2,"easing":"ease_in"},
+        {"start":1,"center":[4,0],"height":0.5,"duration":1},
+        {"start":2,"center":[4,0],"height":0.5,"dolly":-0.25,"duration":0}
+    ]))
+    .unwrap();
+    let mut v = View::timeline(Default::default(), &moves).unwrap();
+    assert!(v.advance(0.5));
+    assert_eq!(v.camera().dolly, 0.03125);
+    let mut c = v.camera();
+    c.observer.x = 0.03;
+    v.set_camera(c).unwrap();
+    v.advance(1.);
+    let mid = v.camera();
+    assert_eq!((mid.dolly, mid.height, mid.observer.x), (0.125, 1., 0.03));
+    v.seek(2.).unwrap();
+    assert_eq!(v.camera().dolly, -0.25);
+    v.seek(1.5).unwrap();
+    assert_eq!(v.camera(), mid);
+    let target = Framing {
+        center: mid.center,
+        height: mid.height,
+    };
+    let curve = transition(1., "linear").unwrap();
+    v.move_to_with_dolly(target, Some(0.375), curve).unwrap();
+    assert!(v.advance(0.5));
+    assert_eq!(v.camera().dolly, 0.25);
+    assert!(v.move_to_with_dolly(target, Some(-1.), curve).is_err());
+    assert!(!v.advance(0.5));
+    assert_eq!(v.camera().dolly, 0.375);
+}
+
+#[test]
+fn dolly_picking_and_subject_framing_use_the_displayed_plane() {
+    let models = models();
+    let cast = serde_json::from_value(json!({"scene":"set","shot":{
+        "center":[0,1],"height":4,"dolly":0.5,"observer":[0.1,0.0]
+    }}))
+    .unwrap();
+    let mut stage = Composition::new(cast, |k| models.get(k).cloned(), 1.).unwrap();
+    let size = Vec2::splat(400.);
+    let world = Vec2::new(0.9, 1.);
+    let xy = stage
+        .coordinates(Some("people"), world, size, false)
+        .unwrap();
+    assert!((xy.x - 305.).abs() < 1e-4);
+    assert_eq!(stage.coordinates(None, world, size, false).unwrap(), xy);
+    assert_eq!(stage.pick(xy, size).unwrap().unwrap().node, node("table"));
+    assert!(stage.pick(Vec2::new(325., 200.), size).unwrap().is_none());
+    let f = stage.framing(&["host".into()], None, 1.).unwrap().unwrap();
+    assert!(f.center.distance(Vec2::new(-0.2, 1.)) < 0.001);
+    assert!((f.height - 3.15).abs() < 0.001);
+    assert_eq!(stage.framing(&[], None, 1.).unwrap().unwrap(), f);
+    stage.look_at("host", Some(xy), size).unwrap();
+}

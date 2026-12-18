@@ -37,6 +37,7 @@ impl RenderComposition for Composition {
         height: u32,
         clear: wgpu::Color,
     ) -> Result<catchlight_wgpu::SceneStats> {
+        let camera = self.view.camera();
         let items = self
             .contributions()
             .iter()
@@ -45,6 +46,8 @@ impl RenderComposition for Composition {
                 Ok(catchlight_wgpu::SceneItem {
                     plane: c.plane,
                     offset: effect.offset,
+                    // The shared view already includes the reference magnification.
+                    scale: effect.scale / (1. + camera.dolly),
                     sigma: effect.sigma,
                     blend_mode: c.blend_mode,
                 })
@@ -55,8 +58,8 @@ impl RenderComposition for Composition {
                 &self.sources(),
                 &items,
                 catchlight_wgpu::Framing {
-                    center: self.view.camera().center,
-                    height: self.view.camera().height,
+                    center: camera.center,
+                    height: camera.effective_height(),
                 },
                 target,
                 clear,

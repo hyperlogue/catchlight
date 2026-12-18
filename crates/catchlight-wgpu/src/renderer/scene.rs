@@ -24,6 +24,8 @@ pub struct SceneItem {
     pub plane: usize,
     pub sigma: f32,
     pub offset: Vec2,
+    /// Magnification relative to the shared view, about its optical center.
+    pub scale: f32,
     pub blend_mode: BlendMode,
 }
 
@@ -194,6 +196,7 @@ enum Pool {
 
 #[derive(Default)]
 struct Scratch {
+    used: bool,
     size: (u32, u32),
     targets: FrameTargets,
     plane: Option<CompositeTexture>,
@@ -235,7 +238,8 @@ impl Piece {
         let scale = Vec2::new(
             size.0 as f32 / tier.size.0 as f32,
             size.1 as f32 / tier.size.1 as f32,
-        ) / tier.reduction as f32;
+        ) / tier.reduction as f32
+            * self.item.scale;
         let m = Mat4::from_translation(frame.center.extend(0.))
             * Mat4::from_scale(scale.extend(1.))
             * Mat4::from_translation((self.item.offset - frame.center).extend(0.));
@@ -457,8 +461,17 @@ impl SceneRenderer {
     // the widest kernel keeps the projection centred and avoids reallocating
     // colour, stencil and snapshot textures between passes of one submit.
     fn prepare_passes(&mut self, pieces: &[Piece], size: (u32, u32), limit: u32) {
+        // Keep the widest border for this viewport. Zoom can alternate
+        // between neighboring kernel sizes and cached/uncached frames.
+        if self.output.size != size {
+            self.output.size = size;
+            self.padded.clear();
+        }
         for scratch in self.padded.values_mut() {
-            scratch.size = (0, 0);
+            scratch.used = false;
+            if !BlurTier::fits(scratch.size, limit, self.scratch_budget) {
+                scratch.size = (0, 0);
+            }
         }
         // The common blit and every filter must fit before recording begins.
         let mut uniforms = 1;
@@ -476,9 +489,10 @@ impl SceneRenderer {
                 Pool::Exact(extent) => extent,
                 Pool::Reduction(_) => tier.pooled_size(size, limit, self.scratch_budget),
             };
+            scratch.used = true;
             scratch.size = scratch.size.max(extent);
         }
-        self.padded.retain(|_, s| s.size != (0, 0));
+        self.padded.retain(|_, s| s.used);
         self.base.begin_frame_uniforms(uniforms, false);
     }
 
@@ -504,7 +518,12 @@ impl SceneRenderer {
         let limit = self.base.max_texture_dimension();
         let mut pieces = Vec::with_capacity(items.len());
         for &item in items {
-            if !item.offset.is_finite() || !item.sigma.is_finite() || item.sigma < 0. {
+            if !item.offset.is_finite()
+                || !item.scale.is_finite()
+                || item.scale <= 0.
+                || !item.sigma.is_finite()
+                || item.sigma < 0.
+            {
                 return Err(RendererError::Scene("invalid plane optics".into()));
             }
             if is_dst_in_shader(item.blend_mode)

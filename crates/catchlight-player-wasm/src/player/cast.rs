@@ -112,6 +112,7 @@ enum Command {
     Move {
         center: Vec2,
         height: f32,
+        dolly: Option<f32>,
         duration: f64,
         easing: String,
     },
@@ -285,11 +286,15 @@ impl CastPlayer {
             Command::Move {
                 center,
                 height,
+                dolly,
                 duration,
                 easing,
             } => {
-                live.view
-                    .move_to(Framing { center, height }, transition(duration, &easing)?)?;
+                live.view.move_to_with_dolly(
+                    Framing { center, height },
+                    dolly,
+                    transition(duration, &easing)?,
+                )?;
                 Value::Null
             }
             Command::Frame {

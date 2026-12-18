@@ -40,6 +40,7 @@ pub enum Action {
     Focus(f32),
     Blur(f32),
     Observe(f32),
+    Dolly(f32),
     Frame(Vec<String>),
 }
 
@@ -219,6 +220,7 @@ impl Workbench {
                 Action::Focus(d) => c.focus_depth += d,
                 Action::Blur(d) => c.defocus_strength = (c.defocus_strength + d).max(0.),
                 Action::Observe(d) => c.observer.x += d,
+                Action::Dolly(d) => c.dolly = (c.dolly + d).max(-0.95),
                 _ => return Ok(()),
             }
             image.view.set_camera(c).map_err(bad)

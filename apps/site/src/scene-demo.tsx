@@ -68,6 +68,7 @@ function SceneDemo({ scene, canvas, wide, subjects }: {
   const [disk, setDisk] = useState(true);
   const [blur, setBlur] = useState(wide.defocus_strength);
   const [lean, setLean] = useState(0);
+  const [dolly, setDolly] = useState(0);
 
   useLayoutEffect(() => {
     stage.current!.append(canvas);
@@ -90,11 +91,12 @@ function SceneDemo({ scene, canvas, wide, subjects }: {
 
   useEffect(() => { scene.blurMode = disk ? "disk" : "gaussian"; }, [scene, disk]);
   useEffect(() => { scene.camera.defocusStrength = blur; }, [scene, blur]);
+  useEffect(() => { scene.camera.dolly = dolly / 1000; }, [scene, dolly]);
   useEffect(() => { scene.camera.observer = [lean * 0.0003, 0]; }, [scene, lean]);
 
   useEffect(() => {
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    scene.camera.moveTo(close ? { center: subject.center, height: 646 } : wide,
+    scene.camera.moveTo(close ? { center: subject.center, height: 646 } : { center: wide.center, height: wide.height },
       { duration: reduced ? 0 : 0.75 });
   }, [scene, subject, close, wide]);
 
@@ -119,6 +121,7 @@ function SceneDemo({ scene, canvas, wide, subjects }: {
     setSubject(host);
     setClose(false);
     setLean(0);
+    setDolly(0);
     setBlur(wide.defocus_strength);
     setDisk(true);
   };
@@ -147,7 +150,10 @@ function SceneDemo({ scene, canvas, wide, subjects }: {
       <label className="scene-slider">Viewpoint
         <input type="range" min="-100" max="100" value={lean} onChange={e => setLean(e.target.valueAsNumber)} />
       </label>
-      <p className="choice-about">Move sideways to see how the five layers shift with distance.</p>
+      <label className="scene-slider">Dolly
+        <input type="range" min="-80" max="80" value={dolly} onChange={e => setDolly(e.target.valueAsNumber)} />
+      </label>
+      <p className="choice-about">Move sideways with Viewpoint or lean forward and back with Dolly. Watch the flowers against the harbor.</p>
       <label className="scene-slider">Blur
         <input type="range" min="0" max="52" value={Math.round(blur * 10000)}
           onChange={e => setBlur(e.target.valueAsNumber / 10000)} />

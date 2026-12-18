@@ -1165,11 +1165,17 @@ fn both_editors_can_author_a_cast_through_the_same_panel() {
         ),
     ));
     let stale = form("Undo cast", &[]);
-    ok(send(&ed, form("Add camera move", &[("height", "2")])));
+    ok(send(&ed, form("Shot", &[("dolly", "0.1")])));
+    ok(send(
+        &ed,
+        form("Add camera move", &[("height", "2"), ("dolly", "-0.1")]),
+    ));
     refused(send(&ed, stale));
     let panel = read();
     let cast = panel.casts["take"].cast.as_ref().unwrap();
+    assert_eq!(cast.shot.camera.dolly, 0.1);
     assert_eq!(cast.shot.moves.len(), 1);
+    assert_eq!(cast.shot.moves[0].dolly, Some(-0.1));
     assert_eq!(cast.placements[0].model, "m2");
     assert!(panel.groups.iter().any(|g| {
         g.notes

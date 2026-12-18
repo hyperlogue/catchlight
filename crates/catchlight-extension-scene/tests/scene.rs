@@ -306,3 +306,40 @@ fn remainder_repair_preserves_file_order_and_uses_the_first_zero_plane() {
         "unassigned"
     );
 }
+
+#[test]
+fn dolly_scales_about_the_optical_center_and_preserves_independent_focus() {
+    let mut layout = studio();
+    layout.planes[2].parallax_depth = Some(1.);
+    let size = Vec2::new(1920., 1080.);
+    let mut camera = Camera {
+        center: Vec2::new(50., 20.),
+        height: 1080.,
+        observer: Vec2::new(0.01, -0.02),
+        defocus_strength: 0.005,
+        ..Camera::default()
+    };
+    for dolly in [0., 0.2, -0.2] {
+        camera.dolly = dolly;
+        let base = 1. + dolly;
+        for (index, scale, sigma) in [(0, 1., 21.6 * base), (1, base, 0.), (2, base * base, 0.)] {
+            let e = camera
+                .effects(&layout.planes[index], 1080., size.y)
+                .unwrap();
+            assert!((e.scale - scale).abs() < 1e-5);
+            assert!((e.sigma - sigma).abs() < 1e-4);
+            let world = camera.center - e.offset + Vec2::new(100., -50.);
+            let displayed = camera.canvas_at(world, size, e);
+            assert!(displayed.distance(size * 0.5 + Vec2::new(100., 50.) * scale) < 0.001);
+            assert!(camera.world_at(displayed, size, e).distance(world) < 0.001);
+        }
+    }
+    camera.parallax = 0.;
+    for plane in &layout.planes {
+        assert_eq!(camera.effects(plane, 1080., size.y).unwrap().scale, 0.8);
+    }
+    for dolly in [-1., -1.1, f32::INFINITY, f32::NAN] {
+        camera.dolly = dolly;
+        assert!(camera.validate().is_err());
+    }
+}

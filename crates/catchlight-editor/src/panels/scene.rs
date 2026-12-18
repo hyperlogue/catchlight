@@ -179,6 +179,8 @@ impl Render for View {
                 ("Blur +".into(), Action::Blur(0.0025)),
                 ("Observer ←".into(), Action::Observe(-0.05)),
                 ("Observer →".into(), Action::Observe(0.05)),
+                ("Dolly out".into(), Action::Dolly(-0.05)),
+                ("Dolly in".into(), Action::Dolly(0.05)),
             ]);
         }
         for (i, (label, action)) in actions.into_iter().enumerate() {

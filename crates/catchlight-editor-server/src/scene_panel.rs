@@ -556,6 +556,7 @@ impl Panel {
                     literal("frame_all", "Frame all if no IDs", &shot["frame_all"]),
                     literal("center", "Center [x, y]", &shot["center"]),
                     literal("height", "View height", &shot["height"]),
+                    literal("dolly", "Dolly · 0.1 moves in 10%", &shot["dolly"]),
                     literal("focus_depth", "Focus depth", &shot["focus_depth"]),
                     literal(
                         "defocus_strength",
@@ -578,6 +579,7 @@ impl Panel {
                     ),
                     literal("center", "Center [x, y]", &shot["center"]),
                     literal("height", "View height", &shot["height"]),
+                    literal("dolly", "Dolly · blank to keep", &Value::Null),
                     literal("duration", "Duration in seconds", &json!(1.2)),
                     choice(
                         "easing",

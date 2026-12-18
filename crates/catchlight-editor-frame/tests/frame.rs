@@ -1016,6 +1016,10 @@ fn a_cast_preview_draws_over_clear_or_white_and_keeps_the_edit_camera() {
     let white = frame(&mut renderer, &scene, &target, 1.);
     assert_eq!(white.at(1, 1), [255; 4]);
     assert_ne!(white.at(136, 132), [255; 4]);
+    preview(Action::Dolly(-0.2));
+    let wider = frame(&mut renderer, &scene, &target, 1.);
+    assert_ne!(wider.rgba, white.rgba);
+    preview(Action::Dolly(0.2));
     preview(Action::Focus(1.));
     preview(Action::Blur(0.005));
     preview(Action::Observe(0.05));

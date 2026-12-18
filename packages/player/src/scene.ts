@@ -34,7 +34,7 @@ export interface SceneRecipe {
   cleared?: string[];
 }
 export interface SceneInfo {
-  camera: Camera & { focus_depth: number; defocus_strength: number; parallax: number; observer: XY };
+  camera: Camera & { dolly: number; focus_depth: number; defocus_strength: number; parallax: number; observer: XY };
   layout: {
     reference_height: number;
     planes: {
@@ -75,14 +75,18 @@ export class SceneCamera {
   }
   get observer(): XY { return this.current.observer; }
   set observer(value: XY) { this.set({ observer: value }); }
+  /** Fractional magnification at depth zero. Positive moves forward, values must exceed -1. */
+  get dolly(): number { return this.current.dolly; }
+  set dolly(value: number) { this.set({ dolly: value }); }
   get parallax(): number { return this.current.parallax; }
   set parallax(value: number) { this.set({ parallax: value }); }
   get focusDepth(): number { return this.current.focus_depth; }
   set focusDepth(value: number) { this.set({ focus_depth: value }); }
   get defocusStrength(): number { return this.current.defocus_strength; }
   set defocusStrength(value: number) { this.set({ defocus_strength: value }); }
-  moveTo(target: Camera, transition?: CameraTransition): void {
-    this.command("move", { ...target, ...move(transition) });
+  moveTo(target: (Camera & { dolly?: number }) | { dolly: number }, transition?: CameraTransition): void {
+    const { center, height } = "height" in target ? target : this.current;
+    this.command("move", { center, height, dolly: target.dolly, ...move(transition) });
   }
   frame(ids: string[] = [], options: { zone?: string; transition?: CameraTransition } = {}): boolean {
     return this.command("frame", { ids, zone: options.zone, ...move(options.transition ?? { duration: 0 }) });

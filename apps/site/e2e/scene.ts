@@ -15,6 +15,25 @@ export async function sceneDemo(page: Page, site: string, tier: string, screensh
   });
   assert.deepEqual(playing, ["cafe_idle", "idle", "disk"]);
 
+  const dolly = page.getByRole("slider", { name: "Dolly" });
+  await dolly.fill("80");
+  await page.waitForFunction(() => {
+    const { player } = (globalThis as unknown as { __catchlightProbe: { player: ScenePlayer } }).__catchlightProbe;
+    return Math.abs(player.camera.dolly - 0.08) < 0.0001;
+  });
+  const projection = await page.evaluate(() => {
+    const { player } = (globalThis as unknown as { __catchlightProbe: { player: ScenePlayer } }).__catchlightProbe;
+    const { layout, camera } = player.info;
+    const plane = (layer: string) => layout.planes.find(p => p.layers.some(l => l.id === layer))!.id;
+    const [x, y] = camera.center;
+    const span = (layer: string) => player.canvasAt([x + 100, y], plane(layer))[0]
+      - player.canvasAt([x, y], plane(layer))[0];
+    return span("characters") / span("background");
+  });
+  assert(Math.abs(projection - 1.08) < 0.0001);
+  await page.getByRole("button", { name: "Reset view" }).click();
+  assert.equal(await dolly.inputValue(), "0");
+
   const box = await canvas.boundingBox();
   assert(box);
   await canvas.click({ position: { x: box.width * 0.2, y: box.height * 0.8 } });

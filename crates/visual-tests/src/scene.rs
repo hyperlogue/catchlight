@@ -245,6 +245,7 @@ impl Fixture {
             .map(|&(plane, blend_mode)| SceneItem {
                 plane,
                 sigma: case.sigma[plane],
+                scale: 1.,
                 offset: case.shift * plane as f32,
                 blend_mode,
             })
