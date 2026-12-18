@@ -241,8 +241,8 @@ pub fn geometry(args: &GeometryArgs) -> Route<'_> {
     })
 }
 
-/// How a preview poses and draws the model, as `catchlight-cli render`'s
-/// flags say.
+// How a preview poses and draws the model, as `catchlight-cli render`'s
+// flags say.
 #[derive(clap::Args, Debug, Clone, Default)]
 #[group(id = "render", multiple = true, requires = "out")]
 pub struct RenderArgs {

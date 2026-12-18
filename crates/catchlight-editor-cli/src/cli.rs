@@ -161,7 +161,11 @@ pub struct Cli {
     pub(crate) cmd: Cmd,
 }
 
+// Building the whole tree eagerly overflows the Windows main stack in debug
+// builds. With deferred commands, doc comments on flattened Args structs
+// override the variant's help, so keep the descriptions on the variants.
 #[derive(Subcommand)]
+#[command(defer = true)]
 pub enum Cmd {
     /// Print how to work in the editor. Agents: read it once per session.
     Guide,

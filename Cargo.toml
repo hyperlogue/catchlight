@@ -104,7 +104,7 @@ sha2 = "0.11"
 getrandom = "0.4"
 
 # Command lines
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4.6.7", features = ["derive"] }
 ctrlc = "3"
 # Tells the launcher which signal stopped it, which `ctrlc` does not.
 signal-hook = { version = "0.4", default-features = false, features = ["iterator"] }

@@ -90,6 +90,7 @@ fn identity(name: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> ReviewI
 }
 
 #[derive(Subcommand)]
+#[command(defer = true)]
 enum ReviewCmd {
     /// Print the open threads; `--all` adds the resolved ones.
     List {
@@ -265,7 +266,7 @@ struct KeyArg {
     key: Option<String>,
 }
 
-/// The saved version a comment points at, such as the one holding the fix.
+// The saved version a comment points at, such as the one holding the fix.
 #[derive(clap::Args)]
 #[group(multiple = false)]
 struct VersionRef {
@@ -308,7 +309,7 @@ impl VersionRef {
     }
 }
 
-/// Where in a review clip, and at what spot, a comment is.
+// Where in a review clip, and at what spot, a comment is.
 #[derive(clap::Args)]
 struct PlaceArgs {
     /// The review clip the comment is about: a moment with `--at`, or a span
