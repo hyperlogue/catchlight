@@ -24,7 +24,7 @@ describe("a session's versions", () => {
       told += 1;
     });
     await tick();
-    expect(session.getVersions()).toEqual({ versions: [version(1)], kept: "unsaved", kept_problem: null });
+    expect(session.getVersions()).toEqual({ versions: [version(1)], kept: "unsaved", kept_problem: null, accepted: null });
     expect(told).toBe(1);
 
     serve([version(1), version(2)]);
