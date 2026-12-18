@@ -416,3 +416,75 @@ fn activation_shares_resident_art_and_failure_leaves_all_models_intact() {
     );
     assert!(renderer.cache_stats(&b.model).is_none());
 }
+
+#[test]
+fn scene_blur_matches_the_discrete_gaussian_at_both_scratch_resolutions() {
+    let ctx = target();
+    let view = ctx.target().create_view(&Default::default());
+    let mut renderer = SceneRenderer::new(&ctx.renderer, PrepareOptions::default());
+    let mut square = common::Build::new();
+    // Sample inside the solid texture so its transparent border cannot
+    // soften the square before the plane filter sees it.
+    let tex = square.texture(common::solid_texture(8, 8, [255; 4]));
+    let mut mesh = common::quad(1., 1.);
+    mesh.uvs.fill(0.5);
+    let part = square.part(&square.root(), "square", 0., mesh, &tex, |_| {});
+    let routes = HashMap::from([(part, 0)]);
+    let mut puppet = Puppet::new(&square.model);
+    puppet.tick(&square.model, 0.);
+    let sources = [SceneInstance {
+        model: &square.model,
+        puppet: &puppet,
+        routes: &routes,
+    }];
+
+    for (sigma, reduction) in [(0.01, 1), (1.5, 1), (2., 1), (15., 1), (1.5, 2), (6., 2)] {
+        renderer.scratch_budget = if reduction == 1 {
+            u64::MAX
+        } else {
+            64 * 64 * 16
+        };
+        let stats = renderer
+            .render(
+                &sources,
+                &[item(0, BlendMode::Normal, sigma)],
+                Framing::centered(2.),
+                RenderTarget::copyable(&view),
+                wgpu::Color::TRANSPARENT,
+            )
+            .unwrap();
+        assert_eq!(stats.max_reduction, reduction);
+        let pixels = ctx.read_rgba().unwrap();
+
+        // In each axis the square covers output pixels 16..48. Convolve
+        // at scratch resolution, then linearly sample at output centres.
+        let k = reduction as i32;
+        let s = sigma / k as f32;
+        let radius = (3. * s).ceil() as i32;
+        let weight = |i: i32| (-0.5 * (i as f32 / s).powi(2)).exp();
+        let total = (-radius..=radius).map(weight).sum::<f32>();
+        let covered = |x: i32| {
+            (-radius..=radius)
+                .filter(|i| (16 / k..48 / k).contains(&(x + i)))
+                .map(weight)
+                .sum::<f32>()
+                / total
+        };
+        let axis: Vec<_> = (0..64)
+            .map(|x| {
+                let at = (x as f32 + 0.5) / k as f32 - 0.5;
+                let i = at.floor() as i32;
+                let t = at - i as f32;
+                covered(i) * (1. - t) + covered(i + 1) * t
+            })
+            .collect();
+        for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let expected = (axis[i % 64] * axis[i / 64] * 255.).round() as u8;
+            assert!(
+                pixel[3].abs_diff(expected) <= 2,
+                "sigma {sigma}, reduction {k}, pixel {i}, expected {expected}, got {}",
+                pixel[3]
+            );
+        }
+    }
+}

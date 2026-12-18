@@ -505,19 +505,23 @@ impl SceneRenderer {
                         size.0 as f32 / tier.size.0 as f32,
                         size.1 as f32 / tier.size.1 as f32,
                     ) / tier.reduction as f32;
+                    // A linear sample at the weighted midpoint of two adjacent
+                    // texels gives both Gaussian taps. Upsampling the final
+                    // crop moves the sample grid off texel centres.
+                    let vertical_taps = if tier.reduction == 1 { 2. } else { 1. };
                     filter.pass(
                         &self.base,
                         &mut encoder,
                         &source,
                         &tmp,
-                        [1., 0., tier.sigma, 0., 1., 1., 0., 0.],
+                        [1., 0., tier.sigma, 2., 1., 1., 0., 0.],
                     );
                     filter.pass(
                         &self.base,
                         &mut encoder,
                         &tmp,
                         &out,
-                        [0., 1., tier.sigma, 0., scale.x, scale.y, 0., 0.],
+                        [0., 1., tier.sigma, vertical_taps, scale.x, scale.y, 0., 0.],
                     );
                     source = out;
                     stats.filters += 1;
@@ -593,7 +597,7 @@ struct Vertex { @builtin(position) position:vec4f, @location(0) uv:vec2f }
     let uv=vec2f(f32((id<<1u)&2u),f32(id&2u));
     return Vertex(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.,1.),uv);
 }
-struct Kernel { axis:vec2f, sigma:f32, unused:f32, crop:vec2f, pad:vec2f }
+struct Kernel { axis:vec2f, sigma:f32, taps:f32, crop:vec2f, pad:vec2f }
 @group(0) @binding(0) var source:texture_2d<f32>;
 @group(0) @binding(1) var linear_sampler:sampler;
 @group(0) @binding(2) var<uniform> kernel:Kernel;
@@ -603,10 +607,14 @@ struct Kernel { axis:vec2f, sigma:f32, unused:f32, crop:vec2f, pad:vec2f }
     var total=textureSampleLevel(source,linear_sampler,uv,0.);
     var weight=1.;
     let radius=i32(ceil(3.*kernel.sigma));
-    for(var i=1;i<=radius;i++){
-        let distance=f32(i)/kernel.sigma;
-        let w=exp(-0.5*distance*distance);
-        let shift=f32(i)*unit;
+    let taps=i32(kernel.taps);
+    for(var i=1;i<=radius;i+=taps){
+        let a=f32(i)/kernel.sigma;
+        let b=f32(i+1)/kernel.sigma;
+        let w0=exp(-0.5*a*a);
+        let w1=select(0.,exp(-0.5*b*b),taps==2 && i<radius);
+        let w=w0+w1;
+        let shift=(f32(i)+w1/max(w,1e-20))*unit;
         total+=w*(textureSampleLevel(source,linear_sampler,uv-shift,0.)+
                   textureSampleLevel(source,linear_sampler,uv+shift,0.));
         weight+=2.*w;
