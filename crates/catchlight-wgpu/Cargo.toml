@@ -23,6 +23,9 @@ wgpu-profiler = { workspace = true, optional = true }
 bytemuck = { workspace = true, features = ["derive"] }
 futures-channel = "0.3.31"
 smallvec.workspace = true
+
+# Blocking reads are native only; the web awaits them.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster.workspace = true
 
 [dev-dependencies]

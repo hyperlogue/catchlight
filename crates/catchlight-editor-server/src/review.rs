@@ -11,7 +11,8 @@ mod state;
 mod tests;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use clips::{Wav, lanes_of};
+pub use clips::Wav;
+pub use clips::lanes_of;
 pub use document::ReviewKeeping;
 pub use images::MAX_COMMENT_IMAGES;
 pub use state::{ReviewState, author_of};
