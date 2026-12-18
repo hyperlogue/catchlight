@@ -17,7 +17,10 @@ use catchlight_core::{ExtensionKey, LoadError, ModelTexture, TexId};
 use catchlight_editor_protocol::{ErrorCode, Reply, Request, RequestId, SessionId};
 use catchlight_editor_server::{Editor, replica_reply};
 use catchlight_editor_view::EditorView;
+use catchlight_editor_view::clip_play::{ClipAt, ClipPlay, Played};
 use serde::{Deserialize, Serialize};
+
+use crate::clip::{ClipStatus, animation_played, review_played};
 
 /// What a structure names that the replica has yet to fetch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +48,8 @@ pub struct ReplicaState {
     extension_bytes: HashMap<ExtensionKey, (String, Arc<[u8]>)>,
     /// The revision this model reads as, or `None` while pristine.
     rev: Option<u64>,
+    /// A clip holding the puppet, in place of posing.
+    clip: Option<ClipPlay>,
 }
 
 /// The model and the texture and extension bytes it shares are left out.
@@ -55,6 +60,7 @@ impl std::fmt::Debug for ReplicaState {
             .field("textures", &self.textures.len())
             .field("extensions", &self.extension_bytes.len())
             .field("rev", &self.rev)
+            .field("clip", &self.clip)
             .finish_non_exhaustive()
     }
 }
@@ -89,6 +95,10 @@ impl catchlight_player_wasm::Scene for ReplicaState {
     fn playback_mut(&mut self) -> &mut catchlight_player::Playback {
         self.view.playback_mut()
     }
+
+    fn frame(&mut self, now_ms: f64) -> bool {
+        Self::frame(self, now_ms)
+    }
 }
 
 impl ReplicaState {
@@ -99,6 +109,7 @@ impl ReplicaState {
             textures: HashMap::new(),
             extension_bytes: HashMap::new(),
             rev: None,
+            clip: None,
         }
     }
 
@@ -228,6 +239,82 @@ impl ReplicaState {
             .collect();
     }
 
+    /// Advances the puppet to `now_ms`, or the held clip to its frame for
+    /// that time. Whether the puppet is still moving.
+    pub fn frame(&mut self, now_ms: f64) -> bool {
+        match &mut self.clip {
+            Some(clip) => clip.step(&mut self.view, Some(now_ms)),
+            None => self.view.frame(now_ms),
+        }
+    }
+
+    /// Holds `played` on the puppet, paused at `at` seconds, in place of
+    /// any clip held before; the puppet comes back to posing with
+    /// [`Self::release_clip`].
+    pub fn hold_clip(&mut self, held: u64, played: Arc<Played>, at: f32) {
+        let kept = match self.clip.take() {
+            Some(clip) => clip.into_kept(),
+            None => {
+                self.view.stop();
+                self.view.puppet().clone()
+            }
+        };
+        self.clip = Some(ClipPlay::new(held, played, &self.view, kept, at));
+        self.change_clip(|_| ());
+    }
+
+    /// Holds a review clip, as JSON, with the bytes of its sound; see
+    /// [`review_played`].
+    pub fn hold_review_clip(
+        &mut self,
+        review_json: &str,
+        wav: Option<&[u8]>,
+        held: u64,
+        at: f32,
+    ) -> Result<(), String> {
+        let played = review_played(review_json, wav)?;
+        self.hold_clip(held, Arc::new(played), at);
+        Ok(())
+    }
+
+    /// Holds the model's animation `name`.
+    pub fn hold_animation(&mut self, name: &str, held: u64, at: f32) -> Result<(), String> {
+        let played = animation_played(self.view.model(), name)?;
+        self.hold_clip(held, Arc::new(played), at);
+        Ok(())
+    }
+
+    /// Gives the puppet back to posing, as it was before a clip held it.
+    pub fn release_clip(&mut self) -> bool {
+        let Some(clip) = self.clip.take() else {
+            return false;
+        };
+        *self.view.puppet_mut() = clip.into_kept();
+        // A feed may have landed while the clip held the puppet.
+        self.view.playback_mut().update_model(|_| ());
+        self.view.tick(0.0);
+        true
+    }
+
+    /// The clip held, and where it is.
+    pub fn clip_at(&self) -> Option<(&Arc<Played>, ClipAt)> {
+        self.clip.as_ref().map(|clip| (clip.played(), clip.at()))
+    }
+
+    /// [`Self::clip_at`] as the page reads it.
+    pub fn clip_status(&self) -> Option<ClipStatus> {
+        self.clip_at()
+            .map(|(played, at)| ClipStatus::of(played, at))
+    }
+
+    /// Changes the held clip and shows the frame it is on now.
+    pub fn change_clip<R>(&mut self, change: impl FnOnce(&mut ClipPlay) -> R) -> Option<R> {
+        let clip = self.clip.as_mut()?;
+        let result = change(clip);
+        clip.step(&mut self.view, None);
+        Some(result)
+    }
+
     /// Answer one model-only JSON [`Request`]; anything else is `bad_request`.
     pub fn query(&self, request_json: &str) -> String {
         let reply = match serde_json::from_str::<Request>(request_json) {
@@ -317,6 +404,7 @@ pub mod browser {
     use catchlight_core::{NodeId, ParamId, TexId, Vec2};
     use catchlight_editor_protocol::SessionId;
     use catchlight_editor_view::TextureImage;
+    use catchlight_editor_view::clip_play::ClipPlay;
     use catchlight_player_wasm::{Drawn, Player};
     use wasm_bindgen::prelude::*;
 
@@ -683,6 +771,97 @@ pub mod browser {
                 .scene
                 .translation_after_world_delta(&node, Vec2::new(dx, dy))?;
             Some(translation.to_array().to_vec())
+        }
+
+        /// Holds a review clip, as JSON from `review_clip_get`, paused at
+        /// `at` seconds; `sound` is its WAV. `held` counts the holds, so
+        /// the page can tell one from the next. Throws the reason it cannot
+        /// be played.
+        #[wasm_bindgen(js_name = holdReviewClip)]
+        pub fn hold_review_clip(
+            &self,
+            review_json: &str,
+            sound: Option<Vec<u8>>,
+            held: f64,
+            at: f32,
+        ) -> Result<(), JsValue> {
+            let held = js_u64(held, "held")?;
+            self.inner
+                .borrow_mut()
+                .scene
+                .hold_review_clip(review_json, sound.as_deref(), held, at)
+                .map_err(|e| JsValue::from_str(&e))
+        }
+
+        /// Holds the model's animation `name`, paused at `at` seconds.
+        #[wasm_bindgen(js_name = holdAnimation)]
+        pub fn hold_animation(&self, name: &str, held: f64, at: f32) -> Result<(), JsValue> {
+            let held = js_u64(held, "held")?;
+            self.inner
+                .borrow_mut()
+                .scene
+                .hold_animation(name, held, at)
+                .map_err(|e| JsValue::from_str(&e))
+        }
+
+        /// False when no clip was held.
+        #[wasm_bindgen(js_name = releaseClip)]
+        #[must_use]
+        pub fn release_clip(&self) -> bool {
+            self.inner.borrow_mut().scene.release_clip()
+        }
+
+        /// The clip changers below answer false when no clip is held.
+        #[wasm_bindgen(js_name = playClipFrom)]
+        #[must_use]
+        pub fn play_clip_from(&self, seconds: f32, speed: f32) -> bool {
+            self.change_clip(|clip| clip.play_from(seconds, speed))
+        }
+
+        #[wasm_bindgen(js_name = pauseClipOn)]
+        #[must_use]
+        pub fn pause_clip_on(&self, frame: u32) -> bool {
+            self.change_clip(|clip| clip.pause_on(frame))
+        }
+
+        /// Pauses on the frame nearest `seconds`.
+        #[wasm_bindgen(js_name = seekClip)]
+        #[must_use]
+        pub fn seek_clip(&self, seconds: f32) -> bool {
+            self.change_clip(|clip| clip.seek_to(seconds))
+        }
+
+        /// Loops between `from` and `to` seconds while playing; with either
+        /// missing it plays to the end and stops there.
+        #[wasm_bindgen(js_name = setClipLooping)]
+        #[must_use]
+        pub fn set_clip_looping(&self, from: Option<f32>, to: Option<f32>) -> bool {
+            self.change_clip(|clip| clip.set_looping(from.zip(to)))
+        }
+
+        /// Whether the clip's own camera drives the scene's.
+        #[wasm_bindgen(js_name = setClipCamera)]
+        #[must_use]
+        pub fn set_clip_camera(&self, on: bool) -> bool {
+            self.change_clip(|clip| clip.set_camera(on))
+        }
+
+        /// The held clip as JSON `ClipAt`, or nothing when none is held.
+        #[wasm_bindgen(js_name = clipAt)]
+        pub fn clip_at(&self) -> Result<Option<String>, JsValue> {
+            self.inner
+                .borrow()
+                .scene
+                .clip_status()
+                .map(|status| serde_json::to_string(&status))
+                .transpose()
+                .map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+    }
+
+    impl Replica {
+        fn change_clip(&self, change: impl FnOnce(&mut ClipPlay)) -> bool {
+            self.inner.borrow_mut().scene.change_clip(change).is_some()
         }
     }
 }

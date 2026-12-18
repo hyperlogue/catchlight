@@ -38,6 +38,11 @@ struct Render {
 pub trait Scene: 'static {
     fn playback(&self) -> &Playback;
     fn playback_mut(&mut self) -> &mut Playback;
+
+    /// Advances the puppet to `now_ms`; whether it is still moving.
+    fn frame(&mut self, now_ms: f64) -> bool {
+        self.playback_mut().frame(now_ms)
+    }
 }
 
 impl Scene for Playback {
@@ -168,7 +173,7 @@ impl<S: Scene + ?Sized> Drawn<S> {
             }
             return Ok(moving);
         }
-        let moving = self.scene.playback_mut().frame(now_ms);
+        let moving = self.scene.frame(now_ms);
         let render = self
             .render
             .as_mut()

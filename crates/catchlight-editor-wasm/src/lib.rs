@@ -15,6 +15,7 @@ use catchlight_editor_protocol::{ErrorCode, Reply, Request, RequestId};
 use catchlight_editor_server::{Attachments, Editor, Storage};
 
 pub mod authoring;
+pub mod clip;
 mod project;
 mod replica;
 mod room;
