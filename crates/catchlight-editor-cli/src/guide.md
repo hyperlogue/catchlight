@@ -504,6 +504,7 @@ catchlight-editor-cli review clip standard                 # the standard clips
 catchlight-editor-cli review clip standard --only head,body --list
 catchlight-editor-cli review clip talk --sound line.wav --text "Hello there" --expression happy@0.5-3:0.8
 catchlight-editor-cli review clip use                     # the brief's use, or --for game; --seconds N, or --sound line.wav
+catchlight-editor-cli review clip video --file ref.mp4 --from 2 --to 8 --sound
 catchlight-editor-cli review clip replay --commented       # for the new version
 ```
 
@@ -530,6 +531,18 @@ synthesise the line with what your machine has, and pass what it says with
 (or each clip named) again as it is for the newest version, naming the clip
 it replays; their comments keep naming the old one, so they see the two side
 by side.
+
+`video` turns a short reference video the user gave ("move like this") into
+a clip. The editor tracks the face in each frame on its own machine, as
+Stage tracks a webcam, and writes the face and the head's turn (`--face`)
+and the body's sway as the head shows it (`--body`) on the controls the
+model maps; without either flag, both. `--sound` carries the video's sound
+and writes the visemes lip sync hears in it over the tracked mouth. It
+follows at most 60 s (`--from`, `--to`), prints the share of frames a face
+was found in, and refuses a video with one in fewer than half. The tracker
+needs one real face, lit and turned mostly toward the camera; it often
+loses a drawn one, and it sees no arms or hands, so write those yourself.
+The editor needs ffmpeg on its PATH.
 
 Look at a clip before you send it. `clip render` draws a review clip, or one
 of the model's animations with `--animation`, at one time or as a review

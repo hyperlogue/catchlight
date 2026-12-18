@@ -106,6 +106,40 @@ pub enum ReviewClipCmd {
         #[command(flatten)]
         made: MadeArgs,
     },
+    /// Write a clip that moves like a person in a short reference video:
+    /// the face in each frame is tracked on the editor's machine, as Stage
+    /// tracks a camera, and written as lanes on the controls the model
+    /// maps. Prints the share of frames a face was tracked in; fewer than
+    /// half is refused.
+    Video {
+        /// The video, in any format ffmpeg reads.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// Seconds into the video to start at; its start without it.
+        #[arg(long, value_name = "S")]
+        from: Option<f32>,
+        /// Seconds into the video to end at, at most 60 after `--from`; its
+        /// end without it.
+        #[arg(long, value_name = "S")]
+        to: Option<f32>,
+        /// Follow the face: eyes, brows, mouth and the head's turn. With
+        /// neither `--face` nor `--body`, both.
+        #[arg(long)]
+        face: bool,
+        /// Follow the body's move, as the head's travel shows it: the
+        /// tracker sees no torso or arms.
+        #[arg(long)]
+        body: bool,
+        /// Carry the video's sound, and write the visemes lip sync hears
+        /// in it over the tracked mouth.
+        #[arg(long)]
+        sound: bool,
+        /// The clip's title; "From a video" without it.
+        #[arg(long)]
+        title: Option<String>,
+        #[command(flatten)]
+        made: MadeArgs,
+    },
     /// Put clips again, as they are, for a new version, so the person
     /// compares them with the old: those named, and with `--commented`
     /// each clip the person commented on in an open thread. A clip already
@@ -156,15 +190,46 @@ fn parse_cue(s: &str) -> std::result::Result<ExpressionCue, String> {
     })
 }
 
-/// The command a clip library subcommand sends, and the sound it attaches.
+/// The command a clip library subcommand sends, and the file it attaches
+/// under its name.
 fn make_command(
     session: SessionId,
     author: ReviewAuthor,
     action: &ReviewClipCmd,
-) -> Option<(Command, Option<&PathBuf>)> {
+) -> Option<(Command, Option<(&'static str, &PathBuf)>)> {
     let (recipe, sound, made) = match action {
         ReviewClipCmd::Standard { only, made } => {
             (ClipRecipe::Standard { only: only.clone() }, None, made)
+        }
+        ReviewClipCmd::Video {
+            file,
+            from,
+            to,
+            face,
+            body,
+            sound,
+            title,
+            made,
+        } => {
+            let both = !face && !body;
+            let recipe = ClipRecipe::Video {
+                title: title.clone(),
+                from: *from,
+                to: *to,
+                face: *face || both,
+                body: *body || both,
+                sound: *sound,
+            };
+            return Some((
+                Command::ReviewClipMake {
+                    session,
+                    recipe,
+                    author,
+                    version: made.version,
+                    dry_run: made.list,
+                },
+                Some(("video", file)),
+            ));
         }
         ReviewClipCmd::Talk {
             sound,
@@ -216,7 +281,7 @@ fn make_command(
             version: made.version,
             dry_run: made.list,
         },
-        sound,
+        sound.map(|path| ("sound", path)),
     ))
 }
 
@@ -293,9 +358,10 @@ pub fn review_clip(
         ReviewClipCmd::Standard { .. }
         | ReviewClipCmd::Talk { .. }
         | ReviewClipCmd::Use { .. }
+        | ReviewClipCmd::Video { .. }
         | ReviewClipCmd::Replay { .. } => match make_command(session, author, action) {
-            Some((command, Some(path))) => {
-                client.send_with(command, "files", files("sound", path)?)?
+            Some((command, Some((name, path)))) => {
+                client.send_with(command, "files", files(name, path)?)?
             }
             Some((command, None)) => client.send(command)?,
             None => bail!("not a clip library command"),
@@ -941,6 +1007,47 @@ mod tests {
             }) if clips == &[3, 5]
         ));
         assert!(made(&["replay"]).is_err(), "nothing to replay");
+    }
+
+    #[test]
+    fn a_video_clip_follows_face_and_body_unless_one_is_named() {
+        let mut full = vec!["clip", "video", "--file", "ref.mp4", "--from", "1.5"];
+        let action = Clip::try_parse_from(&full).unwrap().action;
+        let author = ReviewAuthor::Human {
+            id: None,
+            name: None,
+        };
+        let (command, attached) = make_command(SessionId(1), author, &action).unwrap();
+        assert_eq!(attached, Some(("video", &PathBuf::from("ref.mp4"))));
+        assert!(matches!(
+            command,
+            Command::ReviewClipMake {
+                recipe: ClipRecipe::Video {
+                    from: Some(1.5),
+                    to: None,
+                    face: true,
+                    body: true,
+                    sound: false,
+                    ..
+                },
+                ..
+            }
+        ));
+        full.extend(["--face", "--sound", "--to", "4"]);
+        assert!(matches!(
+            made(&full[1..]),
+            Ok(Command::ReviewClipMake {
+                recipe: ClipRecipe::Video {
+                    to: Some(4.0),
+                    face: true,
+                    body: false,
+                    sound: true,
+                    ..
+                },
+                ..
+            })
+        ));
+        assert!(made(&["video"]).is_err(), "a video clip needs its file");
     }
 }
 
