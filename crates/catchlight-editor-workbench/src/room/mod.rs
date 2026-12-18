@@ -4,6 +4,7 @@
 //! authoring tools back beside it; manual edits are drafted as threads that
 //! tell the agent what changed.
 
+pub mod checks;
 pub mod clips;
 pub mod connect;
 mod drafts;

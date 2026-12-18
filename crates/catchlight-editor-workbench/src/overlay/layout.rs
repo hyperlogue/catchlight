@@ -20,6 +20,26 @@ pub fn overlay(scene: &Scene, out: &mut Vec<Primitive>) {
     mesh(scene, out);
     gizmo(scene, out);
     spots(scene, out);
+    marks(scene, out);
+}
+
+/// A box round each problem a check found.
+fn marks(scene: &Scene, out: &mut Vec<Primitive>) {
+    let style = scene.style();
+    let (camera, size) = (scene.camera(), scene.logical_size());
+    for &[min, max] in scene.marks() {
+        let a = crate::camera::screen_at(camera, size, min);
+        let b = crate::camera::screen_at(camera, size, max);
+        out.push(Primitive::Rect {
+            min: a.min(b),
+            max: a.max(b),
+            fill: None,
+            stroke: Some(Stroke {
+                width: 2.0,
+                color: style.accent,
+            }),
+        });
+    }
 }
 
 /// The spots review comments leave on a clip's frame: a ring round each

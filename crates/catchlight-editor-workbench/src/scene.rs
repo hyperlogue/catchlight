@@ -44,6 +44,8 @@ pub struct Scene {
     clip: Option<ClipPlay>,
     /// Spots on show, in world units.
     spots: Vec<Vec2>,
+    /// Boxes round problems a check found, in world units.
+    marks: Vec<[Vec2; 2]>,
 }
 
 /// A param swept through its range, never authored (`usePoseSweep` in
@@ -114,6 +116,7 @@ impl Scene {
             sweep: None,
             clip: None,
             spots: Vec::new(),
+            marks: Vec::new(),
         }
     }
 
@@ -353,6 +356,18 @@ impl Scene {
     /// The spots drawn over the frame, in world units.
     pub fn spots(&self) -> &[Vec2] {
         &self.spots
+    }
+
+    /// The boxes drawn round problems a check found, in world units.
+    pub fn marks(&self) -> &[[Vec2; 2]] {
+        &self.marks
+    }
+
+    pub(crate) fn set_marks(&mut self, marks: Vec<[Vec2; 2]>) {
+        if self.marks != marks {
+            self.marks = marks;
+            self.frame_wanted = true;
+        }
     }
 
     pub(crate) fn set_spots(&mut self, spots: Vec<Vec2>) {

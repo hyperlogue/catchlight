@@ -383,10 +383,21 @@ impl Workbench {
                     }
                 }
             }
+            let marks = self.check_boxes(session);
             if let Some(shown) = self.shown(session) {
                 let scene = shown.scene();
-                if scene.lock().spots() != spots.as_slice() {
-                    scene.change(|scene| scene.set_spots(spots));
+                let (stale_spots, stale_marks) = {
+                    let scene = scene.lock();
+                    (
+                        scene.spots() != spots.as_slice(),
+                        scene.marks() != marks.as_slice(),
+                    )
+                };
+                if stale_spots || stale_marks {
+                    scene.change(|scene| {
+                        scene.set_spots(spots);
+                        scene.set_marks(marks);
+                    });
                     self.changes.bump();
                 }
             }

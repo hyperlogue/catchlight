@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use catchlight_editor_protocol::{
-    Command, ErrorCode, Kept, Reply, ResponseBody, SessionId, VersionInfo,
+    CheckRun, Command, ErrorCode, Kept, Reply, ResponseBody, SessionId, VersionInfo,
 };
 
 use super::official::no_session;
@@ -82,6 +82,10 @@ pub struct State {
     pub(crate) viewing: Option<Viewing>,
     /// Counts the versions asked to be held, so an older answer is dropped.
     pub(crate) asked: u64,
+    /// The checks kept beside a version, as last read, and which version.
+    pub(crate) checks: RefCell<Option<(u64, Option<Arc<CheckRun>>)>>,
+    /// The problem a round card's checks are showing.
+    pub(crate) shown_check: Option<crate::room::checks::ShownCheck>,
 }
 
 /// Where a version opened read-only goes.
@@ -170,6 +174,7 @@ impl Workbench {
     pub(crate) fn versions_changed(&mut self, session: SessionId) {
         if let Some(replica) = self.replica_mut(session) {
             replica.panels.versions.list.get_mut().take();
+            replica.panels.versions.checks.get_mut().take();
         }
     }
 

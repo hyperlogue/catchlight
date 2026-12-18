@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use catchlight_core::Vec2;
-use catchlight_editor_protocol::{ReviewTarget, SessionId, ThreadId, ThreadStatus};
+use catchlight_editor_protocol::{CheckLevel, ReviewTarget, SessionId, ThreadId, ThreadStatus};
 use catchlight_editor_workbench::panels::review::markup::{
     MarkupFrame, MarkupView, Polyline,
 };
@@ -535,6 +535,36 @@ impl View {
             }
             clips = clips.child(column().gap(px(2.0)).child(line).child(verdicts));
         }
+        let checks = card.checks.as_ref().map(|checks| {
+            let version = card.version;
+            let colour = |level| match level {
+                CheckLevel::Pass => t.ok,
+                CheckLevel::Warn => t.warn,
+                CheckLevel::Fail => t.danger,
+            };
+            let mut list = column()
+                .gap(px(2.0))
+                .child(Label::new(checks.line.clone()).small(true).color(colour(checks.level)));
+            for problem in &checks.problems {
+                let index = problem.index;
+                list = list.child(
+                    div()
+                        .id(id(format!("round check {index}")))
+                        .pl(px(8.0))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .cursor_pointer()
+                        .tooltip(tooltip(problem.text.clone()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.act(cx, |workbench| drop(workbench.show_check(session, version, index)));
+                        }))
+                        .child(Label::new(problem.text.clone()).small(true).color(colour(problem.level))),
+                );
+            }
+            list
+        });
         let mut questions = column().gap(px(8.0));
         for question in &card.questions {
             let thread = question.thread;
@@ -628,6 +658,7 @@ impl View {
             .children(card.changed.as_ref().map(|changed| self.changed(changed, cx)))
             .children(card.no_clips.map(|line| Label::hint(line).small(true)))
             .when(!card.clips.is_empty(), |c| c.child(clips))
+            .children(checks)
             .when(!card.questions.is_empty(), |c| {
                 c.child(div().h(px(1.0)).bg(t.divider)).child(questions)
             })

@@ -12,6 +12,7 @@ use catchlight_editor_protocol::{
     ReviewThread, SessionId, ThreadId, ThreadStatus,
 };
 
+use super::checks::RoundChecks;
 use super::clips::{ClipRef, Looping, seconds, span_text};
 use super::history::WhatChanged;
 use super::view::{CompareLayout, Side, Which};
@@ -128,6 +129,8 @@ pub struct RoundCard {
     /// Said while the round has no clip.
     pub no_clips: Option<&'static str>,
     pub questions: Vec<QuestionView>,
+    /// What the agent's checks found, once it ran them for this version.
+    pub checks: Option<RoundChecks>,
 }
 
 /// Why a verdict waits.
@@ -327,6 +330,7 @@ impl Workbench {
             no_clips: round.is_empty().then_some(NO_ROUND_CLIPS),
             clips: round,
             questions,
+            checks: self.round_checks(session, saved.version),
         })
     }
 
