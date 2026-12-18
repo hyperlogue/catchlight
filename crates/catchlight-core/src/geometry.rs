@@ -19,6 +19,8 @@ pub enum GeometryError {
     UnevaluatedPuppet,
     #[error("unknown node: {0}")]
     UnknownNode(NodeId),
+    #[error("node has no evaluated pose: {0}")]
+    NotEvaluated(NodeId),
     #[error("node has no mesh: {0}")]
     NotMeshed(NodeId),
     #[error("node {node} has a non-finite world position at vertex {vertex}")]
@@ -45,6 +47,13 @@ impl<'a> EvaluatedGeometry<'a> {
         Ok(Self { puppet })
     }
 
+    #[must_use]
+    pub fn is_visible(&self, node: &NodeId) -> bool {
+        self.puppet
+            .node_idx(node)
+            .is_some_and(|idx| self.puppet.is_visible(idx))
+    }
+
     /// Empty meshes are valid.
     pub fn mesh(&self, node: &NodeId) -> Result<EvaluatedMesh<'a>, GeometryError> {
         let idx = self
@@ -60,6 +69,9 @@ impl<'a> EvaluatedGeometry<'a> {
             NodeKind::MeshGroup(group) => (&group.mesh, group.deform_stack.combined(), false),
             _ => return Err(GeometryError::NotMeshed(node.clone())),
         };
+        if !self.puppet.is_evaluated(idx) {
+            return Err(GeometryError::NotEvaluated(node.clone()));
+        }
         let node = self
             .puppet
             .node_id(idx)

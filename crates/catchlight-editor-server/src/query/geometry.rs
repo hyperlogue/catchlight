@@ -92,22 +92,52 @@ pub(super) fn sample(model: &Model, command: &Command) -> Result<ResponseBody, E
     }
     let observed = EvaluatedGeometry::new(model, &puppet)
         .map_err(|e| EditorError::BadTarget(e.to_string()))?;
+    let posed = fields.contains(&GeometryField::Local) || fields.contains(&GeometryField::World);
+    if posed {
+        let missing: Vec<_> = nodes
+            .iter()
+            .filter(|id| {
+                puppet
+                    .node_idx(id)
+                    .is_some_and(|idx| !puppet.is_evaluated(idx))
+            })
+            .map(ToString::to_string)
+            .collect();
+        if !missing.is_empty() {
+            return Err(EditorError::BadTarget(format!(
+                "Enable inactive nodes to query posed geometry for {}",
+                missing.join(", ")
+            )));
+        }
+    }
     let mut result = Vec::with_capacity(nodes.len());
     for (node, (vertices, triangles)) in nodes.iter().zip(pages) {
-        let mesh = observed
-            .mesh(node)
-            .map_err(|e| EditorError::BadTarget(e.to_string()))?;
-        if !mesh.local_to_world().is_finite() || !mesh.origin().is_finite() {
+        let authored = model
+            .node_mesh(node)
+            .ok_or_else(|| EditorError::NoNode(node.clone()))?;
+        let mesh = if puppet
+            .node_idx(node)
+            .is_some_and(|idx| puppet.is_evaluated(idx))
+        {
+            Some(
+                observed
+                    .mesh(node)
+                    .map_err(|e| EditorError::BadTarget(e.to_string()))?,
+            )
+        } else {
+            None
+        };
+        if mesh.is_some_and(|m| !m.local_to_world().is_finite()) {
             return Err(EditorError::BadTarget(
                 "nonfinite evaluated transform".into(),
             ));
         }
         let mut out = GeometryNode {
             node: node.clone(),
-            origin: mesh.origin().to_array(),
-            local_to_world: mesh.local_to_world().to_cols_array(),
-            vertex_count: mesh.vertex_count() as u32,
-            triangle_count: mesh.triangle_count() as u32,
+            origin: authored.origin,
+            local_to_world: mesh.map(|m| m.local_to_world().to_cols_array()),
+            vertex_count: authored.vertex_count() as u32,
+            triangle_count: authored.triangle_count() as u32,
             vertices,
             triangle_range: triangles,
             rest: fields.contains(&GeometryField::Rest).then(Vec::new),
@@ -116,36 +146,39 @@ pub(super) fn sample(model: &Model, command: &Command) -> Result<ResponseBody, E
             uvs: fields.contains(&GeometryField::Uvs).then(Vec::new),
             triangles: fields.contains(&GeometryField::Triangles).then(Vec::new),
         };
-        for v in mesh
-            .vertices()
-            .skip(vertices.start as usize)
-            .take(vertices.count as usize)
-        {
-            if !v.world.is_finite() || !v.local.is_finite() {
-                return Err(EditorError::BadTarget(
-                    "nonfinite evaluated geometry".into(),
-                ));
-            }
+        for index in vertices.start..vertices.start + vertices.count {
+            let i = index as usize * 2;
             if let Some(values) = &mut out.rest {
-                values.push(v.rest.to_array());
+                values.push([authored.verts[i], authored.verts[i + 1]]);
             }
-            if let Some(values) = &mut out.local {
-                values.push(v.local.to_array());
+            if let Some(values) = &mut out.uvs
+                && i + 1 < authored.uvs.len()
+            {
+                values.push([authored.uvs[i], authored.uvs[i + 1]]);
             }
-            if let Some(values) = &mut out.world {
-                values.push(v.world.to_array());
-            }
-            if let (Some(values), Some(uv)) = (&mut out.uvs, v.uv) {
-                values.push(uv.to_array());
+            if posed && let Some(v) = mesh.and_then(|m| m.vertex(index as usize)) {
+                if !v.world.is_finite() || !v.local.is_finite() {
+                    return Err(EditorError::BadTarget(
+                        "nonfinite evaluated geometry".into(),
+                    ));
+                }
+                if let Some(values) = &mut out.local {
+                    values.push(v.local.to_array());
+                }
+                if let Some(values) = &mut out.world {
+                    values.push(v.world.to_array());
+                }
             }
         }
         if let Some(values) = &mut out.triangles {
-            values.extend(
-                mesh.triangles()
-                    .skip(triangles.start as usize)
-                    .take(triangles.count as usize)
-                    .map(|(_, t)| t),
-            );
+            use catchlight_core::formats::clm::ClmIndices;
+            for t in triangles.start..triangles.start + triangles.count {
+                let i = t as usize * 3;
+                values.push(match &authored.indices {
+                    ClmIndices::U16(a) => [a[i], a[i + 1], a[i + 2]].map(u32::from),
+                    ClmIndices::U32(a) => [a[i], a[i + 1], a[i + 2]],
+                });
+            }
         }
         result.push(out);
     }

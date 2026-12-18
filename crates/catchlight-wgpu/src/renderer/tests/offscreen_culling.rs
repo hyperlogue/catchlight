@@ -95,7 +95,7 @@ fn culled_barriers_preserve_pixels_and_pending_batches() {
         let expected = ctx.render(&list, Some(wgpu::Color::TRANSPARENT));
         let pixels = ctx.read_rgba().unwrap();
         let children = if nested {
-            &mut list.composite_children[1]
+            list.composite_children.get_mut(&1).unwrap()
         } else {
             &mut list.root_drawables
         };

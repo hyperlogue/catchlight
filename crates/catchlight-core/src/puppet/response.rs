@@ -133,6 +133,16 @@ impl Responses {
             let ModelNodeKind::MotionResponse(config) = &node.kind else {
                 continue;
             };
+            let output = config.output_param.as_ref().and_then(|p| {
+                let &slot = puppet.slot_of_param.get(p)?;
+                let param = puppet.params.get(slot as usize)?;
+                out.reserved.resize(puppet.params.len(), false);
+                out.reserved[slot as usize] = true;
+                Some((slot, param.min, param.max))
+            });
+            if !puppet.activity.responses.contains(&NodeIdx(slot as u32)) {
+                continue;
+            }
             let mut terms = Vec::new();
             let mut vertices = Vec::new();
             let mut keep = true;
@@ -187,20 +197,13 @@ impl Responses {
                     boundary: 0.,
                 });
             }
-            let output = config.output_param.as_ref().and_then(|p| {
-                let &slot = puppet.slot_of_param.get(p)?;
-                let param = puppet.params.get(slot as usize)?;
-                out.reserved.resize(puppet.params.len(), false);
-                out.reserved[slot as usize] = true;
-                Some((slot, param.min, param.max))
-            });
             let mut row = Row {
                 id: id.clone(),
                 node: NodeIdx(slot as u32),
                 parent: node.parent().cloned(),
                 config: config.clone(),
                 omega: std::f64::consts::TAU / f64::from(config.period_s),
-                enabled: node.properties.enabled,
+                enabled: puppet.arena.nodes[slot].enabled,
                 output,
                 terms,
                 vertices,

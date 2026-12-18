@@ -11,7 +11,10 @@
 //! - UVs are remapped onto the texture's alpha crop in uploaded vertex data,
 //!   not in the model.
 
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use catchlight_core::components::{NodeIdx, NodeKind};
 use catchlight_core::formats::clm::{ClmIndices, ClmMesh};
@@ -102,6 +105,9 @@ pub struct RenderCache {
     mesh_of_node: Vec<Option<MeshIdx>>,
     /// A `TexIdx` at or above this names nothing, which culls an unmapped part.
     texture_count: u32,
+    texture_slots: Vec<Option<TexIdx>>,
+    users: HashMap<DeformSet, Arc<[NodeIdx]>>,
+    resident: HashSet<NodeIdx>,
     /// In slot order.
     uploaded: Vec<UploadedTexture>,
     meshes: Vec<UploadedMesh>,
@@ -130,6 +136,15 @@ impl RenderCache {
         model: &Model,
         options: PrepareOptions,
     ) -> RendererResult<Self> {
+        Self::prepare_for(renderer, model, options, &Puppet::new(model))
+    }
+
+    pub fn prepare_for(
+        renderer: &mut WgpuRenderer,
+        model: &Model,
+        options: PrepareOptions,
+        puppet: &Puppet,
+    ) -> RendererResult<Self> {
         let mut cache = Self {
             identity: model.identity(),
             generation: model.generation(),
@@ -137,13 +152,20 @@ impl RenderCache {
             node_ids: Vec::new(),
             mesh_of_node: Vec::new(),
             texture_count: 0,
+            users: HashMap::new(),
+            resident: HashSet::new(),
+            texture_slots: Vec::new(),
             uploaded: Vec::new(),
             meshes: Vec::new(),
             stats: CacheStats::default(),
             collector: Collector::default(),
             retained_scratch: Vec::new(),
         };
-        cache.rebuild(renderer, model)?;
+        cache.rebuild(
+            renderer,
+            model,
+            puppet.render_nodes().iter().copied().collect(),
+        )?;
         Ok(cache)
     }
 
@@ -213,6 +235,33 @@ impl RenderCache {
         Ok(())
     }
 
+    /// Drop one user's GPU requirements without evicting other instances.
+    pub fn release_puppet(
+        &mut self,
+        renderer: &mut WgpuRenderer,
+        model: &Model,
+        set: DeformSet,
+    ) -> RendererResult<()> {
+        let mut next = self.users.clone();
+        next.remove(&set);
+        self.install_users(renderer, model, next)?;
+        renderer.release_deform_set(set)
+    }
+
+    fn install_users(
+        &mut self,
+        renderer: &mut WgpuRenderer,
+        model: &Model,
+        next: HashMap<DeformSet, Arc<[NodeIdx]>>,
+    ) -> RendererResult<()> {
+        let resident = next.values().flat_map(|v| v.iter().copied()).collect();
+        if self.generation != model.generation() || self.resident != resident {
+            self.rebuild(renderer, model, resident)?;
+        }
+        self.users = next;
+        Ok(())
+    }
+
     fn refresh_deforms(
         &mut self,
         renderer: &mut WgpuRenderer,
@@ -238,8 +287,20 @@ impl RenderCache {
             "refreshed a cache with a puppet baked against a different model state; \
              tick the puppet against the model you refresh with",
         );
-        if self.generation != model.generation() {
-            self.rebuild(renderer, model)?;
+        let changed = self.generation != model.generation();
+        if changed
+            || !self
+                .users
+                .get(&set)
+                .is_some_and(|r| Arc::ptr_eq(r, puppet.render_nodes()))
+        {
+            let mut next = if changed {
+                HashMap::new()
+            } else {
+                self.users.clone()
+            };
+            next.insert(set, Arc::clone(puppet.render_nodes()));
+            self.install_users(renderer, model, next)?;
         }
         debug_assert!(
             self.agrees_with(puppet),
@@ -301,7 +362,7 @@ impl RenderCache {
             crate::DrawableInfo::Composite { .. } => true,
         };
         render_list.root_drawables.retain(retain);
-        for children in &mut render_list.composite_children {
+        for children in render_list.composite_children.values_mut() {
             children.retain(retain);
         }
     }
@@ -309,9 +370,10 @@ impl RenderCache {
     /// `None` for an unmapped part, or for an index past the textures this
     /// cache holds.
     fn tex_idx(&self, albedo: Option<catchlight_core::TextureIdx>) -> Option<TexIdx> {
-        albedo
-            .filter(|albedo| albedo.0 < self.texture_count)
-            .map(|albedo| TexIdx(albedo.0))
+        self.texture_slots
+            .get(albedo?.0 as usize)
+            .copied()
+            .flatten()
     }
 
     /// Walks every node; for debug assertions only.
@@ -326,23 +388,41 @@ impl RenderCache {
 
     /// Whole-cache: `Model::generation` cannot tell a transform from a tree
     /// change.
-    fn rebuild(&mut self, renderer: &mut WgpuRenderer, model: &Model) -> RendererResult<()> {
+    fn rebuild(
+        &mut self,
+        renderer: &mut WgpuRenderer,
+        model: &Model,
+        resident: HashSet<NodeIdx>,
+    ) -> RendererResult<()> {
         let _span = tracing::trace_span!("render_cache::rebuild").entered();
 
+        let nodes = model.nodes_in_order();
+        let textures: HashSet<_> = resident
+            .iter()
+            .filter_map(|idx| {
+                let node = model.node(nodes.get(idx.0 as usize)?)?;
+                if let ModelNodeKind::Part(part) = &node.kind {
+                    part.albedo()
+                } else {
+                    None
+                }
+            })
+            .collect();
         let wanted: Vec<(&TexId, &ModelTexture)> = model
             .texture_ids()
             .iter()
+            .filter(|id| textures.contains(id))
             .filter_map(|id| Some((id, model.texture(id)?)))
             .collect();
         debug_assert_eq!(
             wanted.len(),
-            model.texture_ids().len(),
+            textures.len(),
             "a model's texture order named a texture it does not hold",
         );
 
         // Matched by Id, never by slot: deleting a texture shifts later slots.
         // Read, not taken, so error paths leave `self.uploaded` accurate.
-        let previous: std::collections::HashMap<&TexId, &UploadedTexture> =
+        let previous: HashMap<&TexId, &UploadedTexture> =
             self.uploaded.iter().map(|up| (&up.id, up)).collect();
         let mut kept: Vec<Option<UploadedTexture>> = Vec::with_capacity(wanted.len());
         let mut moved: Vec<(u32, u32)> = Vec::new();
@@ -413,20 +493,28 @@ impl RenderCache {
         self.uploaded = kept.into_iter().flatten().collect();
         debug_assert_eq!(self.uploaded.len(), wanted.len());
 
-        let tex_slot_of_id: std::collections::HashMap<_, u32> = wanted
+        let tex_slot_of_id: HashMap<_, u32> = wanted
             .iter()
             .enumerate()
             .map(|(slot, (id, _))| ((*id).clone(), slot as u32))
             .collect();
 
-        self.node_ids = model.nodes_in_order();
+        self.texture_slots = model
+            .texture_ids()
+            .iter()
+            .map(|id| tex_slot_of_id.get(id).copied().map(TexIdx))
+            .collect();
+        self.resident = resident;
+        self.node_ids = nodes;
         self.mesh_of_node = vec![None; self.node_ids.len()];
-        let previous: std::collections::HashMap<_, _> =
-            self.meshes.iter().map(|up| (&up.id, up)).collect();
+        let previous: HashMap<_, _> = self.meshes.iter().map(|up| (&up.id, up)).collect();
         let mut meshes = Vec::new();
         let mut kept_meshes = Vec::new();
         let mut fresh_meshes = Vec::new();
         for (slot, id) in self.node_ids.iter().enumerate() {
+            if !self.resident.contains(&NodeIdx(slot as u32)) {
+                continue;
+            }
             let Some(node) = model.node(id) else {
                 continue;
             };
@@ -580,6 +668,9 @@ struct CacheSource<'a> {
 }
 
 impl DrawSource for CacheSource<'_> {
+    fn visible_nodes(&self) -> &[NodeIdx] {
+        self.puppet.visible_nodes()
+    }
     fn tree(&self) -> &NodeTree {
         self.puppet.tree()
     }

@@ -512,6 +512,7 @@ impl Arena {
                 node.kind = NodeKind::Group;
             }
         }
+        self.active.retain(|n| needed.contains(n));
         self.deform_node_ids.retain(|n| needed.contains(n));
         self.mesh_group_node_ids.retain(|n| needed.contains(n));
         let groups: std::collections::HashSet<_> =

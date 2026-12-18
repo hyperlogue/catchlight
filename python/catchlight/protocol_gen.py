@@ -4608,7 +4608,8 @@ class GeometryNode:
     node: NodeId
     origin: tuple[float, float]
     # Column-major matrix, including the evaluated ancestors.
-    local_to_world: tuple[float, float, float, float, float, float, float, float, float, float, float, float, float, float, float, float]
+    # Omitted for authored-only queries on inactive geometry.
+    local_to_world: tuple[float, float, float, float, float, float, float, float, float, float, float, float, float, float, float, float] | None = None
     vertex_count: int
     triangle_count: int
     vertices: IndexRange

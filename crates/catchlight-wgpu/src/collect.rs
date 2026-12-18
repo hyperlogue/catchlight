@@ -8,12 +8,14 @@
 use crate::renderer::DeformSet;
 use catchlight_core::{BlendMode, CompositeData, MaskMode, Node, NodeIdx, NodeKind, NodeTree};
 use smallvec::SmallVec;
+use std::collections::BTreeMap;
 
 /// Makes the renderer's dense-table probe miss, so the draw is skipped and
 /// counted.
 pub const NO_SLOT: u32 = u32::MAX;
 
 pub trait DrawSource {
+    fn visible_nodes(&self) -> &[NodeIdx];
     fn tree(&self) -> &NodeTree;
     fn node(&self, idx: NodeIdx) -> Option<&Node>;
     fn node_count(&self) -> usize;
@@ -122,9 +124,9 @@ impl DrawableInfo {
 pub struct RenderList {
     pub(crate) root_drawables: Vec<DrawableInfo>,
     /// Indexed by the composite's own `node_id` slot; empty for any other node.
-    pub(crate) composite_children: Vec<Vec<DrawableInfo>>,
+    pub(crate) composite_children: BTreeMap<u32, Vec<DrawableInfo>>,
     /// Indexed by the mask-source composite's `node_id` slot.
-    pub(crate) composite_mask_sources: Vec<Option<CompositeMaskSourceData>>,
+    pub(crate) composite_mask_sources: BTreeMap<u32, CompositeMaskSourceData>,
     /// `None` for the renderer's first set.
     pub(crate) deform_set: Option<DeformSet>,
 }
@@ -139,7 +141,7 @@ impl RenderList {
     /// Back to front; empty unless `node_id` is a composite that draws children.
     pub fn composite_children(&self, node_id: u32) -> &[DrawableInfo] {
         self.composite_children
-            .get(node_id as usize)
+            .get(&node_id)
             .map_or(&[], Vec::as_slice)
     }
 
@@ -147,22 +149,20 @@ impl RenderList {
     pub fn composites(&self) -> impl Iterator<Item = (u32, &[DrawableInfo])> {
         self.composite_children
             .iter()
-            .enumerate()
             .filter(|(_, children)| !children.is_empty())
-            .map(|(slot, children)| (slot as u32, children.as_slice()))
+            .map(|(slot, children)| (*slot, children.as_slice()))
     }
 
     /// Every composite some drawable uses as a mask, with its `node_id` slot.
     pub fn composite_mask_sources(&self) -> impl Iterator<Item = (u32, &CompositeMaskSourceData)> {
         self.composite_mask_sources
             .iter()
-            .enumerate()
-            .filter_map(|(slot, source)| Some((slot as u32, source.as_ref()?)))
+            .map(|(slot, source)| (*slot, source))
     }
 
     #[must_use]
     pub fn composite_mask_source(&self, node_id: u32) -> Option<&CompositeMaskSourceData> {
-        self.composite_mask_sources.get(node_id as usize)?.as_ref()
+        self.composite_mask_sources.get(&node_id)
     }
 
     /// The set [`crate::RenderCache::refresh_puppet`] collected this list
@@ -175,13 +175,12 @@ impl RenderList {
     pub(crate) fn drawables(&self) -> impl Iterator<Item = &DrawableInfo> {
         self.root_drawables
             .iter()
-            .chain(self.composite_children.iter().flatten())
+            .chain(self.composite_children.values().flatten())
     }
 
     pub(crate) fn mask_source_parts(&self) -> usize {
         self.composite_mask_sources
-            .iter()
-            .flatten()
+            .values()
             .map(|source| source.parts.len())
             .sum()
     }
@@ -212,36 +211,24 @@ impl RenderList {
     /// Keeps every buffer for the next collection.
     pub(crate) fn clear(&mut self) {
         self.root_drawables.clear();
-        for children in &mut self.composite_children {
-            children.clear();
-        }
+        self.composite_children.clear();
         self.composite_mask_sources.clear();
     }
 
     #[cfg(test)]
     pub(crate) fn set_children(&mut self, node_id: u32, children: Vec<DrawableInfo>) {
-        let slot = node_id as usize;
-        if self.composite_children.len() <= slot {
-            self.composite_children.resize_with(slot + 1, Vec::new);
-        }
-        self.composite_children[slot] = children;
+        self.composite_children.insert(node_id, children);
     }
 
     #[cfg(test)]
     pub(crate) fn set_mask_source(&mut self, node_id: u32, source: CompositeMaskSourceData) {
-        let slot = node_id as usize;
-        if self.composite_mask_sources.len() <= slot {
-            self.composite_mask_sources.resize_with(slot + 1, || None);
-        }
-        self.composite_mask_sources[slot] = Some(source);
+        self.composite_mask_sources.insert(node_id, source);
     }
 
     fn push(&mut self, composite: Option<NodeIdx>, info: DrawableInfo) {
         match composite {
             Some(c) => {
-                if let Some(children) = self.composite_children.get_mut(c.0 as usize) {
-                    children.push(info);
-                }
+                self.composite_children.entry(c.0).or_default().push(info);
             }
             None => self.root_drawables.push(info),
         }
@@ -275,7 +262,7 @@ fn composite_passthrough_dynamic(composite: &CompositeData) -> bool {
 fn collect_mask_sources<S: DrawSource + ?Sized>(
     node_id: NodeIdx,
     source: &S,
-    composite_sources: &mut [Option<CompositeMaskSourceData>],
+    composite_sources: &mut BTreeMap<u32, CompositeMaskSourceData>,
 ) -> MaskSources {
     let Some(node) = source.node(node_id) else {
         return MaskSources::new();
@@ -302,10 +289,7 @@ fn collect_mask_sources<S: DrawSource + ?Sized>(
                 mask_threshold: part.mask_threshold,
             }),
             NodeKind::Composite(composite) => {
-                let Some(slot) = composite_sources.get_mut(mask_node_id.0 as usize) else {
-                    continue;
-                };
-                slot.get_or_insert_with(|| {
+                composite_sources.entry(mask_node_id.0).or_insert_with(|| {
                     let mut parts = Vec::new();
                     let mut stack: Vec<NodeIdx> = source.tree().children(mask_node_id).collect();
                     while let Some(descendant) = stack.pop() {
@@ -420,14 +404,9 @@ impl Collector {
         render_list.clear();
 
         let n = source.node_count();
-        render_list.composite_children.resize_with(n, Vec::new);
-        render_list.composite_mask_sources.resize_with(n, || None);
         self.enabled_cum.resize(n, true);
-        self.enabled_cum.fill(true);
         self.composite_ancestor.resize(n, None);
-        self.composite_ancestor.fill(None);
         self.composite_isolates.resize(n, false);
-        self.composite_isolates.fill(false);
 
         let revision = source.structure_revision();
         if self.static_passthrough_len != n || self.static_passthrough_revision != revision {
@@ -440,7 +419,7 @@ impl Collector {
             self.static_passthrough_revision = revision;
         }
 
-        source.tree().traverse_depth_first(|node_id| {
+        source.visible_nodes().iter().copied().for_each(|node_id| {
             let Some(node) = source.node(node_id) else {
                 return;
             };
@@ -563,10 +542,10 @@ impl Collector {
 
         self.root_order
             .apply(&mut render_list.root_drawables, &mut self.order_scratch);
-        for (i, children) in render_list.composite_children.iter_mut().enumerate() {
+        for (&i, children) in &mut render_list.composite_children {
             if children.len() > 1 {
                 self.composite_orders
-                    .entry(i)
+                    .entry(i as usize)
                     .or_default()
                     .apply(children, &mut self.order_scratch);
             }

@@ -19,7 +19,9 @@ pub struct GeometryNode {
     pub node: NodeId,
     pub origin: [f32; 2],
     /// Column-major matrix, including the evaluated ancestors.
-    pub local_to_world: [f32; 16],
+    /// Omitted for authored-only queries on inactive geometry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_to_world: Option<[f32; 16]>,
     pub vertex_count: u32,
     pub triangle_count: u32,
     pub vertices: IndexRange,

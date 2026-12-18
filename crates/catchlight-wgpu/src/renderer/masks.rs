@@ -58,11 +58,7 @@ impl WgpuRenderer {
         let render_list = ctx.list;
         let (width, height) = (ctx.target.width(), ctx.target.height());
         self.composite_mask_textures.clear();
-        if render_list
-            .composite_mask_sources
-            .iter()
-            .all(Option::is_none)
-        {
+        if render_list.composite_mask_sources.is_empty() {
             return;
         }
         let mut source_ids = std::mem::take(&mut self.mask_source_ids_scratch);

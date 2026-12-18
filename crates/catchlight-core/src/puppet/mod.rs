@@ -3,6 +3,7 @@
 //! Hot paths address nodes and params by `NodeIdx` / param slot resolved at
 //! bake, never by `Arc<str>` Id; Ids appear only at the API edge.
 
+mod activity;
 mod arena;
 mod bake;
 mod fold;
@@ -109,6 +110,7 @@ impl Located {
 pub struct Puppet {
     model_identity: u64,
     baked_generation: u64,
+    activity: activity::Activity,
     arena: Arena,
     transforms: GlobalTransforms,
 
@@ -175,6 +177,7 @@ impl Puppet {
         let mut puppet = Self {
             model_identity: model.identity(),
             baked_generation: model.generation(),
+            activity: activity::Activity::default(),
             arena: Arena::new(),
             transforms: GlobalTransforms::new(),
             node_of_id: Arc::default(),
@@ -198,7 +201,7 @@ impl Puppet {
             scratch_transforms: HashMap::new(),
             located: Vec::new(),
         };
-        puppet.install(model.bake_memo().get_or_bake(model));
+        puppet.install(model, model.bake_memo().get_or_bake(model));
         puppet.responses = response::Responses::bake(&puppet, model, Default::default());
         puppet
     }
@@ -228,6 +231,10 @@ impl Puppet {
         if self.baked_generation == model.generation() {
             return;
         }
+        self.rebake(model);
+    }
+
+    fn rebake(&mut self, model: &Model) {
         let pose: Vec<(ParamId, f32)> = self
             .param_values
             .iter()
@@ -246,7 +253,7 @@ impl Puppet {
             .collect();
 
         let previous = std::mem::take(&mut self.responses);
-        self.install(model.bake_memo().get_or_bake(model));
+        self.install(model, model.bake_memo().get_or_bake(model));
         self.responses = response::Responses::bake(self, model, previous);
         self.baked_generation = model.generation();
 
@@ -262,7 +269,7 @@ impl Puppet {
     }
 
     /// Every slot-keyed memo is dropped: the slots have moved.
-    fn install(&mut self, baked: Baked) {
+    fn install(&mut self, model: &Model, baked: Baked) {
         let Baked {
             arena,
             node_of_id,
@@ -280,13 +287,15 @@ impl Puppet {
         self.located = vec![Located::REST; params.len()];
         self.params = params;
         self.slot_of_param = slot_of_param;
-        let max_vertices = bindings
+        self.bindings = bindings;
+        self.activate(model);
+        let max_vertices = self
+            .bindings
             .iter()
             .map(|b| b.deform_vertices)
             .max()
             .unwrap_or(0);
         self.deform_scratch.resize(max_vertices, Vec2::ZERO);
-        self.bindings = bindings;
         self.bake_mesh_group_inputs();
         self.param_values_overflow.clear();
         self.param_contributions.clear();
@@ -860,8 +869,8 @@ impl Puppet {
     /// Additive, so it must follow `reset_frame`.
     pub(crate) fn apply_params(&mut self) {
         let _span = tracing::trace_span!("apply_params").entered();
-        for slot in 0..self.params.len() {
-            self.located[slot] = self.locate(slot as u32);
+        for &slot in &self.activity.slots {
+            self.located[slot as usize] = self.locate(slot);
         }
         let bindings = Arc::clone(&self.bindings);
         for binding in bindings.iter() {

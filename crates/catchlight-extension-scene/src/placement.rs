@@ -307,6 +307,9 @@ pub fn character_bounds(
     let mut all = None;
     let mut inside = None;
     for id in routes.layers.keys() {
+        if !geom.is_visible(id) {
+            continue;
+        }
         if !matches!(
             model.node(id).map(|n| &n.kind),
             Some(ModelNodeKind::Part(_))

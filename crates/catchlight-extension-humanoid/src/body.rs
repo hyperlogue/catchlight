@@ -163,6 +163,9 @@ impl Body {
         else {
             return Ok(None);
         };
+        if !geometry.is_visible(&part) {
+            return Ok(None);
+        }
         let mesh = geometry.mesh(&part)?;
         Ok(mesh
             .vertices()
@@ -315,6 +318,9 @@ fn drawn_points<'a>(
 ) -> Result<impl Iterator<Item = Vec2> + 'a, GeometryError> {
     let mut points = Vec::new();
     for id in parts {
+        if !geometry.is_visible(id) {
+            continue;
+        }
         let mesh = geometry.mesh(id)?;
         let mut drawn = vec![false; mesh.vertex_count()];
         for (_, triangle) in mesh.triangles() {

@@ -62,6 +62,7 @@ pub struct Arena {
     // Indexed by NodeIdx.0; NodeIdx is sequential and never removed, so it
     // doubles as the slot index.
     pub(crate) nodes: Vec<Node>,
+    pub(crate) active: Vec<NodeIdx>,
     pub(crate) tree: Arc<NodeTree>,
     // Frame-persistent scratch, sized by the largest child vert_count seen.
     pub(crate) mg_propagate_scratch: Vec<Vec2>,
@@ -94,6 +95,7 @@ impl Arena {
 
         Self {
             nodes,
+            active: vec![NodeIdx(0)],
             tree,
             mg_propagate_scratch: Vec::new(),
             mg_cur_deform_scratch: Vec::new(),
@@ -205,8 +207,9 @@ impl Arena {
     /// Call at the start of a frame so deltas don't accumulate across frames.
     pub(crate) fn reset_dynamic_state(&mut self) {
         let _span = tracing::trace_span!("reset_dynamic_state").entered();
-        self.node_transform_dirty.fill(false);
-        for node in &mut self.nodes {
+        for &index in &self.active {
+            let node = &mut self.nodes[index.0 as usize];
+            self.node_transform_dirty[index.0 as usize] = false;
             node.transform = node.base_transform;
             node.z_order = node.base_z_order;
             match &mut node.kind {
@@ -287,6 +290,7 @@ impl Arena {
         Arc::make_mut(&mut self.base_local_matrix).push(node.base_transform.to_matrix());
         self.node_transform_dirty.push(false);
         self.nodes.push(node);
+        self.active.push(id);
         if is_deform_node {
             self.deform_node_ids.push(id);
         }
@@ -306,10 +310,9 @@ impl Arena {
     /// see the last value.
     pub(crate) fn compute_transforms_with_root(&self, out: &mut GlobalTransforms, root: Mat4) {
         let _span = tracing::trace_span!("compute_transforms_with_root").entered();
-        // The walk covers every node, so no post-walk clear is needed.
         out.ensure_size(self.nodes.len());
 
-        self.tree.traverse_depth_first(|id| {
+        for &id in &self.active {
             let slot = id.0 as usize;
             let node = self.nodes.get(slot);
             let local_matrix = self.local_matrix(slot, node);
@@ -325,7 +328,7 @@ impl Arena {
 
             let global_matrix = parent_matrix * local_matrix;
             out.insert(id, global_matrix);
-        });
+        }
     }
 
     /// Skips `Transform::to_matrix()` when the fold didn't write this frame and
@@ -354,8 +357,9 @@ impl Arena {
         subtree_root: NodeIdx,
         root: Mat4,
     ) {
-        let below = self.tree.descendants(subtree_root);
-        for id in std::iter::once(subtree_root).chain(below) {
+        let start = self.active.partition_point(|n| n.0 < subtree_root.0);
+        let end = self.tree.subtree_end(subtree_root).0;
+        for &id in self.active[start..].iter().take_while(|n| n.0 < end) {
             let slot = id.0 as usize;
             let node = self.nodes.get(slot);
             let local_matrix = self.local_matrix(slot, node);

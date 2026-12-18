@@ -97,6 +97,10 @@ impl MeshPlayer {
         let mut uvs = Vec::new();
         let mut indices = Vec::new();
         for slot in 0..puppet.len() {
+            if !puppet.is_evaluated(NodeIdx(slot as u32)) {
+                layout.meshes.push(None);
+                continue;
+            }
             let node = puppet
                 .get(NodeIdx(slot as u32))
                 .ok_or("missing puppet node")?;

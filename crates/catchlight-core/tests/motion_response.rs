@@ -498,3 +498,45 @@ fn a_fragment_rename_cannot_merge_two_response_writers() {
     );
     assert_eq!(fragment.to_clm_bytes().unwrap(), before);
 }
+
+#[test]
+fn only_active_consumers_keep_a_bound_spring_chain_awake() {
+    let mut m = model(0.7);
+    let root = m.root().unwrap().clone();
+    let room = nid("room");
+    m.add_node_with_id(
+        room.clone(),
+        &root,
+        ModelNode::new("room", ModelNodeKind::Group),
+    )
+    .unwrap();
+    m.reparent(&nid("upper"), &room).unwrap();
+    m.update_node(&room, |n| n.enabled = false).unwrap();
+    for output in ["bend", "broad"] {
+        m.add_binding(&BindingKey::new(
+            pid(output),
+            room.clone(),
+            BindingTarget::Scalar(ScalarTarget::Tx),
+        ))
+        .unwrap();
+    }
+    let mut p = Puppet::new(&m);
+    p.set_param_value(&pid("roll"), 1.);
+    assert!(!p.tick(&m, 0.02).motion_responses);
+    assert!(p.response_trace(&nid("tip")).is_none());
+    p.set_enabled_overrides(&m, [(room.clone(), true)].into());
+    p.tick(&m, 0.);
+    assert!(p.response_trace(&nid("tip")).is_some());
+    m.add_binding(&BindingKey::new(
+        pid("bend"),
+        root,
+        BindingTarget::Scalar(ScalarTarget::Ty),
+    ))
+    .unwrap();
+    p.set_enabled_overrides(&m, Default::default());
+    p.tick(&m, 0.);
+    p.set_param_value(&pid("roll"), -1.);
+    assert!(p.tick(&m, 0.02).motion_responses);
+    assert!(p.response_trace(&nid("upper")).is_some());
+    assert!(!p.is_visible(p.node_idx(&room).unwrap()));
+}

@@ -318,3 +318,55 @@ fn removing_the_first_texture_re_uploads_no_survivor() {
         );
     });
 }
+
+#[test]
+fn inactive_meshes_are_resident_only_while_needed_and_failed_activation_is_atomic() {
+    let mut ctx = pollster::block_on(context());
+    let (mut model, parts) = three_texture_model();
+    let hidden = &parts[1];
+    model.update_node(hidden, |n| n.enabled = false).unwrap();
+    let mut a = Puppet::new(&model);
+    a.tick(&model, 0.);
+    let mut b = a.clone();
+    b.set_enabled_overrides(&model, [(hidden.clone(), true)].into());
+    b.tick(&model, 0.);
+    let slot = a.node_idx(hidden).unwrap();
+    assert_eq!(Some(slot), b.node_idx(hidden));
+    assert!(!a.is_evaluated(slot));
+    assert!(b.is_evaluated(slot));
+    let renderer = &mut ctx.renderer;
+    let mut cache = RenderCache::prepare(
+        renderer,
+        &model,
+        PrepareOptions {
+            max_decoded_texture_bytes: 2 * 8 * 8 * 4,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(cache.mesh_count(), 2);
+    assert_eq!(cache.texture_count(), 2);
+    cache.refresh(renderer, &model, &a).unwrap();
+    let set = renderer.acquire_deform_set();
+    let mut list = catchlight_wgpu::RenderList::default();
+    assert!(
+        cache
+            .refresh_puppet(renderer, &model, &b, set, &mut list)
+            .is_err()
+    );
+    cache.collect_into(&a, &mut list);
+    assert_eq!(list.root_drawables().len(), 2);
+    assert_eq!(cache.stats().texture_uploads, 2);
+    let mut cache = RenderCache::prepare(renderer, &model, PrepareOptions::default()).unwrap();
+    cache.refresh(renderer, &model, &a).unwrap();
+    cache
+        .refresh_puppet(renderer, &model, &b, set, &mut list)
+        .unwrap();
+    assert_eq!(list.root_drawables().len(), 3);
+    assert_eq!(cache.stats().texture_uploads, 3);
+    cache.release_puppet(renderer, &model, set).unwrap();
+    assert_eq!(cache.mesh_count(), 2);
+    assert_eq!(cache.texture_count(), 2);
+    cache.collect_into(&a, &mut list);
+    assert_eq!(list.root_drawables().len(), 2);
+}

@@ -1606,8 +1606,9 @@ export type GeometryNode = {
   origin: [number, number],
   /**
    * Column-major matrix, including the evaluated ancestors.
+   * Omitted for authored-only queries on inactive geometry.
    */
-  local_to_world: [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number],
+  local_to_world?: [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number] | null,
   vertex_count: number,
   triangle_count: number,
   vertices: IndexRange,

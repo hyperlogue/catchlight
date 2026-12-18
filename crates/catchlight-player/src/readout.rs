@@ -234,7 +234,6 @@ fn collect_drawables(
     let tree = puppet.tree();
     let count = puppet.len();
     // Slots run depth-first, so a parent is decided before its children.
-    ancestry.clear();
     ancestry.resize(
         count,
         Ancestor {
@@ -242,8 +241,8 @@ fn collect_drawables(
             scope: None,
         },
     );
-    for slot in 0..count {
-        let idx = NodeIdx(slot as u32);
+    for &idx in puppet.visible_nodes() {
+        let slot = idx.0 as usize;
         let Some(node) = puppet.get(idx) else {
             continue;
         };
@@ -251,6 +250,7 @@ fn collect_drawables(
             .get_parent(idx)
             .map(|parent| ancestry[parent.0 as usize]);
         if !node.enabled || parent.is_some_and(|p| !p.enabled) {
+            ancestry[slot].enabled = false;
             continue;
         }
         let within = parent.and_then(|p| p.scope);

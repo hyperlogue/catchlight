@@ -604,14 +604,11 @@ impl HitTester {
         let mut moved = order.len() != count;
         order.resize(count, None);
         found.clear();
-        enabled.clear();
         enabled.resize(count, true);
-        scope.clear();
         scope.resize(count, None);
-        isolates.clear();
         isolates.resize(count, false);
-        for slot in 0..count {
-            let idx = NodeIdx(slot as u32);
+        for &idx in puppet.visible_nodes() {
+            let slot = idx.0 as usize;
             let Some(node) = puppet.get(idx) else {
                 moved |= order[slot].take().is_some();
                 continue;

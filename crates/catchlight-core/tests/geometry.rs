@@ -201,8 +201,8 @@ fn empty_degenerate_excluded_and_nonfinite_bounds_have_explicit_meanings() {
         max: Vec2::new(2.0, 0.0),
     };
     assert_eq!(
-        frame.mesh(&point).unwrap().world_bounds().unwrap(),
-        Some(point_bounds)
+        frame.mesh(&point).unwrap_err(),
+        GeometryError::NotEvaluated(point.clone())
     );
     assert_eq!(
         frame.mesh(&nonfinite).unwrap().world_bounds(),
@@ -211,6 +211,20 @@ fn empty_degenerate_excluded_and_nonfinite_bounds_have_explicit_meanings() {
             vertex: 0,
         })
     );
+    let slot = puppet.node_idx(&point).unwrap();
+    puppet.set_enabled_overrides(&model, [(point.clone(), true)].into());
+    puppet.tick(&model, 0.);
+    assert_eq!(puppet.node_idx(&point), Some(slot));
+    assert_eq!(
+        EvaluatedGeometry::new(&model, &puppet)
+            .unwrap()
+            .mesh(&point)
+            .unwrap()
+            .world_bounds()
+            .unwrap(),
+        Some(point_bounds)
+    );
+    assert!(!model.node(&point).unwrap().properties.enabled);
     assert_eq!(
         point_bounds.union(Bounds2 {
             min: Vec2::new(-3.0, -2.0),
