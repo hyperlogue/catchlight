@@ -364,7 +364,11 @@ impl PlaceArgs {
             (None, ..) => None,
             (Some(_), None, None) => bail!("--clip needs --at T, or --from T --to T"),
             (Some(clip), at, from) => {
-                let reply = client.send(Command::ReviewClipGet { session, clip })?;
+                let reply = client.send(Command::ReviewClipGet {
+                    session,
+                    clip,
+                    revision: None,
+                })?;
                 let Reply::Ok {
                     body: ResponseBody::ReviewClip { clip: found },
                     ..

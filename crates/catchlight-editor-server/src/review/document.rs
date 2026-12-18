@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::kept::KeptFiles;
 
-use super::clips::{KeyedPut, StoredClip};
+use super::clips::{KeyedPut, OlderClip, StoredClip};
 use super::images::{Image, image_name, media_type_named};
 use super::state::{Keyed, ReviewState, Thread};
 
@@ -24,6 +24,11 @@ fn clip_name(id: u64) -> String {
 
 pub(super) fn sound_name(id: u64) -> String {
     format!("clips/{id}.wav")
+}
+
+/// The sound of an earlier revision, beside the latest's.
+pub(super) fn older_sound_name(id: u64, revision: u64) -> String {
+    format!("clips/{id}.r{revision}.wav")
 }
 
 pub(super) fn kept_image(files: &KeptFiles, name: &str) -> io::Result<Vec<u8>> {
@@ -59,6 +64,10 @@ struct DocumentClip {
     clip: ReviewClip,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keys: Vec<KeyedPut>,
+    /// Earlier revisions, oldest first; each one's sound is kept under
+    /// [`older_sound_name`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    older: Vec<ReviewClip>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -196,6 +205,11 @@ impl ReviewState {
                 clip: kept.clip,
                 keys: kept.keys,
                 sound: None,
+                older: kept
+                    .older
+                    .into_iter()
+                    .map(|clip| OlderClip { clip, sound: None })
+                    .collect(),
             });
         }
         clips.sort_by_key(|c| c.clip.clip);
@@ -206,6 +220,7 @@ impl ReviewState {
         serde_json::to_vec_pretty(&DocumentClip {
             clip: stored.clip.clone(),
             keys: stored.keys.clone(),
+            older: stored.older.iter().map(|o| o.clip.clone()).collect(),
         })
         .map_err(bad_document)
     }
@@ -230,6 +245,8 @@ pub struct ReviewKeeping {
     stored: BTreeMap<u64, String>,
     /// Each kept clip's revision.
     clips: BTreeMap<u64, u64>,
+    /// The earlier revisions whose sounds the files hold, by clip.
+    older_sounds: BTreeMap<u64, Vec<u64>>,
     /// Set when the kept review could not be read. Nothing is written while
     /// it stands, so the file a person may still want is never replaced.
     pub(super) unreadable: Option<String>,
@@ -261,6 +278,11 @@ impl ReviewKeeping {
                     .iter()
                     .map(|c| (c.clip.clip, c.clip.revision))
                     .collect();
+                let older_sounds = state
+                    .clips
+                    .iter()
+                    .map(|c| (c.clip.clip, older_with_sound(c)))
+                    .collect();
                 (
                     state,
                     Self {
@@ -268,6 +290,7 @@ impl ReviewKeeping {
                         generation,
                         stored,
                         clips,
+                        older_sounds,
                         unreadable: None,
                     },
                 )
@@ -344,6 +367,9 @@ impl ReviewKeeping {
             if self.clips.get(&id) == Some(&stored.clip.revision) {
                 continue;
             }
+            // Before the latest's sound is replaced: it may be the one an
+            // earlier revision now keeps.
+            self.write_older_sounds(files, stored)?;
             files.write(&clip_name(id), ReviewState::clip_document(stored)?)?;
             match (&stored.clip.sound, &stored.sound) {
                 (Some(_), Some(bytes)) => files.write(&sound_name(id), bytes.as_slice())?,
@@ -359,9 +385,54 @@ impl ReviewKeeping {
             if !clips.contains_key(id) {
                 files.delete(&clip_name(*id));
                 files.delete(&sound_name(*id));
+                for revision in self.older_sounds.remove(id).unwrap_or_default() {
+                    files.delete(&older_sound_name(*id, revision));
+                }
             }
         }
         self.clips = clips;
         Ok(())
     }
+
+    /// Writes the sound of each earlier revision of `stored` the files lack,
+    /// and deletes those of revisions no longer kept.
+    fn write_older_sounds(&mut self, files: &mut KeptFiles, stored: &StoredClip) -> io::Result<()> {
+        let id = stored.clip.clip;
+        let had = self.older_sounds.remove(&id).unwrap_or_default();
+        let latest_kept = self.clips.get(&id).copied();
+        for older in &stored.older {
+            let revision = older.clip.revision;
+            if older.clip.sound.is_none() || had.contains(&revision) {
+                continue;
+            }
+            let bytes = match &older.sound {
+                Some(bytes) => bytes.to_vec(),
+                None if latest_kept == Some(revision) => kept_image(files, &sound_name(id))?,
+                None => {
+                    return Err(bad_document(format!(
+                        "review clip {id} revision {revision} has no sound to keep"
+                    )));
+                }
+            };
+            files.write(&older_sound_name(id, revision), bytes.as_slice())?;
+        }
+        let now = older_with_sound(stored);
+        for revision in had {
+            if !now.contains(&revision) {
+                files.delete(&older_sound_name(id, revision));
+            }
+        }
+        self.older_sounds.insert(id, now);
+        Ok(())
+    }
+}
+
+/// The earlier revisions of `stored` that have a sound.
+fn older_with_sound(stored: &StoredClip) -> Vec<u64> {
+    stored
+        .older
+        .iter()
+        .filter(|o| o.clip.sound.is_some())
+        .map(|o| o.clip.revision)
+        .collect()
 }

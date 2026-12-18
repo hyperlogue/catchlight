@@ -496,16 +496,26 @@ catchlight-editor-cli clip render --clip 2 --at 1.4 --size 1024x1024 --out frame
 
 `--times 0,0.5,1.2` picks the times, `--version N` draws a saved version,
 `--camera-height` and `--camera-center` replace the clip's camera (to look
-closer), and `--transparent` drops the white background. Each cell's line
-names the camera it was drawn through: its centre and height (world units,
-Y up) turn a pixel into the world point a `--spot` takes. Open the PNG
-before you answer.
+closer), `--focus head` frames every frame on the face (any humanoid zone
+the model marks), `--still` holds hair, cloth and other motion responses
+still to compare a moment with and without them, and `--transparent` drops
+the white background. A sheet writes each cell's time in its corner unless
+`--no-labels`. Each cell's line names the camera it was drawn through: its
+centre and height (world units, Y up) turn a pixel into the world point a
+`--spot` takes. Open the PNG before you answer.
+
+A clip written again keeps its earlier revisions: `--clip-revision N` draws
+the one a comment was made on (`review show` names it), and `review clip get
+ID --revision N` prints it. `review clip list` marks a clip written for an
+older version than the newest any clip names.
 
 A comment can name a place in a clip: a moment, `--clip ID --at T`, or a
 span, `--clip ID --from T --to T`, in seconds from its start, and a spot on
-the frame in world units, `--spot X,Y` or `--box X0,Y0,X1,Y1`. `review
-fetch` prints the place under each comment the user made at one; render that
-moment or span to see what they saw.
+the frame in world units, `--spot X,Y` or `--box X0,Y0,X1,Y1`, or as pixels
+of a rendered cell, `--pixel X,Y` or `--pixel-box X0,Y0,X1,Y1` from its
+top-left corner, with the cell's `--camera` and, unless it is 512 by 512,
+`--frame-size WxH`. `review fetch` prints the place under each comment the
+user made at one; render that moment or span to see what they saw.
 
 ```sh
 catchlight-editor-cli review open --model -m "The fringe lags here." --clip 2 --from 1.2 --to 1.8

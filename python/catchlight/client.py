@@ -1720,8 +1720,13 @@ class Client:
             raise ProtocolError(ErrorCode.BAD_REQUEST, f"review_clip_make answered {body!r}")
         return body
 
-    def review_clip(self, session: SessionId, clip: int) -> ReviewClip:
-        return self._expect(ReviewClipGet(session=session, clip=clip), ResponseBodyReviewClip).clip
+    def review_clip(
+        self, session: SessionId, clip: int, *, revision: int | None = None,
+    ) -> ReviewClip:
+        """The clip as it is now, or at an earlier `revision` the review keeps."""
+        return self._expect(
+            ReviewClipGet(session=session, clip=clip, revision=revision), ResponseBodyReviewClip,
+        ).clip
 
     def review_clips(self, session: SessionId) -> list[ReviewClipInfo]:
         """Every review clip, oldest first: what each lane drives, not its keys."""
@@ -1754,12 +1759,19 @@ class Client:
         size: tuple[int, int] | None = None,
         columns: int | None = None,
         transparent: bool = False,
+        clip_revision: int | None = None,
+        focus: str | None = None,
+        still: bool = False,
+        labels: bool = False,
         out: str | os.PathLike[str] | None = None,
     ) -> bytes:
         """Draws review clip `clip`, or the model's `animation`, as a PNG: one
         frame, or a review sheet of several. It plays from its start on the
         fixed 60 Hz clock, so a time always draws the same frame. `version`
-        draws that saved version's model; `camera` replaces the clip's own."""
+        draws that saved version's model; `camera` replaces the clip's own,
+        and `focus` frames on a humanoid zone such as `head`. `clip_revision`
+        draws an earlier revision of the clip, `still` holds motion responses
+        still, and `labels` writes each cell's time on it."""
         body, payload = self.send_with(
             ClipRender(
                 session=session,
@@ -1771,6 +1783,10 @@ class Client:
                 size=size,
                 columns=columns,
                 transparent=transparent,
+                clip_revision=clip_revision,
+                focus=focus,
+                still=still,
+                labels=labels,
             )
         )
         if not isinstance(body, ResponseBodyClipRender) or payload is None:

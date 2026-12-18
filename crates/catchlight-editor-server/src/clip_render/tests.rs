@@ -91,19 +91,38 @@ impl Bench {
         frames: ClipFrames,
         revision: Option<u64>,
     ) -> (ClipRenderInfo, Vec<u8>) {
+        self.render_with(clip, frames, |command| {
+            if let Command::ClipRender { revision: at, .. } = command {
+                *at = revision;
+            }
+        })
+    }
+
+    /// As [`Self::render`], with `look` changing the command first.
+    fn render_with(
+        &mut self,
+        clip: u64,
+        frames: ClipFrames,
+        look: impl FnOnce(&mut Command),
+    ) -> (ClipRenderInfo, Vec<u8>) {
         self.next += 1;
-        let command = Command::ClipRender {
+        let mut command = Command::ClipRender {
             session: self.session,
             clip: Some(clip),
             animation: None,
             frames,
             version: None,
-            revision,
+            revision: None,
             camera: None,
             size: Some(SIZE),
             columns: None,
             transparent: false,
+            clip_revision: None,
+            focus: None,
+            still: false,
+            labels: false,
         };
+        look(&mut command);
         match self
             .editor
             .handle_with(Request::new(self.next, command), Attachments::none())
@@ -281,4 +300,102 @@ fn a_clips_sound_moves_the_mouth_while_it_sounds() {
         changed < (SIZE[0] * SIZE[1] / 50) as usize,
         "and moves only the face: {changed} pixels"
     );
+}
+
+#[test]
+fn an_earlier_clip_revision_draws_as_it_did() {
+    let _gpu = super::test_gpu();
+    let mut b = Bench::new();
+    let clip = b.put(head_turn(), None);
+    let then = b.at(clip, 1.0);
+    b.next += 1;
+    let replace = Command::ReviewClipPut {
+        session: b.session,
+        clip: Some(clip),
+        title: "shot".into(),
+        timestep: 1.0 / 60.0,
+        length: 180,
+        lanes: Vec::new(),
+        camera: Vec::new(),
+        author: ReviewAuthor::Agent {
+            id: "claude:s1".into(),
+            name: "claude".into(),
+        },
+        version: None,
+        note: None,
+        key: None,
+    };
+    assert!(matches!(
+        b.editor.handle(Request::new(b.next, replace)),
+        Reply::Ok { .. }
+    ));
+    assert_ne!(b.at(clip, 1.0), then, "the latest revision holds still");
+    let (info, png) = b.render_with(clip, ClipFrames::At { time: 1.0 }, |command| {
+        if let Command::ClipRender { clip_revision, .. } = command {
+            *clip_revision = Some(1);
+        }
+    });
+    assert_eq!(info.revision, Some(1));
+    assert_eq!(png, then);
+}
+
+#[test]
+fn a_sheet_writes_each_time_when_asked_and_a_zone_frames_it_close() {
+    let _gpu = super::test_gpu();
+    let mut b = Bench::new();
+    let clip = b.put(head_turn(), None);
+    let span = ClipFrames::Span {
+        from: Some(0.0),
+        to: Some(1.0),
+        count: 2,
+    };
+    let (bare_info, bare) = b.render(clip, span.clone());
+    let (info, labelled) = b.render_with(clip, span.clone(), |command| {
+        if let Command::ClipRender { labels, .. } = command {
+            *labels = true;
+        }
+    });
+    let (bare, labelled) = (pixels(&bare), pixels(&labelled));
+    let corner = |image: &image::RgbaImage, cell: &SheetCell| *image.get_pixel(cell.x + 1, cell.y + 1);
+    for cell in &info.cells {
+        assert_eq!(corner(&labelled, cell), image::Rgba([0x20, 0x20, 0x20, 0xff]));
+        assert_ne!(corner(&bare, cell), corner(&labelled, cell));
+        let far = (cell.x + SIZE[0] - 2, cell.y + SIZE[1] - 2);
+        assert_eq!(
+            bare.get_pixel(far.0, far.1),
+            labelled.get_pixel(far.0, far.1),
+            "a label covers its corner and nothing else"
+        );
+    }
+
+    let (close, _) = b.render_with(clip, span, |command| {
+        if let Command::ClipRender { focus, .. } = command {
+            *focus = Some("head".into());
+        }
+    });
+    let (whole, near) = (bare_info.cells[0].camera, close.cells[0].camera);
+    assert!(
+        near.height < whole.height * 0.6,
+        "the head fills the frame: {near:?} against {whole:?}"
+    );
+    assert_eq!(close.cells[0].camera, close.cells[1].camera, "one camera for the sheet");
+}
+
+#[test]
+fn a_still_render_holds_motion_responses() {
+    let _gpu = super::test_gpu();
+    let mut b = Bench::new();
+    let clip = b.put(head_turn(), None);
+    let still = |b: &mut Bench, time: f32| {
+        b.render_with(clip, ClipFrames::At { time }, |command| {
+            if let Command::ClipRender { still, .. } = command {
+                *still = true;
+            }
+        })
+        .1
+    };
+    let swaying = b.at(clip, 0.8);
+    let held = still(&mut b, 0.8);
+    assert_ne!(swaying, held, "the hair lags the turn unless held still");
+    assert_eq!(still(&mut b, 0.8), held);
 }

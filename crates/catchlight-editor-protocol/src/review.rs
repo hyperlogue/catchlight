@@ -692,7 +692,8 @@ pub enum ClipFrames {
 }
 
 /// The PNG a [`Command::ClipRender`] answers with: its frames in a grid,
-/// left to right and then down, with nothing written on them.
+/// left to right and then down, with nothing written on them unless
+/// `labels` was asked for.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ClipRenderInfo {

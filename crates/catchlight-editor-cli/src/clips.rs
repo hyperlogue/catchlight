@@ -33,6 +33,10 @@ pub enum ReviewClipCmd {
     /// Print one clip as JSON, keyframes and all.
     Get {
         clip: u64,
+        /// An earlier revision the review keeps, such as the one a comment
+        /// names.
+        #[arg(long, value_name = "N")]
+        revision: Option<u64>,
     },
     /// Print every clip: its revision, length, camera, sound, the version
     /// it was written for and its note. A clip written for an older
@@ -309,9 +313,10 @@ pub fn review_clip(
                 None => client.send(command)?,
             }
         }
-        ReviewClipCmd::Get { clip } => client.send(Command::ReviewClipGet {
+        ReviewClipCmd::Get { clip, revision } => client.send(Command::ReviewClipGet {
             session,
             clip: *clip,
+            revision: *revision,
         })?,
         ReviewClipCmd::List => client.send(Command::ReviewClipList { session })?,
         ReviewClipCmd::Remove { clip } => client.send(Command::ReviewClipRemove {
@@ -587,6 +592,23 @@ pub struct RenderArgs {
     /// Draw this saved version's model rather than the live one.
     #[arg(long, value_name = "N")]
     version: Option<u64>,
+    /// Draw this earlier revision of the review clip, such as the one a
+    /// comment was made on (`review show` names it), not its latest.
+    #[arg(long = "clip-revision", value_name = "N")]
+    clip_revision: Option<u64>,
+    /// Frame every frame on what a humanoid zone draws at the clip's start:
+    /// `head` for a close-up of the face, `full_body`, or a model's own
+    /// zone. In place of the clip's camera.
+    #[arg(long, value_name = "ZONE", conflicts_with = "camera_height")]
+    focus: Option<String>,
+    /// Hold motion responses (hair, cloth and other lag and sway) still, to
+    /// compare a moment with and without them.
+    #[arg(long)]
+    still: bool,
+    /// Leave a sheet's cells bare: by default each one's time is written in
+    /// its top-left corner.
+    #[arg(long)]
+    no_labels: bool,
     /// Each frame's size, e.g. `512x512`.
     #[arg(long, value_parser = args::parse_size)]
     size: Option<[u32; 2]>,
@@ -630,6 +652,7 @@ impl RenderArgs {
     }
 
     fn command(&self, session: SessionId) -> Command {
+        let sheet = self.at.is_none() && (self.times.len() > 1 || self.frames.is_some_and(|n| n > 1));
         Command::ClipRender {
             session,
             clip: self.source.clip,
@@ -644,6 +667,10 @@ impl RenderArgs {
             size: self.size,
             columns: self.columns,
             transparent: self.transparent,
+            clip_revision: self.clip_revision,
+            focus: self.focus.clone(),
+            still: self.still,
+            labels: sheet && !self.no_labels,
         }
     }
 }
@@ -703,14 +730,23 @@ mod tests {
         };
         assert!(matches!(
             render(&["--animation", "idle", "--times", "0,0.5,1"]),
-            Ok(Command::ClipRender { frames: ClipFrames::Times { times }, .. }) if times == [0.0, 0.5, 1.0]
+            Ok(Command::ClipRender { frames: ClipFrames::Times { times }, labels: true, .. }) if times == [0.0, 0.5, 1.0]
         ));
+        assert!(matches!(
+            render(&["--clip", "2", "--frames", "4", "--no-labels", "--still", "--focus", "head", "--clip-revision", "1"]),
+            Ok(Command::ClipRender { labels: false, still: true, focus: Some(zone), clip_revision: Some(1), .. }) if zone == "head"
+        ));
+        assert!(
+            render(&["--clip", "2", "--at", "1", "--focus", "head", "--camera-height", "300"]).is_err(),
+            "a zone or a camera"
+        );
         assert!(matches!(
             render(&["--clip", "3", "--at", "1.4", "--transparent", "--version", "2"]),
             Ok(Command::ClipRender {
                 frames: ClipFrames::At { time },
                 transparent: true,
                 version: Some(2),
+                labels: false,
                 ..
             }) if time == 1.4
         ));

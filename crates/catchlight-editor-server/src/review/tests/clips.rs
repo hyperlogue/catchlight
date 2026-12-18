@@ -81,7 +81,11 @@ impl Fixture {
 
     pub(super) fn clip(&mut self, clip: u64) -> ReviewClip {
         let session = self.session;
-        match self.ok(Command::ReviewClipGet { session, clip }) {
+        match self.ok(Command::ReviewClipGet {
+            session,
+            clip,
+            revision: None,
+        }) {
             ResponseBody::ReviewClip { clip } => clip,
             other => panic!("{other:?}"),
         }
@@ -159,7 +163,11 @@ fn a_clip_is_written_replaced_whole_and_removed_and_moves_no_revision() {
     f.ok(Command::ReviewClipRemove { session, clip: 1 });
     assert_eq!(f.clips().len(), 1);
     assert_eq!(
-        f.refused(Command::ReviewClipGet { session, clip: 1 }),
+        f.refused(Command::ReviewClipGet {
+            session,
+            clip: 1,
+            revision: None
+        }),
         ErrorCode::NoClip
     );
     assert_eq!(

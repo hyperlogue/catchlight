@@ -864,6 +864,10 @@ impl Editor {
                 size,
                 columns,
                 transparent,
+                clip_revision,
+                focus,
+                still,
+                labels,
             } => {
                 let ask = crate::clip_render::RenderAsk {
                     session,
@@ -876,6 +880,10 @@ impl Editor {
                     size,
                     columns,
                     transparent,
+                    clip_revision,
+                    focus,
+                    still,
+                    labels,
                 };
                 self.render_clip(&ask, payload)
             }

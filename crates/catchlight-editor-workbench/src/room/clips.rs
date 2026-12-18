@@ -494,7 +494,11 @@ impl Workbench {
         match clip {
             ClipRef::Review(id) => {
                 let (done, _) = self.send_with_quiet(
-                    Command::ReviewClipGet { session, clip: *id },
+                    Command::ReviewClipGet {
+                        session,
+                        clip: *id,
+                        revision: None,
+                    },
                     catchlight_editor_server::Attachments::none(),
                 )?;
                 let ResponseBody::ReviewClip { clip: review } = done.body else {

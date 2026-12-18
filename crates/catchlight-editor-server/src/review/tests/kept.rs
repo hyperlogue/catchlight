@@ -410,3 +410,75 @@ fn a_review_clip_and_its_sound_are_kept_with_the_project() {
         ["clips/2.json", "clips/3.json", "review.json"]
     );
 }
+
+#[test]
+fn an_earlier_clip_revision_and_its_sound_are_kept_with_the_project() {
+    use super::clips::{put, wav};
+    let models = Arc::<Models>::default();
+    let path = models.at("m.clp");
+    let mut f = Fixture::keeping(&models);
+    let session = f.session;
+    f.save("m.clp");
+    let first = wav();
+    f.put_clip(put(session, None, "line", None), Some(&first))
+        .unwrap();
+    f.save("m.clp");
+    f.close();
+
+    let mut g = Fixture::reopened(&models, "m.clp");
+    let session = g.session;
+    let tone: Vec<f32> = (0..4000).map(|i| ((i % 40) as f32 / 40.0) - 0.5).collect();
+    let second = catchlight_player::write_wav(&tone, 8000, 1);
+    assert_eq!(
+        g.put_clip(put(session, Some(1), "line again", None), Some(&second)),
+        Ok((1, 2))
+    );
+    g.save("m.clp");
+    assert_eq!(
+        names(&path),
+        ["clips/1.json", "clips/1.r1.wav", "clips/1.wav", "review.json"],
+        "the sound revision 1 played is kept beside the latest"
+    );
+    let older = match g.ok(Command::ReviewClipGet {
+        session,
+        clip: 1,
+        revision: Some(1),
+    }) {
+        ResponseBody::ReviewClip { clip } => clip,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((older.revision, older.title.as_str()), (1, "line"));
+    assert_eq!(
+        g.refused(Command::ReviewClipGet {
+            session,
+            clip: 1,
+            revision: Some(3),
+        }),
+        ErrorCode::BadRequest
+    );
+    g.close();
+
+    let mut h = Fixture::reopened(&models, "m.clp");
+    let session = h.session;
+    let played = |h: &Fixture, revision| {
+        h.editor
+            .with_session(session, |s| Editor::review_clip(s, 1, revision))
+            .unwrap()
+            .1
+            .unwrap()
+            .to_vec()
+    };
+    assert_eq!(played(&h, Some(1)), first);
+    assert_eq!(played(&h, None), second);
+    h.put_clip(put(session, Some(1), "silent", None), None)
+        .unwrap();
+    h.save("m.clp");
+    assert_eq!(
+        names(&path),
+        ["clips/1.json", "clips/1.r1.wav", "clips/1.r2.wav", "review.json"]
+    );
+    assert_eq!(played(&h, Some(2)), second);
+    h.ok(Command::ReviewClipRemove { session, clip: 1 });
+    h.save("m.clp");
+    assert_eq!(names(&path), ["review.json"]);
+}

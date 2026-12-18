@@ -564,6 +564,10 @@ fn draw(
         size: Some(size),
         columns: matches!(frames, ClipFrames::Span { .. }).then_some(SHEET_COLUMNS),
         transparent: false,
+        clip_revision: None,
+        focus: None,
+        still: false,
+        labels: false,
     };
     // A comment on a version names it; one on the live model, its revision,
     // drawn live once the history no longer keeps it.

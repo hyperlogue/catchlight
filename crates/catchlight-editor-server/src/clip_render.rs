@@ -46,6 +46,7 @@ struct SeekKey {
     session: SessionId,
     model: ModelKey,
     clip: ClipKey,
+    still: bool,
 }
 
 struct Seeking {
@@ -110,6 +111,10 @@ pub struct RenderAsk {
     pub(crate) size: Option<[u32; 2]>,
     pub(crate) columns: Option<u32>,
     pub(crate) transparent: bool,
+    pub(crate) clip_revision: Option<u64>,
+    pub(crate) focus: Option<String>,
+    pub(crate) still: bool,
+    pub(crate) labels: bool,
 }
 
 fn bad(why: impl Into<String>) -> EditorError {
@@ -184,16 +189,23 @@ impl Editor {
     ) -> Result<Captured<ResponseBody>, EditorError> {
         let source = match (ask.clip, &ask.animation) {
             (Some(clip), None) => {
-                let (clip, sound) =
-                    self.with_session(ask.session, |s| Self::review_clip(s, clip))?;
+                let (clip, sound) = self.with_session(ask.session, |s| {
+                    Self::review_clip(s, clip, ask.clip_revision)
+                })?;
                 Source::Review {
                     clip: Box::new(clip),
                     sound,
                 }
             }
+            (None, Some(_)) if ask.clip_revision.is_some() => {
+                return Err(bad("an animation has no revisions; a review clip does"));
+            }
             (None, Some(name)) => Source::Animation(name.clone()),
             _ => return Err(bad("render a review clip or an animation, one of them")),
         };
+        if ask.focus.is_some() && ask.camera.is_some() {
+            return Err(bad("frame on a zone or through a camera, one of them"));
+        }
         let session = ask.session;
         let [width, height] = ask.size.unwrap_or(DEFAULT_SIZE);
         if width == 0 || height == 0 {
@@ -235,6 +247,7 @@ impl Editor {
                 },
                 Source::Animation(name) => ClipKey::Animation(name.clone()),
             },
+            still: ask.still,
         };
         let (camera_keys, revision) = match &source {
             Source::Review { clip, .. } => (clip.camera.clone(), Some(clip.revision)),
@@ -269,7 +282,7 @@ impl Editor {
                         (clip, None)
                     }
                 };
-                let seek = ClipSeek::new(&model, clip, voice);
+                let seek = ClipSeek::with_motion_responses(&model, clip, voice, !ask.still);
                 self.seeks.insert(key, Seeking { model, seek })
             }
         };
@@ -300,7 +313,23 @@ impl Editor {
         }
         // Each side is under the pixel limit, which fits a u32.
         let (sheet_width, sheet_height) = (sheet_width as u32, sheet_height as u32);
-        let fitted = if ask.camera.is_none() && camera_keys.is_empty() {
+        let focused = match &ask.focus {
+            Some(zone) => {
+                let first = seek.seek(model, 0);
+                let geometry = catchlight_core::geometry::EvaluatedGeometry::new(model, first)
+                    .map_err(|e| bad(format!("measuring zone {zone}: {e}")))?;
+                let bounds = catchlight_extension_humanoid::Body::zone_named(model, &geometry, zone)
+                    .map_err(|e| bad(format!("measuring zone {zone}: {e}")))?
+                    .ok_or_else(|| {
+                        bad(format!(
+                            "the model marks no zone {zone:?}; `humanoid list` shows its zones"
+                        ))
+                    })?;
+                Some(framing_of(bounds, [width, height]))
+            }
+            None => None,
+        };
+        let fitted = if ask.camera.is_none() && focused.is_none() && camera_keys.is_empty() {
             let first = seek.seek(model, 0);
             drawn_bounds(model, first).map(|b| framing_of(b, [width, height]))
         } else {
@@ -308,6 +337,7 @@ impl Editor {
         };
         let camera_for = |frame: u32| -> Camera {
             ask.camera
+                .or(focused)
                 .or_else(|| camera_at(&camera_keys, frame as f32))
                 .or(fitted)
                 .unwrap_or(Camera {
@@ -361,10 +391,16 @@ impl Editor {
             });
             drawn.push(png);
         }
-        let bytes = if drawn.len() == 1 {
+        let bytes = if drawn.len() == 1 && !ask.labels {
             drawn.pop().unwrap_or_default()
         } else {
-            sheet(&drawn, &cells, [sheet_width, sheet_height], ask.transparent)?
+            sheet(
+                &drawn,
+                &cells,
+                [sheet_width, sheet_height],
+                ask.transparent,
+                ask.labels.then_some(height),
+            )?
         };
         *payload = Some(Payload {
             content_type: "image/png",
@@ -386,12 +422,14 @@ impl Editor {
     }
 }
 
-/// The frames, each a PNG, laid out where `cells` put them.
+/// The frames, each a PNG, laid out where `cells` put them; with
+/// `labelled`, each cell's height, its time written in its top-left corner.
 fn sheet(
     frames: &[Vec<u8>],
     cells: &[SheetCell],
     size: [u32; 2],
     transparent: bool,
+    labelled: Option<u32>,
 ) -> Result<Vec<u8>, EditorError> {
     let gap = if transparent {
         image::Rgba([0, 0, 0, 0])
@@ -404,11 +442,71 @@ fn sheet(
             .map_err(PreviewError::Encode)?
             .into_rgba8();
         image::imageops::replace(&mut out, &frame, cell.x.into(), cell.y.into());
+        if let Some(cell_height) = labelled {
+            label(&mut out, cell.x, cell.y, cell_height, &format!("{:.2}s", cell.time));
+        }
     }
     let mut png = Vec::new();
     out.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(PreviewError::Encode)?;
     Ok(png)
+}
+
+/// 3 by 5 glyphs, a row to a string, for the few characters a time needs.
+fn glyph(c: char) -> [&'static str; 5] {
+    match c {
+        '0' => ["###", "#.#", "#.#", "#.#", "###"],
+        '1' => [".#.", "##.", ".#.", ".#.", "###"],
+        '2' => ["###", "..#", "###", "#..", "###"],
+        '3' => ["###", "..#", "###", "..#", "###"],
+        '4' => ["#.#", "#.#", "###", "..#", "..#"],
+        '5' => ["###", "#..", "###", "..#", "###"],
+        '6' => ["###", "#..", "###", "#.#", "###"],
+        '7' => ["###", "..#", "..#", "..#", "..#"],
+        '8' => ["###", "#.#", "###", "#.#", "###"],
+        '9' => ["###", "#.#", "###", "..#", "###"],
+        '.' => ["...", "...", "...", "...", ".#."],
+        '-' => ["...", "...", "###", "...", "..."],
+        's' => ["...", ".##", "#..", "..#", "##."],
+        _ => ["...", "...", "...", "...", "..."],
+    }
+}
+
+/// Writes `text` white on a dark plate at (`x`, `y`), sized for a cell
+/// `cell_height` pixels high.
+fn label(out: &mut image::RgbaImage, x: u32, y: u32, cell_height: u32, text: &str) {
+    let scale = (cell_height / 170).max(2);
+    let advance = 4 * scale;
+    let width = advance * text.chars().count() as u32 + scale;
+    let height = 7 * scale;
+    let plate = image::Rgba([0x20, 0x20, 0x20, 0xff]);
+    let ink = image::Rgba([0xff, 0xff, 0xff, 0xff]);
+    for dy in 0..height {
+        for dx in 0..width {
+            if let Some(pixel) = out.get_pixel_mut_checked(x + dx, y + dy) {
+                *pixel = plate;
+            }
+        }
+    }
+    for (at, c) in text.chars().enumerate() {
+        let left = x + scale + advance * at as u32;
+        for (row, bits) in glyph(c).iter().enumerate() {
+            for (column, bit) in bits.chars().enumerate() {
+                if bit != '#' {
+                    continue;
+                }
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let px = left + column as u32 * scale + dx;
+                        let py = y + scale + row as u32 * scale + dy;
+                        if let Some(pixel) = out.get_pixel_mut_checked(px, py) {
+                            *pixel = ink;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Some Vulkan drivers crash when one thread makes or drops a device while

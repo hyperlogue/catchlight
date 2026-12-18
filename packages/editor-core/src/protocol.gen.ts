@@ -887,6 +887,11 @@ export type Command =
     "cmd": "review_clip_get",
     session: SessionId,
     clip: number,
+    /**
+     * An earlier revision the review still keeps, such as the one a
+     * comment was made on.
+     */
+    revision?: number | null,
   }
   | {
     "cmd": "review_clip_list",
@@ -946,6 +951,27 @@ export type Command =
      */
     columns?: number | null,
     transparent?: boolean,
+    /**
+     * Draw this earlier revision of the review clip, which the review
+     * still keeps, rather than its latest.
+     */
+    clip_revision?: number | null,
+    /**
+     * Frame each frame on what this humanoid zone (`head`, `full_body`
+     * or an author's own key) draws at the clip's first frame, in
+     * place of the clip's camera; not with `camera`.
+     */
+    focus?: string | null,
+    /**
+     * Hold motion responses still, so a frame shows the pose the lanes
+     * set without the lag and sway that follow it.
+     */
+    still?: boolean,
+    /**
+     * Write each cell's time in its top-left corner. The label covers
+     * the corner's pixels and nothing else.
+     */
+    labels?: boolean,
   }
   | {
     "cmd": "version_save",
@@ -2553,7 +2579,8 @@ export type ClipFrames =
 
 /**
  * The PNG a [`Command::ClipRender`] answers with: its frames in a grid,
- * left to right and then down, with nothing written on them.
+ * left to right and then down, with nothing written on them unless
+ * `labels` was asked for.
  */
 export type ClipRenderInfo = {
   width: number,

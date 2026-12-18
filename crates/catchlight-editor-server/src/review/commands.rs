@@ -7,7 +7,7 @@ use crate::session::{Captured, Session};
 use crate::{Attachments, Editor, EditorError, Payload};
 
 use super::clips::{ClipDraft, Wav};
-use super::document::{kept_image, sound_name};
+use super::document::{kept_image, older_sound_name, sound_name};
 use super::images::image_name;
 use super::state::{Draft, LEASE, ReviewState, identity};
 
@@ -37,22 +37,29 @@ impl Editor {
             .try_for_each(|v| self.check_version(session, Some(*v)))
     }
 
-    /// A review clip and its sound's WAV file, read from the session's
-    /// files when no command has needed it yet.
+    /// A review clip, at `revision` or its latest, and its sound's WAV
+    /// file, read from the session's files when no command has needed it
+    /// yet.
     pub(crate) fn review_clip(
         s: &Session,
         clip: u64,
+        revision: Option<u64>,
     ) -> Result<(ReviewClip, Option<Wav>), EditorError> {
-        let stored = s.review.stored_clip(clip)?;
-        let sound = match (&stored.clip.sound, &stored.sound) {
+        let latest = s.review.stored_clip(clip)?.clip.revision;
+        let (found, held) = s.review.clip_revision(clip, revision)?;
+        let sound = match (&found.sound, held) {
             (None, _) => None,
             (Some(_), Some(bytes)) => Some(bytes.clone()),
-            (Some(_), None) => Some(std::sync::Arc::new(kept_image(
-                &s.files,
-                &sound_name(clip),
-            )?)),
+            (Some(_), None) => {
+                let name = if found.revision == latest {
+                    sound_name(clip)
+                } else {
+                    older_sound_name(clip, found.revision)
+                };
+                Some(std::sync::Arc::new(kept_image(&s.files, &name)?))
+            }
         };
-        Ok((stored.clip.clone(), sound))
+        Ok((found.clone(), sound))
     }
 
     /// Runs `f`, which may change what is kept, under the session lock and,
@@ -358,9 +365,13 @@ impl Editor {
                     Ok((ResponseBody::ReviewClipPut { clip, revision }, wrote))
                 })
             }
-            Command::ReviewClipGet { session, clip } => self.with_session_captured(session, |s| {
+            Command::ReviewClipGet {
+                session,
+                clip,
+                revision,
+            } => self.with_session_captured(session, |s| {
                 Ok(ResponseBody::ReviewClip {
-                    clip: s.review.stored_clip(clip)?.clip.clone(),
+                    clip: s.review.clip_revision(clip, revision)?.0.clone(),
                 })
             }),
             Command::ReviewClipList { session } => self.with_session_captured(session, |s| {
@@ -376,7 +387,7 @@ impl Editor {
             }
             Command::ReviewClipSoundGet { session, clip } => {
                 let captured = self.with_session_captured(session, |s| {
-                    let (clip, bytes) = Self::review_clip(s, clip)?;
+                    let (clip, bytes) = Self::review_clip(s, clip, None)?;
                     match (clip.sound, bytes) {
                         (Some(sound), Some(bytes)) => Ok((clip.clip, sound, bytes)),
                         _ => Err(EditorError::BadRequest(format!(

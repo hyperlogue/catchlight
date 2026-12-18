@@ -44,9 +44,21 @@ impl ClipSeek {
     /// they begin, and motion responses run on the fixed 60 Hz clock.
     #[must_use]
     pub fn new(model: &Model, clip: Clip, voice: Option<Voice>) -> Self {
+        Self::with_motion_responses(model, clip, voice, true)
+    }
+
+    /// As [`Self::new`]; with `motion_responses` off they hold still, so a
+    /// frame shows only the pose the clip sets.
+    #[must_use]
+    pub fn with_motion_responses(
+        model: &Model,
+        clip: Clip,
+        voice: Option<Voice>,
+        motion_responses: bool,
+    ) -> Self {
         let mut puppet = Puppet::new(model);
         puppet.set_response_clock(ResponseClock::Fixed60);
-        puppet.set_motion_responses_enabled(true);
+        puppet.set_motion_responses_enabled(motion_responses);
         for lane in &clip.lanes {
             if let Some(param) = lane.param() {
                 puppet.set_param_value(param, lane.value_at(0.0));

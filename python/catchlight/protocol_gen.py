@@ -2470,6 +2470,8 @@ class ReviewClipPut:
 
 @dataclass(frozen=True, kw_only=True)
 class ReviewClipGet:
+    """A review clip as it is now, or as an earlier put left it."""
+
     TAG_FIELD: ClassVar[str] = "cmd"
     TAG: ClassVar[str] = "review_clip_get"
     CMD: ClassVar[str] = TAG
@@ -2477,6 +2479,9 @@ class ReviewClipGet:
 
     session: SessionId
     clip: int
+    # An earlier revision the review still keeps, such as the one a
+    # comment was made on.
+    revision: int | None = None
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -2591,6 +2596,19 @@ class ClipRender:
     # Frames per row of a review sheet; about square when absent.
     columns: int | None = None
     transparent: bool = False
+    # Draw this earlier revision of the review clip, which the review
+    # still keeps, rather than its latest.
+    clip_revision: int | None = None
+    # Frame each frame on what this humanoid zone (`head`, `full_body`
+    # or an author's own key) draws at the clip's first frame, in
+    # place of the clip's camera; not with `camera`.
+    focus: str | None = None
+    # Hold motion responses still, so a frame shows the pose the lanes
+    # set without the lag and sway that follow it.
+    still: bool = False
+    # Write each cell's time in its top-left corner. The label covers
+    # the corner's pixels and nothing else.
+    labels: bool = False
 
     def to_wire(self) -> dict[str, Any]:
         """This value, as one JSON object: its tag, then every field it set."""
@@ -5788,7 +5806,8 @@ def parse_clip_frames(message: Mapping[str, Any]) -> ClipFrames:
 @dataclass(frozen=True, kw_only=True)
 class ClipRenderInfo:
     """The PNG a [`Command::ClipRender`] answers with: its frames in a grid,
-    left to right and then down, with nothing written on them.
+    left to right and then down, with nothing written on them unless
+    `labels` was asked for.
     """
 
     width: int

@@ -649,7 +649,8 @@ impl Editor {
             (None, None) => return Ok(None),
             (Some(_), Some(_)) => return Err(bad("check a review clip or an animation, not both")),
             (Some(clip), None) => {
-                let (clip, sound) = self.with_session(session, |s| Self::review_clip(s, clip))?;
+                let (clip, sound) =
+                    self.with_session(session, |s| Self::review_clip(s, clip, None))?;
                 let voice = sound
                     .map(|bytes| read_wav(&bytes))
                     .transpose()

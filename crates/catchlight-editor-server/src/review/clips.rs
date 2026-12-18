@@ -28,6 +28,9 @@ pub(super) const MAX_SOUND_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SESSION_SOUND_BYTES: usize = 512 * 1024 * 1024;
 /// The retry keys a clip remembers, newest last.
 const MAX_KEYS: usize = 16;
+/// The earlier revisions a clip keeps, oldest dropped first: enough for the
+/// rounds of one review.
+const MAX_OLDER: usize = 16;
 /// More than a question needs; a pick is easier among few.
 const MAX_OPTIONS: usize = 8;
 const MAX_SPOT_PARTS: usize = 64;
@@ -47,6 +50,26 @@ pub(super) struct StoredClip {
     /// The WAV file; `None` for one a kept review names and nobody has read
     /// yet, or for a clip with no sound.
     pub(super) sound: Option<Wav>,
+    /// Earlier revisions, oldest first, so the frames a comment was made on
+    /// can be drawn again.
+    pub(super) older: Vec<OlderClip>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct OlderClip {
+    pub(super) clip: ReviewClip,
+    /// As [`StoredClip::sound`].
+    pub(super) sound: Option<Wav>,
+}
+
+impl StoredClip {
+    /// Every revision kept with its sound, oldest first.
+    pub(super) fn revisions(&self) -> impl Iterator<Item = (&ReviewClip, Option<&Wav>)> {
+        self.older
+            .iter()
+            .map(|o| (&o.clip, o.sound.as_ref()))
+            .chain(std::iter::once((&self.clip, self.sound.as_ref())))
+    }
 }
 
 /// What a [`Command::ReviewClipPut`] asks for.
@@ -168,6 +191,29 @@ impl ReviewState {
         Ok(&self.clips[self.clip_at(id)?])
     }
 
+    /// Clip `id` at `revision`, its latest without one, and its sound when
+    /// held in memory.
+    pub(super) fn clip_revision(
+        &self,
+        id: u64,
+        revision: Option<u64>,
+    ) -> Result<(&ReviewClip, Option<&Wav>), EditorError> {
+        let stored = self.stored_clip(id)?;
+        let Some(revision) = revision else {
+            return Ok((&stored.clip, stored.sound.as_ref()));
+        };
+        stored
+            .revisions()
+            .find(|(clip, _)| clip.revision == revision)
+            .ok_or_else(|| {
+                let first = stored.older.first().map_or(stored.clip.revision, |o| o.clip.revision);
+                bad(format!(
+                    "review clip {id} keeps revisions {first} to {}",
+                    stored.clip.revision
+                ))
+            })
+    }
+
     pub(crate) fn clip_list(&self) -> Vec<ReviewClipInfo> {
         self.clips
             .iter()
@@ -265,12 +311,12 @@ impl ReviewState {
             });
         }
         if let Some(bytes) = &sound {
+            // A replaced revision is kept, sound and all.
             let kept: usize = self
                 .clips
                 .iter()
-                .enumerate()
-                .filter(|(at, _)| Some(*at) != replacing)
-                .filter_map(|(_, c)| c.clip.sound)
+                .flat_map(StoredClip::revisions)
+                .filter_map(|(c, _)| c.sound)
                 .map(|s| s.byte_length as usize)
                 .sum();
             if kept + bytes.len() > MAX_SESSION_SOUND_BYTES {
@@ -298,7 +344,8 @@ impl ReviewState {
                 digest,
             });
         }
-        let stored = StoredClip {
+        let mut stored = StoredClip {
+            older: Vec::new(),
             clip: ReviewClip {
                 clip: id,
                 title,
@@ -317,7 +364,19 @@ impl ReviewState {
             sound: sound.map(Arc::new),
         };
         match replacing {
-            Some(at) => self.clips[at] = stored,
+            Some(at) => {
+                let was = &mut self.clips[at];
+                let mut older = std::mem::take(&mut was.older);
+                if older.len() == MAX_OLDER {
+                    older.remove(0);
+                }
+                older.push(OlderClip {
+                    clip: was.clip.clone(),
+                    sound: was.sound.clone(),
+                });
+                stored.older = older;
+                self.clips[at] = stored;
+            }
             None => {
                 self.last_clip = id;
                 self.clips.push(stored);

@@ -323,7 +323,7 @@ impl Editor {
             let copies = wanted
                 .into_iter()
                 .map(|(id, threads)| {
-                    let (clip, sound) = Self::review_clip(s, id)?;
+                    let (clip, sound) = Self::review_clip(s, id, None)?;
                     Ok((clip, sound, threads))
                 })
                 .collect::<Result<Vec<_>, EditorError>>()?;

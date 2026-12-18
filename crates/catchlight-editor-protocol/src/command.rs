@@ -1239,11 +1239,16 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
+    /// A review clip as it is now, or as an earlier put left it.
     #[serde(rename = "review_clip_get")]
     #[command(ServerQuery)]
     ReviewClipGet {
         session: SessionId,
         clip: u64,
+        /// An earlier revision the review still keeps, such as the one a
+        /// comment was made on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
     },
     /// Every review clip, oldest first.
     #[serde(rename = "review_clip_list")]
@@ -1316,6 +1321,23 @@ pub enum Command {
         columns: Option<u32>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         transparent: bool,
+        /// Draw this earlier revision of the review clip, which the review
+        /// still keeps, rather than its latest.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip_revision: Option<u64>,
+        /// Frame each frame on what this humanoid zone (`head`, `full_body`
+        /// or an author's own key) draws at the clip's first frame, in
+        /// place of the clip's camera; not with `camera`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<String>,
+        /// Hold motion responses still, so a frame shows the pose the lanes
+        /// set without the lag and sway that follow it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        still: bool,
+        /// Write each cell's time in its top-left corner. The label covers
+        /// the corner's pixels and nothing else.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        labels: bool,
     },
 
     /// Keep the session's model as it is now as the next numbered version.
