@@ -3,7 +3,7 @@
 import { fitCamera, placeCamera } from "./camera.js";
 import { HitTester, prepare, resolveOptions } from "./hit.js";
 import type { HitTesterOptions } from "./hit.js";
-import type { Bounds, Camera } from "./camera.js";
+import type { Bounds, Camera, CameraTransition } from "./camera.js";
 import { boundsOf, Playback } from "./playback.js";
 import type { Param } from "./playback.js";
 import { Viewport } from "./viewport.js";
@@ -51,6 +51,8 @@ export interface MotionResponseSample {
 }
 
 export interface FrameOptions {
+  /** Keep the area shared by both shots visible during the move. Resize refits and omitted transitions are immediate. */
+  transition?: CameraTransition;
   /** The margin around what is framed, as a fraction of its size. 0.35 when unset. */
   padding?: number;
   /** Draws it this many times as large as the fit. 1 when unset. */
@@ -59,7 +61,7 @@ export interface FrameOptions {
   offset?: readonly [x: number, y: number];
 }
 
-export interface SnapshotOptions extends FrameOptions {
+export interface SnapshotOptions extends Omit<FrameOptions, "transition"> {
   /** The picture's size in pixels, which `offset` counts in too. 512 each when unset. */
   width?: number;
   height?: number;
@@ -202,14 +204,26 @@ export class Player extends Playback {
    * canvas changes shape. False, with the camera unmoved, when the model does
    * not mark the zone or nothing draws in it.
    */
-  frame(zone?: string, { padding, zoom, offset }: FrameOptions = {}): boolean {
+  frame(zone?: string, { padding, zoom, offset, transition }: FrameOptions = {}): boolean {
     const box: Bounds | undefined =
       zone === undefined ? this.bounds() : this.zoneBounds(zone);
     if (!box) return false;
+    let previous: Camera | undefined;
     const refit = (): boolean => {
       const camera = fitCamera(box, this.#viewport.size, padding);
-      if (camera) this.#look(placeCamera(camera, this.#canvas.clientHeight, zoom, offset));
-      return camera !== undefined;
+      if (!camera) return false;
+      const target = placeCamera(camera, this.#canvas.clientHeight, zoom, offset);
+      // A device-pixel resize on resume can leave the framing unchanged.
+      // Sending that fit again would cut a paused move to its destination.
+      if (
+        previous?.height === target.height &&
+        previous.center[0] === target.center[0] &&
+        previous.center[1] === target.center[1]
+      ) return true;
+      if (!previous && transition) this.#viewport.moveCamera(target, transition, "fit");
+      else this.#look(target);
+      previous = target;
+      return true;
     };
     if (!refit()) return false;
     this.#refit = refit;
@@ -220,6 +234,16 @@ export class Player extends Playback {
     if (this.#closed) return;
     this.#refit = undefined;
     this.#look(camera);
+  }
+
+  /**
+   * Pan in world space and zoom to an explicit framing, replacing any move in progress.
+   * A stopped viewport holds the move until it starts again.
+   */
+  moveCamera(camera: Camera, transition?: CameraTransition): void {
+    if (this.#closed) return;
+    this.#viewport.moveCamera(camera, transition);
+    this.#refit = undefined;
   }
 
   setBackground(background: Background): void {

@@ -12,6 +12,13 @@ export interface Camera {
   height: number;
 }
 
+export interface CameraTransition {
+  /** Seconds for the whole move. Defaults to 1.2. Zero cuts immediately. */
+  duration?: number;
+  /** Applies to the pan and the logarithm of zoom. Defaults to ease_in_out. */
+  easing?: "linear" | "ease_in" | "ease_out" | "ease_in_out";
+}
+
 export const DEFAULT_CAMERA: Camera = { center: [0, 0], height: 2 };
 
 /**

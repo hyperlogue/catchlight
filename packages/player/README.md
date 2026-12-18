@@ -25,7 +25,7 @@ const player = await Player.create(wasm, canvas, await file.arrayBuffer(), {
 });
 const [clip] = player.clips();
 if (clip) player.play(clip);
-player.frame('head');
+player.frame('head', { transition: { duration: 1.2, easing: 'ease_in_out' } });
 let sync: LipSync | undefined;
 button.onclick = async () => {
   button.disabled = true;

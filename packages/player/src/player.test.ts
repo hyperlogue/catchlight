@@ -84,6 +84,40 @@ describe("a player", () => {
     expect(view.camera).toEqual([1, 1, 3]);
   });
 
+  test("animates a zone once and keeps the move on a failed fit", async () => {
+    const { player, view, canvas } = await open();
+    expect(player.frame("head", { padding: 0, transition: {} })).toBe(true);
+    expect(view.move).toEqual([0, 4, 2, 1.2, "ease_in_out", true]);
+    expect(player.frame("missing", { transition: {} })).toBe(false);
+    expect(view.move).toEqual([0, 4, 2, 1.2, "ease_in_out", true]);
+    canvas.clientWidth = 100;
+    resized?.();
+    expect(view.move).toBeUndefined();
+    expect(view.camera).toEqual([0, 4, 4]);
+  });
+
+  test("resuming at a new pixel density preserves a move to the same framing", async () => {
+    const { player, view } = await open();
+    player.frame("head", { transition: {} });
+    const moving = view.move;
+    player.pause();
+    Object.assign(window, { devicePixelRatio: 2 });
+    player.resume();
+    expect(view.size).toEqual([400, 400]);
+    expect(view.move).toBe(moving);
+  });
+
+  test("an explicit camera move releases the fit until a cut replaces it", async () => {
+    const { player, view, canvas } = await open();
+    player.moveCamera({ center: [2, 3], height: 4 }, { duration: 2, easing: "ease_out" });
+    canvas.clientWidth = 100;
+    resized?.();
+    expect(view.move).toEqual([2, 3, 4, 2, "ease_out", false]);
+    player.setCamera({ center: [0, 1], height: 2 });
+    expect(view.move).toBeUndefined();
+    expect(view.camera).toEqual([0, 1, 2]);
+  });
+
   test("frames a zone larger and off centre, and again as the canvas changes shape", async () => {
     const { player, view, canvas } = await open();
     expect(player.frame("head", { padding: 0, zoom: 2, offset: [50, -20] })).toBe(true);

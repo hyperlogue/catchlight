@@ -121,6 +121,7 @@ export interface WasmViewport extends WasmOwned {
   /** Device pixels; the caller has already resized the canvas. */
   resize(width: number, height: number): void;
   setCamera(centerX: number, centerY: number, height: number): void;
+  moveCamera(centerX: number, centerY: number, height: number, duration: number, easing: string, fit: boolean): void;
   /** Opaque sRGB, each channel 0..1. */
   setBackground(red: number, green: number, blue: number): void;
   /** Shows the page wherever the model does not draw, until `setBackground`. */

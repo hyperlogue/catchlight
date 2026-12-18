@@ -8,8 +8,8 @@
 //! the same callback so only its picture is composited.
 //!
 //! [`Viewport::invalidate`] requests at most one frame; a clean viewport skips
-//! the GPU, and a frame stays dirty while the scene reports its puppet
-//! still moving. Sizes arrive in device pixels from the
+//! the GPU, and a frame stays dirty while either the puppet or the camera
+//! is moving. Sizes arrive in device pixels from the
 //! page. Frames pass the animation timestamp, not a `dt`, so two viewports on
 //! one scene do not double its tick.
 //!
@@ -19,10 +19,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use catchlight_wgpu::{
-    Acquired, FrameTargets, RenderList, RenderTarget, RendererError, SurfaceContext,
-    create_orthographic_camera_at,
+    Acquired, CameraEasing, CameraMotion, CameraTransition, FrameTargets, Framing, RenderList,
+    RenderTarget, RendererError, SurfaceContext, create_orthographic_camera_at,
 };
 use wasm_bindgen::prelude::*;
 
@@ -37,13 +38,6 @@ const CLEAR: wgpu::Color = wgpu::Color {
     b: 0.015996,
     a: 1.0,
 };
-
-/// What the camera looks at, in world units. Y-up, like the rest of catchlight.
-#[derive(Debug, Clone, Copy)]
-struct Camera {
-    center: glam::Vec2,
-    height: f32,
-}
 
 /// Kept alive while the loop can run: dropping it would free the closure out
 /// from under a scheduled call.
@@ -459,7 +453,10 @@ struct Inner {
     target: Target,
     targets: FrameTargets,
     list: RenderList,
-    camera: Camera,
+    camera: CameraMotion,
+    /// Only consecutive animation frames count. A stopped or idle view can
+    /// be hours away from its last draw.
+    camera_ms: Option<f64>,
     background: wgpu::Color,
     size: (u32, u32),
     /// The device's `max_texture_dimension_2d`, which `size` never exceeds.
@@ -474,7 +471,7 @@ struct Inner {
     /// What the surface was configured with, for leaving transparency.
     opaque_alpha: wgpu::CompositeAlphaMode,
     /// Transparent frames need alpha conversion. WebGL2 surfaces also lack
-    /// COPY_SRC for blends that read the destination.
+    /// `COPY_SRC` for blends that read the destination.
     offscreen: Option<Offscreen>,
 }
 
@@ -568,7 +565,9 @@ impl Inner {
         }
         // Cleared before the work, not after: a command that lands while this
         // frame is in flight must leave the viewport stale again.
-        self.dirty = false;
+        let dt = self.camera_ms.map_or(0.0, |last| (now_ms - last) / 1000.0);
+        self.dirty = self.camera.advance(dt);
+        self.camera_ms = self.dirty.then_some(now_ms);
         self.last_ms = now_ms;
 
         match self.render(now_ms, Copy::No)? {
@@ -643,8 +642,8 @@ impl Inner {
         // The element's aspect, not the rendered one: the cap scales both axes
         // by the same factor, so the picture is the same shape either way.
         let aspect = width as f32 / height.max(1) as f32;
-        let view_proj =
-            create_orthographic_camera_at(self.camera.height, aspect, self.camera.center);
+        let camera = self.camera.framing();
+        let view_proj = create_orthographic_camera_at(camera.height, aspect, camera.center);
 
         let mut scene = self
             .scene
@@ -1085,8 +1084,9 @@ impl Viewport {
         let inner = self.inner.try_borrow().ok()?;
         let (width, height) = inner.size;
         let aspect = width as f32 / height.max(1) as f32;
-        let extent = glam::Vec2::new(inner.camera.height * aspect, inner.camera.height);
-        Some((inner.camera.center, extent))
+        let camera = inner.camera.framing();
+        let extent = glam::Vec2::new(camera.height * aspect, camera.height);
+        Some((camera.center, extent))
     }
 }
 
@@ -1205,10 +1205,8 @@ impl Viewport {
                 targets: FrameTargets::new(),
                 list: RenderList::default(),
                 // Until `set_camera`, frame the origin at a height that suits a rig.
-                camera: Camera {
-                    center: glam::Vec2::ZERO,
-                    height: 2.0,
-                },
+                camera: CameraMotion::new(Framing::centered(2.0)),
+                camera_ms: None,
                 background: CLEAR,
                 size,
                 max_dimension,
@@ -1284,11 +1282,56 @@ impl Viewport {
     #[wasm_bindgen(js_name = setCamera)]
     pub fn set_camera(&self, center_x: f32, center_y: f32, height: f32) {
         let mut inner = self.inner.borrow_mut();
-        inner.camera = Camera {
+        let to = Framing {
             center: glam::Vec2::new(center_x, center_y),
             height: height.max(f32::EPSILON),
         };
+        if inner.camera.move_to(to, CameraTransition::CUT) {
+            inner.camera_ms = None;
+            inner.dirty = true;
+        }
+    }
+
+    /// Duration is in seconds. Only this viewport moves.
+    #[wasm_bindgen(js_name = moveCamera)]
+    pub fn move_camera(
+        &self,
+        center_x: f32,
+        center_y: f32,
+        height: f32,
+        duration: f64,
+        easing: &str,
+        fit: bool,
+    ) -> Result<(), JsValue> {
+        let transition = CameraTransition {
+            duration: Duration::try_from_secs_f64(duration)
+                .map_err(|_| JsValue::from_str("invalid camera move duration"))?,
+            easing: match easing {
+                "linear" => CameraEasing::Linear,
+                "ease_in" => CameraEasing::EaseIn,
+                "ease_out" => CameraEasing::EaseOut,
+                "ease_in_out" => CameraEasing::EaseInOut,
+                _ => return Err(JsValue::from_str("unknown camera easing")),
+            },
+        };
+        let to = Framing {
+            center: glam::Vec2::new(center_x, center_y),
+            height,
+        };
+        let mut inner = self.inner.borrow_mut();
+        let accepted = if fit {
+            inner.camera.move_to_fit(to, transition)
+        } else {
+            inner.camera.move_to(to, transition)
+        };
+        if !accepted {
+            return Err(JsValue::from_str("invalid camera destination"));
+        }
+        if !inner.camera.moving() {
+            inner.camera_ms = None;
+        }
         inner.dirty = true;
+        Ok(())
     }
 
     /// Clears to an opaque sRGB colour, each channel 0..1.
@@ -1342,6 +1385,9 @@ impl Viewport {
 
     /// Stops the frame loop; idempotent.
     pub fn stop(&self) {
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.camera_ms = None;
+        }
         match &self.frames {
             Frames::Own { tick, pending } => {
                 if let Some(handle) = pending.take()

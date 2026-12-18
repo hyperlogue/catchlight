@@ -186,8 +186,23 @@ impl Shot {
     /// `factor` times closer, about the frame's centre.
     #[must_use]
     pub fn zoomed(&self, factor: f32) -> Self {
+        // Interrupting a move from a much wider or tighter subject can
+        // start outside the range. Let the user zoom back without a jump.
+        let min = ZOOM_RANGE.0.min(self.zoom);
+        let max = ZOOM_RANGE.1.max(self.zoom);
         Self {
-            zoom: (self.zoom * factor).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1),
+            zoom: (self.zoom * factor).clamp(min, max),
+            ..self.clone()
+        }
+    }
+
+    /// Express the displayed frame in the destination shot's coordinates
+    /// so a gesture can take over mid-move. Inverts [`Self::placed`].
+    pub(crate) fn at_framing(&self, destination: Framing, shown: Framing) -> Self {
+        let base_height = destination.height * self.zoom;
+        Self {
+            zoom: base_height / shown.height,
+            pan: self.pan + (destination.center - shown.center) / base_height,
             ..self.clone()
         }
     }
@@ -331,6 +346,25 @@ mod tests {
         // Half the shown frame to the right moves the camera half of it left.
         assert!((before.center.x - after.center.x - before.height / 2.0).abs() < 1e-5);
         assert_eq!(after.height, before.height);
+    }
+
+    #[test]
+    fn a_gesture_interrupts_a_move_at_the_shown_scale_and_position() {
+        let shot = Shot::of(Subject::Head)
+            .zoomed(1.5)
+            .panned(Vec2::new(0.15, 0.1));
+        let frame = |s: &Shot| s.following(&subjects(), Vec2::new(1.0, 9.0), 1.0);
+        let shown = Framing {
+            center: Vec2::new(0.5, 5.0),
+            height: 16.0,
+        };
+        let interrupted = shot.at_framing(frame(&shot), shown);
+        let dragged = frame(&interrupted.panned(Vec2::new(0.25, 0.0)));
+        assert_eq!(dragged.height, shown.height);
+        assert!(dragged.center.distance(shown.center - Vec2::new(4.0, 0.0)) < 1e-5);
+        let zoomed = frame(&interrupted.zoomed(1.1));
+        assert!(zoomed.center.distance(shown.center) < 1e-5);
+        assert!((zoomed.height - shown.height / 1.1).abs() < 1e-5);
     }
 
     #[test]

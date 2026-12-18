@@ -5,8 +5,8 @@ use catchlight_core::geometry::{EvaluatedGeometry, GeometryError};
 use catchlight_core::{Model, Puppet};
 use catchlight_extension_animations::{AnimationPlayer, Animations, LiveInputs, Rig};
 use catchlight_wgpu::{
-    Framing, PrepareOptions, RenderCache, RenderContext, RenderList, RendererError, WgpuRenderer,
-    create_orthographic_camera_at,
+    CameraMotion, CameraTransition, Framing, PrepareOptions, RenderCache, RenderContext,
+    RenderList, RendererError, WgpuRenderer, create_orthographic_camera_at,
 };
 
 use glam::Vec2;
@@ -34,7 +34,7 @@ pub struct Performance {
     /// Where a following camera has the framed subject's centre, closing on
     /// where the subject lies in the posed puppet.
     followed: Vec2,
-    framing: Framing,
+    camera: CameraMotion,
 }
 
 impl Performance {
@@ -73,7 +73,7 @@ impl Performance {
             subjects,
             shot,
             followed,
-            framing,
+            camera: CameraMotion::new(framing),
         })
     }
 
@@ -84,13 +84,22 @@ impl Performance {
 
     #[must_use]
     pub const fn framing(&self) -> Framing {
-        self.framing
+        self.camera.framing()
     }
 
-    /// Holds the camera at `framing` until the next [`Self::frame`].
-    pub const fn set_framing(&mut self, framing: Framing) {
+    /// Cuts to an explicit framing and stops following the puppet.
+    pub fn set_framing(&mut self, framing: Framing) {
+        self.move_to_framing(framing, CameraTransition::CUT);
+    }
+
+    /// Moves to an explicit framing and holds there. Invalid destinations
+    /// leave the current move and tracking untouched.
+    pub fn move_to_framing(&mut self, framing: Framing, transition: CameraTransition) -> bool {
+        if !self.camera.move_to(framing, transition) {
+            return false;
+        }
         self.shot.follow = false;
-        self.framing = framing;
+        true
     }
 
     /// Where the model's body lies at rest, which sizes a shot.
@@ -103,22 +112,44 @@ impl Performance {
     /// following, or follows another subject, starts from where the subject
     /// lies at rest.
     pub fn frame(&mut self, shot: &Shot) {
-        let framed = shot.framed(&self.subjects);
-        if framed != self.shot.framed(&self.subjects) || (shot.follow && !self.shot.follow) {
-            self.followed = rest_centre(&self.subjects, shot);
-        }
-        self.shot = shot.clone();
-        self.framing = self.shot_framing();
+        self.move_to_shot(shot, CameraTransition::CUT);
     }
 
-    fn shot_framing(&self) -> Framing {
+    /// Resolve the destination once. Tracking resumes from that centre on
+    /// the frame after the move lands.
+    pub fn move_to_shot(&mut self, shot: &Shot, transition: CameraTransition) -> bool {
+        let framed = shot.framed(&self.subjects);
+        let followed =
+            if framed != self.shot.framed(&self.subjects) || (shot.follow && !self.shot.follow) {
+                rest_centre(&self.subjects, shot)
+            } else {
+                self.followed
+            };
+        let target = self.shot_framing(shot, followed);
+        if !self.camera.move_to_fit(target, transition) {
+            return false;
+        }
+        self.followed = followed;
+        self.shot = shot.clone();
+        true
+    }
+
+    fn shot_framing(&self, shot: &Shot, followed: Vec2) -> Framing {
         let (width, height) = self.size();
         let aspect = width as f32 / height.max(1) as f32;
-        if self.shot.follow {
-            self.shot.following(&self.subjects, self.followed, aspect)
+        if shot.follow {
+            shot.following(&self.subjects, followed, aspect)
         } else {
-            self.shot.framing(&self.subjects, aspect)
+            shot.framing(&self.subjects, aspect)
         }
+    }
+
+    pub(crate) fn displayed_shot(&self) -> Shot {
+        if !self.camera.moving() {
+            return self.shot.clone();
+        }
+        self.shot
+            .at_framing(self.shot_framing(&self.shot, self.followed), self.framing())
     }
 
     /// Moves a following camera `dt` seconds closer to where the framed
@@ -133,7 +164,10 @@ impl Performance {
         if let Some(live) = Subjects::measure_one(&self.model, &geometry, subject)? {
             self.followed = approach(self.followed, centre(live), dt);
         }
-        self.framing = self.shot_framing();
+        self.camera.move_to(
+            self.shot_framing(&self.shot, self.followed),
+            CameraTransition::CUT,
+        );
         Ok(())
     }
 
@@ -164,17 +198,22 @@ impl Performance {
         self.player
             .advance_with(&mut self.puppet, dt, Rig::of(&self.model), inputs);
         self.puppet.tick(&self.model, dt);
-        self.follow(dt)?;
+        if self.camera.moving() {
+            self.camera.advance(f64::from(dt));
+        } else {
+            self.follow(dt)?;
+        }
         self.cache
             .refresh(&mut self.context.renderer, &self.model, &self.puppet)?;
         self.cache.collect_into(&self.puppet, &mut self.list);
         let (width, height) = self.size();
+        let framing = self.framing();
         self.context
             .renderer
             .update_camera(create_orthographic_camera_at(
-                self.framing.height,
+                framing.height,
                 width as f32 / height as f32,
-                self.framing.center,
+                framing.center,
             ));
         self.context
             .render(&self.list, Some(wgpu::Color::TRANSPARENT));

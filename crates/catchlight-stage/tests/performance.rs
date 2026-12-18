@@ -8,7 +8,7 @@ use catchlight_extension_humanoid::{Humanoid, control};
 use catchlight_stage::obs::Gpu;
 use catchlight_stage::performance::Performance;
 use catchlight_stage::shot::{Shot, Subject, Subjects};
-use catchlight_wgpu::Framing;
+use catchlight_wgpu::{CameraEasing, CameraTransition, Framing};
 use glam::Vec2;
 
 fn gpu() -> Gpu {
@@ -55,6 +55,60 @@ fn the_initial_shot_uses_the_actual_render_size() {
     let initial = performance.framing();
     performance.frame(&Shot::default());
     assert_eq!(initial.height, performance.framing().height);
+}
+
+#[test]
+fn a_camera_move_renders_the_intermediate_framing_and_retargets_from_it() {
+    let gpu = gpu();
+    let mut performance = Performance::new(lan(), &gpu.device, &gpu.queue, 256, 144).unwrap();
+    let inputs = LiveInputs::default();
+    let wide = performance.framing();
+    let transition = CameraTransition {
+        duration: std::time::Duration::from_secs(1),
+        easing: CameraEasing::EaseOut,
+    };
+    let shot = Shot::of(Subject::Head).panned(Vec2::new(0.1, -0.1));
+    let target = shot.framing(performance.subjects(), 256.0 / 144.0);
+    assert!(performance.move_to_shot(&shot, transition));
+    assert_eq!(performance.framing(), wide);
+    performance.draw(0.25, &inputs).unwrap();
+    let mid = transition.sample_fit(wide, target, 0.25);
+    assert_eq!(performance.framing(), mid);
+    let mut pixels = Vec::new();
+    performance.read(&mut pixels).unwrap();
+
+    assert!(performance.move_to_framing(wide, transition));
+    assert!(!performance.move_to_framing(Framing::centered(f32::NAN), transition));
+    performance.draw(0.5, &inputs).unwrap();
+    assert_eq!(performance.framing(), transition.sample(mid, wide, 0.5));
+    let mut returned = Vec::new();
+    performance.read(&mut returned).unwrap();
+    assert_ne!(pixels, returned);
+
+    performance.set_framing(mid);
+    performance.draw(0.0, &inputs).unwrap();
+    performance.read(&mut returned).unwrap();
+    assert_eq!(pixels, returned);
+    performance.draw(1.0, &inputs).unwrap();
+    assert_eq!(performance.framing(), mid);
+}
+
+#[test]
+fn a_move_lands_on_the_requested_head_shot_before_following_the_turned_head() {
+    let gpu = gpu();
+    let mut performance = Performance::new(lan(), &gpu.device, &gpu.queue, 256, 256).unwrap();
+    let shot = Shot::of(Subject::Head);
+    let target = shot.framing(performance.subjects(), 1.0);
+    let mut turned = LiveInputs::default();
+    turned.controls.set("head_yaw", 1.0);
+    assert!(performance.move_to_shot(&shot, CameraTransition::default()));
+    performance.draw(1.2, &turned).unwrap();
+    assert_eq!(performance.framing(), target);
+    performance.draw(0.0, &turned).unwrap();
+    assert_eq!(performance.framing(), target);
+    performance.draw(0.3, &turned).unwrap();
+    assert_ne!(performance.framing().center, target.center);
+    assert_eq!(performance.framing().height, target.height);
 }
 
 #[test]

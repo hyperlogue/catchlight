@@ -264,8 +264,13 @@ export class FakeViewport implements WasmViewport {
   resize(width: number, height: number): void {
     this.size = [width, height];
   }
+  move: Parameters<WasmViewport["moveCamera"]> | undefined;
   setCamera(x: number, y: number, height: number): void {
+    this.move = undefined;
     this.camera = [x, y, height];
+  }
+  moveCamera(...args: Parameters<WasmViewport["moveCamera"]>): void {
+    this.move = args;
   }
   /** Whether a frame holds the viewport, when `worldAt` answers nothing. */
   drawing = false;

@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use catchlight_core::{ModelFormat, load_model};
 use catchlight_extension_animations::LiveInputs;
 use catchlight_ui::viewport::ViewportTarget;
+use catchlight_wgpu::CameraTransition;
+use glam::Vec2;
 
 use crate::obs::{Gpu, Obs, ObsStatus};
 use crate::performance::Performance;
@@ -31,7 +33,10 @@ enum Command {
     PreviewBackground([f32; 3]),
     /// The size of the frames handed on, in pixels.
     Output(u32, u32),
-    Shot(Shot),
+    Shot(Shot, CameraTransition),
+    Pan(Vec2, CameraTransition),
+    Zoom(f32, CameraTransition),
+    Follow(bool, CameraTransition),
 }
 
 /// What the show tells the window.
@@ -120,7 +125,24 @@ impl Show {
     /// Frames the puppet with `shot` from the next frame on, and any model
     /// opened later too.
     pub fn set_shot(&self, shot: Shot) {
-        self.commands.send(Command::Shot(shot)).ok();
+        self.move_to_shot(shot, CameraTransition::CUT);
+    }
+
+    pub fn move_to_shot(&self, shot: Shot, transition: CameraTransition) {
+        self.commands.send(Command::Shot(shot, transition)).ok();
+    }
+
+    /// Move the puppet by a fraction of the frame's height, Y up.
+    pub fn pan(&self, by: Vec2, transition: CameraTransition) {
+        self.commands.send(Command::Pan(by, transition)).ok();
+    }
+
+    pub fn zoom(&self, factor: f32, transition: CameraTransition) {
+        self.commands.send(Command::Zoom(factor, transition)).ok();
+    }
+
+    pub fn set_follow(&self, follow: bool, transition: CameraTransition) {
+        self.commands.send(Command::Follow(follow, transition)).ok();
     }
 
     /// What shows around and through the frame in the viewport, in
@@ -222,11 +244,24 @@ impl Stage {
                             performance.frame(&self.shot);
                         }
                     }
-                    Ok(Command::Shot(shot)) => {
-                        self.shot = shot;
-                        if let Some(performance) = &mut self.running {
-                            performance.frame(&self.shot);
-                        }
+                    Ok(Command::Shot(shot, transition)) => self.move_to(shot, transition),
+                    Ok(Command::Pan(by, transition)) => {
+                        self.move_to(self.adjustment_origin(transition).panned(by), transition);
+                    }
+                    Ok(Command::Zoom(factor, transition)) => {
+                        self.move_to(
+                            self.adjustment_origin(transition).zoomed(factor),
+                            transition,
+                        );
+                    }
+                    Ok(Command::Follow(follow, transition)) => {
+                        self.move_to(
+                            Shot {
+                                follow,
+                                ..self.shot.clone()
+                            },
+                            transition,
+                        );
                     }
                     Err(TryRecvError::Empty) => break,
                 }
@@ -264,6 +299,27 @@ impl Stage {
                 // Running late: start counting from here, not from a debt.
                 None => due = Instant::now(),
             }
+        }
+    }
+
+    fn adjustment_origin(&self, transition: CameraTransition) -> Shot {
+        // Direct gestures track the view. Repeated animated adjustments
+        // accumulate on the requested destination.
+        if transition.duration.is_zero()
+            && let Some(performance) = &self.running
+        {
+            return performance.displayed_shot();
+        }
+        self.shot.clone()
+    }
+
+    fn move_to(&mut self, shot: Shot, transition: CameraTransition) {
+        if self
+            .running
+            .as_mut()
+            .is_none_or(|p| p.move_to_shot(&shot, transition))
+        {
+            self.shot = shot;
         }
     }
 

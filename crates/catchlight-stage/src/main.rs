@@ -1,5 +1,6 @@
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use catchlight_stage::camera::{Camera, CameraChoice, cameras};
 use catchlight_stage::phone::{Phone, PhoneApp};
@@ -12,7 +13,10 @@ use catchlight_ui::gpui::{
     SharedString, Size, StatefulInteractiveElement, Styled, Task, Window, div, px, size,
 };
 use catchlight_ui::viewport::Viewport;
-use catchlight_ui::{Button, Label, TOKENS, TextField, TextFieldState, Toggle, column, row};
+use catchlight_ui::{
+    Button, Label, Select, TOKENS, TextField, TextFieldState, Toggle, column, row,
+};
+use catchlight_wgpu::{CameraEasing, CameraTransition};
 use glam::Vec2;
 
 /// The sidebar's width, in logical pixels.
@@ -22,6 +26,20 @@ const SIDEBAR: f32 = 280.0;
 const SCROLL_ZOOM: f32 = 0.005;
 /// How much closer a zoom button brings the camera.
 const ZOOM_STEP: f32 = 1.25;
+
+const MOVE_TIMES: &[(Duration, &str)] = &[
+    (Duration::ZERO, "Cut"),
+    (Duration::from_millis(400), "0.4 s"),
+    (Duration::from_millis(1200), "1.2 s"),
+    (Duration::from_millis(2500), "2.5 s"),
+    (Duration::from_secs(5), "5 s"),
+];
+const CURVES: &[(CameraEasing, &str)] = &[
+    (CameraEasing::Linear, "Linear"),
+    (CameraEasing::EaseIn, "Ease in"),
+    (CameraEasing::EaseOut, "Ease out"),
+    (CameraEasing::EaseInOut, "Ease in/out"),
+];
 
 struct StageWindow {
     show: Show,
@@ -35,7 +53,9 @@ struct StageWindow {
     problem: Option<SharedString>,
     /// The size of the frames handed to streaming software.
     output: Resolution,
-    shot: Shot,
+    subject: Subject,
+    follow: bool,
+    transition: CameraTransition,
     /// Where the open model's body lies; `None` until one opens.
     subjects: Option<Subjects>,
     /// The frame's height as the window shows it, in logical pixels.
@@ -97,7 +117,9 @@ impl StageWindow {
             model: None,
             problem: None,
             output,
-            shot: Shot::default(),
+            subject: Subject::FullBody,
+            follow: true,
+            transition: CameraTransition::default(),
             subjects: None,
             shown_height: 1.0,
             dragged_from: None,
@@ -116,8 +138,8 @@ impl StageWindow {
             Report::Opened(path, subjects) => {
                 self.model = Some(path);
                 self.subjects = Some(subjects);
-                if !self.frames(&self.shot.subject) {
-                    self.set_shot(self.shot.of_subject(Subject::FullBody));
+                if !self.frames(&self.subject) {
+                    self.frame_subject(Subject::FullBody);
                 }
                 self.problem = None;
             }
@@ -151,9 +173,37 @@ impl StageWindow {
 }
 
 impl StageWindow {
-    fn set_shot(&mut self, shot: Shot) {
-        self.shot = shot.clone();
-        self.show.set_shot(shot);
+    fn frame_subject(&mut self, subject: Subject) {
+        self.subject = subject.clone();
+        self.show.move_to_shot(
+            Shot {
+                follow: self.follow,
+                ..Shot::of(subject)
+            },
+            self.transition,
+        );
+    }
+
+    fn transition_select<T: Copy + Eq + 'static>(
+        id: &'static str,
+        options: &'static [(T, &'static str)],
+        current: T,
+        set: fn(&mut CameraTransition, T),
+        cx: &mut Context<Self>,
+    ) -> Select {
+        let mut select = Select::new(id);
+        for &(value, label) in options {
+            select = select.option(label, label);
+            if current == value {
+                select = select.selected(Some(label.into()));
+            }
+        }
+        select.on_change(cx.listener(move |this, label: &SharedString, _, cx| {
+            if let Some(&(value, _)) = options.iter().find(|(_, name)| *name == label.as_ref()) {
+                set(&mut this.transition, value);
+                cx.notify();
+            }
+        }))
     }
 
     fn set_output(&mut self, output: Resolution) {
@@ -185,7 +235,8 @@ impl StageWindow {
             return;
         };
         let moved = Vec2::new(f32::from(to.x - from.x), f32::from(from.y - to.y));
-        self.set_shot(self.shot.panned(moved / self.shown_height.max(1.0)));
+        self.show
+            .pan(moved / self.shown_height.max(1.0), CameraTransition::CUT);
     }
 }
 
@@ -283,7 +334,8 @@ impl StageWindow {
             )
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let scrolled = f32::from(event.delta.pixel_delta(px(16.0)).y);
-                this.set_shot(this.shot.zoomed((scrolled * SCROLL_ZOOM).exp()));
+                this.show
+                    .zoom((scrolled * SCROLL_ZOOM).exp(), CameraTransition::CUT);
                 cx.notify();
             }))
     }
@@ -368,9 +420,9 @@ impl Render for StageWindow {
                     .child(row().gap_2().flex_wrap().children(
                         self.offered().into_iter().enumerate().map(|(i, subject)| {
                             Button::new(("subject", i), subject_name(&subject))
-                                .selected(self.shot.subject == subject)
+                                .selected(self.subject == subject)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_shot(this.shot.of_subject(subject.clone()));
+                                    this.frame_subject(subject.clone());
                                     cx.notify();
                                 }))
                         }),
@@ -380,31 +432,55 @@ impl Render for StageWindow {
                             .gap_2()
                             .child(Button::new("zoom-out", "−").on_click(cx.listener(
                                 |this, _, _, cx| {
-                                    this.set_shot(this.shot.zoomed(ZOOM_STEP.recip()));
+                                    this.show.zoom(ZOOM_STEP.recip(), this.transition);
                                     cx.notify();
                                 },
                             )))
                             .child(Button::new("zoom-in", "+").on_click(cx.listener(
                                 |this, _, _, cx| {
-                                    this.set_shot(this.shot.zoomed(ZOOM_STEP));
+                                    this.show.zoom(ZOOM_STEP, this.transition);
                                     cx.notify();
                                 },
                             )))
                             .child(Button::new("reset-shot", "Reset").on_click(cx.listener(
                                 |this, _, _, cx| {
-                                    this.set_shot(this.shot.of_subject(this.shot.subject.clone()));
+                                    this.frame_subject(this.subject.clone());
                                     cx.notify();
                                 },
                             ))),
                     )
+                    .child(Label::hint("Move time and easing"))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(
+                                Self::transition_select(
+                                    "move-time",
+                                    MOVE_TIMES,
+                                    self.transition.duration,
+                                    |move_to, duration| move_to.duration = duration,
+                                    cx,
+                                )
+                                .width(px(90.0)),
+                            )
+                            .child(
+                                Self::transition_select(
+                                    "easing",
+                                    CURVES,
+                                    self.transition.easing,
+                                    |move_to, easing| move_to.easing = easing,
+                                    cx,
+                                )
+                                .width(px(136.0))
+                                .disabled(self.transition.duration.is_zero()),
+                            ),
+                    )
                     .child(
                         Toggle::new("follow", "Follow the puppet")
-                            .on(self.shot.follow)
+                            .on(self.follow)
                             .on_change(cx.listener(|this, follow: &bool, _, cx| {
-                                this.set_shot(Shot {
-                                    follow: *follow,
-                                    ..this.shot.clone()
-                                });
+                                this.follow = *follow;
+                                this.show.set_follow(*follow, this.transition);
                                 cx.notify();
                             })),
                     )

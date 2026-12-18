@@ -9,24 +9,6 @@ use crate::{
     create_readback_buffer, readback_layout,
 };
 
-/// `height` is in world units; width follows the target's aspect. Distinct
-/// from the wire camera because this crate must not depend on the protocol.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Framing {
-    pub center: glam::Vec2,
-    pub height: f32,
-}
-
-impl Framing {
-    #[must_use]
-    pub const fn centered(height: f32) -> Self {
-        Self {
-            center: glam::Vec2::ZERO,
-            height,
-        }
-    }
-}
-
 /// What a frame is drawn over: a straight-alpha colour, its components sRGB
 /// in 0..1.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -124,7 +106,7 @@ impl RenderContext {
     pub fn render_rgba(
         &mut self,
         render_list: &RenderList,
-        camera: Framing,
+        camera: crate::Framing,
         width: u32,
         height: u32,
         clear: Option<wgpu::Color>,
@@ -147,7 +129,7 @@ impl RenderContext {
     pub fn render_straight_rgba(
         &mut self,
         render_list: &RenderList,
-        camera: Framing,
+        camera: crate::Framing,
         width: u32,
         height: u32,
         background: Background,

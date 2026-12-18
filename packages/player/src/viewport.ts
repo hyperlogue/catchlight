@@ -7,7 +7,7 @@
  */
 
 import type { Playback, Unsubscribe } from "./playback.js";
-import type { Size } from "./camera.js";
+import type { Camera, CameraTransition, Size } from "./camera.js";
 import type { WasmFrame, WasmViewport } from "./wasm.js";
 
 /**
@@ -123,6 +123,19 @@ export class Viewport {
   /** Frames `height` world units vertically, centred on `(x, y)`. */
   setCamera(x: number, y: number, height: number): void {
     this.#wasm.setCamera(x, y, height);
+  }
+
+  /** A fit keeps the area shared by both framings visible throughout the move. */
+  moveCamera(
+    { center: [x, y], height }: Camera,
+    { duration = 1.2, easing = "ease_in_out" }: CameraTransition = {},
+    path: "world" | "fit" = "world",
+  ): void {
+    try {
+      this.#wasm.moveCamera(x, y, height, duration, easing, path === "fit");
+    } catch (cause) {
+      throw cause instanceof Error ? cause : new Error(String(cause));
+    }
   }
 
   /** An opaque sRGB colour, each channel 0..1. */

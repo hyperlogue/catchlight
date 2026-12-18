@@ -25,18 +25,20 @@
 //! # }
 //! ```
 
+mod camera;
 mod collect;
 mod gpu;
 mod headless;
 mod render_cache;
 mod renderer;
 
+pub use camera::{CameraEasing, CameraMotion, CameraTransition, Framing};
 pub use collect::{
     CompositeMaskPartData, CompositeMaskSourceData, DrawableInfo, MaskSourceData, MaskSources,
     RenderList,
 };
 pub use gpu::{Acquired, GpuContext, SurfaceContext};
-pub use headless::{Background, Framing, RenderContext};
+pub use headless::{Background, RenderContext};
 pub use render_cache::{CacheStats, PrepareOptions, RenderCache, collect};
 pub use renderer::{
     CAMERA_RING_SLOTS, DeformSet, Frame, FrameStats, FrameTargets, PipelineOptions, Pipelines,
