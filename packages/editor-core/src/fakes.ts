@@ -20,6 +20,7 @@ import type {
   ParamInfo,
   Presence,
   Review,
+  ReviewClip,
   ReviewThread,
   ResponseBody,
   SessionInfo,
@@ -44,6 +45,7 @@ import type {
   ProjectPlan,
   StoredRecord,
   ArtRequests,
+  ClipAt,
   Needs,
   WasmEditor,
   WasmModule,
@@ -1423,6 +1425,145 @@ export class FakeReplica extends FakePlayer implements WasmReplica {
     this.scratchDeforms.clear();
     this.scratchTransforms.clear();
   }
+
+  /** The clip holding the puppet. The fake poses nothing and plays nothing on. */
+  heldClip:
+    | {
+        at: ClipAt;
+        camera: NonNullable<ReviewClip["camera"]>;
+        looping: [number, number] | undefined;
+      }
+    | undefined;
+
+  holdReviewClip(
+    reviewJson: string,
+    sound: Uint8Array | undefined,
+    held: number,
+    at: number,
+  ): void {
+    let review: ReviewClip;
+    try {
+      review = JSON.parse(reviewJson) as ReviewClip;
+    } catch (e) {
+      throw `not a review clip: ${String(e)}`;
+    }
+    if (review.lanes.some((l) => !(l.param ?? l.control ?? l.expression ?? l.viseme))) {
+      throw `“${review.title}” cannot be played: a lane names no target`;
+    }
+    this.#hold(held, review.timestep, review.length, review.camera ?? [], sound !== undefined, at);
+  }
+
+  /** A model animation plays as one second at 60 Hz in the fake. */
+  holdAnimation(name: string, held: number, at: number): void {
+    if (!this.clips().includes(name)) {
+      throw `The animation “${name}” could not be played.`;
+    }
+    this.#hold(held, 1 / 60, 61, [], false, at);
+  }
+
+  #hold(
+    held: number,
+    timestep: number,
+    length: number,
+    camera: NonNullable<ReviewClip["camera"]>,
+    hasVoice: boolean,
+    at: number,
+  ): void {
+    this.clip = undefined;
+    const end = (length - 1) * timestep;
+    this.heldClip = {
+      at: {
+        held,
+        frame: 0,
+        time: 0,
+        playing: false,
+        camera: null,
+        clipCamera: false,
+        end,
+        timestep,
+        length,
+        hasCamera: camera.length > 0,
+        hasVoice,
+      },
+      camera,
+      looping: undefined,
+    };
+    this.seekClip(at);
+  }
+
+  releaseClip(): boolean {
+    const held = this.heldClip !== undefined;
+    this.heldClip = undefined;
+    return held;
+  }
+
+  playClipFrom(seconds: number, _speed: number): boolean {
+    return this.#changeClip((at) => {
+      at.playing = true;
+      at.time = seconds;
+      return Math.min(Math.max(Math.floor(seconds / at.timestep + 1e-3), 0), at.length - 1);
+    });
+  }
+
+  pauseClipOn(frame: number): boolean {
+    return this.#changeClip((at) => {
+      at.playing = false;
+      return Math.min(frame, at.length - 1);
+    });
+  }
+
+  seekClip(seconds: number): boolean {
+    return this.#changeClip((at) => {
+      at.playing = false;
+      return Math.min(Math.max(Math.round(seconds / at.timestep), 0), at.length - 1);
+    });
+  }
+
+  setClipLooping(from: number | undefined, to: number | undefined): boolean {
+    if (!this.heldClip) return false;
+    this.heldClip.looping = from === undefined || to === undefined ? undefined : [from, to];
+    return true;
+  }
+
+  setClipCamera(on: boolean): boolean {
+    return this.#changeClip((at) => {
+      at.clipCamera = on;
+      return at.frame;
+    });
+  }
+
+  clipAt(): string | undefined {
+    return this.heldClip && JSON.stringify(this.heldClip.at);
+  }
+
+  /** Time is frame × timestep, except while playing, where it is where play started. */
+  #changeClip(change: (at: ClipAt) => number): boolean {
+    const held = this.heldClip;
+    if (!held) return false;
+    const { at } = held;
+    at.frame = change(at);
+    if (!at.playing) at.time = at.frame * at.timestep;
+    at.camera = at.clipCamera ? cameraAt(held.camera, at.frame) : null;
+    return true;
+  }
+}
+
+/** `camera_at` in the protocol crate. */
+function cameraAt(
+  keys: NonNullable<ReviewClip["camera"]>,
+  frame: number,
+): ClipAt["camera"] {
+  const last = keys.length - 1;
+  if (last < 0) return null;
+  const after = keys.findIndex((k) => k.frame > frame);
+  const b = keys[after === -1 ? last : after]!;
+  const a = keys[Math.max((after === -1 ? keys.length : after) - 1, 0)]!;
+  const t = b.frame > a.frame ? (frame - a.frame) / (b.frame - a.frame) : 0;
+  const mix = (x: number, y: number) => x + (y - x) * t;
+  return {
+    center: [mix(a.center[0], b.center[0]), mix(a.center[1], b.center[1])],
+    height: mix(a.height, b.height),
+  };
 }
 
 /**
@@ -1568,7 +1709,7 @@ export interface FakeModule {
   failNextAcquire: string | undefined;
 }
 
-export { editorWasmBuilt, loadEditorWasm } from "./test/editor-module.js";
+export { loadWasm as loadEditorWasm, wasmBuilt as editorWasmBuilt } from "./test/wasm-module.js";
 
 const NO_ROOM = (): string => {
   throw new Error("the room's rules come from the built wasm: run `cargo xtask build-wasm` and pass its `room` to fakeWasm");

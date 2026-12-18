@@ -4,7 +4,13 @@
  * JSON, so a drag spends no `JSON.parse` per event.
  */
 
-import type { ExpressionArtKind, NodeId, ParamId, TexId } from "./protocol.gen.js";
+import type {
+  Camera,
+  ExpressionArtKind,
+  NodeId,
+  ParamId,
+  TexId,
+} from "./protocol.gen.js";
 import type { Attachment } from "./backend.js";
 import type { PlayerModule, WasmOwned, WasmPlayer } from "@catchlight/player";
 
@@ -158,6 +164,56 @@ export interface WasmReplica extends WasmOwned {
     dx: number,
     dy: number,
   ): Float32Array | undefined;
+
+  /**
+   * Holds a review clip, JSON as `review_clip_get` answers it, on the puppet
+   * in place of posing, paused at `at` seconds. `sound` is its WAV; one that
+   * does not read plays without a voice. Throws the reason it cannot play.
+   */
+  holdReviewClip(
+    reviewJson: string,
+    sound: Uint8Array | undefined,
+    held: number,
+    at: number,
+  ): void;
+  /** Throws when the model has no playable animation `name`. */
+  holdAnimation(name: string, held: number, at: number): void;
+  /** Gives the puppet back to posing; false when no clip was held. */
+  releaseClip(): boolean;
+  /** The changers below answer false when no clip is held. */
+  playClipFrom(seconds: number, speed: number): boolean;
+  pauseClipOn(frame: number): boolean;
+  /** Pauses on the frame nearest `seconds`. */
+  seekClip(seconds: number): boolean;
+  /** Loops between the two while playing; with either missing it stops at the end. */
+  setClipLooping(from: number | undefined, to: number | undefined): boolean;
+  setClipCamera(on: boolean): boolean;
+  /** JSON `ClipAt`, or `undefined` while no clip is held. */
+  clipAt(): string | undefined;
+}
+
+/**
+ * Where a clip held on a replica is, as the last frame or change left it.
+ * Times are seconds from the clip's start, on its fixed clock.
+ */
+export interface ClipAt {
+  /** Which hold this is, as the page numbered it. */
+  held: number;
+  frame: number;
+  time: number;
+  playing: boolean;
+  /** Where the clip puts the camera, while its camera drives. */
+  camera: Camera | null;
+  /** The clip's own camera drives, as asked. */
+  clipCamera: boolean;
+  /** The time of its last frame. */
+  end: number;
+  /** Seconds per frame. */
+  timestep: number;
+  /** In frames. */
+  length: number;
+  hasCamera: boolean;
+  hasVoice: boolean;
 }
 
 /** Releasing one never changes the model. */

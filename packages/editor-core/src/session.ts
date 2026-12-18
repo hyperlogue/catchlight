@@ -19,6 +19,7 @@ import type {
   ResponseBody,
   Review,
   ReviewClipInfo,
+  ReviewClip,
   ReviewCommand,
   ReviewImage,
   ServerQueryCommand,
@@ -37,7 +38,7 @@ import {
   readReply,
 } from "./backend.js";
 import { Playback } from "@catchlight/player";
-import type { WasmReplica } from "./wasm.js";
+import type { ClipAt, WasmReplica } from "./wasm.js";
 
 /** `Omit` that distributes over a union instead of collapsing it. */
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
@@ -515,6 +516,74 @@ export class Session extends Playback {
   clearAllScratch(): void {
     this.replica.clearAllScratch();
     this.invalidate();
+  }
+
+  /**
+   * Holds `clip` on the puppet in place of posing, paused at `at` seconds,
+   * seeked on its fixed clock as the native Editor plays it. `sound` is its
+   * WAV. Throws the reason it cannot be played.
+   */
+  holdReviewClip(
+    clip: ReviewClip,
+    sound: Uint8Array | undefined,
+    held: number,
+    at = 0,
+  ): void {
+    if (this.#closed) return;
+    this.replica.holdReviewClip(JSON.stringify(clip), sound, held, at);
+    this.invalidate();
+  }
+
+  /** Holds the model's animation `name`, as {@link holdReviewClip} does. */
+  holdAnimation(name: string, held: number, at = 0): void {
+    if (this.#closed) return;
+    this.replica.holdAnimation(name, held, at);
+    this.invalidate();
+  }
+
+  /** Gives the puppet back to posing, as it was before the clip held it. */
+  releaseClip(): boolean {
+    return this.#changeClip(() => this.replica.releaseClip());
+  }
+
+  /** Plays on from `seconds` at `speed`, from the next frame drawn. */
+  playClipFrom(seconds: number, speed = 1): boolean {
+    return this.#changeClip(() => this.replica.playClipFrom(seconds, speed));
+  }
+
+  pauseClipOn(frame: number): boolean {
+    return this.#changeClip(() => this.replica.pauseClipOn(frame));
+  }
+
+  /** Pauses on the frame nearest `seconds`. */
+  seekClip(seconds: number): boolean {
+    return this.#changeClip(() => this.replica.seekClip(seconds));
+  }
+
+  /** Loops between `[from, to]` seconds while playing; `undefined` plays once and stops. */
+  setClipLooping(loop: readonly [from: number, to: number] | undefined): boolean {
+    return this.#changeClip(() =>
+      this.replica.setClipLooping(loop?.[0], loop?.[1]),
+    );
+  }
+
+  /** Whether the clip's own camera drives; see `ClipAt.camera`. */
+  setClipCamera(on: boolean): boolean {
+    return this.#changeClip(() => this.replica.setClipCamera(on));
+  }
+
+  /** `undefined` while no clip is held. */
+  clipAt(): ClipAt | undefined {
+    if (this.#closed) return undefined;
+    const at = this.replica.clipAt();
+    return at === undefined ? undefined : (JSON.parse(at) as ClipAt);
+  }
+
+  #changeClip(change: () => boolean): boolean {
+    if (this.#closed) return false;
+    const changed = change();
+    if (changed) this.invalidate();
+    return changed;
   }
 
   getRevision = (): number => this.#revision;

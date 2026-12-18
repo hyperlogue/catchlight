@@ -90,6 +90,7 @@ export type { ConformanceHarness } from "./project-conformance.js";
 export type {
   ArtRequest,
   ArtRequests,
+  ClipAt,
   ExtensionRequest,
   Needs,
   TextureRequest,

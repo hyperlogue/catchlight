@@ -4,10 +4,10 @@ import { InTabBackend } from "./in-tab.js";
 import { MemoryProjectLibrary } from "./project-library.js";
 import { MemoryStorage } from "./storage.js";
 import { clpBuilt, loadClp } from "./test/clp-module.js";
-import { editorWasmBuilt, loadEditorWasm } from "./test/editor-module.js";
+import { loadWasm as load, wasmBuilt as built } from "./test/wasm-module.js";
 
-test.skipIf(!editorWasmBuilt || !clpBuilt)("an explicit save upgrades an untouched legacy project once", async () => {
-  const { CatchlightEditor } = await loadEditorWasm();
+test.skipIf(!built || !clpBuilt)("an explicit save upgrades an untouched legacy project once", async () => {
+  const { CatchlightEditor } = await load();
   const projects = new MemoryProjectLibrary();
   const tab = new InTabBackend(new CatchlightEditor(), new MemoryStorage(), { projects, clp: loadClp });
   try {
@@ -35,10 +35,10 @@ test.skipIf(!editorWasmBuilt || !clpBuilt)("an explicit save upgrades an untouch
   }
 });
 
-test.skipIf(!editorWasmBuilt || !clpBuilt)(
+test.skipIf(!built || !clpBuilt)(
   "a session kept from its first edit leaves the tab as a .clp file and comes back from one",
   async () => {
-    const { CatchlightEditor } = await loadEditorWasm();
+    const { CatchlightEditor } = await load();
     const tab = (projects = new MemoryProjectLibrary()) =>
       new InTabBackend(new CatchlightEditor(), new MemoryStorage(), {
         projects,
@@ -93,10 +93,10 @@ test.skipIf(!editorWasmBuilt || !clpBuilt)(
   },
 );
 
-test.skipIf(!editorWasmBuilt || !clpBuilt)(
+test.skipIf(!built || !clpBuilt)(
   "a project download waits for its own save and retries with all the edits still in the tab",
   async () => {
-    const { CatchlightEditor } = await loadEditorWasm();
+    const { CatchlightEditor } = await load();
     const tab = (projects = new MemoryProjectLibrary()) =>
       new InTabBackend(new CatchlightEditor(), new MemoryStorage(), {
         projects,
@@ -150,8 +150,8 @@ test.skipIf(!editorWasmBuilt || !clpBuilt)(
   },
 );
 
-test.skipIf(!editorWasmBuilt)("a failed first placement recovers both edits under an unused name", async () => {
-  const { CatchlightEditor } = await loadEditorWasm();
+test.skipIf(!built)("a failed first placement recovers both edits under an unused name", async () => {
+  const { CatchlightEditor } = await load();
   const projects = new MemoryProjectLibrary();
   const tab = () => new InTabBackend(new CatchlightEditor(), new MemoryStorage(), { projects });
   const first = tab();
@@ -188,10 +188,10 @@ test.skipIf(!editorWasmBuilt)("a failed first placement recovers both edits unde
   }
 });
 
-test.skipIf(!editorWasmBuilt)(
+test.skipIf(!built)(
   "the real editor's project is saved by the tab as it is edited, and opens again in another",
   async () => {
-    const { CatchlightEditor } = await loadEditorWasm();
+    const { CatchlightEditor } = await load();
     const library = new MemoryProjectLibrary();
     const tab = () =>
       new InTabBackend(new CatchlightEditor(), new MemoryStorage(), {
