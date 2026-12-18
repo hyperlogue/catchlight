@@ -1,7 +1,210 @@
-use glam::dvec2;
+use std::rc::Rc;
+
+use glam::{DVec2, dvec2};
 
 use super::layers::{Layer, SOLID};
-use crate::ops::math::{median, median_rgb, quantile};
+use super::parts::painted_grid;
+use super::tree::{Deform, Part};
+use crate::ops::math::{median, median_rgb, quantile, smoothstep};
+
+/// A neck layer can include the inside of a collar and even both
+/// shoulders. The neck stays nearly upright above them. Measure that run
+/// first, before the lapels have a chance to widen the silhouette.
+struct Collar {
+    sides: [f64; 2],
+    outer: Vec<DVec2>,
+    inner: Vec<DVec2>,
+}
+
+impl Collar {
+    fn measure(neck: &Layer, face: Option<&Layer>, chin: DVec2, height: f64) -> Option<Self> {
+        let at = neck.to_texel(chin);
+        let scale = neck.texels_per_unit();
+        let (h, w) = neck.image.shape();
+        if !(0.0..w as f64).contains(&at.x) {
+            return None;
+        }
+        let centre = at.x as usize;
+        let row = |rise: f64| ((at.y - rise * height * scale.y) as usize).min(h);
+        let solid = |y: usize, x: usize| neck.image[(y, x)][3] >= 128;
+        let mut widths = [Vec::new(), Vec::new()];
+        for y in row(0.145)..row(0.105) {
+            if solid(y, centre) {
+                let left = (0..centre).rev().take_while(|&x| solid(y, x)).count();
+                let right = (centre..w).take_while(|&x| solid(y, x)).count();
+                widths[0].push((centre - left) as f64);
+                widths[1].push((centre + right) as f64);
+            }
+        }
+        if widths[0].len() < 2 {
+            return None;
+        }
+        let [left, right] = widths.each_ref().map(|v| median(v));
+        let radius = (right - left) * 0.5;
+        let mid = f64::midpoint(left, right);
+        if radius < 6.0 || radius > 0.4 * height * scale.x {
+            return None;
+        }
+        let start = row(0.105);
+        let run = (0.06 * radius * scale.y / scale.x).ceil().max(2.0) as usize;
+        let contact = |x: usize, marked: &dyn Fn(usize) -> bool| {
+            let mut depth = 0;
+            for y in start..h {
+                if solid(y, x) && marked(y) {
+                    depth += 1;
+                    if depth == run {
+                        return Some(neck.to_canvas(dvec2(x as f64 + 0.5, (y + 1 - run) as f64)));
+                    }
+                } else {
+                    depth = 0;
+                }
+            }
+            None
+        };
+        let mut outer = Vec::new();
+        let mut inner = Vec::new();
+        // A turn-down collar can be the same colour as the skin. Hold
+        // the outside of the column wherever the paint flares out.
+        for (edge, outward) in [(left, -1.), (right, 1.)] {
+            let x = edge + outward * (0.04 * radius).max(1.0);
+            if (0.0..w as f64).contains(&x)
+                && let Some(mut p) = contact(x as usize, &|_| true)
+            {
+                p.x = neck.to_canvas(dvec2(edge, 0.)).x;
+                outer.push(p);
+            }
+        }
+        // Follow the lapels inward, including collars wholly inside the
+        // silhouette. Learn the shaded and lit tones from the throat, with
+        // less weight on lightness so a cast shadow need not be a seam.
+        let lab = |y, x| {
+            let [r, g, b, _] = neck.image[(y, x)];
+            crate::ops::color::srgb_to_lab([r, g, b].map(f32::from))
+        };
+        let mut skin = Vec::new();
+        for y in [row(0.13), start, row(0.06)] {
+            for fraction in [-0.7, -0.35, 0., 0.35, 0.7] {
+                let x = (mid + fraction * radius) as usize;
+                if y < h && solid(y, x) {
+                    skin.push(lab(y, x));
+                }
+            }
+        }
+        // The entire upper neck can be in shade. Sample unshadowed
+        // skin on either side of the mouth so the light below the cast
+        // stays mobile, even when the collar itself is nearly white.
+        let lit = face.and_then(|face| {
+            let mut cheeks = Vec::new();
+            for rise in [0.16, 0.19, 0.22] {
+                for side in [-0.9, -0.6, 0.6, 0.9] {
+                    let p =
+                        neck.to_canvas(dvec2(mid + side * radius, at.y - rise * height * scale.y));
+                    let sample = face.to_texel(p);
+                    if sample.min_element() >= 0. && sample.cmplt(face.size()).all() {
+                        let [r, g, b, alpha] = face.image[(sample.y as usize, sample.x as usize)];
+                        if alpha >= 240 {
+                            cheeks.push([r, g, b].map(f32::from));
+                        }
+                    }
+                }
+            }
+            (cheeks.len() >= 4).then(|| crate::ops::color::srgb_to_lab(median_rgb(&cheeks)))
+        });
+        if !skin.is_empty() {
+            for i in -18..=18 {
+                let x = (mid + f64::from(i) * 0.05 * radius) as usize;
+                let changed = |y| {
+                    let [l, a, b] = lab(y, x);
+                    let difference = |[v, u, w]: [f32; 3]| {
+                        (0.45 * (l - v)).powi(2) + (a - u).powi(2) + (b - w).powi(2)
+                    };
+                    skin.iter().all(|&tone| difference(tone) > 12.0_f32.powi(2))
+                        && lit.is_none_or(|tone| difference(tone) > 8.0_f32.powi(2))
+                };
+                inner.extend(contact(x, &changed));
+            }
+        }
+        let sides = [left, right].map(|x| neck.to_canvas(dvec2(x, 0.)).x);
+        (!(outer.is_empty() && inner.is_empty())).then_some(Self {
+            sides,
+            outer,
+            inner,
+        })
+    }
+
+    /// Keep a whole cell diagonal still around every contact. Otherwise
+    /// a moving vertex inside the skin pulls adjacent cloth along with it.
+    fn follow(&self, mut p: DVec2, diagonal: f64) -> f64 {
+        let [left, right] = self.sides;
+        p.x = p.x.clamp(left, right);
+        let radius = 0.5 * (right - left);
+        let distance = |contacts: &[DVec2], vertical: f64| {
+            contacts
+                .iter()
+                .map(|seam| {
+                    let gap = *seam - p;
+                    gap.x.powi(2) + (vertical * gap.y.max(0.)).powi(2)
+                })
+                .fold(f64::INFINITY, f64::min)
+                .sqrt()
+        };
+        // Spread the bend up the upright sides but leave room for the
+        // throat to move inside the narrower opening between the lapels.
+        let outside =
+            (distance(&self.outer, 0.6) - diagonal) / (radius - diagonal).max(0.5 * radius);
+        let inside = (distance(&self.inner, 1.0) - diagonal) / (0.55 * radius);
+        // A long linear section distributes strain evenly. Round off
+        // both ends so the skin meets the collar with zero slope.
+        let t = outside.min(inside).clamp(0.0, 1.0);
+        let ease = 0.2;
+        let end = |x: f64| x * x / (2.0 * ease * (1.0 - ease));
+        if t < ease {
+            end(t)
+        } else if t > 1.0 - ease {
+            1.0 - end(1.0 - t)
+        } else {
+            (t - 0.5 * ease) / (1.0 - ease)
+        }
+    }
+}
+
+pub(super) fn apply_head_motion<'a>(
+    part: &mut Part<'a>,
+    face: Option<&Layer>,
+    chin: DVec2,
+    height: f64,
+    tracked: bool,
+    mut motion: [Deform<'a>; 2],
+) {
+    if let Some(collar) = Collar::measure(part.layer, face, chin, height) {
+        // Only the head controls stop at the collar. The rest
+        // of the torso motion still carries the entire layer.
+        let [_, _, w, h] = part.layer.place;
+        let cells = 56;
+        part.mesh = painted_grid(part.layer, cells);
+        let diagonal = std::f64::consts::SQRT_2 * w.max(h) / cells as f64;
+        let collar = Rc::new(collar);
+        motion = motion.map(|deform| {
+            let collar = Rc::clone(&collar);
+            Deform::new(deform.axes, move |points, keys| {
+                let mut posed = (deform.field)(points, keys);
+                for (&p, q) in points.iter().zip(&mut posed) {
+                    let mut follow = collar.follow(p, diagonal);
+                    if !tracked {
+                        // The single-image rig attaches the hidden neck
+                        // rigidly to the cheeks. Restore that attachment
+                        // above the band where the collar was measured.
+                        let socket = smoothstep(((chin.y - p.y) / height - 0.12) / 0.18);
+                        follow += (1.0 - follow) * socket;
+                    }
+                    *q = p.lerp(*q, follow);
+                }
+                posed
+            })
+        });
+    }
+    part.deforms.extend(motion);
+}
 
 /// Some separated necks end in two prongs tracing the jaw. Join the prongs
 /// underneath opaque face paint before extending the neck toward the ears.

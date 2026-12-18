@@ -1785,8 +1785,14 @@ impl<'a> Builder<'a> {
         }
         for mut part in rest {
             if part.layer.tag == "neck" {
-                part.deforms.push(neck_roll.clone());
-                part.deforms.push(neck_follow.clone());
+                super::neck::apply_head_motion(
+                    &mut part,
+                    self.stack.get("face"),
+                    self.rig.chin(),
+                    self.a.face.h(),
+                    self.rig.track.is_some(),
+                    [neck_roll.clone(), neck_follow.clone()],
+                );
             }
             let side = part.layer.arm_side();
             match side.filter(|side| motion.arms.contains_key(side)) {
@@ -2258,7 +2264,16 @@ mod tests {
 
         let mut stack = character();
         let index = stack.position("neck").unwrap();
-        stack.layers[index] = solid("neck", [130., 130., 40., 65.]);
+        // Below the painted shadow the skin matches the cheeks. The
+        // light edge of the cast must remain mobile on a bare neck.
+        let painted = Rgba8::from_fn(65, 40, |y, _| {
+            if y < 29 {
+                [149, 91, 70, 255]
+            } else {
+                [230, 190, 170, 255]
+            }
+        });
+        stack.layers[index] = Layer::new("neck", [130., 130., 40., 65.], painted);
         let mut rig = Rig::new(&stack, None).unwrap();
         let marks = rest(&rig.anchors);
         let poses = views(&rig.anchors, &marks, &rig.tuning);
@@ -2324,6 +2339,81 @@ mod tests {
                     let swing = if axis == &yaw { d[1].x } else { d[1].y };
                     assert!(swing * degrees.signum() > 3.0);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_collar_painted_on_the_neck_moves_with_the_body_and_not_the_head() {
+        use crate::rig::head_fit::tests::{rest, views};
+        use crate::rig::material::bind;
+        use crate::rigmeasure::{geometry, mesh};
+
+        let [yaw, pitch, roll, body] = ["head_yaw", "head_pitch", "head_roll", "body_move_x"]
+            .map(|name| ParamId::new(name).unwrap());
+        let neck = NodeId::new("neck").unwrap();
+        // The first two collars cut into the throat without changing
+        // the silhouette. The last is indistinguishable by colour.
+        let light = [220, 170, 136, 255];
+        let dark = [75, 48, 38, 255];
+        for (skin, cloth, panel, edge) in [
+            (light, [22, 20, 31, 255], 16..25, 16.5),
+            (dark, [223, 225, 234, 255], 16..25, 16.5),
+            (light, light, 25..50, 25.5),
+        ] {
+            let image = Rgba8::from_fn(105, 100, |y, x| {
+                let side = (2 * x + 1).abs_diff(100) / 2;
+                if y >= 68 && panel.contains(&side) {
+                    cloth
+                } else if side < 25 {
+                    skin
+                } else {
+                    [0; 4]
+                }
+            });
+            let mut stack = character();
+            let at = stack.position("neck").unwrap();
+            stack.layers[at] = Layer::new("neck", [100., 85., 100., 105.], image);
+            let mut rig = Rig::new(&stack, None).unwrap();
+            let marks = rest(&rig.anchors);
+            let poses = views(&rig.anchors, &marks, &rig.tuning);
+            rig.track = crate::rig::head_track::track(
+                &rig.anchors,
+                &marks,
+                &poses,
+                &[false; 8],
+                None,
+                &rig.tuning,
+            );
+            let model = Loaded::from_clm_file(&document(&rig).unwrap()).unwrap();
+            let neutral = geometry(&model, &[], [&neck]).unwrap();
+            let points = [dvec2(-edge, 46.5), dvec2(edge, 46.5), dvec2(0., 49.)];
+            let probes = bind(&neutral[&neck], &mesh(&model, &neck).unwrap().tris, &points);
+            let pose = |keys: &[(&ParamId, f64)]| {
+                let posed = geometry(&model, keys, [&neck]).unwrap();
+                probes
+                    .evaluate(&posed[&neck])
+                    .into_iter()
+                    .map(|p| p.unwrap())
+                    .collect::<Vec<_>>()
+            };
+            for turn in [-30., 30.] {
+                for tilt in [-30., 30.] {
+                    let turned = pose(&[(&yaw, turn), (&roll, tilt), (&pitch, -turn)]);
+                    for i in 0..2 {
+                        assert!(
+                            turned[i].distance(points[i]) < 0.01,
+                            "{cloth:?} {turn} {tilt} {turned:?}"
+                        );
+                    }
+                }
+            }
+            assert!(pose(&[(&yaw, 30.)])[2].distance(points[2]) > 1.);
+            let moved = pose(&[(&body, 10.)]);
+            let tilted = pose(&[(&body, 10.), (&yaw, -30.), (&roll, 30.)]);
+            for i in 0..2 {
+                assert!(moved[i].distance(points[i]) > 1.);
+                assert!(tilted[i].distance(moved[i]) < 0.01);
             }
         }
     }

@@ -556,7 +556,14 @@ mod tests {
 
         // The first two points sit under the cheeks. The third lies at
         // the centre of the ear and in the hair immediately behind it.
-        let points = [dvec2(-34., 79.), dvec2(34., 79.), dvec2(51., 100.)];
+        // The last two sit on the flared shoulders just beyond the neck.
+        let points = [
+            dvec2(-34., 79.),
+            dvec2(34., 79.),
+            dvec2(51., 100.),
+            dvec2(-40., 22.),
+            dvec2(40., 22.),
+        ];
         let rest = geometry(model, &[], &parts).unwrap();
         let tracks = parts
             .each_ref()
@@ -568,6 +575,9 @@ mod tests {
                 let posed = geometry(model, &pose, &parts).unwrap();
                 let [neck, skin, hair, ear] =
                     std::array::from_fn(|i| tracks[i].evaluate(&posed[&parts[i]]));
+                for i in 3..5 {
+                    assert!(neck[i].unwrap().distance(points[i]) < 0.01);
+                }
                 if turn > 0.0 {
                     let separation = ear[2].unwrap().distance(hair[2].unwrap());
                     assert!(separation < 2.0, "{turn} {nod}: {separation}");
