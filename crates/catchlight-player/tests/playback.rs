@@ -254,3 +254,54 @@ fn bounds_hold(bounds: &catchlight_core::geometry::Bounds2, at: catchlight_core:
     let size = bounds.max - bounds.min;
     at.cmpge(bounds.min - size).all() && at.cmple(bounds.max + size).all()
 }
+
+#[test]
+fn a_mirrored_actor_looks_toward_the_pointer_on_its_motion_plane() {
+    use catchlight_core::{Model, Vec2};
+    use catchlight_extension_scene::{Cast, Layout, Scene};
+    use catchlight_player::composition::Composition;
+    use serde_json::json;
+    let source = lan();
+    let mut room = Model::new();
+    let mut layout = Layout::default();
+    layout.planes[0].parallax_depth = Some(-1.);
+    let scene = Scene::new(&room, layout).unwrap();
+    *room.extension_or_default::<Scene>().unwrap() = scene;
+    let turn = |flip: bool, offset: f32| {
+        let cast: Cast = serde_json::from_value(json!({
+            "scene":"set", "placements":[{"id":"lan", "model":"lan","layer":"characters","flip_x":flip}],
+            "shot":{"observer":[offset,0]}
+        })).unwrap();
+        let mut stage = Composition::new(
+            cast,
+            |key| {
+                Some(if key == "set" {
+                    room.clone()
+                } else {
+                    source.model().clone()
+                })
+            },
+            1.,
+        )
+        .unwrap();
+        let head = stage
+            .framing(&["lan".into()], Some("head"), 1.)
+            .unwrap()
+            .unwrap();
+        let size = Vec2::splat(500.);
+        let point = stage
+            .coordinates(Some("stage"), head.center + Vec2::X * 0.03, size, false)
+            .unwrap();
+        let p = stage.playback_mut("lan").unwrap();
+        p.set_motion_paused(true);
+        let rest = mapped(p, "eye_left_gaze_x");
+        stage.look_at("lan", Some(point), size).unwrap();
+        let p = stage.playback_mut("lan").unwrap();
+        settle(p);
+        mapped(p, "eye_left_gaze_x") - rest
+    };
+    let straight = turn(false, 0.);
+    let mirrored = turn(true, 0.);
+    assert!(straight * mirrored < 0.);
+    assert_eq!(turn(true, 0.25), mirrored);
+}

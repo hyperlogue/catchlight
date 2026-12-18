@@ -237,10 +237,6 @@ impl HitTester {
         keep: impl Fn(NodeIdx) -> bool,
     ) -> Vec<NodeIdx> {
         self.renew(model, puppet);
-        let mut all = std::mem::take(&mut self.posed.drawables);
-        self.posed
-            .drawables
-            .extend(all.iter().filter(|d| keep(d.node)).cloned());
         self.touched.place(HitArea {
             center: point,
             radius: Vec2::ZERO,
@@ -258,9 +254,8 @@ impl HitTester {
             least: (f32::from(self.threshold) - 0.5) / 255.0,
         };
         let mut parts = Vec::new();
-        query.list(None, &mut [0.0], &mut parts);
+        query.list(None, &mut [0.0], &mut parts, &keep);
         parts.reverse();
-        std::mem::swap(&mut self.posed.drawables, &mut all);
         parts
     }
 
@@ -827,7 +822,13 @@ impl Query<'_> {
     /// Draws `scope`'s drawables into `target`, the grid's one sample, as
     /// [`Self::draw`] does without stopping early, and adds to `listed`,
     /// back to front, those of its parts that draw there.
-    fn list(&mut self, scope: Option<u32>, target: &mut [f32], listed: &mut Vec<NodeIdx>) {
+    fn list(
+        &mut self,
+        scope: Option<u32>,
+        target: &mut [f32],
+        listed: &mut Vec<NodeIdx>,
+        keep: &impl Fn(NodeIdx) -> bool,
+    ) {
         let drawables = &self.posed.drawables;
         let start = drawables.partition_point(|d| d.scope < scope);
         let end = drawables.partition_point(|d| d.scope <= scope);
@@ -838,6 +839,9 @@ impl Query<'_> {
         let mut fragments = Vec::new();
         for drawable in &drawables[start..end] {
             let node = drawable.node;
+            if !keep(node) {
+                continue;
+            }
             let Some(kind) = self.puppet.get(node).map(|n| &n.kind) else {
                 continue;
             };
@@ -859,7 +863,7 @@ impl Query<'_> {
                 }
                 NodeKind::Composite(composite) => {
                     let mut slot = vec![0.0; target.len()];
-                    self.list(Some(node.0), &mut slot, listed);
+                    self.list(Some(node.0), &mut slot, listed, keep);
                     fragments.extend(slot.into_iter().enumerate());
                     (composite.blend_mode, composite.opacity, &composite.masks)
                 }

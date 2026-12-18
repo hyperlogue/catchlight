@@ -241,7 +241,9 @@ impl Stage {
                         self.size = (width, height);
                         if let Some(performance) = &mut self.running {
                             performance.resize(width, height);
-                            performance.frame(&self.shot);
+                            if !performance.uses_authored_camera() {
+                                performance.frame(&self.shot);
+                            }
                         }
                     }
                     Ok(Command::Shot(shot, transition)) => self.move_to(shot, transition),
@@ -399,10 +401,7 @@ impl Stage {
             });
         match opened {
             Ok(mut performance) => {
-                if !path
-                    .extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("json"))
-                {
+                if !performance.uses_authored_camera() {
                     performance.frame(&self.shot);
                 }
                 let subjects = performance.subjects().clone();

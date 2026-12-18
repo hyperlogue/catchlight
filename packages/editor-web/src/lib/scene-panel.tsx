@@ -156,7 +156,7 @@ function ScenePreview({ session, preview }: { session: Session; preview: Preview
         const { payload } = await session.queryServerWith({ cmd: "scene_asset", model: key, if_rev });
         if (closed || !payload) throw new Error("Unable to load " + key);
         return payload;
-      });
+      }, { previewStaleBindings: true });
       if (closed) return;
       if (!cast) next.camera.frame();
       setActive(next);
@@ -172,6 +172,7 @@ function ScenePreview({ session, preview }: { session: Session; preview: Preview
   return <>
     <canvas ref={canvas} data-catchlight-scene-preview="" />
     {error && <p role="alert">{error}</p>}
+    {active?.info.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
     {active && <div data-catchlight-scene-actions="">
       <button type="button" onClick={() => adjust(p => {
         if (clear) p.viewport.setBackground(1, 1, 1);

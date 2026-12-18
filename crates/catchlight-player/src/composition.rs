@@ -1,5 +1,5 @@
 //! Resolved, independently playable instances in a single ordered scene.
-use crate::{HitTester, Playback};
+use crate::{HitTester, Playback, playback::Head};
 use catchlight_core::{
     BlendMode, Mat4, Model, NodeId, NodeKind, Puppet, Vec2,
     camera::{CameraEasing, CameraMotion, CameraTransition, Framing},
@@ -51,6 +51,7 @@ struct Instance {
     routes: Routes,
     parts: HashMap<NodeId, usize>,
     hit: Option<HitTester>,
+    heads: HashMap<String, Option<Head>>,
 }
 
 fn check_enabled(model: &Model, enabled: &BTreeMap<NodeId, bool>) -> Result<()> {
@@ -78,6 +79,7 @@ impl Instance {
             routes,
             parts: HashMap::new(),
             hit: None,
+            heads: HashMap::new(),
         }
     }
 }
@@ -119,18 +121,39 @@ impl Composition {
     }
 
     /// Construct a complete candidate before changing a live cast.
-    pub fn new(
+    pub fn new(cast: Cast, model: impl FnMut(&str) -> Option<Model>, aspect: f32) -> Result<Self> {
+        Self::build(cast, model, aspect, false)
+    }
+
+    /// View-only recovery of a Project cast while its source rigs are edited.
+    pub fn preview(
+        cast: Cast,
+        model: impl FnMut(&str) -> Option<Model>,
+        aspect: f32,
+    ) -> Result<Self> {
+        Self::build(cast, model, aspect, true)
+    }
+
+    fn build(
         cast: Cast,
         mut model: impl FnMut(&str) -> Option<Model>,
         aspect: f32,
+        preview: bool,
     ) -> Result<Self> {
         let mut load = |key: &str| model(key).ok_or_else(|| Error(format!("missing model {key}")));
         let set = load(&cast.scene)?;
-        let plan = match set.extension::<Scene>() {
-            Ok(s) => s.resolve(&set)?,
-            Err(ExtensionError::Missing) => Layout::default().resolve(&set)?,
-            Err(e) => return Err(Error(e.to_string())),
-        };
+        let mut plan = match set.extension::<Scene>() {
+            Ok(s) => s.resolve(&set),
+            Err(ExtensionError::Missing) => Layout::default().resolve(&set),
+            Err(e) => Err(Error(e.to_string())),
+        }
+        .or_else(|e| {
+            let mut fallback = Layout::default().resolve(&set)?;
+            fallback
+                .warnings
+                .push(format!("Using ordinary model ordering. {e}"));
+            Ok::<_, Error>(fallback)
+        })?;
         check_enabled(&set, &cast.enabled)?;
         cast.shot.camera.validate()?;
         let mut enabled = cast.enabled.clone();
@@ -164,7 +187,12 @@ impl Composition {
             let place = &member.placement;
             let model = load(&member.model)?;
             check_enabled(&model, &place.enabled)?;
-            let resolved = plan.layout.place(&model, id, place)?;
+            let resolved = if preview {
+                plan.layout
+                    .preview_placement(&model, id, place, &mut plan.warnings)?
+            } else {
+                plan.layout.place(&model, id, place)?
+            };
             if let Some(slot) = &place.cast_slot {
                 if !taken.insert(slot) {
                     return Err(Error(format!("duplicate occupant of {slot}")));
@@ -208,6 +236,18 @@ impl Composition {
             Mat4::IDENTITY,
         )];
         instances.extend(members);
+        for instance in &instances {
+            let name = if instance.id.is_empty() {
+                &cast.scene
+            } else {
+                &instance.id
+            };
+            for id in instance.playback.puppet().hidden_dependencies() {
+                plan.warnings.push(format!(
+                    "{name} still evaluates hidden node {id} for an active dependency"
+                ));
+            }
+        }
         let view = View::new(cast.shot.camera);
         let mut out = Self {
             plan,
@@ -219,7 +259,7 @@ impl Composition {
         };
         out.order()?;
         let mut initial = out.cast.shot.camera;
-        if !out.cast.shot.frame.is_empty()
+        if (out.cast.shot.frame_all || !out.cast.shot.frame.is_empty())
             && let Some(f) = out.framing(&out.cast.shot.frame, None, aspect)?
         {
             initial.center = f.center;
@@ -232,16 +272,33 @@ impl Composition {
     fn order(&mut self) -> Result<()> {
         let mut owners = Vec::new();
         let mut routes: HashMap<(usize, String, String), Vec<NodeId>> = HashMap::new();
-        for (node, r) in &self.plan.routes {
-            routes
-                .entry((0, r.owner.clone(), r.layer.clone()))
-                .or_default()
-                .push(node.clone());
-        }
-        for (idx, actor) in self.instances.iter().enumerate().skip(1) {
-            for (node, layer) in &actor.routes.layers {
+        // Keep the complete authored plan for subsequent overrides. Only
+        // visible drawables need a contribution, camera effects or hit tests.
+        for (idx, actor) in self.instances.iter().enumerate() {
+            let puppet = actor.playback.puppet();
+            for &index in puppet.visible_nodes() {
+                if !matches!(
+                    puppet.get(index).map(|n| &n.kind),
+                    Some(NodeKind::Part(_) | NodeKind::Composite(_))
+                ) {
+                    continue;
+                }
+                let Some(node) = puppet.node_id(index) else {
+                    continue;
+                };
+                let (owner, layer) = if idx == 0 {
+                    let Some(r) = self.plan.routes.get(node) else {
+                        continue;
+                    };
+                    (&r.owner, &r.layer)
+                } else {
+                    let Some(layer) = actor.routes.layers.get(node) else {
+                        continue;
+                    };
+                    (&actor.id, layer)
+                };
                 routes
-                    .entry((idx, actor.id.clone(), layer.clone()))
+                    .entry((idx, owner.clone(), layer.clone()))
                     .or_default()
                     .push(node.clone());
             }
@@ -383,8 +440,16 @@ impl Composition {
         models: &BTreeMap<String, Model>,
         aspect: f32,
     ) -> Result<Self> {
+        let mut cast = cast;
+        let keep_camera = cast.shot == self.cast.shot;
+        if keep_camera {
+            // An initial shot may name an actor being cleared or replaced.
+            cast.shot.frame.retain(|id| {
+                self.occupants.contains_key(id) || cast.placements.iter().any(|p| p.id == *id)
+            });
+        }
         let mut next = Self::new(cast, |key| models.get(key).cloned(), aspect)?;
-        if next.cast.shot == self.cast.shot {
+        if keep_camera {
             next.view = self.view.clone();
         }
         Ok(next)
@@ -449,6 +514,21 @@ impl Composition {
         }
         Ok(cast)
     }
+    fn subject(&self, i: usize, id: &str) -> std::borrow::Cow<'_, Routes> {
+        if i != 0 {
+            return std::borrow::Cow::Borrowed(&self.instances[i].routes);
+        }
+        std::borrow::Cow::Owned(Routes {
+            layers: self
+                .plan
+                .routes
+                .iter()
+                .filter(|(_, r)| r.owner == id)
+                .map(|(n, r)| (n.clone(), r.layer.clone()))
+                .collect(),
+        })
+    }
+
     pub fn framing(
         &self,
         ids: &[String],
@@ -462,25 +542,11 @@ impl Composition {
         for id in ids {
             let Some(i) = self.index(id)? else { continue };
             let a = &self.instances[i];
-            let routes;
-            let subset = if i == 0 {
-                routes = Routes {
-                    layers: self
-                        .plan
-                        .routes
-                        .iter()
-                        .filter(|(_, r)| r.owner == *id)
-                        .map(|(n, r)| (n.clone(), r.layer.clone()))
-                        .collect(),
-                };
-                &routes
-            } else {
-                &a.routes
-            };
+            let subset = self.subject(i, id);
             let mut rest = Puppet::new(a.playback.model());
             rest.set_enabled_overrides(a.playback.model(), a.enabled.clone());
             rest.tick_with_root(a.playback.model(), a.root, 0.);
-            if let Some(bounds) = character_bounds(a.playback.model(), &rest, subset, zone)? {
+            if let Some(bounds) = character_bounds(a.playback.model(), &rest, &subset, zone)? {
                 union = Some(union.map_or(bounds, |a| Bounds2::union(a, bounds)));
             }
         }
@@ -550,15 +616,34 @@ impl Composition {
         let c = self
             .contributions
             .iter()
-            .find(|c| c.instance == i && (i != 0 || c.owner == id))
+            .find(|c| c.instance == i && (i != 0 || id.is_empty() || c.owner == id))
             .ok_or_else(|| Error(format!("no character plane for {id}")))?;
         let plane = &self.plan.layout.planes[c.plane].id;
         let target = point
             .map(|p| self.coordinates(Some(plane), p, size, true))
             .transpose()?;
+        let owner = &c.owner;
+        let head = if let Some(head) = self.instances[i].heads.get(owner) {
+            *head
+        } else {
+            let a = &self.instances[i];
+            let subset = self.subject(i, owner);
+            let m = a.playback.model();
+            let mut rest = Puppet::new(m);
+            rest.set_enabled_overrides(m, a.enabled.clone());
+            rest.tick(m, 0.);
+            let head = Head::measure(
+                character_bounds(m, &rest, &subset, Some("head"))?,
+                character_bounds(m, &rest, &subset, None)?,
+            );
+            self.instances[i].heads.insert(owner.clone(), head);
+            head
+        };
         let a = &mut self.instances[i];
-        a.playback
-            .look_at(target.map(|p| a.root.inverse().transform_point3(p.extend(0.)).truncate()));
+        a.playback.look_from(
+            target.map(|p| a.root.inverse().transform_point3(p.extend(0.)).truncate()),
+            head,
+        );
         Ok(())
     }
     pub fn pick(&mut self, point: Vec2, size: Vec2) -> Result<Option<Hit>> {
@@ -573,13 +658,8 @@ impl Composition {
             let (m, puppet) = a.playback.model_and_puppet();
             let tester = a.hit.get_or_insert_with(|| {
                 let mut h = HitTester::new(1, 1);
-                for &idx in puppet.render_nodes().iter() {
-                    if let Some(n) = puppet.get(idx)
-                        && let NodeKind::Part(part) = &n.kind
-                        && let Some(t) = part.albedo_texture
-                    {
-                        h.prepare(m, t.0 as usize);
-                    }
+                for t in puppet.render_textures() {
+                    h.prepare(m, t.0 as usize);
                 }
                 h
             });

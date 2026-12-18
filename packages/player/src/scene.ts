@@ -65,7 +65,7 @@ const move = (t?: CameraTransition) => ({
 
 export class SceneCamera {
   constructor(private readonly command: Command) {}
-  get current(): SceneInfo["camera"] { return this.command<SceneInfo>("info").camera; }
+  get current(): SceneInfo["camera"] { return this.command("get_camera"); }
   set(values: Partial<SceneInfo["camera"]>): void {
     this.command("camera", { camera: { ...this.current, ...values } });
   }
@@ -118,6 +118,7 @@ export class ScenePlayer {
   #disposed = false;
   #keys = new Set<SceneModel>();
   #assets: string[] = [];
+  #installed = false;
   private constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly gpu: WasmGpu,
@@ -149,7 +150,7 @@ export class ScenePlayer {
     });
     const { width, height } = this.canvas.getBoundingClientRect();
     const output = this.cast.command(request, width || this.canvas.width, height || this.canvas.height);
-    if (!["info", "pick", "coordinates", "occupancy"].includes(op)) this.viewport.invalidate();
+    if (!["info", "get_camera", "pick", "coordinates", "occupancy"].includes(op)) this.viewport.invalidate();
     return JSON.parse(output) as T;
   };
   get info(): SceneInfo { return this.#command("info"); }
@@ -163,7 +164,10 @@ export class ScenePlayer {
     this.cast.load(key, bytes(data));
     const handle = { key, dispose: () => {
       if (!this.#keys.has(handle)) return;
-      if (this.info.cast.placements?.some(p => p.model === key)) throw new Error("Model is in use");
+      if (this.#installed) {
+        const cast = this.info.cast;
+        if (cast.scene === key || cast.placements?.some(p => p.model === key)) throw new Error("Model is in use");
+      }
       this.cast.release(key);
       this.#keys.delete(handle);
     } };
@@ -174,9 +178,15 @@ export class ScenePlayer {
     const key = "scene-" + ++this.#serial;
     return this.setRecipe({ version: 1, scene: key, assets: { [key]: key } }, () => data);
   }
-  async setRecipe(recipe: SceneRecipe, resolve: (file: string, key: string) => Bytes | Promise<Bytes>): Promise<this> {
+  /** Resolve an asset to CLM bytes or reuse a retained model on this device. */
+  async setRecipe(
+    recipe: SceneRecipe,
+    resolve: (file: string, key: string) => Bytes | SceneModel | Promise<Bytes | SceneModel>,
+    options: { previewStaleBindings?: boolean } = {},
+  ): Promise<this> {
     if (recipe.version !== 1) throw new Error("Unsupported recipe version");
     const keys = new Map<string, string>();
+    const owned: string[] = [];
     const lookup = (id: string): string => {
       const key = keys.get(id);
       if (!key) throw new Error("Missing scene asset " + id);
@@ -184,20 +194,29 @@ export class ScenePlayer {
     };
     try {
       for (const [id, file] of Object.entries(recipe.assets)) {
-        const key = "asset-" + ++this.#serial;
-        this.cast.load(key, bytes(await resolve(file, id)));
-        keys.set(id, key);
+        const asset = await resolve(file, id);
+        if (this.#disposed) throw new Error("Scene player closed");
+        if ("key" in asset) {
+          if (!this.#keys.has(asset)) throw new Error("Unknown model on this player");
+          keys.set(id, asset.key);
+        } else {
+          const key = "asset-" + ++this.#serial;
+          this.cast.load(key, bytes(asset));
+          owned.push(key);
+          keys.set(id, key);
+        }
       }
       const placements = recipe.placements?.map(p => ({ ...p, model: lookup(p.model) })) ?? [];
-      this.#command("install", { cast: {
+      this.#command("install", { preview: options.previewStaleBindings, cast: {
         scene: lookup(recipe.scene), placements, shot: recipe.shot, enabled: recipe.enabled, cleared: recipe.cleared,
       } });
     } catch (e) {
-      for (const key of keys.values()) this.cast.release(key);
+      if (!this.#disposed) for (const key of owned) this.cast.release(key);
       throw e;
     }
     for (const old of this.#assets) this.cast.release(old);
-    this.#assets = [...keys.values()];
+    this.#assets = owned;
+    this.#installed = true;
     this.viewport.start();
     return this;
   }

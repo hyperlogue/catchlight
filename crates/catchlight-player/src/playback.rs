@@ -50,10 +50,34 @@ pub struct ParamInfo {
 
 /// What a gaze is measured from.
 #[derive(Debug, Clone, Copy)]
-struct Head {
+pub struct Head {
     center: Vec2,
     /// How far from `center` a point is that the eyes turn all the way to.
     reach: f32,
+}
+
+impl Head {
+    pub fn measure(head: Option<Bounds2>, full_body: Option<Bounds2>) -> Option<Self> {
+        let head = match (head, full_body) {
+            (Some(head), _) => {
+                let size = head.max - head.min;
+                Self {
+                    center: (head.min + head.max) * 0.5,
+                    reach: size.max_element() * GAZE_REACH,
+                }
+            }
+            // About where a head is on a standing figure.
+            (None, Some(body)) => {
+                let size = body.max - body.min;
+                Self {
+                    center: Vec2::new((body.min.x + body.max.x) * 0.5, body.max.y - size.y * 0.12),
+                    reach: size.y * 0.2 * GAZE_REACH,
+                }
+            }
+            (None, None) => return None,
+        };
+        (head.reach > 0.0 && head.reach.is_finite()).then_some(head)
+    }
 }
 
 /// A point this many times the head's size from its centre turns the eyes
@@ -395,10 +419,14 @@ impl Playback {
     /// else the top of what the model draws. `None` looks ahead again. A
     /// control with a live value of its own is left to it.
     pub fn look_at(&mut self, point: Option<Vec2>) {
-        let offset = point.and_then(|point| {
-            let head = self.head()?;
-            Some((point - head.center) / head.reach)
-        });
+        let head = point.and_then(|_| self.head());
+        self.look_from(point, head);
+    }
+
+    pub(crate) fn look_from(&mut self, point: Option<Vec2>, head: Option<Head>) {
+        let offset = point
+            .zip(head)
+            .map(|(point, head)| (point - head.center) / head.reach);
         self.gaze.look(offset);
         self.tick(0.0);
     }
@@ -432,30 +460,9 @@ impl Playback {
         {
             return head;
         }
-        let head = Body::at_rest(&self.model).ok().and_then(|body| {
-            let head = match (body.head, body.full_body) {
-                (Some(head), _) => {
-                    let size = head.max - head.min;
-                    Head {
-                        center: (head.min + head.max) * 0.5,
-                        reach: size.max_element() * GAZE_REACH,
-                    }
-                }
-                // About where a head is on a standing figure.
-                (None, Some(body)) => {
-                    let size = body.max - body.min;
-                    Head {
-                        center: Vec2::new(
-                            (body.min.x + body.max.x) * 0.5,
-                            body.max.y - size.y * 0.12,
-                        ),
-                        reach: size.y * 0.2 * GAZE_REACH,
-                    }
-                }
-                (None, None) => return None,
-            };
-            (head.reach > 0.0 && head.reach.is_finite()).then_some(head)
-        });
+        let head = Body::at_rest(&self.model)
+            .ok()
+            .and_then(|body| Head::measure(body.head, body.full_body));
         self.head = Some((generation, head));
         head
     }

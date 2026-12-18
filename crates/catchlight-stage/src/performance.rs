@@ -84,6 +84,10 @@ impl Performance {
         )
     }
 
+    pub(crate) fn uses_authored_camera(&self) -> bool {
+        self.ensemble.as_ref().is_some_and(|e| e.authored_camera)
+    }
+
     pub fn composition_mut(&mut self) -> Option<&mut Composition> {
         self.ensemble.as_mut().map(|s| &mut s.cast)
     }
@@ -174,7 +178,15 @@ impl Performance {
         };
         let shot = Shot::default();
         let followed = rest_centre(&subjects, &shot);
-        let framing = shot.framing(&subjects, context.width() as f32 / context.height() as f32);
+        let framing = if let Some(e) = ensemble.as_ref().filter(|e| e.authored_camera) {
+            let camera = e.cast.view.camera();
+            Framing {
+                center: camera.center,
+                height: camera.height,
+            }
+        } else {
+            shot.framing(&subjects, context.width() as f32 / context.height() as f32)
+        };
         let player = model
             .extension::<Animations>()
             .map_or_default(AnimationPlayer::from_animations);
@@ -341,7 +353,7 @@ impl Performance {
         }
         if self.camera.moving() {
             self.camera.advance(f64::from(dt));
-        } else if !self.ensemble.as_ref().is_some_and(|e| e.authored_camera) {
+        } else if !self.uses_authored_camera() {
             self.follow(dt)?;
         }
         let (width, height) = self.size();

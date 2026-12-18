@@ -169,7 +169,7 @@ impl Workbench {
                 assets.insert(key.clone(), model);
             }
             let mut image =
-                Composition::new(cast, |k| assets.get(k).cloned(), aspect).map_err(bad)?;
+                Composition::preview(cast, |k| assets.get(k).cloned(), aspect).map_err(bad)?;
             if !matches!(action, Action::Play(Some(_)))
                 && let Some(f) = image.framing(&[], None, aspect).map_err(bad)?
             {

@@ -154,3 +154,75 @@ fn camera_timeline_seeks_through_interruptions() {
     v.seek(1.).unwrap();
     assert_eq!(v.camera(), mid);
 }
+
+#[test]
+fn focus_and_observer_motion_pick_the_sharp_silhouette_on_each_plane() {
+    let mut model = Model::new();
+    for name in ["mark", "border"] {
+        quad(&mut model, name);
+    }
+    model
+        .update_node(&node("border"), |n| n.transform.translation[0] = 1.)
+        .unwrap();
+    let layout = serde_json::from_value(json!({"reference_height":2, "planes":[
+        {"id":"sky", "depth":-2, "blur_scale":2, "layers":[
+            {"id":"back", "items":[{"id":"cloud","nodes":["mark"]}]}
+        ]},
+        {"id":"stage", "depth":0, "layers":[
+            {"id":"base","items":[{"id":"rest","remainder":true}]}
+        ]},
+        {"id":"frame", "depth":1, "blur_scale":0, "parallax_depth":-1, "layers":[
+            {"id":"front","items":[{"id":"edge","nodes":["border"]}]}
+        ]}
+    ]}))
+    .unwrap();
+    let scene = Scene::new(&model, layout).unwrap();
+    *model.extension_or_default::<Scene>().unwrap() = scene;
+    let models = BTreeMap::from([("room".into(), model)]);
+    let recipe =
+        serde_json::from_value(json!({"version":1,"scene":"room","assets":{"room":"studio.clm"}}))
+            .unwrap();
+    let mut stage = Composition::from_recipe(&recipe, &models, 1.).unwrap();
+    assert!(stage.view.camera().height > 3.);
+    let size = Vec2::splat(1080.);
+    for (focus, sigma) in [(0., 21.6), (-1., 10.8), (-2., 0.)] {
+        let camera = catchlight_extension_scene::Camera {
+            center: Vec2::Y,
+            height: 2.,
+            focus_depth: focus,
+            defocus_strength: 0.005,
+            observer: Vec2::new(0.05, 0.),
+            ..Default::default()
+        };
+        stage.view.set_camera(camera).unwrap();
+        assert_eq!(stage.effects(2, size.y).unwrap().sigma, 0.);
+        assert!((stage.effects(0, size.y).unwrap().sigma - sigma).abs() < 0.001);
+        assert_eq!(stage.effects(1, size.y).unwrap().offset.x, -0.1);
+        for (plane, x, n) in [("sky", -0.05, "mark"), ("frame", 0.25, "border")] {
+            let world = Vec2::new(x, 1.);
+            let pos = stage.coordinates(Some(plane), world, size, false).unwrap();
+            assert!((pos.x - (1. + x) * 540.).abs() < 0.001);
+            assert!(
+                stage
+                    .coordinates(Some(plane), pos, size, true)
+                    .unwrap()
+                    .distance(world)
+                    < 0.0001
+            );
+            assert_eq!(stage.pick(pos, size).unwrap().unwrap().node, node(n));
+        }
+        assert!(stage.pick(Vec2::new(-5., 540.), size).unwrap().is_none());
+    }
+    let mut cast = stage.cast().clone();
+    cast.enabled.insert(node("border"), false);
+    stage.install(stage.candidate(cast, &models, 1.).unwrap());
+    assert_eq!(stage.contributions().len(), 1);
+    assert_eq!(
+        stage
+            .pick(Vec2::new(675., 540.), size)
+            .unwrap()
+            .unwrap()
+            .node,
+        node("mark")
+    );
+}

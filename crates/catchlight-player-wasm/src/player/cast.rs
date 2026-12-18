@@ -34,6 +34,8 @@ impl std::fmt::Debug for CastPlayer {
 enum Command {
     Install {
         cast: Cast,
+        #[serde(default)]
+        preview: bool,
     },
     Place {
         id: String,
@@ -58,6 +60,7 @@ enum Command {
         enabled: Option<bool>,
     },
     Info,
+    GetCamera,
     Occupancy {
         id: String,
     },
@@ -131,11 +134,16 @@ impl CastPlayer {
             .render
             .as_mut()
             .ok_or_else(|| Error("attach the scene viewport first".into()))?;
-        if let Command::Install { cast } = cmd {
-            let next = Composition::new(cast, |key| self.models.get(key).cloned(), aspect)?;
+        if let Command::Install { cast, preview } = cmd {
+            let lookup = |key: &str| self.models.get(key).cloned();
+            let next = if preview {
+                Composition::preview(cast, lookup, aspect)?
+            } else {
+                Composition::new(cast, lookup, aspect)?
+            };
             if let Some(a) = &mut render.composition {
                 next.prepare(&mut a.renderer)?;
-                a.cast = next;
+                a.cast.install(next);
                 a.last_ms = None;
             } else {
                 let mut renderer = SceneRenderer::new(&render.renderer, PrepareOptions::default());
@@ -210,6 +218,7 @@ impl CastPlayer {
                 edited = Some(c);
                 Value::Null
             }
+            Command::GetCamera => json!(live.view.camera()),
             Command::Info => {
                 json!({"layout":live.plan().layout,"warnings":live.plan().warnings,"cast":live.cast(),"camera":live.view.camera(),"order":live.contributions()})
             }
