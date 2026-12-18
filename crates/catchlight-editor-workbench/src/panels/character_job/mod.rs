@@ -59,7 +59,7 @@ const JOB_CHANGED: &str = "This character changed since Generate was shown, so n
 /// What a character not kept in a project yet is called.
 const NEW_NAME: &str = "New character";
 /// What a new character lacks for rigging, as the store says it of a job.
-const DRAFT_RIG: &str = "Rigging needs layers, mouth shapes and closed eyes.";
+const DRAFT_RIG: &str = "Rigging needs layers.";
 
 /// What is selected in the files tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

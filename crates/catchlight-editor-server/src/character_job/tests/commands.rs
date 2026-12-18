@@ -303,7 +303,7 @@ fn a_job_starts_from_a_drawing_and_tells_its_files_units_plan_and_settings() {
     assert_eq!(job.whole.seconds, 135 + 70 + 45);
     assert_eq!(
         job.rig.unavailable.as_deref(),
-        Some("Rigging needs layers, mouth shapes and closed eyes.")
+        Some("Rigging needs layers.")
     );
     assert_eq!(job.rig.tuning.len(), tuning_keys().len());
     assert!(job.rig.tuning.iter().all(|t| t.value.is_none()));
@@ -948,12 +948,6 @@ fn a_rig_by_command_is_one_undoable_edit_and_asks_before_replacing_hand_edits() 
         },
         given_face().files,
     );
-    let (code, why) = agent.refused(Command::CharacterJobRig {
-        session,
-        replace_hand_edits: false,
-    });
-    assert_eq!(code, ErrorCode::BadRequest);
-    assert_eq!(why, "Rigging needs mouth shapes and closed eyes.");
     let lan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/characters/lan");
     for (key, name) in [
         (MOUTH_SHEET, "mouth-sheet.png"),

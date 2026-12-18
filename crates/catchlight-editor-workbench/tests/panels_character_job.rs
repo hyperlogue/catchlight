@@ -596,7 +596,7 @@ fn a_drawing_asks_where_its_project_goes_then_starts_a_job_in_its_tab() {
     assert!(steps[0].current && !steps[1].enabled);
     assert_eq!(
         steps[1].reason.as_deref(),
-        Some("Rigging needs layers, mouth shapes and closed eyes.")
+        Some("Rigging needs layers.")
     );
 
     let other = panel.drawing_file("boy.png", 200);
@@ -636,11 +636,8 @@ fn rigging_fills_the_jobs_own_tab_and_asks_before_replacing_hand_edits() {
     panel.open_with(vec![folder]);
     let id = panel.selected();
     let rig = panel.view().rig;
-    assert!(!rig.enabled && !rig.create.enabled);
-    assert_eq!(
-        rig.reason.as_deref(),
-        Some("Rigging needs mouth shapes and closed eyes.")
-    );
+    assert!(rig.enabled && rig.create.enabled, "layers are enough");
+    assert_eq!(rig.reason, None);
     assert_eq!(rig.steps.len(), 4);
     assert!(rig.steps.iter().all(|step| step.on));
 
@@ -1695,8 +1692,8 @@ fn a_drop_held_for_one_job_never_lands_in_another() {
 #[test]
 fn next_waits_for_the_files_rigging_needs_and_the_rig_step_falls_back() {
     let mut panel = Panel::new();
-    let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
-    panel.open_with(vec![folder]);
+    let girl = panel.drawing_file("girl.png", 240);
+    panel.open_with(vec![girl]);
     let id = panel.selected();
     let saved = panel.bench.agent(Command::VersionSave {
         session: id,
@@ -1711,7 +1708,7 @@ fn next_waits_for_the_files_rigging_needs_and_the_rig_step_falls_back() {
     let ResponseBody::Version { version } = common::body(saved) else {
         panic!("no version");
     };
-    let why = "Rigging needs mouth shapes and closed eyes.";
+    let why = "Rigging needs layers.";
     let view = panel.view();
     let next = view.footer.buttons.last().unwrap();
     assert_eq!(next.action, FooterAction::Next);
@@ -1723,14 +1720,13 @@ fn next_waits_for_the_files_rigging_needs_and_the_rig_step_falls_back() {
     assert!(panel.wb().next_job_step().is_err());
     assert_eq!(panel.view().step, JobStep::Assets);
 
-    for (key, shade) in [(MOUTH_SHEET, 90), ("closed_eyes", 80)] {
-        let file = panel.drawing_file(&format!("{key}.png"), shade);
-        panel
-            .wb()
-            .give_job_files(Target::File(key.to_owned()), vec![file])
-            .unwrap();
-        panel.bench.settle();
-    }
+    let folder = export(panel.dir.path(), "akari", [70, 30, 30]);
+    panel.wb().select_job_file(Target::Layers);
+    panel
+        .wb()
+        .give_job_files(Target::Layers, vec![folder])
+        .unwrap();
+    panel.bench.settle();
     let view = panel.view();
     let primary = view.footer.primary().unwrap();
     assert_eq!(primary.action, FooterAction::Next);
@@ -1761,7 +1757,7 @@ fn next_waits_for_the_files_rigging_needs_and_the_rig_step_falls_back() {
     panel.wb().back_job_step();
     panel.wb().next_job_step().unwrap();
 
-    // An agent restores the version from before the pictures were given:
+    // An agent restores the version from before the layers were given:
     // back to the files.
     common::body(panel.bench.agent(Command::VersionRestore {
         session: id,

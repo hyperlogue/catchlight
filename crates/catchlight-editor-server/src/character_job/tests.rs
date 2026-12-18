@@ -1546,10 +1546,7 @@ fn a_job_is_rigged_from_its_current_files_with_its_settings() {
     let (_dir, jobs) = store();
     let id = jobs.create_from_layers(&given_face()).unwrap();
     let job = jobs.open(&id).unwrap();
-    assert_eq!(
-        job.can_rig().unwrap_err(),
-        "Rigging needs mouth shapes and closed eyes."
-    );
+    job.can_rig().unwrap();
     for (unit, available) in jobs.units(&job) {
         assert_eq!(available.is_ok(), unit.picture().is_some(), "{unit:?}");
     }
@@ -2161,4 +2158,17 @@ fn a_rerig_keeps_only_what_nothing_else_keeps_as_whoever_asked_for_it() {
     assert!(jobs.jobs().hand_edited(id).unwrap());
     assert!(rig().saved.is_none(), "a version holds it already");
     assert_eq!(jobs.versions(&id).len(), 1);
+}
+
+#[test]
+fn a_job_rigs_from_its_layers_alone() {
+    let (_dir, jobs) = store();
+    let id = jobs.create_from_layers(&given_face()).unwrap();
+    let job = jobs.open(&id).unwrap();
+    assert!(job.record.mouth_sheet.current.is_none() && job.record.closed_eyes.current.is_none());
+    let rigged = jobs.rig_with(&id, no_weights).unwrap();
+    assert!(rigged.saved.is_none());
+    let model = jobs.editor.with_model(id, Clone::clone).unwrap();
+    assert!(!model.authored_eq(&Model::new()).unwrap(), "a model was made");
+    assert!(jobs.open(&id).unwrap().record.rigged.is_some());
 }

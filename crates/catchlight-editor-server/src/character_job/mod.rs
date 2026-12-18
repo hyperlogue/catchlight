@@ -721,26 +721,14 @@ impl CharacterJob {
             .collect()
     }
 
-    /// Whether the job can be rigged: a layer set, mouth shapes and closed
-    /// eyes, unless the layers carry their own.
+    /// Whether the job can be rigged: it needs only a layer set. Without
+    /// mouth shapes the rig opens the drawn mouth, and without closed eyes
+    /// it closes the drawn lids.
     pub fn can_rig(&self) -> Result<(), String> {
-        let record = &self.record;
-        let supplied = |unit| record.current_set().is_some_and(|set| set.supplies(unit));
-        let mut missing = Vec::new();
-        if record.current_set.is_none() {
-            missing.push("layers");
+        if self.record.current_set.is_none() {
+            return Err("Rigging needs layers.".to_owned());
         }
-        if record.mouth_sheet.current.is_none() && !supplied(Unit::MouthSheet) {
-            missing.push("mouth shapes");
-        }
-        if record.closed_eyes.current.is_none() && !supplied(Unit::ClosedEyes) {
-            missing.push("closed eyes");
-        }
-        match missing.as_slice() {
-            [] => Ok(()),
-            [one] => Err(format!("Rigging needs {one}.")),
-            [rest @ .., last] => Err(format!("Rigging needs {} and {last}.", rest.join(", "))),
-        }
+        Ok(())
     }
 }
 
